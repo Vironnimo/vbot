@@ -54,6 +54,38 @@ describe('ChatView', () => {
   const chat = setupChatViewTestSuite();
 
   describe('layout and visibility', () => {
+    it('opens the current Session Model picker from a Claude Code Model error', async () => {
+      rpcMock.mockImplementation(
+        createChatRpcMock({
+          sessionMessages: {
+            'session-1': [
+              {
+                id: 'model-error',
+                role: 'error',
+                error_kind: 'claude_agent_model_unavailable',
+                content: 'This Model is unavailable.',
+              },
+            ],
+          },
+        }),
+      );
+      await chat.mountChat(alphaProps(), {
+        ready: t('chat.chooseAnotherModel'),
+      });
+
+      const choose = findButtonByText(t('chat.chooseAnotherModel'));
+      expect(choose).toBeTruthy();
+      choose.click();
+      await waitForCondition(() =>
+        document.querySelector(
+          `[placeholder="${t('agents.form.modelSearchPlaceholder')}"]`,
+        ),
+      );
+      expect(document.activeElement.getAttribute('placeholder')).toBe(
+        t('agents.form.modelSearchPlaceholder'),
+      );
+    });
+
     it.each([
       [undefined, 'comfortable'],
       ['full', 'full'],

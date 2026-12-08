@@ -405,6 +405,38 @@ describe('runFooterNotice', () => {
       ].join(' '),
     );
   });
+
+  it('counts down the announced native wait and keeps the retry status afterwards', () => {
+    const start = Date.parse('2026-09-16T12:00:00Z');
+    const run = {
+      status: 'running',
+      providerRequestStatus: {
+        state: 'retrying',
+        source: 'provider',
+        error_kind: 'provider_overloaded',
+        attempt: 1,
+        max_attempts: 4,
+        timestamp: new Date(start).toISOString(),
+        delay_seconds: 15,
+      },
+    };
+
+    const notice = (status) =>
+      [
+        t('chat.requestOverloaded'),
+        status,
+        t('chat.providerRequestRetryNumber', { attempt: 1, total: 4 }),
+      ].join(' ');
+    expect(runFooterNotice(run, start)).toBe(
+      notice(t('chat.providerRequestRetriesIn', { seconds: 15 })),
+    );
+    expect(runFooterNotice(run, start + 6300)).toBe(
+      notice(t('chat.providerRequestRetriesIn', { seconds: 9 })),
+    );
+    expect(runFooterNotice(run, start + 15_000)).toBe(
+      notice(t('chat.providerRequestRetrying')),
+    );
+  });
 });
 
 describe('change statistics', () => {

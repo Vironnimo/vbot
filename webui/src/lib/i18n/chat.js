@@ -354,6 +354,14 @@ export default Object.freeze({
     '{from} was unavailable. Switched to {to} for this Run.',
   'chat.modelFallbackUntil':
     '{from} was unavailable. Switched to {to}. New Runs try {from} again from {time}.',
+  'chat.usageLimit.warning': 'You’re approaching Claude’s {window}.',
+  'chat.usageLimit.resets': 'Resets {time}.',
+  'chat.usageLimit.window.default': 'usage limit',
+  'chat.usageLimit.window.five_hour': 'five-hour limit',
+  'chat.usageLimit.window.seven_day': 'weekly limit',
+  'chat.usageLimit.window.seven_day_opus': 'weekly Opus limit',
+  'chat.usageLimit.window.seven_day_sonnet': 'weekly Sonnet limit',
+  'chat.usageLimit.window.overage': 'extra usage limit',
   'chat.errorViaProvider': '(via {name})',
   'chat.providerWorking':
     'Provider connected · waiting {seconds}s for the next model chunk',
@@ -951,6 +959,21 @@ export default Object.freeze({
   'chat.requestNetwork': 'Connection to the Provider failed.',
   'chat.requestFailed': 'Provider request failed.',
   'chat.requestRetrying': 'Retrying the Provider request.',
+  'chat.providerRequestRetrying': 'The Provider is retrying the request.',
+  'chat.providerRequestRetriesIn': 'The Provider will retry in {seconds}s.',
+  'chat.providerRequestRetryNumber': 'Retry {attempt} of {total}.',
+  'chat.requestOverloaded': 'The Provider is at capacity.',
+  'chat.claudeCodeLoginRequired':
+    'Claude Code needs a new sign-in on the vBot server.',
+  'chat.claudeCodePermissionDenied':
+    'Claude Code was denied access. Check your Claude account and organization permissions.',
+  'chat.claudeCodeModelUnavailable':
+    'This Model is unavailable to Claude Code.',
+  'chat.claudeCodeBillingError':
+    'Claude Code could not authorize usage. Check your Claude plan, billing and extra usage.',
+  'chat.claudeCodeAccountOnHold': 'Your Claude account is on hold.',
+  'chat.claudeCodeReviewAccount': 'Review your Claude account',
+  'chat.chooseAnotherModel': 'Choose another Model',
   'chat.requestWaiting': 'Waiting for the Provider response.',
   'chat.requestAttempt': 'Attempt {attempt} of {total}.',
   'chat.compactionFailed':

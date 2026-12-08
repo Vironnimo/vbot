@@ -32,6 +32,7 @@ describe('subscribeRunEvents()', () => {
         RUN_EVENT_TOOL_CALL_DELTA,
         RUN_EVENT_TOOL_CALL_OUTPUT,
         RUN_EVENT_PROVIDER_HEARTBEAT,
+        'provider_usage_limit_warning',
         'model_fallback_activated',
         'goal_event_recorded',
         'subagent_message_recorded',

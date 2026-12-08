@@ -1,5 +1,11 @@
 <script>
   import { trackSettingsResponse } from '$lib/settingsResponseOrder.js';
+  import {
+    CLAUDE_CODE_CONNECTION,
+    claudeCodeLoginNeeded,
+    claudeCodeWarningDelay,
+    describeClaudeCodeLogin,
+  } from '$lib/claudeCodeLogin.js';
   import ProviderConnections from './providers/ProviderConnections.svelte';
   import { t } from '$lib/i18n.js';
   import Button from '../ui/Button.svelte';
@@ -116,6 +122,17 @@
     if (!isConnectionEnabled(connection)) {
       return 'disabled';
     }
+    if (connection.id === CLAUDE_CODE_CONNECTION) {
+      if (connection.external_auth?.status === 'login_unverified') {
+        return 'login_unverified';
+      }
+      if (claudeCodeLoginNeeded(connection.external_auth)) {
+        return connection.external_auth.status;
+      }
+      if (claudeCodeWarningDelay(connection.external_auth) === 0) {
+        return 'expiring';
+      }
+    }
     if (
       isExternalConnection(connection) &&
       connection.external_auth?.connected !== true
@@ -151,6 +168,16 @@
       return 'connected';
     }
     if (statuses.includes('key_configured')) return 'key_configured';
+    const loginStatus = statuses.find((status) =>
+      [
+        'expired',
+        'logged_out',
+        'auth_rejected',
+        'login_unverified',
+        'expiring',
+      ].includes(status),
+    );
+    if (loginStatus) return loginStatus;
     if (statuses.includes('unreachable')) {
       return 'unreachable';
     }
@@ -162,6 +189,23 @@
   }
 
   function statusChip(status) {
+    const claudeStatus = {
+      expired: () => t('claudeCodeLogin.expiredShort'),
+      logged_out: () => t('claudeCodeLogin.signedOutShort'),
+      auth_rejected: () => t('claudeCodeLogin.rejectedShort'),
+      login_unverified: () => t('claudeCodeLogin.unverifiedShort'),
+      expiring: () => t('claudeCodeLogin.expiringShort'),
+    }[status];
+    if (claudeStatus) {
+      return {
+        variant: 'warn',
+        label: claudeStatus(),
+        hint:
+          status === 'expiring'
+            ? t('claudeCodeLogin.warningBody')
+            : describeClaudeCodeLogin({ status }),
+      };
+    }
     if (status === 'key_configured') {
       return {
         variant: 'neutral',
@@ -690,6 +734,7 @@
           >
             <ProviderConnections
               {provider}
+              {expanded}
               {summaryStatus}
               {connectionToggleBusy}
               {connectionStatus}

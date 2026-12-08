@@ -82,6 +82,11 @@
   } = $props();
 
   let showAllModels = $state(false);
+  let modelPicker = $state(null);
+
+  export function openModelPicker() {
+    return modelPicker?.open();
+  }
 
   let models = $derived(view.catalog?.models ?? []);
   let connections = $derived(view.catalog?.connections ?? []);
@@ -718,6 +723,7 @@
     class:session-settings__field--override={Boolean(view.model)}
   >
     <SearchableDropdown
+      bind:this={modelPicker}
       value={modelValue}
       options={modelPickerOptions}
       ariaLabel={t('chat.sessionSettings.model')}

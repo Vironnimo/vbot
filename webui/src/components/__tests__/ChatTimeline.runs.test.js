@@ -693,6 +693,35 @@ describe('ChatTimeline Runs', () => {
     );
   });
 
+  it('shows a Claude quota warning with its window and reset inside the Run', () => {
+    const sessionState = timelineSession();
+    const resetsAt = '2026-10-19T12:15:00.000000Z';
+    sessionState.timelineItems = [
+      assistantRun('limited', [
+        {
+          id: 'notice',
+          type: 'usage_limit_warning',
+          provider: 'claude-agent',
+          window: 'five_hour',
+          resets_at: resetsAt,
+        },
+        outputItem('Still answering.'),
+      ]),
+    ];
+    timeline.render(sessionState);
+
+    const notice = document.querySelector('.assistant-run .banner--warn');
+    expect(notice.textContent).toContain(
+      t('chat.usageLimit.warning', {
+        window: t('chat.usageLimit.window.five_hour'),
+      }),
+    );
+    expect(notice.textContent).toContain(formatAbsoluteTime(resetsAt));
+    expect(notice.closest('.assistant-run').textContent).toContain(
+      'Still answering.',
+    );
+  });
+
   it('renders goal changes as status rows inside a Run and between Runs', () => {
     const sessionState = timelineSession();
     sessionState.timelineItems = [

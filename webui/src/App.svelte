@@ -101,6 +101,14 @@
   import { appearancePrefs } from '$lib/appearancePrefs.svelte.js';
   import { dateTimePrefs } from '$lib/dateTimePrefs.svelte.js';
   import ToastStack from './components/ToastStack.svelte';
+  import ClaudeCodeLoginDialog from './components/ClaudeCodeLoginDialog.svelte';
+  import {
+    CLAUDE_CODE_LOGIN_CONTEXT,
+    claudeCodeAuth,
+    claudeCodeLoginNeeded,
+    claudeCodeWarningDelay,
+    describeClaudeCodeLogin,
+  } from '$lib/claudeCodeLogin.js';
   import Modal from './components/ui/Modal.svelte';
   import ConfirmDialog from './components/ui/ConfirmDialog.svelte';
   import { onDestroy, onMount, setContext, tick, untrack } from 'svelte';
@@ -196,6 +204,75 @@
     get connectionState() {
       return connectionState;
     },
+  });
+  const claudeAuth = $derived(
+    claudeCodeAuth(setup.settings?.providers?.items ?? []),
+  );
+  let claudeLoginOpen = $state(false);
+  const openClaudeCodeLogin = () => (claudeLoginOpen = true);
+  setContext(CLAUDE_CODE_LOGIN_CONTEXT, {
+    nativeAvailable: () =>
+      desktop.desktopCapabilities?.claudeCodeLogin === true,
+    open: openClaudeCodeLogin,
+  });
+  let warnedClaudeExpiry = null;
+  let reportedClaudeSignOut = false;
+  let claudeNotice = null;
+
+  $effect(() => {
+    const auth = claudeAuth;
+    const expiresAt = auth?.login_expires_at;
+    const signedOut = claudeCodeLoginNeeded(auth);
+    const suppressNotice = setup.onboardingActive || claudeLoginOpen;
+    if (!auth || auth.connected === true) reportedClaudeSignOut = false;
+    const noticeKey = signedOut ? 'signed-out' : expiresAt;
+    let timer;
+    function showLoginNotice() {
+      const delay = claudeCodeWarningDelay(auth);
+      if (
+        claudeNotice &&
+        (suppressNotice ||
+          claudeNotice.key !== noticeKey ||
+          (!signedOut && delay === null))
+      ) {
+        untrack(() => desktop.dismissAppToast(claudeNotice.id));
+        claudeNotice = null;
+      }
+      if (suppressNotice) return;
+      if (signedOut) {
+        if (reportedClaudeSignOut) return;
+        reportedClaudeSignOut = true;
+      } else {
+        if (delay === null || warnedClaudeExpiry === expiresAt) return;
+        if (delay > 0) {
+          timer = setTimeout(
+            showLoginNotice,
+            Math.min(delay, 24 * 60 * 60 * 1000),
+          );
+          return;
+        }
+        warnedClaudeExpiry = expiresAt;
+      }
+      const id = untrack(() =>
+        desktop.showToast({
+          title: signedOut
+            ? describeClaudeCodeLogin(auth)
+            : t('claudeCodeLogin.warningTitle'),
+          message: signedOut ? '' : t('claudeCodeLogin.warningBody'),
+          variant: 'warn',
+          autoDismiss: false,
+          actions: [
+            {
+              label: t('claudeCodeLogin.open'),
+              onClick: openClaudeCodeLogin,
+            },
+          ],
+        }),
+      );
+      claudeNotice = { key: noticeKey, id };
+    }
+    showLoginNotice();
+    return () => clearTimeout(timer);
   });
   const extensions = createAppExtensions({
     get navigationItems() {
@@ -1145,6 +1222,12 @@
       />
     {/if}
   </ToastStack>
+  {#if claudeLoginOpen}
+    <ClaudeCodeLoginDialog
+      auth={claudeAuth}
+      onClose={() => (claudeLoginOpen = false)}
+    />
+  {/if}
   {#each appChats.popups as popup (popup.instance)}
     <LazyContent load={loadSessionPopup}>
       {#snippet children(SessionPopup)}

@@ -332,7 +332,7 @@ The command refuses while you are inside the installation directory, and refuses
 Installation, WebUI and TUI share one optional setup guide and one saved progress record for the server. If setup has not been completed or explicitly skipped, the WebUI and TUI open it automatically. vBot has already created an initial Identity Agent and its first Session, so you do not need to create an Agent before getting started.
 
 1. Choose a Provider.
-2. Connect an API key, an OAuth subscription, or a keyless local Connection such as Ollama.
+2. Connect an API key, a subscription, or a keyless local Connection such as Ollama.
 3. Select the Agent's chat Model.
 4. Finish and start chatting, or continue to choose bundled Skills, Extensions and optional services.
 
@@ -350,6 +350,10 @@ vbot setup finish
 `status` reports the saved state and step. `finish` ends the guide for every Accessor without configuring missing choices: it records completion when the initial Agent is configured, otherwise a skip. A successful chat response, rather than the setup status, confirms that the selected Provider and Model can currently answer.
 
 The WebUI is the recommended place to manage Connections and Accounts because it keeps credentials out of command history. A fresh server installation seeds global Agent defaults with thinking effort `high` and leaves temperature unset, so Agents request their Model's recommended temperature - or none at all, leaving the choice to Provider and API defaults - unless configured more specifically. Installation and updates preserve an existing `settings.json`, so these fresh-install defaults never replace an existing instance's choices.
+
+For a Claude subscription, choose **Claude Agent** and sign in to Claude Code on the computer running the vBot server, under the same operating-system account. On a local Windows installation, vBot Desktop can open Claude Code's sign-in window. In a browser or on a remote installation, run the command shown in the Provider settings on the server. Claude Code opens Anthropic's login in your browser.
+
+vBot warns you when Claude Code reports that your login is nearing its expiry. Renew from the notification or the Provider settings. An affected chat also offers the login action when Claude Code requires a new sign-in. You can check the connection and its latest expected expiry from a terminal with `vbot provider connection status claude-agent`.
 
 <details>
 <summary>Equivalent Provider CLI examples</summary>

@@ -175,6 +175,11 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
         ? call('model.refresh_db')
         : call('model.refresh_db', params),
     listConnections: () => call('connection.list'),
+    getProviderConnectionStatus: (providerId, connectionId, options) =>
+      call('provider.connection_status', {
+        ...providerParams(providerId, connectionId),
+        ...(options?.recheckRejected ? { recheck_rejected: true } : {}),
+      }),
     setConnectionEnabled: (params) => call('connection.set_enabled', params),
     listTools: () => call('tool.list'),
     createSkill: (params) => call('skill.create', params),

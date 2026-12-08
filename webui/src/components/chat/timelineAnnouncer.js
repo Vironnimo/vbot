@@ -48,7 +48,7 @@ function messageText(message) {
     return plainText(content);
   }
   if (message.role === 'error') {
-    const { summary } = errorMessagePresentation(content);
+    const { summary } = errorMessagePresentation(content, message.error_kind);
     return summary ? t('chat.announcement.error', { message: summary }) : '';
   }
   return '';
