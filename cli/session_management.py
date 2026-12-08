@@ -27,8 +27,13 @@ def session_list(
     instance: ServerInstance,
     agent_id: str | None = None,
     *,
+    project: str | None = None,
     parent: str | None = None,
     parent_agent: str | None = None,
+    include_subagents: bool = True,
+    include_cron: bool = True,
+    include_reflections: bool = True,
+    include_channels: bool = True,
     limit: int = 40,
     cursor: dict[str, object] | None = None,
     all_pages: bool = False,
@@ -42,13 +47,17 @@ def session_list(
     while True:
         params: dict[str, object] = {
             "limit": limit,
-            "include_subagents": True,
-            "include_memory_reflections": True,
-            "include_skill_reflections": True,
-            "include_cron": True,
+            "include_subagents": include_subagents,
+            "include_memory_reflections": include_reflections,
+            "include_skill_reflections": include_reflections,
+            "include_cron": include_cron,
         }
+        if not include_channels:
+            params["include_channels"] = False
         if agent_id is not None:
             params["agent_id"] = agent_id
+        if project is not None:
+            params["working_project_id"] = project
         if parent is not None:
             params["parent_session_id"] = parent
         if parent_agent is not None:
@@ -100,8 +109,13 @@ def session_list(
                 next_cursor,
                 limit,
                 reduced=limit != requested_limit,
+                project=project,
                 parent=parent,
                 parent_agent=parent_agent,
+                include_subagents=include_subagents,
+                include_cron=include_cron,
+                include_reflections=include_reflections,
+                include_channels=include_channels,
             )
             if len(message) + 1 > SESSION_TEXT_BUDGET:
                 if limit <= 1:
@@ -127,16 +141,16 @@ def session_list(
         assert key is not None
         seen.add(key)
     if json_output:
-        message = json.dumps(
-            {
-                "ok": True,
-                "agent_id": agent_id,
-                "sessions": sessions,
-                "total_count": total_count,
-                "next_cursor": encode_cursor(cursor) if cursor is not None else None,
-            },
-            ensure_ascii=True,
-        )
+        payload_data: dict[str, object] = {
+            "ok": True,
+            "agent_id": agent_id,
+            "sessions": sessions,
+            "total_count": total_count,
+            "next_cursor": encode_cursor(cursor) if cursor is not None else None,
+        }
+        if project is not None:
+            payload_data["project_id"] = project
+        message = json.dumps(payload_data, ensure_ascii=True)
     else:
         message = _format_session_rows(
             instance,
@@ -145,8 +159,13 @@ def session_list(
             total_count,
             cursor,
             limit,
+            project=project,
             parent=parent,
             parent_agent=parent_agent,
+            include_subagents=include_subagents,
+            include_cron=include_cron,
+            include_reflections=include_reflections,
+            include_channels=include_channels,
         )
     return CommandResult(ok=True, message=message, instance=instance)
 
@@ -582,14 +601,36 @@ def _format_session_rows(
     limit: int,
     *,
     reduced: bool = False,
+    project: str | None = None,
     parent: str | None = None,
     parent_agent: str | None = None,
+    include_subagents: bool = True,
+    include_cron: bool = True,
+    include_reflections: bool = True,
+    include_channels: bool = True,
 ) -> str:
     count = len(sessions)
     total = f" of {total_count}" if total_count is not None and total_count >= count else ""
-    scope = f" for {inline_text(agent_id)}" if agent_id is not None else " across Agents"
+    if project is not None:
+        scope = f" in Project {inline_text(project)}"
+    elif agent_id is not None:
+        scope = f" for {inline_text(agent_id)}"
+    else:
+        scope = " across Agents"
     if parent is not None:
         scope += f"; direct Sub-Agents of {inline_text(parent)}"
+    excluded = [
+        label
+        for included, label in (
+            (include_subagents, "subagents"),
+            (include_cron, "cron"),
+            (include_reflections, "reflections"),
+            (include_channels, "channels"),
+        )
+        if not included
+    ]
+    if excluded:
+        scope += f" (excluding {', '.join(excluded)})"
     lines = [f"sessions{scope}: showing {count}{total}, newest activity first"]
     if total_count is not None and total_count < count:
         lines.append(
@@ -615,8 +656,13 @@ def _format_session_rows(
             "session",
             "list",
             *(("--agent", agent_id) if agent_id is not None else ()),
+            *(("--project", project) if project is not None else ()),
             *(("--parent", parent) if parent is not None else ()),
             *(("--parent-agent", parent_agent) if parent_agent is not None else ()),
+            *(("--no-subagents",) if not include_subagents else ()),
+            *(("--no-cron",) if not include_cron else ()),
+            *(("--no-reflections",) if not include_reflections else ()),
+            *(("--no-channels",) if not include_channels else ()),
             "--limit",
             str(limit),
             "--cursor",

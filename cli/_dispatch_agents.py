@@ -481,23 +481,66 @@ def dispatch_session_command(
                 args.json,
             )
         agent = args.agent_filter if args.agent_filter is not None else args.agent
+        if args.project is not None and agent is not None:
+            return _session_list_failure(
+                CommandResult(
+                    ok=False,
+                    message="--project cannot be combined with --agent; choose one scope.",
+                    instance=instance,
+                    refused=True,
+                ),
+                args.json,
+            )
+        if args.project is not None and (args.parent is not None or args.parent_agent is not None):
+            return _session_list_failure(
+                CommandResult(
+                    ok=False,
+                    message="--project cannot be combined with --parent; choose one scope.",
+                    instance=instance,
+                    refused=True,
+                ),
+                args.json,
+            )
+        if args.parent is not None and args.no_subagents:
+            return _session_list_failure(
+                CommandResult(
+                    ok=False,
+                    message=(
+                        "--parent lists Sub-Agent Sessions and cannot be combined with "
+                        "--no-subagents."
+                    ),
+                    instance=instance,
+                    refused=True,
+                ),
+                args.json,
+            )
         if (
             args.limit != 40
             or args.cursor is not None
             or args.all
             or args.json
+            or args.project is not None
             or args.parent
             or args.parent_agent
+            or args.no_subagents
+            or args.no_cron
+            or args.no_reflections
+            or args.no_channels
         ):
             return session_list(
                 instance,
                 agent,
+                project=args.project,
                 limit=args.limit,
                 cursor=args.cursor,
                 all_pages=args.all,
                 json_output=args.json,
                 parent=args.parent,
                 parent_agent=args.parent_agent,
+                include_subagents=not args.no_subagents,
+                include_cron=not args.no_cron,
+                include_reflections=not args.no_reflections,
+                include_channels=not args.no_channels,
             )
         return list_sessions_fn(instance, agent)
     if args.command in {"create", "model"}:

@@ -789,12 +789,39 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         "--agent", dest="agent_filter", help="Filter by agent or agent@project. Omit for all Agents"
     )
     list_parser.add_argument(
+        "--project",
+        help=(
+            "Filter by Working Project id. "
+            "Omit for all Projects; cannot be combined with --agent or --parent"
+        ),
+    )
+    list_parser.add_argument(
         "--parent",
         help="List direct Sub-Agent Sessions of this Session id. Omit for every Session type",
     )
     list_parser.add_argument(
         "--parent-agent",
         help="Resolve an ambiguous Parent Session id by its owner. Omit when its id is unique",
+    )
+    list_parser.add_argument(
+        "--no-subagents",
+        action="store_true",
+        help="Exclude Sub-Agent Sessions. Cannot be combined with --parent",
+    )
+    list_parser.add_argument(
+        "--no-cron",
+        action="store_true",
+        help="Exclude Cron Automation Sessions",
+    )
+    list_parser.add_argument(
+        "--no-reflections",
+        action="store_true",
+        help="Exclude Memory and Skill Reflection Sessions",
+    )
+    list_parser.add_argument(
+        "--no-channels",
+        action="store_true",
+        help="Exclude Channel Sessions",
     )
     show_parser = _add_command_parser(
         session_subparsers,

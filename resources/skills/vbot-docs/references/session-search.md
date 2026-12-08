@@ -8,7 +8,9 @@ Replace `<session-id>` with an exact id from `session list` or a Summary's Sub-A
 
 ```bash
 vbot session list --limit 5
+vbot session list --no-cron --no-subagents --no-reflections
 vbot session list --agent coder@my-repo
+vbot session list --project my-repo
 vbot session usage <session-id> <another-session-id>
 vbot session show <session-id> --summary
 vbot session show <session-id>
@@ -16,7 +18,7 @@ vbot session show <session-id> --entry <seq>
 vbot session search <agent> <session-id> --query "<words to find>"
 ```
 
-- `list` spans Agents and includes Sub-Agents and Cron, newest activity first. It names each Session's owner, type and activity state. `--agent <agent-or-agent@project>` filters by owner; `--parent <session-id>` lists direct Sub-Agent Sessions. Follow `Next:` when the target is on another page.
+- `list` spans Agents and includes Sub-Agents, Cron, Reflections and Channels, newest activity first. It names each Session's owner, type and activity state. `--agent <agent-or-agent@project>` filters by owner; `--project <project-id>` filters by Working Project; `--parent <session-id>` lists direct Sub-Agent Sessions (mutually exclusive with `--project` and `--no-subagents`). `--no-subagents`, `--no-cron`, `--no-reflections` and `--no-channels` exclude those Session types. Follow `Next:` when the target is on another page.
 - `usage` accepts 1 to 20 ids and reports own consumption, Sub-Agents at every depth and tree totals. The combined total counts each Session once, even when you select both a Parent and its child. It covers requests assigned to the Sessions' own Runs, including failed attempts; inherited history is excluded. Reported USD costs and API-equivalent estimates stay separate; unknown costs are not zero or subscription charges. `--json` carries all counters and cost provenance.
 - `show --summary` is a deterministic compact activity view: the initial task, latest Assistant text, chronological activity with Tool outcomes, and direct Sub-Agent Sessions with ids, titles and activity states. It makes no Model request. Summarize its evidence in your own words; a pending call is not a completed effect. `recorded-result=running` with a Command id means the Tool returned while that command continued; it is the recorded result, not a live process check.
 - `show` without `--summary` reads transcript text, Tool arguments and Results. Both views start with the newest page and print `Next:` for older entries. Use `--all` to read every entry preview in chronological order. `--run <run-id>` limits the view to a Run named in the output. The initial task and latest Assistant text in a Summary cover its whole selected history.

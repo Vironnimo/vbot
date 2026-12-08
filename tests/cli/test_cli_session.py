@@ -46,6 +46,76 @@ def test_session_list_without_agent_preserves_global_paging(rpc: FakeRpc, run_cl
     assert rpc.calls[-1][1]["cursor"] == cursor
 
 
+def test_session_list_filters_by_project_and_excluded_types_preserving_paging(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    cursor = {"id": "older"}
+    rpc.reply(
+        "session.list",
+        {
+            "sessions": [{"id": "chat-1", "agent_address": "coder", "run_kinds": ["user"]}],
+            "total_count": 3,
+            "next_cursor": cursor,
+        },
+    )
+    code, out, _err = run_cli(
+        "session",
+        "list",
+        "--project",
+        "my-repo",
+        "--no-subagents",
+        "--no-cron",
+        "--no-reflections",
+        "--no-channels",
+        "--limit",
+        "5",
+    )
+    assert code == 0
+    assert "in Project my-repo (excluding subagents, cron, reflections, channels)" in out
+    assert rpc.calls[0] == (
+        "session.list",
+        {
+            "limit": 5,
+            "working_project_id": "my-repo",
+            "include_subagents": False,
+            "include_memory_reflections": False,
+            "include_skill_reflections": False,
+            "include_cron": False,
+            "include_channels": False,
+        },
+    )
+    next_command = shlex.split(
+        next(line[6:] for line in out.splitlines() if line.startswith("Next: "))
+    )[1:]
+    parsed = parse_args(next_command)
+    assert parsed.project == "my-repo"
+    assert parsed.no_subagents and parsed.no_cron and parsed.no_reflections and parsed.no_channels
+    run_cli(*next_command)
+    assert rpc.calls[-1][1] == rpc.calls[0][1] | {"cursor": cursor}
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("--project", "my-repo", "--agent", "coder"),
+        ("--project", "my-repo", "--parent", "parent-1"),
+        ("--parent", "parent-1", "--no-subagents"),
+    ],
+)
+@pytest.mark.parametrize("json_output", [False, True])
+def test_session_list_refuses_conflicting_filters_before_rpc(
+    rpc: FakeRpc, run_cli: RunCli, flags: tuple[str, ...], json_output: bool
+) -> None:
+    code, out, _err = run_cli("session", "list", *flags, *(("--json",) if json_output else ()))
+    assert code == 2
+    assert rpc.calls == []
+    if json_output:
+        payload = json.loads(out)
+        assert payload["ok"] is False and "cannot be combined" in payload["error"]["message"]
+    else:
+        assert "cannot be combined" in out
+
+
 @pytest.mark.parametrize("json_output", [False, True])
 @pytest.mark.parametrize("all_pages", [False, True])
 def test_session_show_keeps_summary_details_and_continuation(
