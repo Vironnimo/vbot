@@ -48,6 +48,10 @@ DESCRIPTION_TITLE_CHARACTERS = 80
 # Characters of the summary that lists the connection Tool while it is loaded on
 # demand; the Tool registry's limit for summaries.
 SUMMARY_CHARACTERS = 200
+# Without the user's description the summary ends with the connection's first Tool
+# names, within this many characters (``_catalog.connection_summary``).
+MCP_SUMMARY_TOOLS = "Tools include {names}."
+SUMMARY_TOOLS_CHARACTERS = 100
 # Characters of the Tool name list ``target`` shows.
 TARGET_TOOLS_CHARACTERS = 3000
 

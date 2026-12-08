@@ -119,7 +119,6 @@ class RequestToolCatalog:
             input_modalities=target.input_modalities,
             wire_media_types=target.wire_media_types,
             model_family=target.model_family,
-            route_on_demand=target.on_demand_tools,
             known=known,
             told=told,
             ssh_directory=context.ssh_directory,
@@ -270,16 +269,15 @@ class RequestToolCatalog:
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         model_family: str,
-        route_on_demand: bool,
         ssh_directory: SshDirectory | None = None,
         known: Collection[str] = (),
         told: Collection[str] = (),
     ) -> LiveToolCatalog:
         """Measure the Tools *agent* may use now on one route.
 
-        A route without native On-demand Tools offers the transport Tools, and
-        an epoch that told the Model about ``call_tool`` keeps them on every
-        route. *withheld_tools* are not usable although the Agent's Tool policy allows
+        Every Agent whose Tool access is not exact gets the transport Tools:
+        it calls every Tool its Tool list does not show through ``call_tool``.
+        *withheld_tools* are not usable although the Agent's Tool policy allows
         them: the Session has no use for them.
         """
         definitions = await self._dependencies.get_system_prompts().provider_tool_definitions_async(
@@ -329,7 +327,7 @@ class RequestToolCatalog:
             and not await self._dependencies.image_understanding_available()
         ):
             usable.discard(ANALYZE_IMAGE_TOOL_NAME)
-        proxy = not agent.tool_access.exact and (not route_on_demand or CALL_TOOL_NAME in told)
+        proxy = not agent.tool_access.exact
         if proxy and agent.tool_access.mode != TOOL_ACCESS_MODE_NONE:
             controls = self._dependencies.tools.provider_definitions(
                 [LOAD_TOOLS_TOOL_NAME, CALL_TOOL_NAME], include_internal=True
@@ -338,31 +336,27 @@ class RequestToolCatalog:
             offered = [d for d in offered if d["name"] not in control_names] + controls
             usable.update(str(definition["name"]) for definition in controls)
             sources.update({str(d["name"]): definition_source(d) for d in controls})
-        on_demand = (
-            await _CHAT_TRANSFORM_WORKERS.run(
-                partial(
-                    on_demand_tool_entries,
-                    self._dependencies.tools,
-                    agent,
-                    offered,
-                    session_tool_grants=session_tool_grants,
-                )
+        on_demand = await _CHAT_TRANSFORM_WORKERS.run(
+            partial(
+                on_demand_tool_entries,
+                self._dependencies.tools,
+                agent,
+                offered,
+                session_tool_grants=session_tool_grants,
             )
-            if route_on_demand or proxy
-            else ()
         )
-        # load_tools is offered while a Tool is there to load, and usable while
-        # any usable Tool is on demand: readiness and route gates alone never
-        # remove it from a prompt epoch that knows it.
-        if not on_demand and not proxy:
+        # load_tools is offered while a Tool is there to load. It stays usable
+        # with call_tool, and otherwise while any usable Tool is on demand:
+        # readiness and route gates alone never remove it from a prompt epoch
+        # that knows it.
+        if not on_demand:
             offered = [
                 definition
                 for definition in offered
                 if definition.get("name") != LOAD_TOOLS_TOOL_NAME
             ]
-        if not proxy and (
-            not route_on_demand
-            or not on_demand_tools(agent, usable, session_tool_grants=session_tool_grants)
+        if not proxy and not on_demand_tools(
+            agent, usable, session_tool_grants=session_tool_grants
         ):
             usable.discard(LOAD_TOOLS_TOOL_NAME)
         return LiveToolCatalog(
@@ -469,7 +463,6 @@ class RequestToolCatalog:
                 input_modalities=frozenset(),
                 wire_media_types=frozenset(),
                 model_family=_model_family(self._dependencies, agent),
-                route_on_demand=True,
             )
             return list(catalog.offered), ""
         try:
@@ -480,7 +473,6 @@ class RequestToolCatalog:
                 input_modalities=target.input_modalities,
                 wire_media_types=target.wire_media_types,
                 model_family=target.model_family,
-                route_on_demand=target.on_demand_tools,
             )
             return list(catalog.offered), target.direct_inputs
         finally:

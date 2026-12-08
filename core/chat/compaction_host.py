@@ -382,7 +382,6 @@ class ChatCompactionHost:
                     has_open_goal, self._dependencies.sessions, session.address
                 ),
                 permissions=permissions.boundary,
-                tool_route_on_demand_tools=adapter.on_demand_tools(model_id),
                 temporary_binding=own_binding,
             )
             state = await self._requests.build_request_state(agent, session, inputs=inputs)

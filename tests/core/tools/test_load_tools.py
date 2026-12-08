@@ -108,8 +108,11 @@ _FETCH_SECTION = (
     '"description":"Page address."}},"required":["url"]}'
 )
 _CALL_LOADED = (
-    "Call the loaded Tools by name with normal Tool calls, also when your Tool list does not "
-    "show them."
+    "Call a loaded Tool through call_tool: set name to its name and arguments to its "
+    "parameter values."
+)
+_ALREADY = (
+    "already callable; call it directly when your Tool list shows it, otherwise through call_tool"
 )
 
 
@@ -134,7 +137,7 @@ async def test_each_name_reports_its_outcome_in_call_order() -> None:
     assert result["ok"] is True
     assert _text(result) == "\n\n".join(
         [
-            "- read: already callable, also when your Tool list does not show it; call it by name\n"
+            f"- read: {_ALREADY}\n"
             "- web_search: loaded\n"
             "- nope: not available to load\n"
             "Tools you can load: web_fetch.",
@@ -171,11 +174,7 @@ async def test_a_listed_tool_that_cannot_be_loaded_now_is_told_apart_from_an_unk
 async def test_already_available_tools_succeed_with_nothing_to_load() -> None:
     result = await _load({"names": ["read", "web_fetch"]}, loadable=("web_search",))
 
-    assert _text(result) == (
-        "- read: already callable, also when your Tool list does not show it; call it by name\n"
-        "- web_fetch: already callable, also when your Tool list does not show it; "
-        "call it by name"
-    )
+    assert _text(result) == f"- read: {_ALREADY}\n- web_fetch: {_ALREADY}"
 
 
 @pytest.mark.asyncio
@@ -282,7 +281,8 @@ async def test_ambiguous_or_unrecognized_selector_refuses_the_whole_load(selecto
             (),
             "invalid_arguments",
             'Nothing was loaded: no Tool named "nope" can be loaded. Every Tool you can use '
-            "is already available; call it directly by name.",
+            "is already available; call it directly when your Tool list shows it, otherwise "
+            "through call_tool.",
             id="nothing-to-load",
         ),
         pytest.param(

@@ -25,7 +25,7 @@ from core.tools._tool_readiness import tool_is_ready_async
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
 from core.tools.contracts import ToolContractError, compile_tool_contract
 from core.tools.model_names import called_tool_name, model_tool_name
-from core.tools.on_demand import CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME, ON_DEMAND_TOOL_LIST_PRODUCER
+from core.tools.on_demand import LOAD_TOOLS_TOOL_NAME, ON_DEMAND_TOOL_LIST_PRODUCER
 from core.tools.tools import (
     JsonObject,
     ToolContext,
@@ -39,8 +39,8 @@ from core.tools.tools import (
 )
 
 LOAD_TOOLS_DESCRIPTION = (
-    "Load Tool definitions from the on-demand list in your instructions. "
-    "Request the ones this task needs together."
+    "Load the definitions of Tools from the on-demand list in your instructions, then call "
+    "them through call_tool. Request all the Tools a task needs in one call."
 )
 LOAD_TOOLS_PARAMETERS: JsonObject = {
     "type": "object",
@@ -56,9 +56,9 @@ LOAD_TOOLS_PARAMETERS: JsonObject = {
 # Default text of the ``tool:load_tools`` System Prompt block.
 LOAD_TOOLS_BLOCK_TEXT = (
     "## Tools Loaded on Demand\n\n"
-    "You can also use the Tools listed below, but their definitions are not in your Tool "
-    "list. Before you call one of them for the first time, load its definition with "
-    "`load_tools`. Load all Tools a task needs in one call.\n\n"
+    "You can also use the Tools listed below. Their definitions are not in your Tool list: "
+    "load the ones a task needs with `load_tools`, all in one call, then call each through "
+    "`call_tool` with its name and arguments.\n\n"
     f"{{generated:{ON_DEMAND_TOOL_LIST_PRODUCER}}}"
 )
 _RESULT_SCHEMA: JsonObject = {
@@ -84,9 +84,6 @@ _SELECT_PREFIX = "select:"
 _QUOTES = "\"'`"
 
 _LOADED = "- {name}: loaded"
-_ALREADY_AVAILABLE = (
-    "- {name}: already callable, also when your Tool list does not show it; call it by name"
-)
 _NOT_LOADABLE = "- {name}: not available to load"
 _UNAVAILABLE = "- {name}: listed, but cannot be used right now; continue without it"
 _UNAVAILABLE_HINT = "- {name}: listed, but cannot be used right now ({hint}); continue without it"
@@ -95,21 +92,19 @@ _NOTHING_LOADED = "Nothing was loaded."
 _LOADABLE_LIST = "Tools you can load: {names}."
 _SECTION = "Tool: {name}\nDescription: {description}\nParameters (JSON Schema): {schema}"
 _CALL_LOADED = (
-    "Call the loaded Tools by name with normal Tool calls, also when your Tool list does not "
-    "show them."
+    "Call a loaded Tool through call_tool: set name to its name and arguments to its "
+    "parameter values."
 )
-_CALL_LOADED_PROXY = "Call a loaded Tool through call_tool, using its name and arguments."
-_ALREADY_PROXY = (
+_ALREADY_CALLABLE = (
     "- {name}: already callable; call it directly when your Tool list shows it, "
     "otherwise through call_tool"
 )
-_ALL_AVAILABLE_PROXY = (
+_ALL_AVAILABLE = (
     "Every Tool you can use is already available; call it directly when your Tool list "
     "shows it, otherwise through call_tool."
 )
 _EMPTY_CALL = "Nothing was loaded: the call named no Tool."
 _NONE_FOUND = "Nothing was loaded: no Tool named {names} can be loaded."
-_ALL_AVAILABLE = "Every Tool you can use is already available; call it directly by name."
 _NONE_LOADABLE = (
     "No listed Tool can be loaded right now; continue with the Tools you can already call."
 )
@@ -164,7 +159,6 @@ async def _load_tools(
     """
 
     requested: list[str] = arguments.get("names") or []
-    proxy = context.offers(CALL_TOOL_NAME)
     loadable = {
         name: definition
         for name, definition in context.loadable_tools.items()
@@ -181,7 +175,7 @@ async def _load_tools(
     shown = [name for name in (context.offered_tools or ()) if context.can_call(name)]
     candidates = [*loadable, *unavailable, *(name for name in shown if name not in loadable)]
     if not requested:
-        raise ToolContractError(_refusal(_EMPTY_CALL, loadable_names, unavailable, proxy=proxy))
+        raise ToolContractError(_refusal(_EMPTY_CALL, loadable_names, unavailable))
 
     lines: list[str] = []
     loaded: list[str] = []
@@ -203,8 +197,7 @@ async def _load_tools(
         elif name in shown:
             seen.add(name)
             usable = True
-            available = _ALREADY_PROXY if proxy else _ALREADY_AVAILABLE
-            lines.append(available.format(name=display_name(name)))
+            lines.append(_ALREADY_CALLABLE.format(name=display_name(name)))
         elif raw not in unknown:
             unknown.append(raw)
             lines.append(_NOT_LOADABLE.format(name=raw))
@@ -212,7 +205,7 @@ async def _load_tools(
     if unknown and len(unknown) == len(lines):
         names = _joined(json.dumps(name, ensure_ascii=False) for name in unknown)
         raise ToolContractError(
-            _refusal(_NONE_FOUND.format(names=names), loadable_names, unavailable, proxy=proxy)
+            _refusal(_NONE_FOUND.format(names=names), loadable_names, unavailable)
         )
 
     if unknown and (
@@ -224,7 +217,7 @@ async def _load_tools(
     parts = ["\n".join(lines)]
     parts.extend(_section(display_name(name), loadable[name]) for name in loaded)
     if loaded:
-        parts.append(_CALL_LOADED_PROXY if proxy else _CALL_LOADED)
+        parts.append(_CALL_LOADED)
         context.record_loaded_tools(loaded)
     return tool_success({"content": "\n\n".join(parts)})
 
@@ -257,14 +250,11 @@ async def _unavailable_line(registry: ToolRegistry, name: str, display_name: str
     return _UNAVAILABLE.format(name=display_name)
 
 
-def _refusal(
-    cause: str, loadable: Sequence[str], unavailable: Sequence[str], *, proxy: bool = False
-) -> str:
+def _refusal(cause: str, loadable: Sequence[str], unavailable: Sequence[str]) -> str:
     """Say that nothing was loaded, why, and which call loads what the Agent can load."""
 
     if not loadable:
-        available = _ALL_AVAILABLE_PROXY if proxy else _ALL_AVAILABLE
-        return f"{cause} {_NONE_LOADABLE if unavailable else available}"
+        return f"{cause} {_NONE_LOADABLE if unavailable else _ALL_AVAILABLE}"
     example = json.dumps({"names": loadable[:1]}, ensure_ascii=False)
     return f"{cause} {_loadable_sentence(loadable)} {_RETRY.format(example=example)}"
 

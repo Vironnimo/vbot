@@ -328,7 +328,8 @@ async def test_owner_prompt_inspection_uses_selected_blocks_and_private_tool_den
     assert preview["text"] == "preview-body-sentinel"
     assert preview["model"] == config.model
     assert preview["thinking_effort"] == "low"
-    assert {tool["name"] for tool in preview["tools"]} == SWARM_PRIVATE_TOOLS
+    # Every Agent without exact Tool access calls unlisted Tools through call_tool.
+    assert {tool["name"] for tool in preview["tools"]} == {*SWARM_PRIVATE_TOOLS, "call_tool"}
     blocks = {block["id"]: block for block in preview["blocks"]}
     assert blocks["core:runtime"]["enabled"] is False
     assert blocks["core:runtime"]["text"]
@@ -337,7 +338,10 @@ async def test_owner_prompt_inspection_uses_selected_blocks_and_private_tool_den
 
     denied = replace(config, tool_access=replace(config.tool_access, denied=("swarm_state",)))
     preview = await host.inspect_prompt(denied, None)
-    assert {tool["name"] for tool in preview["tools"]} == SWARM_PRIVATE_TOOLS - {"swarm_state"}
+    assert {tool["name"] for tool in preview["tools"]} == {
+        *(SWARM_PRIVATE_TOOLS - {"swarm_state"}),
+        "call_tool",
+    }
 
     runtime.projects.create("memory-repo", "Memory Repo", tmp_path)
     runtime.memory.add_entry(

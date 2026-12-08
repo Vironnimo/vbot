@@ -78,11 +78,12 @@ _CHANGED_PINNED = (
 )
 _CHANGED = "The Tool {name} changed in this Session. Call {name} with this definition instead."
 _ON_DEMAND = (
-    "Tool {name} is now available: {summary} Load its definition with `{loader}` before you "
-    "call it."
+    "Tool {name} is now available: {summary} Load its definition with `{loader}`, then call "
+    "it through `call_tool`."
 )
 _ON_DEMAND_UNSUMMARIZED = (
-    "Tool {name} is now available. Load its definition with `{loader}` before you call it."
+    "Tool {name} is now available. Load its definition with `{loader}`, then call it through "
+    "`call_tool`."
 )
 _SENTENCE_ENDS = (".", "!", "?", "…")
 # Error codes of the Tool Results of calls that never reached their Tool: refused
@@ -331,8 +332,9 @@ class ToolEpochPin:
 
         The On-demand Tools stay out of the Tool list, except those in *keep*
         (the Tools the Agent called in the epoch a Compaction ended).
-        ``load_tools`` is listed only while at least one Tool stays out or the
-        catalog offers the transport Tools.
+        ``load_tools`` is listed only while at least one Tool stays out;
+        ``call_tool`` is listed whenever the catalog offers it, so a Tool
+        enabled later needs no change to the Tool list.
         """
 
         left_out = {name for name in catalog.on_demand if name not in keep}
@@ -340,11 +342,7 @@ class ToolEpochPin:
             definition
             for definition in catalog.offered
             if definition["name"] not in left_out
-            and (
-                left_out
-                or CALL_TOOL_NAME in catalog.usable
-                or definition["name"] != LOAD_TOOLS_TOOL_NAME
-            )
+            and (left_out or definition["name"] != LOAD_TOOLS_TOOL_NAME)
         ]
         names = {str(definition["name"]) for definition in offered}
         return cls(

@@ -76,7 +76,7 @@ def test_concrete_adapter_must_implement_aclose_send_and_stream(missing: str) ->
 def test_optional_capabilities_degrade_safely_by_default() -> None:
     adapter = _StubAdapter()
 
-    # Media support, byte limits, replay and listed Tools come from the wire profile.
+    # Media support, byte limits and replay come from the wire profile.
     profile = adapter.wire_profile("any-model")
     assert adapter.wire_media_support("any-model") == profile.media.types
     assert adapter.image_size_limit("any-model") is None
@@ -84,7 +84,6 @@ def test_optional_capabilities_degrade_safely_by_default() -> None:
     assert adapter.input_token_limit("any-model") is None
     assert adapter.reasoning_replay_fidelity("any-model") == profile.replay.fidelity
     assert adapter.reasoning_replay_policy("any-model") == REASONING_REPLAY_FULL_HISTORY
-    assert adapter.on_demand_tools("any-model") is True
     # Debug context is a no-op without a recorder.
     adapter.set_debug_context(
         DebugContext(

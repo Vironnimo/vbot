@@ -366,7 +366,6 @@ async def test_stopping_the_proxy_cancels_its_target_without_cancelling_the_run(
                 },
                 {"content": "Finished"},
             ],
-            on_demand_tools=False,
         ),
     )
     runtime.chat_sessions.create("coder", session_id="session-one")
@@ -423,7 +422,6 @@ async def test_stopping_proxied_python_keeps_the_conversation_run_alive(
                 },
                 {"content": "Finished"},
             ],
-            on_demand_tools=False,
         ),
     )
     runtime.chat_sessions.create("coder", session_id="session-one")

@@ -116,7 +116,6 @@ async def test_operator_chat_resolves_its_registered_profile_for_each_accepted_m
             {"content": "queued answer"},
             {"content": "edited"},
         ],
-        on_demand_tools=False,
     )
     runtime: Any = StubRuntime(
         data_dir=tmp_path,

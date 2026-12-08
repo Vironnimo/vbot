@@ -42,6 +42,7 @@ from core.tools import (
     tool_failure,
     tool_success,
 )
+from core.tools.call_tool import register_call_tool
 from core.tools.file_state import FileReadState
 from core.tools.load_tools import register_load_tools_tool
 from core.tools.read import register_read_tool
@@ -699,14 +700,14 @@ async def test_identical_tool_failures_share_the_circuit_breaker_across_fallback
 @pytest.mark.parametrize(
     ("on_demand", "listed_only"),
     [(False, True), (True, True), (True, False)],
-    ids=["listed-tools", "on-demand-tools", "native-route"],
+    ids=["listed-tools", "on-demand-tools", "call-tool-epoch"],
 )
 async def test_fallback_sends_the_tools_its_route_can_call_without_new_notes(
     tmp_path: Path, on_demand: bool, listed_only: bool
 ) -> None:
-    # A fallback neither re-pins nor re-applies the route gates of its own Model. A route that
-    # calls only listed Tools gets every Tool the Model may call, On-demand Tools included, and
-    # a load changes nothing in that list; a native route keeps the Run's Tool list.
+    # A fallback neither re-pins nor re-applies the route gates of its own Model. In an epoch
+    # without call_tool it gets every Tool the Model may call, On-demand Tools included, and a
+    # load changes nothing in that list; an epoch with call_tool keeps the Run's Tool list.
     tools = ToolRegistry()
     tools.register(
         ANALYZE_IMAGE_TOOL_NAME,
@@ -714,6 +715,8 @@ async def test_fallback_sends_the_tools_its_route_can_call_without_new_notes(
         {"type": "object"},
         lambda _context, _arguments: tool_success({"analysis": "ok"}),
     )
+    if not listed_only:
+        register_call_tool(tools)
     if on_demand:
         register_load_tools_tool(tools)
         tools.register(
@@ -729,7 +732,6 @@ async def test_fallback_sends_the_tools_its_route_can_call_without_new_notes(
     fallback = StubAdapter(
         [{"content": "Recovered", "tool_calls": None}],
         wire_media_types=frozenset({"image/png"}),
-        on_demand_tools=not listed_only,
     )
     runtime = _fallback_runtime(
         tmp_path,

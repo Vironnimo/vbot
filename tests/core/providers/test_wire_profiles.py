@@ -242,7 +242,7 @@ def test_layers_apply_in_order_and_record_their_provenance() -> None:
                     "set": {"response": {"reasoning_fields": ["thinking"]}},
                     "connections": {
                         "api-key": {
-                            "request": {"output_limit_cap": 3000, "on_demand_tools": False},
+                            "request": {"output_limit_cap": 3000, "output_limit_collapse": True},
                             "media": {"request_max_images": 50},
                             "decision": {"endpoint": "/models/m/decisions"},
                         }
@@ -273,8 +273,8 @@ def test_layers_apply_in_order_and_record_their_provenance() -> None:
     assert profile.media.request_max_images == 30
     assert profile.request.output_limit_field == "max_tokens"
     assert profile.source_of("request.output_limit_field") == "protocol"
-    assert profile.request.on_demand_tools is False
-    assert profile.source_of("request.on_demand_tools") == "model_connection"
+    assert profile.request.output_limit_collapse is True
+    assert profile.source_of("request.output_limit_collapse") == "model_connection"
     # A stated output maximum bounds every layer, the Model entry's cap of 3000 included.
     assert profile.request.output_limit_cap == 2500
     assert profile.source_of("request.output_limit_cap") == "observed"
@@ -568,39 +568,6 @@ def test_bundled_wire_profile_files_are_valid(tmp_path: Path) -> None:
     assert set(loaded) == {"acme"}
     assert len(issues) == 1
     assert all(name == files[name].provider_id for name in files)
-
-
-@pytest.mark.parametrize(
-    ("provider_id", "connection_id", "model_id", "native_on_demand"),
-    [
-        ("claude-agent", "subscription", "claude-opus-5-5", False),
-        ("anthropic", "api-key", "claude-opus-5-5", True),
-        ("google", "api-key", "gemini-3.1-pro-preview", True),
-        ("opencode-go", "api-key", "glm-5.3", False),
-        ("opencode-go", "api-key", "glm-5.4", False),
-        ("ollama-cloud", "api-key", "glm-5.4", False),
-        ("ollama-cloud", "api-key", "glm-5.3", True),
-        ("opencode-go", "api-key", "glm-5.3-flash", True),
-        ("opencode-go", "api-key", "glm-future", True),
-        ("opencode-go", "api-key", "deepseek-v4.1-flash", True),
-    ],
-)
-def test_on_demand_transport_exceptions_stay_with_the_observed_route(
-    provider_id: str, connection_id: str, model_id: str, native_on_demand: bool
-) -> None:
-    providers = ProviderRegistry.load(RESOURCES)
-    profiles = WireProfiles(
-        files=load_wire_profile_files(RESOURCES, report=lambda issue: pytest.fail(issue)),
-        protocol_support=lambda provider: (
-            ADAPTER_TYPES[providers.get(provider).adapter].WIRE_PROTOCOLS
-        ),
-        model_resolver=lambda provider, model: None,
-        report=lambda issue: pytest.fail(issue),
-    )
-
-    profile = profiles.resolve(provider_id, connection_id, model_id)
-
-    assert profile.request.on_demand_tools is native_on_demand
 
 
 @pytest.mark.parametrize(

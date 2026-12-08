@@ -620,15 +620,6 @@ class ProviderAdapter(ABC):
         """
         return self.wire_profile(model_id).replay.fidelity
 
-    def on_demand_tools(self, model_id: str) -> bool:
-        """Return whether ``model_id`` can be served On-demand Tools on this route.
-
-        False for a route whose Model calls only listed Tools: Chat gives it
-        a fixed call_tool proxy instead. True keeps native unlisted calls.
-        The wire profile's ``request.on_demand_tools`` decides.
-        """
-        return self.wire_profile(model_id).request.on_demand_tools
-
     def effort_updates(self, model_id: str) -> bool:
         """Return whether a thinking effort change can reach ``model_id`` as an effort update.
 

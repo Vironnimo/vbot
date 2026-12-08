@@ -563,7 +563,6 @@ class RequestBuilder:
                     if inputs.tool_route_model_family is None
                     else inputs.tool_route_model_family
                 ),
-                route_on_demand=inputs.tool_route_on_demand_tools,
                 ssh_directory=inputs.ssh_directory,
                 told=pin.names if pin is not None else (),
             )

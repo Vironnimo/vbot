@@ -26,13 +26,11 @@ class StubAdapter(AdapterHookDefaults):
         *,
         stream_responses: list[Any] | None = None,
         wire_media_types: frozenset[str] = frozenset(),
-        on_demand_tools: bool = True,
     ) -> None:
         self._responses = responses
         # Without scripted stream responses, the ``send`` responses stream.
         self._stream_responses = stream_responses
         self._wire_media_types = wire_media_types
-        self._on_demand_tools = on_demand_tools
         self.requests: list[JsonObject] = []
         self.stream_requests: list[JsonObject] = []
 
@@ -57,11 +55,6 @@ class StubAdapter(AdapterHookDefaults):
 
     def wire_media_support(self, _model_id: str) -> frozenset[str]:
         return self._wire_media_types
-
-    @override
-    def on_demand_tools(self, model_id: str) -> bool:
-        del model_id
-        return self._on_demand_tools
 
     def estimate_request_input_tokens(
         self,

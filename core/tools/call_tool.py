@@ -10,8 +10,8 @@ from core.tools.on_demand import CALL_TOOL_NAME
 from core.tools.tools import ToolContext, ToolDisplay, ToolRegistry, tool_failure
 
 CALL_TOOL_DESCRIPTION = (
-    "Call an available Tool using its name and arguments. Use this for Tools loaded "
-    "with load_tools or announced in this Session."
+    "Call a Tool your Tool list does not show, such as one whose definition you loaded or "
+    "one enabled during this Session. Call Tools in your Tool list directly."
 )
 CALL_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
@@ -20,7 +20,8 @@ CALL_TOOL_PARAMETERS: JsonObject = {
         "arguments": {
             "type": "object",
             "description": (
-                "Arguments from the target Tool's definition. Omit when none are needed."
+                "The target Tool's parameter values, as its definition describes them. "
+                "Omit when it needs none."
             ),
         },
     },

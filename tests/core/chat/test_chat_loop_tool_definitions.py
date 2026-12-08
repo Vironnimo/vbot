@@ -31,6 +31,7 @@ from core.tools import (
     register_edit_tools,
     tool_success,
 )
+from core.tools.call_tool import register_call_tool
 from core.tools.load_tools import register_load_tools_tool
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
@@ -1023,11 +1024,16 @@ _FETCH = {"name": "fetch", "description": "Fetch a page.", "parameters": {"type"
 _ON_DEMAND = {"on_demand": True, "always_loaded": ["read"]}
 
 
-def _on_demand_tools() -> tuple[ToolRegistry, list[str]]:
-    """``read`` stays in the Tool list; ``search`` and ``fetch`` load on demand."""
+def _on_demand_tools(*, call_tool: bool = True) -> tuple[ToolRegistry, list[str]]:
+    """``read`` stays in the Tool list; ``search`` and ``fetch`` load on demand.
+
+    Without *call_tool* the registry lacks it, as for an epoch older than the proxy.
+    """
     dispatched: list[str] = []
     tools = ToolRegistry()
     register_load_tools_tool(tools)
+    if call_tool:
+        register_call_tool(tools)
     tools.register("read", "Read a file.", {"type": "object"}, _recording_handler(dispatched))
     tools.register(
         "search", str(_SEARCH["description"]), _SEARCH_PARAMETERS, _recording_handler(dispatched)
@@ -1062,7 +1068,10 @@ async def test_on_demand_tools_are_listed_in_the_system_prompt_and_loaded_when_n
             [
                 tool_turn(("load", "load_tools", {"names": ["search"]})),
                 # Loading grants nothing: fetch runs without being loaded first.
-                tool_turn(("use", "search", {"query": "vbot"}), ("direct", "fetch")),
+                tool_turn(
+                    ("use", "call_tool", {"name": "search", "arguments": {"query": "vbot"}}),
+                    ("direct", "call_tool", {"name": "fetch"}),
+                ),
                 final("done"),
                 tool_turn(("again", "load_tools", {"names": "search, fetch"})),
                 final("bye"),
@@ -1077,7 +1086,7 @@ async def test_on_demand_tools_are_listed_in_the_system_prompt_and_loaded_when_n
     requests = runtime.adapter.requests
     assert dispatched == ["search", "fetch"]
     pinned = _tools_sent(runtime)[0]
-    assert [tool["name"] for tool in pinned] == ["read", "load_tools"]
+    assert [tool["name"] for tool in pinned] == ["read", "call_tool", "load_tools"]
     assert _tools_sent(runtime) == [pinned] * 5
     # The System Prompt lists the On-demand Tools by summary and stays the same throughout.
     system = requests[0]["messages"][0]["content"]
@@ -1086,67 +1095,29 @@ async def test_on_demand_tools_are_listed_in_the_system_prompt_and_loaded_when_n
     # A load is recorded silently: the load_tools Result already showed the definition.
     assert _announced(runtime) == [("loaded", "search"), ("loaded", "fetch")]
     assert not any(_reminders(request) for request in requests)
-    first_load, _search, _fetch, second_load = tool_results(history(runtime))
+    results = tool_results(history(runtime))
+    first_load, second_load = results[0], results[-1]
     assert _loaded_text(first_load) == (
         "- search: loaded\n\n"
         "Tool: search\n"
         "Description: Search the web. Returns ranked hits.\n"
         'Parameters (JSON Schema): {"type":"object","properties":{"query":{"type":"string"}},'
         '"required":["query"],"additionalProperties":false}\n\n'
-        "Call the loaded Tools by name with normal Tool calls, also when your Tool list does not "
-        "show them."
+        "Call a loaded Tool through call_tool: set name to its name and arguments to its "
+        "parameter values."
     )
     assert _loaded_text(second_load).startswith(
-        "- search: already callable, also when your Tool list does not show it; "
-        "call it by name\n- fetch: loaded\n\nTool: fetch\n"
+        "- search: already callable; call it directly when your Tool list shows it, "
+        "otherwise through call_tool\n- fetch: loaded\n\nTool: fetch\n"
     )
 
 
 @pytest.mark.asyncio
-async def test_a_route_without_native_on_demand_calls_loaded_tools_through_a_fixed_proxy(
+async def test_an_epoch_without_call_tool_reaches_on_demand_tools_through_it(
     tmp_path: Path,
 ) -> None:
-    """A listed-only Model loads definitions and calls them without growing tools[]."""
-    from core.tools.call_tool import register_call_tool
-
-    tools, dispatched = _on_demand_tools()
-    register_call_tool(tools)
-    runtime = tool_runtime(
-        tmp_path,
-        tools,
-        [],
-        allowed_tools=["read", "search", "fetch"],
-        tool_loading=_ON_DEMAND,
-        adapter=StubAdapter(
-            [
-                tool_turn(("load", "load_tools", {"names": ["search"]})),
-                tool_turn(("use", "call_tool", {"name": "search", "arguments": {"query": "vbot"}})),
-                final("done"),
-            ],
-            on_demand_tools=False,
-        ),
-    )
-
-    await build_chat_loop(runtime).send("coder", "Search", session_id="session-one")
-
-    assert dispatched == ["search"]
-    sent = _tools_sent(runtime)
-    assert sorted(tool["name"] for tool in sent[0]) == ["call_tool", "load_tools", "read"]
-    assert sent == [sent[0]] * 3
-    system = runtime.adapter.requests[0]["messages"][0]["content"]
-    assert "Search the web." in system
-    assert "through call_tool" in _loaded_text(tool_results(history(runtime))[0])
-    assert _announced(runtime) == [("loaded", "search")]
-
-
-@pytest.mark.asyncio
-async def test_a_model_change_to_a_listed_only_route_reaches_on_demand_tools_through_the_proxy(
-    tmp_path: Path,
-) -> None:
-    from core.tools.call_tool import register_call_tool
-
-    tools, dispatched = _on_demand_tools()
-    register_call_tool(tools)
+    """A Session whose epoch started without call_tool gets it announced, once."""
+    tools, dispatched = _on_demand_tools(call_tool=False)
     runtime = tool_runtime(
         tmp_path,
         tools,
@@ -1159,13 +1130,13 @@ async def test_a_model_change_to_a_listed_only_route_reaches_on_demand_tools_thr
     original = _tools_sent(runtime)[0]
     assert sorted(tool["name"] for tool in original) == ["load_tools", "read"]
 
+    register_call_tool(tools)
     runtime.adapter = StubAdapter(
         [
             tool_turn(("load", "load_tools", {"names": ["search", "fetch"]})),
             tool_turn(("use", "call_tool", {"name": "search", "arguments": {"query": "vbot"}})),
             final("done"),
         ],
-        on_demand_tools=False,
     )
     await loop.send("coder", "Search", session_id="session-one")
 
@@ -1186,13 +1157,10 @@ async def test_a_model_change_to_a_listed_only_route_reaches_on_demand_tools_thr
 
 
 @pytest.mark.asyncio
-async def test_a_fully_listed_epoch_keeps_its_tool_list_on_a_listed_only_route(
+async def test_a_fully_listed_epoch_without_call_tool_keeps_its_tool_list(
     tmp_path: Path,
 ) -> None:
-    from core.tools.call_tool import register_call_tool
-
-    tools, _ = _on_demand_tools()
-    register_call_tool(tools)
+    tools, _ = _on_demand_tools(call_tool=False)
     runtime = tool_runtime(
         tmp_path,
         tools,
@@ -1203,7 +1171,8 @@ async def test_a_fully_listed_epoch_keeps_its_tool_list_on_a_listed_only_route(
     loop = build_chat_loop(runtime)
     await loop.send("coder", "Hello", session_id="session-one")
     original = _tools_sent(runtime)[0]
-    runtime.adapter = StubAdapter([final("done")], on_demand_tools=False)
+    register_call_tool(tools)
+    runtime.adapter = StubAdapter([final("done")])
     await loop.send("coder", "Continue", session_id="session-one")
     assert _tools_sent(runtime)[0] == original
     assert "call_tool" not in {definition["name"] for definition in original}
@@ -1215,14 +1184,14 @@ async def test_a_fully_listed_epoch_keeps_its_tool_list_on_a_listed_only_route(
     [
         (
             ["read", "search", "fetch", "extra"],
-            ["read", "load_tools"],
+            ["read", "call_tool", "load_tools"],
             [("on_demand", "extra"), ("loaded", "extra")],
         ),
         # Nothing was on demand when the epoch started: load_tools arrives with the first Tool
         # to load.
         (
             ["read", "extra"],
-            ["read"],
+            ["read", "call_tool"],
             [("added", "load_tools"), ("on_demand", "extra"), ("loaded", "extra")],
         ),
     ],
@@ -1241,7 +1210,7 @@ async def test_a_tool_enabled_mid_session_is_announced_for_loading(
         [
             final("ready"),
             tool_turn(("load", "load_tools", {"names": ["extra"]})),
-            tool_turn(("use", "extra")),
+            tool_turn(("use", "call_tool", {"name": "extra"})),
             final("done"),
         ],
         allowed_tools=allowed_tools,
@@ -1259,11 +1228,14 @@ async def test_a_tool_enabled_mid_session_is_announced_for_loading(
     assert _announced(runtime) == announced
     assert _reminders(requests[1]).count("Tool extra is now available") == 1
     assert (
-        "Tool extra is now available: Extra Tool. Load its definition with `load_tools` "
-        "before you call it." in _reminders(requests[1])
+        "Tool extra is now available: Extra Tool. Load its definition with `load_tools`, "
+        "then call it through `call_tool`." in _reminders(requests[1])
     )
-    # The epoch's Tool list and System Prompt stay as pinned.
-    assert _tools_sent(runtime) == [_tools_sent(runtime)[0]] * 4
+    # The System Prompt stays as pinned; the Tool list grows only by load_tools, when the
+    # epoch started without it.
+    sent = _tools_sent(runtime)
+    assert sent[1:] == [sent[1]] * 3
+    assert [tool["name"] for tool in sent[1]] == list(dict.fromkeys([*pinned, "load_tools"]))
     assert requests[1]["messages"][0]["content"] == requests[0]["messages"][0]["content"]
     assert "extra" not in requests[0]["messages"][0]["content"]
 

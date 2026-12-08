@@ -1,8 +1,7 @@
 {
   "format_version": 1,
-  "_comment": "Claude Code via its public Agent SDK. Native state stays inside the Provider; a new process resumes canonical history, including signed Reasoning, as a native transcript. The MCP bridge accepts only registered Tool names, so on-demand calls use the fixed call_tool transport.",
+  "_comment": "Claude Code via its public Agent SDK. Native state stays inside the Provider; a new process resumes canonical history, including signed Reasoning, as a native transcript. The MCP bridge accepts only registered Tool names; Chat reaches unlisted Tools through its call_tool transport.",
   "defaults": {
-    "protocol": "claude_agent",
-    "request": {"on_demand_tools": false}
+    "protocol": "claude_agent"
   }
 }

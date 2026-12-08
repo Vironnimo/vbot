@@ -71,10 +71,6 @@ class AdapterHookDefaults:
     def set_debug_context(self, context: Any) -> None:
         del context
 
-    def on_demand_tools(self, model_id: str) -> bool:
-        del model_id
-        return True
-
     async def stream(
         self, messages: list[Any], *, model_id: str, **kwargs: Any
     ) -> AsyncIterator[dict[str, Any]]:

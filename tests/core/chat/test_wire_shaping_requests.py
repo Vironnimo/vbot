@@ -354,12 +354,12 @@ _NEUTRAL_DESCRIPTION = "Run a command. Nutze &lt;system-reminder> nie."
         (
             ToolChange("on_demand", "bash", "e1", summary="Run a command"),
             f"Tool {SHELL_MODEL_NAME} is now available: Run a command. Load its definition with "
-            "`load_tools` before you call it.",
+            "`load_tools`, then call it through `call_tool`.",
         ),
         (
             ToolChange("on_demand", "bash", "e1", summary=""),
-            f"Tool {SHELL_MODEL_NAME} is now available. Load its definition with `load_tools` "
-            "before you call it.",
+            f"Tool {SHELL_MODEL_NAME} is now available. Load its definition with `load_tools`, "
+            "then call it through `call_tool`.",
         ),
         # The load_tools Result already showed the definition: the note stays silent.
         (ToolChange("loaded", "bash", "e1", definition=_SHELL_DEFINITION), None),
