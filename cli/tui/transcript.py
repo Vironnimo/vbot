@@ -68,6 +68,13 @@ def display_rows(items: list[JsonObject]) -> list[JsonObject]:
             rows.append({**item, "id": f"{item['id']}:status", "type": "run_status", "items": []})
         elif status == "completed" and isinstance(item.get("durationMs"), (int, float)):
             rows.append({**item, "id": f"{item['id']}:footer", "type": "run_footer", "items": []})
+        elif (
+            status == "running"
+            and isinstance(request := item.get("providerRequestStatus"), dict)
+            and request.get("state") == "retrying"
+            and request.get("source") == "provider"
+        ):
+            rows.append({**request, "id": f"{item['id']}:retry", "type": "provider_retry"})
     return rows
 
 

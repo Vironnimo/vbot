@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
@@ -16,7 +18,7 @@ from core.providers._claude_agent_sdk import PendingTools, options
 from core.providers._claude_agent_sessions import ClaudeAgentSessions, NativeSession
 from core.providers._claude_agent_wire import Restore
 from core.providers._native_agent_wire import Conversation
-from core.providers.errors import ProviderError
+from core.providers.errors import ClaudeAgentLoginRequiredError, ProviderAuthError, ProviderError
 from core.storage import TemporaryFileManager
 from tests.core.providers.claude_agent_test_support import (
     MESSAGES,
@@ -47,13 +49,18 @@ async def test_same_conversation_waiter_keeps_its_process_after_a_cancelled_turn
 
     sessions = ClaudeAgentSessions(native_factory=HoldingNative)  # type: ignore[arg-type]
 
+    interrupted = MESSAGES + [
+        {"role": "assistant", "tool_calls": [{"id": "tool-1", "name": "echo", "arguments": {}}]},
+        {"role": "tool", "tool_call_id": "tool-1", "content": "masked result"},
+    ]
+
     async def turn(session_id: str) -> list[dict]:
         conversation = Conversation(None, "a", session_id, None, "subscription")
         return [
             chunk
             async for chunk in sessions.stream(
                 conversation=conversation,
-                messages=MESSAGES,
+                messages=interrupted,
                 system="",
                 model="opus",
                 tools=[],
@@ -98,7 +105,7 @@ async def test_probe_cleanup_failure_releases_its_process_slot(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("startup", ["loaded", "crash", "not_loaded"])
+@pytest.mark.parametrize("startup", ["loaded", "not_loaded", "crash", "rejected"])
 async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, startup: str
 ) -> None:
@@ -123,7 +130,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
                 "content": [{"type": "tool_result", "tool_use_id": "tool-1", "is_error": False}],
             },
         ],
-        None,
+        [],
     )
 
     class Client:
@@ -133,10 +140,11 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
         async def connect(self) -> None:
             owner.append(asyncio.current_task())
             # Claude Code reads its transcript at startup.
-            loaded.update(
-                (path, path.read_text(encoding="utf-8"))
-                for path in (config / "projects").glob("*/*.jsonl")
-            )
+            transcript = (Path(self.options.cwd) / self.options.resume).resolve()
+            manager.sweep()
+            loaded[transcript] = transcript.read_text(encoding="utf-8")
+            if startup == "rejected":
+                raise sdk.ResultError("Synthetic private transcript diagnostic", exit_code=1)
             if startup == "crash":
                 raise sdk.ProcessError("Synthetic startup crash", exit_code=1)
 
@@ -159,24 +167,25 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
         async def disconnect(self) -> None:
             assert asyncio.current_task() is owner[0]
 
-    manager = TemporaryFileManager(tmp_path / "temporary")
+    manager = TemporaryFileManager(tmp_path / "temporary &!%^")
     project = (
         config / "projects" / sdk.project_key_for_directory(manager.root / "providers" / "claude")
     )
     project.mkdir(parents=True)
-    (project / "crashed-earlier.jsonl").write_text("{}", encoding="utf-8")
+    existing = project / "user-owned.jsonl"
+    existing.write_text("unrelated Claude history", encoding="utf-8")
     native = NativeSession(
         options(sdk, "not-launched", system=prompt, model="opus"),
         PendingTools([]),
         SimpleNamespace(
             ClaudeSDKClient=Client,
             ProcessError=sdk.ProcessError,
-            project_key_for_directory=sdk.project_key_for_directory,
+            ResultError=sdk.ResultError,
         ),
         temporary_files=manager,
         restore=restored,
     )
-    assert not native.turn_done.is_set()
+    assert native.turn_done.is_set()
     try:
         if startup == "loaded":
             await native.start()
@@ -184,6 +193,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
             with pytest.raises(ProviderError) as error:
                 await native.start()
             assert error.value.retryable is (startup == "crash")
+            assert "private transcript diagnostic" not in str(error.value)
         configured = native.client.options
         assert configured.system_prompt["type"] == "file"
         prompt_file = Path(configured.system_prompt["path"])
@@ -192,10 +202,15 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
         assert not any(prompt in argument for argument in command)
         assert len(" ".join(command)) < 32_767
         assert configured.env["DISABLE_AUTOUPDATER"] == "1"
-        assert configured.env[sessions_module.CONTINUE_RUN_ENV] == "1"
-        assert f"--resume={configured.resume}" in command
+        assert configured.env["CLAUDE_CODE_RESUME_INTERRUPTED_TURN"] == "0"
+        assert "CLAUDE_CONFIG_DIR" not in configured.env and configured.session_store is None
         [(transcript, text)] = loaded.items()
-        assert transcript == project / f"{configured.resume}.jsonl"
+        assert transcript.parent == manager.root / "providers"
+        assert transcript.suffix == ".jsonl" and f"--resume={configured.resume}" in command
+        if sys.platform == "win32":
+            assert configured.resume == f"../{transcript.name}"
+        else:
+            assert configured.resume == str(transcript)
         entries = [json.loads(line) for line in text.splitlines()]
         assert [entry["message"] for entry in entries][0] == restored.transcript[0]
         assert [entry["message"]["content"] for entry in entries] == [
@@ -208,8 +223,9 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
             entries[0]["uuid"],
             entries[1]["uuid"],
         ]
-        assert {entry["sessionId"] for entry in entries} == {configured.resume}
+        assert len({entry["sessionId"] for entry in entries}) == 1
         if startup == "loaded":
+            assert not transcript.exists()
             assert prompt_file.read_text(encoding="utf-8") == prompt
             manager.sweep()
             assert prompt_file.is_file()
@@ -218,8 +234,9 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
     finally:
         await native.stop()
     assert not prompt_file.exists()
-    # Loaded, failed and leftover transcripts leave no conversation on disk.
-    assert not any(project.iterdir())
+    assert not transcript.exists()
+    assert list(project.iterdir()) == [existing]
+    assert existing.read_text(encoding="utf-8") == "unrelated Claude history"
 
 
 @pytest.mark.asyncio
@@ -311,7 +328,7 @@ async def test_parked_process_is_evictable_and_reconstructs_from_completed_canon
         assert rebuilt is not parked
         # Claude continues its Run from the native Tool Result instead of a new prompt.
         assert rebuilt.restore is not None
-        assert rebuilt.sent == [] and rebuilt.restore.prompt is None
+        assert rebuilt.sent == [([], False)]
         assert rebuilt.restore.transcript[1:] == [
             {
                 "role": "assistant",
@@ -335,6 +352,149 @@ async def test_parked_process_is_evictable_and_reconstructs_from_completed_canon
                     }
                 ],
             },
+        ]
+    finally:
+        await registry.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("local_status", "expected"),
+    [
+        ("logged_in", ProviderAuthError),
+        ("logged_out", ClaudeAgentLoginRequiredError),
+        ("expired", ClaudeAgentLoginRequiredError),
+    ],
+)
+async def test_sdk_signout_checks_whether_a_local_oauth_login_is_still_available(
+    native_registry: ClaudeAgentSessions,
+    monkeypatch: pytest.MonkeyPatch,
+    local_status: str,
+    expected: type[ProviderAuthError],
+) -> None:
+    class LoggedOutNative(FakeNative):
+        @override
+        async def start(self) -> dict:
+            self.info["subscription"] = False
+            raise ClaudeAgentLoginRequiredError()
+
+    observations = []
+
+    async def probe(_owner: ClaudeAgentSessions, path: str) -> dict[str, Any]:
+        observations.append(path)
+        return {"status": local_status, "subscription_source": None}
+
+    monkeypatch.setattr(ClaudeAgentSessions, "_refresh_login_status", probe)
+    sessions = ClaudeAgentSessions(native_factory=LoggedOutNative)  # type: ignore[arg-type]
+    try:
+        with pytest.raises(expected) as raised:
+            await collect(adapter(sessions), MESSAGES)
+        assert type(raised.value) is expected
+        [native] = FakeNative.instances
+        assert observations and native.closed and not native.sent
+    finally:
+        await sessions.aclose()
+
+
+@pytest.mark.asyncio
+async def test_login_checks_share_a_fresh_run_only_for_the_same_executable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start_first, finish_first = asyncio.Event(), asyncio.Event()
+    calls: list[str] = []
+    executable_path = "first"
+
+    async def inline(function: Callable[..., Any], *args: Any) -> Any:
+        return function(*args)
+
+    async def auth_status(_reader: Callable[..., Any], path: str) -> dict[str, Any]:
+        calls.append(path)
+        if len(calls) == 1:
+            start_first.set()
+            await finish_first.wait()
+            return {"status": "logged_in"}
+        return {"status": "logged_out"}
+
+    monkeypatch.setattr(sessions_module, "SDK_POOL", SimpleNamespace(run=inline))
+    monkeypatch.setattr(sessions_module, "AUTH_STATUS_POOL", SimpleNamespace(run=auth_status))
+    monkeypatch.setattr(sessions_module, "executable", lambda path: path)
+    sessions = ClaudeAgentSessions(executable_path=lambda: executable_path)
+    contenders = [asyncio.create_task(sessions.probe_login(), eager_start=True)]
+    try:
+        await start_first.wait()
+        contenders.extend(
+            asyncio.create_task(sessions.probe_login(), eager_start=True) for _ in range(2)
+        )
+        executable_path = "second"
+        async with asyncio.timeout(1):
+            assert (await sessions.probe_login())["status"] == "logged_out"
+        finish_first.set()
+        results = await asyncio.gather(*contenders)
+        assert [result["status"] for result in results] == [
+            "logged_in",
+            "logged_out",
+            "logged_out",
+        ]
+        assert calls == ["first", "second", "first"]
+
+        executable_path = "first"
+        await sessions.probe_login()
+        assert calls == ["first", "second", "first", "first"]
+    finally:
+        finish_first.set()
+        await asyncio.gather(*contenders, return_exceptions=True)
+        await sessions.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parked", [False, True])
+async def test_live_process_rechecks_subscription_before_sending_or_releasing_results(
+    native_registry: ClaudeAgentSessions, parked: bool
+) -> None:
+    subscription = True
+
+    class ChangingLoginNative(FakeNative):
+        @override
+        async def start(self) -> dict:
+            self.info["subscription"] = subscription
+            return self.info
+
+        @override
+        async def has_current_subscription(
+            self, _probe_login: Callable[[str], Awaitable[dict[str, Any]]]
+        ) -> bool:
+            return subscription
+
+    registry = ClaudeAgentSessions(native_factory=ChangingLoginNative)  # type: ignore[arg-type]
+    client = adapter(registry)
+    context = client.request_context_kwargs(agent_id="a", session_id="s")
+    tools = TOOLS if parked else []
+    try:
+        await collect(client, MESSAGES, tools=tools, **context)
+        [original] = FakeNative.instances
+        parked_results = list(original.pending.waiting.values())
+        if parked:
+            assistant = {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "tool-1", "name": "echo", "arguments": {"count": "2"}}],
+            }
+            result = {"role": "tool", "tool_call_id": "tool-1", "content": "masked result"}
+            continued = [*MESSAGES, assistant, result]
+        else:
+            continued = [*MESSAGES, {"role": "assistant", "content": "Done"}]
+        continued.append({"role": "user", "content": "New instructions"})
+        subscription = False
+        with pytest.raises(ProviderAuthError):
+            await collect(client, continued, tools=tools, **context)
+        assert original.closed and len(original.sent) == 1
+        assert all(future.cancelled() for future in parked_results)
+        assert len(FakeNative.instances) == 2 and not FakeNative.instances[-1].sent
+        subscription = True
+        parts = await collect(client, continued, tools=tools, **context)
+        assert parts[-1] == {"type": "finish", "reason": "stop"}
+        assert FakeNative.instances[-1].sent == [
+            ([{"type": "text", "text": "New instructions"}], False)
         ]
     finally:
         await registry.aclose()

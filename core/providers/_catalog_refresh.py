@@ -55,6 +55,7 @@ _LOGGER = get_logger("providers.catalog_refresh")
 # Automatic sweeps make one attempt per Connection, then throttle from completion.
 LOCAL_CATALOG_REFRESH_TTL_SECONDS = 30.0
 EXTERNAL_CATALOG_REFRESH_TTL_SECONDS = 3600.0
+EXTERNAL_LOGIN_REFRESH_TTL_SECONDS = 300.0
 EXTERNAL_CATALOG_RETRY_SECONDS = 30.0
 _ACCOUNT_IO = OwnerWorkerPools[tuple[int, str]](name="account-catalog", max_workers=1)
 _sleep = asyncio.sleep
@@ -530,13 +531,16 @@ async def _refresh_external_catalogs(runtime: ProviderRuntime) -> None:
             now = _external_now()
             delay = min(
                 (
-                    _external_refresh_delay(runtime, key, now)
+                    max(1.0, _external_refresh_delay(runtime, key, now))
                     if usable
                     else EXTERNAL_CATALOG_RETRY_SECONDS
                     for key, usable in completed.items()
                 ),
                 default=EXTERNAL_CATALOG_REFRESH_TTL_SECONDS,
             )
+            # Login evidence and enrollment can change while the scheduler sleeps.
+            # Reconsider the per-Connection deadlines without re-running due checks early.
+            delay = min(delay, EXTERNAL_CATALOG_RETRY_SECONDS)
             if pending:
                 # A later busy result can move the next due time forward.
                 timer = group.create_task(_sleep(delay))
@@ -551,17 +555,26 @@ async def _refresh_external_catalogs(runtime: ProviderRuntime) -> None:
 
 
 def _external_refresh_delay(runtime: ProviderRuntime, key: str, now: float) -> float:
-    checked_at = runtime._external_refresh_at.get(key)
+    checked_at = runtime._external_login_checked_at.get(key)
     if checked_at is None:
         return EXTERNAL_CATALOG_RETRY_SECONDS
-    due_in = checked_at + EXTERNAL_CATALOG_REFRESH_TTL_SECONDS - now
-    if due_in <= 0:
-        return EXTERNAL_CATALOG_RETRY_SECONDS
-    return max(1.0, due_in)
+    projected = runtime._external_status.get(key, {})
+    interval = (
+        EXTERNAL_LOGIN_REFRESH_TTL_SECONDS
+        if projected.get("status") == "ready"
+        else EXTERNAL_CATALOG_RETRY_SECONDS
+    )
+    return checked_at + interval - now
 
 
 async def refresh_external_connection(
-    runtime: ProviderRuntime, provider_id: str, connection_id: str, *, force: bool = True
+    runtime: ProviderRuntime,
+    provider_id: str,
+    connection_id: str,
+    *,
+    force: bool = True,
+    recheck: bool = False,
+    recheck_rejected: bool = False,
 ) -> JsonObject:
     """Probe before taking Model-DB admission, then publish the completed catalog."""
     if ":" not in connection_id:
@@ -581,58 +594,49 @@ async def refresh_external_connection(
         ):
             return {"connected": False, "status": "disabled"}
         ensure_current()
+        now = _external_now()
+        previous_login_check = runtime._external_login_checked_at.get(key)
         previous_check = runtime._external_refresh_at.get(key)
+        catalog_due = (
+            previous_check is None or now - previous_check >= EXTERNAL_CATALOG_REFRESH_TTL_SECONDS
+        )
         if (
             not force
-            and previous_check is not None
-            and _external_now() - previous_check < EXTERNAL_CATALOG_REFRESH_TTL_SECONDS
+            and not recheck
+            and not recheck_rejected
+            and not catalog_due
+            and previous_login_check is not None
+            and _external_refresh_delay(runtime, key, now) > 0
         ):
             return runtime.external_connection_status(provider_id, connection_id)
         # Starting native code and querying every Model can take tens of
         # seconds. Ollama/LM Studio publication remains available meanwhile.
-        probe = await runtime._probe_external_connection(provider, connection)
+        probe = await runtime._probe_external_connection(
+            provider,
+            connection,
+            catalog=force or catalog_due,
+            recheck_rejected=recheck_rejected,
+        )
         status = runtime.external_connection_status(provider_id, connection_id)
+        runtime._external_login_checked_at[key] = _external_now()
         if probe.get("status") == "busy":
             return status
         ensure_current()
-        if not probe.get("connected"):
-            previous = runtime._connection_reachability.get(key)
-            runtime._connection_reachability[key] = False
-            if previous is True:
-                _LOGGER.warning(
-                    "Native Provider connection became unavailable "
-                    "(provider=%s connection=%s status=%s)",
-                    provider_id,
-                    connection.id,
-                    status.get("status"),
-                )
-            runtime._external_refresh_at[key] = _external_now()
-            return status
-        prepared = await _fetch_connection_catalog(
-            runtime, provider, connection, "", native_probe=probe
-        )
-        await _publish_connection(
-            runtime,
-            provider_id,
-            prepared,
-            source.observe(provider_id, external_connection=key),
-            ensure_current,
-        )
-        ensure_current()
+        if probe.get("connected") and "models" in probe:
+            prepared = await _fetch_connection_catalog(
+                runtime, provider, connection, "", native_probe=probe
+            )
+            await _publish_connection(
+                runtime,
+                provider_id,
+                prepared,
+                source.observe(provider_id, external_connection=key),
+                ensure_current,
+            )
+            ensure_current()
         # A concurrent Run may reject the login while catalog files are
         # publishing. Its newer auth evidence must not become ready again.
-        status = runtime.external_connection_status(provider_id, connection_id)
-        if not status.get("connected"):
-            return status
-        previous = runtime._connection_reachability.get(key)
-        runtime._connection_reachability[key] = True
-        if previous is False:
-            _LOGGER.info(
-                "Native Provider connection recovered (provider=%s connection=%s)",
-                provider_id,
-                connection.id,
-            )
-        return status
+        return runtime.external_connection_status(provider_id, connection_id)
 
 
 def _runtime_refresh_beginner(runtime: ProviderRuntime) -> Callable[[], ModelDatabaseRefresh]:
@@ -1078,7 +1082,6 @@ async def _fetch_connection_catalog(
         if probe.get("status") == "busy":
             raise ModelDiscoveryError(str(probe.get("message") or "Native Provider is busy"))
         if not probe.get("connected"):
-            runtime._external_refresh_at[f"{provider.id}:{connection.id}"] = _external_now()
             raise ModelDiscoveryError(str(probe.get("message") or "External login is not ready"))
         raw_models = probe.get("models", [])
     return await discovery.fetch_model_catalog(

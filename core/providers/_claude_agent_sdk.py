@@ -24,7 +24,12 @@ MCP_NAME_LIMIT = 64 - len(MCP_PREFIX)
 SDK_POOL = BoundedWorkerPool(name="claude-agent-sdk", max_workers=2)
 SUBSCRIPTION_REQUIRED_MESSAGE = (
     "Claude Code is using API or cloud billing. Sign in with a Claude subscription "
-    "and remove conflicting API or cloud credentials from the vBot server environment."
+    "and remove conflicting API or cloud credentials from Claude Code's configuration "
+    "or the vBot server environment."
+)
+SUBSCRIPTION_UNCONFIRMED_MESSAGE = (
+    "Claude Code did not confirm a subscription for this login. "
+    "Run `claude auth login` with your subscription account on the vBot server."
 )
 
 ISOLATION_ENV = {
@@ -37,6 +42,8 @@ ISOLATION_ENV = {
     "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
     "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
     "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",
+    # A resumed process must wait for vBot to confirm subscription billing.
+    "CLAUDE_CODE_RESUME_INTERRUPTED_TURN": "0",
     "MAX_MCP_OUTPUT_TOKENS": "200000",
     "CLAUDE_CODE_SIMPLE": "",
     "CLAUDE_CODE_EFFORT_LEVEL": "",
@@ -154,10 +161,7 @@ def login_info(info: Any) -> JsonObject:
             result["message"] = SUBSCRIPTION_REQUIRED_MESSAGE
         else:
             result["status"] = "subscription_unconfirmed"
-            result["message"] = (
-                "Claude Code did not confirm a subscription for this login. "
-                "Run `claude auth login` with your subscription account on the vBot server."
-            )
+            result["message"] = SUBSCRIPTION_UNCONFIRMED_MESSAGE
     return result
 
 

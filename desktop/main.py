@@ -408,6 +408,7 @@ def _run_desktop(
         permissions=permissions,
         computer_sharing=computer_sharing,
         confirm=confirm,
+        claude_code_access=access if contract is not None else None,
     )
 
     # The launch target may still be starting. Apply its speech preferences

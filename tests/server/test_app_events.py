@@ -167,6 +167,7 @@ def test_core_change_callbacks_publish_server_events(tmp_path: Path) -> None:
         skill_events = publishes(lambda: runtime.skill_changed_callbacks[0]())
         # A local catalog sweep publishes a changed Model catalog.
         model_events = publishes(lambda: runtime.model_catalog_changed_callbacks[0]())
+        provider_events = publishes(lambda: runtime.external_status_changed_callbacks[0]())
         index_status = IndexStatus(semantic_enabled=True, state="indexing", waiting=4)
         index_events = publishes(lambda: runtime.recall.listeners[0](index_status))
         notification = {
@@ -243,6 +244,7 @@ def test_core_change_callbacks_publish_server_events(tmp_path: Path) -> None:
     assert computer_events == [("resource_changed", {"kind": "computers"})]
     assert computer_capability_events == []
     assert model_events == [("resource_changed", {"kind": "models"})]
+    assert provider_events == [("resource_changed", {"kind": "providers"})]
     assert index_events == [("recall_index_status", index_status.to_dict())]
     assert notification_events == [("extension_notification", notification)]
     # App shutdown releases the bridges.
@@ -251,6 +253,7 @@ def test_core_change_callbacks_publish_server_events(tmp_path: Path) -> None:
     assert command_manager.changed_callbacks == []
     assert runtime.skill_changed_callbacks == []
     assert runtime.model_catalog_changed_callbacks == []
+    assert runtime.external_status_changed_callbacks == []
     assert runtime.recall.listeners == []
     assert cron_service._failure_alert_callbacks == set()
     assert cron_service._changed_callbacks == set()

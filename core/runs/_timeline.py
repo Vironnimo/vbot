@@ -321,7 +321,12 @@ class RunTimeline:
                 or not (self.run["providerHeartbeat"] or self.run["providerRequestStatus"])
             )
         )
-        if kind not in {"reasoning_delta", "provider_heartbeat", "provider_request_status"}:
+        if kind not in {
+            "reasoning_delta",
+            "provider_heartbeat",
+            "provider_request_status",
+            "provider_usage_limit_warning",
+        }:
             self._freeze_reasoning(timestamp)
         if kind in {
             "reasoning_delta",
@@ -390,6 +395,8 @@ class RunTimeline:
             self._streaming_text = False
         elif kind == "model_fallback_activated":
             self._fallback(event)
+        elif kind == "provider_usage_limit_warning":
+            self._usage_limit_warning(event)
         elif kind == "goal_event_recorded":
             self._goal_event(event)
         elif kind == "subagent_message_recorded":
@@ -846,6 +853,35 @@ class RunTimeline:
                 "from_model": payload.get("from_model", ""),
                 "to_model": payload.get("to_model", ""),
                 **({"retry_at": payload["retry_at"]} if payload.get("retry_at") else {}),
+                "timestamp": event.get("timestamp"),
+                "events": [copy.deepcopy(event)],
+            }
+        )
+
+    def _usage_limit_warning(self, event: JsonObject) -> None:
+        payload = event.get("payload") or {}
+        provider, window = payload.get("provider"), payload.get("window")
+        resets_at = payload.get("resets_at")
+        for item in self.run["items"]:
+            if item["type"] != "usage_limit_warning" or item["provider"] != provider:
+                continue
+            previous_window, previous_reset = item.get("window"), item.get("resets_at")
+            if previous_window and window and previous_window != window:
+                continue
+            if previous_reset and resets_at and previous_reset != resets_at:
+                continue
+            # A later observation may identify a window or reset omitted earlier.
+            if (not previous_window and window) or (not previous_reset and resets_at):
+                item.update(window=window or previous_window, resets_at=resets_at or previous_reset)
+                self._dirty_children.add(item["id"])
+            return
+        self.run["items"].append(
+            {
+                "id": self._new_id("usage_limit_warning"),
+                "type": "usage_limit_warning",
+                "provider": provider,
+                "window": window,
+                "resets_at": resets_at,
                 "timestamp": event.get("timestamp"),
                 "events": [copy.deepcopy(event)],
             }

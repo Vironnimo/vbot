@@ -9,7 +9,14 @@ from types import SimpleNamespace
 from typing import Any, override
 
 import pytest
-from claude_agent_sdk import AssistantMessage, TextBlock, ThinkingBlock, ToolUseBlock
+from claude_agent_sdk import (
+    AssistantMessage,
+    RateLimitEvent,
+    RateLimitInfo,
+    TextBlock,
+    ThinkingBlock,
+    ToolUseBlock,
+)
 
 from core.providers import _claude_agent_sessions as sessions_module
 from core.providers._claude_agent_sdk import PendingTools, login_info
@@ -32,6 +39,52 @@ from tests.core.providers.claude_agent_test_support import (
 from tests.core.providers.claude_agent_test_support import (
     native_registry as native_registry,
 )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_step_started_before_auth_rejection_cannot_confirm_login(
+    native_registry: ClaudeAgentSessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered: asyncio.Queue[FakeNative] = asyncio.Queue()
+    observations: list[str] = []
+
+    async def hold_response(
+        native: FakeNative, _blocks: list[dict[str, Any]], *, priority: bool = False
+    ) -> None:
+        entered.put_nowait(native)
+
+    monkeypatch.setattr(FakeNative, "send", hold_response)
+    monkeypatch.setattr(
+        native_registry,
+        "_on_auth_error",
+        lambda verified: observations.append(f"rejected={verified}"),
+    )
+    monkeypatch.setattr(native_registry, "_on_auth_success", lambda: observations.append("ready"))
+    client = adapter(native_registry)
+
+    async def run(session_id: str) -> None:
+        context = client.request_context_kwargs(agent_id="agent", session_id=session_id)
+        await collect(client, MESSAGES, **context)
+
+    async def reject() -> None:
+        with pytest.raises(ProviderAuthError):
+            await run("rejected")
+
+    async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+        late = group.create_task(run("late"))
+        older_native = await entered.get()
+        rejected = group.create_task(reject())
+        failed_native = await entered.get()
+        failed_native.events.put_nowait(ProviderAuthError("Synthetic rejected sign-in"))
+        await rejected
+        await older_native.answer()
+        await late
+        assert observations == ["rejected=True"]
+        next_turn = group.create_task(run("after-rejection"))
+        newer_native = await entered.get()
+        await newer_native.answer()
+        await next_turn
+        assert observations == ["rejected=True", "ready"]
 
 
 @pytest.mark.asyncio
@@ -80,7 +133,8 @@ async def test_tool_calls_wait_for_the_next_masked_request_and_keep_vbot_prompt(
         usage = [part for part in second if part["type"] == "usage"][-1]
         assert usage["input_tokens"] == 12
         assert usage["output_tokens"] == 4
-        assert usage["reported_cost_usd"] == 0
+        assert usage["cost"]["billing_source"] == "subscription_unknown"
+        assert usage["cost"]["amount_usd"] is None
         assert original == MESSAGES
         await client.aclose()
         assert not native.closed
@@ -258,7 +312,7 @@ async def test_new_process_resumes_canonical_history_as_native_turns(
         assert parts[-1] == {"type": "finish", "reason": "stop"}
         [native] = FakeNative.instances
         assert native.restore is not None
-        assert native.sent == [] and native.restore.prompt is None
+        assert native.sent == [([{"type": "text", "text": "Steer"}], False)]
         assert native.restore.transcript == [
             {
                 "role": "user",
@@ -326,7 +380,6 @@ async def test_new_process_resumes_canonical_history_as_native_turns(
                         "is_error": False,
                         "content": [{"type": "text", "text": "again"}],
                     },
-                    {"type": "text", "text": "Steer"},
                 ],
             },
         ]
@@ -505,9 +558,17 @@ def test_sdk_dataclasses_stream_usage_and_terminal_errors_are_normalized(
 @pytest.mark.parametrize(
     "account,expected,status",
     [
-        ({"tokenSource": "oauth", "apiProvider": "firstParty"}, False, "subscription_unconfirmed"),
         (
-            {"tokenSource": "oauth", "subscriptionType": "max", "apiProvider": "firstParty"},
+            {"tokenSource": "CLAUDE_CODE_OAUTH_TOKEN", "apiProvider": "firstParty"},
+            False,
+            "subscription_unconfirmed",
+        ),
+        (
+            {
+                "tokenSource": "CLAUDE_CODE_OAUTH_TOKEN",
+                "subscriptionType": "max",
+                "apiProvider": "firstParty",
+            },
             True,
             "ready",
         ),
@@ -952,10 +1013,18 @@ async def test_api_or_cloud_login_never_sends_a_model_request(
     registry = ClaudeAgentSessions(native_factory=BilledNative)  # type: ignore[arg-type]
     client = adapter(registry)
     try:
-        with pytest.raises(ProviderAuthError):
-            await collect(client, MESSAGES)
+        interrupted = MESSAGES + [
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "tool-1", "name": "echo", "arguments": {}}],
+            },
+            {"role": "tool", "tool_call_id": "tool-1", "content": "masked result"},
+        ]
+        for messages in (MESSAGES, interrupted):
+            with pytest.raises(ProviderAuthError):
+                await collect(client, messages)
         await registry.probe_usage()
-        assert len(FakeNative.instances) == 2
+        assert len(FakeNative.instances) == 3
         assert all(native.sent == [] and native.closed for native in FakeNative.instances)
     finally:
         await registry.aclose()
@@ -1098,10 +1167,23 @@ async def test_concurrent_native_stop_and_cancelled_waiter_finish_one_disconnect
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "num_turns,failed,expected", [(1, False, (12, 40)), (1, True, (12, 40)), (2, False, (10, 1))]
+    "num_turns,failed,overage,estimate,expected_tokens,expected_cost",
+    [
+        (1, False, True, 0.12, (12, 40), ("extra_usage", 0.12, True)),
+        (1, True, None, 0.12, (12, 40), ("subscription_unknown", None, None)),
+        (2, False, True, 0.12, (10, 1), ("extra_usage", None, None)),
+        (1, False, True, 0.0, (12, 40), ("extra_usage", None, None)),
+        (1, False, False, 0.12, (12, 40), ("subscription", 0.0, None)),
+    ],
 )
 async def test_final_usage_completes_one_model_call_without_recounting_prior_tool_steps(
-    native_registry: ClaudeAgentSessions, num_turns: int, failed: bool, expected: tuple[int, int]
+    native_registry: ClaudeAgentSessions,
+    num_turns: int,
+    failed: bool,
+    overage: bool | None,
+    estimate: float,
+    expected_tokens: tuple[int, int],
+    expected_cost: tuple[str, float | None, bool | None],
 ) -> None:
     from claude_agent_sdk import ResultMessage
 
@@ -1110,6 +1192,21 @@ async def test_final_usage_completes_one_model_call_without_recounting_prior_too
         async def answer(self) -> None:
             await self.response(
                 "last", [TextBlock("Done")], {"input_tokens": 10, "output_tokens": 1}, "end_turn"
+            )
+            # The SDK keeps explicit active overage in raw, and exposes
+            # enabled/available overage in its separate typed status.
+            await self.events.put(
+                record(
+                    RateLimitEvent(
+                        rate_limit_info=RateLimitInfo(
+                            status="allowed",
+                            overage_status="allowed",
+                            raw={} if overage is None else {"isUsingOverage": overage},
+                        ),
+                        uuid="limit",
+                        session_id="native",
+                    )
+                )
             )
             await self.events.put(
                 record(
@@ -1120,6 +1217,7 @@ async def test_final_usage_completes_one_model_call_without_recounting_prior_too
                         is_error=failed,
                         num_turns=num_turns,
                         session_id="native",
+                        total_cost_usd=estimate + 0.15 if len(self.sent) > 1 else estimate,
                         usage={"input_tokens": 12, "output_tokens": 40},
                     )
                 )
@@ -1128,16 +1226,168 @@ async def test_final_usage_completes_one_model_call_without_recounting_prior_too
     registry = ClaudeAgentSessions(native_factory=FinalUsageNative)  # type: ignore[arg-type]
     try:
         client = adapter(registry)
+        context = client.request_context_kwargs(
+            agent_id="agent", session_id="session", session_generation_id="one"
+        )
         if failed:
             parts = []
             with pytest.raises(ProviderError):
                 async for part in client.stream(MESSAGES, model_id="opus"):
                     parts.append(part)
         else:
-            parts = await collect(client, MESSAGES)
+            parts = await collect(client, MESSAGES, **context)
             assert parts[-1] == {"type": "finish", "reason": "stop"}
         usage = [part for part in parts if part["type"] == "usage"][-1]
-        assert (usage["input_tokens"], usage["output_tokens"]) == expected
+        cost = usage["cost"]
+        assert (usage["input_tokens"], usage["output_tokens"]) == expected_tokens
+        assert (cost["billing_source"], cost["amount_usd"], cost.get("estimated")) == expected_cost
+        assert "reported_cost_usd" not in usage
+        if cost.get("estimated"):
+            # A second Result can have num_turns=1 even though its total is cumulative.
+            second = await collect(
+                client,
+                MESSAGES
+                + [
+                    {"role": "assistant", "content": "Done"},
+                    {"role": "user", "content": "Continue"},
+                ],
+                **context,
+            )
+            assert len(FakeNative.instances) == 1
+            latest = [part for part in second if part["type"] == "usage"][-1]
+            assert latest["cost"]["billing_source"] == "extra_usage"
+            assert latest["cost"]["estimated"] is True
+            assert latest["cost"]["amount_usd"] == pytest.approx(0.15)
+    finally:
+        await registry.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "boundary,expected",
+    [
+        ("missing", (None, None, 0.15)),
+        ("reset", (None, 0.15, 0.15)),
+        ("new_session", (None, 0.15, 0.15)),
+        ("decreasing", (None, None, 0.15)),
+        ("retry", (None, 0.15, 0.15)),
+        ("interrupted", (None, None, 0.15)),
+        ("tools", (None, 0.15, 0.15)),
+    ],
+)
+async def test_sdk_estimates_require_adjacent_comparable_result_boundaries(
+    native_registry: ClaudeAgentSessions,
+    boundary: str,
+    expected: tuple[float | None, ...],
+) -> None:
+    from claude_agent_sdk.types import ConversationResetMessage
+
+    class CostSequence(FakeNative):
+        @override
+        async def send(self, blocks: list[dict], *, priority: bool = False) -> None:
+            self.sent.append((blocks, priority))
+            if boundary != "tools" or len(self.sent) != 2:
+                await self.answer()
+                return
+            call_id = "tool-cost"
+            future = self.pending.expect(call_id, "echo")
+            await self.response(
+                "parked",
+                [ToolUseBlock(call_id, "mcp__vbot__echo", {"count": 2})],
+                {"input_tokens": 10, "output_tokens": 3},
+                "tool_use",
+            )
+
+            async def answer_after_tool() -> None:
+                await future
+                await self.answer()
+
+            self.waiter = asyncio.create_task(answer_after_tool())
+
+        @override
+        async def answer(self) -> None:
+            count = sum(len(native.sent) for native in self.instances)
+            if boundary == "reset" and count == 2:
+                await self.events.put(record(ConversationResetMessage("new", "reset", "native")))
+            await self.response(
+                "answer",
+                [TextBlock("Done")],
+                {"input_tokens": 10, "output_tokens": 3},
+                "end_turn",
+            )
+            await self.events.put(
+                {
+                    "type": "rate_limit_event",
+                    "rate_limit_info": {"status": "allowed", "isUsingOverage": True},
+                }
+            )
+            # Only the second step exercises each gap. In the interruption case
+            # the registry starts a new process to restore the previous context.
+            session_id = "new-native" if boundary == "new_session" and count >= 2 else "native"
+            total: float | None = (0.12, 0.27, 0.42, 0.57)[count - 1]
+            if count == 2:
+                match boundary:
+                    case "missing":
+                        total = None
+                    case "decreasing":
+                        total = 0.03
+                    case "retry":
+                        await self.events.put(
+                            {"type": "system", "subtype": "api_retry", "error_status": 529}
+                        )
+                    case "interrupted":
+                        await self.events.put(ProviderError("Interrupted", retryable=False))
+                        return
+            await self.events.put(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 1,
+                    "session_id": session_id,
+                    "total_cost_usd": total,
+                }
+            )
+
+    registry = ClaudeAgentSessions(native_factory=CostSequence)  # type: ignore[arg-type]
+    client = adapter(registry)
+    context = client.request_context_kwargs(
+        agent_id="agent", session_id="session", session_generation_id="one"
+    )
+    messages = copy.deepcopy(MESSAGES)
+    tools = TOOLS if boundary == "tools" else []
+    try:
+        for index, amount in enumerate((0.12, *expected), start=1):
+            if boundary == "interrupted" and index == 2:
+                with pytest.raises(ProviderError, match="Interrupted"):
+                    await collect(client, messages, **context)
+                continue
+            parts = await collect(client, messages, tools=tools, **context)
+            if boundary == "tools" and index == 2:
+                assert parts[-1] == {"type": "finish", "reason": "tool_calls"}
+                messages.extend(
+                    [
+                        {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {"id": "tool-cost", "name": "echo", "arguments": {"count": 2}}
+                            ],
+                        },
+                        {"role": "tool", "tool_call_id": "tool-cost", "content": "masked result"},
+                    ]
+                )
+                parts = await collect(client, messages, tools=tools, **context)
+            cost = [part["cost"] for part in parts if part.get("cost")][-1]
+            assert cost["billing_source"] == "extra_usage"
+            if amount is None:
+                assert cost["amount_usd"] is None
+            else:
+                assert cost["estimated"] is True
+                assert cost["amount_usd"] == pytest.approx(amount)
+            messages.extend(
+                [{"role": "assistant", "content": "Done"}, {"role": "user", "content": "More"}]
+            )
+        assert len(FakeNative.instances) == (2 if boundary == "interrupted" else 1)
     finally:
         await registry.aclose()
 
@@ -1181,12 +1431,22 @@ def test_repeated_reasoning_usage_snapshots_cannot_reduce_measured_consumption(
 def test_only_the_latest_rejected_usage_window_supplies_a_limit_reset(latest_status: str) -> None:
     state = StreamState({}, subscription=True)
     for status in ("rejected", latest_status):
-        state.consume(
+        parts = state.consume(
             {
                 "type": "rate_limit_event",
-                "rate_limit_info": {"status": status, "resets_at": 1_792_800_000},
+                "rate_limit_info": {
+                    "status": status,
+                    "rate_limit_type": "seven_day",
+                    "resets_at": 1_792_800_000,
+                },
             }
         )
+    if latest_status == "allowed_warning":
+        [warning] = parts
+        assert warning["type"] == "usage_limit_warning"
+        assert warning["window"] == "seven_day" and warning["resets_at"].endswith("+00:00")
+    else:
+        assert not parts
     # Warnings alone do not end a request, including rejected base allowance
     # when native extra usage permits it. Only a terminal error classifies it.
     with pytest.raises(ProviderUsageLimitError) as failure:

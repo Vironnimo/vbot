@@ -12,7 +12,7 @@ import re
 from collections.abc import Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta, tzinfo
-from typing import Any
+from typing import Any, Literal
 
 from core.utils.errors import ProviderError, VBotError
 from core.utils.retry import MAX_RETRY_AFTER_SECONDS
@@ -41,6 +41,46 @@ class ProviderAuthError(ProviderError):
 
     def __init__(self, message: str = "") -> None:
         super().__init__(message, retryable=False)
+
+
+class ClaudeAgentLoginRequiredError(ProviderAuthError):
+    """The native Claude Code sign-in is missing or was rejected."""
+
+    public_error_kind = "claude_agent_login_required"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Claude Code needs a new sign-in. Run `claude auth login` on the vBot server."
+        )
+
+
+type ClaudeAgentAccessProblem = Literal[
+    "permission_denied", "model_unavailable", "account_on_hold", "billing_error"
+]
+
+_CLAUDE_AGENT_ACCESS_MESSAGES: dict[ClaudeAgentAccessProblem, str] = {
+    "permission_denied": (
+        "Claude Code was denied access. Check your Claude account and organization permissions."
+    ),
+    "model_unavailable": "This Model is unavailable to Claude Code. Choose another Model.",
+    "account_on_hold": (
+        "Your Claude account is on hold. Review your account at https://claude.ai/restricted."
+    ),
+    "billing_error": (
+        "Claude Code could not authorize usage. Check your Claude plan, billing and extra usage."
+    ),
+}
+
+
+class ClaudeAgentAccessError(ProviderError):
+    """A native Claude Code account or Model rejected access after sign-in."""
+
+    failure_class = "rejected"
+
+    def __init__(self, problem: ClaudeAgentAccessProblem) -> None:
+        super().__init__(_CLAUDE_AGENT_ACCESS_MESSAGES[problem], retryable=False)
+        self.public_error_kind = f"claude_agent_{problem}"
+        self.fallback_scope = "route" if problem == "model_unavailable" else "connection"
 
 
 class ProviderRequestTooLargeError(ProviderError):

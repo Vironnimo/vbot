@@ -12,8 +12,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx
 import pytest
 
+from core.utils import process_flags
+from desktop import access as desktop_access
 from desktop import connection as desktop_connection
 from desktop._webview_bridge import DocumentBridge
 from desktop.bridge import BridgeError, DesktopBridge, configure_bridge_logging
@@ -28,6 +31,12 @@ from desktop.wakeword.config import VoiceConfigError
 from desktop.wakeword.contracts import VoiceControlError
 from desktop.wakeword.controller import VoiceController
 from desktop.wakeword.engine import MAX_CUSTOM_WAKEWORD_MODEL_BYTES, WakewordModelError
+from tests.desktop.access_test_support import (
+    LOCAL_TOKEN,
+    FakeAccessServer,
+    build_access,
+    write_local_token,
+)
 
 VOICE_METHODS = {
     "addWakewordModel",
@@ -122,6 +131,7 @@ def test_pywebview_sees_only_the_bridge_methods() -> None:
         "setClipboardText",
         "getClipboardText",
         "openExternalUrl",
+        "startClaudeCodeLogin",
         "getLiveHotkey",
         "setLiveHotkey",
         "getDictation",
@@ -143,6 +153,41 @@ def test_pywebview_sees_only_the_bridge_methods() -> None:
         "setComputerSharing",
         "reloadDesktopExtensions",
     }
+
+
+def test_claude_code_login_is_available_only_to_the_live_page_of_the_local_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = "http://127.0.0.1:8420"
+    page = [origin]
+    permissions = _page_permissions(lambda: page[0])
+    server = FakeAccessServer()
+    server.scripted["/api/rpc"] = [
+        httpx.Response(200, json={"ok": True, "result": {"started": True}})
+    ]
+    data_dir = tmp_path / "data"
+    write_local_token(data_dir, 8420)
+    access = build_access(server, tmp_path, server_data_dir=data_dir)
+    monkeypatch.setattr(desktop_access, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(process_flags, "windows_process_session_id", lambda _pid: 3)
+    bridge, _ = _bridge(permissions=permissions, claude_code_access=access)
+
+    assert bridge.getDesktopCapabilities()["claudeCodeLogin"] is True
+    assert bridge.startClaudeCodeLogin() == {"started": True}
+    assert server.calls("provider.claude_code_login") == [{"desktop_session_id": 3}]
+    assert server.bearers() == [f"Bearer {LOCAL_TOKEN}"]
+
+    with permissions.document(origin, lambda: False):
+        assert bridge.getDesktopCapabilities()["claudeCodeLogin"] is False
+        with pytest.raises(BridgeError, match="^claude_code_login_unavailable$"):
+            bridge.startClaudeCodeLogin()
+
+    page[0] = "https://remote.example.com"
+    permissions.page_loaded()
+    assert bridge.getDesktopCapabilities()["claudeCodeLogin"] is False
+    with pytest.raises(BridgeError, match="^claude_code_login_unavailable$"):
+        bridge.startClaudeCodeLogin()
+    assert len(server.requests) == 1
 
 
 def test_native_bridge_binds_calls_and_replies_to_the_selected_document() -> None:
@@ -336,6 +381,7 @@ def test_capabilities_announce_the_voice_bridge_version_and_optional_services(
         "restart": False,
         "signIn": False,
         "computerSharing": False,
+        "claudeCodeLogin": False,
     }
 
 

@@ -565,6 +565,8 @@ def provider_runtime_for(runtime: Any) -> ProviderRuntime:
     owner._wire_profiles.replace_files(runtime.wire_profile_files())
     if hasattr(runtime, "model_catalog_changed_callbacks"):
         owner._catalog_changed_callbacks = runtime.model_catalog_changed_callbacks
+    if hasattr(runtime, "external_status_changed_callbacks"):
+        owner._external_status_changed_callbacks = runtime.external_status_changed_callbacks
     if hasattr(runtime, "maybe_refresh_local_catalogs"):
         cast(Any, owner).maybe_refresh_local_catalogs = runtime.maybe_refresh_local_catalogs
     if hasattr(runtime, "get_connection_token_extra"):
@@ -659,6 +661,7 @@ class StubRuntime:
         self.extension_reload_count = 0
         self.skill_changed_callbacks: list[Callable[[], None]] = []
         self.model_catalog_changed_callbacks: list[Callable[[], None]] = []
+        self.external_status_changed_callbacks: list[Callable[[], None]] = []
         self.extension_disabled_changes: list[set[str]] = []
         self.chat_loop = build_chat_loop(cast(Any, self))
         self.command_dispatcher = CommandDispatcher(
@@ -755,6 +758,12 @@ class StubRuntime:
     ) -> Callable[[], None]:
         self.model_catalog_changed_callbacks.append(callback)
         return lambda: self.model_catalog_changed_callbacks.remove(callback)
+
+    def add_external_status_changed_callback(
+        self, callback: Callable[[], None]
+    ) -> Callable[[], None]:
+        self.external_status_changed_callbacks.append(callback)
+        return lambda: self.external_status_changed_callbacks.remove(callback)
 
     def start_background(self) -> None:
         pass

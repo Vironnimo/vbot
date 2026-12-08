@@ -35,6 +35,9 @@ RPC_ONLY_FIELDS = {
     "provider.custom_save": {
         "api_key": "Provider credentials are configured through the operator credential surface.",
     },
+    "provider.connection_status": {
+        "recheck_rejected": "Accessors can request an explicit check after a rejected sign-in.",
+    },
     "model.list": {"compact": "Accessor Model pickers use a sparse list projection."},
     "model.refresh_db": {
         "expected_resources_dir": (
@@ -1024,6 +1027,9 @@ SERVICE_EXCLUSIONS = {
     "provider.connect": (
         "Starts an interactive account authentication flow and returns a login "
         "code; use the operator authentication surface."
+    ),
+    "provider.claude_code_login": (
+        "Opens an interactive sign-in console for the installation's local Desktop."
     ),
     "provider.set_key": "Writes global Provider credentials; use the operator credential surface.",
     "provider.unset_key": (

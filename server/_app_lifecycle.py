@@ -34,6 +34,7 @@ from server.events import (
     RESOURCE_KIND_MODELS,
     RESOURCE_KIND_NEW_TOOLS,
     RESOURCE_KIND_PORTALS,
+    RESOURCE_KIND_PROVIDERS,
     RESOURCE_KIND_SKILLS,
     RESOURCE_KIND_TERMINALS,
     ServerEventBus,
@@ -124,6 +125,11 @@ def _initialize_app_state(
     app.state.skill_change_bridge_unsubscribe = _register_skill_change_bridge(app.state)
     app.state.model_catalog_change_bridge_unsubscribe = _register_model_catalog_change_bridge(
         app.state
+    )
+    app.state.external_status_change_bridge_unsubscribe = (
+        app.state.runtime.add_external_status_changed_callback(
+            lambda: publish_resource_changed(app.state, RESOURCE_KIND_PROVIDERS)
+        )
     )
     app.state.terminal_change_bridge_unsubscribe = _register_terminal_change_bridge(app.state)
     app.state.computer_change_bridge_unsubscribe = _register_computer_change_bridge(app.state)
@@ -398,6 +404,13 @@ def _unregister_model_catalog_change_bridge(state: Any) -> None:
     if unsubscribe is not None:
         unsubscribe()
     state.model_catalog_change_bridge_unsubscribe = None
+
+
+def _unregister_external_status_change_bridge(state: Any) -> None:
+    unsubscribe = state.external_status_change_bridge_unsubscribe
+    if unsubscribe is not None:
+        unsubscribe()
+    state.external_status_change_bridge_unsubscribe = None
 
 
 def _register_terminal_change_bridge(state: Any) -> Any:

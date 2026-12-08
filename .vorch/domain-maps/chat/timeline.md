@@ -14,6 +14,8 @@ The active Run owns the projection and a change signal. Snapshot copies are cach
 
 ## Semantic contract
 
+An approaching Provider usage limit appears on the active Run as a `usage_limit_warning` child. Repeated notices for the same window and reset update that row. Reconnecting to an active Run recovers the warning from its snapshot. It has no durable History record.
+
 Run input, error and Steer rows have Run-local ordinals in their keys. Both projections keep distinct entries with repeated public Message ids. Chat identifies each live Message delivery by its first event sequence (`message_sequence`), shared by its Reasoning and Assistant output, or by its Queue item id for a Steer. An emitter supplying neither identifies a redelivery by the complete Message payload. An active snapshot reconciles input and error rows against that Run's corresponding durable row.
 
 On an `assistant_output` child, `finalAnswer: true` marks a settled Assistant message with text, no Tool calls, no interruption and no commentary phase. The live and historical folds use the same message boundary. A streaming prefix can still become Tool commentary and carries no final-answer marker.

@@ -74,11 +74,17 @@ class ProviderError(VBotError):
     exists (the shared HTTP-status classifier sets it; in-band stream errors
     have none). Consumers such as the model-fallback chain use it to recognize
     model-scoped failures (404) without parsing message text.
+
+    ``public_error_kind`` is an optional stable code for Accessors to localize
+    and present recovery actions. ``fallback_scope`` can identify a failure
+    as scoped to a Model route or a Connection when the status is ambiguous.
     """
 
     retryable: bool
     retry_after: float | None = None
     status_code: int | None = None
+    public_error_kind: str | None = None
+    fallback_scope: Literal["route", "connection"] | None = None
     _in_band_request_rejection: bool = False
 
     def __init__(self, message: str = "", retryable: bool = False) -> None:

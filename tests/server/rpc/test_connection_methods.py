@@ -240,14 +240,21 @@ async def test_external_login_enrollment_and_probe_never_manage_the_program_cred
     )
     overrides: dict[str, bool] = {}
     auth: dict[str, Any] = {"connected": False, "status": "missing"}
-    probes: list[tuple[str, str]] = []
+    probes: list[tuple[bool, bool]] = []
     closed: list[tuple[str, str]] = []
 
     probing = asyncio.Event()
     release_probe = asyncio.Event()
 
-    async def refresh(provider_id: str, local_id: str) -> dict[str, Any]:
-        probes.append((provider_id, local_id))
+    async def refresh(
+        provider_id: str,
+        local_id: str,
+        *,
+        status_only: bool = False,
+        recheck_rejected: bool = False,
+    ) -> dict[str, Any]:
+        assert (provider_id, local_id) == ("claude-agent", "subscription")
+        probes.append((status_only, recheck_rejected))
         probing.set()
         await release_probe.wait()
         return dict(auth)
@@ -284,10 +291,10 @@ async def test_external_login_enrollment_and_probe_never_manage_the_program_cred
     assert rejected["code"] == "invalid_request"
     assert not overrides and not probes
 
-    async def probe_while_listing(method: str) -> JsonObject:
+    async def probe_while_listing(method: str, **params: Any) -> JsonObject:
         probing.clear()
         release_probe.clear()
-        request = asyncio.create_task(rpc_result(state, method, **target))
+        request = asyncio.create_task(rpc_result(state, method, **target, **params))
         try:
             await asyncio.wait_for(probing.wait(), 2)
             listed = await asyncio.wait_for(rpc_result(state, "connection.list"), 2)
@@ -301,10 +308,18 @@ async def test_external_login_enrollment_and_probe_never_manage_the_program_cred
     assert result["enabled"] and not result["connected"]
     assert result["setup_command"] == "claude auth login"
     assert overrides == {"claude-agent:subscription": True}
-    auth.update(connected=True, status="connected")
+    auth.update(connected=True, status="ready", login_expires_at="2026-12-10T12:00:00Z")
     status = await probe_while_listing("provider.connection_status")
     assert status["connected"] and not status["flow_active"]
-    assert len(probes) == 2
+    assert status["login_expires_at"] == auth["login_expires_at"]
+    assert probes == [(False, False), (True, False)]
+    auth.update(status="login_unverified")
+    manual = await probe_while_listing("provider.connection_status", recheck_rejected=True)
+    assert manual["status"] == "login_unverified" and probes[-1] == (True, True)
+    result = await probe_while_listing("provider.connect")
+    assert result["status"] == "login_unverified" and probes[-1] == (False, True)
+    invalid = await rpc_error(state, "provider.connection_status", **target, recheck_rejected="yes")
+    assert invalid["code"] == "invalid_request"
     # A native status check may finish after disconnect. Its old result no longer applies.
     probing.clear()
     release_probe.clear()
@@ -321,8 +336,8 @@ async def test_external_login_enrollment_and_probe_never_manage_the_program_cred
     listing = await rpc_result(state, "connection.list")
     assert listing["connections"][0]["added"]
     assert not listing["connections"][0]["usable"]
-    await rpc_result(state, "provider.connection_status", **target)
-    assert len(probes) == 3  # Disabled connections do not start native probes.
+    await rpc_result(state, "provider.connection_status", **target, recheck_rejected=True)
+    assert len(probes) == 5  # Disabled connections do not start native probes.
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@
 import ctypes
 import os
 import subprocess
+import sys
 from functools import cache
 from typing import Any, cast
 
@@ -11,6 +12,60 @@ _JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000
 _JOB_OBJECT_BASIC_LIMIT_INFORMATION_CLASS = 2
 _JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS = 3
 _ERROR_MORE_DATA = 234
+_UOI_FLAGS = 1
+_WSF_VISIBLE = 1
+
+
+def windows_process_session_id(pid: int) -> int | None:
+    """Return a Windows Terminal Services session id, if the process can be queried."""
+    if sys.platform != "win32" or not 0 < pid <= 0xFFFFFFFF:
+        return None
+
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    query = kernel32.ProcessIdToSessionId
+    query.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    query.restype = wintypes.BOOL
+    session = wintypes.DWORD()
+    return int(session.value) if query(pid, ctypes.byref(session)) else None
+
+
+def windows_has_visible_window_station() -> bool:
+    """Whether the current process can open windows in its Windows session."""
+    if sys.platform != "win32":
+        return False
+
+    from ctypes import wintypes
+
+    class UserObjectFlags(ctypes.Structure):
+        _fields_ = [
+            ("inherit", wintypes.BOOL),
+            ("reserved", wintypes.BOOL),
+            ("flags", wintypes.DWORD),
+        ]
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    station = user32.GetProcessWindowStation
+    station.argtypes = []
+    station.restype = wintypes.HANDLE
+    get_info = user32.GetUserObjectInformationW
+    get_info.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+    ]
+    get_info.restype = wintypes.BOOL
+    flags = UserObjectFlags()
+    needed = wintypes.DWORD()
+    return bool(
+        get_info(
+            station(), _UOI_FLAGS, ctypes.byref(flags), ctypes.sizeof(flags), ctypes.byref(needed)
+        )
+        and flags.flags & _WSF_VISIBLE
+    )
 
 
 def subprocess_creation_flags(
