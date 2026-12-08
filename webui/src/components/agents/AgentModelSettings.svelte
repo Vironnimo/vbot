@@ -1,8 +1,8 @@
 <script>
   // An Agent's Model card (webui/design.md -> Configuration page design
   // requirement, rule 4): the Model picker and the Thinking effort segments
-  // on one line, a note when a Model change moves the effort, and a summary
-  // strip of the fallback chain and sampling whose Edit opens them. It edits
+  // on one line, a note when a Model change moves the effort, and a disclosure
+  // for fallback Models and sampling. It edits
   // the bound Agent form values (`createAgentFormValues`), and an empty field
   // shows what it inherits (`inheritSource`/`inheritDisplayValue` read the
   // Agent's `effective` block). An Agent's page, the Librarian's Settings
