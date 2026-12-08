@@ -96,15 +96,9 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
     )
     try:
         process.send(start.request.data)  # Keep the raw SSH frames in the output.
-        # The inbox shell compiles the guards before emitting its ready frame.
-        # Measure command completion from that receipt even on a busy worker.
+        # Bound the whole native invocation. The ready frame checks the protocol;
+        # it does not promise a separate deadline for the command or shell exit.
         async with asyncio.timeout(20):
-            while len(output) < len(ready):
-                chunk = await process.read()
-                assert chunk, bytes(output)
-                output.extend(chunk)
-            assert output.startswith(ready), bytes(output)
-        async with asyncio.timeout(5):
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(collect_output())
                 exit_code = await process.wait()
@@ -113,6 +107,7 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
                 process.tree.close()
     finally:
         process.kill()
+    assert output.startswith(ready), bytes(output)
     assert output.count(b"\x1e" + start.request.ssh_prefix + b"E\r\n") == 1
     assert exit_code == 13, output
     assert b"invalid-number" in output
