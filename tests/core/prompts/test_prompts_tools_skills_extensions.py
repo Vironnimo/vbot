@@ -585,7 +585,10 @@ def test_on_demand_tools_are_listed_in_their_block_instead_of_the_tool_list(
         "zip",
     ]
     assert "## Tools Loaded on Demand\n\n" in live
-    assert "in one call.\n\n- fetch: Fetch a page.\n- zip: Pack files." in live
+    assert (
+        "\n\n- fetch: Fetch a page.\n- zip: Pack files."
+        in live.split("## Tools Loaded on Demand")[1]
+    )
     # The Tool list block shows only what the Tool list keeps; Tool blocks still render.
     assert "- read: Read a file." in live
     assert "Keeps modes" not in live

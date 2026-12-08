@@ -984,7 +984,6 @@ def _build_request(values: Mapping[str, Any]) -> RequestRules:
             "allowed_parameters",
             "tool_schema",
             "tool_call_ids",
-            "on_demand_tools",
             "fast_mode",
             "prompt_cache",
         )

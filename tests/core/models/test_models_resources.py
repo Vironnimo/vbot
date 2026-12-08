@@ -550,21 +550,6 @@ def test_openai_reasoning_models_load_connection_specific_limits(
     assert alias.connections == ("api-key",)
 
 
-@pytest.mark.parametrize("connection_id", ["subscription", "api-key"])
-def test_openai_routes_serve_no_on_demand_tools(
-    registry: ModelRegistry, connection_id: str
-) -> None:
-    """OpenAI Models call only listed Tools, so every Tool stays in the request's list.
-
-    GPT-6.1 Sol through Codex kept calling other Tools instead of a loaded one
-    (2026-10-19). The rule is the Provider's default, for every protocol.
-    """
-
-    wire = _wire_profile(registry, "openai", "gpt-6.1-sol", connection_id)
-
-    assert wire.request.on_demand_tools is False
-
-
 def test_gpt6_astra_profile_loads(registry: ModelRegistry) -> None:
     gpt = registry.get("openai", "gpt-6-astra")
 

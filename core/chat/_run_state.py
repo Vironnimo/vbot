@@ -467,10 +467,6 @@ class _ModelTarget:
     max_image_bytes: int | None = None
     # Configured or learned image-count limit of one request on this route, if known.
     max_request_images: int | None = None
-    # Whether the route's Models call Tools outside the request's Tool list (the
-    # Adapter's ``on_demand_tools``); false adds the transport Tools on the primary
-    # route and lists every Tool on a fallback whose epoch has no proxy.
-    on_demand_tools: bool = True
     # The Model's family from the Model catalog ("" when unknown); on the primary
     # route it decides the file edit Tools a new Tool pin offers.
     model_family: str = ""
@@ -561,8 +557,12 @@ class _RunExecutionContext:
         return self.primary_target.direct_inputs
 
     def fallback_lists_all_tools(self, target: _ModelTarget) -> bool:
-        """Return whether *target* is a fallback whose Model calls only listed Tools."""
-        return target is not self.primary_target and not target.on_demand_tools
+        """Return whether *target* is a fallback route.
+
+        A fallback lists every Tool the Model may call when its prompt epoch
+        has no ``call_tool``, so its Model never needs an unlisted call.
+        """
+        return target is not self.primary_target
 
 
 class _HistoryWrite(Protocol):
@@ -913,7 +913,6 @@ class RequestBuildInputs:
     tool_route_input_modalities: frozenset[str] | None = None
     tool_route_wire_media_types: frozenset[str] | None = None
     tool_route_model_family: str | None = None
-    tool_route_on_demand_tools: bool = True
     # The configured Model's description stays with its name on fallback requests.
     model_direct_inputs: str = ""
     # Pinned prompt-epoch state; replaced wholesale by a Compaction refresh.
@@ -979,7 +978,6 @@ class RequestBuildInputs:
             tool_route_input_modalities=context.primary_target.input_modalities,
             tool_route_wire_media_types=context.primary_target.wire_media_types,
             tool_route_model_family=context.primary_target.model_family,
-            tool_route_on_demand_tools=context.primary_target.on_demand_tools,
             agent_body=context.agent_body,
             project_context=context.project_prompt_context,
             working_project_context=context.working_project_context,

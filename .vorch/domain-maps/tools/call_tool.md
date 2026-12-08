@@ -1,18 +1,23 @@
 # call_tool
 
-The fixed transport Tool for Models that call only names in their request's
-Tool list. `core/tools/call_tool.py` owns its definition and delegates to the
-existing `ToolContext.call_tool`; Chat owns route selection, the prompt epoch,
+The fixed transport Tool through which every Agent calls a Tool its request's
+Tool list does not show: an On-demand Tool it loaded, or a Tool enabled during
+the Session. Many Models call only names in their Tool list, so no route relies
+on unlisted native calls. `core/tools/call_tool.py` owns its definition and
+delegates to the existing `ToolContext.call_tool`; Chat owns the prompt epoch,
 child dispatch and persistence (`chat/request-building.md`, `tools/registry-dispatch.md`).
 
 ## Contract
 
-- Internal, catalog-hidden and never on demand. A route with native
-  `request.on_demand_tools: false` pins `load_tools` and `call_tool` from the
-  first request, including when no normal Tool is selected yet. Tool access
+- Internal, catalog-hidden and never on demand. Every Agent whose Tool access
+  is not exact pins `call_tool` from the first request of each epoch, including
+  when no normal Tool is selected yet or nothing is on demand, so a Tool enabled
+  later needs no change to `tools[]`; `load_tools` is pinned only while a Tool
+  is left out to load (`chat/request-building.md` -> Prompt epoch). Tool access
   `none` offers neither. App chat profiles with exact Tool selection list
-  their eligible Tools directly on every route. The Agent's Tool loading choice and always-loaded
-  selection still decide which target definitions are listed directly.
+  their eligible Tools directly and get no `call_tool`. The Agent's Tool loading
+  choice and always-loaded selection still decide which target definitions are
+  listed directly.
 - A Model call whose arguments contained an unpaired Unicode surrogate is refused before forwarding, so replacement characters from Session history cannot enter the target call.
 - `name` and object `arguments` identify one target call. Only `name` is
   required: `arguments` may be omitted, and `null` or `""` count as omitted.
@@ -43,8 +48,8 @@ child dispatch and persistence (`chat/request-building.md`, `tools/registry-disp
 - The Run timeline shows one row per reached target, marked `proxied`; the parent row remains only for a call that reached no target (`chat/timeline.md`).
 - A load routed through the proxy records definitions only with the visible
   successful outer Result. Ordinary Python loads remain unannounced to the Model.
-- Proxy mode stays with its epoch across route changes. A listed-only primary
-  route gives an epoch without it `call_tool` and `load_tools` through Tool-change
+- An epoch whose pin lacks `call_tool` (a Session older than the proxy as the
+  only transport) gets it, and `load_tools` where needed, through Tool-change
   notes once a Tool exists that the pin does not list; a fully listed epoch keeps
   its `tools[]` until then (`chat/request-building.md` -> Fixed proxy transport).
   Target additions never expand a proxy epoch's `tools[]`.
@@ -55,10 +60,10 @@ The fixed definition replaces listing every target.
 
 | Text | Reason |
 |---|---|
-| `Call an available Tool using its name and arguments.` | States the actual operation without requiring a program or another loader call. |
-| `Use this for Tools loaded with load_tools or announced in this Session.` | Covers both on-demand definitions and a Session Grant such as update_goal arriving after creation. |
+| `Call a Tool your Tool list does not show, such as one whose definition you loaded or one enabled during this Session.` | States when the proxy is the way: on-demand definitions and a Session Grant such as update_goal arriving after creation. Names no `load_tools`, because Agents without On-demand Tools also have `call_tool`. Replaces `Call an available Tool using its name and arguments. Use this for Tools loaded with load_tools or announced in this Session.` (2026-12-08). |
+| `Call Tools in your Tool list directly.` | Keeps Agents from routing listed Tools through the proxy, which adds a wrapper to every call. |
 | `The Tool name from its definition.` | Names the source of a valid target rather than inviting invented operations. |
-| `Arguments from the target Tool's definition. Omit when none are needed.` | The Agent follows the target schema and can also call a Tool whose defaults cover all its parameters. |
+| `The target Tool's parameter values, as its definition describes them. Omit when it needs none.` | The Agent follows the target schema and can also call a Tool whose defaults cover all its parameters; "parameter values" matches the wording of the load_tools result and the Tool-change notes. |
 | `<field> has different values inside and beside arguments. Send the intended value once, inside arguments.` | The two payload values disagree. The message identifies the parameter without exposing the payload. |
 | `Provide one JSON argument object.` / `Provide one call with name and arguments.` | Invalid JSON text or excessive wrapping needs a fresh call carrying one target. |
 | `Nothing was run.` | A refused nested proxy or missing Run causes no target effects. |

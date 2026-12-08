@@ -152,10 +152,8 @@ def _skill_runtime(
     responses: list[dict[str, Any]],
     resolve_skills: Any,
     allowed_tools: list[str],
-    *,
-    on_demand_tools: bool = True,
 ) -> tuple[Any, StubAdapter]:
-    adapter = StubAdapter(responses, on_demand_tools=on_demand_tools)
+    adapter = StubAdapter(responses)
     agent = StubAgent(
         id="coder", model="openai/gpt-5.2", allowed_tools=allowed_tools, allowed_skills=[]
     )
@@ -246,7 +244,6 @@ async def test_project_tool_grants_project_skill_in_current_run_without_prompt_c
         [*responses, {"content": "Done", "tool_calls": None}],
         resolve_skills,
         ["project", "skill", "program", "probe"],
-        on_demand_tools=route != "proxy",
     )
     runtime.chat_sessions.create("coder", session_id="s1")
 

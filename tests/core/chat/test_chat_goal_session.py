@@ -99,7 +99,7 @@ async def test_goal_command_grants_update_goal_in_its_first_run(
         },
         {"content": "Finished", "tool_calls": None},
     ]
-    adapter = StubAdapter(responses, on_demand_tools=not proxy)
+    adapter = StubAdapter(responses)
     runtime: Any = StubRuntime(
         data_dir=tmp_path,
         agent=StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=[]),
@@ -132,7 +132,7 @@ async def test_goal_command_grants_update_goal_in_its_first_run(
         first = {t["name"] for t in adapter.requests[0]["kwargs"]["tools"]}
         assert "update_goal" in first
         if proxy:
-            assert "call_tool" in first and "load_tools" in first
+            assert "call_tool" in first
             assert all(
                 request["kwargs"]["tools"] == adapter.requests[0]["kwargs"]["tools"]
                 for request in adapter.requests
@@ -163,7 +163,6 @@ async def test_goal_command_grants_update_goal_in_an_existing_proxy_epoch(
             },
             {"content": "Finished"},
         ],
-        on_demand_tools=False,
     )
     runtime: Any = StubRuntime(
         data_dir=tmp_path,
@@ -195,7 +194,7 @@ async def test_goal_command_grants_update_goal_in_an_existing_proxy_epoch(
         goal = await goals.goal(session.address)
         assert goal is not None and goal["status"] == "complete"
         fixed = adapter.requests[0]["kwargs"]["tools"]
-        assert {definition["name"] for definition in fixed} == {"load_tools", "call_tool"}
+        assert {definition["name"] for definition in fixed} == {"call_tool"}
         assert all(request["kwargs"]["tools"] == fixed for request in adapter.requests)
         assert "update_goal" in str(adapter.requests[1]["messages"])
     finally:
