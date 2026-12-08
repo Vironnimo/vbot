@@ -14,7 +14,7 @@ import pytest
 from core.activity import SessionActivity
 from core.chat.errors import ChatError, QueueItemSteeringError
 from core.chat.messages import ChatMessage, ReplySurface
-from core.chat.session_peers import SessionPeers
+from core.chat.session_peers import PeerReplyForwarding, SessionPeers
 from core.computers.ssh import SshDirectory
 from core.database.errors import DatabaseUnavailableError
 from core.projects import AgentOverrides, ProjectStore
@@ -22,7 +22,7 @@ from core.runs import ChatRunManager, RunAdmission, RunCancelledError, RunKind
 from core.sessions import ChatSession
 from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
 from core.tools import ToolRegistry
-from core.tools.session import register_session_tool
+from core.tools.message_session import register_message_session_tool
 from core.utils.ssh_authority import ssh_work_scope
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
@@ -53,13 +53,14 @@ class HeldFirstAdapter(StubAdapter):
 
 
 @asynccontextmanager
-async def _harness(data_dir, adapter):
+async def _harness(data_dir, adapter, *, peer_message_committed=None):
     runtime: Any = StubRuntime(
         data_dir=data_dir,
         agent=StubAgent(id="coder", model="openai/gpt-5.2"),
         adapter=adapter,
         projects=StubProjects({"shared": StubProject("shared", str(data_dir), [])}),
     )
+    runtime.peer_message_committed = peer_message_committed
     # Production Runtime supplies the same withdrawal hook. Keep the standard
     # lightweight resolver/provider fixtures with real persistence and scheduling.
     runtime.chat_runs = ChatRunManager(
@@ -779,21 +780,7 @@ async def test_queue_removal_cancellation_respects_mutation_admission(tmp_path, 
 def _peer_sessions(runtime, directory):
     sessions = runtime.chat_sessions
     source = sessions.create("coder", session_id="source", working_project_id="shared")
-    target = sessions.create(
-        "coder",
-        session_id="target",
-        working_project_id="shared",
-        metadata={
-            "is_subagent_session": True,
-            "subagent_parent": {
-                "id": "sub_target",
-                "agent_id": "coder",
-                "session_id": "source",
-                "project_id": None,
-            },
-            "subagent_reply_target": "parent",
-        },
-    )
+    target = sessions.create("coder", session_id="target", working_project_id=None)
     return source, target
 
 
@@ -804,7 +791,6 @@ async def _peer_submit(loop, source, target, content, *, input_id="peer", **over
         "expected_source_generation_id": source.generation_id,
         "target": target.address,
         "expected_generation_id": target.generation_id,
-        "expected_working_project_id": "shared",
         "content": content,
         "input_id": input_id,
         "request_hash": f"peer-{input_id}-{content}",
@@ -815,7 +801,7 @@ async def _peer_submit(loop, source, target, content, *, input_id="peer", **over
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("busy", [False, True])
-async def test_peer_input_is_attributed_and_keeps_the_recipient_context(
+async def test_peer_input_is_attributed_and_its_answer_returns_to_the_sender(
     tmp_path, monkeypatch, busy
 ):
     from core.chat import _queued_input, _run_execution
@@ -828,16 +814,27 @@ async def test_peer_input_is_attributed_and_keeps_the_recipient_context(
     monkeypatch.setattr(_queued_input, "activate_input_skills", activate)
     monkeypatch.setattr(_run_execution, "activate_input_skills", activate)
     adapter = HeldFirstAdapter()
-    async with _harness(tmp_path, adapter) as (runtime, loop):
+    forwarded = []
+    delivered = asyncio.Event()
+
+    def submit_completion(address, **delivery):
+        forwarded.append((address, delivery))
+        delivered.set()
+        done = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        return done
+
+    async with _harness(
+        tmp_path,
+        adapter,
+        peer_message_committed=lambda run, sender: replies.peer_message_committed(run, sender),
+    ) as (runtime, loop):
         source, target = _peer_sessions(runtime, tmp_path)
         active = await runtime.chat_runs.start(
             target.address,
-            loop.run_executor(
-                "delegated task", parent_agent_input=True, reply_surface=ReplySurface.webui()
-            ),
+            loop.run_executor("own task", reply_surface=ReplySurface.webui()),
             admission=RunAdmission(
-                run_kind=RunKind.SUBAGENT,
-                working_project_id="shared",
+                run_kind=RunKind.USER,
                 expected_session_generation_id=target.generation_id,
             ),
         )
@@ -852,10 +849,13 @@ async def test_peer_input_is_attributed_and_keeps_the_recipient_context(
         peers = SessionPeers(
             runtime.chat_sessions, cast(SessionActivity, PeerActivity()), runtime.chat_runs
         )
+        replies = PeerReplyForwarding(
+            runtime.chat_sessions, submit_completion, peers.address_of, peers.reference
+        )
         registry = ToolRegistry()
-        register_session_tool(registry, peers, loop)
+        register_message_session_tool(registry, peers, loop)
         context = make_context(
-            "session",
+            "message_session",
             agent_id=source.address.agent_id,
             session_id=source.id,
             session_generation_id=source.generation_id,
@@ -901,10 +901,6 @@ async def test_peer_input_is_attributed_and_keeps_the_recipient_context(
         ]
         assert len(peers) == 1 and peers[0].content == content
         assert peers[0].sender.id == source_ref
-        assert (
-            runtime.chat_sessions.metadata_value(target.address, "subagent_reply_target")
-            == "parent"
-        )
         assert activated == []
         assert (
             len(
@@ -927,6 +923,12 @@ async def test_peer_input_is_attributed_and_keeps_the_recipient_context(
         assert json.loads(wire_peer.splitlines()[-1])["content"] == content
         assert "<system-reminder>" not in wire_peer
         assert len(adapter.requests) == 2
+        # Busy or woken, the recipient's final answer goes back to the sender once.
+        await asyncio.wait_for(delivered.wait(), 2)
+        [(address, delivery)] = forwarded
+        assert address == source.address
+        assert delivery["expected_session_generation_id"] == source.generation_id
+        assert "next answer" in delivery["body"] and target_ref in delivery["body"]
 
 
 @pytest.mark.asyncio
@@ -962,14 +964,13 @@ async def test_peer_input_recovers_once_with_its_source_and_run_kind(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalid", ["source_generation", "target_generation", "project"])
-async def test_peer_acceptance_rechecks_project_and_both_generations(tmp_path, invalid):
+@pytest.mark.parametrize("invalid", ["source_generation", "target_generation"])
+async def test_peer_acceptance_rechecks_both_generations(tmp_path, invalid):
     async with _harness(tmp_path, StubAdapter([])) as (runtime, loop):
         source, target = _peer_sessions(runtime, tmp_path)
         override = {
             "source_generation": {"expected_source_generation_id": "stale"},
             "target_generation": {"expected_generation_id": "stale"},
-            "project": {"expected_working_project_id": "foreign"},
         }[invalid]
         with pytest.raises((SessionNotFoundError, ChatError)):
             await _peer_submit(loop, source, target, "refused", **override)

@@ -1,4 +1,4 @@
-"""Project-scoped peer discovery and observation over Sessions and Runs."""
+"""Peer discovery and observation over every reachable Session and its Runs."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from core.agents import LIBRARIAN_AGENT_ID, LIVE_BACKEND_AGENT_ID, LIVE_VOICE_AGENT_ID
+from core.chat._peer_replies import PeerReplyForwarding as PeerReplyForwarding
 from core.runs import MODEL_STEP_USAGE_EVENT, USER_MESSAGE_EVENT, Run
 from core.sessions import (
     SessionAddress,
@@ -23,7 +24,6 @@ from core.sessions import (
     SessionProjectGrouping,
 )
 from core.sessions.errors import SessionNotFoundError
-from core.subagents.links import ancestors, descendants
 
 if TYPE_CHECKING:
     from core.activity import SessionActivity
@@ -33,7 +33,10 @@ if TYPE_CHECKING:
 
 JsonObject = dict[str, Any]
 _BUILTINS = (LIBRARIAN_AGENT_ID, LIVE_BACKEND_AGENT_ID, LIVE_VOICE_AGENT_ID)
-_FILTERS = SessionListFilters(include_memory_reflections=False, include_skill_reflections=False)
+# Sub-Agent Sessions answer their Parent; a peer message would bypass it.
+_FILTERS = SessionListFilters(
+    include_subagents=False, include_memory_reflections=False, include_skill_reflections=False
+)
 _MAX_SCAN = 1000
 
 
@@ -52,7 +55,7 @@ class SessionPeer:
     generation_id: str
     id: str
     title: str
-    working_project_id: str
+    working_project_id: str | None
 
 
 class SessionPeers:
@@ -78,6 +81,10 @@ class SessionPeers:
             ],
         )
 
+    def address_of(self, id: str) -> tuple[SessionAddress, str]:
+        """Return the address and generation a reference names, without checking either."""
+        return self._decode_reference(id)
+
     async def own(self, context: ToolContext) -> SessionPeer:
         address = _caller(context)
         return await self.sessions.run_async(
@@ -101,38 +108,13 @@ class SessionPeers:
             raise _unavailable()
         return SessionAddress(value[1], value[2], value[3]), value[4]
 
-    def _scope(self, context: ToolContext) -> str:
-        project = context.working_project_id
-        if not project:
-            raise SessionPeerError(
-                "project_required",
-                "This Session has no Working Project. "
-                "Start a Session in a Project to contact its Sessions.",
-            )
+    def _check_caller(self, context: ToolContext) -> None:
         try:
             binding = self.sessions.working_project(_caller(context))
         except SessionNotFoundError as error:
             raise _caller_unavailable() from error
-        if (
-            binding.archived
-            or binding.project_id != project
-            or binding.generation_id != context.session_generation_id
-        ):
+        if binding.archived or binding.generation_id != context.session_generation_id:
             raise _caller_unavailable()
-        return project
-
-    def _readable(self, context: ToolContext, address: SessionAddress) -> bool:
-        if not context.permissions.restricted:
-            return True
-        caller = _caller(context)
-        if (address.project_id, address.agent_id) != (caller.project_id, caller.agent_id):
-            return False
-        if not any(layer.source != "agent" for layer in context.permissions.layers):
-            return True
-        chain = ancestors(self.sessions, caller, strict=True)
-        root = chain[-1] if chain else caller
-        members = {root, *(link.session for link in descendants(self.sessions, root, strict=True))}
-        return address in members
 
     def _peer(
         self,
@@ -141,18 +123,12 @@ class SessionPeers:
         generation: str | None,
         own: bool,
     ) -> SessionPeer:
-        project = self._scope(context)
+        self._check_caller(context)
         if not own and address == _caller(context):
             raise SessionPeerError(
                 "current_session",
                 "This is your Session. Use its existing conversation; "
                 "use list to find another Session.",
-            )
-        if not self._readable(context, address):
-            raise SessionPeerError(
-                "permission_denied",
-                "Your Permission Rules do not allow reading this Session. "
-                "Use list to find Sessions you can access.",
             )
         if address.project_id is None and address.agent_id in _BUILTINS:
             raise _unavailable()
@@ -164,7 +140,7 @@ class SessionPeers:
         if version is None or generation is not None and version[0] != generation:
             raise _unavailable()
         summary = self.sessions.summary(address)
-        if summary is None or summary.get("working_project_id") != project:
+        if summary is None or not own and summary.get("is_subagent_session"):
             raise _unavailable()
         try:
             binding = self.sessions.working_project(address)
@@ -173,7 +149,6 @@ class SessionPeers:
         if (
             binding.archived
             or binding.generation_id != version[0]
-            or binding.project_id != project
             or self.sessions.temporary_binding(address) is not None
         ):
             raise _unavailable()
@@ -187,13 +162,18 @@ class SessionPeers:
             title=str(summary.get("title") or summary.get("auto_title") or "Untitled Session")[
                 :200
             ],
-            working_project_id=project,
+            working_project_id=binding.project_id,
         )
 
     async def list(
-        self, context: ToolContext, *, cursor: str | None = None, limit: int = 10
+        self,
+        context: ToolContext,
+        *,
+        cursor: str | None = None,
+        limit: int = 15,
+        project: str | None = None,
     ) -> JsonObject:
-        project = await self.sessions.run_async(self._scope, context)
+        await self.sessions.run_async(self._check_caller, context)
         state = self._list_cursor(cursor, project)
         # Activity owns the complete non-idle set, so old but still working
         # Sessions precede recent idle Sessions even beyond the first DB page.
@@ -212,25 +192,35 @@ class SessionPeers:
                 if after is not None and _address_key(address) <= tuple(after):
                     continue
                 state["after"] = list(_address_key(address))
-                row = await self._list_item(context, address)
+                row = await self._list_item(context, address, project)
                 if row is not None:
                     items.append(row)
                     if len(items) == limit:
                         return self._listed(items, project, state)
             state = {"project": project, "phase": "idle"}
-        grouping = SessionProjectGrouping((project,), _BUILTINS)
+        grouping = SessionProjectGrouping((project,), _BUILTINS) if project else None
         scanned = 0
         while len(items) < limit and scanned < _MAX_SCAN:
             raw_cursor = state.get("after")
             db_cursor = SessionListCursor(*raw_cursor) if raw_cursor else None
-            page = await self.sessions.run_async(
-                self.sessions.list_project_page,
-                grouping,
-                project,
-                limit=min(50, _MAX_SCAN - scanned),
-                cursor=db_cursor,
-                filters=_FILTERS,
-            )
+            page_limit = min(50, _MAX_SCAN - scanned)
+            if grouping is not None:
+                page = await self.sessions.run_async(
+                    self.sessions.list_project_page,
+                    grouping,
+                    project,
+                    limit=page_limit,
+                    cursor=db_cursor,
+                    filters=_FILTERS,
+                )
+            else:
+                page = await self.sessions.run_async(
+                    self.sessions.list_summaries_page,
+                    None,
+                    limit=page_limit,
+                    cursor=db_cursor,
+                    filters=_FILTERS,
+                )
             if not page.sessions:
                 return self._listed(items, project, None)
             for index, summary in enumerate(page.sessions):
@@ -243,7 +233,7 @@ class SessionPeers:
                     address.session_id,
                 ]
                 if address not in active_set:
-                    row = await self._list_item(context, address)
+                    row = await self._list_item(context, address, project)
                     if row is not None:
                         items.append(row)
                 if len(items) == limit:
@@ -253,9 +243,13 @@ class SessionPeers:
                 return self._listed(items, project, None)
         return self._listed(items, project, state)
 
-    async def _list_item(self, context: ToolContext, address: SessionAddress) -> JsonObject | None:
+    async def _list_item(
+        self, context: ToolContext, address: SessionAddress, project: str | None
+    ) -> JsonObject | None:
         try:
             peer = await self.sessions.run_async(self._peer, context, address, None, False)
+            if project and peer.working_project_id != project:
+                return None
             page = await self._page(peer, limit=1, max_text_chars=300, include_peer_messages=False)
             result = self._identity(peer)
             result["cursor"] = self._cursor(peer, page)
@@ -269,21 +263,22 @@ class SessionPeers:
             return None
 
     def _listed(
-        self, items: builtins.list[JsonObject], project: str, state: JsonObject | None
+        self, items: builtins.list[JsonObject], project: str | None, state: JsonObject | None
     ) -> JsonObject:
-        result: JsonObject = {"project": project, "items": items}
+        result: JsonObject = {"items": items}
         if state is not None:
             result["next_cursor"] = _encode("sessions", state)
         if not items:
+            scope = f" in Project {project}" if project else ""
             result["content"] = (
-                "No other accessible Sessions were found on this page. "
+                f"No other reachable Sessions{scope} were found on this page. "
                 "Pass next_cursor to continue."
                 if state is not None
-                else "No more accessible Sessions were found on this page."
+                else f"No other reachable Sessions{scope} were found."
             )
         return result
 
-    def _list_cursor(self, cursor: str | None, project: str) -> JsonObject:
+    def _list_cursor(self, cursor: str | None, project: str | None) -> JsonObject:
         if cursor is None:
             return {"project": project, "phase": "active"}
         value = _decode(cursor, "sessions")
@@ -299,7 +294,7 @@ class SessionPeers:
             not isinstance(after, list)
             or len(after) != size
             or not all(
-                isinstance(part, str) or value["phase"] == "idle" and index == 1 and part is None
+                isinstance(part, str) or index == 1 and part is None
                 for index, part in enumerate(after)
             )
         ):
@@ -342,12 +337,15 @@ class SessionPeers:
             is not None
         ):
             state = "working"
-        return {
+        identity: JsonObject = {
             "id": peer.id,
             "agent_id": peer.address.agent_id,
             "title": peer.title,
             "activity": state,
         }
+        if peer.working_project_id:
+            identity["project"] = peer.working_project_id
+        return identity
 
     async def _page(self, peer: SessionPeer, **kwargs: Any) -> SessionConversationPage:
         try:
@@ -603,22 +601,20 @@ def _not_a_reference(value: object) -> SessionPeerError:
     shown = value if isinstance(value, str) and len(value) <= 80 else f"{str(value)[:80]}..."
     return SessionPeerError(
         "invalid_session_reference",
-        f'id "{shown}" is not a Session reference from list. This Tool reaches only Sessions '
-        "in your Working Project, by the id list returns for them.",
+        f'id "{shown}" is not a Session reference from list. This Tool reaches other '
+        "Sessions only by the id list returns for them.",
     )
 
 
 def _unavailable() -> SessionPeerError:
     return SessionPeerError(
         "session_unavailable",
-        "This Session is no longer reachable in your Working Project. "
-        "Use list to find an available Session.",
+        "This Session is no longer reachable. Use list to find an available Session.",
     )
 
 
 def _caller_unavailable() -> SessionPeerError:
     return SessionPeerError(
         "session_unavailable",
-        "Your Session or its Working Project is no longer current. "
-        "Continue in a current Session in the intended Project.",
+        "Your Session is no longer current. Continue in a current Session.",
     )

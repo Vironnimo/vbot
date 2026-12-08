@@ -256,6 +256,9 @@ class ChatLoopDependencies:
 
     # Called when a persisted user input switches a Sub-Agent's answer destination.
     subagent_reply_to_user: Callable[[SessionAddress, str, str | None], None] | None = None
+    # Called once a Run has persisted a message from another Session, whose
+    # Session then receives the Run's final answer (``core/chat/_peer_replies.py``).
+    peer_message_committed: Callable[[Run, MessageSender], None] | None = None
     # The vBot server's own port, which restricted Runs may not reach on loopback;
     # ``None`` outside a server.
     server_port: Callable[[], int | None] | None = None
@@ -367,6 +370,17 @@ def report_subagent_user_input(
             _LOGGER.warning(
                 "Sub-Agent reply destination report failed for %s", session.address, exc_info=True
             )
+
+
+def report_peer_message(
+    dependencies: ChatLoopDependencies, run: Run, sender: MessageSender
+) -> None:
+    """Have the sending Session receive *run*'s final answer once its message committed."""
+    if dependencies.peer_message_committed is not None and sender.kind == "session":
+        try:
+            dependencies.peer_message_committed(run, sender)
+        except Exception, asyncio.CancelledError:
+            _LOGGER.warning("Peer reply registration failed for run %s", run.id, exc_info=True)
 
 
 def joined_input_authority(

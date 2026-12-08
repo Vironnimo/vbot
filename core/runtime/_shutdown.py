@@ -134,6 +134,9 @@ def _steps(runtime: Runtime) -> Iterator[_Step]:
         # Forwarding reads Runtime services, which refuse once readiness is withdrawn;
         # completed answers survive via subagent_answer_handoffs.
         yield _Step("subagent_forwarding", None, subagents.close_forwarding)
+    if (peer_replies := runtime._peer_replies) is not None:
+        # Before triggers close; an answer not yet forwarded stays readable in its Session.
+        yield _Step("peer_replies", None, peer_replies.close)
     yield _Step("readiness", None, partial(_withdraw_readiness, runtime))
     if (activity := runtime._session_activity) is not None:
         # Before the work it follows ends, so shutdown publishes no finished work.

@@ -1,4 +1,4 @@
-"""Project-scoped Session coordination through the canonical Chat owners."""
+"""Coordination with other Sessions through the canonical Chat owners."""
 
 from __future__ import annotations
 
@@ -27,23 +27,24 @@ from core.tools.tools import (
 
 if TYPE_CHECKING:
     from core.chat import ChatLoop
-    from core.chat.session_peers import SessionPeer
 
-SESSION_TOOL_NAME = "session"
-SESSION_TOOL_DESCRIPTION = (
-    "Coordinate with other Sessions in your Working Project. "
-    "Messages are visible to the user and wake idle recipients."
+MESSAGE_SESSION_TOOL_NAME = "message_session"
+MESSAGE_SESSION_TOOL_DESCRIPTION = (
+    "Find, read and message other independent Sessions, yours or other Agents', "
+    "such as one working on a related task; Sub-Agents are not among them. "
+    "A message is visible to the user and wakes an idle recipient, "
+    "and the recipient's final answer comes back to you."
 )
-SESSION_TOOL_PARAMETERS: JsonObject = {
+MESSAGE_SESSION_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
     "properties": {
         "action": {
             "type": "string",
             "enum": ["list", "read", "send", "wait"],
             "description": (
-                "read shows the task and recent conversation. send queues a message for the "
-                "next Model step. Reply with send. wait returns "
-                "on new conversation, completion, or a message to you."
+                "read shows the task and recent conversation. send reaches a busy recipient "
+                "at its next step. wait returns on new conversation, completion, or a "
+                "message to you."
             ),
         },
         "id": {
@@ -62,11 +63,18 @@ SESSION_TOOL_PARAMETERS: JsonObject = {
                 "Omit for changes from now."
             ),
         },
+        "project": {
+            "type": "string",
+            "description": (
+                "For list, a project from list results to show only Sessions working in it. "
+                "Omit for all Sessions."
+            ),
+        },
         "limit": {
             "type": "integer",
             "minimum": 1,
             "maximum": 20,
-            "description": "For list or read. Omit for 10 Sessions or 8 messages.",
+            "description": "For list or read. Omit for 15 Sessions or 8 messages.",
         },
         "timeout": {
             "type": "integer",
@@ -88,6 +96,7 @@ _FIELDS = SpellingAliases(
         "cursor": ("after_cursor", "next_cursor", "older_cursor"),
         "timeout": ("timeout_seconds",),
         "limit": ("max_results",),
+        "project": ("project_id", "working_project"),
     }
 )
 
@@ -95,8 +104,8 @@ _FIELDS = SpellingAliases(
 @cache
 def _contract() -> ToolContract:
     return compile_tool_contract(
-        name=SESSION_TOOL_NAME,
-        input_schema=SESSION_TOOL_PARAMETERS,
+        name=MESSAGE_SESSION_TOOL_NAME,
+        input_schema=MESSAGE_SESSION_TOOL_PARAMETERS,
         require_closed_input=False,
     )
 
@@ -107,7 +116,7 @@ def _normalize(arguments: Any) -> Any:
         arguments,
         enum_fields=("action",),
         field_aliases=_FIELDS,
-        placeholder_as_omitted=("id", "cursor", "limit", "timeout"),
+        placeholder_as_omitted=("id", "cursor", "limit", "timeout", "project"),
         wrapping_fields=("arguments", "parameters"),
     )
     if isinstance(normalized, dict):
@@ -115,19 +124,21 @@ def _normalize(arguments: Any) -> Any:
         if isinstance(action, str):
             unused = {
                 "list": ("id", "content", "timeout"),
-                "read": ("content", "timeout"),
-                "send": ("cursor", "limit", "timeout"),
-                "wait": ("content", "limit"),
+                "read": ("content", "timeout", "project"),
+                "send": ("cursor", "limit", "timeout", "project"),
+                "wait": ("content", "limit", "project"),
             }
             for field in unused.get(action, ()):
                 normalized.pop(field, None)
-        for field in ("cursor", "limit", "timeout"):
+        for field in ("cursor", "limit", "timeout", "project"):
             if is_placeholder(normalized.get(field)):
                 normalized.pop(field, None)
     return normalized
 
 
-def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: ChatLoop) -> None:
+def register_message_session_tool(
+    registry: ToolRegistry, peers: SessionPeers, chat: ChatLoop
+) -> None:
     async def handle(context: ToolContext, arguments: JsonObject) -> JsonObject:
         action = required_string(arguments.get("action"), field_name="action")
         try:
@@ -135,7 +146,8 @@ def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: Cha
                 data = await peers.list(
                     context,
                     cursor=optional_string(arguments.get("cursor"), field_name="cursor"),
-                    limit=_limit(arguments, 10),
+                    limit=_limit(arguments, 15),
+                    project=optional_string(arguments.get("project"), field_name="project") or None,
                 )
             else:
                 target = optional_string(arguments.get("id"), field_name="id")
@@ -161,14 +173,10 @@ def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: Cha
                     if data.get("task", {}).get("truncated") or any(
                         message.get("truncated") for message in data["messages"]
                     ):
-                        note = "Messages marked truncated show only their beginning."
-                        try:
-                            await _sender(context, peers)
-                        except SessionPeerError:
-                            pass
-                        else:
-                            note += " If you need the missing passage, ask for it with send."
-                        data["note"] = note
+                        data["note"] = (
+                            "Messages marked truncated show only their beginning. "
+                            "If you need the missing passage, ask for it with send."
+                        )
                 elif action == "wait":
                     data = await peers.wait(
                         context,
@@ -191,11 +199,11 @@ def register_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: Cha
             return tool_failure(error.code, str(error))
 
     registry.register(
-        SESSION_TOOL_NAME,
-        SESSION_TOOL_DESCRIPTION,
-        SESSION_TOOL_PARAMETERS,
+        MESSAGE_SESSION_TOOL_NAME,
+        MESSAGE_SESSION_TOOL_DESCRIPTION,
+        MESSAGE_SESSION_TOOL_PARAMETERS,
         handle,
-        summary="Coordinate with Sessions in your Working Project.",
+        summary="Message other independent Sessions and read their progress.",
         open_input_schema=True,
         argument_normalizer=_normalize,
         result_schema={"type": "object"},
@@ -214,30 +222,11 @@ def _limit(arguments: JsonObject, default: int) -> int:
     )
 
 
-async def _sender(context: ToolContext, peers: SessionPeers) -> SessionPeer:
-    if (
-        context.permissions.restricted
-        or context.tool_restriction is not None
-        or context.tool_denial_resolver is not None
-        or context.execution_owner is not None
-    ):
-        next_step = (
-            "Use subagent to delegate work with your inherited limits."
-            if context.can_call("subagent")
-            else "Ask the user to send the request in the intended Session."
-        )
-        raise SessionPeerError(
-            "permission_denied",
-            f"Your execution limits cannot be transferred to an independent Session. {next_step}",
-        )
-    return await peers.own(context)
-
-
 async def _send(
     context: ToolContext, peers: SessionPeers, chat: ChatLoop, target: str, content: str
 ) -> JsonObject:
     try:
-        source = await _sender(context, peers)
+        source = await peers.own(context)
         recipient = await peers.resolve(context, target)
         # Capture before admission: a fast recipient can answer before submit returns.
         baseline = await peers.read(context, target, limit=1)
@@ -269,7 +258,6 @@ async def _send(
             input_id=input_id,
             request_hash=hashlib.sha256(payload.encode()).hexdigest(),
             expected_generation_id=recipient.generation_id,
-            expected_working_project_id=source.working_project_id,
         )
     except (ChatError, RunError) as error:
         raise SessionPeerError(
@@ -289,9 +277,8 @@ async def _send(
         "delivery": disposition,
         "cursor": baseline["cursor"],
         "content": (
-            "Message accepted for delivery. This does not confirm that the recipient has "
-            "read or acted on it. Replies arrive as messages; continue other work, or use "
-            "wait with this id and cursor."
+            "Message accepted for delivery. The recipient's final answer arrives as a "
+            "message; continue other work, or use wait with this id and cursor."
         ),
     }
 

@@ -541,7 +541,10 @@ const TOOL_CATEGORIES = new Map([
     'generate_speech',
     'generate_video',
   ].map((name) => [name, 'media']),
-  ...['subagent', 'message_parent'].map((name) => [name, 'agent']),
+  ...['subagent', 'message_parent', 'message_session'].map((name) => [
+    name,
+    'agent',
+  ]),
 ]);
 
 export function toolCategory(name) {

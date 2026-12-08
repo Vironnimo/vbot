@@ -35,7 +35,7 @@ from core.channels import ChannelService, ChannelStorage
 from core.chat import ChatLoop, ChatLoopDependencies, ChatMessage, CommandDispatcher
 from core.chat.block_resolver import ContentBlockResolver
 from core.chat.local_date import local_date_reminder
-from core.chat.session_peers import SessionPeers
+from core.chat.session_peers import PeerReplyForwarding, SessionPeers
 from core.compaction import CompactionService
 from core.computers import ComputerRegistry
 from core.database import (
@@ -170,10 +170,10 @@ from core.tools.cron import SessionAncestors, register_cron_tool
 from core.tools.execute_code import register_execute_code_tool
 from core.tools.live import LIVE_TOOL_FAMILY, LiveToolHosts, register_live_tools
 from core.tools.load_tools import register_load_tools_tool
+from core.tools.message_session import register_message_session_tool
 from core.tools.portal import register_portal_tool
 from core.tools.portal_registry import PortalRegistry
 from core.tools.secrets import register_secrets_tool
-from core.tools.session import register_session_tool
 from core.tools.shell import PowerShellAccessError, powershell_executable
 from core.tools.shell_cli import ShellCliAccess
 from core.tools.shell_environment import inherited_value
@@ -857,6 +857,11 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             get_command_manager=lambda: runtime._command_manager,
             get_context_command_runner=lambda: runtime._watch_checks,
             subagent_ancestors=subagent_ancestors,
+            peer_message_committed=lambda run, sender: (
+                runtime._peer_replies.peer_message_committed(run, sender)
+                if runtime._peer_replies is not None
+                else None
+            ),
             subagent_reply_to_user=lambda address, message_id, generation_id: (
                 runtime._subagent_coordinator.subagent_reply_to_user(
                     address, message_id, generation_id
@@ -1124,13 +1129,17 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             completions=runtime._trigger_service,
             subagents=runtime._subagent_coordinator,
         )
-        register_session_tool(
-            runtime._tools,
-            SessionPeers(
-                runtime._chat_sessions, runtime._session_activity, runtime._chat_run_manager
-            ),
-            runtime._chat_loop,
+        peers = SessionPeers(
+            runtime._chat_sessions, runtime._session_activity, runtime._chat_run_manager
         )
+        trigger_service = runtime._trigger_service
+        runtime._peer_replies = PeerReplyForwarding(
+            runtime._chat_sessions,
+            lambda address, **delivery: trigger_service.submit_completion(address, **delivery),
+            peers.address_of,
+            peers.reference,
+        )
+        register_message_session_tool(runtime._tools, peers, runtime._chat_loop)
         register_subagent_tools(
             runtime._tools,
             runtime._subagent_coordinator,
