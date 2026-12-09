@@ -753,9 +753,13 @@ async def test_compaction_omits_only_old_complete_exchanges_after_context_reject
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strategy", ["summary_tail", "continuation"])
-@pytest.mark.parametrize("second_text", ["Recovered summary", ""], ids=["recovers", "stays-empty"])
+@pytest.mark.parametrize(
+    ("retry_text", "overflow"),
+    [("Recovered summary", False), ("", False), ("Recovered summary", True)],
+    ids=["recovers", "stays-empty", "context-overflow"],
+)
 async def test_compaction_retries_empty_stop_summary_once_with_plain_text_nudge(
-    strategy: str, second_text: str
+    strategy: str, retry_text: str, overflow: bool
 ) -> None:
     class EmptyOnceAdapter(StubAdapter):
         @override
@@ -763,15 +767,22 @@ async def test_compaction_retries_empty_stop_summary_once_with_plain_text_nudge(
             self, messages: list[dict], **kwargs: Any
         ) -> AsyncIterator[dict[str, Any]]:
             self.requests.append({"messages": messages, **kwargs})
-            text = "" if len(self.requests) == 1 else second_text
+            yield {"type": "usage", "input_tokens": 50, "output_tokens": 2}
+            if overflow and len(self.requests) == 2:
+                raise ProviderContextOverflowError("context rejected")
+            text = "" if len(self.requests) == 1 else retry_text
             if text:
                 yield {"type": "content_delta", "text": text}
-            yield {"type": "usage", "input_tokens": 50, "output_tokens": 2}
             yield {"type": "finish", "reason": "stop"}
 
     recorder = RecordingUsageRecorder()
     adapter = EmptyOnceAdapter()
-    messages = [user("u1", "request"), assistant("a1", "answer")]
+    messages = [
+        user("u1", "request"),
+        *tool_step("large", "x" * 20_000),
+        assistant("a1", "answer"),
+        user("u2", "follow-up"),
+    ]
     operation = compact(
         messages,
         service=CompactionService(usage_recorder=cast(Any, recorder)),
@@ -783,18 +794,20 @@ async def test_compaction_retries_empty_stop_summary_once_with_plain_text_nudge(
         active_adapter=adapter,
         active_model_id="summary",
         active_model_reference="ollama-cloud/glm-5.3-flash",
-        settings=CompactionSettings(strategy=strategy),
+        settings=CompactionSettings(strategy=strategy, tail_tokens=1),
         request_messages=provider_request(messages),
     )
-    if second_text:
+    if retry_text:
         checkpoint = await operation
-        assert second_text in str(checkpoint.content)
+        assert retry_text in str(checkpoint.content)
     else:
         with pytest.raises(CompactionError, match="text content"):
             await operation
-    assert len(adapter.requests) == 2
-    assert len(recorder.calls) == 2
-    assert "contained no text" in str(adapter.requests[1]["messages"][-1]["content"])
+    assert len(adapter.requests) == len(recorder.calls) == (3 if overflow else 2)
+    retry_note = system_reminder_request_message(model_request.EMPTY_SUMMARY_RETRY_NOTE)
+    for request in adapter.requests[1:]:
+        assert request["messages"][-1] == retry_note
+        assert request["messages"].count(retry_note) == 1
 
 
 @pytest.mark.asyncio

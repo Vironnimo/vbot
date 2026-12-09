@@ -679,8 +679,15 @@ async def test_user_compaction_waits_for_tool_result_and_continues_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("computer_id", "computer_name"),
+    [("server", "Server"), ("remote-desktop", "Remote Desktop")],
+    ids=["server-terminal", "remote-terminal"],
+)
 async def test_compaction_checkpoint_records_active_work_snapshot_and_replaces_it(
     tmp_path: Path,
+    computer_id: str,
+    computer_name: str,
 ) -> None:
     from dataclasses import replace
     from datetime import UTC, datetime
@@ -786,8 +793,8 @@ async def test_compaction_checkpoint_records_active_work_snapshot_and_replaces_i
                     stopped=False,
                     permission_scope=None,
                     shell=None,
-                    computer_id="local",
-                    computer_name="local",
+                    computer_id=computer_id,
+                    computer_name=computer_name,
                     computer_online=True,
                     launch_pending=False,
                     launch_note="",
@@ -821,8 +828,6 @@ async def test_compaction_checkpoint_records_active_work_snapshot_and_replaces_i
                     stopped=False,
                     permission_scope=None,
                     shell=None,
-                    computer_id="local",
-                    computer_name="local",
                     computer_online=True,
                     launch_pending=False,
                     launch_note="",
@@ -856,8 +861,6 @@ async def test_compaction_checkpoint_records_active_work_snapshot_and_replaces_i
                     stopped=False,
                     permission_scope=None,
                     shell=None,
-                    computer_id="local",
-                    computer_name="local",
                     computer_online=True,
                     launch_pending=False,
                     launch_note="",
@@ -936,6 +939,9 @@ async def test_compaction_checkpoint_records_active_work_snapshot_and_replaces_i
     assert (
         "term_live1" in rendered and "term_exited" not in rendered and "term_other" not in rendered
     )
+    snapshot = json.loads(next(line for line in rendered.splitlines() if line.startswith("{")))
+    [terminal] = snapshot["open_terminals"]
+    assert terminal.get("computer") == (None if computer_id == "server" else computer_name)
     assert "TOPSECRET_VALUE" not in rendered
     assert (
         "</system-reminder>\n"

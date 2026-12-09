@@ -511,7 +511,7 @@ class ChatCompactionHost:
                     }
                     if info.title:
                         term_entry["title"] = clean(info.title, limit=120)
-                    if info.computer_name and info.computer_id != "local":
+                    if info.computer_name and info.computer_id != "server":
                         term_entry["computer"] = info.computer_name
                     open_terminals.append(term_entry)
             except Exception:
