@@ -92,6 +92,11 @@
     onSessionFiltersChange,
     initialSessionListOpen = false,
     onSessionListOpenChange = () => {},
+    // Whether the Session information panel starts open, and what the user
+    // opens or closes there; Search closing it to take its place is not
+    // reported.
+    initialInfoPanelOpen = false,
+    onInfoPanelOpenChange = () => {},
     // Closes the Session list from outside (`{requestId}`): the Main menu
     // was expanded by hand.
     sessionListCloseRequest = null,
@@ -428,7 +433,12 @@
   });
 
   let showSessionDrawer = $state(untrack(() => initialSessionListOpen));
-  let activityPanelOpen = $state(false);
+  let activityPanelOpen = $state(untrack(() => initialInfoPanelOpen));
+  const setInfoPanelOpen = (open) => {
+    if (activityPanelOpen === open) return;
+    activityPanelOpen = open;
+    onInfoPanelOpenChange(open);
+  };
   const navigator = useNavigation();
   let searchPanel = $state(null);
   let timeline = $state(null);
@@ -1052,7 +1062,7 @@
       infoRunningCount={activityRunningCount}
       onToggleInfoPanel={() => {
         search.close();
-        activityPanelOpen = !activityPanelOpen;
+        setInfoPanelOpen(!activityPanelOpen);
       }}
     />
   {:else if onOpenFull}
@@ -1486,7 +1496,7 @@
         {/if}
         {#if !boundSession}
           <ChatActivityPanel
-            bind:open={activityPanelOpen}
+            bind:open={() => activityPanelOpen, setInfoPanelOpen}
             keyboardActive={active && interactive}
             onRunningCountChange={(count) => (activityRunningCount = count)}
             id={`${componentId}-info`}

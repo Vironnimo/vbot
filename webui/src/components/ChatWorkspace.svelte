@@ -56,6 +56,24 @@
   const secondSessionFilters = loadSessionListFilters(1);
   const sessionListsOpen = paneIds.map(loadSessionListOpen);
   let listsOpen = $state([...sessionListsOpen]);
+  // Whether each area's Session information panel was left open; closed
+  // unless stored open.
+  const infoPanelsOpen = paneIds.map((index) => {
+    try {
+      return (
+        localStorage.getItem(`vbot.chat.infoPanelOpen.${index}`) === 'true'
+      );
+    } catch {
+      return false;
+    }
+  });
+  function saveInfoPanelOpen(index, open) {
+    try {
+      localStorage.setItem(`vbot.chat.infoPanelOpen.${index}`, String(open));
+    } catch {
+      /* Storage is optional; the toggle keeps working in memory. */
+    }
+  }
   let sessionListCloseRequests = $state([null, null]);
   let sessionListSequence = 0;
   let sameSession = $derived(
@@ -786,6 +804,8 @@
               initialSessionListOpen={sessionListsOpen[index]}
               onSessionListOpenChange={(open) =>
                 changeSessionListOpen(index, open)}
+              initialInfoPanelOpen={infoPanelsOpen[index]}
+              onInfoPanelOpenChange={(open) => saveInfoPanelOpen(index, open)}
               sessionListCloseRequest={sessionListCloseRequests[index]}
               {onMenuSessionsSource}
               onDisplayedSession={(session) => (sessions[index] = session)}
@@ -813,6 +833,8 @@
               initialSessionListOpen={sessionListsOpen[index]}
               onSessionListOpenChange={(open) =>
                 changeSessionListOpen(index, open)}
+              initialInfoPanelOpen={infoPanelsOpen[index]}
+              onInfoPanelOpenChange={(open) => saveInfoPanelOpen(index, open)}
               sessionListCloseRequest={sessionListCloseRequests[index]}
               sharedSelectedAgentId={secondAgent}
               selectedProjectId={secondProject}
