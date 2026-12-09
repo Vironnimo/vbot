@@ -41,6 +41,7 @@ from core.providers.errors import (
     ProviderUsageLimitError,
 )
 from core.providers.reasoning import (
+    hidden_reasoning_meta_count,
     merge_reasoning_meta,
     split_inline_reasoning,
 )
@@ -559,6 +560,7 @@ class StreamingAccumulator:
         self._reasoning_summary: list[list[str]] = []
         self._last_text_delta_type: str | None = None
         self._reasoning_meta: JsonObject | None = None
+        self._hidden_reasoning_count = 0
         self._meta_text_field: str | None = None
         self._meta_text_parts: list[str] = []
         self._reasoning_started_perf: float | None = None
@@ -634,6 +636,7 @@ class StreamingAccumulator:
 
     def request_sent(self) -> None:
         """Start timing this attempt's output (``output_timing``)."""
+        self._hidden_reasoning_count = 0
         self._output_timer.request_sent()
 
     def response_completed(self) -> None:
@@ -937,6 +940,10 @@ class StreamingAccumulator:
             self._meta_text_parts.clear()
             self._meta_text_field = None
         self._reasoning_meta = merge_reasoning_meta(self._reasoning_meta, reasoning_meta)
+        hidden_count = hidden_reasoning_meta_count(self._reasoning_meta)
+        if hidden_count > self._hidden_reasoning_count:
+            self._hidden_reasoning_count = hidden_count
+            self._output_timer.pause_for_hidden_reasoning()
 
     def _reasoning_snapshot(self) -> JsonObject | None:
         if self._reasoning_meta is None:

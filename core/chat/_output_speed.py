@@ -7,10 +7,11 @@ import time
 from array import array
 from bisect import bisect_right
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from core.chat.messages import ChatMessage, JsonObject
+from core.providers.reasoning import has_hidden_reasoning_meta
 from core.usage import (
     MAX_REQUEST_TOKENS,
     normalize_request_usage,
@@ -25,12 +26,66 @@ REPORTED_DURATION_FIELD = "reported_output_duration_ms"
 MIN_STREAM_WINDOW_MS = 200
 
 
+@dataclass
+class _StreamSegment:
+    first: float
+    last: float
+    parts: list[str] = field(default_factory=list)
+
+
+class _SegmentTrack:
+    """Measure active streaming intervals, skipping closed gaps and each opening packet."""
+
+    def __init__(self) -> None:
+        self._segments: list[_StreamSegment] = []
+        self._open = False
+
+    def reset(self) -> None:
+        self._segments.clear()
+        self._open = False
+
+    def pause(self) -> None:
+        self._open = False
+
+    def output(self, text: str, now: float, *, packet_at: float | None) -> None:
+        if not self._open:
+            self._segments.append(_StreamSegment(first=now, last=now))
+            self._open = True
+            return
+        segment = self._segments[-1]
+        if packet_at is None or packet_at != segment.first:
+            segment.parts.append(text)
+        segment.last = now
+
+    def sample(self) -> JsonObject:
+        total_seconds = 0.0
+        tokens = 0
+        for segment in self._segments:
+            duration = segment.last - segment.first
+            if duration <= 0 or not segment.parts:
+                continue
+            count, _ = estimate_tokens("".join(segment.parts))
+            if count > 0:
+                total_seconds += duration
+                tokens += count
+        window = max(0, round(total_seconds * 1000))
+        if window < MIN_STREAM_WINDOW_MS or not request_token_count(tokens):
+            return {}
+        return {
+            "tokens": tokens,
+            "window_ms": window,
+            "estimated": True,
+            "output_tokens_per_second": tokens * 1000 / window,
+        }
+
+
 class OutputTimer:
     """Time the response boundary. Fragment offsets only resolve inline Reasoning's first answer."""
 
     def __init__(self, clock: Callable[[], float] | None = None) -> None:
         self._clock = clock or time.monotonic
-        self._stream_parts: list[str] = []
+        self._all = _SegmentTrack()
+        self._answer = _SegmentTrack()
         self._packet_at: float | None = None
         self._sent: float | None = None
         self._first: float | None = None
@@ -42,7 +97,8 @@ class OutputTimer:
 
     def request_sent(self) -> None:
         self._packet_at = None
-        self._stream_parts.clear()
+        self._all.reset()
+        self._answer.reset()
         self._sent = self._clock()
         self._first = self._last = self._first_tool = self._finished = None
         self._content_ends = array("Q")
@@ -51,22 +107,17 @@ class OutputTimer:
     def packet_received(self) -> None:
         self._packet_at = self._clock()
 
-    def stream_sample(self) -> JsonObject:
+    def pause_for_hidden_reasoning(self) -> None:
+        """Close the active streaming segment before or after unobservable Reasoning."""
+        self._all.pause()
+        self._answer.pause()
+
+    def stream_sample(self, *, exclude_reasoning: bool = False) -> JsonObject:
         """Count the post-first-packet text once, on the Chat transform worker."""
         if self._finished is None or self._last is None or self._first is None:
             return {}
-        window = _elapsed_ms(self._first, self._last)
-        if window < MIN_STREAM_WINDOW_MS:
-            return {}
-        tokens, _ = estimate_tokens("".join(self._stream_parts))
-        if not request_token_count(tokens):
-            return {}
-        return {
-            "tokens": tokens,
-            "window_ms": window,
-            "estimated": True,
-            "output_tokens_per_second": tokens * 1000 / window,
-        }
+        track = self._answer if exclude_reasoning else self._all
+        return track.sample()
 
     def output(self, text: str, *, answer: bool, content: bool = False) -> None:
         if self._sent is None or not text:
@@ -74,9 +125,12 @@ class OutputTimer:
         now = self._packet_at if self._packet_at is not None else self._clock()
         if self._first is None:
             self._first = now
-        elif self._packet_at is None or self._packet_at != self._first:
-            self._stream_parts.append(text)
         self._last = now
+        self._all.output(text, now, packet_at=self._packet_at)
+        if answer:
+            self._answer.output(text, now, packet_at=self._packet_at)
+        else:
+            self._answer.pause()
         if content:
             self._content_ends.append(
                 (self._content_ends[-1] if self._content_ends else 0) + len(text)
@@ -124,7 +178,10 @@ def complete_output_speed(message: ChatMessage, timer: OutputTimer) -> ChatMessa
         for key in ("first_token_ms", "first_answer_ms", "duration_ms"):
             if key in marks:
                 speed[key] = marks[key]
-        speed.update(timer.stream_sample())
+        exclude_reasoning = bool(message.reasoning_summary) or has_hidden_reasoning_meta(
+            message.reasoning_meta
+        )
+        speed.update(timer.stream_sample(exclude_reasoning=exclude_reasoning))
     usage[SPEED_FIELD] = speed
     return replace(message, usage=usage)
 
