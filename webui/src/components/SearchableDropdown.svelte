@@ -141,12 +141,19 @@
   const chunkHeights = new SvelteMap();
   let scrollOffset = $state(0);
   let viewportHeight = $state(200);
-  let chunks = $derived.by(() => {
+  let chunkSections = $derived.by(() => {
     const count = collapsibleGroups ? treeRows.length : filteredOptions.length;
     if (count <= 96) return [];
-    const result = [];
     const sections = collapsibleGroups ? [{ items: treeRows }] : optionSections;
-    for (const [index, section] of sections.entries()) {
+    const ungroupedSize = sections.reduce(
+      (size, section) => size + (section.label ? 0 : section.items.length),
+      0,
+    );
+    let ungroupedStart = 0;
+    return sections.map((section, index) => {
+      const chunks = [];
+      const startOffset = section.label ? 0 : ungroupedStart;
+      if (!section.label) ungroupedStart += section.items.length;
       for (let start = 0; start < section.items.length; start += 16) {
         const items = section.items.slice(start, start + 16);
         // A favorite toggle publishes fresh options in the same order. Keep the
@@ -156,22 +163,25 @@
           section.label ?? null,
           items.map((row) => row.key ?? optionKey(row.option.value)),
         ]);
-        result.push({
+        chunks.push({
           key,
           items,
-          label: section.label,
-          groupId: listboxId + '-group-' + index,
           heading: Boolean(section.label && !start),
           separated: Boolean(
             section.label && !start && sections[index - 1]?.label,
           ),
-          setSize: section.items.length,
-          start,
+          start: startOffset + start,
         });
       }
-    }
-    return result;
+      return {
+        index,
+        label: section.label,
+        setSize: section.label ? section.items.length : ungroupedSize,
+        chunks,
+      };
+    });
   });
+  let chunks = $derived(chunkSections.flatMap((section) => section.chunks));
   $effect(() => {
     if (!isOpen) {
       untrack(() => chunkHeights.clear());
@@ -191,32 +201,46 @@
       ),
     ),
   );
-  let windowParts = $derived.by(() => {
-    const parts = [];
+  let sectionWindows = $derived.by(() => {
+    const windows = [];
     const heightInView = viewportHeight || 200;
     let offset = 0;
-    let skipped = 0;
-    for (const [index, chunk] of chunks.entries()) {
-      const height =
-        chunkHeights.get(chunk.key) ??
-        chunk.items.length * 32 + (chunk.heading ? 28 : 0);
-      const end = offset + height;
-      // Overscan one viewport to keep wheel and touch scrolling continuous.
-      if (
-        chunk === activeChunk ||
-        (end >= scrollOffset - heightInView &&
-          offset <= scrollOffset + 2 * heightInView)
-      ) {
-        if (skipped) parts.push({ key: 'gap-' + index, height: skipped });
-        skipped = 0;
-        parts.push({ key: chunk.key, chunk });
-      } else {
-        skipped += height;
+    let skippedSections = 0;
+    for (const { index, label, setSize, chunks } of chunkSections) {
+      const parts = [];
+      let skipped = 0;
+      for (const chunk of chunks) {
+        const height =
+          chunkHeights.get(chunk.key) ??
+          chunk.items.length * 32 + (chunk.heading ? 28 : 0);
+        const end = offset + height;
+        // Overscan one viewport to keep wheel and touch scrolling continuous.
+        if (
+          chunk === activeChunk ||
+          (end >= scrollOffset - heightInView &&
+            offset <= scrollOffset + 2 * heightInView)
+        ) {
+          if (skipped) parts.push({ key: 'gap-' + chunk.key, height: skipped });
+          skipped = 0;
+          parts.push({ key: chunk.key, chunk });
+        } else {
+          skipped += height;
+        }
+        offset = end;
       }
-      offset = end;
+      if (!parts.length) {
+        skippedSections += skipped;
+        continue;
+      }
+      if (skippedSections) {
+        windows.push({ key: 'gap-' + index, height: skippedSections });
+        skippedSections = 0;
+      }
+      if (skipped) parts.push({ key: 'tail', height: skipped });
+      windows.push({ key: 'section-' + index, label, setSize, parts });
     }
-    if (skipped) parts.push({ key: 'tail', height: skipped });
-    return parts;
+    if (skippedSections) windows.push({ key: 'tail', height: skippedSections });
+    return windows;
   });
 
   function measureChunk(node, key) {
@@ -926,40 +950,56 @@
         aria-label={ariaLabel || placeholder}
       >
         {#if chunks.length}
-          {#each windowParts as part (part.key)}
-            {#if part.chunk}
-              {@const chunk = part.chunk}
+          {#each sectionWindows as section (section.key)}
+            {#if section.parts}
               <div
-                use:measureChunk={chunk.key}
-                role={chunk.label ? 'group' : 'presentation'}
-                aria-label={chunk.label || undefined}
-                style:display="flow-root"
-                class:searchable-dropdown__group--separated={chunk.separated}
+                role={section.label ? 'group' : 'presentation'}
+                aria-label={section.label || undefined}
               >
-                {#if chunk.heading}
-                  <div
-                    class="searchable-dropdown__group-label"
-                    id={chunk.groupId}
-                  >
-                    {chunk.label}
-                  </div>
-                {/if}
-                {#each chunk.items as row, index (row.key ?? row.option.value)}
-                  {#if row.kind === 'group'}
-                    {@render groupRow(row)}
+                {#each section.parts as part (part.key)}
+                  {#if part.chunk}
+                    {@const chunk = part.chunk}
+                    <div
+                      use:measureChunk={chunk.key}
+                      role="presentation"
+                      style:display="flow-root"
+                      class:searchable-dropdown__group--separated={chunk.separated}
+                    >
+                      {#if chunk.heading}
+                        <div
+                          class="searchable-dropdown__group-label"
+                          aria-hidden="true"
+                        >
+                          {section.label}
+                        </div>
+                      {/if}
+                      {#each chunk.items as row, index (row.key ?? row.option.value)}
+                        {#if row.kind === 'group'}
+                          {@render groupRow(row)}
+                        {:else}
+                          {@render optionRow(
+                            row.option,
+                            row.domId ?? listboxId + '-option-' + row.index,
+                            row.level,
+                            row.position ?? chunk.start + index + 1,
+                            row.setSize ?? section.setSize,
+                          )}
+                        {/if}
+                      {/each}
+                    </div>
                   {:else}
-                    {@render optionRow(
-                      row.option,
-                      row.domId ?? listboxId + '-option-' + row.index,
-                      row.level,
-                      row.position ?? chunk.start + index + 1,
-                      row.setSize ?? chunk.setSize,
-                    )}
+                    <div
+                      aria-hidden="true"
+                      style:height={part.height + 'px'}
+                    ></div>
                   {/if}
                 {/each}
               </div>
             {:else}
-              <div aria-hidden="true" style:height={part.height + 'px'}></div>
+              <div
+                aria-hidden="true"
+                style:height={section.height + 'px'}
+              ></div>
             {/if}
           {/each}
         {:else if filteredOptions.length > 0 && collapsibleGroups}

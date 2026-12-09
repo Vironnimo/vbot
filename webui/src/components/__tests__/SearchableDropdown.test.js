@@ -63,6 +63,14 @@ describe('SearchableDropdown', () => {
       expect(
         list.querySelectorAll('[role=option], [role=treeitem]').length,
       ).toBeLessThan(100);
+      if (!tree) {
+        const groups = list.querySelectorAll('[role=group]');
+        expect(groups).toHaveLength(1);
+        expect(groups[0].getAttribute('aria-label')).toBe('example');
+        expect(groups[0].contains(active())).toBe(true);
+        expect(active().getAttribute('aria-posinset')).toBe('188');
+        expect(active().getAttribute('aria-setsize')).toBe('450');
+      }
       const previous = active();
       props.options = options.map((option) => ({
         ...option,
@@ -79,6 +87,11 @@ describe('SearchableDropdown', () => {
       await vi.waitFor(() =>
         expect(active()?.textContent.trim()).toBe('Model 449'),
       );
+      if (!tree) {
+        const group = active().closest('[role=group]');
+        expect(group.getAttribute('aria-label')).toBe('example');
+        expect(active().getAttribute('aria-posinset')).toBe('450');
+      }
       input.value = 'MODEL 372';
       input.dispatchEvent(new Event('input', { bubbles: true }));
       await vi.waitFor(() =>
@@ -90,6 +103,32 @@ describe('SearchableDropdown', () => {
       expect(onValueChange.mock.calls[0][0]).toBe('372');
     },
   );
+
+  it('numbers ungrouped options across sections of a large listbox', async () => {
+    const options = [
+      { value: 'start', label: 'Start' },
+      ...Array.from({ length: 100 }, (_, index) => ({
+        value: String(index),
+        label: 'Model ' + index,
+        group: 'Provider',
+      })),
+      { value: 'end', label: 'End' },
+    ];
+    mountedComponent = mount(SearchableDropdown, {
+      target: document.body,
+      props: { options, value: 'end' },
+    });
+    flushSync();
+    await mountedComponent.open();
+    const input = document.querySelector('[role=combobox]');
+    const active = document.getElementById(
+      input.getAttribute('aria-activedescendant'),
+    );
+    expect(active.textContent.trim()).toBe('End');
+    expect(active.closest('[role=group]')).toBeNull();
+    expect(active.getAttribute('aria-posinset')).toBe('2');
+    expect(active.getAttribute('aria-setsize')).toBe('2');
+  });
 
   it('balances open-state callbacks when reopened or removed while open', async () => {
     const onOpenChange = vi.fn();
