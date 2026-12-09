@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-06T20:07:53.309914+00:00",
+  "fetched_at": "2026-12-09T15:57:18.655029+00:00",
   "models": {
     "beam-contributor": {
       "capabilities": {
@@ -1021,73 +1021,6 @@
         "source": "models.dev:opencode-go/grok-4.7"
       }
     },
-    "hy3": {
-      "capabilities": {
-        "input_modalities": [
-          "text"
-        ],
-        "json_mode": false,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "none",
-            "low",
-            "high"
-          ],
-          "supported": true
-        },
-        "supported_parameters": [
-          "temperature",
-          "tools",
-          "top_k",
-          "top_p"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output"
-        ],
-        "tools": true,
-        "vision": false
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 256000,
-      "family": "hy",
-      "max_output_tokens": 128000,
-      "metadata": {
-        "opencode_go": {
-          "catalog_protocol": "chat_completions",
-          "max_input_tokens": 192000,
-          "reported_modalities": {
-            "input_modalities": [
-              "text"
-            ],
-            "output_modalities": [
-              "text"
-            ]
-          },
-          "sampling": {
-            "temperature": true,
-            "top_k": true,
-            "top_p": true
-          }
-        }
-      },
-      "name": "Hy3",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.035,
-          "input": 0.14,
-          "output": 0.58
-        },
-        "source": "models.dev:opencode-go/hy3"
-      }
-    },
     "hy4": {
       "capabilities": {
         "input_modalities": [
@@ -1131,6 +1064,7 @@
       "metadata": {
         "opencode_go": {
           "catalog_protocol": "chat_completions",
+          "interleaved_field": "reasoning_content",
           "max_input_tokens": 983040,
           "reported_modalities": {
             "input_modalities": [
@@ -1237,72 +1171,6 @@
         "source": "models.dev:opencode-go/hy4-flash"
       }
     },
-    "hy4-preview": {
-      "capabilities": {
-        "input_modalities": [
-          "text"
-        ],
-        "json_mode": false,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "none",
-            "high"
-          ],
-          "supported": true
-        },
-        "supported_parameters": [
-          "temperature",
-          "tools",
-          "top_k",
-          "top_p"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output"
-        ],
-        "tools": true,
-        "vision": false
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 1048576,
-      "family": "hy",
-      "max_output_tokens": 65536,
-      "metadata": {
-        "opencode_go": {
-          "catalog_protocol": "chat_completions",
-          "max_input_tokens": 983040,
-          "reported_modalities": {
-            "input_modalities": [
-              "text"
-            ],
-            "output_modalities": [
-              "text"
-            ]
-          },
-          "sampling": {
-            "temperature": true,
-            "top_k": true,
-            "top_p": true
-          }
-        }
-      },
-      "name": "Hy4 preview",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.042,
-          "input": 0.834,
-          "output": 2.501
-        },
-        "source": "models.dev:opencode-go/hy4-preview"
-      }
-    },
     "iceman-contributor-free": {
       "capabilities": {
         "input_modalities": [
@@ -1334,6 +1202,7 @@
       "metadata": {
         "opencode_go": {
           "catalog_protocol": "chat_completions",
+          "interleaved_field": "reasoning_details",
           "reported_modalities": {
             "input_modalities": [
               "text"
@@ -2022,6 +1891,86 @@
           "output": 3.1
         },
         "source": "models.dev:opencode-go/minimax-m4"
+      }
+    },
+    "muse-ember-1.1-free": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "response_format",
+          "temperature",
+          "tools",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "family": "muse-ember-free",
+      "max_output_tokens": 270000,
+      "metadata": {
+        "opencode_go": {
+          "catalog_protocol": "responses",
+          "npm": "@ai-sdk/openai",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "image/gif",
+              "image/webp",
+              "video/mp4",
+              "application/pdf"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": true,
+            "top_k": false,
+            "top_p": true
+          },
+          "structured_output": true
+        }
+      },
+      "name": "Muse Ember 1.1 Free",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.0,
+          "input": 0.0,
+          "output": 0.0
+        },
+        "source": "models.dev:opencode-go/muse-ember-1.1-free"
       }
     },
     "muse-spark-1.2-contributor": {

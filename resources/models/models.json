@@ -2230,16 +2230,16 @@
       "name": "Qwen3.7 Plus",
       "pricing": {
         "rates": {
-          "cache_read": 0.08,
-          "cache_write": 0.5,
-          "input": 0.4,
-          "output": 1.6,
+          "cache_read": 0.056,
+          "cache_write": 0.344,
+          "input": 0.276,
+          "output": 1.101,
           "tiers": [
             {
-              "cache_read": 0.24,
-              "cache_write": 1.5,
-              "input": 1.2,
-              "output": 4.8,
+              "cache_read": 0.166,
+              "cache_write": 1.032,
+              "input": 0.826,
+              "output": 3.301,
               "tier": {
                 "size": 256000,
                 "type": "context"
@@ -2339,10 +2339,10 @@
       "name": "Qwen3.8 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.016,
-          "cache_write": 0.2,
-          "input": 0.15,
-          "output": 0.47
+          "cache_read": 0.014,
+          "cache_write": 0.177,
+          "input": 0.113,
+          "output": 0.382
         },
         "source": "models.dev:alibaba/qwen3.8-flash"
       },
@@ -2629,10 +2629,10 @@
       "name": "Qwen4 Max",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "cache_write": 1.875,
-          "input": 1.5,
-          "output": 4.5
+          "cache_read": 0.071,
+          "cache_write": 1.767,
+          "input": 1.413,
+          "output": 4.24
         },
         "source": "models.dev:alibaba/qwen4-max"
       },
@@ -4689,7 +4689,7 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 256000,
+      "context_window": 262144,
       "family": "seed-lite",
       "last_updated": "2026-02-14",
       "max_output_tokens": 131072,
@@ -4718,7 +4718,7 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 256000,
+      "context_window": 262144,
       "family": "seed-mini",
       "last_updated": "2026-02-14",
       "max_output_tokens": 131072,
@@ -4743,10 +4743,10 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 256000,
+      "context_window": 262144,
       "family": "seed-pro",
       "last_updated": "2026-02-14",
-      "max_output_tokens": 128000,
+      "max_output_tokens": 131072,
       "name": "Seed 2.0 Pro",
       "release_date": "2026-02-14",
       "temperature": false
@@ -4772,10 +4772,10 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 1024000,
+      "context_window": 1048576,
       "family": "seed-lite",
       "last_updated": "2026-09-15",
-      "max_output_tokens": 256000,
+      "max_output_tokens": 262144,
       "name": "Seed 2.1 Lite",
       "release_date": "2026-09-15",
       "temperature": true
@@ -4800,10 +4800,10 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 1024000,
+      "context_window": 1048576,
       "family": "seed-pro",
       "last_updated": "2026-06-23",
-      "max_output_tokens": 256000,
+      "max_output_tokens": 262144,
       "name": "Seed 2.1 Pro",
       "release_date": "2026-06-23",
       "temperature": true
@@ -4828,10 +4828,10 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 256000,
+      "context_window": 262144,
       "family": "seed-turbo",
       "last_updated": "2026-06-23",
-      "max_output_tokens": 256000,
+      "max_output_tokens": 262144,
       "name": "Seed 2.1 Turbo",
       "release_date": "2026-06-23",
       "temperature": true
@@ -4856,10 +4856,10 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 128000,
+      "context_window": 131072,
       "family": "seed",
       "last_updated": "2026-06-23",
-      "max_output_tokens": 32000,
+      "max_output_tokens": 32768,
       "name": "Seed Character",
       "release_date": "2026-06-23",
       "temperature": true
@@ -4884,10 +4884,10 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 1024000,
+      "context_window": 1048576,
       "family": "seed",
       "last_updated": "2026-06-23",
-      "max_output_tokens": 256000,
+      "max_output_tokens": 262144,
       "name": "Seed Evolving",
       "release_date": "2026-06-23",
       "temperature": true
@@ -6671,6 +6671,42 @@
       "max_output_tokens": 131072,
       "name": "Ember-1",
       "release_date": "2026-09-22",
+      "temperature": true
+    },
+    "gnani/evon-v3.5": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "budget_max": 65536,
+          "control": "budget",
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 131072,
+      "family": "evon",
+      "last_updated": "2026-11",
+      "max_output_tokens": 131072,
+      "name": "Evon v3.5",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.04301578,
+          "input": 0.15055523,
+          "output": 0.59146698
+        },
+        "source": "models.dev:gnani/evon-v3.5"
+      },
+      "release_date": "2026-11",
       "temperature": true
     },
     "google/deep-research-max-preview-04-2026": {
@@ -10273,6 +10309,53 @@
       "release_date": "2026-11-09",
       "temperature": true
     },
+    "meta/muse-ember-1.1": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video",
+          "pdf",
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1048576,
+      "family": "muse-ember",
+      "last_updated": "2026-12-08",
+      "max_output_tokens": 524288,
+      "name": "Muse Ember 1.1",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.002,
+          "input": 0.07,
+          "output": 0.35
+        },
+        "source": "models.dev:meta/muse-ember-1.1"
+      },
+      "release_date": "2026-12-08",
+      "temperature": true
+    },
     "meta/muse-glimmer-30b": {
       "capabilities": {
         "input_modalities": [
@@ -11330,7 +11413,7 @@
       "family": "minimax",
       "last_updated": "2025-01-15",
       "max_output_tokens": 131072,
-      "name": "MiniMax Text 01 (MiniMax)",
+      "name": "MiniMax-Text-01",
       "release_date": "2025-01-15",
       "temperature": true
     },
@@ -19378,6 +19461,51 @@
       "max_output_tokens": 4096,
       "name": "SOLAR 10.7B Instruct v1.0",
       "release_date": "2023-12-12",
+      "temperature": true
+    },
+    "upstage/solar-mini-4-5": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 524288,
+      "family": "solar-mini",
+      "knowledge": "2026-08",
+      "last_updated": "2026-12-03",
+      "max_output_tokens": 131072,
+      "name": "Solar Mini 4.5",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.01,
+          "input": 0.1,
+          "output": 0.4
+        },
+        "source": "models.dev:upstage/solar-mini-4-5"
+      },
+      "release_date": "2026-12-03",
       "temperature": true
     },
     "upstage/solar-mini4": {

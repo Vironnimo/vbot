@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-06T20:07:53.313829+00:00",
+  "fetched_at": "2026-12-09T15:57:18.657630+00:00",
   "models": {
     "gemini-2.5-computer-use-preview-10-2025": {
       "canonical": "google/gemini-2.5-computer-use-preview-10-2025",
@@ -2643,6 +2643,35 @@
       "context_window": 65536,
       "max_output_tokens": 65536,
       "name": "Nano Banana 2.1"
+    },
+    "gemini-nano-banana-3": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text",
+          "image"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "image_generation"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 131072,
+      "max_output_tokens": 65536,
+      "name": "Nano Banana 3"
     },
     "gemini-omni-1.1-flash": {
       "capabilities": {

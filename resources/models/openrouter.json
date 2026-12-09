@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-06T20:07:53.314378+00:00",
+  "fetched_at": "2026-12-09T15:57:18.661037+00:00",
   "models": {
     "aion-labs/aion-2.0": {
       "capabilities": {
@@ -375,6 +375,9 @@
                   "15"
                 ]
               },
+              "generate_audio": {
+                "type": "boolean"
+              },
               "resolution": {
                 "type": "enum",
                 "values": [
@@ -484,6 +487,9 @@
                   "15"
                 ]
               },
+              "generate_audio": {
+                "type": "boolean"
+              },
               "resolution": {
                 "type": "enum",
                 "values": [
@@ -534,6 +540,270 @@
         }
       },
       "name": "Alibaba: HappyHorse 1.1"
+    },
+    "alibaba/happywan": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "video"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "max_tokens",
+          "presence_penalty",
+          "response_format",
+          "seed",
+          "temperature",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_options": {
+          "video_generation": {
+            "frame_images": [
+              "first_frame",
+              "last_frame"
+            ],
+            "parameters": {
+              "aspect_ratio": {
+                "type": "enum",
+                "values": [
+                  "16:9",
+                  "4:3",
+                  "1:1",
+                  "3:4",
+                  "9:16",
+                  "21:9"
+                ]
+              },
+              "duration": {
+                "type": "enum",
+                "values": [
+                  "2",
+                  "3",
+                  "4",
+                  "5",
+                  "6",
+                  "7",
+                  "8",
+                  "9",
+                  "10",
+                  "11",
+                  "12",
+                  "13",
+                  "14",
+                  "15",
+                  "16",
+                  "17",
+                  "18",
+                  "19",
+                  "20",
+                  "21",
+                  "22",
+                  "23",
+                  "24",
+                  "25",
+                  "26",
+                  "27",
+                  "28",
+                  "29",
+                  "30",
+                  "31",
+                  "32",
+                  "33",
+                  "34",
+                  "35",
+                  "36",
+                  "37",
+                  "38",
+                  "39",
+                  "40",
+                  "41",
+                  "42",
+                  "43",
+                  "44",
+                  "45"
+                ]
+              },
+              "generate_audio": {
+                "type": "boolean"
+              },
+              "resolution": {
+                "type": "enum",
+                "values": [
+                  "480p",
+                  "720p",
+                  "1080p"
+                ]
+              },
+              "seed": {
+                "type": "boolean"
+              }
+            },
+            "passthrough_parameters": [
+              "reference_task_type"
+            ]
+          }
+        },
+        "task_types": [
+          "image_input",
+          "audio_input",
+          "video_input",
+          "video_generation"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": null,
+      "max_output_tokens": 0,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+audio+video->video"
+        }
+      },
+      "name": "Alibaba: HappyWan"
+    },
+    "alibaba/happywan-prime": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "video"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "max_tokens",
+          "presence_penalty",
+          "response_format",
+          "seed",
+          "temperature",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_options": {
+          "video_generation": {
+            "frame_images": [
+              "first_frame",
+              "last_frame"
+            ],
+            "parameters": {
+              "aspect_ratio": {
+                "type": "enum",
+                "values": [
+                  "16:9",
+                  "4:3",
+                  "1:1",
+                  "3:4",
+                  "9:16",
+                  "21:9"
+                ]
+              },
+              "duration": {
+                "type": "enum",
+                "values": [
+                  "2",
+                  "3",
+                  "4",
+                  "5",
+                  "6",
+                  "7",
+                  "8",
+                  "9",
+                  "10",
+                  "11",
+                  "12",
+                  "13",
+                  "14",
+                  "15",
+                  "16",
+                  "17",
+                  "18",
+                  "19",
+                  "20",
+                  "21",
+                  "22",
+                  "23",
+                  "24",
+                  "25",
+                  "26",
+                  "27",
+                  "28",
+                  "29",
+                  "30",
+                  "31",
+                  "32",
+                  "33",
+                  "34",
+                  "35",
+                  "36",
+                  "37",
+                  "38",
+                  "39",
+                  "40",
+                  "41",
+                  "42",
+                  "43",
+                  "44",
+                  "45"
+                ]
+              },
+              "generate_audio": {
+                "type": "boolean"
+              },
+              "resolution": {
+                "type": "enum",
+                "values": [
+                  "480p",
+                  "720p",
+                  "1080p"
+                ]
+              },
+              "seed": {
+                "type": "boolean"
+              }
+            },
+            "passthrough_parameters": [
+              "reference_task_type"
+            ]
+          }
+        },
+        "task_types": [
+          "image_input",
+          "audio_input",
+          "video_input",
+          "video_generation"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": null,
+      "max_output_tokens": 0,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+audio+video->video"
+        }
+      },
+      "name": "Alibaba: HappyWan Prime"
     },
     "alibaba/wan-3.0": {
       "capabilities": {
@@ -835,6 +1105,75 @@
         "source": "models.dev:openrouter/amazon/ergo-1.0"
       }
     },
+    "amazon/ergo-1.0:tee": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "mandatory": true,
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "family": "ergo",
+      "max_output_tokens": 131072,
+      "metadata": {
+        "openrouter": {
+          "modality": "text->text"
+        }
+      },
+      "name": "Amazon Ergo (TEE)",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.025628,
+          "input": 0.765,
+          "output": 2.385
+        },
+        "source": "models.dev:openrouter/amazon/ergo-1.0:tee"
+      }
+    },
     "amazon/nova-2-lite-v1": {
       "capabilities": {
         "input_modalities": [
@@ -993,58 +1332,6 @@
           "output": 0.14
         },
         "source": "models.dev:openrouter/amazon/nova-micro-v1"
-      }
-    },
-    "amazon/nova-premier-v1": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "image"
-        ],
-        "json_mode": false,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "supported": false
-        },
-        "supported_parameters": [
-          "max_tokens",
-          "stop",
-          "temperature",
-          "tools",
-          "top_k",
-          "top_p"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 1000000,
-      "family": "nova-premier",
-      "max_output_tokens": 32000,
-      "metadata": {
-        "openrouter": {
-          "modality": "text+image->text"
-        }
-      },
-      "name": "Amazon: Nova Premier 1.0",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.625,
-          "input": 2.5,
-          "output": 12.5
-        },
-        "source": "models.dev:openrouter/amazon/nova-premier-v1"
       }
     },
     "amazon/nova-pro-v1": {
@@ -2471,6 +2758,99 @@
       },
       "name": "AssemblyAI: TTS 1"
     },
+    "assemblyai/assemblyai-tts-1-1": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "speech"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [
+          "aai-antonioluis",
+          "aai-audrey",
+          "aai-carrie",
+          "aai-constanza",
+          "aai-corne",
+          "aai-donatien",
+          "aai-dua",
+          "aai-egemen",
+          "aai-ernest",
+          "aai-espen",
+          "aai-ewald",
+          "aai-giada",
+          "aai-gunther",
+          "aai-hailey",
+          "aai-heitung",
+          "aai-hongbin",
+          "aai-hyerim",
+          "aai-ina",
+          "aai-javierfernando",
+          "aai-jorg",
+          "aai-kanon",
+          "aai-kliment",
+          "aai-kyla",
+          "aai-magdalena",
+          "aai-malvina",
+          "aai-marlize",
+          "aai-mauritz",
+          "aai-nancy",
+          "aai-nelson",
+          "aai-oriol",
+          "aai-orla",
+          "aai-oz",
+          "aai-peter",
+          "aai-sara",
+          "aai-shubham",
+          "aai-soile",
+          "aai-steven",
+          "aai-titus",
+          "aai-troy",
+          "aai-tuan",
+          "aai-yasser"
+        ],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm"
+                ]
+              },
+              "voice": {
+                "default": "aai-antonioluis",
+                "type": "string"
+              }
+            }
+          }
+        },
+        "task_types": [
+          "audio_generation",
+          "text_to_speech"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": null,
+      "max_output_tokens": 0,
+      "metadata": {
+        "openrouter": {
+          "modality": "text->speech"
+        }
+      },
+      "name": "AssemblyAI: TTS 1.1"
+    },
     "assemblyai/universal-3-5-pro": {
       "capabilities": {
         "input_modalities": [
@@ -2656,7 +3036,7 @@
         "source": "openrouter:baai/bge-m3"
       }
     },
-    "baidu/ernie-5.5-flash-preview:free": {
+    "baidu/ernie-5.5-flash-preview": {
       "capabilities": {
         "input_modalities": [
           "text"
@@ -2699,20 +3079,21 @@
         "api-key"
       ],
       "context_window": 1024000,
-      "family": "ernie-free",
+      "family": "ernie",
       "max_output_tokens": 921600,
       "metadata": {
         "openrouter": {
           "modality": "text->text"
         }
       },
-      "name": "Baidu: ERNIE-5.5-Flash-Preview (free)",
+      "name": "Baidu: ERNIE-5.5-Flash-Preview",
       "pricing": {
         "rates": {
-          "input": 0.0,
-          "output": 0.0
+          "cache_read": 0.028,
+          "input": 0.28,
+          "output": 1.13
         },
-        "source": "models.dev:openrouter/baidu/ernie-5.5-flash-preview:free"
+        "source": "models.dev:openrouter/baidu/ernie-5.5-flash-preview"
       }
     },
     "baidu/ernie-light-dt-1.0-intl": {
@@ -3374,15 +3755,21 @@
                 "type": "range"
               },
               "n": {
-                "max": 1,
+                "max": 10,
                 "min": 1,
+                "type": "range"
+              },
+              "output_compression": {
+                "max": 100,
+                "min": 0,
                 "type": "range"
               },
               "output_format": {
                 "type": "enum",
                 "values": [
                   "png",
-                  "jpeg"
+                  "jpeg",
+                  "webp"
                 ]
               },
               "seed": {
@@ -5974,7 +6361,7 @@
         "api-key"
       ],
       "context_window": 65537,
-      "max_output_tokens": 58983,
+      "max_output_tokens": 58982,
       "metadata": {
         "openrouter": {
           "modality": "text+image->decisions"
@@ -5983,7 +6370,7 @@
       "name": "Cloudflare: Clef",
       "pricing": {
         "rates": {
-          "input": 0.192,
+          "input": 0.24,
           "output": 0.0
         },
         "source": "openrouter:cloudflare/clef"
@@ -6553,6 +6940,74 @@
         "source": "openrouter:cohere/embed-v4"
       }
     },
+    "cohere/transcribe-2": {
+      "capabilities": {
+        "input_modalities": [
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "transcription"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "text_output",
+          "audio_input",
+          "speech_to_text"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": null,
+      "max_output_tokens": 0,
+      "metadata": {
+        "openrouter": {
+          "modality": "audio->transcription"
+        }
+      },
+      "name": "Cohere: Transcribe 2"
+    },
+    "cohere/transcribe-2-nano": {
+      "capabilities": {
+        "input_modalities": [
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "transcription"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "text_output",
+          "audio_input",
+          "speech_to_text"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": null,
+      "max_output_tokens": 0,
+      "metadata": {
+        "openrouter": {
+          "modality": "audio->transcription"
+        }
+      },
+      "name": "Cohere: Transcribe 2 Nano"
+    },
     "deepgram/aura-2": {
       "capabilities": {
         "input_modalities": [
@@ -6715,9 +7170,13 @@
         "supported_parameters": [],
         "supported_voices": [
           "flux-aina-es",
+          "flux-aisha-en",
           "flux-ajay-hi",
           "flux-alexis-en",
           "flux-alfredo-es",
+          "flux-alicia-en",
+          "flux-alma-en",
+          "flux-ama-en",
           "flux-andrei-ru",
           "flux-angela-it",
           "flux-anjali-hi",
@@ -6725,6 +7184,8 @@
           "flux-arjun-hi",
           "flux-arnaud-fr",
           "flux-artur-pt",
+          "flux-aruzhan-en",
+          "flux-ayana-en",
           "flux-ayumi-ja",
           "flux-benedita-pt",
           "flux-benjamin-de",
@@ -6737,6 +7198,7 @@
           "flux-brooke-en",
           "flux-bruce-en",
           "flux-bruno-pt",
+          "flux-bukola-en",
           "flux-camille-fr",
           "flux-carmen-es",
           "flux-catarina-pt",
@@ -6744,48 +7206,87 @@
           "flux-chiara-it",
           "flux-chloe-fr",
           "flux-christian-de",
+          "flux-claire-en",
+          "flux-clark-en",
           "flux-claudia-pt",
           "flux-cliff-en",
           "flux-cole-en",
           "flux-colin-en",
           "flux-conor-en",
+          "flux-dawit-en",
+          "flux-deepak-en",
+          "flux-denise-en",
+          "flux-dennis-en",
+          "flux-devon-en",
+          "flux-diane-en",
           "flux-dirk-nl",
           "flux-divya-hi",
           "flux-donovan-en",
           "flux-drew-en",
+          "flux-drita-en",
           "flux-duvan-es",
           "flux-eduardo-es",
+          "flux-elijah-en",
           "flux-elise-en",
+          "flux-elmarie-en",
           "flux-ernesto-es",
+          "flux-farah-en",
           "flux-federico-it",
           "flux-fernanda-es",
           "flux-fiorella-es",
           "flux-fleur-nl",
+          "flux-florence-en",
           "flux-florian-fr",
           "flux-gemma-en",
+          "flux-gina-en",
+          "flux-giorgio-en",
           "flux-giorgio-it",
+          "flux-gunel-en",
           "flux-gustavo-es",
+          "flux-hal-en",
           "flux-haley-en",
           "flux-hannah-en",
+          "flux-hao-en",
+          "flux-harpreet-en",
+          "flux-harriet-en",
           "flux-hayato-ja",
           "flux-heather-en",
+          "flux-hendrik-en",
+          "flux-hoa-en",
+          "flux-holly-en",
           "flux-hugo-pt",
+          "flux-ingrid-en",
           "flux-irene-nl",
           "flux-jack-en",
           "flux-jaime-es",
+          "flux-jamila-en",
           "flux-janine-de",
+          "flux-jess-en",
+          "flux-jiayi-en",
+          "flux-jordan-en",
           "flux-julien-fr",
           "flux-jyoti-hi",
           "flux-kai-en",
+          "flux-kamran-en",
+          "flux-karim-en",
+          "flux-katya-en",
           "flux-kelsey-en",
           "flux-kirill-ru",
           "flux-kit-en",
+          "flux-klara-en",
+          "flux-kofi-en",
           "flux-leandro-pt",
+          "flux-leon-en",
           "flux-leonie-de",
+          "flux-levan-en",
+          "flux-lorena-en",
           "flux-lotte-nl",
+          "flux-lucie-en",
           "flux-luuk-nl",
+          "flux-madhura-en",
           "flux-maeve-en",
           "flux-magdalena-de",
+          "flux-manzi-en",
           "flux-marcelo-en",
           "flux-marcia-pt",
           "flux-marcus-en",
@@ -6800,11 +7301,15 @@
           "flux-meena-en",
           "flux-meghan-en",
           "flux-miguel-pt",
+          "flux-mikel-en",
           "flux-mikhail-ru",
           "flux-miles-en",
+          "flux-modou-en",
           "flux-monique-nl",
           "flux-moritz-de",
           "flux-nadine-de",
+          "flux-nandini-en",
+          "flux-nasreen-en",
           "flux-natalia-ru",
           "flux-naveen-en",
           "flux-niels-nl",
@@ -6812,9 +7317,11 @@
           "flux-nikolai-ru",
           "flux-nozomi-ja",
           "flux-olga-ru",
+          "flux-omar-en",
           "flux-paige-en",
           "flux-pallavi-hi",
           "flux-paola-it",
+          "flux-pascal-en",
           "flux-patricia-es",
           "flux-pedro-pt",
           "flux-pierre-fr",
@@ -6823,33 +7330,65 @@
           "flux-prachi-hi",
           "flux-priya-en",
           "flux-rafael-es",
+          "flux-raffaele-en",
           "flux-rahul-hi",
+          "flux-rajesh-en",
           "flux-rajesh-hi",
+          "flux-ramon-en",
+          "flux-ray-en",
           "flux-renato-pt",
+          "flux-reza-en",
+          "flux-ricardo-en",
           "flux-ricardo-pt",
+          "flux-rina-en",
           "flux-ritu-hi",
+          "flux-riya-en",
           "flux-roberto-pt",
           "flux-rocco-it",
           "flux-rodrigo-pt",
+          "flux-rohan-en",
           "flux-rolf-de",
+          "flux-ross-en",
+          "flux-roya-en",
           "flux-ruben-nl",
           "flux-rufus-en",
+          "flux-rukundo-en",
+          "flux-russ-en",
+          "flux-saima-en",
+          "flux-sandip-en",
+          "flux-sandy-en",
           "flux-sanne-nl",
+          "flux-sasha-en",
           "flux-sayaka-ja",
           "flux-sean-en",
+          "flux-selma-en",
+          "flux-sergei-en",
           "flux-sharon-en",
           "flux-shreya-hi",
           "flux-sienna-en",
+          "flux-siya-en",
+          "flux-smriti-en",
           "flux-sofia-it",
           "flux-sonja-de",
+          "flux-sora-en",
           "flux-stefano-it",
+          "flux-steph-en",
+          "flux-steve-en",
           "flux-sunita-hi",
           "flux-sven-de",
+          "flux-tamara-en",
           "flux-tanner-en",
+          "flux-tara-en",
+          "flux-tegan-en",
+          "flux-tekla-en",
+          "flux-thandi-en",
           "flux-thierry-fr",
+          "flux-tiago-en",
+          "flux-tobi-en",
           "flux-tobias-de",
           "flux-tomas-es",
           "flux-valentina-es",
+          "flux-vanessa-en",
           "flux-veerle-nl",
           "flux-verena-de",
           "flux-veronique-fr",
@@ -6858,11 +7397,17 @@
           "flux-vito-it",
           "flux-vladimir-ru",
           "flux-wade-en",
+          "flux-warren-en",
+          "flux-werner-en",
           "flux-wes-en",
           "flux-yannick-de",
+          "flux-yared-en",
           "flux-yasmine-fr",
           "flux-ysabel-es",
-          "flux-yvonne-nl"
+          "flux-yue-en",
+          "flux-yvonne-nl",
+          "flux-zoe-en",
+          "flux-zoran-en"
         ],
         "task_options": {
           "text_to_speech": {
@@ -6881,7 +7426,7 @@
                 "type": "range"
               },
               "voice": {
-                "default": "flux-alexis-en",
+                "default": "flux-aisha-en",
                 "type": "string"
               }
             }
@@ -6982,7 +7527,7 @@
       ],
       "context_window": 163840,
       "family": "deepseek",
-      "max_output_tokens": 16000,
+      "max_output_tokens": 16384,
       "metadata": {
         "openrouter": {
           "modality": "text->text"
@@ -6991,10 +7536,62 @@
       "name": "DeepSeek: DeepSeek V3",
       "pricing": {
         "rates": {
-          "input": 0.2574,
-          "output": 1.0287
+          "input": 0.32,
+          "output": 0.89
         },
         "source": "models.dev:openrouter/deepseek/deepseek-chat"
+      }
+    },
+    "deepseek/deepseek-chat-v3-0324": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "repetition_penalty",
+          "seed",
+          "stop",
+          "temperature",
+          "top_k",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 131072,
+      "family": "deepseek",
+      "max_output_tokens": 32768,
+      "metadata": {
+        "openrouter": {
+          "modality": "text->text"
+        }
+      },
+      "name": "DeepSeek: DeepSeek V3 0324",
+      "pricing": {
+        "rates": {
+          "input": 0.25,
+          "output": 1.0
+        },
+        "source": "models.dev:openrouter/deepseek/deepseek-chat-v3-0324"
       }
     },
     "deepseek/deepseek-chat-v3.1": {
@@ -7014,7 +7611,6 @@
           "frequency_penalty",
           "include_reasoning",
           "logit_bias",
-          "logprobs",
           "max_tokens",
           "min_p",
           "presence_penalty",
@@ -7028,7 +7624,6 @@
           "tool_choice",
           "tools",
           "top_k",
-          "top_logprobs",
           "top_p"
         ],
         "supported_voices": [],
@@ -7317,9 +7912,9 @@
       "name": "DeepSeek: DeepSeek V4 Flash 0731",
       "pricing": {
         "rates": {
-          "cache_read": 0.015,
-          "input": 0.06,
-          "output": 0.18
+          "cache_read": 0.035,
+          "input": 0.0458,
+          "output": 0.27
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4-flash-0731"
       }
@@ -7458,8 +8053,8 @@
       "pricing": {
         "rates": {
           "cache_read": 0.2,
-          "input": 0.89,
-          "output": 1.5069
+          "input": 0.8688,
+          "output": 1.5217
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4-pro"
       }
@@ -7527,8 +8122,8 @@
       "name": "DeepSeek: DeepSeek V4 Pro 0813",
       "pricing": {
         "rates": {
-          "cache_read": 0.13,
-          "input": 0.1307,
+          "cache_read": 0.18,
+          "input": 0.1805,
           "output": 4.4
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4-pro-0813"
@@ -7592,7 +8187,7 @@
       ],
       "context_window": 1048576,
       "family": "deepseek-flash",
-      "max_output_tokens": 943718,
+      "max_output_tokens": 393216,
       "metadata": {
         "openrouter": {
           "modality": "text+image->text"
@@ -7601,8 +8196,8 @@
       "name": "DeepSeek: DeepSeek V4.1 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.018,
-          "input": 0.0503,
+          "cache_read": 0.0024,
+          "input": 0.12,
           "output": 0.48
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4.1-flash"
@@ -11544,6 +12139,118 @@
         "source": "models.dev:openrouter/google/gemini-nano-banana-2.1"
       }
     },
+    "google/gemini-nano-banana-3": {
+      "capabilities": {
+        "input_modalities": [
+          "image",
+          "text"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "image",
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "minimal",
+            "high"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "seed",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_options": {
+          "image_generation": {
+            "parameters": {
+              "aspect_ratio": {
+                "type": "enum",
+                "values": [
+                  "1:1",
+                  "1:4",
+                  "1:8",
+                  "2:3",
+                  "3:2",
+                  "3:4",
+                  "4:1",
+                  "4:3",
+                  "4:5",
+                  "5:4",
+                  "8:1",
+                  "9:16",
+                  "16:9",
+                  "21:9"
+                ]
+              },
+              "input_references": {
+                "max": 14,
+                "min": 0,
+                "type": "range"
+              },
+              "n": {
+                "max": 1,
+                "min": 1,
+                "type": "range"
+              },
+              "resolution": {
+                "type": "enum",
+                "values": [
+                  "1K",
+                  "2K",
+                  "4K"
+                ]
+              }
+            },
+            "passthrough": {
+              "google-ai-studio": [
+                "cachedContent"
+              ]
+            }
+          }
+        },
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "image_generation"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 131072,
+      "family": "nano-banana",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image->text+image"
+        }
+      },
+      "name": "Google: Nano Banana 3",
+      "pricing": {
+        "rates": {
+          "input": 1.5,
+          "output": 7.5
+        },
+        "source": "models.dev:openrouter/google/gemini-nano-banana-3"
+      }
+    },
     "google/gemini-omni-1.1-flash": {
       "capabilities": {
         "input_modalities": [
@@ -11904,7 +12611,7 @@
       ],
       "context_window": 131072,
       "family": "gemma",
-      "max_output_tokens": 117964,
+      "max_output_tokens": 16384,
       "metadata": {
         "openrouter": {
           "modality": "text+image->text"
@@ -11913,9 +12620,8 @@
       "name": "Google: Gemma 3 27B",
       "pricing": {
         "rates": {
-          "cache_read": 0.04,
           "input": 0.08,
-          "output": 0.45
+          "output": 0.16
         },
         "source": "models.dev:openrouter/google/gemma-3-27b-it"
       }
@@ -12039,9 +12745,9 @@
       "name": "Google: Gemma 4 26B A4B ",
       "pricing": {
         "rates": {
-          "cache_read": 0.0375,
-          "input": 0.0675,
-          "output": 0.225
+          "cache_read": 0.045,
+          "input": 0.09,
+          "output": 0.27
         },
         "source": "models.dev:openrouter/google/gemma-4-26b-a4b-it"
       }
@@ -12102,6 +12808,73 @@
           "output": 0.0
         },
         "source": "models.dev:openrouter/google/gemma-4-26b-a4b-it:free"
+      }
+    },
+    "google/gemma-4-26b-a4b-it:tee": {
+      "capabilities": {
+        "input_modalities": [
+          "image",
+          "text",
+          "video"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "on_off",
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "video_input",
+          "video_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 262144,
+      "family": "gemma",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+video->text"
+        }
+      },
+      "name": "Google: Gemma 4 26B A4B  (TEE)",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.011691,
+          "input": 0.0433,
+          "output": 0.159
+        },
+        "source": "models.dev:openrouter/google/gemma-4-26b-a4b-it:tee"
       }
     },
     "google/gemma-4-31b-it": {
@@ -12225,6 +12998,73 @@
           "output": 0.0
         },
         "source": "models.dev:openrouter/google/gemma-4-31b-it:free"
+      }
+    },
+    "google/gemma-4-31b-it:tee": {
+      "capabilities": {
+        "input_modalities": [
+          "image",
+          "text",
+          "video"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "on_off",
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "video_input",
+          "video_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 131072,
+      "family": "gemma",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+video->text"
+        }
+      },
+      "name": "Google: Gemma 4 31B (TEE)",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.05664,
+          "input": 0.096,
+          "output": 0.296
+        },
+        "source": "models.dev:openrouter/google/gemma-4-31b-it:tee"
       }
     },
     "google/lyria-3-clip-preview": {
@@ -13118,6 +13958,9 @@
                   "30"
                 ]
               },
+              "generate_audio": {
+                "type": "boolean"
+              },
               "resolution": {
                 "type": "enum",
                 "values": [
@@ -13668,6 +14511,69 @@
         "source": "models.dev:openrouter/inclusionai/ling-3.2-air"
       }
     },
+    "inclusionai/ling-3.2-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "on_off",
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logit_bias",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 262144,
+      "family": "ling-flash",
+      "max_output_tokens": 235929,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image->text"
+        }
+      },
+      "name": "inclusionAI: Ling 3.2 Flash",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.06,
+          "input": 0.3,
+          "output": 0.9
+        },
+        "source": "models.dev:openrouter/inclusionai/ling-3.2-flash"
+      }
+    },
     "inclusionai/lingsante-3.1-air-vl": {
       "capabilities": {
         "input_modalities": [
@@ -13725,9 +14631,9 @@
       "name": "inclusionAI: LingSante 3.1 Air VL",
       "pricing": {
         "rates": {
-          "cache_read": 0.012,
-          "input": 0.06,
-          "output": 0.18
+          "cache_read": 0.024,
+          "input": 0.12,
+          "output": 0.36
         },
         "source": "models.dev:openrouter/inclusionai/lingsante-3.1-air-vl"
       }
@@ -15151,7 +16057,7 @@
       ],
       "context_window": 1048576,
       "family": "muse-ember",
-      "max_output_tokens": 524288,
+      "max_output_tokens": 943718,
       "metadata": {
         "openrouter": {
           "modality": "text+image+file+audio+video->text"
@@ -15161,10 +16067,88 @@
       "pricing": {
         "rates": {
           "cache_read": 0.004,
+          "cache_write": 0.125,
           "input": 0.1,
           "output": 0.5
         },
         "source": "models.dev:openrouter/meta/muse-ember"
+      }
+    },
+    "meta/muse-ember-1.1:free": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video",
+          "file",
+          "audio"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "mandatory": true,
+          "supported": true
+        },
+        "supported_parameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "file_input",
+          "file_understanding",
+          "audio_input",
+          "speech_to_text",
+          "video_input",
+          "video_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "family": "muse-ember",
+      "max_output_tokens": 524288,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+file+audio+video->text"
+        }
+      },
+      "name": "Meta: Muse Ember 1.1 (free)",
+      "pricing": {
+        "rates": {
+          "input": 0.0,
+          "output": 0.0
+        },
+        "source": "models.dev:openrouter/meta/muse-ember-1.1:free"
       }
     },
     "meta/muse-glimmer-30b": {
@@ -15600,7 +16584,7 @@
       ],
       "context_window": 1048576,
       "family": "muse-spark",
-      "max_output_tokens": 262144,
+      "max_output_tokens": 943718,
       "metadata": {
         "openrouter": {
           "modality": "text+image+file+audio+video->text"
@@ -19559,7 +20543,7 @@
       ],
       "context_window": 1048576,
       "family": "kimi-pro",
-      "max_output_tokens": 943718,
+      "max_output_tokens": 693000,
       "metadata": {
         "openrouter": {
           "modality": "text+image+video->text"
@@ -19996,45 +20980,6 @@
         "source": "models.dev:openrouter/nousresearch/hermes-4-405b"
       }
     },
-    "nvidia/nemotron-3-embed-1b:free": {
-      "capabilities": {
-        "input_modalities": [
-          "text"
-        ],
-        "json_mode": false,
-        "output_modalities": [
-          "embeddings"
-        ],
-        "reasoning": {
-          "supported": false
-        },
-        "supported_parameters": [],
-        "supported_voices": [],
-        "task_types": [
-          "text_embedding"
-        ],
-        "tools": false,
-        "vision": false
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 4096,
-      "max_output_tokens": 3686,
-      "metadata": {
-        "openrouter": {
-          "modality": "text->embeddings"
-        }
-      },
-      "name": "NVIDIA: Nemotron 3 Embed 1B (free)",
-      "pricing": {
-        "rates": {
-          "input": 0.0,
-          "output": 0.0
-        },
-        "source": "openrouter:nvidia/nemotron-3-embed-1b:free"
-      }
-    },
     "nvidia/nemotron-3-nano-30b-a3b": {
       "capabilities": {
         "input_modalities": [
@@ -20283,9 +21228,9 @@
       "name": "NVIDIA: Nemotron 3 Ultra",
       "pricing": {
         "rates": {
-          "cache_read": 0.1,
-          "input": 0.5,
-          "output": 2.15
+          "cache_read": 0.12,
+          "input": 0.6,
+          "output": 2.4
         },
         "source": "models.dev:openrouter/nvidia/nemotron-3-ultra-550b-a55b"
       }
@@ -20508,7 +21453,7 @@
       "connections": [
         "api-key"
       ],
-      "context_window": 262144,
+      "context_window": 1048576,
       "family": "nemotron-lightning",
       "max_output_tokens": 32768,
       "metadata": {
@@ -25912,6 +26857,7 @@
         "supported_parameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
           "logprobs",
           "max_completion_tokens",
           "max_tokens",
@@ -26115,6 +27061,7 @@
         "supported_parameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
           "logprobs",
           "max_tokens",
           "min_p",
@@ -26190,6 +27137,7 @@
         "supported_parameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
           "logprobs",
           "max_tokens",
           "min_p",
@@ -27331,6 +28279,74 @@
       },
       "name": "Qwen: Qwen-Audio-3.0-TTS Plus"
     },
+    "qwen/qwen-audio-3.1-asr-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "transcription"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "text_output",
+          "audio_input",
+          "speech_to_text"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": null,
+      "max_output_tokens": 0,
+      "metadata": {
+        "openrouter": {
+          "modality": "audio->transcription"
+        }
+      },
+      "name": "Qwen: Qwen-Audio-3.1-ASR Flash"
+    },
+    "qwen/qwen-audio-3.1-asr-flash-filetrans": {
+      "capabilities": {
+        "input_modalities": [
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "transcription"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "text_output",
+          "audio_input",
+          "speech_to_text"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": null,
+      "max_output_tokens": 0,
+      "metadata": {
+        "openrouter": {
+          "modality": "audio->transcription"
+        }
+      },
+      "name": "Qwen: Qwen-Audio-3.1-ASR Flash Filetrans"
+    },
     "qwen/qwen-audio-3.1-tts-flash": {
       "capabilities": {
         "input_modalities": [
@@ -27540,6 +28556,62 @@
         }
       },
       "name": "Qwen: Qwen-Audio-3.1-TTS Flash"
+    },
+    "qwen/qwen-audio-3.1-tts-next": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "speech"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_options": {
+          "text_to_speech": {
+            "parameters": {
+              "response_format": {
+                "default": "mp3",
+                "type": "enum",
+                "values": [
+                  "mp3",
+                  "pcm",
+                  "wav"
+                ]
+              },
+              "speed": {
+                "max": 2,
+                "min": 0.5,
+                "type": "range"
+              },
+              "voice": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "task_types": [
+          "audio_generation",
+          "text_to_speech"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": null,
+      "max_output_tokens": 0,
+      "metadata": {
+        "openrouter": {
+          "modality": "text->speech"
+        }
+      },
+      "name": "Qwen: Qwen-Audio-3.1-TTS Next"
     },
     "qwen/qwen-audio-3.1-tts-plus": {
       "capabilities": {
@@ -28180,7 +29252,7 @@
       ],
       "context_window": 262144,
       "family": "qwen",
-      "max_output_tokens": 117964,
+      "max_output_tokens": 16384,
       "metadata": {
         "openrouter": {
           "modality": "text->text"
@@ -28189,9 +29261,8 @@
       "name": "Qwen: Qwen3 235B A22B Instruct 2507",
       "pricing": {
         "rates": {
-          "cache_read": 0.05,
-          "input": 0.14,
-          "output": 0.8
+          "input": 0.09,
+          "output": 0.55
         },
         "source": "models.dev:openrouter/qwen/qwen3-235b-a22b-2507"
       }
@@ -28545,8 +29616,8 @@
       "name": "Qwen: Qwen3 Coder 30B A3B Instruct",
       "pricing": {
         "rates": {
-          "input": 0.07,
-          "output": 0.28
+          "input": 0.15,
+          "output": 0.6
         },
         "source": "models.dev:openrouter/qwen/qwen3-coder-30b-a3b-instruct"
       }
@@ -29145,6 +30216,73 @@
         "source": "models.dev:openrouter/qwen/qwen3.5-27b"
       }
     },
+    "qwen/qwen3.5-27b:tee": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "on_off",
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "video_input",
+          "video_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 262144,
+      "family": "qwen",
+      "max_output_tokens": 235929,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+video->text"
+        }
+      },
+      "name": "Qwen: Qwen3.5-27B (TEE)",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.018,
+          "input": 0.18,
+          "output": 1.5
+        },
+        "source": "models.dev:openrouter/qwen/qwen3.5-27b:tee"
+      }
+    },
     "qwen/qwen3.5-35b-a3b": {
       "capabilities": {
         "input_modalities": [
@@ -29346,9 +30484,9 @@
       "name": "Qwen: Qwen3.5-9B",
       "pricing": {
         "rates": {
-          "cache_read": 0.075,
-          "input": 0.083,
-          "output": 0.122
+          "cache_read": 0.0765,
+          "input": 0.085,
+          "output": 0.125
         },
         "source": "models.dev:openrouter/qwen/qwen3.5-9b"
       }
@@ -29630,11 +30768,78 @@
       "name": "Qwen: Qwen3.6 27B",
       "pricing": {
         "rates": {
-          "cache_read": 0.025,
-          "input": 0.25,
-          "output": 2.0
+          "cache_read": 0.09462,
+          "input": 0.249,
+          "output": 2.43
         },
         "source": "models.dev:openrouter/qwen/qwen3.6-27b"
+      }
+    },
+    "qwen/qwen3.6-27b:tee": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "on_off",
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "video_input",
+          "video_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 262144,
+      "family": "qwen",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+video->text"
+        }
+      },
+      "name": "Qwen: Qwen3.6 27B (TEE)",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.09462,
+          "input": 0.249,
+          "output": 2.43
+        },
+        "source": "models.dev:openrouter/qwen/qwen3.6-27b:tee"
       }
     },
     "qwen/qwen3.6-35b-a3b": {
@@ -29700,9 +30905,9 @@
       "name": "Qwen: Qwen3.6 35B A3B",
       "pricing": {
         "rates": {
-          "cache_read": 0.105,
-          "input": 0.117,
-          "output": 0.875
+          "cache_read": 0.104,
+          "input": 0.116,
+          "output": 0.867
         },
         "source": "models.dev:openrouter/qwen/qwen3.6-35b-a3b"
       }
@@ -30063,16 +31268,16 @@
       "name": "Qwen: Qwen3.7 Plus",
       "pricing": {
         "rates": {
-          "cache_read": 0.064,
-          "cache_write": 0.4,
-          "input": 0.32,
-          "output": 1.28,
+          "cache_read": 0.0448,
+          "cache_write": 0.2752,
+          "input": 0.2208,
+          "output": 0.8808,
           "tiers": [
             {
-              "cache_read": 0.192,
-              "cache_write": 1.2,
-              "input": 0.96,
-              "output": 3.84,
+              "cache_read": 0.1328,
+              "cache_write": 0.8256,
+              "input": 0.6608,
+              "output": 2.6408,
               "tier": {
                 "size": 256000,
                 "type": "context"
@@ -30231,6 +31436,81 @@
         "source": "models.dev:openrouter/qwen/qwen3.8-27b"
       }
     },
+    "qwen/qwen3.8-27b:tee": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "xhigh"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "strict_tool_schemas",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "video_input",
+          "video_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 262144,
+      "family": "qwen",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+video->text"
+        }
+      },
+      "name": "Qwen: Qwen3.8 27B (TEE)",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.01632,
+          "input": 0.034,
+          "output": 1.25
+        },
+        "source": "models.dev:openrouter/qwen/qwen3.8-27b:tee"
+      }
+    },
     "qwen/qwen3.8-flash": {
       "capabilities": {
         "input_modalities": [
@@ -30290,9 +31570,10 @@
       "name": "Qwen: Qwen3.8 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.016,
-          "input": 0.15,
-          "output": 0.47
+          "cache_read": 0.014,
+          "cache_write": 0.177,
+          "input": 0.113,
+          "output": 0.382
         },
         "source": "models.dev:openrouter/qwen/qwen3.8-flash"
       }
@@ -30586,11 +31867,85 @@
       "name": "Qwen: Qwen4 35B A3B",
       "pricing": {
         "rates": {
-          "cache_read": 0.003,
-          "input": 0.06,
-          "output": 0.36
+          "cache_read": 0.0012,
+          "input": 0.024,
+          "output": 0.144
         },
         "source": "models.dev:openrouter/qwen/qwen4-35b-a3b"
+      }
+    },
+    "qwen/qwen4-35b-a3b:tee": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "high",
+            "xhigh"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "video_input",
+          "video_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "family": "qwen",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+video->text"
+        }
+      },
+      "name": "Qwen: Qwen4 35B A3B (TEE)",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.002925,
+          "input": 0.039,
+          "output": 0.29
+        },
+        "source": "models.dev:openrouter/qwen/qwen4-35b-a3b:tee"
       }
     },
     "qwen/qwen4-max": {
@@ -33912,74 +35267,6 @@
       },
       "name": "Speechify: Simba 3.5"
     },
-    "stealth/tinsel-alpha": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "image",
-          "video",
-          "file",
-          "audio"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "max"
-          ],
-          "mandatory": true,
-          "supported": true
-        },
-        "supported_parameters": [
-          "include_reasoning",
-          "max_tokens",
-          "reasoning",
-          "reasoning_effort",
-          "response_format",
-          "structured_outputs",
-          "temperature",
-          "tool_choice",
-          "tools",
-          "top_p"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding",
-          "file_input",
-          "file_understanding",
-          "audio_input",
-          "speech_to_text",
-          "video_input",
-          "video_understanding"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 1048576,
-      "max_output_tokens": 943718,
-      "metadata": {
-        "openrouter": {
-          "modality": "text+image+file+audio+video->text"
-        }
-      },
-      "name": "Tinsel Alpha",
-      "pricing": {
-        "rates": {
-          "input": 0.0,
-          "output": 0.0
-        },
-        "source": "models.dev:openrouter/stealth/tinsel-alpha"
-      }
-    },
     "stepfun/step-3.7-flash": {
       "capabilities": {
         "input_modalities": [
@@ -34644,66 +35931,6 @@
         "source": "models.dev:openrouter/tencent/hy4-flash"
       }
     },
-    "tencent/hy4-preview": {
-      "capabilities": {
-        "input_modalities": [
-          "text"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "none",
-            "low",
-            "high"
-          ],
-          "supported": true
-        },
-        "supported_parameters": [
-          "include_reasoning",
-          "max_completion_tokens",
-          "max_tokens",
-          "reasoning",
-          "reasoning_effort",
-          "response_format",
-          "stop",
-          "structured_outputs",
-          "temperature",
-          "tool_choice",
-          "tools"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output"
-        ],
-        "tools": true,
-        "vision": false
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 1048576,
-      "family": "hy",
-      "max_output_tokens": 64000,
-      "metadata": {
-        "openrouter": {
-          "modality": "text->text"
-        }
-      },
-      "name": "Tencent: Hy4 preview",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.042,
-          "input": 0.834,
-          "output": 2.501
-        },
-        "source": "models.dev:openrouter/tencent/hy4-preview"
-      }
-    },
     "thedrummer/cydonia-24b-v4.1": {
       "capabilities": {
         "input_modalities": [
@@ -35096,6 +36323,79 @@
         "source": "models.dev:openrouter/thinkingmachines/inkling-2-mini"
       }
     },
+    "thinkingmachines/inkling-2-mini:tee": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 262144,
+      "family": "inkling-mini",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image->text"
+        }
+      },
+      "name": "Thinking Machines: Inkling 2 Mini (TEE)",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.006989,
+          "input": 0.0241,
+          "output": 0.0965
+        },
+        "source": "models.dev:openrouter/thinkingmachines/inkling-2-mini:tee"
+      }
+    },
     "thinkingmachines/inkling-2-small": {
       "capabilities": {
         "input_modalities": [
@@ -35252,7 +36552,7 @@
         "input_modalities": [
           "text"
         ],
-        "json_mode": true,
+        "json_mode": false,
         "output_modalities": [
           "text"
         ],
@@ -35268,10 +36568,8 @@
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
-          "response_format",
           "seed",
           "stop",
-          "structured_outputs",
           "temperature",
           "top_k",
           "top_p"
@@ -35546,19 +36844,6 @@
         "output_modalities": [
           "text"
         ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ],
-          "supported": true
-        },
         "supported_parameters": [
           "frequency_penalty",
           "include_reasoning",
@@ -36347,7 +37632,8 @@
       "capabilities": {
         "input_modalities": [
           "text",
-          "image"
+          "image",
+          "video"
         ],
         "json_mode": true,
         "output_modalities": [
@@ -36406,6 +37692,9 @@
                   "15"
                 ]
               },
+              "generate_audio": {
+                "type": "boolean"
+              },
               "resolution": {
                 "type": "enum",
                 "values": [
@@ -36441,6 +37730,7 @@
         },
         "task_types": [
           "image_input",
+          "video_input",
           "video_generation"
         ],
         "tools": false,
@@ -36453,7 +37743,7 @@
       "max_output_tokens": 0,
       "metadata": {
         "openrouter": {
-          "modality": "text+image->video"
+          "modality": "text+image+video->video"
         }
       },
       "name": "SpaceXSI: Grok Imagine Video"
@@ -36825,7 +38115,7 @@
           "video",
           "audio"
         ],
-        "json_mode": true,
+        "json_mode": false,
         "output_modalities": [
           "text"
         ],
@@ -36841,10 +38131,8 @@
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
-          "response_format",
           "seed",
           "stop",
-          "structured_outputs",
           "temperature",
           "tool_choice",
           "tools",
@@ -36879,9 +38167,9 @@
       "name": "Xiaomi: MiMo-V2.6-Flash-MOPD",
       "pricing": {
         "rates": {
-          "cache_read": 0.025,
-          "input": 0.25,
-          "output": 0.5
+          "cache_read": 0.05,
+          "input": 0.5,
+          "output": 1.0
         },
         "source": "models.dev:openrouter/xiaomi/mimo-v2.6-flash-mopd"
       }
@@ -37591,11 +38879,73 @@
       "name": "Z.ai: GLM 5.1",
       "pricing": {
         "rates": {
-          "cache_read": 0.26,
-          "input": 1.4,
-          "output": 4.4
+          "cache_read": 0.17446,
+          "input": 0.9394,
+          "output": 2.9524
         },
         "source": "models.dev:openrouter/z-ai/glm-5.1"
+      }
+    },
+    "z-ai/glm-5.1:tee": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "on_off",
+          "supported": true
+        },
+        "supported_parameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 202752,
+      "family": "glm",
+      "max_output_tokens": 65535,
+      "metadata": {
+        "openrouter": {
+          "interleaved_field": "reasoning_content",
+          "modality": "text->text"
+        }
+      },
+      "name": "Z.ai: GLM 5.1 (TEE)",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.141,
+          "input": 0.94,
+          "output": 2.95
+        },
+        "source": "models.dev:openrouter/z-ai/glm-5.1:tee"
       }
     },
     "z-ai/glm-5.2": {
@@ -37810,9 +39160,9 @@
       "name": "Z.ai: GLM 5.3 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.03,
-          "input": 0.15,
-          "output": 0.5
+          "cache_read": 0.041,
+          "input": 0.042,
+          "output": 0.184
         },
         "source": "models.dev:openrouter/z-ai/glm-5.3-flash"
       }
@@ -38723,8 +40073,8 @@
       "name": "DeepSeek: DeepSeek Pro Latest",
       "pricing": {
         "rates": {
-          "cache_read": 0.13,
-          "input": 0.1307,
+          "cache_read": 0.18,
+          "input": 0.1805,
           "output": 4.4
         },
         "source": "models.dev:openrouter/~deepseek/deepseek-pro-latest"
@@ -40235,8 +41585,8 @@
       "pricing": {
         "rates": {
           "cache_read": 0.03,
-          "input": 0.0356,
-          "output": 0.0815
+          "input": 0.0399,
+          "output": 0.0784
         },
         "source": "models.dev:openrouter/~z-ai/glm-flash-latest"
       }

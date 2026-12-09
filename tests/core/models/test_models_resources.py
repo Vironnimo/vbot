@@ -301,6 +301,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
             "grok-4.7",
             "gpt-5.6-luna",
             "gpt-6-luna",
+            "muse-ember-1.1-free",
             "muse-spark-1.2-contributor",
             "muse-spark-1.3-contributor",
             "subq-savant-1.4-free",
@@ -320,9 +321,7 @@ def test_opencode_go_current_endpoint_profiles_load(registry: ModelRegistry) -> 
             "deepseek-v4-pro",
             "mimo-v2.6-flash",
             "mimo-v2.6-pro",
-            "hy4-preview",
             "hy4",
-            "hy3",
             "minimax-m3.1-flash",
             "minimax-m4",
             "step-5",
@@ -374,7 +373,7 @@ def test_opencode_go_response_fields_are_not_history_field_guesses(
     """Profiles describe inbound response carriers, not outbound replay."""
 
     expected = {
-        **dict.fromkeys(("kimi-k3", "hy3", "hy4-preview"), "reasoning"),
+        "kimi-k3": "reasoning",
         **dict.fromkeys(("mimo-v2.6-flash", "mimo-v2.6-pro"), "reasoning_content"),
     }
 
