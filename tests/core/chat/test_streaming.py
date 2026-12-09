@@ -246,6 +246,46 @@ def test_tool_call_name_deltas_carry_registry_names(monkeypatch: pytest.MonkeyPa
     assert [delta.payload["name_delta"] for delta in emitted] == ["probe"]
 
 
+def _preview_fields(accumulator: StreamingAccumulator, arguments: str) -> list[JsonObject]:
+    """The preview fields each delta of *arguments* carried, in order."""
+    return [
+        visible.payload["preview_arguments"]
+        for visible in accumulator.add_delta(_tool_delta(arguments, id="call"))
+        if "preview_arguments" in visible.payload
+    ]
+
+
+@pytest.mark.parametrize("chunk_size", [1, 7, 1000])
+def test_tool_argument_preview_only_exposes_completed_top_level_strings(chunk_size: int) -> None:
+    accumulator = StreamingAccumulator()
+    accumulator.add_delta(_tool_delta("", name="write", id="call"))
+    arguments = (
+        '{"nested":{"path":"' + "skip" * 250 + '\\"hidden"},"array":["hidden"],"number":42,'
+        '"path":"C:\\\\notes\\u002emd","content":"unfinished'
+    )
+    previews = [
+        preview
+        for index in range(0, len(arguments), chunk_size)
+        for preview in _preview_fields(accumulator, arguments[index : index + chunk_size])
+    ]
+    assert previews == [{"path": "C:\\notes.md"}]
+    assert accumulator.written_tool_call_name("call") == "write"
+    assert _preview_fields(accumulator, ' text","escaped":"a\\"b"}') == [
+        {"path": "C:\\notes.md", "content": "unfinished text", "escaped": 'a"b'}
+    ]
+    # Complete arguments start with their final display.
+    assert accumulator.written_tool_call_name("call") is None
+
+
+def test_tool_argument_preview_bounds_long_values_and_skips_invalid_tokens() -> None:
+    accumulator = StreamingAccumulator()
+    long_value = '{"content":"' + "x" * 399 + "\\u0061" + "tail" * 1000 + "\\"
+    assert _preview_fields(accumulator, long_value) == []
+    assert _preview_fields(accumulator, '"escaped","bad":"\\q","path":"good.md"}') == [
+        {"content": "x" * 200 + "…", "path": "good.md"}
+    ]
+
+
 @pytest.mark.parametrize(
     ("fragments", "arguments"),
     [

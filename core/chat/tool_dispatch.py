@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import json
 import time
@@ -44,7 +45,8 @@ from core.permissions import (
     run_permission_decision,
     suggest_session_grants,
 )
-from core.runs import TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT
+from core.runs import TOOL_CALL_DELTA_EVENT, TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT
+from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.sessions.history import skill_tool_activation_name
 from core.skills.policy import SkillPackageRef
 from core.tools import ToolCall as ScheduledToolCall
@@ -95,6 +97,9 @@ class ToolRound:
     Notes the Tools add are held until :meth:`finish` and then added to the
     Session, so they land after the Assistant turn they belong to even when a
     call finished before that turn was persisted.
+
+    While the Model still writes a call, :meth:`preview` shows it as its Tool
+    displays the argument fields completed so far.
     """
 
     def __init__(
@@ -113,6 +118,10 @@ class ToolRound:
         self._notes: list[str] = []
         self._skill_packages: dict[str, SkillPackageRef] = {}
         self._programmatic: dict[str, ProgrammaticTools] = {}
+        self._started_ids: set[str] = set()
+        self._preview_fields: dict[str, tuple[str, JsonObject]] = {}
+        self._preview_tasks: dict[str, asyncio.Task[None]] = {}
+        self._closed = False
         self._registry = _EmittingToolRegistry(
             context.registry,
             run,
@@ -325,6 +334,11 @@ class ToolRound:
         """Start calls at the next positions of the Assistant turn."""
         self._context.run.raise_if_cancelled()
         for tool_call in tool_calls:
+            # Its started event carries the display of the final arguments.
+            self._started_ids.add(tool_call.id)
+            self._preview_fields.pop(tool_call.id, None)
+            if (task := self._preview_tasks.pop(tool_call.id, None)) is not None:
+                task.cancel()
             index = len(self._calls)
             if tool_call.rejection is not None:
                 self._rejections[index] = tool_call.rejection
@@ -336,6 +350,48 @@ class ToolRound:
                     arguments=tool_call.arguments,
                 )
             )
+
+    def preview(self, tool_call_id: str, name: str, fields: JsonObject) -> None:
+        """Show a call the Model is still writing as its Tool displays ``fields``.
+
+        Chat calls this each time a top-level argument field completes. The
+        display is built off the stream, one at a time per call from the latest
+        fields, and dropped once the call starts or the round closes. The
+        fields are already public as the row's preview, so the display adds
+        no Session context.
+        """
+        if self._closed or tool_call_id in self._started_ids:
+            return
+        self._preview_fields[tool_call_id] = (name, fields)
+        if tool_call_id not in self._preview_tasks:
+            self._preview_tasks[tool_call_id] = asyncio.create_task(
+                self._show_preview(tool_call_id)
+            )
+
+    async def _show_preview(self, tool_call_id: str) -> None:
+        registry = self._context.registry
+        masker = getattr(registry, "secret_masker", None)
+        if not isinstance(masker, SecretMasker):
+            masker = EMPTY_MASKER
+        try:
+            while (latest := self._preview_fields.pop(tool_call_id, None)) is not None:
+                name, fields = latest
+                try:
+                    display = await _tool_display_payload(registry, name, fields)
+                except Exception:
+                    # A preview is optional; the started event shows the call.
+                    _LOGGER.debug("Tool preview display failed for %s", name, exc_info=True)
+                    continue
+                if self._closed or tool_call_id in self._started_ids:
+                    return
+                if display.get("primary") or display.get("summary"):
+                    self._context.run.emit(
+                        TOOL_CALL_DELTA_EVENT,
+                        {"tool_call_id": tool_call_id, "display": _leaving_call(masker, display)},
+                    )
+        finally:
+            if self._preview_tasks.get(tool_call_id) is asyncio.current_task():
+                del self._preview_tasks[tool_call_id]
 
     async def finish(
         self, remaining: Sequence[ToolCall] = ()
@@ -412,6 +468,11 @@ class ToolRound:
 
     async def aclose(self) -> None:
         """Cancel every call that has not finished and wait until all settled."""
+        self._closed = True
+        previews = list(self._preview_tasks.values())
+        for task in previews:
+            task.cancel()
+        await asyncio.gather(*previews, return_exceptions=True)
         await self._batch.aclose()
         for calls in self._programmatic.values():
             await calls.aclose()

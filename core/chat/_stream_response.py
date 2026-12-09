@@ -73,6 +73,8 @@ if TYPE_CHECKING:
 _LOGGER = get_logger("chat")
 
 ToolCallSink = Callable[[list[JsonObject]], None]
+# (tool_call_id, registry Tool name, completed top-level argument fields)
+ToolPreviewSink = Callable[[str, str, JsonObject], None]
 """Receives complete normalized Tool Calls while the Model streams."""
 
 
@@ -150,6 +152,7 @@ async def consume_stream_response(
     recovery_deadline: float | None,
     message_id: str | None,
     on_tool_calls: ToolCallSink | None,
+    on_tool_preview: ToolPreviewSink | None = None,
 ) -> _AssistantStep:
     delta_emitter = _StreamingRunDeltaEmitter(run)
     attempt_started = time.perf_counter()
@@ -239,6 +242,14 @@ async def consume_stream_response(
                             content=str(visible_delta.payload.get("content_delta", "")),
                         )
                     delta_emitter.add(visible_delta)
+                    preview = visible_delta.payload.get("preview_arguments")
+                    if on_tool_preview is not None and isinstance(preview, dict):
+                        call_id = visible_delta.payload["tool_call_id"]
+                        name = accumulator.written_tool_call_name(call_id)
+                        if name:
+                            # The row exists before its preview display can arrive.
+                            delta_emitter.flush()
+                            on_tool_preview(call_id, name, preview)
                 if on_tool_calls is not None and accumulator.finish_reason is None:
                     # After the finish, Chat decides on the remaining calls
                     # with the terminal outcome in hand.

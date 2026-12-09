@@ -243,6 +243,7 @@ async def test_streaming_mode_persists_only_final_messages_and_continues_tool_lo
         "tool_call_id": "call_abc",
         "name_delta": "get_weather",
         "arguments_delta": '{"city":"Berlin"}',
+        "preview_arguments": {"city": "Berlin"},
     }
     tool_started = next(event for event in events if event.type == TOOL_CALL_STARTED_EVENT)
     assert tool_started.payload["tool_call"]["arguments"] == {"city": "Berlin"}

@@ -142,6 +142,7 @@ async def test_cancel_stops_the_run_during_a_tool_and_ignores_its_late_output(
         "tool_call_id": "call_slow",
         "name_delta": "slow_tool",
         "arguments_delta": '{"value":"late"}',
+        "preview_arguments": {"value": "late"},
     }
     assert [message.role for message in messages] == ["note", "user", "assistant", "run_summary"]
     assert str(messages[0].content).startswith('[reply-surface] {"kind":"webui"}')

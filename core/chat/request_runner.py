@@ -18,6 +18,7 @@ from core.chat._step_outcomes import (
     OUTPUT_INTEGRITY_RECOVERY_NOTE,
 )
 from core.chat._stream_response import ToolCallSink as ToolCallSink
+from core.chat._stream_response import ToolPreviewSink as ToolPreviewSink
 from core.chat._stream_response import (
     _check_empty_response,
     _needs_visible_answer_recovery,
@@ -176,6 +177,7 @@ class WireRequestRunner:
         recovery: RecoveryBudget | None = None,
         message_id: str | None = None,
         on_tool_calls: ToolCallSink | None = None,
+        on_tool_preview: ToolPreviewSink | None = None,
         effort: EffortState | None = None,
         shell_name: str | None = None,
         session_generation_id: str | None = None,
@@ -190,8 +192,10 @@ class WireRequestRunner:
         ``message_id`` names the Assistant turn this step builds. ``on_tool_calls``
         receives each Tool Call as soon as the stream has moved past it, in
         order; calls that arrive only with the end of the response are not
-        passed. Once a call was passed, the stream is never replayed: a break
-        keeps the output so far with exactly the passed calls (see
+        passed. ``on_tool_preview`` receives a streaming call's completed
+        top-level argument fields each time one completes. Once a call was
+        passed, the stream is never replayed: a break keeps the output so far
+        with exactly the passed calls (see
         :data:`TOOL_CALLS_STREAM_RECOVERY_NOTE`). ``effort`` is the Session's
         thinking effort state; without it the request uses the Agent's effort.
         ``session_generation_id`` is the Session generation the Run works in, and
@@ -356,6 +360,7 @@ class WireRequestRunner:
                                 recovery_deadline=budget.deadline(response_model),
                                 message_id=message_id,
                                 on_tool_calls=on_tool_calls,
+                                on_tool_preview=on_tool_preview,
                             )
                         else:
                             deadline = budget.deadline(response_model)
@@ -574,6 +579,7 @@ class WireRequestRunner:
         recovery_deadline: float | None = None,
         message_id: str | None = None,
         on_tool_calls: ToolCallSink | None = None,
+        on_tool_preview: ToolPreviewSink | None = None,
         timer: OutputTimer,
     ) -> tuple[_AssistantStep, str | None, bool]:
         accumulator = StreamingAccumulator(timer)
@@ -601,6 +607,7 @@ class WireRequestRunner:
                 recovery_deadline=recovery_deadline,
                 message_id=message_id,
                 on_tool_calls=on_tool_calls,
+                on_tool_preview=on_tool_preview,
             )
         except BaseException as exc:
             if recorder is not None and call_id is not None:

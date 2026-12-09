@@ -492,6 +492,11 @@ async def test_tool_stream_shortcuts_preserve_full_diff_frames(
             {
                 "tool_call_id": "draft",
                 "arguments_delta": f'","reasoning_scope":"private","url":"{widget}"}}',
+                "preview_arguments": {
+                    "content": "x" * 200 + "…",
+                    "reasoning_scope": "private",
+                    "url": widget,
+                },
             },
         )
         argument_patch = await frames_match()

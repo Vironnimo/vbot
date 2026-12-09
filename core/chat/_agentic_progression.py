@@ -645,6 +645,7 @@ class AgenticProgression:
                             recovery=context.recovery,
                             message_id=assistant_message_id,
                             on_tool_calls=start_tool_calls if tool_round is not None else None,
+                            on_tool_preview=tool_round.preview if tool_round is not None else None,
                             effort=state.effort,
                             # Run Admission Guards keep the Session in this
                             # generation while the Run is active.
