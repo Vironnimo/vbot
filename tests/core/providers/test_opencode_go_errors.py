@@ -1,4 +1,4 @@
-"""OpenCode Go error policy: observed upstream failures, subscription limits and auth failures."""
+"""OpenCode Go error policy for upstream failures, quotas, and access denials."""
 
 from __future__ import annotations
 
@@ -54,6 +54,10 @@ UPSTREAM_THINKING_FAILURE = {
 UPSTREAM_FAILURES = {
     "403-invalid-json": (403, UPSTREAM_JSON_FAILURE),
     "400-thinking-endpoint": (400, UPSTREAM_THINKING_FAILURE),
+}
+REGION_RESTRICTION = {
+    "type": "error",
+    "error": {"type": "RegionError", "message": "This model is not available in your country"},
 }
 _WIRE_IDS = list(WIRES)
 
@@ -146,6 +150,7 @@ async def test_responses_wire_leaves_upstream_json_retries_to_the_retry_owner(
 
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["send", "stream"])
+@pytest.mark.parametrize("region_restricted", [False, True], ids=["auth", "region"])
 @pytest.mark.parametrize(
     ("wire", "code"),
     [
@@ -156,21 +161,27 @@ async def test_responses_wire_leaves_upstream_json_retries_to_the_retry_owner(
     ],
 )
 @pytest.mark.asyncio
-async def test_real_forbidden_response_is_a_fatal_auth_error_on_every_wire(
-    wire: str, code: str, streaming: bool
+async def test_forbidden_response_preserves_the_access_failure_scope(
+    wire: str, code: str, streaming: bool, region_restricted: bool
 ) -> None:
     model_id, url = WIRES[wire]
+    body = (
+        REGION_RESTRICTION
+        if region_restricted
+        else {"error": {"type": code, "code": code, "message": "Access denied"}}
+    )
 
     with respx.mock:
         route = respx.post(GEMINI_STREAM_URL if wire == "gemini" and streaming else url).mock(
-            return_value=httpx.Response(
-                403, json={"error": {"type": code, "code": code, "message": "Access denied"}}
-            )
+            return_value=httpx.Response(403, json=body)
         )
-        with pytest.raises(ProviderAuthError) as failure:
+        with pytest.raises(ProviderError) as failure:
             await go_request(go_adapter(), model_id, streaming=streaming)
 
+    assert type(failure.value) is (ProviderError if region_restricted else ProviderAuthError)
     assert failure.value.retryable is False
+    assert failure.value.status_code == 403
+    assert failure.value.fallback_scope == ("route" if region_restricted else None)
     assert route.call_count == 1
 
 
@@ -186,6 +197,9 @@ _THINKING_MESSAGE = UPSTREAM_THINKING_FAILURE["error"]["message"]
     [
         pytest.param(
             401, json.dumps(UPSTREAM_JSON_FAILURE), ProviderAuthError, id="401-with-the-403-body"
+        ),
+        pytest.param(
+            401, json.dumps(REGION_RESTRICTION), ProviderAuthError, id="401-with-region-type"
         ),
         pytest.param(403, "Forbidden", ProviderAuthError, id="plain-text"),
         pytest.param(403, "[]", ProviderAuthError, id="non-object-json"),

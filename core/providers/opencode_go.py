@@ -128,22 +128,31 @@ _RECOVERABLE_UPSTREAM_STATUSES = frozenset(
 )
 
 
-def _raise_if_upstream_failure(
+def _raise_if_go_gateway_error(
     status_code: int,
     detail: str,
     response_headers: httpx.Headers,
 ) -> None:
-    """Recover the observed gateway failures without relaxing other errors of their status."""
-    if status_code not in _RECOVERABLE_UPSTREAM_STATUSES:
+    """Apply Go's gateway-specific exceptions to the shared HTTP status policy."""
+    if status_code == 429:
+        _raise_if_permanent_rate_limit(status_code, detail)
+        return
+    if status_code != 403 and status_code not in _RECOVERABLE_UPSTREAM_STATUSES:
         return
     try:
         body = json.loads(detail.removeprefix(f"{status_code} "))
     except json.JSONDecodeError:
         return
     error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return
+    if status_code == 403 and error.get("type") == "RegionError":
+        region_error = ProviderError(f"OpenCode Go regional restriction: {detail}")
+        region_error.status_code = status_code
+        region_error.fallback_scope = "route"
+        raise region_error
     if (
-        not isinstance(error, dict)
-        or error.get("type") != "server_error"
+        error.get("type") != "server_error"
         or (status_code, error.get("code"), error.get("message"))
         not in _RECOVERABLE_UPSTREAM_FAILURES
     ):
@@ -174,8 +183,7 @@ class _OpenCodeGoMessagesAdapter(OpenCodeSessionRouting, AnthropicCompatibleAdap
         detail: str,
         response_headers: httpx.Headers,
     ) -> None:
-        _raise_if_upstream_failure(status_code, detail, response_headers)
-        _raise_if_permanent_rate_limit(status_code, detail)
+        _raise_if_go_gateway_error(status_code, detail, response_headers)
         super()._classify_http_status(
             status_code,
             detail=detail,
@@ -190,8 +198,7 @@ class _OpenCodeGoGeminiAdapter(OpenCodeSessionRouting, GeminiCompatibleAdapter):
     def _classify_http_status(
         self, status_code: int, *, detail: str, response_headers: httpx.Headers
     ) -> None:
-        _raise_if_upstream_failure(status_code, detail, response_headers)
-        _raise_if_permanent_rate_limit(status_code, detail)
+        _raise_if_go_gateway_error(status_code, detail, response_headers)
         super()._classify_http_status(status_code, detail=detail, response_headers=response_headers)
 
 
@@ -441,8 +448,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         detail: str,
         response_headers: httpx.Headers,
     ) -> None:
-        _raise_if_upstream_failure(status_code, detail, response_headers)
-        _raise_if_permanent_rate_limit(status_code, detail)
+        _raise_if_go_gateway_error(status_code, detail, response_headers)
         super()._classify_http_status(
             status_code,
             detail=detail,
@@ -516,8 +522,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         detail: str,
         response_headers: httpx.Headers,
     ) -> None:
-        _raise_if_upstream_failure(status_code, detail, response_headers)
-        _raise_if_permanent_rate_limit(status_code, detail)
+        _raise_if_go_gateway_error(status_code, detail, response_headers)
         classify_http_status(
             status_code,
             idempotent=False,
