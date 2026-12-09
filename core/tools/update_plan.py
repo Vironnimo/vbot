@@ -76,10 +76,11 @@ UPDATE_PLAN_TOOL_PARAMETERS: Final[JsonObject] = {
 UPDATE_PLAN_PROMPT_BLOCK: Final = (
     "## Plans\n\n"
     "When a task or question needs more than two tool calls, call update_plan alongside "
-    "the first tool call. If you need to look around first, make that the first step "
-    "and refine the plan once you know more. The user sees this plan while you work: "
-    "when moving to the next step, call update_plan alongside that step's first tool "
-    "call to mark the finished step completed and the next one in_progress. When the "
+    "the first tool call, or as soon as you realize it will. If you need to look around "
+    "first, make that the first step and refine the plan once you know more. The user "
+    "sees this plan while you work: when moving to the next step, call update_plan "
+    "alongside that step's first tool call to mark the finished step completed and the "
+    "next one in_progress, and revise the remaining steps if the scope changes. When the "
     "work is done, answer directly instead of making a closing update_plan call. "
     "Do not repeat the plan as a list in your reply."
 )
