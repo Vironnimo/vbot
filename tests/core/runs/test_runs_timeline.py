@@ -262,7 +262,17 @@ def test_interleaved_tool_previews_are_separate_and_become_canonical_in_place() 
         "tool_call_delta",
         {"tool_call_id": "two", "name_delta": "read", "arguments_delta": '{"path":"other.md"}'},
     )
-    emit(timeline, "tool_call_delta", {"tool_call_id": "one", "arguments_delta": 'tial"}'})
+    emit(
+        timeline,
+        "tool_call_delta",
+        {
+            "tool_call_id": "one",
+            "arguments_delta": 'tial"}',
+            "preview_arguments": {"path": "notes.md", "content": "partial"},
+        },
+    )
+    display = {"version": 1, "primary": [{"kind": "path", "value": "notes.md"}]}
+    emit(timeline, "tool_call_delta", {"tool_call_id": "one", "display": display})
     previews = block(timeline)["items"]
     assert [(item["toolCallId"], item["name"], item["status"]) for item in previews] == [
         ("one", "write", "preparing"),
@@ -270,6 +280,7 @@ def test_interleaved_tool_previews_are_separate_and_become_canonical_in_place() 
     ]
     assert previews[0]["partialArgumentsText"] == '{"path":"notes.md","content":"partial"}'
     assert previews[0]["previewArguments"] == {"path": "notes.md", "content": "partial"}
+    assert [item["display"] for item in previews] == [display, None]
     for call_id, name in (("one", "write"), ("two", "read")):
         emit(
             timeline,
@@ -279,6 +290,10 @@ def test_interleaved_tool_previews_are_separate_and_become_canonical_in_place() 
                 "tool_call": {"id": call_id, "name": name, "arguments": {"path": "final"}},
             },
         )
+    # A preview display that arrives late changes no started row and brings
+    # back no row of a dropped attempt.
+    emit(timeline, "tool_call_delta", {"tool_call_id": "two", "display": display})
+    emit(timeline, "tool_call_delta", {"tool_call_id": "dropped", "display": display})
     tools = block(timeline)["items"]
     assert [item["id"] for item in tools] == [item["id"] for item in previews]
     assert all(
@@ -287,6 +302,7 @@ def test_interleaved_tool_previews_are_separate_and_become_canonical_in_place() 
         and item["previewArguments"] is None
         for item in tools
     )
+    assert tools[1]["display"] != display
 
 
 def test_repeated_provider_tool_id_does_not_overwrite_an_earlier_step() -> None:
@@ -343,54 +359,6 @@ def test_late_provider_id_adoption_preserves_preview_row_and_dispatch_identity()
     assert tools[0]["id"] == previous_id
     assert tools[0]["toolCallId"] == "provider-call"
     assert tools[0]["arguments"] == {"path": "file.md"}
-
-
-@pytest.mark.parametrize("chunk_size", [1, 7, 1000])
-def test_tool_argument_preview_only_exposes_completed_top_level_strings(chunk_size: int) -> None:
-    timeline = RunTimeline("run")
-    arguments = (
-        '{"nested":{"path":"' + "skip" * 250 + '\\"hidden"},"array":["hidden"],"number":42,'
-        '"path":"C:\\\\notes\\u002emd","content":"unfinished'
-    )
-    for index in range(0, len(arguments), chunk_size):
-        emit(
-            timeline,
-            "tool_call_delta",
-            {"tool_call_id": "call", "arguments_delta": arguments[index : index + chunk_size]},
-        )
-    assert block(timeline)["items"][0]["previewArguments"] == {"path": "C:\\notes.md"}
-    emit(
-        timeline,
-        "tool_call_delta",
-        {"tool_call_id": "call", "arguments_delta": ' text","escaped":"a\\"b"}'},
-    )
-    assert block(timeline)["items"][0]["previewArguments"] == {
-        "path": "C:\\notes.md",
-        "content": "unfinished text",
-        "escaped": 'a"b',
-    }
-
-
-def test_tool_argument_preview_bounds_long_values_and_skips_invalid_tokens() -> None:
-    timeline = RunTimeline("run")
-    emit(
-        timeline,
-        "tool_call_delta",
-        {
-            "tool_call_id": "call",
-            "arguments_delta": '{"content":"' + "x" * 399 + "\\u0061" + "tail" * 1000 + "\\",
-        },
-    )
-    assert block(timeline)["items"][0]["previewArguments"] is None
-    emit(
-        timeline,
-        "tool_call_delta",
-        {"tool_call_id": "call", "arguments_delta": '"escaped","bad":"\\q","path":"good.md"}'},
-    )
-    assert block(timeline)["items"][0]["previewArguments"] == {
-        "content": "x" * 200 + "…",
-        "path": "good.md",
-    }
 
 
 def test_restarted_attempt_removes_only_its_uncommitted_output() -> None:

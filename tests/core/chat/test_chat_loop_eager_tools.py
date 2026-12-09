@@ -13,8 +13,13 @@ import pytest
 
 from core.chat._step_outcomes import TOOL_CALLS_STREAM_RECOVERY_NOTE
 from core.providers.errors import NetworkError
-from core.runs import TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT, RunCancelledError
-from core.tools import ToolContext, ToolRegistry, tool_success
+from core.runs import (
+    TOOL_CALL_DELTA_EVENT,
+    TOOL_CALL_RESULT_EVENT,
+    TOOL_CALL_STARTED_EVENT,
+    RunCancelledError,
+)
+from core.tools import ToolContext, ToolDisplay, ToolRegistry, tool_success
 from tests.core.chat.chat_loop_streaming_test_support import SESSION_ID, answer
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
@@ -56,14 +61,16 @@ def _call(call_id: str, city: str) -> JsonObject:
     }
 
 
-def _runtime(tmp_path: Path, adapter: StubAdapter, started: list[str]) -> Any:
+def _runtime(
+    tmp_path: Path, adapter: StubAdapter, started: list[str], display: ToolDisplay | None = None
+) -> Any:
     tools = ToolRegistry()
 
     def get_weather(context: ToolContext, arguments: JsonObject) -> JsonObject:
         started.append(context.tool_call_id)
         return tool_success({"city": arguments["city"]})
 
-    tools.register("get_weather", "Get weather.", {"type": "object"}, get_weather)
+    tools.register("get_weather", "Get weather.", {"type": "object"}, get_weather, display=display)
     agent = StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["get_weather"])
     return StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter, tools=tools)
 
@@ -125,6 +132,50 @@ async def test_a_completed_tool_call_runs_while_the_model_still_streams(tmp_path
     )
     assert len(invocations) == last_run(runtime).tool_call_count == 2
     assert all(item.status == "completed" and item.result_ok is True for item in invocations)
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_model_still_writes_shows_its_tool_display(tmp_path: Path) -> None:
+    started: list[str] = []
+
+    def previews() -> list[JsonObject]:
+        [run] = runtime.chat_runs.active_runs()
+        return [
+            event.payload["display"]
+            for event in run.events
+            if event.type == TOOL_CALL_DELTA_EVENT and "display" in event.payload
+        ]
+
+    async def tool_turn() -> AsyncIterator[JsonObject]:
+        yield {
+            "type": "tool_call_delta",
+            "id": "call_paris",
+            "name_delta": "get_weather",
+            "arguments_delta": '{"city":"Paris"',
+        }
+        # A completed field shows as the Tool displays it before the call runs.
+        await _until(lambda: bool(previews()))
+        assert started == []
+        yield {"type": "tool_call_delta", "id": "call_paris", "arguments_delta": "}"}
+        yield {"type": "finish", "reason": "tool_calls"}
+
+    async def final_turn() -> AsyncIterator[JsonObject]:
+        for delta in answer("Sunny"):
+            yield delta
+
+    adapter = _ScriptedStreamAdapter(tool_turn, final_turn)
+    runtime = _runtime(tmp_path, adapter, started, ToolDisplay(summary_fields=("city",)))
+
+    await build_chat_loop(runtime).send("coder", "Weather?", session_id=SESSION_ID)
+
+    events = await runtime.timelines.events(last_run(runtime))
+    shown = [
+        (event.type, event.payload.get("display", {}).get("summary"))
+        for event in events
+        if event.type == TOOL_CALL_STARTED_EVENT
+        or (event.type == TOOL_CALL_DELTA_EVENT and "display" in event.payload)
+    ]
+    assert shown == [(TOOL_CALL_DELTA_EVENT, "Paris"), (TOOL_CALL_STARTED_EVENT, "Paris")]
 
 
 @pytest.mark.asyncio

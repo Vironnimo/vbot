@@ -546,25 +546,28 @@ describe('Tool row presentation', () => {
 
   it.each([
     [
-      'from its preview arguments',
+      'from the display of its completed fields',
       {
-        name: 'write',
+        name: 'read',
+        status: 'preparing',
         previewArguments: { path: 'notes/plan.md' },
-        partialArgumentsText: '{"path": "notes/plan.md", "content": "# Pl',
+        display: {
+          primary: [
+            { kind: 'path', value: 'notes/plan.md', truncate: 'start' },
+          ],
+        },
       },
       'notes/plan.md',
     ],
     [
-      'from the cron action and schedule',
+      'with nothing guessed from preview arguments before its display',
       {
-        name: 'cron',
-        previewArguments: {
-          action: 'create',
-          prompt: 'Summarize the queue.',
-          schedule: 'every 2h',
-        },
+        name: 'write',
+        status: 'preparing',
+        previewArguments: { path: 'notes/plan.md' },
+        partialArgumentsText: '{"path": "notes/plan.md", "content": "# Pl',
       },
-      'create · every 2h',
+      '',
     ],
     [
       'with parsed arguments over stale preview arguments',
@@ -574,11 +577,6 @@ describe('Tool row presentation', () => {
         previewArguments: { path: 'stale/path.md' },
       },
       'final/path.md',
-    ],
-    [
-      'empty while no preview field is complete',
-      { name: 'write', previewArguments: null, partialArgumentsText: '{"pa' },
-      '',
     ],
   ])('labels a streaming Tool row %s', (_label, tool, summary) => {
     expect(primaryText(tool)).toBe(summary);

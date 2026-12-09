@@ -14,7 +14,6 @@ import json
 from datetime import datetime
 from typing import Any
 
-from core.runs._timeline_arguments import ToolArgumentPreview
 from core.runs._timeline_tools import (
     HistoryToolRows,
     LiveToolRows,
@@ -94,7 +93,6 @@ class RunTimeline:
         self._counts: dict[str, int] = {}
         self._has_input = False
         self._snapshot: list[JsonObject] | None = None
-        self._tool_previews: dict[str, ToolArgumentPreview] = {}
         self._dirty_children: set[str] = set()
         self._child_snapshots: dict[str, JsonObject] = {}
         self._before_snapshot: list[JsonObject] | None = None
@@ -657,6 +655,15 @@ class RunTimeline:
                 assistant_id,
                 unfinished=kind == "tool_call_delta",
             )
+        if (
+            kind == "tool_call_delta"
+            and "display" in payload
+            and (child is None or child["started"] or child["finished"])
+        ):
+            # A preview display only restyles a row still being written. One
+            # that arrives after the call started, or after its stream attempt
+            # was dropped, must not bring back a row.
+            return None
         streamed_field = (
             self._streamed_tool_field(child, kind, key, call_id, payload) if track_stream else None
         )
@@ -720,15 +727,12 @@ class RunTimeline:
                 status="preparing",
                 name=child["name"] + payload.get("name_delta", ""),
             )
+            # Chat sends the completed top-level fields, and the Tool's display
+            # of them, each time a field completes (`chat/timeline.md`).
             if isinstance(payload.get("preview_arguments"), dict):
                 child["previewArguments"] = copy.deepcopy(payload["preview_arguments"])
-            else:
-                child_id = child["id"]
-                scanner = self._tool_previews.get(child_id)
-                if scanner is None:
-                    scanner = self._tool_previews[child_id] = ToolArgumentPreview()
-                if scanner.push(payload.get("arguments_delta", "")):
-                    child["previewArguments"] = scanner.fields()
+            if isinstance(payload.get("display"), dict):
+                child["display"] = presented_display(payload["display"], None, None)
             return (child, streamed_field) if streamed_field is not None else None
         raw = self._raw_calls.setdefault(child["id"], {"arguments": None, "result": None})
         if call:
@@ -738,7 +742,6 @@ class RunTimeline:
             if "arguments" in call:
                 raw["arguments"] = copy.deepcopy(call["arguments"])
         if kind == "tool_call_started":
-            self._tool_previews.pop(child["id"], None)
             self._argument_parts.pop(child["id"], None)
             child.update(streaming=False, partialArgumentsText=None, previewArguments=None)
             # A final Assistant boundary may arrive after a Tool completed.
@@ -792,7 +795,7 @@ class RunTimeline:
             return None
         if (
             kind == "tool_call_delta"
-            and payload.keys() == {"tool_call_id", "arguments_delta"}
+            and payload.keys() - {"preview_arguments"} == {"tool_call_id", "arguments_delta"}
             and isinstance(payload["arguments_delta"], str)
             and child.get("streaming")
             and child["status"] == "preparing"
@@ -1101,9 +1104,6 @@ class RunTimeline:
         }
         self._argument_parts = {
             key: value for key, value in self._argument_parts.items() if key in retained
-        }
-        self._tool_previews = {
-            key: value for key, value in self._tool_previews.items() if key in retained
         }
         self._unfrozen_reasoning = {
             key: value for key, value in self._unfrozen_reasoning.items() if key in retained

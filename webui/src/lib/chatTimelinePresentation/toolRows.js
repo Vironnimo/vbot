@@ -10,7 +10,6 @@ import {
   toolDurationMs,
   toolStartedTimestamp,
   toolArguments,
-  streamingPreviewArguments,
   toolNameForRunTool,
   toolDisplay,
   shellCommandPresentation,
@@ -26,7 +25,7 @@ import { trimmedString } from './values.js';
 import { isPlainObject } from '$lib/values.js';
 import { subAgentToolLabel } from './subagents.js';
 
-// Row summaries for calls without a server display payload. `write`, `edit`,
+// Row summaries for started calls without a server display payload. `write`, `edit`,
 // `glob` and `grep` are retired Tools that older Sessions still contain.
 const TOOL_DISPLAY_ARGS = {
   read: ['path'],
@@ -143,12 +142,13 @@ export const toolRowPresentation = (tool) => {
         .slice(0, 2)
     : [];
   const displaySummary = trimmedString(display?.summary);
+  // A call the Model is still writing shows only the server's display of its
+  // completed fields, so the row never switches from a guess to that display.
   const legacySummary =
     displaySummary ||
-    humanReadableToolLabel(
-      toolNameForRunTool(tool),
-      toolArguments(tool) ?? streamingPreviewArguments(tool),
-    );
+    (isToolPreparing(tool)
+      ? ''
+      : humanReadableToolLabel(toolNameForRunTool(tool), toolArguments(tool)));
   const primary =
     structuredPrimary.length > 0
       ? structuredPrimary

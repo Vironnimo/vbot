@@ -21,6 +21,7 @@ from core.chat._output_speed import (
     reported_speed,
 )
 from core.chat._stream_repetition import StreamRepetitionGuard, before_repetition
+from core.chat._tool_argument_preview import ToolArgumentPreview
 from core.chat.messages import USAGE_OUTPUT_TOKENS_ESTIMATED_FIELD
 from core.providers.adapter import (
     TERMINAL_OUTCOME_UNKNOWN,
@@ -437,6 +438,8 @@ def _merge_adjacent_visible_deltas(
         combined = f"{existing.payload.get(key, '')}{incoming.payload.get(key, '')}"
         if combined:
             payload[key] = combined
+    if "preview_arguments" in incoming.payload:
+        payload["preview_arguments"] = incoming.payload["preview_arguments"]
     return StreamingVisibleDelta(event_type=existing.event_type, payload=payload)
 
 
@@ -492,6 +495,7 @@ class _ToolCallFragments:
     name_text: str = ""
     arguments: StringIO = field(default_factory=StringIO)
     rejection: object = None
+    preview: ToolArgumentPreview = field(default_factory=ToolArgumentPreview)
 
     @property
     def tool_call_id(self) -> str:
@@ -887,7 +891,24 @@ class StreamingAccumulator:
             payload["name_delta"] = registry_tool_name(name_delta)
         if arguments_delta:
             payload["arguments_delta"] = arguments_delta
+            if fragments.preview.push(arguments_delta):
+                # Each completed top-level string field: the row shows the
+                # Tool's display of these fields while the call is written.
+                payload["preview_arguments"] = fragments.preview.fields() or {}
         return StreamingVisibleDelta(event_type=TOOL_CALL_DELTA_EVENT, payload=payload)
+
+    def written_tool_call_name(self, tool_call_id: str) -> str | None:
+        """The registry name of a call whose arguments the Model is still writing.
+
+        A call whose arguments are already complete starts with its final
+        display, so it gets None.
+        """
+        for fragments in self._tool_calls.values():
+            if fragments.tool_call_id == tool_call_id:
+                if fragments.arguments_closed():
+                    return None
+                return registry_tool_name(fragments.name_text)
+        return None
 
     def _add_reasoning_meta(self, delta: JsonObject) -> None:
         reasoning_meta = delta.get("reasoning_meta")
