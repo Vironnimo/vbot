@@ -492,10 +492,18 @@ def dispatch_session_command(
                 args.json,
             )
         if args.project is not None and (args.parent is not None or args.parent_agent is not None):
+            parent_flags = " and ".join(
+                flag
+                for flag, value in (
+                    ("--parent", args.parent),
+                    ("--parent-agent", args.parent_agent),
+                )
+                if value is not None
+            )
             return _session_list_failure(
                 CommandResult(
                     ok=False,
-                    message="--project cannot be combined with --parent; choose one scope.",
+                    message=f"--project cannot be combined with {parent_flags}. Choose one scope.",
                     instance=instance,
                     refused=True,
                 ),

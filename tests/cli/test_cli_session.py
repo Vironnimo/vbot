@@ -102,25 +102,33 @@ def test_session_list_filters_by_project_and_excluded_types_preserving_paging(
 
 
 @pytest.mark.parametrize(
-    "flags",
+    ("flags", "conflicts"),
     [
-        ("--project", "my-repo", "--agent", "coder"),
-        ("--project", "my-repo", "--parent", "parent-1"),
-        ("--parent", "parent-1", "--no-subagents"),
+        (("--project", "my-repo", "--agent", "coder"), {"--project", "--agent"}),
+        (("--project", "my-repo", "--parent", "parent-1"), {"--project", "--parent"}),
+        (("--project", "my-repo", "--parent-agent", "coder"), {"--project", "--parent-agent"}),
+        (
+            ("--project", "my-repo", "--parent", "parent-1", "--parent-agent", "coder"),
+            {"--project", "--parent", "--parent-agent"},
+        ),
+        (("--parent", "parent-1", "--no-subagents"), {"--parent", "--no-subagents"}),
     ],
 )
 @pytest.mark.parametrize("json_output", [False, True])
 def test_session_list_refuses_conflicting_filters_before_rpc(
-    rpc: FakeRpc, run_cli: RunCli, flags: tuple[str, ...], json_output: bool
+    rpc: FakeRpc, run_cli: RunCli, flags: tuple[str, ...], conflicts: set[str], json_output: bool
 ) -> None:
     code, out, _err = run_cli("session", "list", *flags, *(("--json",) if json_output else ()))
     assert code == 2
     assert rpc.calls == []
     if json_output:
         payload = json.loads(out)
-        assert payload["ok"] is False and "cannot be combined" in payload["error"]["message"]
+        assert payload["ok"] is False
+        message = payload["error"]["message"]
     else:
-        assert "cannot be combined" in out
+        message = out
+    assert "cannot be combined" in message
+    assert {word.rstrip(".,;") for word in message.split() if word.startswith("--")} == conflicts
 
 
 @pytest.mark.parametrize("json_output", [False, True])

@@ -792,7 +792,7 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         "--project",
         help=(
             "Filter by Working Project id. "
-            "Omit for all Projects; cannot be combined with --agent or --parent"
+            "Omit for all Projects. Cannot be combined with --agent, --parent or --parent-agent"
         ),
     )
     list_parser.add_argument(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import nullcontext
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from core.chat.messages import usage_token_is_estimated
@@ -131,6 +132,10 @@ async def _send_streaming_model_request(
     reduction = 0
     omitted_exchanges = 0
     overflow_error: ProviderContextOverflowError | None = None
+    retry_note: dict[str, Any] | None = None
+
+    def with_retry_note(request: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [*request, retry_note] if retry_note is not None else request
 
     def reduce_request(
         characters: int, omit_old_exchanges: bool
@@ -150,7 +155,7 @@ async def _send_streaming_model_request(
         target = round(initial * OVERFLOW_TARGET_RATIO)
 
         def within_target(request: Sequence[dict[str, Any]]) -> bool:
-            tokens = estimate(request)
+            tokens = estimate([*request, retry_note] if retry_note is not None else request)
             return tokens <= target and (
                 capacity is None or round(tokens * estimate_factor) <= capacity
             )
@@ -161,6 +166,7 @@ async def _send_streaming_model_request(
             omit_old_exchanges=omit_old_exchanges,
             within_target=within_target,
         )
+        projected = replace(projected, messages=with_retry_note(projected.messages))
         counted = _model_request_input_budget(
             adapter,
             model_id,
@@ -178,7 +184,6 @@ async def _send_streaming_model_request(
     try:
         async with budget:
             transient_retries = 0
-            empty_text_retried = False
             while True:
                 if _budget_exhausted(budget):
                     raise CompactionLimitError(_TIME_LIMIT_MESSAGE)
@@ -215,11 +220,8 @@ async def _send_streaming_model_request(
                                 reduction += 1
                             messages = projected.messages
                             omitted_exchanges = projected.omitted_exchanges
-                        if empty_text_retried:
-                            messages = [
-                                *messages,
-                                system_reminder_request_message(EMPTY_SUMMARY_RETRY_NOTE),
-                            ]
+                        elif retry_note is not None:
+                            messages = with_retry_note(messages)
                             counted = await COMPACTION_WORKERS.run(
                                 _model_request_input_budget,
                                 adapter,
@@ -256,12 +258,9 @@ async def _send_streaming_model_request(
                         )
                     if _budget_exhausted(budget):
                         raise CompactionLimitError(_TIME_LIMIT_MESSAGE)
-                    if not _has_text_content(response) and not empty_text_retried:
-                        empty_text_retried = True
-                        messages = [
-                            *messages,
-                            system_reminder_request_message(EMPTY_SUMMARY_RETRY_NOTE),
-                        ]
+                    if not _has_text_content(response) and retry_note is None:
+                        retry_note = system_reminder_request_message(EMPTY_SUMMARY_RETRY_NOTE)
+                        messages = with_retry_note(messages)
                         counted = await COMPACTION_WORKERS.run(
                             _model_request_input_budget,
                             adapter,

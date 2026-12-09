@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -123,6 +125,12 @@ async def test_peers_span_projects_without_subagents_generation_bound_and_workin
     assert row["last_active_at"] == active_summary["last_active_at"]
     next_page = await h.call({"action": "list", "cursor": first["data"]["next_cursor"]})
     assert {item["id"] for item in next_page["data"]["items"]} == others
+    prefix, _, position = first["data"]["next_cursor"].partition(":")
+    cursor = json.loads(base64.urlsafe_b64decode(position + "=" * (-len(position) % 4)))
+    cursor["after"][1] = None
+    invalid_cursor = prefix + ":" + base64.urlsafe_b64encode(json.dumps(cursor).encode()).decode()
+    refused = await h.call({"action": "list", "cursor": invalid_cursor})
+    assert refused["error"]["code"] == "invalid_cursor"
     assert all(
         isinstance(item["last_active_at"], str) and item["last_active_at"]
         for item in next_page["data"]["items"]

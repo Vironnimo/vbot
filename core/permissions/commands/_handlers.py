@@ -884,9 +884,11 @@ def handle_python(
                 "inline_code",
                 raw.source,
                 "the command runs inline Python code",
-                hint="Use python -m pip show PACKAGE for a package version. For a syntax check, "
-                "use python -m py_compile FILE. If its folder is read-only, compile a copy "
-                "in a writable folder.",
+                hint="Use python --version to check Python, python -m pip show PACKAGE for "
+                "package metadata, or python -m json.tool FILE to read and validate JSON. "
+                "For a syntax check, use python -m py_compile FILE. If its folder is read-only, "
+                "compile a copy in a writable folder. For other tasks, use a Tool or shell "
+                "command whose access can be checked.",
             )
             return
         if option is not None:
@@ -1156,7 +1158,14 @@ def _handle_node(
             continue
         option = text.partition("=")[0]
         if option in ("--eval", "--print") or re.match(r"^-[ep]", option):
-            analysis.unresolve("inline_code", raw.source, "the command runs inline JavaScript code")
+            analysis.unresolve(
+                "inline_code",
+                raw.source,
+                "the command runs inline JavaScript code",
+                hint="Use node --version to check Node. For package exports, inspect the "
+                "package metadata or source with your file Tools. For other tasks, use a "
+                "Tool or shell command whose access can be checked.",
+            )
             return
         takes_value = option in {
             "-r",
