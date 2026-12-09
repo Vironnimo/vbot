@@ -1368,7 +1368,10 @@
                   onEditQueuedMessage={actions.handleEditQueuedMessage}
                 />
                 {#if composerAvailable && !liveCallSession}
-                  <ComposerPlan plan={activity.runPlan} />
+                  <ComposerPlan
+                    plan={activity.runPlan}
+                    scopeKey={composerDraftKey}
+                  />
                 {/if}
                 {#if composerAvailable && !liveCallSession && sessionSettings.view?.goal}
                   <ComposerGoal

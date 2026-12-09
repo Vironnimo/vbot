@@ -2,15 +2,25 @@
   // The Session's plan above the composer (`currentPlan`): how many
   // steps are done, the step in progress, and on request every step with its
   // status (`PlanSteps`).
+  import { untrack } from 'svelte';
   import { t } from '$lib/i18n.js';
   import { tooltip } from '$lib/tooltip.js';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
   import PlanSteps from './PlanSteps.svelte';
 
-  let { plan } = $props();
+  let { plan, scopeKey = '' } = $props();
 
   let expanded = $state(false);
+  let activeScope = untrack(() => scopeKey);
+  $effect(() => {
+    const scope = scopeKey;
+    const hasPlan = Boolean(plan);
+    if (scope !== activeScope || !hasPlan) {
+      activeScope = scope;
+      expanded = false;
+    }
+  });
   let current = $derived(plan?.current?.step ?? t('chat.plan.allDone'));
 </script>
 

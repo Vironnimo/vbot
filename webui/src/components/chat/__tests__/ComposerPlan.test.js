@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
+import { reactiveProps } from '../../__tests__/reactiveProps.support.svelte.js';
 import ComposerPlan from '../ComposerPlan.svelte';
 import { init, t } from '../../../lib/i18n.js';
 
@@ -72,5 +73,57 @@ describe('ComposerPlan', () => {
     component = null;
 
     expect(render(null)).toBeNull();
+  });
+
+  it('keeps disclosure open across plan updates and resets on session switch or close', () => {
+    const steps = [
+      { step: 'Read the code', status: 'in_progress' },
+      { step: 'Run the tests', status: 'pending' },
+    ];
+    const props = reactiveProps({
+      plan: { steps, done: 0, current: steps[0], running: true },
+      scopeKey: 'coder::session-one',
+    });
+    component = mount(ComposerPlan, { target: document.body, props });
+    flushSync();
+
+    const toggle = () => document.querySelector('.composer-plan button');
+    toggle().click();
+    flushSync();
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+
+    // Updating the plan in the same Session keeps the checklist expanded.
+    const nextSteps = [
+      { step: 'Read the code', status: 'completed' },
+      { step: 'Run the tests', status: 'in_progress' },
+    ];
+    props.plan = {
+      steps: nextSteps,
+      done: 1,
+      current: nextSteps[1],
+      running: true,
+    };
+    flushSync();
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+
+    // Switching Sessions collapses the disclosure.
+    props.scopeKey = 'coder::session-two';
+    flushSync();
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+
+    // Expanding again and closing the plan collapses it for the next plan.
+    toggle().click();
+    flushSync();
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    props.plan = null;
+    flushSync();
+    props.plan = {
+      steps: nextSteps,
+      done: 1,
+      current: nextSteps[1],
+      running: true,
+    };
+    flushSync();
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
   });
 });
