@@ -17,7 +17,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import TYPE_CHECKING, Any, Literal, cast, override
 
 from core.attachments._png import can_encode_exact_palette, can_encode_exact_webp, recompress_png
 from core.attachments.attachments import AttachmentError, sniff_media_type
@@ -32,6 +32,9 @@ _VALIDATION_CACHE_SIZE = 256
 _INLINE_CACHE_SIZE = 512
 _HEADER_BYTES = 256 * 1024
 _PIXEL_LIMIT = 32_000_000
+_CHAT_MAX_DIMENSION = 2048
+_CHAT_MAX_BYTES = 2 * 1024 * 1024
+_PHOTO_TYPES = {"image/jpeg", "image/heic", "image/heif", "image/avif", "image/webp"}
 _MIN_INLINE_PNG_BYTES = 4 * 1024
 _REPACK_PNG_MAX_BYTES = 2 * 1024 * 1024
 _REPACK_PNG_MAX_PIXELS = 4_000_000
@@ -149,14 +152,18 @@ class PreparedImage:
     original_size: tuple[int, int]
     size: tuple[int, int]
     reencoded: bool = False
-    lossy: bool = False
+    lossy_compression: bool = False
     grayscale_depth_reduced: bool = False
+
+    @property
+    def lossy(self) -> bool:
+        return self.lossy_compression or self.grayscale_depth_reduced
 
     @property
     def note(self) -> str | None:
         if not self.reencoded:
             return None
-        details = [f"a converted copy is shown as {self.media_type}"]
+        details = [f"a converted copy was prepared as {self.media_type}"]
         if self.size != self.original_size:
             details.append(
                 f"resized from {self.original_size[0]}x{self.original_size[1]} "
@@ -164,7 +171,7 @@ class PreparedImage:
             )
         if self.grayscale_depth_reduced:
             details.append("16-bit grayscale was reduced to 8 bits")
-        if self.lossy and self.media_type == "image/jpeg":
+        if self.lossy_compression:
             details.append("lossy compression was used, so fine details may be reduced")
         details.append("the original file is unchanged")
         return "; ".join(details)
@@ -177,6 +184,23 @@ class ImageTarget:
     supported_types: frozenset[str]
     max_output_bytes: int | None = None
     max_dimension: int | None = None
+    _policy: Literal["standard", "chat", "exact"] = "standard"
+
+    @classmethod
+    def for_chat(
+        cls,
+        media_types: frozenset[str],
+        *,
+        max_output_bytes: int | None = None,
+        preserve_pixels: bool = False,
+    ) -> ImageTarget:
+        """Limit ordinary copies and keep fixed-coordinate screenshots pixel-exact."""
+        if preserve_pixels:
+            return cls(media_types, max_output_bytes, _policy="exact")
+        limit = _CHAT_MAX_BYTES
+        if max_output_bytes is not None:
+            limit = min(limit, max_output_bytes)
+        return cls(media_types, limit, _CHAT_MAX_DIMENSION, _policy="chat")
 
     def __post_init__(self) -> None:
         if self.max_output_bytes is not None and self.max_output_bytes <= 0:
@@ -194,12 +218,60 @@ class ImageTarget:
 
     @property
     def output_types(self) -> tuple[str, ...]:
-        """Available encodings in the converter's lossless-first preference order."""
-        return tuple(kind for kind in _FORMATS if kind in self.supported_types)
+        """Formats the converter can produce for this destination."""
+        return tuple(
+            kind
+            for kind in _FORMATS
+            if kind in self.supported_types
+            and not (self._policy == "exact" and kind == "image/jpeg")
+        )
+
+    def _encodings(self, source: str, image: Image.Image) -> list[tuple[str, int | None]]:
+        """In order of preference. A missing quality selects lossless compression."""
+        from PIL import features
+
+        formats = self.output_types
+        if "image/webp" in formats and not features.check_module("webp"):
+            formats = tuple(kind for kind in formats if kind != "image/webp")
+            if not formats:
+                raise ImageConversionError("decoder_unavailable")
+        lossless: list[tuple[str, int | None]] = [
+            (kind, None) for kind in formats if kind != "image/jpeg"
+        ]
+        if self._policy == "exact":
+            return lossless
+        if self._policy == "standard":
+            if "image/jpeg" in formats:
+                qualities = (95, 85, 75) if self.max_output_bytes else (95,)
+                lossless.extend(("image/jpeg", quality) for quality in qualities)
+            return lossless
+
+        # Avoid turning a resized camera JPEG into a much larger lossless file.
+        # For graphics and transparency, try lossless encodings at this size first.
+        compressed: list[tuple[str, int | None]]
+        if "image/webp" in formats:
+            compressed = [("image/webp", 85), ("image/webp", 75)]
+        elif "image/jpeg" in formats:
+            compressed = [("image/jpeg", 90), ("image/jpeg", 80)]
+        else:
+            return lossless
+        # A WebP refusal can also be a lossless graphic. Preserve its pixels
+        # in PNG when that fits before trying the JPEG fallback.
+        replacing_webp = source == "image/webp" and "image/webp" not in formats
+        if source in _PHOTO_TYPES and not replacing_webp and not image.has_transparency_data:
+            return compressed
+        return lossless + compressed
 
     def cache_key(self, digest: bytes, media_type: str) -> tuple[Any, ...]:
         """Converted copies with the same destination policy share one cache entry."""
-        return (digest, media_type, self.output_types, self.max_output_bytes, self.max_dimension)
+        return (
+            digest,
+            media_type,
+            self.output_types,
+            self.max_output_bytes,
+            self.max_dimension,
+            self._policy,
+        )
 
 
 @dataclass
@@ -230,6 +302,45 @@ class _OutputBuffer(io.BytesIO):
         if self.max_bytes is not None and self.encoded_size > self.max_bytes:
             return len(data)
         return super().write(data)
+
+
+class PixelExactImageData(str):
+    """Base64 or data URL whose pixels must survive fallback and wire repairs.
+
+    A string tag crosses in-memory block copies without adding a Provider field.
+    Stored references carry the policy separately from these request-only bytes.
+    """
+
+    def __new__(cls, data: str, max_output_bytes: int | None = None) -> PixelExactImageData:
+        tagged = super().__new__(cls, data)
+        tagged.max_output_bytes = max_output_bytes
+        return tagged
+
+    max_output_bytes: int | None
+
+
+def image_payload_digest(media_type: str, data: str) -> str:
+    """Identify the same prepared pixels before and after wrapping in a data URL."""
+    hasher = hashlib.sha256(media_type.encode())
+    hasher.update(data.encode())
+    return hasher.hexdigest()
+
+
+def encode_image_data(
+    data: bytes, preserve_pixels: bool, max_output_bytes: int | None = None
+) -> str:
+    encoded = base64.b64encode(data).decode("ascii")
+    return PixelExactImageData(encoded, max_output_bytes) if preserve_pixels else encoded
+
+
+def image_data_url(media_type: str, data: str) -> str:
+    """Wrap inline data without losing the per-image policy on URL-based wires."""
+    url = f"data:{media_type};base64,{data}"
+    return (
+        PixelExactImageData(url, data.max_output_bytes)
+        if isinstance(data, PixelExactImageData)
+        else url
+    )
 
 
 @dataclass(frozen=True)
@@ -339,7 +450,7 @@ class ImageConverter:
                     assert profiled is not None
                     converted = profiled
                     profile = converted.info.get("icc_profile")
-                result = self._fit(converted, target, profile)
+                result = self._fit(converted, media_type, target, profile)
         except _DECODE_ERRORS as exc:
             raise ImageConversionError() from exc
         self._remember(key, result)
@@ -531,12 +642,13 @@ class ImageConverter:
     @staticmethod
     def _fit(
         original: Image.Image,
+        source: str,
         target: ImageTarget,
         profile: bytes | None,
     ) -> PreparedImage:
         from PIL import Image
 
-        targets = target.output_types
+        encodings = target._encodings(source, original)
         max_bytes, max_dimension = target.max_output_bytes, target.max_dimension
         grayscale_16 = original.mode == "I;16"
         image = original
@@ -547,31 +659,31 @@ class ImageConverter:
                 (max(1, int(original.width * factor)), max(1, int(original.height * factor))),
                 Image.Resampling.LANCZOS,
             )
-        # Lossless output at the permitted dimensions precedes JPEG. A concrete
-        # byte ceiling permits further quality reduction or resampling.
+        # Exhaust the permitted formats and quality steps before losing resolution.
         for attempt in range(9):
             smallest_overflow: int | None = None
-            for output_type in targets:
-                qualities = (95, 85, 75) if output_type == "image/jpeg" and max_bytes else (95,)
-                for quality in qualities:
-                    try:
-                        data = _encode(image, output_type, quality, profile, max_bytes)
-                    except _EncodingTooLargeError as exc:
-                        smallest_overflow = min(smallest_overflow or exc.size, exc.size)
-                        continue
-                    depth_reduced = grayscale_16 and (
-                        image.mode != "I;16" or output_type != "image/png"
-                    )
-                    return PreparedImage(
-                        data,
-                        output_type,
-                        original.size,
-                        image.size,
-                        reencoded=True,
-                        lossy=output_type == "image/jpeg" or depth_reduced,
-                        grayscale_depth_reduced=depth_reduced,
-                    )
-            if max_bytes is None or image.size == (1, 1) or attempt == 8:
+            for output_type, quality in encodings:
+                try:
+                    data = _encode(image, output_type, quality, profile, max_bytes)
+                except _EncodingTooLargeError as exc:
+                    smallest_overflow = min(smallest_overflow or exc.size, exc.size)
+                    continue
+                return PreparedImage(
+                    data,
+                    output_type,
+                    original.size,
+                    image.size,
+                    reencoded=True,
+                    lossy_compression=quality is not None,
+                    grayscale_depth_reduced=grayscale_16
+                    and (image.mode != "I;16" or output_type != "image/png"),
+                )
+            if (
+                target._policy == "exact"
+                or max_bytes is None
+                or image.size == (1, 1)
+                or attempt == 8
+            ):
                 break
             factor = min(0.85, math.sqrt(max_bytes / (smallest_overflow or max_bytes)) * 0.9)
             size = (max(1, int(image.width * factor)), max(1, int(image.height * factor)))
@@ -642,7 +754,7 @@ def _encode_compact_png(encoded: str) -> PreparedImage | None:
                 webp = _encode(
                     image,
                     "image/webp",
-                    40,
+                    None,
                     profile,
                     len(data) * 9 // 10,
                     fast_webp=True,
@@ -742,7 +854,7 @@ def _resampling_source(image: Image.Image) -> Image.Image:
 def _encode(
     image: Image.Image,
     media_type: str,
-    quality: int,
+    quality: int | None,
     profile: bytes | None,
     max_bytes: int | None,
     *,
@@ -767,14 +879,27 @@ def _encode(
         # Pillow's WebP writer leaves RGB mode as-is, so expand its color key explicitly.
         if image.mode == "RGB" and image.has_transparency_data:
             image = image.convert("RGBA")
-        options.update(lossless=True, exact=True)
+        options.update(lossless=quality is None, exact=True)
+        if quality is not None:
+            options.update(quality=quality)
         if fast_webp:
-            options.update(method=1, quality=quality)
-    with _OutputBuffer(max_bytes) as output:
-        image.save(output, format=_FORMATS[media_type], **options)
-        if max_bytes is not None and output.encoded_size > max_bytes:
-            raise _EncodingTooLargeError(output.encoded_size)
-        return output.getvalue()
+            options.update(method=1, quality=40)
+
+    def save() -> bytes:
+        with _OutputBuffer(max_bytes) as output:
+            image.save(output, format=_FORMATS[media_type], **options)
+            if max_bytes is not None and output.encoded_size > max_bytes:
+                raise _EncodingTooLargeError(output.encoded_size)
+            return output.getvalue()
+
+    try:
+        return save()
+    except OSError:
+        # For high-entropy 4:4:4 JPEGs, Pillow can underestimate the single
+        # buffer needed for optimized coding. Stream at the same quality.
+        if not options.pop("optimize", False):
+            raise
+        return save()
 
 
 def _reduce_grayscale_depth(image: Image.Image) -> Image.Image:

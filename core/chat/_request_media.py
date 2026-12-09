@@ -12,7 +12,7 @@ from core.chat._request_history import (
 )
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.block_resolver import ContentBlockResolver
-from core.chat.content_blocks import ContentBlock, MediaBlock, content_block_to_dict
+from core.chat.content_blocks import ContentBlock
 from core.chat.messages import ChatMessage, JsonObject
 from core.chat.wire_shaping import (
     PINNED_IMAGE_DELIVERY_SLOT,
@@ -45,6 +45,8 @@ class RequestMedia:
         inputs: RequestBuildInputs,
         input_modalities: frozenset[str],
         prompt_state: PromptStateSnapshot | None,
+        *,
+        can_read_files: bool,
     ) -> list[JsonObject]:
         """Resolve the active user/Tool media and apply the Session's image-retirement pin."""
         if self._attachment_resolver is None:
@@ -82,6 +84,7 @@ class RequestMedia:
                 server_files=inputs.ssh_directory is None,
             )
         image_budget = inputs.image_budget or RequestImageBudget()
+        image_budget.can_read_files = can_read_files
         if not image_budget.restored and prompt_state is None:
             prompt_state = await self._sessions.run_async(
                 self._sessions.prompt_state_snapshot, session.address
@@ -146,9 +149,7 @@ class RequestMedia:
         for was_loaded, media in zip(loaded, media_outputs, strict=True):
             message_id = media.get("tool_message_id")
             if was_loaded and "base64" not in media and isinstance(message_id, str):
-                stored.setdefault(message_id, []).append(
-                    {key: media[key] for key in ("attachment_id", "filename", "media_type")}
-                )
+                stored.setdefault(message_id, []).append(_stored_media_reference(media))
         return [
             replace(message, tool_media=[*(message.tool_media or []), *stored[message.id]])
             if message.id in stored
@@ -212,14 +213,7 @@ class RequestMedia:
             if not matching or self._attachment_resolver is None:
                 continue
             content_blocks = [
-                content_block_to_dict(
-                    MediaBlock(
-                        type="media",
-                        attachment_id=media_output["attachment_id"],
-                        filename=media_output["filename"],
-                        media_type=media_output["media_type"],
-                    )
-                )
+                {"type": "media", **_stored_media_reference(media_output)}
                 for media_output in matching
             ]
             transient_message_id = f"tool-result:{tool_message_id}"
@@ -240,3 +234,11 @@ class RequestMedia:
             resolved_content = resolved[0].get("content")
             if isinstance(resolved_content, list):
                 tool_message[TOOL_RESULT_CONTENT_BLOCKS_FIELD] = local_content + resolved_content
+
+
+def _stored_media_reference(media: JsonObject) -> JsonObject:
+    """Keep rendering policy with the stored reference, never with the wire payload."""
+    reference = {key: media[key] for key in ("attachment_id", "filename", "media_type")}
+    if media.get("preserve_pixels") is True:
+        reference["preserve_pixels"] = True
+    return reference

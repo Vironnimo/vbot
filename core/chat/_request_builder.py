@@ -712,6 +712,7 @@ class RequestBuilder:
                 inputs,
                 effective_input_modalities,
                 prompt_state,
+                can_read_files=inputs.ssh_directory is None and "read" in allowed_tool_names,
             ),
             tools,
             allowed_tool_names,

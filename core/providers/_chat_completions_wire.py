@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from threading import Lock
 from typing import Any
 
+from core.attachments.images import image_data_url
 from core.providers._chat_completions_constants import (
     _OPENAI_INPUT_AUDIO_FORMATS,
     OPENAI_CONTENT_FILTER_FINISH_REASONS,
@@ -170,7 +171,7 @@ def _to_openai_user_content_part(part: Any) -> dict[str, Any]:
         if media_type.startswith("image/"):
             return {
                 "type": "image_url",
-                "image_url": {"url": f"data:{media_type};base64,{base64_data}"},
+                "image_url": {"url": image_data_url(media_type, base64_data)},
             }
         audio_format = _OPENAI_INPUT_AUDIO_FORMATS.get(media_type)
         if audio_format is not None:

@@ -7,7 +7,13 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from core.attachments.images import ImageConversionError, ImageConverter, ImageTarget
+from core.attachments.images import (
+    ImageConversionError,
+    ImageConverter,
+    ImageTarget,
+    PixelExactImageData,
+    encode_image_data,
+)
 from core.chat._message_history import (
     _last_user_message,
     _session_has_any_content_blocks,
@@ -32,6 +38,10 @@ from core.chat.wire_shaping import (
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.providers.reasoning import ReasoningReplayPolicy
 from core.tools import READ_MEDIA_ARTIFACT_KIND
+from core.tools.on_demand import CALL_TOOL_NAME
+
+# Stored screenshots from before the per-image policy have only their source Tool.
+_SCREENSHOT_TOOLS = ("computer", "computer_batch", "computer_apps")
 
 
 @dataclass(frozen=True)
@@ -173,7 +183,11 @@ def _tool_media_outputs(
     Tool images stay in context across Runs until Compaction replaces them.
     """
     by_position: dict[int, list[JsonObject]] = {}
+    assistant: ChatMessage | None = None
     for index, message in enumerate(messages):
+        if message.role == "assistant":
+            assistant = message
+            continue
         if message.role != "tool" or not isinstance(message.tool_call_id, str):
             continue
         content = message.content
@@ -202,13 +216,25 @@ def _tool_media_outputs(
                     tool_message_id=message.id,
                 )
             )
-        outputs.extend(
-            {**media, "tool_call_id": message.tool_call_id, "tool_message_id": message.id}
-            for media in message.tool_media or ()
-        )
+        for media in message.tool_media or ():
+            output = {**media, "tool_call_id": message.tool_call_id, "tool_message_id": message.id}
+            if "preserve_pixels" not in media and _is_screenshot_result(message, assistant):
+                output["preserve_pixels"] = True
+            outputs.append(output)
         if outputs:
             by_position[index] = outputs
     return by_position
+
+
+def _is_screenshot_result(message: ChatMessage, assistant: ChatMessage | None) -> bool:
+    if message.name != CALL_TOOL_NAME or assistant is None:
+        return message.name in _SCREENSHOT_TOOLS
+    return any(
+        call.id == message.tool_call_id
+        and call.name == CALL_TOOL_NAME
+        and call.arguments.get("name") in _SCREENSHOT_TOOLS
+        for call in assistant.tool_calls or ()
+    )
 
 
 async def _restore_in_run_tool_result_content(
@@ -238,18 +264,23 @@ async def _restore_in_run_tool_result_content(
         block = content[index]
         if image_converter is None:
             image_converter = ImageConverter()
+        preserve_pixels = isinstance(block["base64"], PixelExactImageData)
         try:
             raw = await _CHAT_TRANSFORM_WORKERS.run(base64.b64decode, block["base64"])
             prepared = await image_converter.convert(
                 raw,
                 block["media_type"],
-                ImageTarget(wire_media_types, max_output_bytes=max_image_bytes),
+                ImageTarget.for_chat(
+                    wire_media_types,
+                    max_output_bytes=max_image_bytes,
+                    preserve_pixels=preserve_pixels,
+                ),
             )
         except ImageConversionError as exc:
             content[index : index + 1] = [{"type": "text", "text": f"[Image not shown: {exc}]"}]
             continue
         encoded = await _CHAT_TRANSFORM_WORKERS.run(
-            lambda data: base64.b64encode(data).decode("ascii"), prepared.data
+            encode_image_data, prepared.data, preserve_pixels, max_image_bytes
         )
         replacement = [{"type": "media", "media_type": prepared.media_type, "base64": encoded}]
         if prepared.note:
@@ -305,6 +336,10 @@ def _restore_live_tool_content(
             block = content[index]
             if block.get("type") == "media" and (
                 block.get("media_type") not in wire_media_types
+                or (
+                    isinstance(block["base64"], PixelExactImageData)
+                    and block["base64"].max_output_bytes != max_image_bytes
+                )
                 or (
                     max_image_bytes is not None
                     and len(block["base64"]) > 4 * (max_image_bytes // 3)

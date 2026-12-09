@@ -51,10 +51,7 @@ from core.chat._step_outcomes import OUTPUT_INTEGRITY_RECOVERY_NOTE
 from core.chat._tool_context import _agent_workspace
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.content_blocks import masked_content
-from core.chat.errors import (
-    ChatError,
-    ImageBudgetExceededError,
-)
+from core.chat.errors import ChatError
 from core.chat.events import (
     _close_adapter,
     _emit_display_records,
@@ -542,47 +539,42 @@ class RunExecution:
                 await self._persist_context_commands(context, pending)
             run.raise_if_cancelled()
             request_build_started: float | None = time.perf_counter()
+            context.request_state = await self._requests.build_request_state(
+                agent,
+                session,
+                inputs=RequestBuildInputs.from_context(context, target).with_session_messages(
+                    context.session_snapshot.active_messages
+                ),
+            )
+            context.initial_prompt_state = None
+            context.session_snapshot.forget_arrived_notes()
             try:
-                context.request_state = await self._requests.build_request_state(
-                    agent,
-                    session,
-                    inputs=RequestBuildInputs.from_context(context, target).with_session_messages(
-                        context.session_snapshot.active_messages
-                    ),
-                )
-                context.initial_prompt_state = None
-                context.session_snapshot.forget_arrived_notes()
-                try:
-                    checked_scratch = await self._announce_scratch(context)
-                except ScratchUnavailableError:
-                    # Scratch's owner logged why the folder is unavailable.
-                    # The valid request built above remains ready to run.
-                    pass
-                except RunInterruptedError:
-                    raise
-                except Exception as error:
-                    # Announcement persistence and rebuilding are optional too;
-                    # no Scratch failure can mask the Agent's requested work.
-                    if self._scratch_failures.started(session_address, type(error).__name__):
-                        _LOGGER.warning(
-                            "Skipped Scratch announcement "
-                            "(agent=%s session=%s project=%s error=%s)",
-                            session_address.agent_id,
-                            session_address.session_id,
-                            session_address.project_id,
-                            type(error).__name__,
-                        )
-                else:
-                    if checked_scratch and self._scratch_failures.ended(session_address):
-                        _LOGGER.info(
-                            "Scratch announcement recovered (agent=%s session=%s project=%s)",
-                            session_address.agent_id,
-                            session_address.session_id,
-                            session_address.project_id,
-                        )
-            except ImageBudgetExceededError as exc:
-                await _persist_run_error(run, session, exc)
+                checked_scratch = await self._announce_scratch(context)
+            except ScratchUnavailableError:
+                # Scratch's owner logged why the folder is unavailable.
+                # The valid request built above remains ready to run.
+                pass
+            except RunInterruptedError:
                 raise
+            except Exception as error:
+                # Announcement persistence and rebuilding are optional too;
+                # no Scratch failure can mask the Agent's requested work.
+                if self._scratch_failures.started(session_address, type(error).__name__):
+                    _LOGGER.warning(
+                        "Skipped Scratch announcement (agent=%s session=%s project=%s error=%s)",
+                        session_address.agent_id,
+                        session_address.session_id,
+                        session_address.project_id,
+                        type(error).__name__,
+                    )
+            else:
+                if checked_scratch and self._scratch_failures.ended(session_address):
+                    _LOGGER.info(
+                        "Scratch announcement recovered (agent=%s session=%s project=%s)",
+                        session_address.agent_id,
+                        session_address.session_id,
+                        session_address.project_id,
+                    )
 
             context.request_build_started = request_build_started
 

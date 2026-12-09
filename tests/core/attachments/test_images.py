@@ -70,12 +70,111 @@ async def test_native_image_bytes_are_validated_without_reencoding(format):
     data = raster(format)
     media_type = f"image/{format.lower()}"
     with patch.object(Image.Image, "save", side_effect=AssertionError("unexpected encode")):
-        prepared = await ImageConverter().convert(
-            data, media_type, ImageTarget(frozenset({media_type}))
+        types = frozenset({media_type})
+        for target in (ImageTarget(types), ImageTarget.for_chat(types)):
+            prepared = await ImageConverter().convert(data, media_type, target)
+            assert prepared.data is data
+            assert prepared.media_type == media_type
+            assert prepared.note is None
+
+
+@pytest.mark.parametrize("webp", [True, False])
+def test_chat_limits_only_oversize_photos_and_keeps_conversions_separate(webp):
+    types = frozenset({"image/jpeg", "image/png"} | ({"image/webp"} if webp else set()))
+    converter = ImageConverter()
+    target = ImageTarget.for_chat(types, max_output_bytes=20 * 1024 * 1024)
+    limit = 2 * 1024 * 1024
+    # Padding isolates the exact file byte boundary from the image resolution.
+    data = raster("JPEG").ljust(limit, b"\0")
+    assert converter.prepare(data, "image/jpeg", target).data is data
+    oversized = converter.prepare(data + b"\0", "image/jpeg", target)
+    assert len(oversized.data) < limit
+    assert oversized.size == oversized.original_size
+    assert oversized.lossy
+
+    stream = io.BytesIO()
+    Image.new("RGB", (48, 3072), "blue").save(stream, "JPEG")
+    data = stream.getvalue()
+    standard = ImageTarget(types, max_output_bytes=limit, max_dimension=2048)
+    assert converter.prepare(data, "image/jpeg", standard).media_type == "image/png"
+    result = converter.prepare(data, "image/jpeg", target)
+    assert result is converter.prepare(data, "image/jpeg", target)
+    assert result.size == (32, 2048)
+    assert result.lossy and result.note
+    assert result.media_type == ("image/webp" if webp else "image/jpeg")
+    assert sniff_media_type(result.data, "") == result.media_type
+    if webp:
+        with patch("PIL.features.check_module", return_value=False):
+            fallback = ImageConverter().prepare(data, "image/jpeg", target)
+        assert fallback.media_type == "image/jpeg" and fallback.size == result.size
+
+
+def test_chat_preserves_graphics_until_the_byte_limit_requires_compression():
+    types = frozenset({"image/jpeg", "image/png", "image/webp"})
+    source = Image.frombytes("RGB", (3072, 48), random.Random(42).randbytes(3072 * 48 * 3))
+    source.putalpha(125)
+    stream = io.BytesIO()
+    source.save(stream, "PNG")
+    data = stream.getvalue()
+    converter = ImageConverter()
+    result = converter.prepare(data, "image/png", ImageTarget.for_chat(types))
+    assert result.size == (2048, 32)
+    assert result.media_type == "image/png" and not result.lossy
+    with Image.open(io.BytesIO(result.data)) as decoded:
+        assert decoded.tobytes() == source.resize(result.size, Image.Resampling.LANCZOS).tobytes()
+
+    # Lower the destination ceiling until the second quality step is necessary.
+    with io.BytesIO() as reduced:
+        source.resize(result.size, Image.Resampling.LANCZOS).save(
+            reduced, "WEBP", quality=75, exact=True
         )
-    assert prepared.data is data
-    assert prepared.media_type == media_type
-    assert prepared.note is None
+        limit = len(reduced.getvalue())
+    bounded = ImageTarget.for_chat(types, max_output_bytes=limit)
+    compact = converter.prepare(data, "image/png", bounded)
+    assert compact.size == result.size
+    assert compact.media_type == "image/webp" and compact.lossy
+    assert len(compact.data) <= limit
+    with Image.open(io.BytesIO(compact.data)) as decoded:
+        assert decoded.getchannel("A").getextrema() == (125, 125)
+    tiny = ImageTarget.for_chat(types, max_output_bytes=limit // 3)
+    shrunk = converter.prepare(data, "image/png", tiny)
+    assert shrunk.size[0] < compact.size[0] and len(shrunk.data) <= limit // 3
+
+
+def test_high_entropy_image_fits_a_jpeg_only_fallback_at_full_resolution():
+    # Optimized 4:4:4 JPEG can overflow Pillow's one-byte-per-pixel buffer.
+    source = Image.frombytes("RGB", (256, 192), random.Random(2).randbytes(256 * 192 * 3))
+    stream = io.BytesIO()
+    source.save(stream, "PNG")
+    limit = 256 * 192 * 2
+    target = ImageTarget.for_chat(frozenset({"image/png", "image/jpeg"}), max_output_bytes=limit)
+    result = ImageConverter().prepare(stream.getvalue(), "image/png", target)
+    assert result.media_type == "image/jpeg" and len(result.data) <= limit
+    with Image.open(io.BytesIO(result.data)) as decoded:
+        decoded.load()
+        assert decoded.size == source.size
+
+
+def test_pixel_exact_screenshot_never_resizes_or_uses_lossy_compression():
+    types = frozenset({"image/png", "image/jpeg", "image/webp"})
+    source = Image.new("RGB", (2050, 32), "blue")
+    stream = io.BytesIO()
+    source.save(stream, "PNG")
+    data = stream.getvalue()
+    converter = ImageConverter()
+    exact = ImageTarget.for_chat(types, preserve_pixels=True)
+    assert exact.max_dimension is None and exact.max_output_bytes is None
+    prepared = converter.prepare(data, "image/png", exact)
+    assert prepared.size == source.size and not prepared.lossy
+    with Image.open(io.BytesIO(prepared.data)) as decoded:
+        assert decoded.tobytes() == source.tobytes()
+    with pytest.raises(ImageConversionError) as failure:
+        converter.prepare(
+            data,
+            "image/png",
+            ImageTarget.for_chat(types, max_output_bytes=40, preserve_pixels=True),
+        )
+    assert failure.value.reason == "output_too_large"
 
 
 def png_chunks(data):

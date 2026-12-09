@@ -11,6 +11,11 @@
   },
   "rules": [
     {
+      "when": {"metadata": {"local": true}},
+      "set": {"media": {"types": ["image/jpeg", "image/png", "image/gif"]}},
+      "note": "The local GGUF still-image decoder cannot read WebP. Keep the Cloud proxy's formats separate."
+    },
+    {
       "when": {"prefix": "gpt-oss:"},
       "set": {"reasoning": {"off": "omit"}},
       "note": "GPT-OSS ignores Boolean think and cannot disable its trace, so off sends nothing."

@@ -25,6 +25,7 @@ from core.providers.errors import (
     ProviderContextOverflowError,
     ProviderError,
     ProviderImageLimitError,
+    ProviderRequestTooLargeError,
 )
 from core.providers.providers import REQUEST_ESTIMATE_MIN_MARGIN_TOKENS, RequestInput
 from core.utils.retry import caller_owns_retries
@@ -1080,6 +1081,66 @@ async def test_stream_fallback_only_remembers_unconditional_refusals(detail, str
             bool(json.loads(call.request.content).get("stream")) for call in route.calls
         ] == streams
     await adapter.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "carrier", "exact", "provider_cap"),
+    [
+        (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), False, None),
+        (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), True, None),
+        (paths.PLATFORM, ("input", 0, "content", 0, "image_url"), True, None),
+        (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), True, 5600),
+    ],
+    ids=["ordinary", "exact-chat", "exact-responses", "exact-provider-cap"],
+)
+async def test_webp_rejection_keeps_the_image_policy(
+    monkeypatch, path, carrier, exact, provider_cap
+):
+    import base64
+    import io
+    import random
+
+    from PIL import Image
+
+    from core.attachments import images
+
+    # The submitted WebP fits. Re-encoding its pixels as PNG would exceed the cap.
+    image = Image.frombytes("RGB", (64, 64), random.Random(4).randbytes(64 * 64 * 3))
+    if exact:
+        # A small palette compresses better as lossless WebP than PNG.
+        image = image.point(lambda value: value // 32 * 32)
+    source = io.BytesIO()
+    image.save(source, format="WEBP", quality=85, lossless=exact)
+    limit = 5500 if exact else 8000
+    assert len(source.getvalue()) <= limit
+    monkeypatch.setattr(images, "_CHAT_MAX_BYTES", limit)
+    data = images.encode_image_data(source.getvalue(), exact, provider_cap)
+    block = {"type": "media", "media_type": "image/webp", "base64": data}
+    messages = [{"role": "user", "content": [block]}]
+    async with path.adapter() as adapter, respx.mock:
+        route = respx.post(path.url).mock(
+            side_effect=[
+                _rejection(415, _error("Unsupported image format: image/webp")),
+                path.success(),
+            ]
+        )
+        if provider_cap:
+            with pytest.raises(ProviderRequestTooLargeError) as failure:
+                await paths.request(adapter, path, {}, messages)
+            assert failure.value.image_digest == images.image_payload_digest("image/webp", data)
+            assert route.call_count == 1
+            return
+        await paths.request(adapter, path, {}, messages)
+        url = _sent(route.calls[-1].request, carrier)
+        sent = base64.b64decode(url.split(",", 1)[1])
+        if exact:
+            assert url.startswith("data:image/png;base64,") and len(sent) > limit
+            with Image.open(io.BytesIO(sent)) as copy:
+                assert copy.size == image.size and copy.tobytes() == image.tobytes()
+        else:
+            assert url.startswith("data:image/jpeg;base64,") and len(sent) <= limit
+        assert block["base64"] == data
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,119 @@
+"""Preservation policy on Tool media, including replay and unavailable storage."""
+
+from __future__ import annotations
+
+import base64
+import io
+
+import pytest
+from PIL import Image
+
+from core.attachments.images import ImageConverter, PixelExactImageData
+from core.chat._request_history import _restore_in_run_tool_result_content
+from core.chat.block_resolver import ContentBlockResolver
+from core.chat.content_blocks import ContentBlock, MediaBlock
+from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
+from core.tools import ToolContext, tool_success
+from tests.core.chat.chat_integration_test_support import FakeAdapter, JsonObject, StartRuntime
+from tests.core.chat.chat_integration_test_support import resources_dir as resources_dir
+from tests.core.chat.chat_integration_test_support import start_runtime as start_runtime
+from tests.core.chat.chat_loop_support import session_address
+
+
+def _large_png() -> bytes:
+    # One very long side crosses the Chat limit without a large test raster.
+    out = io.BytesIO()
+    Image.new("RGB", (2560, 40), "blue").save(out, format="PNG")
+    return out.getvalue()
+
+
+def _assert_exact_pixels(encoded: str) -> None:
+    assert isinstance(encoded, PixelExactImageData)
+    with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+        assert image.size == (2560, 40)
+        assert image.convert("RGB").getextrema() == ((0, 0), (0, 0), (255, 255))
+
+
+@pytest.mark.asyncio
+async def test_exact_tool_pixels_survive_storage_and_replay_alongside_ordinary_images(
+    start_runtime: StartRuntime,
+) -> None:
+    raw = _large_png()
+    encoded = base64.b64encode(raw).decode("ascii")
+
+    def capture(context: ToolContext, _args: JsonObject) -> JsonObject:
+        image = {"filename": "view.png", "media_type": "image/png", "base64": encoded}
+        context.result_media.extend([{**image, "preserve_pixels": True}, image])
+        return tool_success({"content": "captured"})
+
+    adapter = FakeAdapter(
+        [
+            {"content": None, "tool_calls": [{"id": "a", "name": "capture", "arguments": {}}]},
+            {"content": "done"},
+            {"content": "done"},
+        ]
+    )
+    with start_runtime(adapter) as runtime:
+        runtime.agents.create(
+            "coder", "Coder", model="fake-provider/fake-model-vision", tool_access={"mode": "all"}
+        )
+        runtime.tools.register("capture", "Test image source.", {"type": "object"}, capture)
+        upload = runtime.attachment_store.store("view.png", raw)
+        content: list[ContentBlock] = [
+            MediaBlock("media", upload.id, upload.filename, upload.media_type)
+        ]
+        await runtime.chat_loop.send("coder", content, session_id="images")
+        await runtime.chat_loop.send("coder", "again", session_id="images")
+
+        messages = runtime.chat_sessions.get(session_address("coder", "images")).load()
+        result = next(m for m in messages if m.role == "tool")
+        assert result.tool_media and result.tool_media[0]["preserve_pixels"] is True
+        assert "preserve_pixels" not in result.tool_media[1]
+        for request in adapter.requests[1:]:
+            parts = [
+                block
+                for message in request.messages
+                for blocks in (
+                    message.get("content"),
+                    message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD),
+                )
+                if isinstance(blocks, list)
+                for block in blocks
+                if block["type"] == "media"
+            ]
+            ordinary, exact, copy = parts
+            assert all("preserve_pixels" not in block for block in parts)
+            _assert_exact_pixels(exact["base64"])
+            assert ordinary == copy
+            with Image.open(io.BytesIO(base64.b64decode(ordinary["base64"]))) as resized:
+                assert resized.size == (2048, 32)
+
+
+@pytest.mark.asyncio
+async def test_live_only_exact_image_survives_fallback_without_lossy_conversion() -> None:
+    raw = _large_png()
+    media = {
+        "path": "/missing/view.png",
+        "filename": "view.png",
+        "media_type": "image/png",
+        "base64": base64.b64encode(raw).decode("ascii"),
+        "preserve_pixels": True,
+    }
+    parts = await ContentBlockResolver.resolve_tool_image(
+        media, frozenset({"image"}), frozenset({"image/png"}), ImageConverter()
+    )
+    _assert_exact_pixels(parts[0]["base64"])
+    tool: JsonObject = {"id": "msg_x", "role": "tool", "tool_call_id": "a", "content": "{}"}
+    live = [{**tool, TOOL_RESULT_CONTENT_BLOCKS_FIELD: [dict(part) for part in parts]}]
+    for mime in ("image/webp", "image/jpeg"):
+        live = await _restore_in_run_tool_result_content(
+            [dict(tool)],
+            live,
+            input_modalities=frozenset({"image"}),
+            wire_media_types=frozenset({mime}),
+        )
+        blocks = live[0][TOOL_RESULT_CONTENT_BLOCKS_FIELD]
+        if mime == "image/webp":
+            _assert_exact_pixels(blocks[0]["base64"])
+        else:
+            assert all(block["type"] == "text" for block in blocks)

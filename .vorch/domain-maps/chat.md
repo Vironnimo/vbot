@@ -56,7 +56,7 @@ Chat is the execution seam between Sessions and Runs: it loads canonical Session
 
 ## Agent-facing text
 
-This domain owns the context-command note, the Compaction checkpoint guidance, the steering reminder and interruption texts of Run execution, the reply-surface reminders and the Command texts; permission texts: `permissions/agent-facing-text.md`. Before you change, add or delete a sentence of them, read `chat/agent-facing-text.md`: it records why each sentence exists or names the supplement that does. Update its row for every sentence you change and add one for every sentence you add.
+This domain owns the image omission notices, the context-command note, the Compaction checkpoint guidance, the steering reminder and interruption texts of Run execution, the reply-surface reminders and the Command texts; permission texts: `permissions/agent-facing-text.md`. Before you change, add or delete a sentence of them, read `chat/agent-facing-text.md`: it records why each sentence exists or names the supplement that does. Update its row for every sentence you change and add one for every sentence you add.
 
 ## References
 

@@ -17,19 +17,6 @@ class ChatMessageValidationError(ChatError):
     """Raised when a canonical chat message is invalid."""
 
 
-class ImageBudgetExceededError(ChatError):
-    """New images alone exceed the Model's image-count limit; nothing was sent."""
-
-    def __init__(self, count: int, max_count: int) -> None:
-        self.count = count
-        self.max_count = max_count
-        super().__init__(
-            f"The request contains {count} new images; this Model accepts at most "
-            f"{max_count} images per request. Send or read fewer images together. "
-            "No new images were silently discarded."
-        )
-
-
 class ChatSessionError(ChatError):
     """Raised when a chat session operation cannot be completed."""
 

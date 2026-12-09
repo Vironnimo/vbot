@@ -10,6 +10,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from core.attachments.images import image_data_url
 from core.providers._responses_output import (
     normalize_responses_response,
     responses_returned_reasoning,
@@ -486,7 +487,7 @@ def _input_image_from_media(block: Mapping[str, Any]) -> dict[str, Any]:
         )
     return {
         "type": "input_image",
-        "image_url": f"data:{media_type};base64,{base64_data}",
+        "image_url": image_data_url(media_type, base64_data),
     }
 
 
