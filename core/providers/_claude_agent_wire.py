@@ -743,11 +743,11 @@ class StreamState:
                 if block_type == "text" and message_id not in self.streamed:
                     text = str(block.get("text", ""))
                     self.text += text
-                    parts.append({"type": "content_delta", "text": text})
+                    parts.append({"type": "content_delta", "text": text, "streamed": False})
                 elif block_type == "thinking" and message_id not in self.streamed:
                     text = str(block.get("thinking", ""))
                     self.reasoning += text
-                    parts.append({"type": "reasoning_delta", "text": text})
+                    parts.append({"type": "reasoning_delta", "text": text, "streamed": False})
                     self._keep_reasoning({**block, "type": "thinking"}, parts)
                 elif block_type == "tool_use":
                     name = self.names.get(str(block.get("name", "")))
@@ -767,6 +767,7 @@ class StreamState:
                             "id": call["id"],
                             "name_delta": name,
                             "arguments_delta": json.dumps(call["arguments"], sort_keys=True),
+                            "streamed": False,
                         }
                     )
         if message_kind == "result":

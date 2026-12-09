@@ -523,8 +523,8 @@ def test_sdk_dataclasses_stream_usage_and_terminal_errors_are_normalized(
     )
     parts = state.consume(record(message))
     assert parts[0]["input_tokens"] == 33 and "reported_cost_usd" not in parts[0]
-    assert parts[1] == {"type": "content_delta", "text": "Answer"}
-    assert parts[2]["name_delta"] == "echo"
+    assert parts[1] == {"type": "content_delta", "text": "Answer", "streamed": False}
+    assert parts[2]["name_delta"] == "echo" and parts[2]["streamed"] is False
     with pytest.raises(ProviderAuthError):
         state.consume(
             {"type": "result", "subtype": "success", "is_error": True, "api_error_status": 401}

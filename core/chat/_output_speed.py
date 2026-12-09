@@ -24,17 +24,49 @@ STREAM_TIMING_FIELD = "stream_timing"
 REPORTED_SPEED_FIELD = "reported_output_tokens_per_second"
 REPORTED_DURATION_FIELD = "reported_output_duration_ms"
 MIN_STREAM_WINDOW_MS = 200
+OPENING_BURST_SECONDS = 0.020
+BURST_BUCKET_SECONDS = 0.050
+MIN_LARGE_BURST_CHARS = 200
+MAX_SINGLE_BURST_SHARE = 0.5
+MIN_ACTIVE_BUCKET_SHARE = 0.5
 
 
 @dataclass
 class _StreamSegment:
+    opened_at: float
     first: float
     last: float
     parts: list[str] = field(default_factory=list)
+    arrivals: list[tuple[float, int]] = field(default_factory=list)
+
+
+def _is_buffered_burst(segment: _StreamSegment, duration: float) -> bool:
+    """Whether a segment's arrivals look like buffered dumps instead of steady streaming."""
+    if not segment.arrivals:
+        return True
+    buckets: dict[int, int] = {}
+    total_chars = 0
+    for moment, char_count in segment.arrivals:
+        bucket = max(0, int((moment - segment.first) / BURST_BUCKET_SECONDS))
+        buckets[bucket] = buckets.get(bucket, 0) + char_count
+        total_chars += char_count
+    if total_chars <= 0:
+        return True
+    max_bucket = max(buckets.values())
+    if max_bucket < MIN_LARGE_BURST_CHARS:
+        return False
+    if max_bucket > total_chars * MAX_SINGLE_BURST_SHARE:
+        return True
+    large_burst_chars = sum(chars for chars in buckets.values() if chars >= MIN_LARGE_BURST_CHARS)
+    total_buckets = max(1, int(duration / BURST_BUCKET_SECONDS) + 1)
+    return (
+        large_burst_chars > total_chars * MAX_SINGLE_BURST_SHARE
+        and len(buckets) < total_buckets * MIN_ACTIVE_BUCKET_SHARE
+    )
 
 
 class _SegmentTrack:
-    """Measure active streaming intervals, skipping closed gaps and each opening packet."""
+    """Measure active streaming intervals, skipping closed gaps and buffered bursts."""
 
     def __init__(self) -> None:
         self._segments: list[_StreamSegment] = []
@@ -49,12 +81,19 @@ class _SegmentTrack:
 
     def output(self, text: str, now: float, *, packet_at: float | None) -> None:
         if not self._open:
-            self._segments.append(_StreamSegment(first=now, last=now))
+            self._segments.append(_StreamSegment(opened_at=now, first=now, last=now))
             self._open = True
             return
         segment = self._segments[-1]
-        if packet_at is None or packet_at != segment.first:
-            segment.parts.append(text)
+        if not segment.parts and (
+            (packet_at is not None and packet_at == segment.first)
+            or (now - segment.opened_at) <= OPENING_BURST_SECONDS
+        ):
+            segment.first = now
+            segment.last = now
+            return
+        segment.parts.append(text)
+        segment.arrivals.append((now, len(text)))
         segment.last = now
 
     def sample(self) -> JsonObject:
@@ -62,7 +101,7 @@ class _SegmentTrack:
         tokens = 0
         for segment in self._segments:
             duration = segment.last - segment.first
-            if duration <= 0 or not segment.parts:
+            if duration <= 0 or not segment.parts or _is_buffered_burst(segment, duration):
                 continue
             count, _ = estimate_tokens("".join(segment.parts))
             if count > 0:
@@ -119,17 +158,23 @@ class OutputTimer:
         track = self._answer if exclude_reasoning else self._all
         return track.sample()
 
-    def output(self, text: str, *, answer: bool, content: bool = False) -> None:
+    def output(
+        self, text: str, *, answer: bool, content: bool = False, streamed: bool = True
+    ) -> None:
         if self._sent is None or not text:
             return
         now = self._packet_at if self._packet_at is not None else self._clock()
         if self._first is None:
             self._first = now
         self._last = now
-        self._all.output(text, now, packet_at=self._packet_at)
-        if answer:
-            self._answer.output(text, now, packet_at=self._packet_at)
+        if streamed:
+            self._all.output(text, now, packet_at=self._packet_at)
+            if answer:
+                self._answer.output(text, now, packet_at=self._packet_at)
+            else:
+                self._answer.pause()
         else:
+            self._all.pause()
             self._answer.pause()
         if content:
             self._content_ends.append(

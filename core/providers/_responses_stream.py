@@ -454,6 +454,7 @@ def _output_item_event_deltas(
     state: ResponsesStreamState,
     *,
     item_done: bool = False,
+    backfill: bool = False,
 ) -> list[dict[str, Any]]:
     item = event_data.get("item")
     if not isinstance(item, Mapping):
@@ -494,14 +495,15 @@ def _output_item_event_deltas(
     if arguments_delta is None and isinstance(nested_arguments, str) and nested_arguments:
         arguments_delta = _record_tool_argument_snapshot(tool_call_id, nested_arguments, state)
     if name_delta or arguments_delta:
-        deltas.append(
-            {
-                "type": "tool_call_delta",
-                "id": tool_call_id,
-                "name_delta": name_delta,
-                "arguments_delta": arguments_delta or "",
-            }
-        )
+        tool_delta: dict[str, Any] = {
+            "type": "tool_call_delta",
+            "id": tool_call_id,
+            "name_delta": name_delta,
+            "arguments_delta": arguments_delta or "",
+        }
+        if (item_done or backfill) and arguments_delta:
+            tool_delta["streamed"] = False
+        deltas.append(tool_delta)
     if item_done and item.get("status") == "completed":
         deltas.append({"type": "tool_call_done", "id": tool_call_id})
     return deltas
@@ -577,12 +579,12 @@ def _completed_event_deltas(
     reasoning = _joined_or_none(_extract_reasoning_parts(output_items))
     reasoning_backfill = _reasoning_backfill_delta(reasoning, state)
     if reasoning_backfill is not None:
-        deltas.append({"type": "reasoning_delta", "text": reasoning_backfill})
+        deltas.append({"type": "reasoning_delta", "text": reasoning_backfill, "streamed": False})
     content = _joined_or_none(_extract_output_text_parts(output_items))
     content_backfill = _text_backfill_delta(content, state.emitted_output_text.getvalue())
     if content_backfill is not None:
         state.emitted_output_text.write(content_backfill)
-        deltas.append({"type": "content_delta", "text": content_backfill})
+        deltas.append({"type": "content_delta", "text": content_backfill, "streamed": False})
     reasoning_meta = _extract_reasoning_meta(response, output_items)
     if reasoning_meta is not None:
         _record_reasoning_meta(reasoning_meta, state)
@@ -597,6 +599,7 @@ def _completed_event_deltas(
                 _output_item_event_deltas(
                     {"item": item, "output_index": output_index},
                     state,
+                    backfill=True,
                 )
             )
     deltas.append({"type": "finish", "reason": _responses_finish_reason(response, state)})

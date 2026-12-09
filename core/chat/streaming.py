@@ -771,7 +771,9 @@ class StreamingAccumulator:
             return None
         self._open_tool_slot = None
         self._last_text_delta_type = "content_delta"
-        self._output_timer.output(text, answer=True, content=True)
+        self._output_timer.output(
+            text, answer=True, content=True, streamed=delta.get("streamed") is not False
+        )
         self._content_parts.append(text)
         self._check_repetition("content", self._content_guard, self._content_parts, text)
         return StreamingVisibleDelta(
@@ -786,7 +788,7 @@ class StreamingAccumulator:
         self._open_tool_slot = None
         self._last_text_delta_type = "reasoning_delta"
         self._record_reasoning_activity()
-        self._output_timer.output(text, answer=False)
+        self._output_timer.output(text, answer=False, streamed=delta.get("streamed") is not False)
         self._reasoning_parts.append(text)
         self._check_repetition("reasoning", self._reasoning_guard, self._reasoning_parts, text)
         payload: JsonObject = {"reasoning_delta": text}
@@ -878,7 +880,11 @@ class StreamingAccumulator:
             return None
         fragments.append(name_delta=name_delta, arguments_delta=arguments_delta)
         if name_delta or arguments_delta:
-            self._output_timer.output(name_delta + arguments_delta, answer=True)
+            self._output_timer.output(
+                name_delta + arguments_delta,
+                answer=True,
+                streamed=delta.get("streamed") is not False,
+            )
 
         # Tool-call deltas are transient. Before an index-based wire supplies its
         # real id, this field is only a stable display correlation handle; the

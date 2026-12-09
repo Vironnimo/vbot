@@ -399,6 +399,125 @@ def test_plain_readable_reasoning_keeps_full_unbroken_stream_speed(
     assert speed["output_tokens_per_second"] == expected_tokens * 1000 / 1000
 
 
+def test_opening_tcp_burst_is_absorbed_before_measuring_steady_stream() -> None:
+    now = [0.0]
+    timer = OutputTimer(clock=lambda: now[0])
+    accumulator = StreamingAccumulator(timer)
+    accumulator.request_sent()
+
+    # Four back-to-back TCP reads drain a buffered opening flush within 12 ms.
+    for moment in (4.000, 4.004, 4.008, 4.012):
+        now[0] = moment
+        timer.packet_received()
+        accumulator.add_delta({"type": "content_delta", "text": "buffered token " * 40})
+
+    # Steady streaming follows over the next 300 ms.
+    steady_chunks = ["steady " * 3] * 10
+    for step, chunk in enumerate(steady_chunks, start=1):
+        now[0] = 4.012 + step * 0.030
+        timer.packet_received()
+        accumulator.add_delta({"type": "content_delta", "text": chunk})
+
+    speed = _complete_stream(accumulator, timer)
+    expected_tokens = estimate_tokens("".join(steady_chunks))[0]
+    assert (speed["tokens"], speed["window_ms"]) == (expected_tokens, 300)
+    assert speed["output_tokens_per_second"] == expected_tokens * 1000 / 300
+
+
+@pytest.mark.parametrize(
+    "arrivals",
+    [
+        pytest.param(
+            [(4.002, "Hello. "), (4.345, "buffered output token " * 150)],
+            id="single-end-dump",
+        ),
+        pytest.param(
+            [
+                (4.000, "buffered output token " * 50),
+                (4.170, "buffered output token " * 50),
+                (4.343, "buffered output token " * 50),
+            ],
+            id="sparse-multi-dump",
+        ),
+    ],
+)
+def test_buffered_dump_segments_emit_latency_without_fake_stream_rate(
+    arrivals: list[tuple[float, str]],
+) -> None:
+    now = [0.0]
+    timer = OutputTimer(clock=lambda: now[0])
+    accumulator = StreamingAccumulator(timer)
+    accumulator.request_sent()
+
+    for moment, text in arrivals:
+        now[0] = moment
+        timer.packet_received()
+        accumulator.add_delta({"type": "content_delta", "text": text})
+
+    speed = _complete_stream(accumulator, timer)
+    assert speed["first_token_ms"] == round(arrivals[0][0] * 1000)
+    assert speed["duration_ms"] == round(arrivals[-1][0] * 1000)
+    assert "output_tokens_per_second" not in speed
+    assert "tokens" not in speed
+
+
+def test_sustained_ultra_fast_stream_is_not_rejected_as_a_burst() -> None:
+    now = [0.0]
+    timer = OutputTimer(clock=lambda: now[0])
+    accumulator = StreamingAccumulator(timer)
+    accumulator.request_sent()
+
+    now[0] = 1.000
+    timer.packet_received()
+    accumulator.add_delta({"type": "content_delta", "text": "opening "})
+
+    # Continuous fast stream (~300 chars per 50 ms bucket across 300 ms).
+    streamed_chunks: list[str] = []
+    for step in range(1, 13):
+        now[0] = 1.000 + step * 0.025
+        timer.packet_received()
+        chunk = "fast output token stream " * 6
+        streamed_chunks.append(chunk)
+        accumulator.add_delta({"type": "content_delta", "text": chunk})
+
+    speed = _complete_stream(accumulator, timer)
+    expected_tokens = estimate_tokens("".join(streamed_chunks))[0]
+    assert (speed["tokens"], speed["window_ms"]) == (expected_tokens, 300)
+    assert speed["output_tokens_per_second"] == expected_tokens * 1000 / 300
+
+
+def test_unstreamed_complete_blocks_do_not_inflate_stream_speed() -> None:
+    now = [0.0]
+    timer = OutputTimer(clock=lambda: now[0])
+    accumulator = StreamingAccumulator(timer)
+    accumulator.request_sent()
+
+    now[0] = 1.0
+    timer.packet_received()
+    accumulator.add_delta({"type": "content_delta", "text": "Checking "})
+    now[0] = 1.5
+    timer.packet_received()
+    accumulator.add_delta({"type": "content_delta", "text": "the code now."})
+    # Complete non-streamed tool_use block dumped after text (claude-agent / backfill).
+    now[0] = 1.6
+    timer.packet_received()
+    accumulator.add_delta(
+        {
+            "type": "tool_call_delta",
+            "id": "call_1",
+            "name_delta": "edit",
+            "arguments_delta": '{"content":"' + ("x" * 2000) + '"}',
+            "streamed": False,
+        }
+    )
+
+    speed = _complete_stream(accumulator, timer)
+    expected_tokens = estimate_tokens("the code now.")[0]
+    assert (speed["tokens"], speed["window_ms"]) == (expected_tokens, 500)
+    assert speed["duration_ms"] == 1600
+    assert speed["output_tokens_per_second"] == expected_tokens * 1000 / 500
+
+
 @pytest.mark.parametrize(
     ("speed", "keys"),
     [
