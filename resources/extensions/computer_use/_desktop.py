@@ -557,9 +557,14 @@ class Desktop:
             x, y = (left + right) // 2, (top + bottom) // 2
             receiver = self.target.window_at(x, y)
             if receiver is None or not receiver.same_window(window):
+                alternative = (
+                    " Use invoke on this element or take a screenshot."
+                    if "invoke" in current.get("actions", [])
+                    else " Take a screenshot."
+                )
                 raise CallRefusedError(
                     "screen_changed",
-                    "Another window covers the element. Nothing was clicked. Take a screenshot.",
+                    f"Another window covers the element. Nothing was clicked.{alternative}",
                 )
             self._allow(action, receiver, "The element's window")
             self.input_started = True

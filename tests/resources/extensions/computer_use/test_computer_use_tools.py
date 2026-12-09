@@ -620,6 +620,9 @@ async def test_pointer_input_is_refused_where_another_app_lies_than_in_the_image
         ({"action": "hold_key", "text": "shift"}, '"duration"'),
         ({"action": "hold_key", "text": "a b", "duration": 1}, "one key or chord"),
         ({"action": "left_click", "coordinate": [200, 150], "text": "a"}, "not a modifier"),
+        ({"action": "left_click", "coordinate": [200, 150], "text": "invoice"}, "not a modifier"),
+        ({"action": "left_click", "coordinate": [200, 150], "text": "cmd"}, "Mac key"),
+        ({"action": "left_clik"}, 'Did you mean "left_click"?'),
         ({"action": "key", "text": "cmd+s"}, "Mac key"),
         ({"action": "key", "text": "hyper"}, 'Unknown key "hyper"'),
     ],
@@ -662,21 +665,54 @@ async def test_key_names_from_other_harnesses_press_canonical_keys(
     assert computer.target.inputs == [("keys", chord, 1) for chord in chords]
 
 
-@pytest.mark.parametrize("code", ["computer_use_failed", "computer_use_unavailable"])
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (
+            computer_use.TargetError("test-input-failure", "computer_use_failed"),
+            "computer_use_failed",
+        ),
+        (
+            computer_use.TargetError("test-input-failure", "computer_use_unavailable"),
+            "computer_use_unavailable",
+        ),
+        (TypeError("unexpected native type error"), "computer_use_failed"),
+    ],
+)
 @pytest.mark.parametrize("tool", ["computer", "computer_batch"])
 async def test_target_failure_after_input_shows_the_screen(
-    computer: Harness, code: str, tool: str
+    computer: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    code: str,
+    tool: str,
 ) -> None:
-    computer.target.fail["type"] = computer_use.TargetError("test-input-failure", code)
+    computer.target.fail["type"] = failure
     context = computer.context_for(tool)
     action = {"action": "type", "text": "x"}
     arguments = {"actions": [action]} if tool == "computer_batch" else action
     result = await computer.call(tool, arguments, context)
     assert result["error"]["code"] == code
     shot = screenshot_id(context)
-    assert "test-input-failure" in result["error"]["message"]
-    assert shot in result["error"]["message"]
+    message = result["error"]["message"]
+    if isinstance(failure, computer_use.TargetError):
+        assert "test-input-failure" in message
+    else:
+        assert "TypeError" not in message
+        assert "Input may have been sent" in message
+    assert shot in message
     assert len(images(context)) == 1
+    if isinstance(failure, TypeError) and tool == "computer":
+        with monkeypatch.context() as scoped:
+            scoped.setattr(
+                computer.target,
+                "capture",
+                lambda _display: (_ for _ in ()).throw(TypeError("unexpected pre-input failure")),
+            )
+            pre_input = await computer.computer(action="screenshot")
+        assert pre_input["error"]["code"] == "computer_use_failed"
+        assert "TypeError" not in pre_input["error"]["message"]
+        assert "No input was sent" in pre_input["error"]["message"]
     computer.target.fail["move"] = computer_use.TargetError("The pointer is blocked.")
     await computer.computer(action="screenshot", view="display")
     result = await computer.computer(action="mouse_move", coordinate=[200, 150])

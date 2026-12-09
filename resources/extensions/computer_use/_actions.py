@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._keys import KeyChordError, chord_text, parse_chords, parse_modifiers
-from ._tools import ACTIONS, MAX_PATH_POINTS, WINDOW_ACTIONS
+from ._tools import ACTIONS, MAX_PATH_POINTS, WINDOW_ACTIONS, unknown_action_message
 
 type Point = tuple[int, int]
 
@@ -155,7 +155,7 @@ def parse_action(arguments: Mapping[str, Any]) -> Action:
     """Return the validated action of one ``computer`` call or batch item."""
     name = arguments.get("action")
     if name not in ACTIONS:
-        raise ActionError(f"Unknown action {name!r}. Use one of: {', '.join(ACTIONS)}.")
+        raise ActionError(unknown_action_message(name))
     fields = _FIELDS[name]
     unused = [key for key in arguments if key not in {"action", "computer_id", *fields}]
     _refuse_misplaced(name, unused)

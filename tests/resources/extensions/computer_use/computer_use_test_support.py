@@ -119,7 +119,7 @@ class FakeTarget:
     stop_event: threading.Event | None = None
     # Called with each input record before it is recorded, on the worker thread.
     on_input: Callable[[tuple[Any, ...]], None] | None = None
-    fail: dict[str, TargetError] = field(default_factory=dict)
+    fail: dict[str, Exception] = field(default_factory=dict)
     accessibility: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
     inspections: list[int] = field(default_factory=list)
 

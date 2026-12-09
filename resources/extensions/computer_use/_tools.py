@@ -11,6 +11,7 @@ the handler.
 
 from __future__ import annotations
 
+import difflib
 import json
 import math
 import re
@@ -82,16 +83,9 @@ COMPUTER_BATCH_DESCRIPTION = (
 )
 
 COMPUTER_APPS_DESCRIPTION = (
-    "Find apps on the selected computer's desktop and bring them to the front for computer. list "
-    "shows the displays, the running apps and whether the user requires approval per "
-    "app; with query it also searches the installed apps. open brings an app to the "
-    "front, starting it if needed, and returns a screenshot. windows lists approved open "
-    "windows with their titles and window_id; open with window_id activates that exact window. "
-    "request is needed only when "
-    "the user requires approval per app: it asks the user to approve apps for the current "
-    "Session and waits for the answer. Approvals end 30 minutes after the last Computer "
-    "Use call in the Session. release hands the computer back to the user when you are "
-    "done with it; a later computer call takes it again."
+    "Find apps and windows on the selected computer's desktop, bring them to the front "
+    "for computer, request per-app approval when required, and release desktop control "
+    "when done."
 )
 
 
@@ -106,7 +100,17 @@ def _point_schema(description: str) -> dict[str, Any]:
 
 
 _ACTION_PROPERTIES: dict[str, Any] = {
-    "action": {"type": "string", "enum": list(ACTIONS), "description": "The action to perform."},
+    "action": {
+        "type": "string",
+        "enum": list(ACTIONS),
+        "description": (
+            "Element actions take element_id from inspect: focus moves keyboard focus to "
+            "the element without clicking; invoke activates it through UI Automation "
+            "without moving the pointer (works even if another window covers it); "
+            "set_value replaces the entire field value at once; left_click with "
+            "element_id sends a real click at its visible center and is refused if covered."
+        ),
+    },
     "window_id": {
         "type": "string",
         "description": (
@@ -118,10 +122,9 @@ _ACTION_PROPERTIES: dict[str, Any] = {
     "element_id": {
         "type": "string",
         "description": (
-            "An element returned by inspect. Use it with left_click, focus, "
-            "invoke or set_value; inspect lists the actions the element "
-            "supports. Omit for screenshot coordinates and ordinary keyboard "
-            "input."
+            "An element returned by inspect, for focus, invoke, set_value "
+            "(use only the actions inspect lists for the element) or left_click. "
+            "Omit for screenshot coordinates and keyboard input."
         ),
     },
     "coordinate": _point_schema(
@@ -166,35 +169,36 @@ _ACTION_PROPERTIES: dict[str, Any] = {
         "description": (
             "set_value: the complete replacement field value, including an empty string "
             "to clear it. "
-            "type: the text to type; \\n presses Enter. key and hold_key: a key or chord "
-            "such as enter, ctrl+s or ctrl+shift+t; several chords separated by spaces are "
-            "pressed in order. Clicks, scroll and drags: modifier keys to hold, such as "
-            "shift or ctrl+shift."
+            "type: text typed one character at a time (~25/s); \\n presses Enter. For "
+            "long text in an editable field, prefer inspect and set_value when supported. "
+            "key: a key or chord such as enter, ctrl+s or ctrl+shift+t (separate chords "
+            "with spaces to press in order). hold_key: one key or chord to hold. "
+            "Clicks, scroll and drags: modifier keys to hold, such as shift or ctrl+shift."
         ),
     },
     "scroll_direction": {
         "type": "string",
         "enum": list(SCROLL_DIRECTIONS),
-        "description": "Direction to scroll.",
+        "description": "Required for scroll.",
     },
     "scroll_amount": {
         "type": "integer",
         "minimum": 1,
         "maximum": 100,
-        "description": "Number of wheel ticks to scroll (default 3).",
+        "description": "scroll: wheel ticks to scroll. Omit for 3.",
     },
     "repeat": {
         "type": "integer",
         "minimum": 1,
         "maximum": 100,
-        "description": "key: how many times to press the keys (default 1).",
+        "description": "key: how many times to press the keys. Omit for 1.",
     },
     "duration": {
         "type": "number",
         "description": (
-            "Seconds, 0-100: how long hold_key holds the keys, how long wait waits (default "
-            "1), or how long left_click_drag takes to move (default: 1 s per 1000 pixels of "
-            "the drag, 0.25-5 s)."
+            "Seconds, 0-100: required for hold_key; how long wait pauses (omit for 1), "
+            "or how long left_click_drag takes to move (omit for 1 s per 1000 pixels, "
+            "0.25-5 s)."
         ),
     },
     "region": {
@@ -273,7 +277,21 @@ COMPUTER_APPS_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
         "computer_id": _COMPUTER_PROPERTY,
-        "action": {"type": "string", "enum": list(APPS_ACTIONS), "description": "What to do."},
+        "action": {
+            "type": "string",
+            "enum": list(APPS_ACTIONS),
+            "description": (
+                "list shows displays, running apps and whether approval per app is required; "
+                "windows lists approved open windows with titles and window_id; "
+                "open brings an app (starting it if needed) or window_id to the front and "
+                "returns a screenshot; "
+                "request asks the user to approve apps for this Session (needed only when "
+                "approval per app is required; approvals end 30 minutes after the last "
+                "Computer Use call); "
+                "release hands the computer back to the user (a later computer call takes "
+                "it again)."
+            ),
+        },
         "window_id": {
             "type": "string",
             "description": (
@@ -284,10 +302,14 @@ COMPUTER_APPS_PARAMETERS: dict[str, Any] = {
             "type": "array",
             "items": {"type": "string"},
             "description": (
-                "request: app names as list shows them, such as Notepad or LibreOffice Calc."
+                "Required for request: app names as list shows them, such as Notepad or "
+                "LibreOffice Calc."
             ),
         },
-        "app": {"type": "string", "description": "open: an app name as list shows it."},
+        "app": {
+            "type": "string",
+            "description": "open: an app name as list shows it. Omit when passing window_id.",
+        },
         "reason": {
             "type": "string",
             "description": (
@@ -550,6 +572,17 @@ def _chord_text(value: Any) -> Any:
     if isinstance(value, list) and value and all(isinstance(item, str) for item in value):
         return "+".join(item.strip() for item in value)
     return value
+
+
+def unknown_action_message(name: Any) -> str:
+    """Refusal for an unknown ``computer`` action, with a close-match hint when one fits."""
+    received = json.dumps(name, ensure_ascii=False)
+    suggestion = ""
+    if isinstance(name, str):
+        close = difflib.get_close_matches(name.casefold(), ACTIONS, n=1, cutoff=0.75)
+        if close:
+            suggestion = f' Did you mean "{close[0]}"?'
+    return f"Unknown action {received}.{suggestion} Use one of: {', '.join(ACTIONS)}."
 
 
 def _refuse(tool: str, message: str) -> ToolContractError:
@@ -890,6 +923,8 @@ def normalize_batch(arguments: Any) -> Any:
                 or not isinstance(action.get("action"), str)
                 or action["action"] not in ACTIONS
             ):
+                if isinstance(action, dict) and isinstance(action.get("action"), str):
+                    raise _refuse("computer_batch", unknown_action_message(action["action"]))
                 raise _refuse(
                     "computer_batch", "supply one action from: " + ", ".join(ACTIONS) + "."
                 )
@@ -992,4 +1027,5 @@ __all__ = [
     "normalize_apps",
     "normalize_batch",
     "normalize_computer",
+    "unknown_action_message",
 ]

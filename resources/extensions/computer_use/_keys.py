@@ -141,6 +141,10 @@ class KeyChordError(ValueError):
     """A chord the target cannot press; the message names the accepted forms."""
 
 
+class _MacKeyError(KeyChordError):
+    """A macOS modifier name rejected with the Windows alternative."""
+
+
 def _spelled(token: str) -> str:
     return re.sub(r"[\s_-]+", "", token.casefold())
 
@@ -155,7 +159,7 @@ def canonical_key(token: str) -> str:
     if name in _ALIASES:
         return _ALIASES[name]
     if name in _COMMAND_KEYS:
-        raise KeyChordError(
+        raise _MacKeyError(
             f'"{token}" is a Mac key, but this computer runs Windows. Use ctrl for shortcuts '
             "(ctrl+c, ctrl+s) or win for the Windows key."
         )
@@ -224,19 +228,27 @@ def parse_chords(text: str) -> list[list[str]]:
     return chords
 
 
+def _modifier_error(text: str) -> KeyChordError:
+    return KeyChordError(
+        f'"{text}" is not a modifier. On clicks, scrolls and drags, text names modifier '
+        "keys to hold: ctrl, shift, alt or win, joined with + (ctrl+shift). To type text "
+        'or press other keys, use the "type" or "key" action instead.'
+    )
+
+
 def parse_modifiers(text: str) -> list[str]:
     """Return the modifier keys of *text* (``"shift"``, ``"ctrl+shift"``) to hold."""
     if not text.strip():
         return []
-    chords = parse_chords(text)
+    try:
+        chords = parse_chords(text)
+    except _MacKeyError:
+        raise
+    except KeyChordError:
+        raise _modifier_error(text) from None
     keys = [key for chord in chords for key in chord]
-    others = [key for key in keys if key not in MODIFIERS]
-    if others:
-        raise KeyChordError(
-            f'"{text}" is not a modifier. On clicks, scrolls and drags, text names modifier '
-            "keys to hold: ctrl, shift, alt or win, joined with + (ctrl+shift). To type text "
-            'or press other keys, use the "type" or "key" action instead.'
-        )
+    if any(key not in MODIFIERS for key in keys):
+        raise _modifier_error(text)
     return list(dict.fromkeys(keys))
 
 

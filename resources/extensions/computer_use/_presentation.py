@@ -77,6 +77,31 @@ def _with_screen(message: str, desktop: Desktop | None) -> str:
     return f"{message}\nThe screen now: {desktop.failure_screen}"
 
 
+def _unexpected_text(desktop: Desktop | None) -> str:
+    """Error text for an unexpected handler failure, without leaking Python class names."""
+    if desktop is not None and desktop.completed_action is not None:
+        return (
+            f"{desktop.completed_action}\n"
+            "Computer Use failed unexpectedly while taking the following screenshot. "
+            "Take a screenshot before repeating any input."
+        )
+    if desktop is not None and desktop.failure_screen is not None:
+        return _with_screen(
+            "Input may have been sent. Computer Use failed unexpectedly. "
+            "Check the screenshot below before repeating any input.",
+            desktop,
+        )
+    if desktop is not None and desktop.input_started:
+        return (
+            "Input may have been sent. Computer Use failed unexpectedly. "
+            "Take a screenshot before repeating any input."
+        )
+    return (
+        "No input was sent. Computer Use failed unexpectedly. "
+        "Try again or take a screenshot; if it keeps failing, tell the user."
+    )
+
+
 def _target_text(error: TargetError, desktop: Desktop | None) -> str:
     message = str(error).rstrip()
     if desktop is not None and desktop.completed_action is not None:
@@ -134,7 +159,14 @@ def _batch_error(
         "computer_use_unavailable",
         "invalid_arguments",
     }:
-        detail += " Input may have been sent." if action.sends_input else " No input was sent."
+        if action.sends_input:
+            detail += (
+                " Input may have been sent."
+                if shot
+                else " Input may have been sent; take a screenshot before repeating it."
+            )
+        else:
+            detail += " No input was sent."
     message = f"Action {number} of {len(actions)} ({action.name}) failed: {detail}{skipped}\n{ran}"
     if isinstance(error, CallRefusedError):
         code = (

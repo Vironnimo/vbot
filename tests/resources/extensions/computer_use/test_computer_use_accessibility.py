@@ -51,6 +51,7 @@ def identifier(result: dict[str, Any], prefix: str) -> str:
 @pytest.mark.parametrize("remote", [False, True])
 async def test_inspection_and_element_actions_keep_their_computer_and_session(
     computer: Harness,
+    monkeypatch: pytest.MonkeyPatch,
     remote: bool,
 ) -> None:
     link = NativeLink(computer.computers) if remote else None
@@ -87,6 +88,28 @@ async def test_inspection_and_element_actions_keep_their_computer_and_session(
         before = list(target.inputs)
         unsupported = await call(action="invoke", element_id=element)
         assert unsupported["error"]["code"] == "element_not_supported"
+        if not remote:
+            # A covered element refuses left_click (pointing to invoke when advertised),
+            # while invoke activates it through UI Automation without clicking.
+            button = {
+                **field(),
+                "runtime_id": [1, 11],
+                "name": "Save",
+                "role": "button",
+                "actions": ["focus", "invoke"],
+            }
+            target.accessibility[1].append(button)
+            refreshed = await call(action="inspect", window_id=win)
+            button_id = re.findall(r"\belm_[a-z0-9]+\b", model_text(refreshed))[-1]
+            cover = replace(target.windows_[1], left=0, top=0, right=600, bottom=500)
+            with monkeypatch.context() as scoped:
+                scoped.setattr(target, "window_at", lambda _x, _y: cover)
+                covered_click = await call(action="left_click", element_id=button_id)
+                assert covered_click["error"]["code"] == "screen_changed"
+                assert "invoke" in model_text(covered_click)
+                invoked = await call(action="invoke", element_id=button_id)
+                assert invoked["ok"], invoked
+            before = list(target.inputs)
         wrong_session = await computer.call(
             "computer",
             {"action": "set_value", "element_id": element, "text": "wrong"},

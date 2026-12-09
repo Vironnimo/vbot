@@ -42,8 +42,8 @@ from ._presentation import (
     _STOPPED_ADVICE,
     _batch_error,
     _listing,
-    _sent_text,
     _target_text,
+    _unexpected_text,
     _with_screen,
 )
 from ._registration import register as register
@@ -695,13 +695,12 @@ class ComputerUseService:
             # A batch error already says which of its actions may have sent input.
             text = str(error).rstrip() if tool == "computer_batch" else _target_text(error, desktop)
             return self._failed(tool, error.code, _with_screen(text, desktop))
-        except Exception as error:
+        except Exception:
             self.api.logger.exception("Computer Use %s call failed", tool)
             return self._failed(
                 tool,
                 "computer_use_failed",
-                f"Computer Use failed unexpectedly ({type(error).__name__}). "
-                + _sent_text(desktop),
+                _unexpected_text(desktop),
             )
         self.api.logger.debug("Computer Use %s call succeeded", tool)
         return tool_success({"content": content})
@@ -843,7 +842,9 @@ class ComputerUseService:
                 + f". Held keys and buttons were released. {_STOPPED_ADVICE}",
                 "computer_use_interrupted",
             ) from None
-        except TargetError:
+        except CaptureChangedError:
+            raise
+        except Exception:
             await self._screen_after_failure(desktop)
             raise
         return "\n".join([*lines, *action.notes])
@@ -963,7 +964,10 @@ class ComputerUseService:
                 lines.append(f"{number}. {await self._step(context, desktop, action, frame)}")
                 lines.extend(f"   {note}" for note in action.notes)
                 sent = sent or action.sends_input
-        except (CallRefusedError, TargetError) as error:
+        except Exception as error:
+            if not isinstance(error, CallRefusedError | TargetError):
+                self.api.logger.exception("Computer Use computer_batch call failed")
+                error = TargetError("Computer Use failed unexpectedly.", "computer_use_failed")
             if not isinstance(error, InputInterrupted | CaptureChangedError):
                 await self._screen_after_failure(desktop)
             raise _batch_error(
@@ -1201,6 +1205,11 @@ class ComputerUseService:
                     f"{self._stopped_text()} {stage}. {_STOPPED_ADVICE}",
                     "computer_use_interrupted",
                 ) from None
+            except CaptureChangedError:
+                raise
+            except Exception:
+                await self._screen_after_failure(desktop)
+                raise
         completion = desktop.completed_action
         if started:
             completion += (

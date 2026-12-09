@@ -30,6 +30,7 @@ computer moves the user's real mouse and keyboard on the selected computer's des
 ## Keys and text
 
 - type and key go to the foreground window, wherever the pointer is. Click the field first. The first key action after a click or screenshot is refused if a different window is now in front, including another window of the same app. In a batch, later key actions can follow a dialog opened by earlier keys; check its screenshot before continuing.
+- type sends one character at a time (about 25 characters per second). For long text in an editable field, inspect the window and use set_value when the element supports it (set_value replaces the entire field value at once).
 - key presses keys or chords: `enter`, `escape`, `tab`, `ctrl+s`, `ctrl+shift+t`, `alt+f4`. Separate several chords with spaces to press them in order.
 - On clicks, scrolls and drags, text names modifier keys to hold, such as `shift` or `ctrl`.
 
@@ -37,7 +38,7 @@ computer moves the user's real mouse and keyboard on the selected computer's des
 
 - If several windows of the same app are open, use computer_apps `{"action":"windows"}` and select the intended title by window_id. Add query to filter titles and app names. Pass window_id to computer_apps open or computer screenshot to bring that exact window forward. Input with window_id also activates it; coordinates still refer to its screenshot.
 - Use inspect when a screenshot does not tell you which field has focus, what text is selected, or which control to address. It returns text and element_id values without an image. With window_id it reads that window; otherwise it reads the latest window screenshot's target, or the foreground window when none was captured.
-- Use only the actions listed for an element. set_value replaces the complete field value; an empty string clears it. If the app exposes no suitable element action, continue with screenshot coordinates and keyboard input. Pass element_id to focus, invoke or set_value; left_click also accepts element_id to click the element's current position. Omit coordinates when using element_id.
+- Pass element_id to focus, invoke, set_value (use only the actions inspect lists for that element) or left_click, omitting coordinates. focus moves keyboard focus without clicking; invoke activates the control through UI Automation without moving the pointer (works even if another window covers it); set_value replaces the complete field value at once (an empty string clears it); left_click sends a real click at the element's visible center and is refused if another window covers it. If the app exposes no suitable element action, continue with screenshot coordinates and keyboard input.
 - Window and element references belong to the current Session and computer. If a reference expires or its target changes, list windows or inspect again; do not substitute an id from another Session or computer. After an action with an unknown outcome, check the returned screenshot before repeating it.
 
 ## Safety
