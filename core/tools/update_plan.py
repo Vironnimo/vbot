@@ -333,7 +333,7 @@ def _normalize(arguments: Any) -> Any:
             "merge": read_merge,
             # Only the presence of an explanation affects the result.
             "explanation": lambda value: (
-                None if is_placeholder(value) or value in ({}, []) else True
+                None if is_placeholder(value) or value is False or value in ({}, []) else True
             ),
         },
         wrapping_fields=("plan",),
@@ -408,7 +408,7 @@ def _item(entry: Any, index: int) -> JsonObject:
         )
     if not text:
         raise ToolContractError(
-            f"Nothing was changed. Step {index + 1} has no text; put it in step."
+            f"Nothing was changed. Step {index + 1} has no text; send a string in step."
         )
     return {"step": text, "status": status}
 

@@ -96,7 +96,7 @@ Tolerance (`argument_normalizer`, `call_syntax.normalize_call_arguments`):
 
 Refusals, all before any effect and starting `Nothing was changed.`: a `plan`
 that is not a list, an item that is neither text nor an object, an item without
-text (`Step <n> has no text; put it in step.`; dropping it would change the plan
+text (`Step <n> has no text; send a string in step.`; dropping it would change the plan
 silently), a true `merge` (a merge of a partial list would drop the steps it
 left out; the refusal asks for every step), and a status outside the aliases (`Step <n> has status '<value>'. Use one of: pending,
 in_progress, completed.`). An unknown status is refused rather than guessed,

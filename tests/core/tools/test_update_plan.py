@@ -81,7 +81,7 @@ async def test_update_plan_reports_progress(arguments: Any, expected: str) -> No
     assert ok and expected in text
 
 
-@pytest.mark.parametrize("placeholder", [None, "", " <none> ", {}, []])
+@pytest.mark.parametrize("placeholder", [None, "", " <none> ", False, {}, []])
 async def test_empty_explanation_adds_no_instruction(placeholder: Any) -> None:
     ok, text, _ = await _call({"plan": ["Ship"], "explanation": placeholder})
     assert ok and "0 of 1 steps" in text and "explanation" not in text
@@ -167,6 +167,7 @@ async def test_dialects_set_the_same_plan() -> None:
             ["Step 2", "'blocked'", "pending, in_progress, completed"],
         ),
         ({"plan": [{"step": "Read", "status": "pending"}, {"status": "pending"}]}, ["Step 2"]),
+        ({"plan": [{"step": {"text": "Read"}, "status": "pending"}]}, ["Step 1", "string"]),
         # Cursor's merge would replace the plan with a partial list.
         ({"todos": [{"content": "Fix", "status": "completed"}], "merge": True}, ["merge"]),
         ({"plan": '  [{"step":"Read"}, {"step":"Fix"'}, ["plan", "list of objects"]),
@@ -191,6 +192,7 @@ async def test_dialects_set_the_same_plan() -> None:
     ids=[
         "unknown-status",
         "step-without-text",
+        "non-string-step",
         "merge",
         "cut-off-array",
         "cut-off-object",
