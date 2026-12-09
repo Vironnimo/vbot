@@ -87,7 +87,11 @@ class ComputerRouting:
         assert self.computers is not None
         async with self._locks.setdefault(computer.id, asyncio.Lock()):
             if self._closed:
-                raise ComputerError("computer_offline", "Computer Use has stopped.")
+                raise ComputerError(
+                    "computer_offline",
+                    "Computer Use has stopped. Nothing was done. "
+                    "Retry after Extensions have reloaded.",
+                )
             existing = self._remotes.get(computer.id)
             if existing is not None and existing.instance_id == computer.instance_id:
                 return existing.service

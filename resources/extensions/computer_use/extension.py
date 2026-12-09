@@ -56,6 +56,7 @@ UNSUPPORTED = "Computer Use requires a Windows desktop on the selected computer.
 READINESS_HINT = (
     "Computer Use needs a signed-in Windows desktop on the server or a connected Desktop app."
 )
+_STOPPED_MESSAGE = "Computer Use has stopped. Retry after Extensions have reloaded."
 # After input, the screen gets this long to react before the result's screenshot.
 SETTLE_SECONDS = 0.5
 # Between two input actions of a batch, so menus and focus can follow.
@@ -330,7 +331,7 @@ class ComputerUseService:
         """Run *function* without releasing its caller while desktop work still runs."""
         executor = self._executor
         if executor is None or self._closed:
-            raise TargetError("Computer Use has stopped.", "computer_use_unavailable")
+            raise TargetError(_STOPPED_MESSAGE, "computer_use_unavailable")
         pending = executor.submit(functools.partial(function, *args))
         future = asyncio.wrap_future(pending)
         try:
@@ -564,7 +565,7 @@ class ComputerUseService:
             self._admit(context, desktop)
             executor = self._executor
             if executor is None:
-                raise TargetError("Computer Use has stopped.", "computer_use_unavailable")
+                raise TargetError(_STOPPED_MESSAGE, "computer_use_unavailable")
             if app is not None:
                 self._check_app(desktop.access, app)
             owner = new_id("call")
@@ -579,7 +580,7 @@ class ComputerUseService:
                 try:
                     await self._on_worker(hotkey.start)
                     if self._closed:
-                        raise TargetError("Computer Use has stopped.", "computer_use_unavailable")
+                        raise TargetError(_STOPPED_MESSAGE, "computer_use_unavailable")
                 except BaseException:
                     # The native start must settle before cleanup: cancellation
                     # cannot abandon a global hook before it has an owner.
@@ -742,7 +743,9 @@ class ComputerUseService:
     def _authorize(self, context: ToolContext, tool: str) -> Any:
         """Read the calling Agent's current policy without yielding."""
         registry = self.api.operations.tool_registry
-        stopped = "Computer Use has stopped. Retry after Extensions have reloaded."
+        stopped = (
+            "Computer Use has stopped. Nothing was done. Retry after Extensions have reloaded."
+        )
         if self._closed:
             raise CallRefusedError("computer_use_unavailable", stopped)
         if self._target is None and self._unready is not None:
@@ -757,9 +760,12 @@ class ComputerUseService:
         try:
             agent = self.host.resolve_tool_agent(context)
         except ValueError as error:
+            self.api.logger.warning(
+                "Computer Use could not identify calling Agent (error=%s)", error
+            )
             raise CallRefusedError(
                 "computer_use_unavailable",
-                f"Computer Use cannot identify the calling Agent ({error}), so it cannot check "
+                "Computer Use cannot identify the calling Agent, so it cannot check "
                 "that this Agent may use the computer. Nothing was done. Tell the user that "
                 "Computer Use is unavailable for this Agent.",
             ) from error

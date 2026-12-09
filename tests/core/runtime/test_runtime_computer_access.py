@@ -82,6 +82,7 @@ async def test_temporary_computer_dispatch_checks_binding_and_permission(
             rejected_call = replace(granted_call, execution_owner=invalid, result_media=[])
             rejected = await computer.call("computer", arguments, rejected_call)
             assert rejected["error"]["code"] == "computer_use_unavailable"
+            assert "cannot identify the calling Agent, so" in rejected["error"]["message"]
             assert rejected_call.result_media == []
         assert computer.target.inputs == []
     finally:
