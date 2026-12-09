@@ -699,7 +699,7 @@ def _arguments(delta: str, **fields: Any) -> str:
             ],
             [
                 _tool_delta("call_1", name="search", arguments='{"q"'),
-                _tool_delta("call_1", arguments=':"docs"}'),
+                {**_tool_delta("call_1", arguments=':"docs"}'), "streamed": False},
                 {"type": "tool_call_done", "id": "call_1"},
             ],
             id="completed-item-releases-call-after-argument-backfill",
@@ -710,7 +710,7 @@ def _arguments(delta: str, **fields: Any) -> str:
                     "response.output_item.done", {"item": {**_DOCS_SEARCH, "status": "incomplete"}}
                 )
             ],
-            [_tool_delta("call_1", name="search", arguments='{"q":"docs"}')],
+            [{**_tool_delta("call_1", name="search", arguments='{"q":"docs"}'), "streamed": False}],
             id="incomplete-item-with-valid-arguments-waits-for-terminal-outcome",
         ),
         pytest.param(
@@ -785,7 +785,10 @@ def _arguments(delta: str, **fields: Any) -> str:
                         ],
                     },
                 },
-                _tool_delta("call_1", name="search", arguments='{"q":"docs"}'),
+                {
+                    **_tool_delta("call_1", name="search", arguments='{"q":"docs"}'),
+                    "streamed": False,
+                },
                 _FINISH_TOOL_CALLS,
             ],
             id="terminal-only-call-emits-tool-deltas-and-tool-calls-finish",
@@ -809,7 +812,10 @@ def _arguments(delta: str, **fields: Any) -> str:
                     "type": "reasoning_meta",
                     "reasoning_meta": {"response_output": [_INCOMPLETE_WRITE]},
                 },
-                _tool_delta("call_incomplete", name="write", arguments='{"path":"partial'),
+                {
+                    **_tool_delta("call_incomplete", name="write", arguments='{"path":"partial'),
+                    "streamed": False,
+                },
                 {"type": "finish", "reason": TERMINAL_OUTCOME_OUTPUT_TRUNCATED},
             ],
             id="incomplete-response-finishes-as-truncated",
@@ -821,7 +827,7 @@ def _arguments(delta: str, **fields: Any) -> str:
                 _completed({"id": "resp_1", "output": []}),
             ],
             [
-                {"type": "content_delta", "text": "Done"},
+                {"type": "content_delta", "text": "Done", "streamed": False},
                 {
                     "type": "reasoning_meta",
                     "reasoning_meta": {
@@ -868,7 +874,10 @@ _SPLIT_REASONING_ITEM = {
         pytest.param(
             [sse_event("response.reasoning_summary_text.delta", {"delta": "Need docs"})],
             _SPLIT_REASONING_ITEM,
-            [_summary_delta("Need docs"), {"type": "reasoning_delta", "text": " lookup."}],
+            [
+                _summary_delta("Need docs"),
+                {"type": "reasoning_delta", "text": " lookup.", "streamed": False},
+            ],
             id="only-the-missing-suffix-is-backfilled",
         ),
         pytest.param(
