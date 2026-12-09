@@ -789,35 +789,35 @@ async def test_tool_requested_completion_waits_for_the_full_batch(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("open_steps", "first_end", "later_run", "reminders", "answer"),
+    ("open_steps", "first_end", "later_run", "later_cancelled", "plan_stays_open"),
     [
-        (True, "answer", None, 1, "The tests need the user's database."),
-        (False, "answer", None, 0, "Fixed the bug."),
-        (True, "waiting", None, 0, "Waiting for the build."),
-        (True, "waiting", RunKind.USER, 0, "Fixed the bug."),
-        (True, "waiting", RunKind.SYSTEM, 1, "The tests need the user's database."),
-        (True, "answer", RunKind.SYSTEM, 1, "Fixed the bug."),
-        (True, "replan", RunKind.SYSTEM, 1, "Fixed the bug."),
-        (True, "cancelled", RunKind.SYSTEM, 0, "Fixed the bug."),
+        (True, "answer", None, False, False),
+        (False, "answer", None, False, False),
+        (True, "waiting", None, False, True),
+        (True, "waiting", RunKind.USER, False, True),
+        (True, "waiting", RunKind.USER, True, True),
+        (True, "waiting", RunKind.SYSTEM, False, False),
+        (True, "waiting", RunKind.SYSTEM, True, False),
+        (True, "cancelled", None, False, False),
     ],
     ids=[
-        "open-steps",
-        "completed-plan",
-        "waiting-for-background-work",
-        "later-user-run",
-        "later-run-continuing-work",
-        "later-run-after-reminder",
-        "later-run-after-new-plan",
-        "later-run-after-cancelled-run",
+        "answer-with-open-steps-closes-without-reminder",
+        "completed-plan-closes",
+        "waiting-for-background-work-keeps-plan",
+        "later-user-run-leaves-waiting-plan",
+        "cancelled-later-user-run-leaves-waiting-plan",
+        "continuing-system-run-closes-plan",
+        "cancelled-continuing-system-run-closes-plan",
+        "cancelled-owning-run-closes-plan",
     ],
 )
-async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
+async def test_plan_closes_when_work_stops_and_survives_waiting_for_background_work(
     tmp_path: Path,
     open_steps: bool,
     first_end: str,
     later_run: RunKind | None,
-    reminders: int,
-    answer: str,
+    later_cancelled: bool,
+    plan_stays_open: bool,
 ) -> None:
     hold_started = asyncio.Event()
 
@@ -837,17 +837,15 @@ async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
     if first_end == "cancelled":
         calls.append(("call_hold", "hold"))
     responses = [tool_turn(*calls)]
-    if first_end in {"answer", "replan"}:
+    if first_end == "answer":
         responses.append(final("Fixed the bug."))
-        if first_end == "replan":
-            updated = [plan[0], {**plan[1], "status": "in_progress"}]
-            responses.append(tool_turn(("call_updated", "update_plan", {"plan": updated})))
-        if open_steps:
-            responses.append(final("The tests need the user's database."))
     elif first_end == "waiting":
         # The plan's Run ends while background work it waits for is running.
         responses.append(final("Waiting for the build."))
-    responses += [final("Fixed the bug."), final("The tests need the user's database.")]
+    if later_run is not None:
+        responses.append(
+            tool_turn(("call_hold_later", "hold")) if later_cancelled else final("Later answer.")
+        )
     runtime = tool_runtime(tmp_path, tools, responses)
     runtime.plans = SessionPlans(runtime.chat_sessions)
     register_update_plan_tool(tools, plans=runtime.plans)
@@ -859,6 +857,7 @@ async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
     runtime.work_pending = work_pending
     loop = build_chat_loop(runtime)
     runtime.chat_sessions.create("coder", session_id="session-one")
+    address = SessionAddress(None, "coder", "session-one")
     run = await loop.start_run("coder", "Fix it", session_id="session-one")
     if first_end == "cancelled":
         await asyncio.wait_for(hold_started.wait(), WAIT_SECONDS)
@@ -867,24 +866,30 @@ async def test_answer_with_open_plan_steps_gets_one_reminder_per_run(
             await run.wait()
     else:
         assistant = await run.wait()
-    if later_run is not None:
-        pending["value"] = False
-        run = await loop.start_run(
-            "coder", "The build finished.", session_id="session-one", run_kind=later_run
+        assert assistant.content == (
+            "Waiting for the build." if first_end == "waiting" else "Fixed the bug."
         )
-        assistant = await run.wait()
+        # Answering with open steps ends the Run in one turn with no reminder.
+        assert len(runtime.adapter.requests) == 2
 
-    # A second answer that leaves the step open still ends the Run. A plan
-    # outlives its Run only while background work will wake the Session; a
-    # closed plan, also one updated after the reminder or whose Run was
-    # cancelled, never comes back.
-    assert assistant.content == answer
-    assert [
-        "2. Run the tests" in json.dumps(request["messages"][-1])
-        and "Fix the bug" not in json.dumps(request["messages"][-1])
-        for request in runtime.adapter.requests
-        if "open steps" in json.dumps(request["messages"][-1])
-    ] == [True] * reminders
+    if later_run is not None:
+        hold_started.clear()
+        if later_run == RunKind.SYSTEM:
+            pending["value"] = False
+        run = await loop.start_run(
+            "coder", "Follow-up.", session_id="session-one", run_kind=later_run
+        )
+        if later_cancelled:
+            await asyncio.wait_for(hold_started.wait(), WAIT_SECONDS)
+            run.request_cancel(reason="user")
+            with pytest.raises(RunCancelledError):
+                await run.wait()
+        else:
+            assistant = await run.wait()
+            assert assistant.content == "Later answer."
+
+    stored = await runtime.plans.get(address)
+    assert (stored is not None) is plan_stays_open
 
 
 @pytest.mark.asyncio
@@ -920,8 +925,6 @@ async def test_compaction_inside_a_run_keeps_its_open_plan_visible(
         {"step": "Run the tests", "status": last_status},
     ]
     responses = [tool_turn(("call_plan", "update_plan", {"plan": plan})), final("Done.")]
-    if last_status != "completed":
-        responses.append(final("Waiting for the user."))
     runtime = tool_runtime(
         tmp_path,
         tools,

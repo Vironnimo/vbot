@@ -2,17 +2,19 @@
 
 `update_plan` lets an Agent keep a step list for its current task, shown to the
 user in the Tool call display and above the composer. The plan holds across
-Runs until the Agent replaces it or stops working on it. Chat reads the stored plan when a Run ends with open
-steps and asks once for them to be finished or explained, unless background
-work will wake the Agent, and keeps an open plan visible after a Compaction
-(`chat/run-execution.md` -> Open plan steps). The shape follows Codex's
-`update_plan`. When offered, it also handles calls named `TodoWrite`,
-`todo_write` or `write_todos` through the shared called-name resolver.
+Runs while background work will wake the Session, until the Agent replaces it or
+stops working on it. Chat settles the stored plan when a Run ends, appends a
+plan-update sentence to steering reminders while steps are open, and keeps an
+open plan visible after a Compaction (`chat/run-execution.md` -> Open plan
+steps). The shape follows Codex's `update_plan`. When offered, it also handles
+calls named `TodoWrite`, `todo_write` or `write_todos` through the shared
+called-name resolver.
 
 ## Access and contract
 
 - Registered at Runtime bootstrap (`register_update_plan_tool`) with its
-  `tool:update_plan` System Prompt block (`## Plans`). It is configurable and
+  `tool:update_plan` System Prompt block (`## Plans`) and `parallel_safe=False`
+  so same-turn calls never race on the stored plan. It is configurable and
   catalog-visible: Agents with Tool access `all` get it, Agents with a selected
   list need it added.
 - It is in the built-in always-loaded set (`tools/load_tools.md`), because it is
@@ -28,28 +30,28 @@ work will wake the Agent, and keeps an open plan visible after a Compaction
 - Each successful call stores the plan as the Session's open metadata key
   `plan` (`SessionPlans`, `{run_id, tool_call_id, steps}`; an empty plan
   removes it). That stored plan is the only source Chat and the WebUI read;
-  the calls in the history are only the record. It holds across Runs (user
-  decision 2026-12-05: Runs started by background results, goal turns and the
-  user's replies continue one task, and a plan limited to one Run vanished
-  while the Agent waited for a Sub-Agent). Stored state replaced reading the
-  last call back from history (user decision 2026-12-05): that read decided
-  closure by matching the reminder text and left the WebUI guessing with its
-  own rule. OpenCode stores its todo list per Session the same way; Codex
-  stores none and only reports it to its UI. A call through the `call_tool`
-  proxy stores like a direct one. There is no read action: after a Compaction
-  Chat shows the open plan itself (user decision 2026-12-04).
-- Chat closes (removes) the plan at the end of a Run once the Agent stopped
-  working on it (`_plan_followup.py::settle_plan`): any Run that ended early
-  (cancelled, failed, interrupted) closes it; a Run that worked on it (it made
-  the call, or a `system` Run continuing work) closes it unless steps stay
-  open while background work will wake the Session. A history edit closes it
-  too, and forks strip the key. `close` leaves a plan that a later call
-  replaced meanwhile. A closed plan gets no reminder, steering sentence or
-  post-Compaction note and leaves the composer tray, so a task the user
-  stopped or left waiting for an answer is not revived in later chat; the
-  Agent gets no notice of the closure, since a notice would set off
-  re-planning. A plan updated after the open-steps reminder is open for the
-  rest of that Run and closes at its end like any other.
+  the calls in the history are only the record. It holds across Runs while
+  background work will wake the Session (user decision 2026-12-05: Runs started
+  by background results and goal turns continue one task, and a plan limited to
+  one Run vanished while the Agent waited for a Sub-Agent). Stored state
+  replaced reading the last call back from history (user decision 2026-12-05):
+  that read left the WebUI guessing with its own rule. OpenCode stores its todo
+  list per Session the same way; Codex stores none and only reports it to its
+  UI. A call through the `call_tool` proxy stores like a direct one. There is
+  no read action: after a Compaction Chat shows the open plan itself (user
+  decision 2026-12-04).
+- Chat closes (removes) the plan silently at the end of a Run once the Agent
+  stopped working on it (`_plan_followup.py::settle_plan`, user decision
+  2026-12-09: no end-of-Run reminder on open steps): only a Run that worked on
+  the plan (it set it, or a `system` Run continuing work) settles it, so an
+  unrelated user Run leaves a waiting plan alone even when cancelled or failed.
+  A working Run closes the plan unless it completed with open steps while
+  background work will wake the Session. A history edit closes it too, and
+  forks strip the key. `close` leaves a plan that a later call replaced
+  meanwhile. A closed plan gets no steering sentence or post-Compaction note
+  and leaves the composer tray, so a task the user stopped or finished is not
+  revived in later chat; the Agent gets no notice of the closure, since a
+  notice would set off re-planning.
 - Every store or close notifies `SessionPlans` callbacks; the server publishes
   them as a scoped `sessions` invalidation, and `session.get` rows carry
   `plan` (`webui/chat.md` -> Plan).
@@ -107,7 +109,10 @@ Plan).
 
 ## Agent-facing text
 
-Approved by the user on 2026-12-04; the block's second sentence was revised and approved after the eval of the same day. The block and the `step` text were revised and approved on 2026-12-05 after a DeepSeek Agent skipped the plan on a five-step Tool review and explained why, compared against the Claude desktop app's own task-list Tool and Codex's plan guidance; not yet evaluated with real Models. The prompt block keeps when to plan; the
+Approved by the user on 2026-12-04; the `## Plans` block was revised and
+approved on 2026-12-05 and again on 2026-12-09 after reviewing real Sessions
+(end-of-Run reminder removed after 0/13 true positives and standalone closing
+calls removed via prompt guidance). The prompt block keeps when to plan; the
 definition keeps what a call does.
 
 | Text | Reason |
@@ -117,10 +122,11 @@ definition keeps what a call does.
 | Summary `Show the user your plan when a task or question needs more than two tool calls.` | Agents whose `always_loaded` list leaves the Tool out decide from this line whether to load it (`tools/load_tools.md`). It gives them the same threshold as the Plans block, including for questions, and tells them who sees the plan. A Coder Parent on glm-5.4 started a multi-step task without loading the Tool (2026-12-04). |
 | `step`: `A short imperative phrase of at most 7 words, such as "Run the tests".` | The composer tray shows the current step on one line and cuts the rest; the Claude desktop app's task-list Tool (about 7 words, no numbering) and Codex's plan guidance (5-7 words) set the same bound. |
 | `plan` has no text | Its earlier text `Every step of the task in order, with its current status.` repeated the replace sentence above; the name, type and `required` list carry the rest (review 2026-12-04). |
-| Block `When a task or question needs more than two tool calls, call update_plan with all its steps, in the same response as the task's first tool call.` | Users observed vBot Agents stopping after the first part of multi-step tasks (2026-12-03); a plan written up front makes the remaining work explicit for the Agent and for the end-of-Run check. A count replaces the earlier `takes several steps`, which a DeepSeek Agent read as a judgment call and skipped on a five-step review (2026-12-05); the Claude desktop app's trigger is a count too. The same response keeps the first call from costing a request of its own, as in that app's Tool. `or question` and the count replace the earlier exemption `Questions you answer at once need no plan.`: a Coder Agent filed a design question it answered after 17 Tool calls under it and planned nothing (2026-12-05). The count alone keeps trivial turns without a plan (F6). |
-| Block `If you must look around first, make that the first step and refine the plan once you know more.` | Investigations do not know their steps up front; the DeepSeek Agent named the up-front demand as a reason to skip the plan. Taken from the Claude desktop app's Tool. |
-| Block `The user sees this plan while you work, so mark each step completed as soon as it is done and the next one in_progress, in the same response as the first tool call of that next step.` | Keeps the shown plan current. Its earlier form (`Keep the step you work on in_progress and mark each step completed as soon as it is done.`) left 3 of 4 planned eval runs ticking everything off only at the end (2026-12-04), and a stale plan then triggered the open-steps note. The reason (the user watches the plan) and the same-response call, which costs no extra round trip, follow the Claude desktop app's own task-list guidance. `sees ... while you work` replaced `follows your progress in this plan`, which the DeepSeek Agent dismissed because the user reads the final answer anyway. In Channels the user does not see the plan; the end-of-Run check still applies there. |
-| Block `Do not repeat the plan as a list in your reply.` | The user already sees the plan above the composer; a list in the reply duplicates it and costs output tokens. The Claude desktop app's harness states the same rule twice. |
+| Block `When a task or question needs more than two tool calls, call update_plan alongside the first tool call.` | A plan written up front keeps multi-step work explicit for the Agent and visible in the UI. A count replaces the earlier `takes several steps`, which a DeepSeek Agent read as a judgment call and skipped on a five-step review (2026-12-05); `or question` covers multi-call questions (2026-12-05). `alongside the first tool call` keeps the first call from costing a round trip of its own and drops the earlier `with all its steps` demand that clashed with the next sentence (2026-12-09). The count alone keeps trivial turns without a plan (F6). |
+| Block `If you need to look around first, make that the first step and refine the plan once you know more.` | Investigations do not know their steps up front; a DeepSeek Agent named the up-front demand as a reason to skip the plan (2026-12-05). |
+| Block `The user sees this plan while you work: when moving to the next step, call update_plan alongside that step's first tool call to mark the finished step completed and the next one in_progress.` | Keeps the shown plan current without extra round trips. Without the live-visibility reason (`sees ... while you work`) and the concrete transition trigger (`when moving to the next step`), Agents either skipped mid-run updates (3 of 4 eval runs on 2026-12-04) or spent standalone turns updating status (2026-12-09 review). |
+| Block `When the work is done, answer directly instead of making a closing update_plan call.` | Without it, Agents spent an extra Model round trip calling `update_plan` solely to mark the final step completed before replying (18 of 73 calls in real Sessions, 2026-12-09); Chat closes the plan silently when the Run ends. |
+| Block `Do not repeat the plan as a list in your reply.` | The user already sees the plan above the composer; a list in the reply duplicates it and costs output tokens. |
 | Results `Plan updated: ...` / `Plan cleared.` | Confirm the effect with the progress count, so the Agent need not reread or repeat the call (F4). |
 | `Read as <n> steps, one per line.` | Tells the Agent how plain text was divided into steps (F4). |
 | `plan holds JSON that does not parse. Send the steps as a list of objects, such as ...` | A broken JSON list otherwise became one pending step and replaced the plan. The example gives the shape for the retry (F3, F5). |
@@ -132,14 +138,17 @@ definition keeps what a call does.
 | `explanation has no effect; tell the user in your reply.` | Codex-trained Models send `explanation`; the note keeps them from assuming the user saw their explanation. An empty field gives them nothing to relay. |
 | Refusals start `Nothing was changed.` and name the step and the valid statuses | Gives the repair in one round trip (F5). |
 | `update_plan has no merge: send every step of the plan with its status, also the steps that did not change.` | Cursor-trained Models send only changed items with `merge: true`; the refusal names the whole-plan call instead (F3, F5). |
-| Open-steps note and post-Compaction plan note (`chat/agent-facing-text.md`) | Owned by Chat; their reasons are there. |
+| Post-Compaction plan note (`chat/agent-facing-text.md`) | Owned by Chat; its reasons are there. |
 
 ## Source and tests
 
-`core/tools/update_plan.py`; Chat's read-back in
-`core/chat/_plan_followup.py` (end-of-Run check, called from
-`_agentic_progression.py`; Compaction retention, called from `_request_epoch.py`).
-`tests/core/tools/test_update_plan.py` covers results, dialects, refusal and
-display; `tests/core/chat/test_chat_loop_tools.py::test_answer_with_open_plan_steps_gets_one_reminder_per_run`
-covers the once-per-Run reminder, its wait for background work and the Runs it reaches, and `::test_compaction_inside_a_run_keeps_its_open_plan_visible` the Compaction note; `tests/core/runtime/test_runtime_wiring.py`
-owns registration.
+`core/tools/update_plan.py`; Chat's settlement, steering sentence and Compaction
+retention in `core/chat/_plan_followup.py` (Run settlement from
+`_run_execution.py`, steering from `_queued_input.py`, Compaction retention
+from `_request_epoch.py`).
+`tests/core/tools/test_update_plan.py` covers results, dialects, refusal,
+serialization and display;
+`tests/core/chat/test_chat_loop_tools.py::test_plan_closes_when_work_stops_and_survives_waiting_for_background_work`
+covers silent settlement across completed, cancelled and background-waiting
+Runs, and `::test_compaction_inside_a_run_keeps_its_open_plan_visible` the
+Compaction note; `tests/core/runtime/test_runtime_wiring.py` owns registration.

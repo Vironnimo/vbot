@@ -299,7 +299,9 @@ async def test_display_shows_each_step_with_its_status(
     assert plan_steps(arguments) == steps
     stored = await plans.get(SessionAddress(None, "agent-1", "session-1"))
     assert stored is not None and list(stored.steps) == steps
-    display = registry.get("update_plan").display
+    tool = registry.get("update_plan")
+    assert tool.parallel_safe is False
+    display = tool.display
     assert display is not None
 
     payload = display.to_payload(arguments)

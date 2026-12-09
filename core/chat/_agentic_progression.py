@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 from core.chat._boundaries import _finish_visible_boundary
 from core.chat._effort_epoch import thinking_effort
 from core.chat._model_step import ModelStepBoundary
-from core.chat._plan_followup import open_plan_note
 from core.chat._queued_input import (
     QueuedChatInput,
     persist_steering_input,
@@ -82,7 +81,6 @@ from core.runs import (
     MODEL_STEP_USAGE_EVENT,
     QueuedRunItem,
     RunInterruptedError,
-    RunKind,
 )
 from core.sessions import (
     SESSION_GOAL_META_KEY,
@@ -909,26 +907,6 @@ class AgenticProgression:
                     if self._dependencies.run_manager.pending_steering(run):
                         awaiting_steering = True
                         continue
-                    progress = context.tool_progress
-                    if progress.finalization_reason is None and not progress.plan_reminded:
-                        # Once per Run, an answer that leaves steps of the plan
-                        # open gets one more request to finish or explain them,
-                        # unless work the Agent waits for will wake it anyway.
-                        plan_note = open_plan_note(
-                            await self._dependencies.stored_plan(session_address),
-                            run.id,
-                            continues_work=run.run_kind == RunKind.SYSTEM,
-                        )
-                        if (
-                            plan_note is not None
-                            and not await self._dependencies.background_work_pending(
-                                session_address
-                            )
-                        ):
-                            progress.plan_reminded = True
-                            await session.add_note_async(plan_note)
-                            await context.session_snapshot.refresh(session)
-                            continue
                     # Input selected after this check starts the next Run.
                     break
 
