@@ -780,12 +780,15 @@ def _contained_names(key: str, candidates: list[str]) -> list[str]:
 
 
 def _typo_names(key: str, candidates: list[str]) -> list[str]:
-    """Return the parameters a typo away from ``key``, the closest first."""
+    """Return the names a typo away from ``key``, the closest first."""
     # A typo keeps the length; "country" is another word, not a misspelled "count".
+    by_fold: dict[str, str] = {}
+    for name in candidates:
+        by_fold.setdefault(name.casefold(), name)
     return [
-        name
-        for name in difflib.get_close_matches(key, candidates, n=3, cutoff=0.75)
-        if abs(len(name) - len(key)) <= max(1, len(name) // 4)
+        by_fold[folded]
+        for folded in difflib.get_close_matches(key.casefold(), list(by_fold), n=3, cutoff=0.75)
+        if abs(len(by_fold[folded]) - len(key)) <= max(1, len(by_fold[folded]) // 4)
     ]
 
 
@@ -844,7 +847,14 @@ def _describe_problem(root_schema: Any, error: ValidationError) -> list[str]:
         ]
     if keyword == "enum" and isinstance(expected, list):
         options = ", ".join(json.dumps(option, ensure_ascii=False) for option in expected)
-        return [f"{subject} must be one of {options}; received {_received(instance)}."]
+        string_options = [option for option in expected if isinstance(option, str)]
+        suggestion = (
+            _similar_name(instance, string_options)
+            if isinstance(instance, str) and string_options
+            else None
+        )
+        hint = f' Did you mean "{suggestion}"?' if suggestion else ""
+        return [f"{subject} must be one of {options}; received {_received(instance)}.{hint}"]
     if keyword == "const":
         return [f"{subject} must be {json.dumps(expected, ensure_ascii=False)}."]
     bounds = {

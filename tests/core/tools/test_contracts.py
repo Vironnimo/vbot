@@ -580,6 +580,29 @@ def test_unknown_parameter_hint_suggests_only_a_likely_misspelling(unknown: str,
     assert str(exc_info.value).splitlines()[1] == f'- "{unknown}" is not a parameter.{hint}'
 
 
+@pytest.mark.parametrize(
+    ("given", "hint"),
+    [
+        ("left_clik", ' Did you mean "left_click"?'),
+        ("Left_Clik", ' Did you mean "left_click"?'),
+        ("focus_window", ' Did you mean "focus"?'),
+        ("other", ""),
+    ],
+)
+def test_enum_error_suggests_only_a_likely_option(given: str, hint: str) -> None:
+    contract = _open_contract(
+        {"action": {"type": "string", "enum": ["left_click", "focus", "screenshot"]}}
+    )
+
+    with pytest.raises(ToolContractError) as exc_info:
+        contract.validate_arguments({"action": given})
+
+    assert str(exc_info.value) == (
+        'sample was not run: "action" must be one of "left_click", "focus", "screenshot"; '
+        f'received "{given}".{hint}'
+    )
+
+
 def test_nested_argument_problems_name_the_field_by_its_path() -> None:
     contract = compile_tool_contract(
         name="edit",
