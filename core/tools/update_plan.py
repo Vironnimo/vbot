@@ -62,7 +62,9 @@ UPDATE_PLAN_TOOL_PARAMETERS: Final[JsonObject] = {
                     "step": {
                         "type": "string",
                         "description": (
-                            'A short imperative phrase of at most 7 words, such as "Run the tests".'
+                            "One concrete work step in plain words (3-8 words, imperative), "
+                            'such as "Add tests for retry handling". List work steps only, '
+                            "not reporting or replying to the user."
                         ),
                     },
                     "status": {"type": "string", "enum": list(PLAN_STATUSES)},
