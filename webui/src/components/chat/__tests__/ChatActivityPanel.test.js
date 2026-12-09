@@ -4,6 +4,10 @@ import { flushSync, mount, unmount } from 'svelte';
 
 import { reflectionTaskRows } from '../../../lib/chatTimelinePresentation.js';
 import { init, t } from '../../../lib/i18n.js';
+import {
+  formatAbsoluteTime,
+  formatRelativeTime,
+} from '../../../lib/timeText.js';
 import { TOOLTIP_SHOW_DELAY_MS } from '../../../lib/tooltip.js';
 import { reactiveProps } from '../../__tests__/reactiveProps.support.svelte.js';
 
@@ -665,6 +669,20 @@ describe('ChatActivityPanel', () => {
     expect(
       document.querySelector('.chat-activity__session-name').textContent.trim(),
     ).toBe('Release notes');
+    // The start is a quiet line under the name; the last activity stays in
+    // the header.
+    expect(
+      document
+        .querySelector('.chat-activity__session-started')
+        .textContent.trim(),
+    ).toBe(
+      t('chat.activity.overview.startedAt', {
+        time: formatAbsoluteTime('2026-10-01T08:00:00.000Z'),
+      }),
+    );
+    expect(cardSummary('session')).toBe(
+      formatRelativeTime('2026-10-02T09:30:00.000Z'),
+    );
     expect(cardSummary('usage')).toBe('$1.25');
     expect(cardSummary('changes')).toBe('+8 -2');
     const facts = Object.fromEntries(
@@ -674,8 +692,6 @@ describe('ChatActivityPanel', () => {
       ]),
     );
     expect(Object.keys(facts)).toEqual([
-      t('chat.activity.overview.started'),
-      t('chat.activity.overview.lastActive'),
       t('chat.activity.overview.tokens'),
       t('chat.activity.overview.cache'),
       t('chat.activity.overview.cost'),

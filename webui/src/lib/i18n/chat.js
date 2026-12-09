@@ -595,7 +595,7 @@ export default Object.freeze({
   'chat.activity.overview.subAgentRuns': 'Sub-Agents ({count})',
   'chat.activity.overview.changes': 'Changes',
   'chat.activity.overview.noChanges': 'None yet',
-  'chat.activity.overview.started': 'Started',
+  'chat.activity.overview.startedAt': 'Started {time}',
   'chat.activity.overview.lastActive': 'Last active',
   'chat.activity.showAll': 'Show all {count}',
   'chat.activity.nested.toggle': 'Sub-Agents of {name} ({count})',

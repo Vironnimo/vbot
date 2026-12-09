@@ -14,7 +14,11 @@
     formatPercent,
     formatTokens,
   } from '$lib/statisticsView/formatting.js';
-  import { formatAbsoluteTime, formatRelativeTime } from '$lib/timeText.js';
+  import {
+    formatAbsoluteTime,
+    formatMoment,
+    formatRelativeTime,
+  } from '$lib/timeText.js';
   import { tooltip } from '$lib/tooltip.js';
 
   import Button from '../ui/Button.svelte';
@@ -338,30 +342,30 @@
 
 {#snippet sessionSummary()}
   {#if session?.lastActiveAt}
-    {formatRelativeTime(session.lastActiveAt)}
+    <span
+      use:tooltip={() => ({
+        title: t('chat.activity.overview.lastActive'),
+        text: formatMoment(session.lastActiveAt),
+      })}>{formatRelativeTime(session.lastActiveAt)}</span
+    >
   {/if}
 {/snippet}
 
 {#snippet sessionBody()}
-  <p class="chat-activity__session-name">
-    {session?.displayName ?? t('chat.activity.title')}
-  </p>
-  {#if session?.createdAt || session?.lastActiveAt}
-    <dl class="chat-activity__facts">
-      {#if session?.createdAt}
-        <div class="chat-activity__fact">
-          <dt>{t('chat.activity.overview.started')}</dt>
-          <dd>{formatAbsoluteTime(session.createdAt)}</dd>
-        </div>
-      {/if}
-      {#if session?.lastActiveAt}
-        <div class="chat-activity__fact">
-          <dt>{t('chat.activity.overview.lastActive')}</dt>
-          <dd>{formatAbsoluteTime(session.lastActiveAt)}</dd>
-        </div>
-      {/if}
-    </dl>
-  {/if}
+  <!-- The name leads; when the Session started is a quiet aside, and its
+       last activity sits in the card's header. -->
+  <div class="chat-activity__session-heading">
+    <p class="chat-activity__session-name">
+      {session?.displayName ?? t('chat.activity.title')}
+    </p>
+    {#if session?.createdAt}
+      <p class="chat-activity__session-started">
+        {t('chat.activity.overview.startedAt', {
+          time: formatAbsoluteTime(session.createdAt),
+        })}
+      </p>
+    {/if}
+  </div>
   {@render advancedSettings?.()}
 {/snippet}
 
