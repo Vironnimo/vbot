@@ -129,6 +129,8 @@ class SessionPeers:
         own: bool,
     ) -> SessionPeer:
         self._check_caller(context)
+        unavailable = _caller_unavailable if own else _unavailable
+        excluded = _caller_excluded if own else _excluded
         if not own and address == _caller(context):
             raise SessionPeerError(
                 "current_session",
@@ -136,34 +138,34 @@ class SessionPeers:
                 "use list to find another Session.",
             )
         if address.project_id is None and address.agent_id in _BUILTINS:
-            raise _excluded()
+            raise excluded()
         # Capture the generation before reading mutable descriptors. A later
         # replacement then fails the content projection's generation check;
         # cross-Session reads never acquire the recipient's write lock while
         # Chat can hold the caller's write lease across a Tool batch.
         version = self.sessions.list_history_versions([address]).get(address)
         if version is None or generation is not None and version[0] != generation:
-            raise _unavailable()
+            raise unavailable()
         summary = self.sessions.summary(address, filters=None if own else _FILTERS)
         if summary is None:
             if not own and self.sessions.summary(address) is not None:
                 raise _excluded()
-            raise _unavailable()
+            raise unavailable()
         if not own and summary.get("is_subagent_session"):
             raise _excluded()
         try:
             binding = self.sessions.working_project(address)
         except SessionNotFoundError as error:
-            raise _unavailable() from error
+            raise unavailable() from error
         if binding.archived or binding.generation_id != version[0]:
-            raise _unavailable()
+            raise unavailable()
         if self.sessions.temporary_binding(address) is not None:
-            raise _excluded()
+            raise excluded()
         descriptor = self.sessions.descriptor_sources([address]).get(address)
         if descriptor is None:
-            raise _unavailable()
+            raise unavailable()
         if descriptor.recall_visibility == "hidden":
-            raise _excluded()
+            raise excluded()
         return SessionPeer(
             address=address,
             generation_id=version[0],
@@ -308,12 +310,13 @@ class SessionPeers:
         ):
             raise _bad_cursor("sessions")
         after = value.get("after")
-        size = 3 if value["phase"] == "active" else 4
+        phase = value["phase"]
+        size = 3 if phase == "active" else 4
         if after is not None and (
             not isinstance(after, list)
             or len(after) != size
             or not all(
-                isinstance(part, str) or index == 1 and part is None
+                isinstance(part, str) or phase == "idle" and index == 1 and part is None
                 for index, part in enumerate(after)
             )
         ):
@@ -467,7 +470,10 @@ class SessionPeers:
                     return {
                         "status": "input_received",
                         "cursor": _encode("follow", baseline),
-                        "content": "A message reached your Session. Continue to receive it.",
+                        "content": (
+                            "Input is waiting for your Session. "
+                            "If you need that input before continuing, end this turn."
+                        ),
                     }
                 # Reauthorization and generation checks also cover archive/move
                 # while a wait was suspended.
@@ -645,4 +651,12 @@ def _caller_unavailable() -> SessionPeerError:
     return SessionPeerError(
         "session_unavailable",
         "This Session was archived or replaced, so peer_session cannot run from it.",
+    )
+
+
+def _caller_excluded() -> SessionPeerError:
+    return SessionPeerError(
+        "session_unavailable",
+        "Your Session cannot send with peer_session because it is internal or hidden "
+        "from Session discovery.",
     )

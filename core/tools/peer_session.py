@@ -43,8 +43,8 @@ PEER_SESSION_TOOL_PARAMETERS: JsonObject = {
             "enum": ["list", "read", "send", "wait"],
             "description": (
                 "read shows the task and recent conversation. send reaches a busy recipient "
-                "at its next step. wait returns on new conversation, completion, or a "
-                "message to you."
+                "at its next step. wait returns on new conversation, completion, "
+                "or input waiting for your Session."
             ),
         },
         "id": {
@@ -245,19 +245,14 @@ def _timeout(arguments: JsonObject) -> tuple[int, str | None]:
         if seconds > 60:
             return (
                 60,
-                f"timeout {value} was read as milliseconds and capped at 60 seconds; "
-                "call wait again with the returned cursor to keep waiting.",
+                f"timeout {value} was read as milliseconds and capped at 60 seconds.",
             )
         return (
             seconds,
             f"timeout {value} was read as milliseconds ({seconds} seconds); timeout takes seconds.",
         )
     if value > 60:
-        return (
-            60,
-            f"timeout {value} was capped at 60 seconds; "
-            "call wait again with the returned cursor to keep waiting.",
-        )
+        return 60, f"timeout {value} was capped at 60 seconds."
     return value, None
 
 
