@@ -11,6 +11,7 @@ runs:
       if: runner.os == 'Windows'
       with:
         python-version: "3.14"
+        check-latest: true
         cache: pip
     - name: Install the SQLite library the Windows packages bundle
       if: runner.os == 'Windows'

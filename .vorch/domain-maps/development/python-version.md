@@ -6,6 +6,8 @@ The one supported CPython version, the files that run on older interpreters, and
 
 vBot supports exactly one CPython minor version, the one its packages bundle (currently 3.14, `scripts/package_build.PYTHON_VERSION`). Development checkouts, mypy and every CI job use it too; there is no compatibility floor and no matrix across versions. Changing it is one deliberate commit that moves every pin together: `requires-python` and mypy's `python_version` in `pyproject.toml`, `PYTHON_VERSION` (the Windows builder's runtime check and the Linux runtime layout), the python-build-standalone runtime in `scripts/linux/python.lock.json`, all five runtime dependency locks (regenerated with `--python-version` and checked to resolve with `--only-binary :all:`), every workflow's and `.github/actions/*`'s `python-version`, and the setup documentation. `tests/scripts/test_package_build.py` fails while one of them disagrees.
 
+Windows package builds and their backend CI tests request the latest stable patch of the supported minor version available to `actions/setup-python`. A local Windows deploy bundles the development interpreter, which needs a separate upgrade (`development.md` -> Interpreter and SQLite).
+
 ## Older interpreters
 
 The managed local engine environments (STT, TTS, embeddings: `model_tasks/speech.md`, `model_tasks/embeddings.md`) follow it without a pin of their own: each runs on the server's `major.minor` unless its `[tool.vbot.*]` recipe in `pyproject.toml` names `python`, and setup recreates an environment whose Python differs (`python_changed`). Only Chatterbox's recipe names one, 3.13, because its dependency `spacy-pkuseg` publishes no wheels for newer Pythons (the recipe's comment says when to drop it).
