@@ -214,63 +214,42 @@ def _prefer_richer_reasoning_item(
     return merged
 
 
-def has_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> bool:
-    """Whether Provider continuity metadata contains opaque or summarized reasoning."""
+def hidden_reasoning_meta_count(reasoning_meta: Mapping[str, Any] | None) -> int:
+    """Count opaque or summarized reasoning entries in Provider continuity metadata."""
 
     if not isinstance(reasoning_meta, Mapping):
-        return False
+        return 0
+    count = 0
+
+    responses_count = 0
     for key in ("response_output", "reasoning_items"):
         items = reasoning_meta.get(key)
-        if isinstance(items, list) and any(
-            _is_hidden_responses_reasoning_item(item) for item in items
-        ):
-            return True
+        if isinstance(items, list):
+            responses_count = max(
+                responses_count,
+                sum(1 for item in items if _is_hidden_responses_reasoning_item(item)),
+            )
     encrypted = reasoning_meta.get("encrypted_content")
-    if _has_non_empty_text(encrypted) or (
-        isinstance(encrypted, list) and any(_has_non_empty_text(item) for item in encrypted)
-    ):
-        return True
+    if _has_non_empty_text(encrypted):
+        responses_count = max(responses_count, 1)
+    elif isinstance(encrypted, list):
+        responses_count = max(
+            responses_count,
+            sum(1 for item in encrypted if _has_non_empty_text(item)),
+        )
+    count += responses_count
 
     content_blocks = reasoning_meta.get("content_blocks")
     if isinstance(content_blocks, list):
-        for block in content_blocks:
-            if not isinstance(block, Mapping):
-                continue
-            block_type = block.get("type")
-            if block_type == "redacted_thinking" or (
-                block_type == "thinking"
-                and _has_non_empty_text(block.get("signature"))
-                and not _has_non_empty_text(block.get("thinking"))
-                and not _has_non_empty_text(block.get("text"))
-            ):
-                return True
+        count += sum(1 for block in content_blocks if _is_hidden_messages_reasoning_block(block))
 
     reasoning_details = reasoning_meta.get("reasoning_details")
     if isinstance(reasoning_details, list):
-        for detail in reasoning_details:
-            if not isinstance(detail, Mapping):
-                continue
-            detail_type = detail.get("type")
-            if detail_type in {"reasoning.encrypted", "reasoning.summary"} or (
-                not _has_non_empty_text(detail.get("text"))
-                and (
-                    _has_non_empty_text(detail.get("data"))
-                    or _has_non_empty_text(detail.get("encrypted_content"))
-                    or _has_non_empty_text(detail.get("summary"))
-                    or _has_non_empty_text(detail.get("signature"))
-                )
-            ):
-                return True
+        count += sum(1 for detail in reasoning_details if _is_hidden_reasoning_detail(detail))
 
     gemini_parts = reasoning_meta.get("gemini_parts")
     if isinstance(gemini_parts, list):
-        for part in gemini_parts:
-            if isinstance(part, Mapping) and (
-                part.get("thought") is True
-                or _has_non_empty_text(part.get("thoughtSignature"))
-                or _has_non_empty_text(part.get("thought_signature"))
-            ):
-                return True
+        count += sum(1 for part in gemini_parts if _is_hidden_gemini_reasoning_part(part))
 
     content_chunks = reasoning_meta.get("content_chunks")
     if isinstance(content_chunks, list):
@@ -282,9 +261,47 @@ def has_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> bool:
         if thinking_chunks and not any(
             _has_structured_text(chunk.get("thinking")) for chunk in thinking_chunks
         ):
-            return True
+            count += len(thinking_chunks)
 
-    return False
+    return count
+
+
+def has_hidden_reasoning_meta(reasoning_meta: Mapping[str, Any] | None) -> bool:
+    """Whether Provider continuity metadata contains opaque or summarized reasoning."""
+
+    return hidden_reasoning_meta_count(reasoning_meta) > 0
+
+
+def _is_hidden_messages_reasoning_block(block: Any) -> bool:
+    if not isinstance(block, Mapping):
+        return False
+    block_type = block.get("type")
+    return block_type == "redacted_thinking" or (
+        block_type == "thinking" and _has_non_empty_text(block.get("signature"))
+    )
+
+
+def _is_hidden_reasoning_detail(detail: Any) -> bool:
+    if not isinstance(detail, Mapping):
+        return False
+    detail_type = detail.get("type")
+    if detail_type in {"reasoning.encrypted", "reasoning.summary"}:
+        return True
+    if _has_non_empty_text(detail.get("signature")) or _has_non_empty_text(
+        detail.get("encrypted_content")
+    ):
+        return True
+    return not _has_non_empty_text(detail.get("text")) and (
+        _has_non_empty_text(detail.get("data")) or _has_non_empty_text(detail.get("summary"))
+    )
+
+
+def _is_hidden_gemini_reasoning_part(part: Any) -> bool:
+    return isinstance(part, Mapping) and (
+        part.get("thought") is True
+        or _has_non_empty_text(part.get("thoughtSignature"))
+        or _has_non_empty_text(part.get("thought_signature"))
+    )
 
 
 def _is_hidden_responses_reasoning_item(item: Any) -> bool:

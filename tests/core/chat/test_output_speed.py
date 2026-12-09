@@ -7,7 +7,9 @@ from typing import Any
 import pytest
 
 from core.chat._output_speed import OutputTimer, complete_output_speed, output_measurements
-from core.chat.messages import ChatMessage
+from core.chat.messages import ChatMessage, ToolCall
+from core.chat.streaming import StreamingAccumulator
+from core.providers._gemini_wire import GeminiStreamDecoder
 from core.utils.tokens import estimate_tokens
 
 JsonObject = dict[str, Any]
@@ -62,6 +64,339 @@ def test_stream_speed_counts_only_arrivals_after_the_first_of_the_answering_atte
         "window_ms": 1000,
         "output_tokens_per_second": 42,
     }
+
+
+def _complete_stream(
+    accumulator: StreamingAccumulator, timer: OutputTimer, *, model: str = "provider/model"
+) -> JsonObject:
+    timer.finish()
+    fields = accumulator.finalize_assistant_fields()
+    message = ChatMessage.assistant(
+        content=fields.content,
+        reasoning=fields.reasoning,
+        reasoning_meta=fields.reasoning_meta,
+        reasoning_summary=fields.reasoning_summary,
+        tool_calls=[ToolCall.from_dict(call) for call in fields.tool_calls]
+        if fields.tool_calls
+        else None,
+        model=model,
+        usage={"stream_timing": accumulator.output_timing},
+    )
+    usage = complete_output_speed(message, timer).usage
+    assert usage is not None
+    speed = usage["speed"]
+    assert isinstance(speed, dict)
+    return speed
+
+
+@pytest.mark.parametrize(
+    ("reasoning_delta", "meta_delta"),
+    [
+        pytest.param(
+            {"type": "reasoning_delta", "text": "Plan", "summary_index": 0, "summary_text": "Plan"},
+            {
+                "type": "reasoning_meta",
+                "reasoning_meta": {
+                    "reasoning_items": [
+                        {"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque"}
+                    ]
+                },
+            },
+            id="responses-summary-and-encrypted",
+        ),
+        pytest.param(
+            {"type": "reasoning_delta", "text": "Plan", "summary_index": 0, "summary_text": "Plan"},
+            None,
+            id="responses-summary-only",
+        ),
+        pytest.param(
+            {"type": "reasoning_delta", "text": "Summarized thinking"},
+            {
+                "type": "reasoning_meta",
+                "reasoning_meta": {
+                    "content_blocks": [
+                        {
+                            "type": "thinking",
+                            "thinking": "Summarized thinking",
+                            "signature": "sig-1",
+                        }
+                    ]
+                },
+            },
+            id="anthropic-signed-thinking",
+        ),
+        pytest.param(
+            {"type": "reasoning_delta", "text": "Thought summary"},
+            {
+                "type": "reasoning_meta",
+                "reasoning_meta": {
+                    "gemini_parts": [
+                        {"text": "Thought summary", "thought": True, "thoughtSignature": "sig-1"}
+                    ]
+                },
+            },
+            id="gemini-thought-summary",
+        ),
+        pytest.param(
+            {"type": "reasoning_delta", "text": "Router summary"},
+            {
+                "type": "reasoning_meta",
+                "reasoning_meta": {
+                    "reasoning_details": [
+                        {"type": "reasoning.summary", "summary": "Router summary"}
+                    ]
+                },
+            },
+            id="openrouter-reasoning-summary",
+        ),
+        pytest.param(
+            {"type": "reasoning_delta", "text": "Signed detail"},
+            {
+                "type": "reasoning_meta",
+                "reasoning_meta": {
+                    "reasoning_details": [
+                        {"type": "reasoning.text", "text": "Signed detail", "signature": "sig-1"}
+                    ]
+                },
+            },
+            id="openrouter-signed-detail",
+        ),
+    ],
+)
+def test_hidden_or_summarized_reasoning_is_excluded_from_stream_speed(
+    reasoning_delta: JsonObject,
+    meta_delta: JsonObject | None,
+) -> None:
+    now = [0.0]
+    timer = OutputTimer(clock=lambda: now[0])
+    accumulator = StreamingAccumulator(timer)
+    accumulator.request_sent()
+
+    now[0] = 2.0
+    timer.packet_received()
+    accumulator.add_delta(reasoning_delta)
+    # Long silent thinking hidden behind the summary/meta reasoning.
+    now[0] = 15.0
+    timer.packet_received()
+    if meta_delta is not None:
+        accumulator.add_delta(meta_delta)
+    accumulator.add_delta({"type": "content_delta", "text": "Answer "})
+    now[0] = 16.0
+    timer.packet_received()
+    accumulator.add_delta({"type": "content_delta", "text": "streams fast."})
+
+    speed = _complete_stream(accumulator, timer)
+    expected_tokens = estimate_tokens("streams fast.")[0]
+    assert speed["first_token_ms"] == 2000
+    assert speed["first_answer_ms"] == 15000
+    assert speed["duration_ms"] == 16000
+    assert (speed["tokens"], speed["window_ms"], speed["estimated"]) == (
+        expected_tokens,
+        1000,
+        True,
+    )
+    assert speed["output_tokens_per_second"] == expected_tokens * 1000 / 1000
+
+
+@pytest.mark.parametrize(
+    "interleaved_meta",
+    [
+        pytest.param(
+            {
+                "type": "reasoning_meta",
+                "reasoning_meta": {
+                    "reasoning_items": [
+                        {"type": "reasoning", "id": "rs_2", "encrypted_content": "opaque-2"}
+                    ]
+                },
+            },
+            id="responses-interleaved-reasoning",
+        ),
+        pytest.param(
+            {
+                "type": "reasoning_meta",
+                "reasoning_meta": {
+                    "content_blocks": [{"type": "redacted_thinking", "data": "opaque"}]
+                },
+            },
+            id="anthropic-redacted-thinking",
+        ),
+    ],
+)
+def test_interleaved_hidden_reasoning_excludes_the_gap_between_answer_segments(
+    interleaved_meta: JsonObject,
+) -> None:
+    now = [0.0]
+    timer = OutputTimer(clock=lambda: now[0])
+    accumulator = StreamingAccumulator(timer)
+    accumulator.request_sent()
+
+    now[0] = 1.0
+    timer.packet_received()
+    accumulator.add_delta({"type": "content_delta", "text": "Let me "})
+    now[0] = 2.0
+    timer.packet_received()
+    accumulator.add_delta({"type": "content_delta", "text": "check that file."})
+
+    # Ten seconds of unobservable reasoning between commentary and Tool Call.
+    now[0] = 12.0
+    timer.packet_received()
+    accumulator.add_delta(interleaved_meta)
+
+    now[0] = 12.1
+    timer.packet_received()
+    accumulator.add_delta(
+        {
+            "type": "tool_call_delta",
+            "id": "call_1",
+            "name_delta": "read",
+            "arguments_delta": '{"p":',
+        }
+    )
+    now[0] = 12.6
+    timer.packet_received()
+    accumulator.add_delta(
+        {"type": "tool_call_delta", "id": "call_1", "name_delta": "", "arguments_delta": '"a.py"}'}
+    )
+
+    speed = _complete_stream(accumulator, timer)
+    expected_tokens = estimate_tokens("check that file.")[0] + estimate_tokens('"a.py"}')[0]
+    assert (speed["tokens"], speed["window_ms"]) == (expected_tokens, 1500)
+    assert speed["output_tokens_per_second"] == expected_tokens * 1000 / 1500
+
+
+def test_short_answer_after_summarized_reasoning_reports_latency_without_fake_rate() -> None:
+    now = [0.0]
+    timer = OutputTimer(clock=lambda: now[0])
+    accumulator = StreamingAccumulator(timer)
+    accumulator.request_sent()
+
+    now[0] = 1.5
+    timer.packet_received()
+    accumulator.add_delta(
+        {"type": "reasoning_delta", "text": "Plan", "summary_index": 0, "summary_text": "Plan"}
+    )
+    now[0] = 12.0
+    timer.packet_received()
+    accumulator.add_delta(
+        {
+            "type": "tool_call_delta",
+            "id": "call_1",
+            "name_delta": "read",
+            "arguments_delta": '{"path":"a.py"}',
+        }
+    )
+
+    speed = _complete_stream(accumulator, timer)
+    assert speed["first_token_ms"] == 1500
+    assert speed["first_answer_ms"] == 12000
+    assert "output_tokens_per_second" not in speed
+    assert "tokens" not in speed
+
+
+def test_gemini_plain_finish_snapshot_does_not_split_the_active_answer_segment() -> None:
+    now = [0.0]
+    timer = OutputTimer(clock=lambda: now[0])
+    accumulator = StreamingAccumulator(timer)
+    decoder = GeminiStreamDecoder()
+    accumulator.request_sent()
+
+    chunks: list[tuple[float, JsonObject]] = [
+        (
+            2.0,
+            {
+                "candidates": [
+                    {"content": {"parts": [{"text": "Thought summary", "thought": True}]}}
+                ]
+            },
+        ),
+        (12.0, {"candidates": [{"content": {"parts": [{"text": "First "}]}}]}),
+        (
+            13.0,
+            {
+                "candidates": [
+                    {
+                        "content": {"parts": [{"text": "answer chunk."}]},
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+        ),
+    ]
+    for moment, chunk in chunks:
+        now[0] = moment
+        timer.packet_received()
+        for delta in decoder.normalize(chunk):
+            accumulator.add_delta(delta)
+
+    speed = _complete_stream(accumulator, timer)
+    expected_tokens = estimate_tokens("answer chunk.")[0]
+    assert (speed["tokens"], speed["window_ms"]) == (expected_tokens, 1000)
+    assert speed["output_tokens_per_second"] == expected_tokens * 1000 / 1000
+
+
+@pytest.mark.parametrize(
+    "plain_meta_deltas",
+    [
+        pytest.param([], id="plain-cot-no-meta"),
+        pytest.param(
+            [
+                {
+                    "type": "reasoning_meta",
+                    "reasoning_meta": {
+                        "reasoning_details": [{"type": "reasoning.text", "text": "Step 1"}]
+                    },
+                },
+                {
+                    "type": "reasoning_meta",
+                    "reasoning_meta": {},
+                    "append_text_to": "reasoning_details",
+                    "text": " step 2",
+                },
+            ],
+            id="plain-reasoning-details",
+        ),
+        pytest.param(
+            [
+                {
+                    "type": "reasoning_meta",
+                    "reasoning_meta": {
+                        "content_blocks": [{"type": "thinking", "thinking": "Step 1 step 2"}]
+                    },
+                }
+            ],
+            id="unsigned-messages-thinking",
+        ),
+    ],
+)
+def test_plain_readable_reasoning_keeps_full_unbroken_stream_speed(
+    plain_meta_deltas: list[JsonObject],
+) -> None:
+    now = [0.0]
+    timer = OutputTimer(clock=lambda: now[0])
+    accumulator = StreamingAccumulator(timer)
+    accumulator.request_sent()
+
+    now[0] = 1.0
+    timer.packet_received()
+    accumulator.add_delta({"type": "reasoning_delta", "text": "Step 1"})
+    if plain_meta_deltas:
+        accumulator.add_delta(plain_meta_deltas[0])
+
+    now[0] = 1.8
+    timer.packet_received()
+    accumulator.add_delta({"type": "reasoning_delta", "text": " step 2"})
+    for extra in plain_meta_deltas[1:]:
+        accumulator.add_delta(extra)
+
+    now[0] = 2.0
+    timer.packet_received()
+    accumulator.add_delta({"type": "content_delta", "text": "Final answer"})
+
+    speed = _complete_stream(accumulator, timer)
+    expected_tokens = estimate_tokens(" step 2Final answer")[0]
+    assert (speed["tokens"], speed["window_ms"]) == (expected_tokens, 1000)
+    assert speed["output_tokens_per_second"] == expected_tokens * 1000 / 1000
 
 
 @pytest.mark.parametrize(
