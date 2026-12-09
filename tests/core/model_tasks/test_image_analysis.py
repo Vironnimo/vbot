@@ -494,17 +494,26 @@ async def test_analysis_preparation_failures_are_actionable_before_provider_send
 
 
 @pytest.mark.asyncio
-async def test_analysis_byte_limit_preserves_original_and_reports_the_sent_copy(tmp_path):
+@pytest.mark.parametrize(("size", "limit"), [((128, 64), 512), ((2304, 18), None)])
+async def test_analysis_byte_limit_preserves_original_and_reports_the_sent_copy(
+    tmp_path, size, limit
+):
     source = tmp_path / "large.png"
-    Image.frombytes("RGB", (128, 64), random.Random(3).randbytes(128 * 64 * 3)).save(source)
+    width, height = size
+    Image.frombytes("RGB", size, random.Random(3).randbytes(width * height * 3)).save(source)
     original = source.read_bytes()
-    adapter = _UnderstandingAdapter(max_image_bytes=512)
+    adapter = _UnderstandingAdapter(max_image_bytes=limit)
     service = ImageService(_UnderstandingModelTasks(), cast(Any, _UnderstandingRuntime(adapter)))
     result = await service.analyze("Read its small text", image_paths=[source])
     content = adapter.requests[0]["messages"][1]["content"]
-    assert len(base64.b64decode(content[1]["base64"])) <= 512
-    assert "resized from 128x64" in content[0]["text"]
-    assert "resized from 128x64" in result.content
+    sent = base64.b64decode(content[1]["base64"])
+    if limit:
+        assert len(sent) <= limit
+    else:
+        with Image.open(io.BytesIO(sent)) as copy:
+            assert copy.size == (2048, 16)
+    assert f"resized from {width}x{height}" in content[0]["text"]
+    assert f"resized from {width}x{height}" in result.content
     assert source.read_bytes() == original
 
 

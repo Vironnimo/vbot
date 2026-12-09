@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.attachments import AttachmentError, AttachmentRecord, AttachmentStore
-from core.attachments.images import ImageConversionError, ImageConverter, ImageTarget
+from core.attachments.images import (
+    ImageConversionError,
+    ImageConverter,
+    ImageTarget,
+    encode_image_data,
+)
 from core.chat.content_blocks import ContentBlock, MediaBlock
 from core.chat.errors import ChatError
 from core.chat.file_mentions import file_mention_request_text
@@ -330,6 +335,7 @@ class ContentBlockResolver:
                 filename,
                 media_type,
                 self._optional_positive_integer(block, "image_reference"),
+                preserve_pixels=block.get("preserve_pixels") is True,
                 input_modalities=input_modalities,
                 wire_media_types=wire_media_types,
                 max_image_bytes=max_image_bytes,
@@ -377,14 +383,21 @@ class ContentBlockResolver:
         reason = _VISION_UNAVAILABLE_REASON if "image" not in input_modalities else None
         prepared = None
         if "image" in input_modalities:
+            preserve_pixels = image.get("preserve_pixels") is True
             try:
                 raw = await _IMAGE_WORKERS.run(base64.b64decode, encoded)
                 prepared = await converter.convert(
-                    raw, media_type, ImageTarget(wire_media_types, max_output_bytes=max_image_bytes)
+                    raw,
+                    media_type,
+                    ImageTarget.for_chat(
+                        wire_media_types,
+                        max_output_bytes=max_image_bytes,
+                        preserve_pixels=preserve_pixels,
+                    ),
                 )
-                if prepared.data is not raw:
+                if prepared.data is not raw or preserve_pixels:
                     encoded = await _IMAGE_WORKERS.run(
-                        lambda: base64.b64encode(prepared.data).decode("ascii")
+                        encode_image_data, prepared.data, preserve_pixels, max_image_bytes
                     )
                 reason = prepared.note
             except ImageConversionError as exc:
@@ -407,6 +420,7 @@ class ContentBlockResolver:
         media_type: str,
         image_reference: int | None,
         *,
+        preserve_pixels: bool,
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         max_image_bytes: int | None = None,
@@ -441,8 +455,9 @@ class ContentBlockResolver:
             # A turn stays in every later request, so a removed blob must degrade
             # to a note there instead of failing each later Run.
             return [self._record_path_note(image_label, record, filename, media_type)]
-        target = ImageTarget(
+        target = ImageTarget.for_chat(
             wire_media_types,
+            preserve_pixels=preserve_pixels,
             max_output_bytes=min(self.max_image_bytes, max_image_bytes)
             if max_image_bytes is not None
             else self.max_image_bytes,
@@ -461,7 +476,12 @@ class ContentBlockResolver:
                     )
                 ]
             prepared = await _IMAGE_WORKERS.run(
-                _encode_attachment, image.data, image.media_type, image.note
+                _encode_attachment,
+                image.data,
+                image.media_type,
+                image.note,
+                preserve_pixels,
+                target.max_output_bytes,
             )
             self._prepared_attachments.remember(key, prepared)
         native_block = {
@@ -854,6 +874,12 @@ def _image_label(image_reference: int | None) -> str:
 
 
 def _encode_attachment(
-    data: bytes, media_type: str, note: str | None = None
+    data: bytes,
+    media_type: str,
+    note: str | None = None,
+    preserve_pixels: bool = False,
+    max_image_bytes: int | None = None,
 ) -> _PreparedAttachment:
-    return _PreparedAttachment(base64.b64encode(data).decode("ascii"), media_type, note)
+    return _PreparedAttachment(
+        encode_image_data(data, preserve_pixels, max_image_bytes), media_type, note
+    )

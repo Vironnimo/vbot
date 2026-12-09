@@ -1,4 +1,4 @@
-"""Render route adaptations and smaller lossless inline image copies."""
+"""Render route adaptations and prepare compatible inline image copies."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from core.providers._ollama_wire import _repack_ollama_pngs
 from core.providers.errors import (
     ProviderError,
     ProviderInBandError,
+    ProviderRequestTooLargeError,
     ProviderRouteStreamingUnsupportedError,
     ProviderStreamingUnsupportedError,
 )
@@ -261,12 +262,18 @@ def apply_shape(
         transcode.add("image/png")
     if not transcode:
         return payload, False
-    from core.attachments.images import ImageConversionError, ImageTarget
+    from core.attachments.images import (
+        ImageConversionError,
+        ImageTarget,
+        PixelExactImageData,
+        image_payload_digest,
+    )
 
     substituted_webp = False
     replacements: dict[int, dict[str, Any]] = {}
     converter = _converter()
-    png = ImageTarget(frozenset({"image/png"}))
+    # A rejected inline WebP may expand beyond the image budget as a PNG.
+    replacement_target = ImageTarget.for_chat(supported & {"image/png", "image/jpeg"})
     for carrier, field, mime, encoded, start in _image_parts(
         payload, protocol, data=True, selected=transcode
     ):
@@ -277,12 +284,24 @@ def apply_shape(
             media_type = "image/webp"
         else:
             try:
-                converted = converter.prepare_inline(encoded, mime, png, start=start)
-            except ImageConversionError, ValueError:
+                target = replacement_target
+                if isinstance(encoded, PixelExactImageData):
+                    target = ImageTarget.for_chat(
+                        frozenset({"image/png"}),
+                        preserve_pixels=True,
+                        max_output_bytes=encoded.max_output_bytes,
+                    )
+                converted = converter.prepare_inline(encoded, mime, target, start=start)
+            except ImageConversionError as exc:
+                if exc.reason == "output_too_large" and isinstance(encoded, PixelExactImageData):
+                    # Removing other images cannot make this particular copy fit.
+                    raise ProviderRequestTooLargeError(
+                        image_digest=image_payload_digest(mime, encoded[start:])
+                    ) from exc
+                return payload, False
+            except ValueError:
                 return payload, False
             assert converted is not None
-            if converted.lossy or converted.resized:
-                return payload, False
             data, media_type = converted.data, converted.media_type
         if field in {"url", "image_url"}:
             replacement = {**carrier, field: data}

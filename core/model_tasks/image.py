@@ -661,8 +661,7 @@ class ImageService:
         wire_media_types: frozenset[str],
         max_image_bytes: int,
     ) -> tuple[tuple[ImageInput, ...], list[str]]:
-        # Preserve every full-quality copy first. Only distribute the total byte
-        # budget if the actual prepared batch exceeds it, proportionally to size.
+        # Apply the same per-image policy as Chat before checking the batch.
         ceilings = [max_image_bytes] * len(images)
         prepared_images: list[PreparedImage] = []
         for _attempt in range(2):
@@ -673,7 +672,7 @@ class ImageService:
                         await self._image_converter.convert(
                             image.data,
                             image.media_type,
-                            ImageTarget(wire_media_types, max_output_bytes=ceiling),
+                            ImageTarget.for_chat(wire_media_types, max_output_bytes=ceiling),
                         )
                     )
                 except ImageConversionError as exc:

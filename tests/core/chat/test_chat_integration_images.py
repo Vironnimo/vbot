@@ -29,7 +29,6 @@ from core.chat._run_state import (
     RequestBuildInputs,
 )
 from core.chat.content_blocks import ContentBlock, MediaBlock
-from core.chat.errors import ImageBudgetExceededError
 from core.providers.adapter import (
     IMAGE_WIRE_MEDIA_TYPES,
     TOOL_RESULT_CONTENT_BLOCKS_FIELD,
@@ -164,10 +163,10 @@ async def test_image_validation_and_known_limits_reach_chat_requests(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "source,groups",
-    [("user", [51]), ("tool", [1, 1, 1, 1]), ("tool", [17, 17, 17])],
+    [("user", [5]), ("tool", [1, 1, 1]), ("tool", [2, 2, 1])],
     ids=["user-over-budget", "tool-within-budget", "tool-over-budget"],
 )
-async def test_fresh_images_are_delivered_together_or_fail_explicitly(
+async def test_known_image_limit_keeps_the_first_images_and_all_tool_results(
     resources_dir: Path, start_runtime: StartRuntime, source: str, groups: list[int]
 ) -> None:
     count = sum(groups)
@@ -176,7 +175,7 @@ async def test_fresh_images_are_delivered_together_or_fail_explicitly(
     class LimitedAdapter(FakeAdapter):
         @override
         def request_image_limit(self, model_id: str) -> int | None:
-            return 50
+            return 3
 
     responses: list[JsonObject] = [{"content": "done", "tool_calls": None}]
     if source == "tool":
@@ -195,9 +194,14 @@ async def test_fresh_images_are_delivered_together_or_fail_explicitly(
         runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
         )
-        record = runtime.attachment_store.store("fixture.png", _PNG_BYTES)
+        stream = io.BytesIO()
+        Image.new("RGB", (2304, 18), "red").save(stream, format="PNG")
+        record = runtime.attachment_store.store("fixture.png", stream.getvalue())
+
+        captures: list[int] = []
 
         def capture(_context: Any, arguments: JsonObject) -> JsonObject:
+            captures.append(arguments["count"])
             return tool_success(
                 {"count": arguments["count"]},
                 artifacts=[
@@ -227,18 +231,25 @@ async def test_fresh_images_are_delivered_together_or_fail_explicitly(
                 MediaBlock("media", record.id, record.filename, record.media_type)
                 for _ in range(count)
             ]
-        if count > 50:
-            with pytest.raises(ImageBudgetExceededError) as failure:
-                await runtime.chat_loop.send("coder", content, session_id="image-budget")
-            assert failure.value.count == count
-            assert len(adapter.requests) == (0 if source == "user" else 1)
-        else:
-            await runtime.chat_loop.send("coder", content, session_id="image-budget")
-            parts = _tool_result_content_parts(adapter.requests[-1].messages)
-            assert sum(part.get("type") == "media" for part in parts) == count
+        await runtime.chat_loop.send("coder", content, session_id="image-budget")
+        assert len(adapter.requests) == (1 if source == "user" else 2)
+        parts = _image_parts(adapter.requests[-1].messages)
+        assert sum(part.get("type") == "media" for part in parts) == 3
+        assert len(_delivery_paths(parts)) == count
+        if count > 3:
+            assert "resized from 2304x18" in parts[-1]["text"]
+            assert "is shown" not in parts[-1]["text"]
+        if source == "tool":
+            assert sorted(captures) == sorted(groups)
+            assert [
+                sum(part["type"] == "media" for part in message[TOOL_RESULT_CONTENT_BLOCKS_FIELD])
+                for message in adapter.requests[-1].messages
+                if message["role"] == "tool"
+            ] == ([2, 1, 0] if count > 3 else groups)
         persisted = runtime.chat_sessions.get(session_address("coder", "image-budget")).load()
+        assert persisted[-1].status == "completed"
         assert "base64" not in json.dumps([message.to_dict() for message in persisted])
-        assert Path(record.file_path).read_bytes() == _PNG_BYTES
+        assert Path(record.file_path).read_bytes() == stream.getvalue()
         if source == "tool":
             results = [message for message in persisted if message.role == "tool"]
             assert [message.tool_call_id for message in results] == [
@@ -249,77 +260,104 @@ async def test_fresh_images_are_delivered_together_or_fail_explicitly(
                 assert isinstance(message.content, str)
                 artifact_count += len(json.loads(message.content)["artifacts"])
             assert artifact_count == count
-        if count > 50:
-            assert any(message.role == "error" for message in persisted)
-            assert persisted[-1].to_dict()["status"] == "failed"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("source", "limit_kind"),
-    [("user", "body"), ("tool", "body"), ("text", "body"), ("user", "count"), ("tool", "count")],
+    ("source", "limit_kind", "count"),
+    [("user", "body", 1), ("tool", "body", 2), ("user", "count", 2), ("tool", "413", 2)],
 )
-async def test_provider_media_overflow_preserves_fresh_inputs_and_stops_without_retry(
-    start_runtime: StartRuntime, source: str, limit_kind: str
+async def test_provider_media_overflow_defers_fresh_images_until_reopened(
+    resources_dir: Path, start_runtime: StartRuntime, source: str, limit_kind: str, count: int
 ) -> None:
+    _isolate_from_compaction(resources_dir)
     rejected: list[list[JsonObject]] = []
-    image_count = 2 if limit_kind == "count" else 1
+    limited = True
 
     class LimitedAdapter(FakeAdapter):
         @override
         async def send(self, messages: list[dict], *, model_id: str, **kwargs: Any) -> dict:
-            if source == "tool" and not self.requests:
-                return await super().send(messages, model_id=model_id, **kwargs)
-            rejected.append(messages)
-            if limit_kind == "count":
-                raise ProviderImageLimitError(1, "a request may include at most 1 images")
-            raise ProviderRequestTooLargeError(1001, 1000)
+            parts = _image_parts(messages)
+            if limited and sum(part["type"] == "media" for part in parts) >= count:
+                rejected.append(parts)
+                if source == "tool":
+                    # A replay of the read calls could no longer find the originals.
+                    for i in range(count):
+                        Path(agent.workspace, f"{i}.png").unlink()
+                if limit_kind == "count":
+                    raise ProviderImageLimitError(1, "a request may include at most 1 images")
+                if limit_kind == "413":
+                    error = ProviderRequestTooLargeError(detail="HTTP request too large")
+                    error.status_code = 413
+                    raise error
+                raise ProviderRequestTooLargeError(1001, 1000)
+            return await super().send(messages, model_id=model_id, **kwargs)
 
-    adapter = LimitedAdapter(
-        {
-            "content": None,
-            "tool_calls": [
-                {"id": f"read-image-{index}", "name": "read", "arguments": {"path": "frame.png"}}
-                for index in range(image_count)
-            ],
-        }
-    )
+    finished = {"content": "done", "tool_calls": None}
+    responses: list[JsonObject] = [finished]
+    if source == "tool":
+        responses.insert(
+            0,
+            {
+                "tool_calls": [
+                    {"id": f"read-{i}", "name": "read", "arguments": {"path": f"{i}.png"}}
+                    for i in range(count)
+                ]
+            },
+        )
+    adapter = LimitedAdapter(responses)
     with start_runtime(adapter) as runtime:
         agent = runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
         )
-        image_path = Path(agent.workspace) / "frame.png"
-        image_path.write_bytes(_PNG_BYTES)
-        content: str | list[ContentBlock] = "inspect frame.png"
-        if source == "user":
-            record = runtime.attachment_store.store("frame.png", _PNG_BYTES)
-            content = [
-                MediaBlock("media", record.id, record.filename, record.media_type)
-            ] * image_count
-        error_type = (
-            ImageBudgetExceededError if limit_kind == "count" else ProviderRequestTooLargeError
-        )
-        with pytest.raises(error_type) as failure:
-            await runtime.chat_loop.send("coder", content, session_id="too-large")
-        if isinstance(failure.value, ImageBudgetExceededError):
-            assert (failure.value.count, failure.value.max_count) == (2, 1)
-        else:
-            assert isinstance(failure.value, ProviderRequestTooLargeError)
-            assert failure.value.size_bytes == 1001
-            assert failure.value.max_bytes == 1000
+        frames = []
+        uploads: list[ContentBlock] = []
+        for i in range(count):
+            stream = io.BytesIO()
+            pixels = Image.frombytes("RGB", (30, 20), random.Random(i).randbytes(30 * 20 * 3))
+            pixels.save(stream, format="PNG")
+            frames.append(stream.getvalue())
+            if source == "user":
+                record = runtime.attachment_store.store(f"{i}.png", frames[-1])
+                uploads.append(MediaBlock("media", record.id, record.filename, record.media_type))
+            else:
+                Path(agent.workspace, f"{i}.png").write_bytes(frames[-1])
+
+        def images(parts: list[JsonObject]) -> list[bytes]:
+            return [base64.b64decode(part["base64"]) for part in parts if part["type"] == "media"]
+
+        await runtime.chat_loop.send("coder", uploads or "inspect", session_id="too-large")
         assert len(rejected) == 1
-        assert len(adapter.requests) == (1 if source == "tool" else 0)
-        if source != "text":
-            assert '"type": "media"' in json.dumps(rejected[0])
-        assert "omitted" not in json.dumps(rejected[0])
-        persisted = runtime.chat_sessions.get(session_address("coder", "too-large")).load()
-        assert persisted[-1].status == "failed"
-        assert persisted[-1].iteration_count == (1 if source == "tool" else 0)
-        assert sum(message.role == "tool" for message in persisted) == (
-            image_count if source == "tool" else 0
+        assert images(rejected[0]) == frames
+        accepted = _image_parts(adapter.requests[-1].messages)
+        assert images(accepted) == frames[:-1]
+        assert any(part.get("text") and part not in rejected[0] for part in accepted)
+        paths = _delivery_paths(accepted)
+        assert [path.read_bytes() for path in paths] == frames
+        saved = runtime.chat_sessions.get(session_address("coder", "too-large")).load()
+        assert saved[-1].status == "completed"
+        assert saved[-1].iteration_count == (2 if source == "tool" else 1)
+        assert [msg.tool_call_id for msg in saved if msg.role == "tool"] == (
+            [f"read-{i}" for i in range(count)] if source == "tool" else []
         )
-        assert "base64" not in json.dumps([message.to_dict() for message in persisted])
-        assert image_path.read_bytes() == _PNG_BYTES
+        assert "base64" not in json.dumps([message.to_dict() for message in saved])
+
+        # With the limit gone, the accepted prefix remains identical. Only a new
+        # read of the saved copy delivers the missing pixels, under its own id.
+        limited = False
+        adapter.response = [
+            {
+                "tool_calls": [
+                    {"id": "reopen", "name": "read", "arguments": {"path": paths[-1].as_posix()}}
+                ]
+            },
+            finished,
+        ]
+        await runtime.chat_loop.send("coder", "Open the last image.", session_id="too-large")
+        assert _image_parts(adapter.requests[-2].messages) == accepted
+        reopened = _image_parts(adapter.requests[-1].messages)
+        assert reopened[: len(accepted)] == accepted
+        assert images(reopened) == frames
 
 
 @pytest.mark.asyncio
@@ -331,19 +369,22 @@ async def test_prior_images_are_retired_only_after_an_accepted_response(
     attempted = asyncio.Event()
     image_limit: int | None = 1
 
-    class LimitedAdapter(FakeAdapter):
-        first = True
+    rejected_counts: list[int] = []
+    first_run = True
 
+    class LimitedAdapter(FakeAdapter):
         @override
         def request_image_limit(self, model_id: str) -> int | None:
             return image_limit
 
         @override
         async def send(self, messages: list[dict], *, model_id: str, **kwargs: Any) -> dict:
-            if self.first:
-                self.first = False
+            if first_run:
                 attempted.set()
                 if first_outcome == "failed":
+                    rejected_counts.append(
+                        sum(p["type"] == "media" for p in _image_parts(messages))
+                    )
                     raise ProviderRequestTooLargeError(1001, 1000)
                 if first_outcome == "cancelled":
                     await asyncio.Future()
@@ -366,35 +407,28 @@ async def test_prior_images_are_retired_only_after_an_accepted_response(
             with pytest.raises(RunCancelledError):
                 await run.wait()
         elif first_outcome == "failed":
-            with pytest.raises(ProviderRequestTooLargeError):
+            with pytest.raises(ProviderRequestTooLargeError) as failure:
                 await runtime.chat_loop.send("coder", image, session_id="image-delivery")
+            # Once the text alone is too large, surface that rejection and stop.
+            assert rejected_counts == [1, 0]
+            assert (failure.value.size_bytes, failure.value.max_bytes) == (1001, 1000)
         else:
             await runtime.chat_loop.send("coder", image, session_id="image-delivery")
 
-        if first_outcome == "success":
-            await runtime.chat_loop.send("coder", image, session_id="image-delivery")
-            user_blocks = [
-                part
-                for message in adapter.requests[-1].messages
-                if message.get("role") == "user" and isinstance(message.get("content"), list)
-                for part in message["content"]
-            ]
-            assert sum(part.get("type") == "media" for part in user_blocks) == 1
-            # The next Run must retain the retired placeholder even if the limit
-            # no longer forces it. The original image bytes are still stored.
-            image_limit = None
-            await runtime.chat_loop.send("coder", "Continue.", session_id="image-delivery")
-            assert [
-                part
-                for message in adapter.requests[-1].messages
-                if message.get("role") == "user" and isinstance(message.get("content"), list)
-                for part in message["content"]
-            ] == user_blocks
-        else:
-            with pytest.raises(ImageBudgetExceededError) as failure:
-                await runtime.chat_loop.send("coder", image, session_id="image-delivery")
-            assert (failure.value.count, failure.value.max_count) == (2, 1)
-            assert not adapter.requests
+        first_run = False
+        await runtime.chat_loop.send("coder", image, session_id="image-delivery")
+        messages = adapter.requests[-1].messages
+        # Only accepted inputs give way to new ones. Otherwise both are fresh
+        # and the first image must be shown before the second, even after failure.
+        assert [
+            any(part.get("type") == "media" for part in message["content"])
+            for message in messages
+            if message.get("role") == "user" and isinstance(message.get("content"), list)
+        ] == ([False, True] if first_outcome == "success" else [True, False])
+
+        image_limit = None
+        await runtime.chat_loop.send("coder", "Continue.", session_id="image-delivery")
+        assert _image_parts(adapter.requests[-1].messages) == _image_parts(messages)
 
 
 def _isolate_from_compaction(resources_dir: Path) -> None:
@@ -414,6 +448,25 @@ def _tool_result_content_parts(messages: list[JsonObject]) -> list[JsonObject]:
         and isinstance(message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD), list)
         for part in message[TOOL_RESULT_CONTENT_BLOCKS_FIELD]
         if isinstance(part, dict)
+    ]
+
+
+def _image_parts(messages: list[JsonObject]) -> list[JsonObject]:
+    """Image and accompanying text blocks across uploads and Tool Results."""
+    parts: list[JsonObject] = []
+    for message in messages:
+        if message["role"] == "user" and isinstance(message.get("content"), list):
+            parts.extend(message["content"])
+        elif message["role"] == "tool":
+            parts.extend(message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD, []))
+    return parts
+
+
+def _delivery_paths(parts: list[JsonObject]) -> list[Path]:
+    return [
+        Path(part["text"].rsplit("Path: ", 1)[1].removesuffix("]"))
+        for part in parts
+        if "Path: " in part.get("text", "")
     ]
 
 
@@ -1010,18 +1063,7 @@ async def test_fork_replays_attachment_paths_within_its_current_permission_bound
         return {"tool_calls": [{"id": "read-image", "name": "read", "arguments": {"path": path}}]}
 
     def delivery_paths(messages: list[JsonObject]) -> list[Path]:
-        parts = [
-            part
-            for message in messages
-            if message.get("role") == "user" and isinstance(message.get("content"), list)
-            for part in message["content"]
-        ]
-        parts.extend(_tool_result_content_parts(messages))
-        return [
-            Path(part["text"].rsplit("Path: ", 1)[1].removesuffix("]"))
-            for part in parts
-            if "Path: " in part.get("text", "")
-        ]
+        return _delivery_paths(_image_parts(messages))
 
     adapter = FakeAdapter([read("diagram.png"), finished])
     with start_runtime(adapter) as runtime:

@@ -163,7 +163,12 @@ _MODELS = {
         _model("thinking-model", ReasoningCapabilities(True, REASONING_CONTROL_ON_OFF)),
         _model("unknown-control", ReasoningCapabilities(True)),
         _model("plain-model", ReasoningCapabilities(False)),
-        _model("vision-model", ReasoningCapabilities(False), vision=True),
+        _model(
+            "vision-model",
+            ReasoningCapabilities(False),
+            vision=True,
+            metadata={"ollama": {"local": True}},
+        ),
         _model("vision-cloud", ReasoningCapabilities(False), vision=True, metadata=_CLOUD_PROFILE),
         _model(
             "gpt-oss:20b",

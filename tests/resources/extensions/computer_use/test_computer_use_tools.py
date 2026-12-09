@@ -263,6 +263,7 @@ async def test_screenshots_carry_the_captured_pixels_as_compact_lossless_png(
     result = await computer.call("computer", {"action": "screenshot", "view": "display"}, context)
     assert result["ok"], result
     [media] = context.result_media
+    assert media["preserve_pixels"] is True
     sent = base64.b64decode(media["base64"])
     assert media["media_type"] == "image/png" and media["filename"].endswith(".png")
     # The Model, the displayed file and Chat's Attachment copy get the same bytes.
@@ -286,6 +287,7 @@ async def test_zoom_is_for_looking_only(computer: Harness) -> None:
     )
     # The region spans 400x200 screen pixels and is shown at screen resolution, never enlarged.
     assert [image.size for image in images(context)] == [(400, 200)]
+    assert context.result_media[0]["preserve_pixels"] is True
     assert model_text(result).endswith("Coordinates still refer to the latest screenshot.")
     assert "pixels" not in model_text(result) and "screenshot_id" not in model_text(result)
     zoom_file = screenshot_id(context)

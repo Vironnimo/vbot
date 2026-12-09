@@ -84,11 +84,12 @@ class ClaudeAgentAccessError(ProviderError):
 
 
 class ProviderRequestTooLargeError(ProviderError):
-    """The request exceeds the Provider's body limit.
+    """The request exceeds the Provider's body or replacement image limit.
 
     Raised before any I/O when a wire measures its body against a verified
     limit (both sizes known), or when the Provider answers HTTP 413 (sizes
-    unknown). Chat retires already delivered images and retries smaller.
+    unknown). A failed pixel-exact format repair identifies only the image
+    that could not fit. Chat can then retry without removing unrelated images.
     """
 
     failure_class = "rejected"
@@ -96,11 +97,19 @@ class ProviderRequestTooLargeError(ProviderError):
     code = "provider_request_too_large"
 
     def __init__(
-        self, size_bytes: int | None = None, max_bytes: int | None = None, *, detail: str = ""
+        self,
+        size_bytes: int | None = None,
+        max_bytes: int | None = None,
+        *,
+        detail: str = "",
+        image_digest: str | None = None,
     ) -> None:
+        self.image_digest = image_digest
         self.size_bytes = size_bytes
         self.max_bytes = max_bytes
-        if size_bytes is not None and max_bytes is not None:
+        if image_digest is not None:
+            message = "The replacement image exceeds the Provider's per-image byte limit."
+        elif size_bytes is not None and max_bytes is not None:
             message = (
                 f"The request body is {size_bytes} bytes; this Provider allows at most "
                 f"{max_bytes} bytes. Reduce the request size, for example by sending fewer "
@@ -116,7 +125,7 @@ class ProviderRequestTooLargeError(ProviderError):
 
 
 class ProviderImageLimitError(ProviderError):
-    """A rejected request exceeded the stated image count; Chat can retire old images."""
+    """A rejected request exceeded the stated image count. Chat limits the next request."""
 
     failure_class = "rejected"
     code = "provider_image_limit"

@@ -4,6 +4,10 @@ Why each sentence of the context-command note (`core/chat/_context_commands.py`)
 
 | Text | Reason |
 |---|---|
+| `This image was omitted to fit the request.` (`core/chat/_request_images.py`) | A Tool may have succeeded even though its pixels never reached the Model. Distinguish a deferred image from one seen earlier. |
+| `Use read on the path below to view it separately.` | A new read creates a fresh image while the old omission stays pinned. Only offer it when the Tool and a server path are available. |
+| `This image did not fit alongside the conversation.` | Even with all other images removed, the request was too large. Avoid implying the file itself is invalid. |
+| `Use a smaller copy or a crop if needed.` | Reopening the same bytes alone would repeat the failure. Leave room for the Agent to continue without the image. |
 | `Local date: YYYY-MM-DD.` | Anchors relative dates such as "today" in the configured timezone, including during overnight Tool work and after Compaction. |
 | `The app showed this view when the user sent the following message (JSON data):` (`core/chat/app_view.py`) | Identifies the sender, time and scope of the quoted UI labels so "this option" refers to the view at submission, even after navigation or Queue delay. |
 | `Right after this Session's first message arrived, vBot ran the commands the user set up for new Sessions in this Project, in <dir>.` / `... for your new Sessions in your Workspace, in <dir>.` (`core/chat/_context_commands.py::context_commands_note`, the context-command note, `chat/context-commands.md`; user decision 2026-10-23) | Says where the data comes from and when: the commands ran after the message, so nothing can have gone stale before the Agent's first turn, and the directory tells it which repository or folder the output describes. `first message`, not `the user's`: Cron and Sub-Agent Runs start from a message the user did not write. `Project` versus `your Workspace` tells it whose setting it is. A measured age (`0.3 seconds ago`) would turn false in a persisted note. |

@@ -687,3 +687,5 @@ def _validate_tool_media(tool_media: Any) -> None:
             raise ChatMessageValidationError(
                 "tool_media entries need attachment_id, filename and media_type strings"
             )
+        if "preserve_pixels" in item and not isinstance(item["preserve_pixels"], bool):
+            raise ChatMessageValidationError("tool_media preserve_pixels must be a boolean")

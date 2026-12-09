@@ -204,6 +204,7 @@ def publish_image(context: ToolContext, image: Image.Image) -> Path:
             "filename": path.name,
             "media_type": "image/png",
             "base64": base64.b64encode(raw).decode("ascii"),
+            "preserve_pixels": True,
         }
     )
     context.add_display_media(path, "image/png")

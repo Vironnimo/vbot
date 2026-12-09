@@ -613,6 +613,9 @@ async def test_native_png_repacking_preserves_pixels_and_metadata(
         return_value=httpx.Response(200, json=TEXT_RESPONSE)
     )
     async with local_adapter(base_url=base_url) as adapter:
+        assert ("image/webp" in adapter.wire_media_support(model_id)) == (
+            model_id == "vision-cloud"
+        )
         await adapter.send(messages, model_id=model_id)
 
     [sent] = sent_body(route)["messages"][0]["images"]

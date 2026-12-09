@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass, field
+from enum import StrEnum
 
-from core.chat.errors import ImageBudgetExceededError
-from core.chat.messages import (
-    JsonObject,
-)
-from core.providers.adapter import (
-    TOOL_RESULT_CONTENT_BLOCKS_FIELD,
-)
+from core.attachments.images import image_payload_digest
+from core.chat.messages import JsonObject
+from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 
 # Compaction starts a new epoch without it.
 PINNED_IMAGE_RETIREMENT_SLOT = "pinned_image_retirement"
@@ -22,12 +18,32 @@ _IMAGE_BUDGET_NOTE = (
     "to make room for more images. Its file path remains available. "
     "Read the file again if you need to inspect it.]"
 )
+_OMITTED_NOTE = "This image was omitted to fit the request."
+_READ_SEPARATELY = " Use read on the path below to view it separately."
+_TOO_LARGE_NOTE = (
+    "[This image did not fit alongside the conversation. Use a smaller copy or a crop if needed.]"
+)
 
 
 # (role, message identity, block index): where an image sits in every request.
 _ImageAddress = tuple[str, str, int]
 # The address plus a payload digest: which exact pixels a response acknowledged.
 _ImageKey = tuple[str, str, int, str]
+
+
+class _Omission(StrEnum):
+    """Fields of the retirement pin. Only the original payloads were delivered."""
+
+    DELIVERED = "payloads"
+    DEFERRED = "deferred"
+    TOO_LARGE = "too_large"
+
+    def note(self, can_read_file: bool) -> str:
+        if self is _Omission.DELIVERED:
+            return _IMAGE_BUDGET_NOTE
+        if self is _Omission.TOO_LARGE:
+            return _TOO_LARGE_NOTE
+        return f"[{_OMITTED_NOTE}{_READ_SEPARATELY if can_read_file else ''}]"
 
 
 @dataclass(frozen=True)
@@ -67,9 +83,7 @@ def _request_images(
                     payload = (block["media_type"], block["base64"])
                     digest = digests.get(payload)
                     if digest is None:
-                        hasher = hashlib.sha256(payload[0].encode())
-                        hasher.update(payload[1].encode())
-                        digest = digests[payload] = hasher.hexdigest()
+                        digest = digests[payload] = image_payload_digest(*payload)
                     active[payload] = digest
                     key = (str(role), identity, block_index, digest)
                 images.append(
@@ -132,7 +146,8 @@ class RequestImageBudget:
     documented image count (``image_limit``) or a rejected body size. Then the
     oldest delivered images are retired until the request holds at most half
     that limit, so retirements stay rare and the request prefix before the
-    oldest retired image stays cached. Retired images render as a fixed note.
+    oldest retired image stays cached. When even the new images do not fit,
+    omit them from the end, without acknowledging them as delivered.
 
     The retired addresses and payload hashes persist in the Session's prompt epoch
     (``PINNED_IMAGE_RETIREMENT_SLOT``), so later Runs render the same notes,
@@ -144,7 +159,8 @@ class RequestImageBudget:
     """
 
     _delivered: set[_ImageKey] = field(default_factory=set)
-    _retired: set[_ImageKey] = field(default_factory=set)
+    _omissions: dict[_ImageKey, _Omission] = field(default_factory=dict)
+    can_read_files: bool = False
     _restored: bool = False
     _unsaved: bool = False
     _unsaved_delivery: bool = False
@@ -162,19 +178,21 @@ class RequestImageBudget:
         """Restore retired addresses and exact acknowledged image keys."""
         self._restored = True
         self._delivered.update(_image_keys(delivery_pin))
-        if retirement_pin is not None and "payloads" in retirement_pin:
-            self._retired.update(_image_keys(retirement_pin, "payloads"))
-        else:
+        for reason in _Omission:
+            self._omissions.update(dict.fromkeys(_image_keys(retirement_pin, reason.value), reason))
+        if retirement_pin is not None and "payloads" not in retirement_pin:
             # Legacy pins recorded only addresses. Delivery evidence identifies
             # the old bytes; without it an image must be delivered afresh.
             addresses = _retirement_addresses(retirement_pin)
-            self._retired.update(key for key in self._delivered if key[:3] in addresses)
+            self._omissions.update(
+                {key: _Omission.DELIVERED for key in self._delivered if key[:3] in addresses}
+            )
             if addresses:
                 self._unsaved = True
 
     def new_epoch(self, delivery_pin: JsonObject | None) -> RequestImageBudget:
         """Project a fresh epoch without changing this epoch's retirement state."""
-        budget = RequestImageBudget()
+        budget = RequestImageBudget(can_read_files=self.can_read_files)
         budget.restore(None, delivery_pin)
         budget._delivered.update(self._delivered)
         return budget
@@ -188,9 +206,17 @@ class RequestImageBudget:
         if not self._unsaved:
             return None
         self._unsaved = False
+        retired = {
+            key[:3] for key, reason in self._omissions.items() if reason is _Omission.DELIVERED
+        }
         return {
-            "images": [list(address) for address in sorted({key[:3] for key in self._retired})],
-            "payloads": [list(key) for key in sorted(self._retired)],
+            "images": [list(address) for address in sorted(retired)],
+            **{
+                reason.value: [
+                    list(key) for key in sorted(self._omissions) if self._omissions[key] is reason
+                ]
+                for reason in _Omission
+            },
         }
 
     def take_unsaved_delivery_pin(self) -> JsonObject | None:
@@ -202,7 +228,7 @@ class RequestImageBudget:
 
     def can_retire(self, messages: list[JsonObject]) -> bool:
         return bool(self._delivered) and any(
-            image.key in self._delivered and image.key not in self._retired
+            image.key in self._delivered and image.key not in self._omissions
             for image in _request_images(messages, self._digests)
         )
 
@@ -235,16 +261,24 @@ class RequestImageBudget:
         messages: list[JsonObject],
         *,
         max_bytes: int | None,
+        size_bytes: int | None = None,
+        image_digest: str | None = None,
         image_limit: int | None = None,
     ) -> list[JsonObject]:
-        """Retire images after a body-size rejection; unchanged when none can go.
+        """Retire delivered images first, then omit a fresh suffix on further rejection.
 
         Retires the oldest delivered images until the image data takes at most
         half of *max_bytes*, or half of its current size when the limit is
-        unknown, and always at least one.
+        unknown. Recheck the actual body after each reduction.
         """
         return self._project(
-            messages, image_limit=image_limit, remember=True, shrink=True, max_bytes=max_bytes
+            messages,
+            image_limit=image_limit,
+            remember=True,
+            shrink=True,
+            max_bytes=max_bytes,
+            size_bytes=size_bytes,
+            image_digest=image_digest,
         )
 
     def _project(
@@ -255,49 +289,95 @@ class RequestImageBudget:
         remember: bool,
         shrink: bool = False,
         max_bytes: int | None = None,
+        size_bytes: int | None = None,
+        image_digest: str | None = None,
     ) -> list[JsonObject]:
-        if image_limit is None and not self._retired and not shrink:
+        if image_limit is None and not shrink and not self._omissions:
             return list(messages)
         images = _request_images(messages, self._digests)
-        active = [image for image in images if image.key not in self._retired]
-        # Oldest first: retiring the oldest keeps the longest cached prefix intact.
-        delivered = [image for image in active if image.key in self._delivered]
-        retiring: list[_RequestImage] = []
-        if image_limit is not None and len(active) > image_limit:
-            fresh = len(active) - len(delivered)
-            if fresh > image_limit:
-                raise ImageBudgetExceededError(fresh, image_limit)
-            retiring = delivered[: len(active) - max(image_limit // 2, fresh)]
-        if shrink:
-            image_bytes = sum(image.size for image in active) - sum(
-                image.size for image in retiring
-            )
-            target = (max_bytes if max_bytes is not None else image_bytes) // 2
-            for count, image in enumerate(delivered[len(retiring) :]):
-                if count and image_bytes <= target:
-                    break
-                retiring.append(image)
-                image_bytes -= image.size
-        retired = self._retired | {image.key for image in retiring if image.key}
-        if remember and len(retired) > len(self._retired):
-            self._retired = retired
-            self._unsaved = True
+        active = [image for image in images if image.key not in self._omissions]
+        selected: dict[_RequestImage, _Omission] = {}
+        if shrink or (image_limit is not None and len(active) > image_limit):
+            delivered = [image for image in active if image.key in self._delivered]
+            fresh = [image for image in active if image.key not in self._delivered]
+            if image_digest is not None:
+                # One replacement exceeded a per-image ceiling, not the body limit.
+                for image in active:
+                    if image.key is not None and image.key[3] == image_digest:
+                        selected[image] = (
+                            _Omission.DELIVERED
+                            if image.key in self._delivered
+                            else _Omission.TOO_LARGE
+                        )
+            elif image_limit is not None and len(active) > image_limit:
+                remaining = max(image_limit // 2, len(fresh))
+                selected.update(
+                    dict.fromkeys(delivered[: len(active) - remaining], _Omission.DELIVERED)
+                )
+                selected.update(dict.fromkeys(fresh[image_limit:], _Omission.DEFERRED))
+            elif shrink:
+                selected = _body_omissions(delivered, fresh, max_bytes, size_bytes)
+            if remember:
+                # A hook can supply blocks without a stable message identity.
+                # Omit those occurrences for this request only.
+                for image, selected_reason in selected.items():
+                    if image.key is not None:
+                        self._omissions[image.key] = selected_reason
+                        self._unsaved = True
+
         result = list(messages)
-        copied: set[int] = set()
         for image in images:
-            if image.key not in retired:
+            reason = selected.get(image)
+            if reason is None and image.key is not None:
+                reason = self._omissions.get(image.key)
+            if reason is None:
                 continue
             index, field_name = image.message_index, image.field
-            if index not in copied:
-                result[index] = dict(messages[index])
-                copied.add(index)
-            if result[index][field_name] is messages[index][field_name]:
-                result[index][field_name] = list(messages[index][field_name])
-            result[index][field_name][image.block_index] = {
-                "type": "text",
-                "text": _IMAGE_BUDGET_NOTE,
-            }
+            if result[index] is messages[index]:
+                result[index] = {**messages[index], field_name: list(messages[index][field_name])}
+            blocks = result[index][field_name]
+            # Resolved attachments are followed by their path note. Hook media
+            # need not be file-backed, and SSH cannot access server files.
+            following = image.block_index + 1
+            can_read = (
+                self.can_read_files
+                and following < len(blocks)
+                and isinstance(blocks[following], dict)
+                and "Path: " in str(blocks[following].get("text", ""))
+            )
+            blocks[image.block_index] = {"type": "text", "text": reason.note(can_read)}
         return result
+
+
+def _body_omissions(
+    delivered: list[_RequestImage],
+    fresh: list[_RequestImage],
+    max_bytes: int | None,
+    size_bytes: int | None,
+) -> dict[_RequestImage, _Omission]:
+    """Recheck the exact body after making room, before withholding any new images."""
+    if delivered:
+        remaining = sum(image.size for image in delivered) + sum(image.size for image in fresh)
+        target = (max_bytes if max_bytes is not None else remaining) // 2
+        retired = {}
+        for image in delivered:
+            retired[image] = _Omission.DELIVERED
+            remaining -= image.size
+            if remaining <= target:
+                break
+        return retired
+    if len(fresh) <= 1:
+        return dict.fromkeys(fresh, _Omission.TOO_LARGE)
+    # Avoid rebuilding a huge known overflow once per image. The actual wire
+    # may pack images more tightly. For an unknown 413 remove just the last one.
+    excess = size_bytes - max_bytes if size_bytes and max_bytes else 0
+    start = len(fresh)
+    while start > 1:
+        start -= 1
+        excess -= fresh[start].size
+        if excess <= 0:
+            break
+    return dict.fromkeys(fresh[start:], _Omission.DEFERRED)
 
 
 def limit_request_images(

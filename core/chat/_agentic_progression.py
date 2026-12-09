@@ -706,6 +706,8 @@ class AgenticProgression:
                                 context.image_budget.shrink,
                                 messages_for_request,
                                 max_bytes=exc.max_bytes,
+                                size_bytes=exc.size_bytes,
+                                image_digest=exc.image_digest,
                                 image_limit=target.max_request_images,
                             )
                         )
