@@ -23,6 +23,7 @@ const EMAIL_FORM_FIELDS = {
   smtp_port: 'smtp_port',
   smtp_security: 'smtp_security',
   email_folders: 'folders',
+  mailbox_access: 'mailbox_access',
   require_sender_authentication: 'require_sender_authentication',
   email_trusted_authserv_ids: 'trusted_authserv_ids',
 };
@@ -91,6 +92,7 @@ function emailFormValues(email) {
     email_folders: Array.isArray(source.folders)
       ? source.folders.filter((folder) => typeof folder === 'string').join(', ')
       : 'INBOX',
+    mailbox_access: source.mailbox_access === true,
     require_sender_authentication:
       source.require_sender_authentication !== false,
     email_trusted_authserv_ids: Array.isArray(source.trusted_authserv_ids)
@@ -431,6 +433,11 @@ function normalizeChannel(channel) {
     app_token_env_var: asOptionalText(channel?.app_token_env_var) ?? '',
     server_url: asOptionalText(channel?.server_url) ?? '',
     email: isPlainObject(channel?.email) ? channel.email : null,
+    mailbox_grant_basis:
+      typeof channel?.mailbox_grant_basis === 'string' &&
+      channel.mailbox_grant_basis.length > 0
+        ? channel.mailbox_grant_basis
+        : null,
     settings: isPlainObject(channel?.settings) ? channel.settings : {},
     enabled: booleanWithDefault(channel?.enabled, true),
     running: optionalBoolean(channel?.running),
@@ -578,6 +585,7 @@ function emailSettings(source) {
     smtp_security:
       asOptionalText(source.smtp_security) ?? defaultSmtpSecurity(smtpPort),
     folders: folders.length > 0 ? folders : ['INBOX'],
+    mailbox_access: source.mailbox_access === true,
     require_sender_authentication:
       source.require_sender_authentication !== false,
     trusted_authserv_ids: String(source.email_trusted_authserv_ids ?? '')

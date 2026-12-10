@@ -31,6 +31,20 @@ import {
   mergeChannelStatuses,
 } from '$lib/settingsView.js';
 
+// A grant applies to the Agent and mail connection the operator selected.
+const MAILBOX_GRANT_BINDING_FIELDS = [
+  'platform',
+  'agent_id',
+  'token_env_var',
+  'email_address',
+  'email_username',
+  'imap_host',
+  'imap_port',
+  'smtp_host',
+  'smtp_port',
+  'smtp_security',
+];
+
 // A Channel platform's display name; an unknown platform shows its id.
 export function channelPlatformLabel(platformId) {
   switch (platformId) {
@@ -81,6 +95,12 @@ export function createChannelsSettings(context) {
   let lastPanelActive = null;
 
   let channelBaseline = $state('');
+  let mailboxGrantBasis = $state(null);
+  // Capture the basis at opt-in. A list refresh may update the saved
+  // configuration while the unsaved grant is still in the form.
+  let pendingMailboxGrant = null;
+  // Re-enabling after a revocation was submitted is a new grant.
+  let revokingMailboxAccess = false;
   const autosaveContext = useAutosaveContext();
   const autosave = createDebouncedAutosave({
     getSnapshot: () => channelFormValues,
@@ -227,6 +247,8 @@ export function createChannelsSettings(context) {
   function startCreateChannelNow() {
     channelFormMode = CHANNEL_FORM_MODE_CREATE;
     channelFormValues = createChannelFormValues();
+    mailboxGrantBasis = null;
+    pendingMailboxGrant = null;
     channelFormVisible = true;
     clearChannelFeedback();
   }
@@ -240,6 +262,8 @@ export function createChannelsSettings(context) {
     channelFormMode = CHANNEL_FORM_MODE_EDIT;
     channelFormValues = createChannelFormValues(channel);
     channelBaseline = JSON.stringify(channelFormValues);
+    mailboxGrantBasis = channel.mailbox_grant_basis;
+    pendingMailboxGrant = null;
     channelFormVisible = true;
     clearChannelFeedback();
     void loadChannelAccess(channel.id);
@@ -267,15 +291,37 @@ export function createChannelsSettings(context) {
       if (JSON.stringify(next[field]) === JSON.stringify(baseline[field]))
         next[field] = value;
     }
+    if (!next.mailbox_access) pendingMailboxGrant = null;
     channelFormValues = next;
     channelBaseline = JSON.stringify(saved);
+    mailboxGrantBasis = channel.mailbox_grant_basis;
   }
 
   function setChannelFormField(fieldName, value) {
+    const bindingChanged =
+      MAILBOX_GRANT_BINDING_FIELDS.includes(fieldName) &&
+      channelFormValues[fieldName] !== value;
     channelFormValues = {
       ...channelFormValues,
       [fieldName]: value,
     };
+    if (fieldName === 'mailbox_access') {
+      const baseline =
+        channelFormMode === CHANNEL_FORM_MODE_EDIT
+          ? JSON.parse(channelBaseline)
+          : null;
+      const restoringSavedGrant =
+        baseline?.mailbox_access &&
+        !revokingMailboxAccess &&
+        MAILBOX_GRANT_BINDING_FIELDS.every(
+          (field) => channelFormValues[field] === baseline[field],
+        );
+      pendingMailboxGrant =
+        value && !restoringSavedGrant ? { basis: mailboxGrantBasis } : null;
+    } else if (pendingMailboxGrant && bindingChanged) {
+      pendingMailboxGrant = null;
+      channelFormValues.mailbox_access = false;
+    }
     if (fieldName === 'platform') {
       channelFormValues.settings = {};
       channelFormValues.app_token_env_var = '';
@@ -524,6 +570,7 @@ export function createChannelsSettings(context) {
 
     const creating = channelFormMode === CHANNEL_FORM_MODE_CREATE;
     const submitted = JSON.stringify(channelFormValues);
+    const submittedMailboxGrant = pendingMailboxGrant;
     if (!creating && submitted === channelBaseline) return true;
     channelBusy = true;
     clearChannelFeedback();
@@ -540,9 +587,31 @@ export function createChannelsSettings(context) {
           channelFormValues,
           JSON.parse(channelBaseline),
         );
-        if (Object.keys(payload).length > 1) await updateChannel(payload);
+        if (Object.keys(payload).length > 1) {
+          if (
+            channelFormValues.platform === 'email' &&
+            channelFormValues.mailbox_access &&
+            (submittedMailboxGrant || payload.email?.mailbox_access === true)
+          ) {
+            if (!submittedMailboxGrant?.basis) {
+              channelFormError = t(
+                'settings.channels.email.mailbox_access.save_first',
+              );
+              return false;
+            }
+            // An explicit grant after a binding edit also applies when the
+            // previously saved binding already had access.
+            payload.email = { ...payload.email, mailbox_access: true };
+            payload.mailbox_grant_basis = submittedMailboxGrant.basis;
+          }
+          revokingMailboxAccess = payload.email?.mailbox_access === false;
+          await updateChannel(payload);
+        }
       }
 
+      if (pendingMailboxGrant === submittedMailboxGrant) {
+        pendingMailboxGrant = null;
+      }
       if (creating) {
         channelFormVisible = false;
         channelFormMode = CHANNEL_FORM_MODE_CREATE;
@@ -553,9 +622,20 @@ export function createChannelsSettings(context) {
       await loadChannelsPanel();
       return true;
     } catch (error) {
-      context.onError(`${t('settings.saveError')} ${error.message}`);
+      if (error?.code === 'channel_mailbox_grant_conflict') {
+        // Drop only the rejected grant so the refresh reconciles it to the
+        // saved value and autosave cannot retry it with the new basis.
+        channelFormValues.mailbox_access =
+          JSON.parse(channelBaseline).mailbox_access;
+        pendingMailboxGrant = null;
+        context.onError(t('settings.channels.email.mailbox_access.conflict'));
+        await loadChannelsPanel();
+      } else {
+        context.onError(`${t('settings.saveError')} ${error.message}`);
+      }
       return false;
     } finally {
+      revokingMailboxAccess = false;
       channelBusy = false;
     }
   }
@@ -720,6 +800,9 @@ export function createChannelsSettings(context) {
     },
     get channelBusy() {
       return channelBusy;
+    },
+    get mailboxGrantAvailable() {
+      return mailboxGrantBasis !== null;
     },
     get channelActionChannelId() {
       return channelActionChannelId;

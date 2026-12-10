@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount } from 'svelte';
 
+import { ApiClientError } from '../../lib/apiErrors.js';
 import { t } from '../../lib/i18n.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 import {
@@ -725,6 +726,163 @@ describe('SettingsView Channels', () => {
     ).toBe(input);
   });
 
+  it('rejects a stale mailbox grant and requires a fresh opt-in to the changed Channel', async () => {
+    const oldBasis = 'a'.repeat(64);
+    const newBasis = 'b'.repeat(64);
+    const props = reactiveProps({ channelsRefreshToken: 0, onToast: vi.fn() });
+    const backend = createSettingsRpcMock({
+      channels: [
+        channelConfig('mail', {
+          platform: 'email',
+          token_env_var: 'MAIL_PASSWORD',
+          mailbox_grant_basis: oldBasis,
+          email: {
+            address: 'bot@example.com',
+            imap_host: 'imap.example.com',
+            smtp_host: 'smtp.example.com',
+            folders: ['INBOX'],
+          },
+        }),
+      ],
+    });
+    const refresh = Promise.withResolvers();
+    let listReads = 0;
+    const grants = () =>
+      callsTo('channel.update').filter(
+        ([, params]) => params.email?.mailbox_access === true,
+      );
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'channel.list' && ++listReads === 2) await refresh.promise;
+      if (
+        method === 'channel.update' &&
+        params.email?.mailbox_access === true &&
+        params.mailbox_grant_basis !== newBasis
+      ) {
+        throw new ApiClientError(
+          'channel_mailbox_grant_conflict',
+          'Mailbox grant conflict',
+        );
+      }
+      return backend(method, params);
+    });
+    mountedComponent = mount(SettingsView, { target: document.body, props });
+    flushSync();
+    await openChannelsPanel();
+    buttonByAriaLabel('Edit channel mail').click();
+    flushSync();
+
+    // Begin a refresh while the editor is clean. It returns after the opt-in
+    // and reveals an Agent change from another accessor.
+    props.channelsRefreshToken += 1;
+    flushSync();
+    await waitForCondition(() => listReads === 2);
+    const mailboxAccess = () =>
+      buttonByAriaLabel(t('settings.channels.email.mailbox_access'));
+    mailboxAccess().click();
+    flushSync();
+    setInputValue('#channel-email_folders-input', 'INBOX, Reports');
+    await backend('channel.update', {
+      id: 'mail',
+      agent_id: 'assistant-work',
+      mailbox_grant_basis: newBasis,
+    });
+    refresh.resolve();
+    await waitForCondition(() =>
+      document
+        .getElementById('channel-agent-select')
+        .textContent.includes('Assistant Work'),
+    );
+
+    buttonByText('Save').click();
+    await waitForCondition(
+      () => mailboxAccess().getAttribute('aria-checked') === 'false',
+    );
+    expect(grants().map(([, params]) => params)).toEqual([
+      {
+        id: 'mail',
+        email: { mailbox_access: true, folders: ['INBOX', 'Reports'] },
+        mailbox_grant_basis: oldBasis,
+      },
+    ]);
+    expect(props.onToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: t('settings.channels.email.mailbox_access.conflict'),
+        variant: 'error',
+      }),
+    );
+    expect(document.querySelector('#channel-email_folders-input').value).toBe(
+      'INBOX, Reports',
+    );
+
+    await waitForCondition(() => buttonByText('Save')?.disabled === false);
+    buttonByText('Save').click();
+    await waitForCondition(() => !buttonByText('Save'));
+    expect(callsTo('channel.update').at(-1)[1]).toEqual({
+      id: 'mail',
+      email: { folders: ['INBOX', 'Reports'] },
+    });
+    expect(grants()).toHaveLength(1);
+
+    mailboxAccess().click();
+    flushSync();
+    setInputValue('#channel-smtp_port-input', '587');
+    expect(mailboxAccess().getAttribute('aria-checked')).toBe('false');
+    mailboxAccess().click();
+    flushSync();
+    buttonByText('Save').click();
+    await waitForCondition(() => grants().length === 2);
+    expect(grants()[1][1]).toEqual({
+      id: 'mail',
+      email: { mailbox_access: true, smtp_port: 587 },
+      mailbox_grant_basis: newBasis,
+    });
+    const saved = await backend('channel.list');
+    expect(saved.channels[0]).toMatchObject({
+      agent_id: 'assistant-work',
+      email: { mailbox_access: true, smtp_port: 587 },
+    });
+    await waitForCondition(
+      () => !buttonByAriaLabel('Edit channel mail').disabled,
+    );
+
+    // Switching off and back on before any save restores the saved grant.
+    function restoreSavedGrant() {
+      mailboxAccess().click();
+      flushSync();
+      mailboxAccess().click();
+      flushSync();
+    }
+    restoreSavedGrant();
+    setInputValue('#channel-email_folders-input', 'INBOX, Updates');
+    buttonByText('Save').click();
+    await waitForCondition(() => callsTo('channel.update').length === 4);
+    expect(callsTo('channel.update')[3][1]).toEqual({
+      id: 'mail',
+      email: { folders: ['INBOX', 'Updates'] },
+    });
+    await waitForCondition(
+      () => !buttonByAriaLabel('Edit channel mail').disabled,
+    );
+
+    restoreSavedGrant();
+    await backend('channel.update', {
+      id: 'mail',
+      email: { mailbox_access: false },
+    });
+    props.channelsRefreshToken += 1;
+    flushSync();
+    await waitForCondition(
+      () => mailboxAccess().getAttribute('aria-checked') === 'false',
+    );
+    setInputValue('#channel-email_folders-input', 'INBOX, Archive');
+    buttonByText('Save').click();
+    await waitForCondition(() => callsTo('channel.update').length === 5);
+    expect(callsTo('channel.update')[4][1]).toEqual({
+      id: 'mail',
+      email: { folders: ['INBOX', 'Archive'] },
+    });
+  });
+
   it('configures Extension platforms from the live catalog', async () => {
     await openChannels({
       channels: [
@@ -794,6 +952,81 @@ describe('SettingsView Channels', () => {
     expect(callsTo('channel.update')[0][1]).toEqual({
       id: 'team',
       allowed_chat_ids: ['room'],
+    });
+  });
+
+  it('opts into full mailbox access without allowing senders and can turn it off', async () => {
+    await openChannels({ channels: [] });
+
+    buttonByText('Add channel').click();
+    flushSync();
+    const mailboxAccess = () =>
+      buttonByAriaLabel(t('settings.channels.email.mailbox_access'));
+    expect(mailboxAccess()).toBeUndefined();
+
+    setInputValue('#channel-id-input', 'mail');
+    openSimpleDropdown('channel-platform-select');
+    selectSimpleOption(
+      'channel-platform-select',
+      t('settings.channels.platform.email'),
+    );
+    openSimpleDropdown('channel-agent-select');
+    selectSimpleOption('channel-agent-select', 'Assistant');
+    setInputValue('#channel-email_address-input', 'bot@example.com');
+    setInputValue('#channel-imap_host-input', 'imap.example.com');
+    setInputValue('#channel-smtp_host-input', 'smtp.example.com');
+    setInputValue('#channel-token-env-input', 'MAIL_PASSWORD');
+
+    expect(mailboxAccess().getAttribute('role')).toBe('switch');
+    expect(mailboxAccess().getAttribute('aria-checked')).toBe('false');
+    expect(
+      document.getElementById(mailboxAccess().getAttribute('aria-describedby')),
+    ).toBeTruthy();
+    mailboxAccess().click();
+    flushSync();
+    expect(mailboxAccess().getAttribute('aria-checked')).toBe('true');
+    openSimpleDropdown('channel-agent-select');
+    selectSimpleOption('channel-agent-select', 'Assistant Work');
+    expect(mailboxAccess().getAttribute('aria-checked')).toBe('false');
+    mailboxAccess().click();
+    flushSync();
+    submitChannelForm();
+
+    await waitForCondition(() => buttonByAriaLabel('Edit channel mail'));
+    expect(callsTo('channel.create')[0][1]).toMatchObject({
+      id: 'mail',
+      agent_id: 'assistant-work',
+      allowed_chat_ids: [],
+      email: { mailbox_access: true },
+    });
+    expect(callsTo('channel.create')[0][1]).not.toHaveProperty(
+      'mailbox_grant_basis',
+    );
+
+    buttonByAriaLabel('Edit channel mail').click();
+    flushSync();
+    expect(mailboxAccess().getAttribute('aria-checked')).toBe('true');
+    mailboxAccess().click();
+    flushSync();
+    setInputValue('#channel-smtp_port-input', '587');
+    mailboxAccess().click();
+    flushSync();
+    buttonByText('Save').click();
+    await waitForCall('channel.update', { id: 'mail' });
+    await waitForCondition(() => !buttonByText('Save'));
+    expect(callsTo('channel.update')[0][1]).toEqual({
+      id: 'mail',
+      email: { mailbox_access: true, smtp_port: 587 },
+      mailbox_grant_basis: 'a'.repeat(64),
+    });
+
+    mailboxAccess().click();
+    flushSync();
+    buttonByText('Save').click();
+    await waitForCondition(() => callsTo('channel.update').length === 2);
+    expect(callsTo('channel.update')[1][1]).toEqual({
+      id: 'mail',
+      email: { mailbox_access: false },
     });
   });
 

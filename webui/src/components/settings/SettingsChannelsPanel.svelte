@@ -264,6 +264,7 @@
                 channelAgents={channels.channelAgents}
                 channelDmScopeOptions={channels.channelDmScopeOptions}
                 channelSmtpSecurityOptions={channels.channelSmtpSecurityOptions}
+                mailboxGrantAvailable={channels.mailboxGrantAvailable}
                 setChannelFormField={channels.setChannelFormField}
               />
             </form>
@@ -316,6 +317,15 @@
       data-search-label={t('settings.channels.allowed_chat_ids')}
       data-search-terms={t('settings.channels.allowed_chat_ids.help')}
     ></span>
+    {#if channels.channelPanelState.channels.some((channel) => channel.platform === 'email')}
+      <span
+        hidden
+        data-search-label={t('settings.channels.email.mailbox_access')}
+        data-search-terms={t(
+          'settings.channels.email.mailbox_access.description',
+        )}
+      ></span>
+    {/if}
     <span
       hidden
       data-search-label={t('settings.channels.dm_scope')}

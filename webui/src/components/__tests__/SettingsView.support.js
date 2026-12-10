@@ -663,6 +663,9 @@ export function createSettingsRpcMock(options = {}) {
         dm_scope: params.dm_scope,
         allowed_chat_ids: params.allowed_chat_ids,
         token_env_var: params.token_env_var,
+        ...(params.email
+          ? { email: params.email, mailbox_grant_basis: 'a'.repeat(64) }
+          : {}),
         enabled: params.enabled,
       });
 

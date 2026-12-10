@@ -1263,7 +1263,16 @@ export default Object.freeze({
   'settings.channels.email.smtp_security.starttls': 'STARTTLS',
   'settings.channels.email.folders': 'Folders',
   'settings.channels.email.folders.description':
-    'Folders to watch, separated by commas. vBot never marks, moves or deletes mails.',
+    'Folders to watch, separated by commas. Watching leaves messages unchanged.',
+  'settings.channels.email.mailbox_access': 'Full mailbox access',
+  'settings.channels.email.mailbox_access.description':
+    'Lets the assigned Agent read, send and delete mail in all folders with Himalaya. Local shell commands requesting access receive the passwords for all mailboxes granted to this Agent. Enable only for a trusted Agent.',
+  'settings.channels.email.mailbox_access.regrant':
+    'Changing the Agent or mailbox connection requires granting access again.',
+  'settings.channels.email.mailbox_access.save_first':
+    'Save the Email Channel before granting mailbox access.',
+  'settings.channels.email.mailbox_access.conflict':
+    'The Channel’s Agent or mailbox connection changed. Review the current settings before granting mailbox access again.',
   'settings.channels.email.require_sender_authentication':
     'Require verified From domains',
   'settings.channels.email.require_sender_authentication.help':

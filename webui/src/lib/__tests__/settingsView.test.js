@@ -874,8 +874,15 @@ describe('channels', () => {
       smtp_security: '',
       email_folders: 'INBOX, Invoices',
       email_trusted_authserv_ids: 'mx.example.com',
+      mailbox_access: false,
     });
-    expect(buildChannelCreatePayload(form).email).toEqual(account);
+    expect(buildChannelCreatePayload(form).email).toEqual({
+      ...account,
+      mailbox_access: false,
+    });
+    expect(
+      buildChannelUpdatePayload({ ...form, mailbox_access: true }, form),
+    ).toEqual({ id: 'mail', email: { mailbox_access: true } });
 
     expect(
       buildChannelUpdatePayload({ ...form, smtp_port: '587' }, form),
