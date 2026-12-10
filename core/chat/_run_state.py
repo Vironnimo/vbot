@@ -106,7 +106,7 @@ from core.sessions import (
 from core.tools import ToolContract
 from core.tools.file_state import FileRead
 from core.tools.update_plan import SessionPlans, StoredPlan
-from core.usage import classify_chat_origin
+from core.usage import CacheProbe, classify_chat_origin
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import (
     captured_ssh_target,
@@ -551,6 +551,9 @@ class _RunExecutionContext:
     # them, whatever their outcome); an attempt's time is ``chat.compaction``'s,
     # so the progression restarts ``chat.request_build`` after one.
     compaction_attempts: int = 0
+    # Set at the Run's first request when it reuses the previous request's
+    # prompt prefix after a pause; its Usage teaches the cache retention.
+    cache_probe: CacheProbe | None = None
     # The Compaction coordinator's settings for this Run's decisions with the
     # revisions they were resolved at (its own format).
     compaction_settings: Any = None

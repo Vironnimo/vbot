@@ -86,6 +86,14 @@ CREATE TABLE input_estimate_calibration (
     updated_at TEXT NOT NULL,
     estimator_version INTEGER
 ) STRICT;
+
+-- learned prompt-cache retention: per Provider, decayed hit and probe sums per
+-- pause bucket (core/usage/_cache_retention.py).
+CREATE TABLE prompt_cache_retention (
+    provider TEXT PRIMARY KEY,
+    buckets_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
 """
 SCHEMA_SQL += OUTLIER_INDEX_SQL + _execution_totals.SCHEMA_SQL
 

@@ -829,6 +829,14 @@ class ProviderAdapter(ABC):
         """
         return self.wire_profile(model_id).media.request_max_images
 
+    def prompt_cache_retention_seconds(self, model_id: str) -> int | None:
+        """Documented or verified inactivity after which the prompt cache is gone.
+
+        Reads the wire profile's ``request.prompt_cache_retention_seconds``;
+        ``None`` when the Provider states no such bound.
+        """
+        return self.wire_profile(model_id).request.prompt_cache_retention_seconds
+
     def request_estimate_step_overlap(self) -> int | None:
         """Excess tokens when adding two independently estimated, nonempty whole steps.
 

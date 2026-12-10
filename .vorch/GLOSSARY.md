@@ -82,7 +82,10 @@ A reusable Agent playbook: a `SKILL.md` that teaches a task, domain workflow or 
 A note vBot adds to a Session to inform the Model without a visible user message; the Model receives it as a user message in `<system-reminder>` tags (`model-communication.md`). Not a System Prompt, a real user turn, a server or UI notification, or the coding agent's own system reminders.
 
 ## Prompt epoch
-The stretch of a Session from its start or a successful Compaction to the next one, during which the System Prompt and the Tool list stay fixed so the Provider prompt cache holds (`chat/request-building.md`). Not a Run, which is one turn inside an epoch.
+The stretch of a Session from its start, a successful Compaction or a soft compaction to the next one, during which the System Prompt and the Tool list stay fixed so the Provider prompt cache holds (`chat/request-building.md`). Not a Run, which is one turn inside an epoch.
+
+## Soft compaction
+Starting a new prompt epoch with a cleaned effective Context, without summary or Model call, when the Provider prompt cache is cold anyway (`compaction/soft-compaction.md`). Not a Compaction: it writes no checkpoint and leaves canonical history unchanged.
 
 ## Tool
 A named function vBot offers an Agent during a Run, with a description, JSON Schema and Tool access policy (`tools.md`). Not a tool of the coding agent's own harness.

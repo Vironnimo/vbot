@@ -33,6 +33,14 @@ from core.chat._run_state import (
     withholds_subagent_tool,
 )
 from core.chat._scratch_context import SCRATCH_ANNOUNCED_META_KEY
+from core.chat._soft_compaction import (
+    SoftCompactionFacts,
+    apply_edits,
+    cache_retention_seconds,
+    cache_state,
+    changes_context,
+    plan_edits,
+)
 from core.chat._tool_epoch import called_tool_names
 from core.chat.content_blocks import direct_inputs_suffix
 from core.chat.messages import ChatMessage, JsonObject
@@ -885,9 +893,49 @@ class ChatCompactionHost:
         accounting: RequestContextUsage,
         live_request_messages: list[JsonObject] | None = None,
     ) -> tuple[ChatMessage, RequestState]:
-        inputs = cast(RequestBuildInputs, request_inputs).merged_with_refresh(
-            cast(_CompactionPromptRefresh | None, prompt_refresh)
+        projected_state = await self._project_fresh_epoch(
+            agent,
+            session,
+            session_messages,
+            checkpoint=checkpoint,
+            inputs=cast(RequestBuildInputs, request_inputs),
+            prompt_refresh=prompt_refresh,
+            live_request_messages=live_request_messages,
+            facts=SoftCompactionFacts("compaction"),
         )
+        # The new prompt epoch has no measurement yet: a whole corrected estimate.
+        context_tokens_after = await self.run_transform(
+            accounting.estimate,
+            projected_state.messages,
+            target=active_target,
+            tools=projected_state.tools,
+        )
+        stamped_checkpoint = checkpoint.with_compaction_context_tokens(
+            context_tokens_before=context_tokens_before,
+            context_tokens_after=context_tokens_after,
+            estimate_factor=accounting.factor(active_target),
+        )
+        return stamped_checkpoint, projected_state
+
+    async def _project_fresh_epoch(
+        self,
+        agent: Any,
+        session: ChatSession,
+        session_messages: list[ChatMessage],
+        *,
+        checkpoint: ChatMessage | None = None,
+        inputs: RequestBuildInputs,
+        prompt_refresh: object | None,
+        live_request_messages: list[JsonObject] | None,
+        facts: SoftCompactionFacts,
+    ) -> RequestState:
+        """Build the first request of a new prompt epoch after *session_messages*.
+
+        A Compaction's *checkpoint* follows them; a soft compaction has none. The
+        soft compaction rules clean the request up for *facts*; their retirements
+        join the epoch's fresh image budget, which the commit persists.
+        """
+        inputs = inputs.merged_with_refresh(cast(_CompactionPromptRefresh | None, prompt_refresh))
         delivery_pin = await self.sessions.run_async(
             self.sessions.prompt_pin, session.address, PINNED_IMAGE_DELIVERY_SLOT
         )
@@ -905,23 +953,110 @@ class ChatCompactionHost:
                 fresh_prompt_epoch=True,
                 keep_listed_tools=called,
                 image_budget=image_budget,
-            ).with_session_messages([*session_messages, checkpoint]),
+            ).with_session_messages(
+                [*session_messages, checkpoint] if checkpoint is not None else session_messages
+            ),
             live_messages=live_request_messages,
         )
-        projected_state = replace(projected_state, image_budget=image_budget)
-        # The new prompt epoch has no measurement yet: a whole corrected estimate.
-        context_tokens_after = await self.run_transform(
-            accounting.estimate,
-            projected_state.messages,
-            target=active_target,
-            tools=projected_state.tools,
+
+        def clean_up(messages: list[JsonObject]) -> list[JsonObject] | None:
+            edits = plan_edits(messages, image_budget, facts)
+            return image_budget.project(messages) if apply_edits(edits, image_budget) else None
+
+        cleaned = await self.run_transform(clean_up, projected_state.messages)
+        if cleaned is not None:
+            projected_state = replace(projected_state, messages=cleaned)
+        return replace(projected_state, image_budget=image_budget)
+
+    async def soft_compact(
+        self,
+        context: _RunExecutionContext,
+        target: Any,
+        request_messages: list[JsonObject],
+    ) -> RequestState | None:
+        """Clean up the context before a Run's first request when the cache is cold.
+
+        Returns the new prompt epoch's request state once committed, or ``None``
+        when the cache is warm or no rule changes the context. Either way the
+        Run learns whether this request can probe the cache retention.
+        """
+        recorder = self._dependencies.usage_recorder
+
+        def retention() -> int:
+            return cache_retention_seconds(
+                target.adapter.prompt_cache_retention_seconds(target.model_id),
+                recorder.prompt_cache_retention_seconds(target.provider_id)
+                if recorder is not None
+                else None,
+            )
+
+        state = cache_state(
+            context.session_snapshot.active_messages,
+            provider_id=target.provider_id,
+            public_model=target.public_model,
+            retention_seconds=retention,
         )
-        stamped_checkpoint = checkpoint.with_compaction_context_tokens(
-            context_tokens_before=context_tokens_before,
-            context_tokens_after=context_tokens_after,
-            estimate_factor=accounting.factor(active_target),
+        context.cache_probe = state.probe
+        current_state = context.request_state
+        if state.facts is None or current_state is None:
+            return None
+        edits = await self.run_transform(
+            plan_edits, request_messages, context.image_budget, state.facts
         )
-        return stamped_checkpoint, projected_state
+        if not changes_context(edits, context.image_budget):
+            return None
+        refresh: object | None = None
+        try:
+            refresh = await self.prepare_automatic_prompt_refresh(context)
+        except CompactionPromptChangedError:
+            return None
+        except Exception:
+            _LOGGER.warning(
+                "Prompt context refresh failed before soft compaction (run=%s session=%s)",
+                context.run.id,
+                context.session.id,
+                exc_info=True,
+            )
+        session = context.session
+        async with self.sessions.write_lock(session.address):
+            await context.session_snapshot.refresh(session)
+        effort = current_state.effort
+        projected = await self._project_fresh_epoch(
+            context.agent,
+            session,
+            list(context.session_snapshot.active_messages),
+            inputs=replace(
+                RequestBuildInputs.from_context(context, target),
+                fresh_thinking_effort=effort.current if effort is not None else None,
+            ),
+            prompt_refresh=refresh,
+            live_request_messages=current_state.messages,
+            facts=state.facts,
+        )
+        typed_refresh = cast(_CompactionPromptRefresh | None, refresh)
+        async with self.sessions.write_lock(session.address):
+            delivery = await self.sessions.run_async(
+                self.sessions.prompt_pin, session.address, PINNED_IMAGE_DELIVERY_SLOT
+            )
+            await session.start_prompt_epoch_async(
+                _prompt_epoch(typed_refresh, projected, delivery)
+            )
+        context.cache_probe = None
+        context.image_budget = projected.image_budget or RequestImageBudget()
+        if typed_refresh is not None:
+            self.apply_prompt_refresh(context, typed_refresh)
+        await self._stamp_prompt_files_read(session, typed_refresh)
+        context.context_usage.reset()
+        _LOGGER.info(
+            "Soft compaction started a new prompt epoch (run=%s session=%s reason=%s "
+            "pause_s=%s retired_images=%d)",
+            context.run.id,
+            session.id,
+            state.facts.reason,
+            round(state.facts.pause_seconds) if state.facts.pause_seconds is not None else None,
+            sum(len(edit.keys) for edit in edits),
+        )
+        return projected
 
     async def project_automatic_compaction_request(
         self,

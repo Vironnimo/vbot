@@ -783,12 +783,24 @@ async def test_cancel_during_usage_persistence_keeps_visible_answer(tmp_path: Pa
     class WaitingUsageRecorder(RecordingUsageRecorder):
         @override
         async def finish(
-            self, call_id, usage=None, *, status="completed", failure=None, input_estimate=None
+            self,
+            call_id,
+            usage=None,
+            *,
+            status="completed",
+            failure=None,
+            input_estimate=None,
+            cache_probe=None,
         ):
             saving.set()
             await release.wait()
             return await super().finish(
-                call_id, usage, status=status, failure=failure, input_estimate=input_estimate
+                call_id,
+                usage,
+                status=status,
+                failure=failure,
+                input_estimate=input_estimate,
+                cache_probe=cache_probe,
             )
 
     runtime = _runtime(

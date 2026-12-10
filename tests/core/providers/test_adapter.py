@@ -82,6 +82,7 @@ def test_optional_capabilities_degrade_safely_by_default() -> None:
     assert adapter.image_size_limit("any-model") is None
     assert adapter.request_body_limit("any-model") is None
     assert adapter.input_token_limit("any-model") is None
+    assert adapter.prompt_cache_retention_seconds("any-model") is None
     assert adapter.reasoning_replay_fidelity("any-model") == profile.replay.fidelity
     assert adapter.reasoning_replay_policy("any-model") == REASONING_REPLAY_FULL_HISTORY
     # Debug context is a no-op without a recorder.

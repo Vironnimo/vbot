@@ -239,6 +239,7 @@ PROFILE_SCHEMA: dict[str, Any] = {
         "tool_call_ids": _enum(TOOL_CALL_ID_PROFILES),
         "fast_mode": _bool(),
         "prompt_cache": _enum(PROMPT_CACHE_STYLES),
+        "prompt_cache_retention_seconds": _positive_int(),
         "options": _MapOf(_Json()),
     },
     "reasoning": {

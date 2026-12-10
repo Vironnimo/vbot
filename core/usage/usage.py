@@ -30,6 +30,7 @@ from core.models.pricing import (
 )
 from core.sessions import SessionAddress
 from core.usage import _execution_totals
+from core.usage._cache_retention import CacheProbe, LearnedProbe, PromptCacheRetention
 from core.usage._calibration import InputEstimateCalibration, LearnedSample
 from core.usage._chat_origin import ChatOrigin, RetainedUsageAttribution, classify_chat_origin
 from core.usage._failures import classify_failure
@@ -445,6 +446,7 @@ def _import_usage(previous: dict[str, Any], incoming: dict[str, Any]) -> dict[st
 class _OpenLedger(NamedTuple):
     database: Database
     calibration: InputEstimateCalibration
+    cache_retention: PromptCacheRetention
 
 
 class UsageRecorder:
@@ -477,7 +479,11 @@ class UsageRecorder:
                     ).fetchone()
                 if unfinished is not None:
                     database.write(self._interrupt_unfinished)
-                self._ledger = _OpenLedger(database, InputEstimateCalibration(database))
+                self._ledger = _OpenLedger(
+                    database,
+                    InputEstimateCalibration(database),
+                    PromptCacheRetention(database),
+                )
             except BaseException:
                 database.close()
                 raise
@@ -642,13 +648,16 @@ class UsageRecorder:
         status: str = "completed",
         failure: BaseException | FailureClass | None = None,
         input_estimate: tuple[str, int] | None = None,
+        cache_probe: CacheProbe | None = None,
     ) -> dict[str, Any]:
         """Settle a call with its outcome; a ``failed`` one with what failed it.
 
         ``failure`` is the error that ended the attempt, or its class where no
         error exists; only its class and HTTP status are kept. The duration ends
         at the first capture or settlement. With ``input_estimate``, measured
-        input also teaches calibration in this write (see :meth:`update`).
+        input also teaches calibration in this write (see :meth:`update`). With
+        ``cache_probe``, a completed call's reported cache read teaches the
+        Provider's prompt-cache retention in this write.
         """
         duration_ms = self.capture_duration_ms(call_id)
         failure_class, http_status = (
@@ -660,6 +669,7 @@ class UsageRecorder:
             status,
             _Settlement(duration_ms, failure_class, http_status),
             input_estimate,
+            cache_probe,
         )
 
     async def update(
@@ -686,6 +696,13 @@ class UsageRecorder:
         """
         return self._ledger.calibration.factor(model) if self._ledger is not None else 1.0
 
+    def prompt_cache_retention_seconds(self, provider: str) -> int | None:
+        """Learned inactivity after which *provider*'s prompt cache is gone.
+
+        ``None`` until cache probes show it. Cheap and lock-free.
+        """
+        return self._ledger.cache_retention.seconds(provider) if self._ledger is not None else None
+
     def record_input_estimate(self, model: str, *, measured: int, estimated: int) -> None:
         """Learn from one request: its Provider-measured input and local estimate.
 
@@ -702,11 +719,14 @@ class UsageRecorder:
         status: str | None,
         settlement: _Settlement | None,
         input_estimate: tuple[str, int] | None = None,
+        cache_probe: CacheProbe | None = None,
     ) -> dict[str, Any]:
         # Once a response has supplied Usage, cancellation must not discard it
         # while its persistence is waiting for worker admission.
         result, cancelled = await _settled(
-            asyncio.create_task(self._save(call_id, usage, status, settlement, input_estimate))
+            asyncio.create_task(
+                self._save(call_id, usage, status, settlement, input_estimate, cache_probe)
+            )
         )
         if status is not None:
             self._dispatched.pop(call_id, None)
@@ -721,6 +741,7 @@ class UsageRecorder:
         status: str | None,
         settlement: _Settlement | None,
         input_estimate: tuple[str, int] | None,
+        cache_probe: CacheProbe | None = None,
     ) -> dict[str, Any]:
         ledger = self._require_ledger()
 
@@ -739,7 +760,7 @@ class UsageRecorder:
 
         def operation(
             connection: sqlite3.Connection,
-        ) -> tuple[dict[str, Any], LearnedSample | None]:
+        ) -> tuple[dict[str, Any], LearnedSample | None, LearnedProbe | None]:
             row = connection.execute(
                 "SELECT model,kind,status,usage_json,duration_ms,failure_class,http_status,"
                 "input_calibrated "
@@ -830,6 +851,12 @@ class UsageRecorder:
             ):
                 model, estimated = input_estimate
                 learned = ledger.calibration.write(connection, model, measured, estimated)
+            cache_read = request_token_count(measured_usage.get("cache_read_tokens"))
+            probed = (
+                ledger.cache_retention.write(connection, cache_probe, cache_read)
+                if cache_probe is not None and new_status == "completed" and cache_read is not None
+                else None
+            )
             if (
                 encoded != row["usage_json"]
                 or new_status != row["status"]
@@ -865,10 +892,11 @@ class UsageRecorder:
                     "request_token_parts",
                 )
             }
-            return {**result, **merged}, learned
+            return {**result, **merged}, learned, probed
 
-        saved, learned = await ledger.database.write_async(operation)
+        saved, learned, probed = await ledger.database.write_async(operation)
         ledger.calibration.adopt(learned)
+        ledger.cache_retention.adopt(probed)
         return saved
 
     async def execution_totals(

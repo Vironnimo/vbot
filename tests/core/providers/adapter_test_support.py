@@ -55,6 +55,10 @@ class AdapterHookDefaults:
         del model_id
         return None
 
+    def prompt_cache_retention_seconds(self, model_id: str) -> int | None:
+        del model_id
+        return None
+
     def fast_mode_kwargs(self, model_id: str, *, enabled: bool) -> dict[str, Any]:
         del model_id, enabled
         return {}

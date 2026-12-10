@@ -3,6 +3,7 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
+from core.usage._cache_retention import CacheProbe
 from core.usage._request_usage import (
     MAX_REQUEST_TOKENS,
     bounded_usage_count,
@@ -42,6 +43,7 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "CacheProbe",
     "UsagePage",
     "UsageRecord",
     "UsageRecorder",

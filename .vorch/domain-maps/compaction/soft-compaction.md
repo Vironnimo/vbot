@@ -1,0 +1,38 @@
+# Soft compaction
+
+Cleaning up the effective Context when the Provider prompt cache is cold anyway. Read before changing when soft compaction runs, the cache retention lookup, the rule interface or a rule.
+
+## Purpose and requirement
+
+Every request of a prompt epoch resends the same prefix so the Provider cache holds. Once that cache is gone, the prefix costs full price anyway, so vBot can start a new prompt epoch with a cleaner Context without breaking a warm cache. Soft compaction writes no summary and calls no Model; canonical history stays unchanged. The design is a user decision (2026-12-10): a framework of rules that can retire, change or add Context, starting with one image rule; the rules themselves are to be worked out individually later.
+
+## When it runs
+
+`ChatCompactionHost.soft_compact` (`core/chat/compaction_host.py`) is evaluated by `CompactionRunCoordinator.maybe_auto_compact_state(..., allow_soft=True)`, which only the pre-request boundary of the Agentic progression passes, and only on a Run's first request (`run.iteration_count == 0`). It runs when no token Compaction runs, also with automatic Compaction disabled. Overflow recovery and the end of a Run never soft-compact. A failure logs a warning and keeps the current request.
+
+`cache_state` (`core/chat/_soft_compaction.py`) scans the Session back to the latest checkpoint for the last Assistant message with a Model and Usage:
+- its Model differs from the current route's `public_model`: reason `route_changed` (the other route never cached this prefix);
+- the pause since it exceeds the route's cache retention: reason `cache_cold`;
+- otherwise nothing changes.
+
+Every Compaction checkpoint applies the same rules to its projected request (reason `compaction`), because it starts a new epoch anyway.
+
+## Cache retention
+
+`cache_retention_seconds(fixed, learned)`: a fixed value from the wire profile (`request.prompt_cache_retention_seconds`, `providers/wire-profiles.md`), else the value learned per Provider id by Model Usage (`usage/cache-retention.md`), else 24 h. Ollama Cloud states 1 h. A fixed value is only edited in the repository's wire profiles.
+
+The same scan yields a `CacheProbe` (Provider id, pause, previous measured input) when the pause is at least 5 min and the previous input is known. Chat keeps it on the Run context and hands it to `UsageRecorder.finish(cache_probe=...)` with the Run's first successful request on the same Provider; a soft compaction clears it, since a changed prefix measures nothing.
+
+## Rules
+
+A rule implements `SoftCompactionRule`: `name` and `edits(messages, budget, facts) -> list[ContextEdit]`. It receives the effective request messages, the new epoch's `RequestImageBudget` and `SoftCompactionFacts(reason, pause_seconds)`, and returns edits; it never writes itself. `RULES` lists the active rules in order. `ContextEdit` is a union of edit types; today only `RetireImages(keys)`. A new kind of edit adds a type to the union and its application in `apply_edits`.
+
+`RecentImagesRule`: within the last 20 Tool Results, keep the newest 2 delivered images; retire every other delivered image of the request. Fresh (undelivered) images are never retired. Retired images get the delivered-image notice (`chat/request-building.md` -> image budget).
+
+## Commit
+
+If no rule changes anything, nothing is written and the cache stays intact. Otherwise the host refreshes the prompt like a Compaction (System Prompt, Memory, Skill catalog, Tool list, thinking effort), projects the new epoch with a fresh image budget, and commits all pins with `ChatSession.start_prompt_epoch_async` under the write lock (`sessions/history-api.md`). Only after commit does the Run adopt the new image budget and reset its Context usage. A temporary Agent whose prompt changed skips the soft compaction; a failed prompt refresh logs a warning and keeps the previous prompt pins, but the new image and Tool pins still commit. The INFO log `Soft compaction started a new prompt epoch` names Run, Session, reason, pause and retired images. The chat shows nothing.
+
+## Tests
+
+`tests/core/chat/test_chat_loop_compaction_prompt_epoch.py` (`test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch`, `test_compaction_image_epoch_matches_its_reload`).

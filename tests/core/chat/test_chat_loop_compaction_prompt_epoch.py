@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -201,8 +202,10 @@ async def test_compaction_image_epoch_matches_its_reload(
     else:
         rebuilt = await compact_context(loop, context)
         assert context.image_budget is (old_budget if stale else projected[-1].image_budget)
-        assert image_count(rebuilt.messages) == (2 if stale else 1 if image_limit else 3)
-    expected = 2 if stale else 1 if image_limit else 3
+        assert image_count(rebuilt.messages) == (2 if stale else 1 if image_limit else 2)
+    # The new epoch keeps the newest two delivered images (soft compaction
+    # rules), and at most half a count limit.
+    expected = 2 if stale else 1 if image_limit else 2
     reloaded = await loop._requests.build_request_state(
         runtime.agents.get("coder"),
         session,
@@ -218,6 +221,131 @@ async def test_compaction_image_epoch_matches_its_reload(
     assert any(message.role == "compaction_checkpoint" for message in session.load()) is not stale
     if not stale:
         assert image_count(projected[-1].messages) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pause", "fixed_retention", "previous_model", "soft"),
+    [
+        (timedelta(hours=25), None, None, True),
+        (timedelta(minutes=20), 600, None, True),
+        (timedelta(minutes=20), None, None, False),
+        (timedelta(minutes=1), None, "other/model", True),
+    ],
+    ids=["default-retention-passed", "stated-retention-passed", "cache-warm", "route-changed"],
+)
+async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pause: timedelta,
+    fixed_retention: int | None,
+    previous_model: str | None,
+    soft: bool,
+) -> None:
+    class ImageResolver:
+        async def resolve_messages(self, messages, **_kwargs):
+            return [
+                {
+                    **message,
+                    "content": [
+                        {
+                            "type": "media",
+                            "media_type": "image/png",
+                            "base64": "AAAA" + block["attachment_id"],
+                        }
+                        if block.get("type") == "media"
+                        else block
+                        for block in message["content"]
+                    ],
+                }
+                if message.get("role") == "user" and isinstance(message.get("content"), list)
+                else message
+                for message in messages
+            ]
+
+    def image_count(messages):
+        return sum(
+            block.get("type") == "media"
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for block in message["content"]
+        )
+
+    runtime = compaction_runtime(tmp_path)
+    session = runtime.chat_sessions.create("coder", session_id="soft")
+    session.append(
+        ChatMessage.user(
+            [
+                MediaBlock(
+                    type="media",
+                    attachment_id=str(index),
+                    filename="image.png",
+                    media_type="image/png",
+                )
+                for index in range(4)
+            ]
+        )
+    )
+    loop = build_chat_loop(
+        runtime, compaction_service=cast(Any, StubCompactionService(should_auto=False))
+    )
+    loop._requests.media._attachment_resolver = cast(Any, ImageResolver())
+    context = await run_context(
+        loop, Run(run_id="run-1", agent_id="coder", session_id=session.id), session
+    )
+    target = context.primary_target
+    session.append(
+        ChatMessage.assistant(
+            model=previous_model or target.public_model,
+            content="Seen.",
+            usage={"input_tokens": 50_000},
+            timestamp=datetime.now(UTC) - pause,
+        )
+    )
+    first = await run_context(
+        loop, Run(run_id="run-2", agent_id="coder", session_id=session.id), session
+    )
+    first.image_budget.record_delivered(first.request_state.messages)
+    tool_pin = runtime.chat_sessions.prompt_pin(session.address, PINNED_TOOL_DEFINITIONS_SLOT)
+    roles = persisted_roles(session.load())
+    monkeypatch.setattr(
+        type(target.adapter),
+        "prompt_cache_retention_seconds",
+        lambda _self, _model: fixed_retention,
+    )
+
+    state = await loop._compaction_runs.maybe_auto_compact_state(
+        first,
+        target,
+        None,
+        continuation_request_messages=first.request_state.messages,
+        allow_soft=True,
+    )
+
+    # Canonical history never changes.
+    assert persisted_roles(session.load()) == roles
+    new_pin = runtime.chat_sessions.prompt_pin(session.address, PINNED_TOOL_DEFINITIONS_SLOT)
+    if not soft:
+        assert state is first.request_state
+        assert new_pin == tool_pin
+        assert first.cache_probe is not None
+        assert first.cache_probe.prefix_tokens == 50_000
+        assert first.cache_probe.pause_seconds == pytest.approx(1_200, abs=60)
+        return
+    # The new prompt epoch keeps the two newest images and pins its own Tool list.
+    assert first.cache_probe is None
+    assert new_pin is not None and new_pin["epoch"] != tool_pin["epoch"]
+    assert image_count(state.messages) == 2
+    assert first.image_budget is state.image_budget
+    reloaded = await loop._requests.build_request_state(
+        runtime.agents.get("coder"), session, inputs=RequestBuildInputs()
+    )
+    assert image_count(reloaded.messages) == 2
+    # The same context needs no second cleanup.
+    again = await loop._compaction_runs.maybe_auto_compact_state(
+        first, target, None, continuation_request_messages=state.messages, allow_soft=True
+    )
+    assert again is first.request_state
 
 
 @pytest.mark.asyncio

@@ -29,9 +29,6 @@ from core.chat._folder_instructions import (
 from core.chat._message_history import reply_surface_from_note
 from core.chat._prompt_block_epoch import prompt_block_change_from_note
 from core.chat._request_images import (
-    _IMAGE_BUDGET_NOTE as _IMAGE_BUDGET_NOTE,
-)
-from core.chat._request_images import (
     PINNED_IMAGE_DELIVERY_SLOT as PINNED_IMAGE_DELIVERY_SLOT,
 )
 from core.chat._request_images import (
