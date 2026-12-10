@@ -6,7 +6,7 @@ import io
 import json
 import threading
 import wave
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -188,6 +188,17 @@ class FakeCues:
 
 
 @dataclass
+class FakeDucking:
+    """Records when a take asks other apps to play quieter, and when it lets go."""
+
+    calls: list[str] = field(default_factory=list)
+
+    def hold(self) -> Callable[[], None]:
+        self.calls.append("hold")
+        return lambda: self.calls.append("release")
+
+
+@dataclass
 class FakePage:
     """The page and the Voice controller: both learn when a take records."""
 
@@ -317,7 +328,8 @@ def test_a_toggle_take_records_until_the_second_press_and_types_the_stripped_tra
     make_rig: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rig = make_rig()
+    ducking = FakeDucking()
+    rig = make_rig(ducking=ducking)
     snapshots: list[tuple[bool, str]] = []
     publish = rig.page.publish_dictation
 
@@ -329,8 +341,10 @@ def test_a_toggle_take_records_until_the_second_press_and_types_the_stripped_tra
 
     rig.cues.done_playback = Future()
     rig.start_take()
+    assert ducking.calls == ["hold"]  # other apps play quieter while the take records
     rig.press()
     wait_until(lambda: "done" in rig.cues.played)
+    assert ducking.calls == ["hold", "release"]
     assert rig.server.transcribing.wait(1)
     assert rig.page.recording == [True]
     assert rig.controller.status()["state"] == "recording"

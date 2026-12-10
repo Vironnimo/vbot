@@ -76,6 +76,7 @@ from desktop.speech.cues import (
     CuePlayer,
 )
 from desktop.speech.destination import SpeechDestination
+from desktop.speech.ducking import AudioDucking
 from desktop.speech.microphone import MicrophoneService
 from desktop.speech.server_client import (
     DEFAULT_WAV_UPLOAD_BUDGET_BYTES,
@@ -197,7 +198,8 @@ class DictationController:
     bound the shortcut's registration. Every public method is thread-safe. The
     shortcut handlers run on the hotkey thread and only flag the running take.
     ``cues`` is the Desktop's shared player (its owner closes it); without one
-    the takes are silent. ``authorization`` signs the speech requests in to the
+    the takes are silent. ``ducking`` lowers other apps while a take records.
+    ``authorization`` signs the speech requests in to the
     server (``desktop.access.ServerAccess``).
     """
 
@@ -210,6 +212,7 @@ class DictationController:
         page: DictationPage,
         wake_phrases: WakePhrases | None = None,
         cues: CuePlayer | None = None,
+        ducking: AudioDucking | None = None,
         inserter: TextInserter | None = None,
         client_factory: SpeechClientFactory | None = None,
         authorization: ServerAuthorization | None = None,
@@ -225,6 +228,7 @@ class DictationController:
         self._page = page
         self._wake_phrases = wake_phrases
         self._cues = cues
+        self._ducking = ducking
         self._inserter_instance = inserter
         self._client_factory = client_factory or functools.partial(
             _create_client, authorization=authorization
@@ -483,7 +487,12 @@ class DictationController:
             try:
                 self._announce_recording(True)
                 try:
-                    self._record(take, transcriber)
+                    release_ducking = self._ducking.hold() if self._ducking else None
+                    try:
+                        self._record(take, transcriber)
+                    finally:
+                        if release_ducking is not None:
+                            release_ducking()
                     self._play_done(take)
                 finally:
                     with self._lock:

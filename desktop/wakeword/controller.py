@@ -55,6 +55,7 @@ from desktop.wakeword.server_client import (
 
 if TYPE_CHECKING:
     from desktop.speech.capture import CaptureStatus
+    from desktop.speech.ducking import AudioDucking
     from desktop.speech.microphone import MicrophoneService, MicrophoneSettings
     from desktop.wakeword.commands import (
         CommandOutcome,
@@ -81,7 +82,8 @@ class VoiceController:
     imports; it runs once, lazily, on a background thread when a real
     listener first starts. ``cues`` is the Desktop's shared player (its owner
     closes it); events with a cue play it, and without a player Voice is
-    silent. ``authorization`` signs the server requests in
+    silent. ``ducking`` lowers other apps while a command records.
+    ``authorization`` signs the server requests in
     (``desktop.access.ServerAccess``). The listener starts with :meth:`start`
     (after the window is shown) and ends with :meth:`close`.
     """
@@ -97,6 +99,7 @@ class VoiceController:
         mock: bool = False,
         stack_available: Callable[[], bool] = lambda: True,
         cues: CuePlayer | None = None,
+        ducking: AudioDucking | None = None,
         catalog: WakewordModelCatalog | None = None,
         runtime: listener.VoiceRuntime | None = None,
         authorization: ServerAuthorization | None = None,
@@ -108,6 +111,7 @@ class VoiceController:
         self._sink = sink
         self._live_requests = live_requests
         self._cues = cues
+        self._ducking = ducking
         self._catalog = catalog if catalog is not None else WakewordModelCatalog(settings_path)
         self._runtime = runtime if runtime is not None else listener.VoiceRuntime()
         self._clock = clock
@@ -144,6 +148,8 @@ class VoiceController:
         self._download_pushed_at = 0.0
         # Runtime state of the current generation (see _reset_runtime_locked).
         self._recording: voice._Recording | None = None
+        # Ends the other apps' ducking for the current command recording.
+        self._release_ducking: Callable[[], None] | None = None
         # While set (a Desktop dictation records), detections are ignored.
         self._wake_phrases_paused = False
         self._commands: dict[str, dict[str, Any]] = {}
@@ -1097,6 +1103,13 @@ class VoiceController:
     def _emit_recording_locked(
         self, kind: str, recording: voice._Recording, *, completed: bool = False
     ) -> None:
+        # Every command recording starts and ends here, so other apps play
+        # quieter exactly while one records.
+        release, self._release_ducking = self._release_ducking, None
+        if release is not None:
+            release()
+        if kind == voice.EVENT_RECORDING_STARTED and self._ducking is not None:
+            self._release_ducking = self._ducking.hold()
         self._emit_locked(
             kind,
             command_id=recording.command_id,

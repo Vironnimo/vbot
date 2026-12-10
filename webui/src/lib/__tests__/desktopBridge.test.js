@@ -35,6 +35,8 @@ import {
   getDesktopLiveHotkey,
   setDesktopLiveHotkey,
   getDesktopMicrophone,
+  getDesktopAudioDucking,
+  setDesktopAudioDucking,
   setDesktopMicrophone,
   getDesktopDictation,
   getDesktopZoom,
@@ -53,6 +55,7 @@ const DISABLED_CAPABILITIES = {
   voiceApi: 0,
   liveHotkey: false,
   microphone: false,
+  audioDucking: false,
   dictation: false,
   zoom: false,
   taskbarBadge: false,
@@ -198,6 +201,7 @@ describe('getDesktopCapabilities', () => {
       voiceApi: 4,
       liveHotkey: 1,
       microphone: true,
+      audioDucking: 1,
       dictation: 1,
       zoom: 1,
       taskbarBadge: 1,
@@ -220,6 +224,7 @@ describe('getDesktopCapabilities', () => {
       voiceApi: 4,
       liveHotkey: true,
       microphone: true,
+      audioDucking: true,
       dictation: true,
       zoom: true,
       taskbarBadge: true,
@@ -393,6 +398,12 @@ describe('Desktop bridge calls', () => {
       [{ device: null }],
       { device: null, echo_cancellation: true },
     ],
+    [
+      'setAudioDucking',
+      setDesktopAudioDucking,
+      [{ level: 0.4 }],
+      { supported: true, enabled: false, level: 0.4 },
+    ],
     ['getDictation', getDesktopDictation, [], DICTATION],
     [
       'setDictation',
@@ -437,9 +448,10 @@ describe('Desktop bridge calls', () => {
     await expect(call()).resolves.toEqual(empty);
   });
 
-  it('reads missing microphone, dictation and zoom fields as their defaults', async () => {
+  it('reads missing microphone, ducking, dictation and zoom fields as their defaults', async () => {
     desktopWindow({
       getMicrophone: () => ({ device: { index: 'two', name: 'Desk mic' } }),
+      getAudioDucking: () => ({ supported: true, level: 0.9 }),
       getDictation: () => ({
         hotkey: { ctrl: 1, key: 'KeyD' },
         mode: 'press',
@@ -453,6 +465,11 @@ describe('Desktop bridge calls', () => {
     await expect(getDesktopMicrophone()).resolves.toEqual({
       device: null,
       echo_cancellation: true,
+    });
+    await expect(getDesktopAudioDucking()).resolves.toEqual({
+      supported: true,
+      enabled: true,
+      level: 0.25,
     });
     await expect(getDesktopDictation()).resolves.toEqual({
       supported: true,

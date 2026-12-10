@@ -99,6 +99,15 @@ export default Object.freeze({
     'Removes speaker output, such as Live voice or read-aloud replies, from the microphone signal before wake phrases are detected and commands are recorded. Desktop dictation records without it, because it would remove your speech while other audio plays.',
   'settings.microphone.echoCancellationHelpAria': 'About echo cancellation',
   'settings.microphone.echoCancellationAria': 'Use echo cancellation',
+  'settings.microphone.ducking': 'Lower other apps while recording',
+  'settings.microphone.duckingHelp':
+    'While a Voice command, a Desktop dictation or the Chat or Terminal microphone in this app records, other apps such as music or videos play quieter, and return to their volume when the recording ends. vBot sounds and Live voice calls are not lowered.',
+  'settings.microphone.duckingHelpAria': 'About lowering other apps',
+  'settings.microphone.duckingAria': 'Lower other apps while recording',
+  'settings.microphone.duckingLevel': 'Other apps while recording',
+  'settings.microphone.duckingLevelDescription':
+    'Share of their own volume other apps keep.',
+  'settings.microphone.duckingLevelValue': '{percent}%',
   'settings.microphone.loadError':
     'The Desktop app did not return the microphone settings.',
   'settings.dictation.enabled': 'Dictation shortcut',

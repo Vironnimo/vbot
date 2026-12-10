@@ -29,6 +29,7 @@ const DISABLED_DESKTOP_CAPABILITIES = Object.freeze({
   contextMenu: false,
   liveHotkey: false,
   microphone: false,
+  audioDucking: false,
   dictation: false,
   zoom: false,
   taskbarBadge: false,
@@ -158,7 +159,8 @@ function callBridge(method, ...args) {
  * Result is cached after the first successful call from a live bridge.
  * Returns disabled capability flags when the bridge is absent, without caching.
  * `voiceApi` is the Desktop Voice bridge version (0 when none is offered);
- * `microphone` offers the shared microphone settings, `dictation` Desktop
+ * `microphone` offers the shared microphone settings, `audioDucking` lowering
+ * other apps while a recording runs, `dictation` Desktop
  * dictation, `zoom` the window zoom, `taskbarBadge` the unread count on the
  * taskbar button; `restart` tells whether the Desktop can restart itself into
  * a new version (false for Desktops from before that protocol).
@@ -181,6 +183,7 @@ export async function getDesktopCapabilities() {
     contextMenu: Boolean(caps?.contextMenu),
     liveHotkey: Boolean(caps?.liveHotkey),
     microphone: Boolean(caps?.microphone),
+    audioDucking: Boolean(caps?.audioDucking),
     dictation: Boolean(caps?.dictation),
     zoom: Boolean(caps?.zoom),
     taskbarBadge: Boolean(caps?.taskbarBadge),
@@ -696,6 +699,56 @@ export async function setDesktopMicrophone(changes) {
   return normalizeMicrophoneSettings(
     await callBridge('setMicrophone', changes),
   );
+}
+
+// -- Audio ducking (capability `audioDucking`) --------------------------------
+
+// The share of their volume other apps keep while a recording runs.
+export const AUDIO_DUCKING_LEVEL_MIN = 0.1;
+export const AUDIO_DUCKING_LEVEL_MAX = 0.5;
+export const AUDIO_DUCKING_LEVEL_DEFAULT = 0.25;
+
+function normalizeAudioDucking(raw) {
+  if (!isPlainObject(raw))
+    throw new Error('The Desktop returned invalid audio ducking settings');
+  const level = Number(raw.level);
+  return {
+    supported: raw.supported === true,
+    enabled: raw.enabled !== false,
+    level:
+      Number.isFinite(level) &&
+      level >= AUDIO_DUCKING_LEVEL_MIN &&
+      level <= AUDIO_DUCKING_LEVEL_MAX
+        ? level
+        : AUDIO_DUCKING_LEVEL_DEFAULT,
+  };
+}
+
+/**
+ * Read whether Desktop recordings lower other apps: `{supported, enabled,
+ * level}`, `level` being the share of their volume (0.1 to 0.5) other apps
+ * keep while a Voice command, a Desktop dictation or this page records.
+ */
+export async function getDesktopAudioDucking() {
+  return normalizeAudioDucking(await callBridge('getAudioDucking'));
+}
+
+/**
+ * Change audio ducking (`enabled` and/or `level`) and resolve the resulting
+ * settings. Rejects with the code `audio_ducking_config_invalid` for a
+ * malformed change.
+ */
+export async function setDesktopAudioDucking(changes) {
+  return normalizeAudioDucking(await callBridge('setAudioDucking', changes));
+}
+
+/**
+ * Tell the Desktop whether this page records from the microphone, so other
+ * apps play quieter meanwhile. The Desktop ends the page's hold itself when
+ * another document loads.
+ */
+export async function setDesktopPageRecording(recording) {
+  await callBridge('setPageRecording', recording === true);
 }
 
 // -- Desktop dictation (capability `dictation`) -------------------------------
