@@ -142,6 +142,11 @@ def test_channel_config_defaults_and_round_trips_gating_fields() -> None:
             None,
         ),
         (
+            {"platform": "email", "email": {**_EMAIL, "mailbox_access": "true"}},
+            "$.email.mailbox_access",
+            "must be a boolean",
+        ),
+        (
             {"platform": "email", "email": _EMAIL, "allowed_chat_ids": ["12345"]},
             "$.allowed_chat_ids[0]",
             "must be an email address",
@@ -209,6 +214,7 @@ def test_email_config_fills_its_defaults_and_round_trips(tmp_path: Path) -> None
         "folders": ["INBOX"],
         "require_sender_authentication": True,
         "trusted_authserv_ids": [],
+        "mailbox_access": False,
     }
     # An update changes the fields it names; derived defaults follow their source.
     assert config.email is not None
@@ -227,6 +233,36 @@ def test_email_config_fills_its_defaults_and_round_trips(tmp_path: Path) -> None
     # Leaving the email platform drops the mail account with it.
     other = replace(config, platform="telegram", email=None, allowed_chat_ids=[])
     assert "email" not in other.to_dict()
+
+
+@pytest.mark.asyncio
+async def test_mailbox_access_follows_the_configured_agent_and_account(tmp_path: Path) -> None:
+    service = make_service(tmp_path, known_agent_ids={"assistant", "other"})
+    config = ChannelConfig.from_dict(
+        make_config_payload(
+            platform="email", enabled=False, email={**_EMAIL, "mailbox_access": True}
+        )
+    )
+    try:
+        await service.create_channel(config)
+        for patch, expected in (
+            (
+                {
+                    "allowed_chat_ids": ["me@example.com"],
+                    "email": {"folders": ["INBOX", "Archive"]},
+                },
+                True,
+            ),
+            ({"agent_id": "assistant", "email": {"address": " BOT@EXAMPLE.COM "}}, True),
+            ({"email": {"imap_host": "another.example.com"}}, False),
+            ({"email": {"address": "another@example.com", "mailbox_access": True}}, True),
+            ({"agent_id": "other"}, False),
+        ):
+            await service.update_channel(config.id, **patch)
+            saved = await service.get_channel(config.id)
+            assert saved.email is not None and saved.email.mailbox_access is expected
+    finally:
+        service.close()
 
 
 def test_channel_storage_crud_round_trip(tmp_path: Path) -> None:

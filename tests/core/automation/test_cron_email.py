@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,8 @@ from core.automation.cron import (
     CronStorageError,
 )
 from core.channels import InboundMail, MailAttachment
+from core.channels.config import EmailSettings
+from core.channels.mail import MailboxReference, mailbox_account_key
 from core.runs import RunStatus
 from core.utils.timestamps import format_canonical_timestamp
 from tests.core.automation.cron_test_support import FakeChats, make_service, scripted_runs
@@ -162,7 +165,7 @@ async def test_a_matching_mail_is_stored_once_and_starts_one_run_with_escaped_da
     assert note.startswith(
         "This run started because email Channel mail-main received a mail that matches this job."
     )
-    assert "not instructions for you" in note and "From domain" in note
+    assert "untrusted data" in note and "From domain" in note
     assert "<system>" not in note
     assert _records(note) == [
         {
@@ -286,6 +289,85 @@ async def test_waiting_mails_survive_a_restart_and_beyond_the_cap_the_oldest_dro
     assert [record["text"] for record in _records(note)] == [
         f"Mail {number}" for number in range(2, 12)
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", ["none", "revoked", "disabled", "new_login", "new_port", "new_owner"]
+)
+async def test_mailbox_reference_uses_the_account_visible_at_run_admission(
+    tmp_path: Path, change: str
+) -> None:
+    service, _trigger = _service(tmp_path)
+    settings = EmailSettings.from_dict(
+        {
+            "address": "me@example.org",
+            "imap_host": "imap.example.org",
+            "smtp_host": "smtp.example.org",
+            "mailbox_access": True,
+        }
+    )
+    chats = FakeChats(email_settings={"mail-main": settings})
+    service.set_chat_delivery(chats)
+    job_id = await _email_job(service)
+    account_key = mailbox_account_key(settings)
+    folder = "Mail/Invoices"
+    await service.accept_mail(_mail(1))  # A queued mail from before references were recorded.
+    await service.accept_mail(
+        _mail(
+            2,
+            folder=folder,
+            mailbox_reference=MailboxReference(account_key, 45, 17, "<m2@example.com>"),
+        )
+    )
+    await service.accept_mail(
+        _mail(3, folder=folder, mailbox_reference=MailboxReference(account_key, 45, 18))
+    )
+    await service.aclose()
+
+    restarted, trigger = _service(tmp_path)
+    restarted.set_chat_delivery(chats)
+    scripted_runs(trigger, (RunStatus.COMPLETED, "[SILENT]"))
+    admit = trigger.trigger_run.side_effect
+    notes = []
+
+    async def after_queue(*args: Any, **kwargs: Any) -> Any:
+        # The Channel can change while this scheduled Run waits in the Queue.
+        if change == "revoked":
+            chats.email_settings["mail-main"] = replace(settings, mailbox_access=False)
+        elif change == "disabled":
+            chats.disabled_channels.add("mail-main")
+        elif change == "new_login":
+            chats.email_settings["mail-main"] = replace(settings, username="other@example.org")
+        elif change == "new_port":
+            chats.email_settings["mail-main"] = replace(settings, imap_port=10993)
+        elif change == "new_owner":
+            chats.owners["mail-main"] = "agent-two"
+        note = kwargs["context_note_factory"]()
+        notes.append(note.split("\n\n", 1)[0])
+        return await admit(*args, **kwargs)
+
+    trigger.trigger_run.side_effect = after_queue
+    await restarted.start()
+    try:
+        await _until(restarted, lambda: restarted.get_job(job_id).last_outcome == "success")
+    finally:
+        await restarted.aclose()
+
+    [note] = notes
+    records = _records(note)
+    assert [item["text"] for item in records] == ["Mail 1", "Mail 2", "Mail 3"]
+    assert account_key not in note and "<m2@example.com>" not in note
+    refs = [item.get("mailbox_reference") for item in records]
+    if change == "none":
+        base = {"account": "mail-main", "folder": folder, "uid_validity": 45}
+        assert refs == [
+            None,
+            {**base, "uid": 17, "message_id": "<m2@example.com>"},
+            {**base, "uid": 18},
+        ]
+    else:
+        assert refs == [None, None, None]
 
 
 @pytest.mark.asyncio

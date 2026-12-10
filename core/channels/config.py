@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -84,6 +86,7 @@ _EMAIL_FIELDS = frozenset(
         "folders",
         "require_sender_authentication",
         "trusted_authserv_ids",
+        "mailbox_access",
     )
 )
 _DEFAULT_IMAP_PORT = 993
@@ -142,6 +145,10 @@ class ChannelNotFoundError(ChannelError):
 
 class ChannelConfigError(ChannelError):
     """Raised when channel config data is invalid."""
+
+
+class ChannelMailboxGrantConflictError(ChannelConfigError):
+    """A reviewed mailbox access precondition no longer holds."""
 
 
 class ChannelPlatformUnavailableError(ChannelConfigError):
@@ -334,10 +341,9 @@ def _validate_email_settings(diagnostics: list[JsonDiagnostic], path: str, value
         add_error(diagnostics, f"{path}.folders", "must be a non-empty list of folder names")
     elif any(any(ord(character) < 32 for character in folder) for folder in folders):
         add_error(diagnostics, f"{path}.folders", "must not contain control characters")
-    if "require_sender_authentication" in value and not isinstance(
-        value["require_sender_authentication"], bool
-    ):
-        add_error(diagnostics, f"{path}.require_sender_authentication", "must be a boolean")
+    for key in ("require_sender_authentication", "mailbox_access"):
+        if key in value and not isinstance(value[key], bool):
+            add_error(diagnostics, f"{path}.{key}", "must be a boolean")
     trusted = value.get("trusted_authserv_ids", [])
     if not isinstance(trusted, list) or not all(
         isinstance(item, str)
@@ -365,6 +371,7 @@ class EmailSettings:
     folders: tuple[str, ...] = _DEFAULT_EMAIL_FOLDERS
     require_sender_authentication: bool = True
     trusted_authserv_ids: tuple[str, ...] = ()
+    mailbox_access: bool = False
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> EmailSettings:
@@ -390,6 +397,7 @@ class EmailSettings:
                     item.strip().lower() for item in payload.get("trusted_authserv_ids", [])
                 )
             ),
+            mailbox_access=payload.get("mailbox_access") is True,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -404,6 +412,7 @@ class EmailSettings:
             "folders": list(self.folders),
             "require_sender_authentication": self.require_sender_authentication,
             "trusted_authserv_ids": list(self.trusted_authserv_ids),
+            "mailbox_access": self.mailbox_access,
         }
 
     def updated(self, changes: Mapping[str, Any]) -> dict[str, Any]:
@@ -481,6 +490,25 @@ class ChannelConfig:
     # The mail account of an email Channel; None for every other platform.
     email: EmailSettings | None = None
     settings: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def mailbox_grant_basis(self) -> str | None:
+        """An opaque comparison value for the current mailbox grant's binding."""
+        email = self.email
+        if email is None:
+            return None
+        account = (
+            self.agent_id,
+            self.token_env_var,
+            email.address,
+            email.username,
+            email.imap_host.lower(),
+            email.imap_port,
+            email.smtp_host.lower(),
+            email.smtp_port,
+            email.smtp_security,
+        )
+        return hashlib.sha256(json.dumps(account).encode("ascii")).hexdigest()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize one channel config to JSON-compatible data."""

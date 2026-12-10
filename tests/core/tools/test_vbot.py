@@ -149,7 +149,7 @@ async def test_vbot_requires_the_app_profile_and_session_grant_and_rechecks_revi
     assert all(call.args[0] == edit["argv"] for call in cli.await_args_list)
     assert [call.kwargs["reviewed_inputs"] for call in cli.await_args_list] == [
         None,
-        {"profile": changed, "files": {}},
+        {"profile": changed, "files": {}, "rights": True},
     ]
     assert approval.await_args.args[2][0].key != first_review.key
 
@@ -174,6 +174,7 @@ async def test_vbot_requires_the_app_profile_and_session_grant_and_rechecks_revi
     assert cli.await_args.kwargs["reviewed_inputs"]["files"] == {
         str(allowed): str(allowed.resolve())
     }
+    assert cli.await_args.kwargs["reviewed_inputs"]["rights"] is False
     approval.assert_not_called()
 
     async def revoke(*_):

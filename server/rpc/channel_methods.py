@@ -16,11 +16,12 @@ from core.channels import (
     managed_channel_token_env_var,
 )
 from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
+from core.channels.himalaya import mailbox_channels
 from core.database import DatabaseError
 from core.secrets import credential_name_key
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
-from server.events import RESOURCE_KIND_CHANNELS, RESOURCE_KIND_DATA_STORE
+from server.events import RESOURCE_KIND_CHANNELS, RESOURCE_KIND_DATA_STORE, RESOURCE_KIND_SKILLS
 from server.rpc._mutations import serialized_mutation
 from server.rpc.agent_refs import _agent_reference_lock
 from server.rpc.dispatcher import RpcMethodHandler
@@ -42,6 +43,13 @@ _LOGGER = get_logger("server.rpc.channels")
 _CHANNEL_WORKERS = BoundedWorkerPool(name="channel-rpc", max_workers=2)
 
 
+def _channel_payload(config: ChannelConfig) -> JsonObject:
+    payload = config.to_dict()
+    if (basis := config.mailbox_grant_basis) is not None:
+        payload["mailbox_grant_basis"] = basis
+    return payload
+
+
 async def _list_channels(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("channel.list"), "channel.list")
 
@@ -52,7 +60,8 @@ async def _list_channels(state: Any, params: JsonObject) -> JsonObject:
             *(_channel_status_facts(channel_service, config) for config in configs)
         )
         channels = [
-            {**config.to_dict(), **facts} for config, facts in zip(configs, status, strict=True)
+            {**_channel_payload(config), **facts}
+            for config, facts in zip(configs, status, strict=True)
         ]
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -108,6 +117,7 @@ async def _create_channel(state: Any, params: JsonObject) -> JsonObject:
             await _restore_channel_tokens(state.runtime, previous)
         raise _map_expected_error(exc) from exc
     publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
+    _publish_mailbox_skill_change(state, None, config)
     if requested:
         # The Secret Store's status is part of the data store status.
         publish_resource_changed(state, RESOURCE_KIND_DATA_STORE)
@@ -117,7 +127,7 @@ async def _create_channel(state: Any, params: JsonObject) -> JsonObject:
         config.platform,
         config.enabled,
     )
-    result = config.to_dict()
+    result = _channel_payload(config)
     if credential_result is not None:
         result["credential"] = credential_result
         result.update(_channel_health(state.runtime.channel_service, config))
@@ -154,6 +164,24 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
         updates["email"] = _channel_email(params)
     if "settings" in params:
         updates["settings"] = _channel_settings(params)
+    options: dict[str, str | bool] = {}
+    if _optional_bool(params, "require_no_mailbox_access", default=False):
+        if updates.get("enabled") is not True:
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST, "params.require_no_mailbox_access requires enabled=true"
+            )
+        options["require_no_mailbox_access"] = True
+    if "mailbox_grant_basis" in params:
+        basis = params["mailbox_grant_basis"]
+        if not isinstance(basis, str) or re.fullmatch(r"[0-9a-f]{64}", basis) is None:
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.mailbox_grant_basis is invalid")
+        email = updates.get("email")
+        if not isinstance(email, dict) or email.get("mailbox_access") is not True:
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST,
+                "params.mailbox_grant_basis requires email.mailbox_access set to true",
+            )
+        options["mailbox_grant_basis"] = basis
 
     try:
         channel_service = state.runtime.channel_service
@@ -161,8 +189,8 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(exc) from exc
     previous_config = await _channel_config_if_available(channel_service, channel_id)
 
-    if "agent_id" in updates or "email" in updates:
-        try:
+    try:
+        if "agent_id" in updates or "email" in updates:
             async with _agent_reference_lock(state):
                 # Cron email admissions use this lock to read the Channel's
                 # owner and current receiving-server trust in one operation.
@@ -170,22 +198,16 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
                     await _CHANNEL_WORKERS.run(
                         _validate_channel_agent_exists, state, updates["agent_id"]
                     )
-                await channel_service.update_channel(channel_id, **updates)
-        except Exception as exc:
-            raise _map_expected_error(exc) from exc
-        publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
-        saved_config = await _saved_channel_config(state, channel_id)
-        _log_channel_update(channel_id, previous_config, saved_config, updates)
-        return saved_config.to_dict()
-
-    try:
-        await channel_service.update_channel(channel_id, **updates)
+                await channel_service.update_channel(channel_id, **options, **updates)
+        else:
+            await channel_service.update_channel(channel_id, **options, **updates)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
     saved_config = await _saved_channel_config(state, channel_id)
+    _publish_mailbox_skill_change(state, previous_config, saved_config)
     _log_channel_update(channel_id, previous_config, saved_config, updates)
-    return saved_config.to_dict()
+    return _channel_payload(saved_config)
 
 
 async def _delete_channel(state: Any, params: JsonObject) -> JsonObject:
@@ -193,10 +215,13 @@ async def _delete_channel(state: Any, params: JsonObject) -> JsonObject:
 
     channel_id = _required_string(params, "id")
     try:
-        await state.runtime.channel_service.delete_channel(channel_id)
+        channel_service = state.runtime.channel_service
+        previous_config = await _channel_config_if_available(channel_service, channel_id)
+        await channel_service.delete_channel(channel_id)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
+    _publish_mailbox_skill_change(state, previous_config, None)
     _LOGGER.info("Channel deleted (channel=%s)", channel_id)
     return {"ok": True}
 
@@ -205,18 +230,23 @@ async def _enable_channel(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("channel.enable"), "channel.enable")
 
     channel_id = _required_string(params, "id")
+    require_no_mailbox_access = _optional_bool(params, "require_no_mailbox_access", default=False)
     try:
         channel_service = state.runtime.channel_service
         previous_config = await channel_service.get_channel(channel_id)
         was_running = bool(channel_service.is_running(channel_id))
-        await channel_service.enable_channel(channel_id)
+        if require_no_mailbox_access:
+            await channel_service.enable_channel(channel_id, require_no_mailbox_access=True)
+        else:
+            await channel_service.enable_channel(channel_id)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
     saved_config = await _saved_channel_config(state, channel_id)
+    _publish_mailbox_skill_change(state, previous_config, saved_config)
     if not previous_config.enabled or not was_running:
         _LOGGER.info("Channel enabled (channel=%s)", channel_id)
-    return saved_config.to_dict()
+    return _channel_payload(saved_config)
 
 
 async def _disable_channel(state: Any, params: JsonObject) -> JsonObject:
@@ -232,9 +262,10 @@ async def _disable_channel(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(exc) from exc
     publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
     saved_config = await _saved_channel_config(state, channel_id)
+    _publish_mailbox_skill_change(state, previous_config, saved_config)
     if previous_config.enabled or was_running:
         _LOGGER.info("Channel disabled (channel=%s)", channel_id)
-    return saved_config.to_dict()
+    return _channel_payload(saved_config)
 
 
 async def _set_channel_token(state: Any, params: JsonObject) -> JsonObject:
@@ -344,7 +375,7 @@ def _log_channel_update(
 async def _channel_config_if_available(
     channel_service: Any, channel_id: str
 ) -> ChannelConfig | None:
-    """Best-effort pre-mutation snapshot used only to suppress no-op audit logs.
+    """Best-effort snapshot for audit logs and mailbox Skill invalidation.
 
     The mutation itself reports a missing or unreadable config.
     """
@@ -352,6 +383,18 @@ async def _channel_config_if_available(
         return cast(ChannelConfig, await channel_service.get_channel(channel_id))
     except ChannelError, DatabaseError:
         return None
+
+
+def _publish_mailbox_skill_change(
+    state: Any, previous: ChannelConfig | None, current: ChannelConfig | None
+) -> None:
+    def mailbox_owner(config: ChannelConfig | None) -> str | None:
+        if config is not None and mailbox_channels((config,), config.agent_id):
+            return config.agent_id
+        return None
+
+    if mailbox_owner(previous) != mailbox_owner(current):
+        publish_resource_changed(state, RESOURCE_KIND_SKILLS)
 
 
 async def _saved_channel_config(state: Any, channel_id: str) -> ChannelConfig:
@@ -369,7 +412,10 @@ async def _channel_status(state: Any, params: JsonObject) -> JsonObject:
     try:
         channel_service = state.runtime.channel_service
         config = await channel_service.get_channel(channel_id)
-        return await _channel_status_facts(channel_service, config)
+        facts = await _channel_status_facts(channel_service, config)
+        if config.email is not None:
+            facts["mailbox_access"] = config.email.mailbox_access
+        return facts
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 

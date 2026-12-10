@@ -69,6 +69,15 @@ def test_app_agent_binds_only_instance_selectors(tmp_path: Path) -> None:
         (["channel", "admin", "grant", "group", "--group", "1", "--user", "2"], True),
         (["channel", "member-tools", "set", "group", "inherit"], True),
         (
+            ["channel", "add", "mail", "--platform", "email", "--agent", "me", "--mailbox-access"],
+            True,
+        ),
+        (["channel", "update", "mail", "--mailbox-access"], True),
+        (["channel", "update", "mail", "--no-mailbox-access"], True),
+        (["channel", "update", "mail", "--enabled", "false"], False),
+        (["channel", "update", "mail", "--agent", "other"], False),
+        (["channel", "disable", "mail"], False),
+        (
             [
                 "config",
                 "patch",
@@ -106,6 +115,38 @@ def test_agent_access_review_follows_the_parsed_operation(
 ) -> None:
     target = resolve_instance(host="127.0.0.1", port=22000, data_dir=tmp_path)
     assert changes_agent_access(parse_args(argv), target) is review
+
+
+@pytest.mark.parametrize("reviewed_rights", [False, True], ids=["file-only", "access-approved"])
+def test_app_agent_resumes_channel_activation_with_its_approved_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rpc: FakeRpc, reviewed_rights: bool
+) -> None:
+    monkeypatch.setenv("VBOT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("VBOT_SERVER_PORT", "22000")
+    monkeypatch.setenv("VBOT_APP_CLI_LISTEN_HOST", "127.0.0.1")
+    monkeypatch.setenv(REVIEWED_INPUTS_ENV, "1")
+    path = tmp_path / "platform.json"
+    path.write_text("{}", encoding="utf-8")
+    frame = {
+        "profile": None,
+        "files": {str(path): str(path.resolve())},
+        "rights": reviewed_rights,
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(frame) + "\n"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["vbot", "channel", "update", "mail", "--enabled", "true", "--settings-file", str(path)],
+    )
+    rpc.reply("channel.update", {"id": "mail"})
+
+    assert main() == 0
+    assert rpc.params("channel.update") == {
+        "id": "mail",
+        "enabled": True,
+        "settings": {},
+        **({} if reviewed_rights else {"require_no_mailbox_access": True}),
+    }
 
 
 def test_app_agent_requires_profile_contents_in_approval(
@@ -433,6 +474,43 @@ def test_shell_cli_reviews_and_writes_the_same_profile_input(
     }
 
 
+@pytest.mark.parametrize(
+    ("argv", "method", "details"),
+    [
+        (["enable", "main"], "channel.enable", {}),
+        (["update", "main", "--enabled", "true"], "channel.update", {"enabled": True}),
+    ],
+)
+@pytest.mark.parametrize("mailbox_access", [None, True], ids=["no-mailbox-grant", "mailbox-grant"])
+def test_shell_cli_reviews_only_channel_activation_with_a_mailbox_grant(
+    restricted_cli,
+    rpc: FakeRpc,
+    argv: list[str],
+    method: str,
+    details: dict[str, bool],
+    mailbox_access: bool | None,
+) -> None:
+    rpc.reply("permissions.review_cli", {"files": {}})
+    rpc.reply(
+        "channel.status", {} if mailbox_access is None else {"mailbox_access": mailbox_access}
+    )
+    if mailbox_access:
+        rpc.fail("permissions.review_cli", "permission_denied", "The change was declined.")
+    else:
+        rpc.reply(method, {"id": "main"})
+
+    assert (restricted_cli("channel", *argv) != 0) is bool(mailbox_access)
+    assert rpc.methods == [
+        "permissions.review_cli",
+        "channel.status",
+        "permissions.review_cli" if mailbox_access else method,
+    ]
+    if mailbox_access:
+        assert rpc.calls[-1][1]["rights"] is True
+    else:
+        assert rpc.params(method) == {"id": "main", "require_no_mailbox_access": True, **details}
+
+
 @pytest.mark.parametrize("approved", [True, False])
 def test_shell_cli_reviews_the_actual_stdin_before_a_shared_permissions_change(
     restricted_cli, monkeypatch: pytest.MonkeyPatch, rpc: FakeRpc, approved: bool
@@ -554,6 +632,10 @@ def test_shell_cli_reviews_remote_skill_source_before_install(
         (["config-backup", "restore", "copy", "--file", "settings.json", "--yes"], True),
         (["config-backup", "restore", "copy", "--file", r"agents\me\agent.json", "--yes"], True),
         (["config-backup", "restore", "copy", "--file", "projects/x/project.json", "--yes"], True),
+        (
+            ["config-backup", "restore", "copy", "--file", "channels/mail/channel.json", "--yes"],
+            True,
+        ),
         (["config-backup", "restore", "copy", "--file", "calendar/events.json", "--yes"], False),
     ],
 )

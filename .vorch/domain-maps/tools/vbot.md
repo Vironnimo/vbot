@@ -8,6 +8,8 @@ When the App Agent's Run is restricted, the bound CLI parses the command before 
 
 The command contract and the reference files that teach it belong to `../cli.md`. `tests/core/tools/test_vbot.py` and `tests/cli/test_app_agent.py` cover dispatch, review, argument classification, output and the update handoff.
 
+Setting or clearing a Channel's full mailbox grant, enabling a Channel that has one, and restoring Channel configuration documents use the same access-change review. When the preflight finds no grant, activation requires that the saved result still has no grant (`channels/config-lifecycle.md`). A file approval alone retains this precondition when the CLI is resumed.
+
 ## Agent-facing text
 
 | Wording | Reason |
@@ -17,6 +19,7 @@ The command contract and the reference files that teach it belong to `../cli.md`
 | `Text for commands that read standard input.` | Supports commands whose input is a document or a multiline value (F2). |
 | `The vbot Tool is available only to the App Agent.` / `The vbot Tool is unavailable to this Agent.` | Identifies a non-owner or a Tool policy that refuses the call, also after waiting for approval (F5). |
 | `This command changes Agent access.` / `The access change was not approved.` | Identifies the user's decision and the outcome of a refusal (F4). |
+| `The Channel now has a mailbox access grant. Run the command again to request approval.` | Explains an activation blocked by a grant saved after the CLI preflight and guides a fresh review (F4). |
 | `No documents were read. The reviewed file paths could not be confirmed. Submit the command again.` | The live schema or resolved paths changed before the files could be opened, so the Agent needs a fresh review (F4). |
 | `No command ran. Try again once the local vBot server is listening.` | Names the unavailable runtime dependency before a command can start (F5). |
 | `vbot exited with code …` followed by CLI output | Preserves the command owner's diagnosis. With no diagnostic, `Check the current state before retrying.` avoids replaying an uncertain change (F4). |

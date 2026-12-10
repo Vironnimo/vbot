@@ -1254,7 +1254,7 @@ Send a DM or channel message to discover its ID through denied chats. Allowlist 
 
 ### Email
 
-An email Channel reads one mail account over IMAP and answers over SMTP. vBot never marks, moves or deletes mails: it opens folders read-only and remembers per folder which mails it has handled. On its first connection it starts with the mails that arrive from then on; an older backlog is not read.
+An email Channel reads one mail account over IMAP and answers over SMTP. The listener opens folders read-only, remembers which mails it has handled in each folder, and starts with mail received after its first connection.
 
 The Channel's token is the account password. Most providers require an **app password** for IMAP/SMTP access:
 
@@ -1270,11 +1270,17 @@ vbot channel status mail-main
 vbot channel update mail-main --email-folder INBOX Invoices
 ```
 
-The SMTP security defaults to SSL on port 465 and STARTTLS on other ports (`--smtp-security`); the login name defaults to the address (`--email-username`). On `update`, the email flags change only the fields they name.
+The SMTP security defaults to SSL on port 465 and STARTTLS on other ports (`--smtp-security`); the login name defaults to the address (`--email-username`).
+
+To let the Channel's Agent read, send, and organize mail in that account with the bundled Himalaya Skill, enable full mailbox access in the Email Channel settings or run `vbot channel update <channel-id> --mailbox-access`. Access is off by default and available while the Channel is enabled. Allowed senders govern automatic replies separately from full mailbox access. To revoke the grant, use `--no-mailbox-access`. Changing the owning Agent, mailbox address, login, server connection settings, or credential reference clears the grant unless you explicitly enable it for the updated account.
+
+Full access includes sending to any address, deleting mail and managing folders, even outside the watched folders. Grant it only to a trusted Agent. The `himalaya` Skill uses the local Shell Tool and the Channel's existing login. A shell command that requests this access receives the passwords of **all** mailboxes granted to that Agent for the life of the command. Revoking the grant stops new requests through this integration. It cannot recall credentials already issued or remove access granted separately, including through other Skills or the shell environment. No separate Himalaya setup is needed.
+
+For an existing setup, replace email instructions that call `channel_send` with a request to use the `himalaya` Skill and grant access on the relevant Channel. Ordinary conversation replies and email-triggered Automations continue without mailbox access. With access, an Automation run by the same Agent can also find the original message and download attachments.
 
 Replace the example account, hosts and trusted authentication-server names with your own. Configure `--trusted-authserv-id` with the `Authentication-Results` names confirmed by your receiving server's administrator; the server must strip forged headers claiming those names. Never copy trusted names from an untrusted mail. An empty list authenticates no sender, including for existing Channels; Settings exposes the same list as Trusted authentication servers.
 
-Allowed chats are sender addresses. Each allowed sender gets its own conversation; a reply threads under the mail it answers. vBot answers a mail only when a trusted receiving server verified the sender's domain (DKIM or DMARC); this verifies the domain, not the individual mailbox's identity. An allowed sender whose mail was not verified appears among the denied chats. If your server does not verify senders, `--require-sender-authentication false` turns the check off. Mails from other senders, automatic replies, bounces and mailing-list mails start no conversation; Cron jobs with an email trigger can act on them. The Agent can write to any address with `channel_send`. A body starting with a Command such as `/new` executes that Command.
+Allowed chats are sender addresses. Each allowed sender gets its own conversation; a reply threads under the mail it answers. vBot answers a mail only when a trusted receiving server verified the sender's domain (DKIM or DMARC); this verifies the domain, not the individual mailbox's identity. An allowed sender whose mail was not verified appears among the denied chats. If your server does not verify senders, `--require-sender-authentication false` turns the check off. Mails from other senders, automatic replies, bounces and mailing-list mails start no conversation; Cron jobs with an email trigger can act on them. A body starting with a Command such as `/new` executes that Command.
 
 ### Initial integration coverage
 
@@ -1545,12 +1551,13 @@ retained for recovery.
 
 A development checkout is a Git clone of this repository, not an installation.
 It runs on Python 3.14, the version the packages bundle; vBot supports no other.
-Install the development dependencies, ripgrep for Agent shells and the Chat file picker,
+Install the development dependencies, the bundled ripgrep and Himalaya executables,
 and the WebUI packages:
 
 ```bash
 pip install -e ".[dev]"
 python -m cli.search_runtime
+python -m cli.himalaya_runtime
 cd webui
 npm ci
 cd ..

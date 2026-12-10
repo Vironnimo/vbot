@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from core.agents import APP_CHAT_PROFILES
+from core.channels.config import ChannelConfig, EmailSettings
+from core.channels.storage import ChannelStorage
 from core.permissions import PermissionBoundary
 from core.runtime.runtime import Runtime
 from core.skills.policy import SkillPackageRef
@@ -69,9 +72,8 @@ def test_identity_skills_layer_the_owners_private_home_over_the_global_pool(
     data_dir = runtime.storage.data_dir
     assert runtime.agent_skills_dir("main") == data_dir / "agents" / "main" / "skills"
     runtime.agents.create("two", "Two")
-    # Without a private home, the identity path is the global registry itself.
-    assert runtime.skills_for(None) is runtime.skills
-    assert runtime.skills_for(None, "two") is runtime.skills
+    global_names = _names(runtime.skills_for(None))
+    assert _names(runtime.skills_for(None, "two")) == global_names
 
     write_agent_skill(data_dir, "main", "my-private", "An agent-only playbook.")
     # A home under ``agents/<id>/`` that belongs to no stored identity Agent is
@@ -87,8 +89,7 @@ def test_identity_skills_layer_the_owners_private_home_over_the_global_pool(
     assert [skill.name for skill in registry.filter_allowed([])] == ["my-private"]
     assert "my-private" not in _names(runtime.skills)
     assert "my-private" not in _names(runtime.skills_for(None, "two"))
-    assert runtime.skills_for(None, "ghost") is runtime.skills
-    assert "ghost-skill" not in _names(runtime.skills_for(None, "ghost"))
+    assert _names(runtime.skills_for(None, "ghost")) == global_names
 
     profile = APP_CHAT_PROFILES["app"]
     write_agent_skill(data_dir, profile.agent_id, "unselected", "Outside the app profile.")
@@ -110,9 +111,9 @@ def test_project_skills_layer_between_the_agent_and_the_bundled_pool(
     write_agent_skill(data_dir, "main", "shared", "Agent version.")
 
     project_registry = runtime.skills_for(project.project_id)
-    # The project's own Skills plus the entire bundled pool; the project wins a
+    # The project's own Skills plus the ordinary global pool; the project wins a
     # name collision with a bundled Skill.
-    assert _names(runtime.skills) | {"proj-skill", "shared"} == _names(project_registry)
+    assert _names(runtime.skills_for(None)) | {"proj-skill", "shared"} == _names(project_registry)
     assert project_registry.get(overridden).description == "Project override of a bundled skill."
     assert project_registry.get("shared").description == "Project version."
     assert runtime.project_skill_names(project.project_id) == frozenset(
@@ -223,16 +224,87 @@ def test_agent_exclusions_narrow_its_allowlist_and_own_skills_but_never_project_
     assert {"alpha", "two-private"}.isdisjoint(granted("p", "two"))
 
     # An Agent without private Skills still gets its exclusions applied.
-    assert runtime.skills_for(None, "three") is runtime.skills
+    assert _names(runtime.skills_for(None, "three")) == _names(runtime.skills_for(None))
     runtime.agents.update("three", excluded_skills=["beta"])
     assert "beta" not in granted(None, "three")
     assert "alpha" in granted(None, "three")
 
     runtime.agents.update("three", excluded_skills=[])
-    assert runtime.skills_for(None, "three") is runtime.skills
+    assert _names(runtime.skills_for(None, "three")) == _names(runtime.skills_for(None))
     runtime.agents.update("two", excluded_skills=[])
     assert {"alpha", "two-private", "project-playbook"} <= granted(None, "two")
     assert {"alpha", "two-private"} <= granted("p", "two")
+
+
+def test_bundled_mailbox_skill_follows_the_enabled_channel_in_held_registries(
+    runtime: Runtime, tmp_path: Path
+) -> None:
+    name = "himalaya"
+    bundled = SkillPackageRef("bundled", name)
+    assert runtime.skills.get(name).package_ref == bundled
+    runtime.agents.create("two", "Two")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    project = runtime.projects.create("p", "P", repo)
+    main_registries = (
+        runtime.skills_for(None, "main"),
+        runtime.skills_for(project.project_id, "main"),
+    )
+    other_registries = (
+        runtime.skills_for(None),
+        runtime.skills_for(None, "two"),
+        runtime.skills_for(project.project_id),
+        runtime.skills_for(project.project_id, "two"),
+    )
+    email = EmailSettings(
+        address="mail@example.invalid",
+        username="mail@example.invalid",
+        imap_host="example.invalid",
+        smtp_host="example.invalid",
+        smtp_security="ssl",
+    )
+    original = ChannelConfig(
+        id="mail", platform="email", agent_id="main", email=email, token_env_var="MAIL_TEST_TOKEN"
+    )
+    enabled = replace(original, email=replace(email, mailbox_access=True))
+    storage = ChannelStorage(runtime.storage.data_dir)
+
+    def publish(config: ChannelConfig) -> None:
+        storage.save(config)
+        asyncio.run(runtime.channel_service.list_channels_async())
+
+    def assert_hidden(*registries: SkillRegistry) -> None:
+        for registry in registries:
+            assert name not in _names(registry)
+            assert not registry.is_allowed(name, ["*"])
+            with pytest.raises(KeyError):
+                registry.get(name)
+
+    publish(original)
+    assert_hidden(*main_registries, *other_registries)
+    publish(replace(enabled, enabled=False))
+    assert_hidden(*main_registries)
+    publish(enabled)
+    for registry in main_registries:
+        assert registry.get(name).package_ref == bundled
+        assert not registry.availability_for(name).optional_missing
+        assert name in {skill.name for skill in registry.filter_allowed(["*"])}
+        assert not registry.is_allowed(name, [])
+        assert not registry.restricted_to([]).is_allowed(name, ["*"])
+    result = dispatch_tool(runtime, "skill", tmp_path, {"name": name}, agent_id="main")
+    assert result["data"]["status"] == "loaded"
+    assert_hidden(*other_registries)
+    publish(replace(enabled, agent_id="two"))
+    assert_hidden(*main_registries)
+    assert runtime.skills_for(None, "two").get(name).package_ref == bundled
+    result = dispatch_tool(runtime, "skill", tmp_path, {"name": name}, agent_id="main")
+    assert result["error"]["code"] == "skill_not_found"
+
+    write_project_skill(repo, name, "Project mailbox playbook.")
+    runtime.reload_skills()
+    project_registry = runtime.skills_for(project.project_id)
+    assert project_registry.get(name).package_ref != bundled
+    assert project_registry.is_allowed(name, ["*"])
 
 
 @pytest.mark.parametrize("discovery", ["context", "inventory"])

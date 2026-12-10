@@ -30,6 +30,7 @@ With `--json`, Connection and credential commands publish the selected target an
 
 ## Channel area
 
+- Email `--mailbox-access` and `--no-mailbox-access` send an explicit nested grant on add or update. List and status report the saved opt-in independently of the Channel's enabled state. The owning Channel service resets the grant on a change to its account binding unless explicitly set in the same update (`channels/config-lifecycle.md`).
 - `channel access <id>` lists saved group ids and the Channel's member Tool default; `--group` reads the group's participants, roles, effective member Tools and inheritance. `channel member-tools set <id> <mode>` changes one scope through `channel.member_tools.set`. Restricted Runs use the existing access-change review for Channel role, identity and member Tool changes.
 
 - `--platform` accepts ids from the live catalog printed by `channel list`, including Extension platforms; `--settings-file` on add/update reads a JSON object and replaces the complete platform settings object; `--response-mode`/`--observe-unaddressed` expose the Channels-owned group-gating policy. `channel identity/access/grant-admin/revoke-admin` manage the Channel account identity and saved group roles (additive, idempotent mutations). `channel status` prints enabled/running/failed plus failure reason and denied inbound chats with an allowlist suggestion. Group-policy semantics live in `channels/groups.md`.

@@ -21,7 +21,7 @@ from core.archive import (
     ArchiveRestoreConflictError,
     RestoreProblem,
 )
-from core.channels import ChannelConfigError, ChannelNotFoundError
+from core.channels import ChannelConfigError, ChannelMailboxGrantConflictError, ChannelNotFoundError
 from core.chat import ChatError, ChatSessionError
 from core.chat.errors import QueueItemSteeringError
 from core.computers import ComputerError
@@ -73,6 +73,7 @@ from server.rpc.errors import (
     RPC_ERROR_CANCELLED,
     RPC_ERROR_CHANNEL_ALREADY_EXISTS,
     RPC_ERROR_CHANNEL_CONFIG,
+    RPC_ERROR_CHANNEL_MAILBOX_GRANT_CONFLICT,
     RPC_ERROR_CHANNEL_NOT_FOUND,
     RPC_ERROR_DOMAIN,
     RPC_ERROR_INPUT_CONFLICT,
@@ -166,6 +167,8 @@ def _map_expected_error(error: Exception) -> RpcError:
         )
     if isinstance(error, ChannelNotFoundError):
         return RpcError(RPC_ERROR_CHANNEL_NOT_FOUND, str(error))
+    if isinstance(error, ChannelMailboxGrantConflictError):
+        return RpcError(RPC_ERROR_CHANNEL_MAILBOX_GRANT_CONFLICT, str(error))
     if isinstance(error, ChannelConfigError):
         message = str(error)
         if message.startswith("Channel already exists"):

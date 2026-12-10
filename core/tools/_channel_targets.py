@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from email.utils import parseaddr
 from typing import TYPE_CHECKING
 
 from core.channels import (
@@ -12,6 +14,7 @@ from core.channels import (
     ChecklistItem,
 )
 from core.channels.adapter import FileData, bound_whatsapp_target
+from core.channels.config import normalize_email_address
 from core.extensions import InteractionButton
 from core.sessions import SessionAddress, SessionNotFoundError
 from core.tools._channel_send_arguments import (
@@ -39,6 +42,10 @@ if TYPE_CHECKING:
 
 _LISTED_CHATS = 10
 _SEND_FIELDS = ("message", "file_paths", "buttons", "checklist", "done_label")
+_EMAIL_SEND_REFUSAL = (
+    f"{REFUSAL_PREFIX}Nothing was sent. For mailbox actions, use the himalaya Skill "
+    "if it is available to you."
+)
 
 
 class ChannelSendRefusedError(ToolContractError):
@@ -64,7 +71,6 @@ _PLATFORM_NAMES = {
     "slack": "Slack",
     "mattermost": "Mattermost",
     "whatsapp": "WhatsApp",
-    "email": "Email",
 }
 
 
@@ -72,37 +78,49 @@ def _platform_name(platform: str) -> str:
     return _PLATFORM_NAMES.get(platform, platform.title())
 
 
-def _owned_channels(channel_service: ChannelService, agent_id: str) -> list[ChannelConfig]:
+def _owned_messenger_channels(
+    configs: Sequence[ChannelConfig], agent_id: str
+) -> list[ChannelConfig]:
     return sorted(
         (
             config
-            for config in channel_service.list_channels()
-            if config.enabled and config.agent_id == agent_id
+            for config in configs
+            if config.enabled and config.agent_id == agent_id and config.platform != "email"
         ),
         key=lambda config: (config.platform, config.id),
     )
 
 
 def _resolve_channel(
-    channel_service: ChannelService, agent_id: str, arguments: JsonObject
+    channel_service: ChannelService, context: ToolContext, arguments: JsonObject
 ) -> tuple[ChannelConfig, str | None, str | None]:
-    """Return the Channel a call names, with the chat and thread a ``target`` carries."""
-    owned = _owned_channels(channel_service, agent_id)
+    """Return the messenger Channel, with the chat and thread a ``target`` carries."""
+    configs = channel_service.list_channels()
+    owned = _owned_messenger_channels(configs, context.agent_id)
+    owned_ids = {config.id for config in owned}
+    email_ids = {
+        config.id
+        for config in configs
+        if config.agent_id == context.agent_id and config.platform == "email"
+    }
     chat: str | None = None
     thread: str | None = None
     references: list[str] = []
     target = arguments.get(TARGET_FIELD)
     if isinstance(target, str):
+        _refuse_email_channel(target.split(":", 1)[0].strip(), owned_ids, email_ids)
         prefix, chat, thread = _split_target(target, owned, arguments)
         if prefix is not None:
             references.append(prefix)
     reference = arguments.get(CHANNEL_FIELD)
     if isinstance(reference, str):
+        _refuse_email_channel(reference, owned_ids, email_ids)
         references.append(reference)
     resolved: list[ChannelConfig] = []
     explicit = arguments.get("channel_id")
     if isinstance(explicit, str):
-        resolved.append(_owned_channel(owned, explicit, arguments, agent_id))
+        _refuse_email_channel(explicit, owned_ids, email_ids)
+        resolved.append(_owned_channel(owned, explicit, arguments, context.agent_id))
     resolved.extend(_channel_by_reference(owned, item, arguments) for item in references)
     distinct = list({config.id: config for config in resolved}.values())
     if len(distinct) > 1:
@@ -114,10 +132,19 @@ def _resolve_channel(
         )
     if distinct:
         return distinct[0], chat, thread
+    if _is_email_target(chat) or _is_email_target(arguments.get("platform_target")):
+        raise ChannelSendRefusedError(_EMAIL_SEND_REFUSAL)
+    if context.reply_surface is not None and context.reply_surface.platform == "email":
+        raise ChannelSendRefusedError(
+            f"{_EMAIL_SEND_REFUSAL} To send to a messenger Channel from an email conversation, "
+            "give its channel_id."
+        )
     if len(owned) == 1:
         return owned[0], chat, thread
     if not owned:
-        raise ChannelNotFoundError(f"Agent {agent_id} has no enabled Channel to send through.")
+        raise ChannelNotFoundError(
+            f"Agent {context.agent_id} has no enabled Channel to send through."
+        )
     raise ChannelSendRefusedError(
         choice(
             'it needs "channel_id"; you have several Channels:',
@@ -153,6 +180,19 @@ def _split_target(
             )
         )
     return head, parts[1], parts[2] if len(parts) == 3 and parts[2] else None
+
+
+def _refuse_email_channel(reference: str, owned_ids: set[str], email_ids: set[str]) -> None:
+    if reference in email_ids or (spelling(reference) == "email" and reference not in owned_ids):
+        raise ChannelSendRefusedError(_EMAIL_SEND_REFUSAL)
+
+
+def _is_email_target(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    if value.lstrip().lower().startswith("mailto:"):
+        return True
+    return "@" in value and normalize_email_address(parseaddr(value)[1]) is not None
 
 
 def _owned_channel(
@@ -259,8 +299,8 @@ async def _list_targets(
             f"has {', '.join(sends)}. To send, leave action out: "
             f"{render_call(_canonical(arguments))}"
         )
-    owned = _owned_channels(channel_service, context.agent_id)
-    metadata = await _route_metadata(chat_sessions, context)
+    owned = _owned_messenger_channels(channel_service.list_channels(), context.agent_id)
+    metadata = await _route_metadata(chat_sessions, context) if owned else {}
     blocks: list[str] = []
     for config in owned:
         lines = [f"{config.id} ({_platform_name(config.platform)})"]
@@ -350,7 +390,12 @@ async def _route_metadata(chat_sessions: ChatSessionManager, context: ToolContex
 
 def _send_target_from_run(context: ToolContext, channel_id: str) -> tuple[str, str | None] | None:
     surface = context.reply_surface
-    if surface is None or surface.channel_id != channel_id or surface.platform_target is None:
+    if (
+        surface is None
+        or surface.platform == "email"
+        or surface.channel_id != channel_id
+        or surface.platform_target is None
+    ):
         return None
     return surface.platform_target, surface.thread_id
 
@@ -382,7 +427,7 @@ def _send_target_from_session_metadata(
     if not isinstance(last_reply_target, dict):
         return None
 
-    if last_reply_target.get("channel_id") != channel_id:
+    if metadata.get("platform") == "email" or last_reply_target.get("channel_id") != channel_id:
         return None
 
     metadata_platform_target = last_reply_target.get("platform_target")

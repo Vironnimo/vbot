@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, call
@@ -18,10 +20,12 @@ from core.channels import ChannelConfig, ChannelConfigError, ChannelNotFoundErro
 from core.channels.config import EmailSettings
 from server.events import ServerEventBus
 from server.rpc import secret_methods
+from tests.core.channels.channels_test_support import make_service
 from tests.server.rpc_test_support import resource_changes, rpc_error, rpc_result
 
 JsonObject = dict[str, Any]
 _CHANNELS_CHANGED = {"kind": "channels"}
+_SKILLS_CHANGED = {"kind": "skills"}
 #: A credential write changes the Secret Store's part of the data store status.
 _DATA_STORE_CHANGED = {"kind": "data_store"}
 _TOKEN_KEY = "TELEGRAM_BOT_TOKEN_TG_ASSISTANT"
@@ -197,14 +201,14 @@ async def test_channel_list_returns_serialized_channels() -> None:
                 "platform": "email",
                 "token_env_var": "MAIL_KEY",
                 "allowed_chat_ids": ["Me@Example.com"],
-                "email": _EMAIL,
+                "email": {**_EMAIL, "mailbox_access": True},
             },
             _channel_config(
                 channel_id="mail",
                 platform="email",
                 token_env_var="MAIL_KEY",
                 allowed_chat_ids=["me@example.com"],
-                email=EmailSettings.from_dict(_EMAIL),
+                email=EmailSettings.from_dict({**_EMAIL, "mailbox_access": True}),
             ),
         ),
         (
@@ -234,9 +238,21 @@ async def test_channel_create_saves_the_config(params: JsonObject, expected: Cha
     [created] = service.create_channel.call_args.args
     assert isinstance(created, ChannelConfig)
     assert created.to_dict() == expected.to_dict()
-    assert result == expected.to_dict()
+    assert result == {
+        **expected.to_dict(),
+        **(
+            {"mailbox_grant_basis": expected.mailbox_grant_basis}
+            if expected.email is not None
+            else {}
+        ),
+    }
     state.runtime.agents.get.assert_called_once_with("assistant")
-    assert resource_changes(state) == [_CHANNELS_CHANGED]
+    events = (
+        [_CHANNELS_CHANGED, _SKILLS_CHANGED]
+        if expected.platform == "email"
+        else [_CHANNELS_CHANGED]
+    )
+    assert resource_changes(state) == events
 
 
 @pytest.mark.asyncio
@@ -380,6 +396,122 @@ async def test_channel_update_saves_normalized_fields(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+async def test_mailbox_grant_basis_follows_the_saved_account(tmp_path: Path) -> None:
+    service = make_service(tmp_path, known_agent_ids={"assistant", "other"})
+    state = _state()
+    state.runtime.channel_service = service
+    config = _channel_config(
+        channel_id="mail", enabled=False, platform="email", email=EmailSettings.from_dict(_EMAIL)
+    )
+    try:
+        await service.create_channel(config)
+        [shown] = (await rpc_result(state, "channel.list"))["channels"]
+        basis = shown["mailbox_grant_basis"]
+        assert len(basis) == 64 and "mailbox_grant_basis" not in config.to_dict()
+
+        await service.update_channel("mail", agent_id="other")
+        error = await rpc_error(
+            state,
+            "channel.update",
+            id="mail",
+            email={"mailbox_access": True},
+            mailbox_grant_basis=basis,
+        )
+        assert error["code"] == "channel_mailbox_grant_conflict"
+        assert resource_changes(state) == []
+        [shown] = (await rpc_result(state, "channel.list"))["channels"]
+        assert shown["email"]["mailbox_access"] is False
+        assert shown["mailbox_grant_basis"] != basis
+
+        await service.update_channel("mail", email={"folders": ["INBOX", "Archive"]})
+        updated = await rpc_result(
+            state,
+            "channel.update",
+            id="mail",
+            email={"mailbox_access": True},
+            mailbox_grant_basis=shown["mailbox_grant_basis"],
+        )
+        assert updated["email"]["mailbox_access"] is True
+        assert updated["mailbox_grant_basis"] == shown["mailbox_grant_basis"]
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("basis", "patch"),
+    [
+        ("invalid", {"email": {"mailbox_access": True}}),
+        ("a" * 64, {"email": {"mailbox_access": False}}),
+        ("a" * 64, {"allowed_chat_ids": ["me@example.com"]}),
+    ],
+)
+async def test_mailbox_grant_basis_requires_positive_grant(basis: str, patch: JsonObject) -> None:
+    service = _channel_service()
+    state = _state(service)
+
+    error = await rpc_error(state, "channel.update", id="mail", mailbox_grant_basis=basis, **patch)
+
+    assert error["code"] == "invalid_request"
+    service.update_channel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+@pytest.mark.parametrize(
+    ("method", "patch"),
+    [("channel.enable", {}), ("channel.update", {"enabled": True})],
+)
+async def test_unreviewed_channel_activation_refuses_a_concurrent_mailbox_grant(
+    tmp_path: Path, method: str, patch: JsonObject
+) -> None:
+    service = make_service(tmp_path)
+    state = _state()
+    state.runtime.channel_service = service
+    config = _channel_config(
+        channel_id="mail", enabled=False, platform="email", email=EmailSettings.from_dict(_EMAIL)
+    )
+    try:
+        await service.create_channel(config)
+        preflight = await rpc_result(state, "channel.status", id="mail")
+        assert preflight["mailbox_access"] is False
+        await service.update_channel("mail", email={"mailbox_access": True})
+
+        error = await rpc_error(state, method, id="mail", require_no_mailbox_access=True, **patch)
+
+        assert error["code"] == "channel_mailbox_grant_conflict"
+        saved = await service.get_channel("mail")
+        assert saved.enabled is False
+        assert saved.email is not None and saved.email.mailbox_access is True
+        assert resource_changes(state) == []
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("was_granted", "grant", "skills_changed"),
+    [(False, True, True), (True, False, True), (True, True, False)],
+    ids=["grant", "revoke", "unchanged"],
+)
+async def test_channel_update_refreshes_skills_when_mailbox_access_changes(
+    was_granted: bool, grant: bool, skills_changed: bool
+) -> None:
+    email = EmailSettings.from_dict({**_EMAIL, "mailbox_access": was_granted})
+    before = _channel_config(platform="email", email=email)
+    after = replace(before, email=replace(email, mailbox_access=grant))
+    service = _channel_service(before)
+    service.get_channel.side_effect = [before, after]
+    state = _state(service)
+
+    await rpc_result(state, "channel.update", id=before.id, email={"mailbox_access": grant})
+
+    events = [_CHANNELS_CHANGED, _SKILLS_CHANGED] if skills_changed else [_CHANNELS_CHANGED]
+    assert resource_changes(state) == events
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "service_method"),
     [
@@ -388,15 +520,31 @@ async def test_channel_update_saves_normalized_fields(
         ("channel.disable", "disable_channel"),
     ],
 )
-async def test_channel_lifecycle_methods_call_service(method: str, service_method: str) -> None:
-    config = _channel_config(enabled=method != "channel.disable")
-    state = _state(_channel_service(config))
+@pytest.mark.parametrize("mailbox_access", [False, True], ids=["telegram", "mailbox"])
+async def test_channel_lifecycle_methods_call_service(
+    method: str, service_method: str, mailbox_access: bool
+) -> None:
+    email = EmailSettings.from_dict({**_EMAIL, "mailbox_access": True}) if mailbox_access else None
+    before = _channel_config(
+        enabled=method != "channel.enable", platform="email" if email else "telegram", email=email
+    )
+    config = replace(before, enabled=method != "channel.disable")
+    service = _channel_service(before)
+    service.get_channel.side_effect = [before, config]
+    state = _state(service)
 
     result = await rpc_result(state, method, id="tg-assistant")
 
-    assert result == ({"ok": True} if method == "channel.delete" else config.to_dict())
+    if method == "channel.delete":
+        assert result == {"ok": True}
+    else:
+        expected = config.to_dict()
+        if mailbox_access:
+            expected["mailbox_grant_basis"] = config.mailbox_grant_basis
+        assert result == expected
     getattr(state.runtime.channel_service, service_method).assert_called_once_with("tg-assistant")
-    assert resource_changes(state) == [_CHANNELS_CHANGED]
+    events = [_CHANNELS_CHANGED, _SKILLS_CHANGED] if mailbox_access else [_CHANNELS_CHANGED]
+    assert resource_changes(state) == events
 
 
 # ---------------------------------------------------------------------------
@@ -570,7 +718,7 @@ _DENIED_CHAT = DeniedChatFacts(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("running", "failure_reason", "denied", "denied_chats"),
+    ("running", "failure_reason", "denied", "denied_chats", "mailbox_access"),
     [
         (
             True,
@@ -585,18 +733,30 @@ _DENIED_CHAT = DeniedChatFacts(
                     "count": 3,
                 }
             ],
+            None,
         ),
-        (False, "Unknown agent_id: missing-agent", [], []),
+        (False, "Unknown agent_id: missing-agent", [], [], None),
+        (True, None, [], [], True),
     ],
-    ids=["running-with-denied-chats", "failed"],
+    ids=["running-with-denied-chats", "failed", "email-with-mailbox-access"],
 )
 async def test_channel_status_reports_health_and_denied_chats(
     running: bool,
     failure_reason: str | None,
     denied: list[DeniedChatFacts],
     denied_chats: list[JsonObject],
+    mailbox_access: bool | None,
 ) -> None:
-    service = _channel_service(_channel_config())
+    config = (
+        _channel_config()
+        if mailbox_access is None
+        else _channel_config(
+            platform="email",
+            email=EmailSettings.from_dict({**_EMAIL, "mailbox_access": mailbox_access}),
+        )
+    )
+    service = _channel_service(config)
+    service.connection_status.return_value = {}
     service.is_running.return_value = running
     service.is_failed.return_value = not running
     service.failure_reason.return_value = failure_reason
@@ -611,6 +771,7 @@ async def test_channel_status_reports_health_and_denied_chats(
         "failed": not running,
         "failure_reason": failure_reason,
         "denied_chats": denied_chats,
+        **({} if mailbox_access is None else {"mailbox_access": mailbox_access}),
     }
     # The status of one Channel reads only that Channel's config.
     service.get_channel.assert_awaited_once_with("tg-assistant")

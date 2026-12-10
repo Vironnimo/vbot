@@ -16,6 +16,17 @@ from core.access.local_token import read_local_access
 def changes_agent_access(args: argparse.Namespace, instance: ServerInstance) -> bool:
     """Classify a parsed command before any command handler or mutation runs."""
     if args.area == "channel":
+        if args.command in {"add", "update"} and args.mailbox_access is not None:
+            return True
+        if _activates_channel(args):
+            from cli.rpc_client import rpc_call
+
+            status = rpc_call(instance, "channel.status", {"id": args.id})
+            if not status.ok:
+                raise ValueError(status.message)
+            needs_review = status.data.get("mailbox_access") is True
+            args._require_no_mailbox_access = not needs_review
+            return needs_review
         return args.command in {"set-member-tools", "grant-admin", "revoke-admin"} or (
             args.command == "identity" and args.user is not None
         )
@@ -90,6 +101,13 @@ def changes_agent_access(args: argparse.Namespace, instance: ServerInstance) -> 
     return False
 
 
+def _activates_channel(args: argparse.Namespace) -> bool:
+    return bool(
+        args.area == "channel"
+        and (args.command == "enable" or (args.command == "update" and args.enabled == "true"))
+    )
+
+
 def _restore_changes_agent_access(args: argparse.Namespace) -> bool:
     if not getattr(args, "yes", False):
         return False
@@ -110,6 +128,7 @@ def _restore_changes_agent_access(args: argparse.Namespace) -> bool:
             "agent",
             "agent_rename",
             "agent_retirements",
+            "channel",
             "project",
             "skill_policy",
             "cron_jobs",
@@ -232,10 +251,12 @@ def main() -> int:
     marker = os.environ.pop(REVIEW_ENV, None)
     reviewed_files: dict[str, str] = {}
     reviewed_profile = {}
+    reviewed_rights = False
     resumed = os.environ.pop(REVIEWED_INPUTS_ENV, None) == "1"
     if resumed:
         frame = json.loads(getattr(sys.stdin, "buffer", sys.stdin).readline())
         reviewed_files = frame["files"]
+        reviewed_rights = frame.get("rights") is True
         profile = frame["profile"]
         if profile is not None and (not isinstance(profile, dict) or not profile):
             raise ValueError("The approved permission profile is missing.")
@@ -249,6 +270,11 @@ def main() -> int:
         return {key: confirmed[path] for key, path in paths.items()}
 
     def check_access(args: argparse.Namespace) -> None:
+        if resumed:
+            # A file-only approval cannot authorize an intervening mailbox grant.
+            if not reviewed_rights and _activates_channel(args):
+                args._require_no_mailbox_access = True
+            return
         if args.area == "extensions" and args.command == "run":
             # The live operation schema discovers file operands. Review them and
             # the operation together before opening a file or invoking its handler.
@@ -264,7 +290,10 @@ def main() -> int:
             bound_profile_review.set(reviewed_profile),
             document_file_review.set(review_document_files if marker or resumed else None),
         ):
-            return run(app_instance=target, check_app_command=check_access if marker else None)
+            return run(
+                app_instance=target,
+                check_app_command=check_access if marker or resumed else None,
+            )
     except VBotAccessReviewRequiredError as review:
         print(marker)
         payload = {"rights": review.rights, "reads": review.reads}

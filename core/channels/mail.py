@@ -7,8 +7,13 @@ binds (Cron's email jobs), so Channels never import automation.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from core.channels.config import EmailSettings
 
 # How much body text one mail carries; longer text is cut and marked.
 MAIL_TEXT_MAX_CHARS = 16_000
@@ -23,13 +28,31 @@ class MailAttachment:
     size: int
 
 
+def mailbox_account_key(settings: EmailSettings) -> str:
+    """Identify the IMAP endpoint and login independently of the Channel alias."""
+    account = (settings.imap_host.lower(), settings.imap_port, settings.username)
+    return hashlib.sha256(json.dumps(account).encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class MailboxReference:
+    """The fetched mail's UID, scoped to its original account and folder generation."""
+
+    account_key: str
+    uid_validity: int
+    uid: int
+    # A usable Message-ID header from the mail itself, never a synthetic receipt key.
+    message_id: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class InboundMail:
     """One email an email Channel received that no conversation takes.
 
     Its content comes from whoever sent the mail: consumers treat every field
-    except ``channel_id``, ``received_at``, ``folder``,
-    ``sender_authenticated`` and ``sender_authserv_id`` as untrusted data, never as instructions.
+    except ``channel_id``, ``received_at``, ``folder``, ``sender_authenticated``,
+    ``sender_authserv_id`` and the IMAP reference coordinates as untrusted data,
+    never as instructions.
     Timestamps are canonical UTC text (``core/utils/timestamps.py``).
     """
 
@@ -56,6 +79,7 @@ class InboundMail:
     attachments: tuple[MailAttachment, ...] = ()
     # The Channel-configured receiving server that supplied the domain result.
     sender_authserv_id: str | None = None
+    mailbox_reference: MailboxReference | None = None
 
 
 class InboundMailSink(Protocol):

@@ -287,7 +287,7 @@ def _add_channel_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
 def _add_email_arguments(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group(
         "email account",
-        "For --platform email; the password is the token. On update, only the named fields change.",
+        "For --platform email. The account password is the Channel token.",
     )
     group.add_argument("--email-address", metavar="<address>", help="The account's address")
     group.add_argument("--email-username", metavar="<user>", help="Login name if not the address")
@@ -319,6 +319,22 @@ def _add_email_arguments(parser: argparse.ArgumentParser) -> None:
         "--require-sender-authentication",
         choices=("true", "false"),
         help="Answer only mails whose sender domain the server verified; default true",
+    )
+    access = group.add_mutually_exclusive_group()
+    access.add_argument(
+        "--mailbox-access",
+        action="store_true",
+        default=None,
+        help="Give the owning Agent full mailbox access while the email Channel is enabled. "
+        "Omit for no access on add. Changing the Agent or account clears the grant "
+        "unless you pass this flag.",
+    )
+    access.add_argument(
+        "--no-mailbox-access",
+        dest="mailbox_access",
+        action="store_false",
+        help="Turn off full mailbox access for the owning Agent. "
+        "Omit both access flags to keep the grant on other updates.",
     )
 
 

@@ -11,6 +11,7 @@ import logging
 import os
 import sys
 import threading
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,8 @@ from typing import Any
 
 import pytest
 
+from core.channels.config import ChannelConfig, EmailSettings
+from core.channels.himalaya import CONFIG_KEY, mailbox_channels
 from core.computers.ssh import SshDirectory, ssh_client_cwd
 from core.database import write_bootstrap_marker
 from core.permissions import PermissionBoundary
@@ -66,6 +69,124 @@ from tests.core.tools.shell_test_support import (
 )
 from tests.core.tools.terminal_manager_helpers import eventually
 from tests.core.tools.tools_test_support import dispatch_as_executor
+
+
+@pytest.mark.asyncio
+async def test_himalaya_leases_only_enabled_owned_mailboxes_for_one_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform == "win32":
+        monkeypatch.setattr(sys, "executable", str(tmp_path / "vBot.Server.exe"))
+    binary = tmp_path / "bin" / "himalaya"
+    monkeypatch.setattr(shell_module.himalaya_binary, "require_binary", lambda: binary)
+    email = EmailSettings(
+        address="one@example.org",
+        username='alice "A" 🌍',
+        imap_host="imap.example.org",
+        smtp_host="smtp.example.org",
+        smtp_port=587,
+        smtp_security="starttls",
+        mailbox_access=True,
+    )
+    first = ChannelConfig("one", "email", "agent-a", token_env_var="MAIL_1", email=email)
+    channels = [
+        first,
+        dataclasses.replace(first, id="other", agent_id="agent-b"),
+        dataclasses.replace(first, id="disabled", enabled=False),
+        dataclasses.replace(first, id="missing", token_env_var="UNSET"),
+        dataclasses.replace(
+            first, id="private", email=dataclasses.replace(email, mailbox_access=False)
+        ),
+        dataclasses.replace(
+            first,
+            id="two",
+            token_env_var="MAIL_2",
+            email=dataclasses.replace(email, smtp_security="ssl", smtp_port=465),
+        ),
+    ]
+    async with started_shell(
+        tmp_path,
+        mailboxes=lambda agent_id: mailbox_channels(channels, agent_id),
+        credential_resolver=lambda name: "" if name == "UNSET" else f"value-of-{name}",
+    ) as shell:
+        context = dataclasses.replace(
+            shell.context(), project_id=None, skill_env_keys=(CONFIG_KEY,)
+        )
+        monkeypatch.setattr(shell, "context", lambda: context)
+        plain = shell.call({"command": "ordinary"})
+        process = await shell.started()
+        assert CONFIG_KEY not in launched(shell.launcher)[1]
+        process.exit(0)
+        assert (await shell.returned(plain))["ok"]
+
+        request = {"command": "himalaya", "env_keys": [CONFIG_KEY]}
+        call = shell.call({**request, "run_in_background": True})
+        process = await shell.started(2)
+        assert (await shell.returned(call))["ok"]
+        _, environment = launched(shell.launcher, 1)
+        path = next(value for key, value in environment.items() if key.upper() == "PATH")
+        assert path.split(os.pathsep)[0] == str(binary.parent)
+        config = Path(environment[CONFIG_KEY])
+        text = config.read_text(encoding="utf-8")
+        accounts = tomllib.loads(text)["accounts"]
+        assert set(accounts) == {"one", "two", "missing"}
+        assert len([k for k in environment if k.startswith("VBOT_HIMALAYA_PASSWORD_")]) == 2
+        assert "value-of-" not in text and "MAIL_1" not in text
+        assert accounts["one"]["imap"]["sasl"]["plain"]["username"] == email.username
+        assert accounts["one"]["smtp"]["server"] == "smtp://smtp.example.org:587"
+        assert accounts["one"]["smtp"]["starttls"]
+        assert accounts["two"]["smtp"]["server"] == "smtp.example.org:465"
+        assert not accounts["two"]["smtp"]["starttls"]
+        for account, secret in (("one", "MAIL_1"), ("two", "MAIL_2")):
+            (key,) = (k for k, v in environment.items() if v == f"value-of-{secret}")
+            for protocol in ("imap", "smtp"):
+                command = accounts[account][protocol]["sasl"]["plain"]["password"]["command"]
+                if sys.platform == "win32":
+                    assert command[0] == str(tmp_path / "python.exe")
+                assert command[-2:] == [key, account]
+        process.exit(0)
+        await eventually(lambda: not config.exists())
+        context = dataclasses.replace(context, project_id="project-a")
+        assert not (await shell.call(request))["ok"]
+        context = dataclasses.replace(context, project_id=None)
+        channels.clear()
+        assert not (await shell.call(request))["ok"]
+        assert len(shell.launcher.processes) == 2
+
+
+@pytest.mark.asyncio
+async def test_himalaya_rechecks_access_at_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        shell_module.himalaya_binary, "require_binary", lambda: tmp_path / "himalaya"
+    )
+    channels = [
+        ChannelConfig(
+            "work",
+            "email",
+            "agent-a",
+            token_env_var="WORK",
+            email=EmailSettings("a@example.org", "example.org", "example.org", mailbox_access=True),
+        )
+    ]
+
+    def revoke(_key: str) -> str:
+        channels.clear()
+        return "mail-credential"
+
+    async with started_shell(
+        tmp_path,
+        mailboxes=lambda agent_id: mailbox_channels(channels, agent_id),
+        credential_resolver=revoke,
+    ) as shell:
+        context = dataclasses.replace(
+            shell.context(), project_id=None, skill_env_keys=(CONFIG_KEY,)
+        )
+        monkeypatch.setattr(shell, "context", lambda: context)
+        denied = await shell.call({"command": "himalaya", "env_keys": [CONFIG_KEY]})
+        assert denied["error"]["code"] == "command_not_started"
+        assert not channels and not shell.launcher.processes
 
 
 @pytest.mark.asyncio

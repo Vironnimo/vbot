@@ -44,6 +44,9 @@ def test_profile_offers_the_fields_of_the_agents_platforms_without_naming_channe
     )
 
     definition = tool.definition()
+    tool.service.list_channels.return_value += [
+        make_channel_config(channel_id="mail-main", platform="email")
+    ]
 
     assert definition is not None
     assert definition == tool.definition()
@@ -65,7 +68,6 @@ def test_profile_offers_the_fields_of_the_agents_platforms_without_naming_channe
         ("slack", {"channel_id", "message", "platform_target", "thread_id", "file_paths"}),
         ("mattermost", {"channel_id", "message", "platform_target", "thread_id", "file_paths"}),
         ("whatsapp", {"channel_id", "message", "platform_target", "file_paths"}),
-        ("email", {"channel_id", "message", "platform_target", "file_paths"}),
     ],
 )
 def test_each_platform_offers_the_fields_it_delivers(
@@ -85,11 +87,12 @@ def test_each_platform_offers_the_fields_it_delivers(
     assert tool.sent() == [("work", "    Done\n", "C1", options(expected_platform=platform))]
 
 
-def test_profile_hides_the_tool_without_an_enabled_owned_channel(tmp_path: Path) -> None:
+def test_profile_hides_the_tool_without_an_enabled_owned_messenger_channel(tmp_path: Path) -> None:
     tool = channel_send(
         tmp_path,
         make_channel_config(channel_id="tg-disabled", enabled=False),
         make_channel_config(channel_id="tg-other", agent_id="agent-2"),
+        make_channel_config(channel_id="mail-main", platform="email"),
     )
     profile_context = ToolDefinitionProfileContext(agent_id="agent-1")
 
@@ -103,6 +106,7 @@ def test_profile_hides_the_tool_without_an_enabled_owned_channel(tmp_path: Path)
         tool.registry.prompt_definitions([CHANNEL_SEND_TOOL_NAME], profile_context=profile_context)
         == []
     )
+    assert delivered(tool.call({"action": "list"})) == {"channels": 0}
 
 
 @pytest.mark.parametrize("requested", ["TG-TEAM-A", "tg_team_a", "telegrm"])

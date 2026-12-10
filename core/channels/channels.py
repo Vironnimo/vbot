@@ -28,8 +28,10 @@ from core.channels.config import (
     ChannelConfig,
     ChannelConfigError,
     ChannelError,
+    ChannelMailboxGrantConflictError,
     ChannelNotFoundError,
     ChannelPlatformUnavailableError,
+    EmailSettings,
     _normalize_channel_id,
 )
 from core.channels.engine import ChannelConversationEngine
@@ -580,7 +582,14 @@ class ChannelService:
                     )
                 raise
 
-    async def update_channel(self, channel_id: str, **fields: Any) -> None:
+    async def update_channel(
+        self,
+        channel_id: str,
+        *,
+        mailbox_grant_basis: str | None = None,
+        require_no_mailbox_access: bool = False,
+        **fields: Any,
+    ) -> None:
         """Update mutable fields, persist them, and rebuild the adapter to match.
 
         ``channel.json`` is read and written on the state database's worker
@@ -596,6 +605,20 @@ class ChannelService:
             if unknown_fields:
                 joined = ", ".join(unknown_fields)
                 raise ChannelConfigError(f"Unsupported channel fields: {joined}")
+            email_patch = fields.get("email")
+            grant_requested = (
+                email_patch.mailbox_access is True
+                if isinstance(email_patch, EmailSettings)
+                else isinstance(email_patch, Mapping) and email_patch.get("mailbox_access") is True
+            )
+            if mailbox_grant_basis is not None:
+                if not grant_requested:
+                    raise ChannelConfigError("A mailbox grant basis requires an explicit grant")
+                if mailbox_grant_basis != config.mailbox_grant_basis:
+                    raise ChannelMailboxGrantConflictError(
+                        "The email Channel's Agent or account changed. Reload the Channel "
+                        "and review its mailbox access before granting it again."
+                    )
             if not fields:
                 return
             if fields.get("platform", "email") != "email" and "email" not in fields:
@@ -606,6 +629,15 @@ class ChannelService:
                 fields = {**fields, "email": config.email.updated(fields["email"])}
             updated = replace(config, **fields)
             updated.validate()
+            if (
+                updated.email is not None
+                and updated.email.mailbox_access
+                and not grant_requested
+                and config.mailbox_grant_basis != updated.mailbox_grant_basis
+            ):
+                updated.email = replace(updated.email, mailbox_access=False)
+            if require_no_mailbox_access and updated.enabled:
+                _refuse_mailbox_activation(updated)
             self._platforms.validate(
                 updated, available=updated.enabled or updated.platform != config.platform
             )
@@ -741,16 +773,24 @@ class ChannelService:
             elif resume_if_retained:
                 self._connections.resume_after_failed_change(normalized_id)
 
-    async def enable_channel(self, channel_id: str) -> None:
+    async def enable_channel(
+        self, channel_id: str, *, require_no_mailbox_access: bool = False
+    ) -> None:
         """Enable one channel and start its adapter task."""
         normalized_id = _normalize_channel_id(channel_id)
         self._require_idle(normalized_id)
-        await self._enable_channel(normalized_id)
+        await self._enable_channel(
+            normalized_id, require_no_mailbox_access=require_no_mailbox_access
+        )
 
-    async def _enable_channel(self, channel_id: str) -> None:
+    async def _enable_channel(
+        self, channel_id: str, *, require_no_mailbox_access: bool = False
+    ) -> None:
         """Apply enable after public exclusion checks or inside the pairing owner."""
         async with self._config_change(channel_id):
             config = await self.get_channel(channel_id)
+            if require_no_mailbox_access:
+                _refuse_mailbox_activation(config)
             await self._state.database.run_async(self._validate_agent_exists, config.agent_id)
             if config.enabled:
                 # Nothing to persist; (re)start a stopped or failed adapter.
@@ -816,10 +856,10 @@ class ChannelService:
         # Both chat ids are Telegram-owned; the allowlist itself shows them.
         _LOGGER.info("Channel allowlist migrated (channel=%s)", normalized_id)
 
-    def has_enabled_channels(self) -> bool:
-        """Return whether a valid Agent owns at least one enabled Channel config."""
+    def has_enabled_channels(self, *, include_email: bool = True) -> bool:
+        """Return whether a valid Agent owns an enabled Channel, optionally excluding email."""
         for config in self._storage.snapshot():
-            if not config.enabled:
+            if not config.enabled or (not include_email and config.platform == "email"):
                 continue
             try:
                 self._validate_agent_exists(config.agent_id)
@@ -829,12 +869,14 @@ class ChannelService:
         return False
 
     async def refresh_tool_registration(self) -> None:
-        """Publish the current enabled-Channel fact in scan order, on the Event Loop."""
+        """Publish whether agent-sendable Channels are configured, in scan order."""
         hook = self._notify_tool_registration_changed_hook
         if hook is not None:
             async with self._tool_registration_lock:
                 try:
-                    enabled = await self._state.database.run_async(self.has_enabled_channels)
+                    enabled = await self._state.database.run_async(
+                        self.has_enabled_channels, include_email=False
+                    )
                     hook(enabled)
                 except Exception:
                     _LOGGER.exception("Channel tool-registration hook failed")
@@ -1288,6 +1330,13 @@ class ChannelService:
         )
         self._observation_tasks.add(task)
         task.add_done_callback(self._observation_tasks.discard)
+
+
+def _refuse_mailbox_activation(config: ChannelConfig) -> None:
+    if config.email is not None and config.email.mailbox_access:
+        raise ChannelMailboxGrantConflictError(
+            "The Channel now has a mailbox access grant. Run the command again to request approval."
+        )
 
 
 def _with_migrated_chat_id(
