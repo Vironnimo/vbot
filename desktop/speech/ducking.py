@@ -18,7 +18,7 @@ continuous wake phrase listening never duck.
   so callers on the capture or detection path never wait for it. It ramps the
   volumes briefly instead of jumping;
 - restoration: a session whose volume was changed meanwhile (by the user or
-  the app) is left alone; a journal file beside the settings records the
+  the app) is left alone; a per-user journal shared by the Desktops records the
   original volumes while ducked, so a Desktop that ended while ducked restores
   them on its next start.
 
@@ -28,16 +28,17 @@ unsupported and holds do nothing.
 
 from __future__ import annotations
 
-import json
 import logging
-import tempfile
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from core.utils.file_status import exists_strict
 from desktop import settings as desktop_settings
+from desktop.speech._ducking_ownership import DuckingOwnership, default_ducking_directory
+from desktop.speech._ducking_volume import MixerChanges
 
 logger = logging.getLogger("vbot.desktop.speech.ducking")
 
@@ -50,11 +51,9 @@ MIN_LEVEL = 0.1
 MAX_LEVEL = 0.5
 DUCK_SECONDS = 0.15
 RESTORE_SECONDS = 0.4
-STEP_SECONDS = 0.03
 _STOP_JOIN_SECONDS = 2.0
-# Volumes read back as written; a larger difference is someone else's change.
-_TOLERANCE = 0.02
-_JOURNAL_VERSION = 1
+_OWNER_POLL = 0.05
+_RECOVERY_POLL = 5.0
 
 _KEY_ENABLED = "enabled"
 _KEY_LEVEL = "level"
@@ -83,7 +82,7 @@ class SessionBackend(Protocol):
 
     def sessions(self) -> list[AppSession]: ...
 
-    def set_volumes(self, volumes: Mapping[str, float]) -> None: ...
+    def set_volumes(self, volumes: Mapping[str, float]) -> set[str]: ...
 
 
 class AudioDuckingConfigError(ValueError):
@@ -152,16 +151,6 @@ def apply_audio_ducking_changes(raw: object, changes: object) -> dict[str, Any]:
     return section
 
 
-@dataclass
-class _Ducked:
-    """A session this ducking lowered: its own volume, the ducked one, and the last written."""
-
-    identifier: str
-    original: float
-    goal: float
-    applied: float
-
-
 _DEFAULT_BACKEND: Any = object()
 
 
@@ -187,9 +176,7 @@ class AudioDucking:
             backend = default_sessions()
         self._backend: SessionBackend | None = backend
         self._settings_path = settings_path
-        self._journal_path = (
-            settings_path.parent / JOURNAL_FILE_NAME if settings_path is not None else None
-        )
+        self._journal_path = default_ducking_directory() / JOURNAL_FILE_NAME
         self._duck_seconds = duck_seconds
         self._restore_seconds = restore_seconds
         self._mutation_lock = threading.Lock()
@@ -203,10 +190,7 @@ class AudioDucking:
         self._suspended = False
         self._closing = False
         self._worker: threading.Thread | None = None
-        # Worker-only state: the lowered sessions (None: nothing lowered), and
-        # whether they reached their ducked volume.
-        self._entries: dict[str, _Ducked] | None = None
-        self._at_goal = False
+        self._generation = 0
 
     @property
     def supported(self) -> bool:
@@ -245,9 +229,17 @@ class AudioDucking:
                 self._condition.notify_all()
         return self.status()
 
+    def _recovery_pending(self) -> bool:
+        try:
+            return exists_strict(self._journal_path)
+        except OSError:
+            # A temporarily locked directory is not evidence of a clean mixer.
+            # Let the worker retry under the mixer lock.
+            return True
+
     def start(self) -> None:
         """Restore volumes a previous Desktop left ducked (call once at startup)."""
-        if self._journal_path is None or not self._journal_path.exists():
+        if not self.supported or not self._recovery_pending():
             return
         with self._condition:
             self._ensure_worker_locked(recover=True)
@@ -257,6 +249,8 @@ class AudioDucking:
         with self._condition:
             if self._closing:
                 return lambda: None
+            if not self._holders:
+                self._generation += 1
             self._holders += 1
             self._ensure_worker_locked()
             self._condition.notify_all()
@@ -275,16 +269,24 @@ class AudioDucking:
 
         return release
 
-    def set_page_recording(self, recording: bool) -> None:
-        """Hold while the loaded page records; a new document ends its hold."""
+    def set_page_recording(
+        self, recording: bool, *, current: Callable[[], bool] | None = None
+    ) -> None:
+        """Validate the document and change its one hold atomically with page teardown."""
         with self._condition:
-            release, self._page_release = self._page_release, None
-        if recording:
-            new_release = self.hold()
-            with self._condition:
-                self._page_release = new_release
-        if release is not None:
-            release()
+            if current is not None and not current():
+                return
+            if recording:
+                if (
+                    self._page_release is None
+                    and self.supported
+                    and self._settings.enabled
+                    and not self._closing
+                ):
+                    self._page_release = self.hold()
+            elif self._page_release is not None:
+                self._page_release()
+                self._page_release = None
 
     def close(self) -> None:
         """Restore other apps at once and end the worker (final)."""
@@ -318,191 +320,122 @@ class AudioDucking:
         self._worker.start()
 
     def _run(self, backend: SessionBackend) -> None:
+        # The thread survives temporary COM failures. A later hold opens a fresh
+        # enumerator, even if the audio service was down at the first attempt.
+        owner = DuckingOwnership(self._journal_path.parent)
+        retry = self._recovery_pending()
+        failure = False
         try:
-            backend.open()
-        except Exception:
-            logger.warning("Audio ducking is unavailable", exc_info=True)
-            return
-        try:
-            self._recover(backend)
             while True:
                 with self._condition:
-                    while True:
-                        wanted = self._wanted_locked()
-                        if wanted and (self._entries is None or not self._at_goal):
-                            break
-                        if not wanted and self._entries is not None:
-                            break
-                        if self._closing:
-                            return
-                        self._condition.wait()
+                    wanted = self._wanted_locked()
+                    generation = self._generation
+                    if self._closing and not retry:
+                        return
                 try:
-                    if wanted:
-                        self._duck(backend)
-                    else:
-                        self._restore(backend)
+                    owner.set_interested(wanted)
+                    if wanted or retry:
+                        if owner.try_acquire():
+                            try:
+                                retry = self._control(backend, owner)
+                                if failure:
+                                    logger.info("Audio ducking recovered")
+                                    failure = False
+                            finally:
+                                owner.release()
+                        else:
+                            # Recheck the journal on withdrawal too. An exiting
+                            # owner may be handing us the last restore.
+                            retry = wanted or self._recovery_pending()
                 except Exception:
-                    logger.warning("Audio ducking failed", exc_info=True)
-                    self._abandon(backend)
-        finally:
-            try:
-                backend.close()
-            except Exception:
-                logger.warning("Audio ducking could not release Core Audio", exc_info=True)
-
-    def _duck(self, backend: SessionBackend) -> None:
-        if self._entries is None:
-            with self._condition:
-                level = self._settings.level
-            self._entries = {
-                session.instance: _Ducked(
-                    session.identifier, session.volume, session.volume * level, session.volume
-                )
-                for session in backend.sessions()
-                if session.volume > _TOLERANCE  # nothing to lower
-            }
-            self._write_journal()
-            logger.debug("Ducking %d app sessions to %.2f", len(self._entries), level)
-        self._at_goal = self._ramp(backend, toward_goal=True, seconds=self._duck_seconds)
-
-    def _restore(self, backend: SessionBackend) -> None:
-        self._at_goal = False
-        with self._condition:
-            seconds = 0.0 if self._closing else self._restore_seconds
-        if self._ramp(backend, toward_goal=False, seconds=seconds):
-            self._entries = None
-            self._remove_journal()
-            logger.debug("Restored the ducked app sessions")
-
-    def _ramp(self, backend: SessionBackend, *, toward_goal: bool, seconds: float) -> bool:
-        """Move every entry toward its goal or original; ``False`` when interrupted."""
-        entries = self._entries
-        assert entries is not None
-        steps = max(1, round(seconds / STEP_SECONDS))
-        starts = {instance: entry.applied for instance, entry in entries.items()}
-        for step in range(1, steps + 1):
-            with self._condition:
-                if self._wanted_locked() != toward_goal:
-                    return False
-            if not entries:
-                return True
-            current = {session.instance: session.volume for session in backend.sessions()}
-            targets: dict[str, float] = {}
-            for instance, entry in list(entries.items()):
-                volume = current.get(instance)
-                if volume is None or abs(volume - entry.applied) > _TOLERANCE:
-                    # Gone, or changed by the user or the app: theirs from now on.
-                    del entries[instance]
-                    continue
-                end = entry.goal if toward_goal else entry.original
-                entry.applied = starts[instance] + (end - starts[instance]) * step / steps
-                targets[instance] = entry.applied
-            backend.set_volumes(targets)
-            if step < steps:
+                    if not failure:
+                        logger.warning("Audio ducking was unavailable", exc_info=True)
+                        failure = True
+                    with self._condition:
+                        if self._generation == generation:
+                            self._suspended = self._holders > 0
+                    retry = self._recovery_pending()
+                    owner.close()
                 with self._condition:
-                    self._condition.wait(STEP_SECONDS)
-        return True
+                    if self._closing:
+                        return
+                    if self._generation != generation or wanted != self._wanted_locked():
+                        continue
+                    # No periodic wakeups while idle with a clean journal. A
+                    # disconnected device can return after the last recording.
+                    delay = _OWNER_POLL if wanted else _RECOVERY_POLL if retry else None
+                    self._condition.wait(delay)
+        finally:
+            owner.close()
+            # A peer can withdraw between our last check and releasing the
+            # mixer. Whichever of us exits last must pick up that restore.
+            try:
+                if self._recovery_pending() and not owner.has_interest() and owner.try_acquire():
+                    self._control(backend, owner)
+            except Exception:
+                logger.warning("Pending app volumes could not be restored at exit", exc_info=True)
+            finally:
+                owner.close()
 
-    def _abandon(self, backend: SessionBackend) -> None:
-        """After a failure: put back what can be put back, and skip the current holds."""
-        entries, self._entries = self._entries, None
-        self._at_goal = False
-        with self._condition:
-            self._suspended = self._holders > 0
-        if not entries:
-            self._remove_journal()
-            return
+    def _control(self, backend: SessionBackend, owner: DuckingOwnership) -> bool:
+        """Operate on the shared journal and mixer only under exclusive ownership."""
+        backend.open()
         try:
-            backend.set_volumes({instance: entry.original for instance, entry in entries.items()})
-        except Exception:
-            # The journal stays; the next start tries again.
-            logger.warning("Ducked app volumes could not be restored", exc_info=True)
-            return
-        self._remove_journal()
+            changes = MixerChanges(backend, self._journal_path)
+            with self._condition:
+                wanted = self._wanted_locked()
+                level = self._settings.level
+            if not wanted:
+                owner.set_interested(False)
+                if owner.has_interest():
+                    return self._recovery_pending()
+                return changes.recover()
+            changes.begin(level)
+            try:
+                if not self._recording(changes, owner):
+                    return False
+            except Exception:
+                # A backend call may have changed some sliders before failing.
+                # Re-read the write-ahead record instead of guessing which ones.
+                MixerChanges(backend, self._journal_path).recover()
+                raise
+            return changes.recover()
+        finally:
+            backend.close()
 
-    # -- Journal -----------------------------------------------------------------
+    def _recording(self, changes: MixerChanges, owner: DuckingOwnership) -> bool:
+        """Return False when a peer inherits the journal during shutdown."""
 
-    def _write_journal(self) -> None:
-        if self._journal_path is None or not self._entries:
-            return
-        document = {
-            "version": _JOURNAL_VERSION,
-            "sessions": [
-                {
-                    "instance": instance,
-                    "identifier": entry.identifier,
-                    "original": entry.original,
-                    "goal": entry.goal,
-                }
-                for instance, entry in self._entries.items()
-            ],
-        }
-        path = self._journal_path
-        try:
-            # A crash mid-write leaves the previous journal or none, never half of one.
-            with tempfile.NamedTemporaryFile(
-                "w",
-                encoding="utf-8",
-                dir=path.parent,
-                delete_on_close=False,
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-            ) as temporary_file:
-                temporary_file.write(json.dumps(document, indent=2) + "\n")
-                temporary_file.close()
-                Path(temporary_file.name).replace(path)
-        except OSError:
-            logger.warning("The audio ducking journal could not be written", exc_info=True)
+        # The local recording may end halfway through either ramp while another
+        # Desktop is still recording. Use the same decision at every step.
+        def wanted(delay: float = 0.0) -> bool:
+            with self._condition:
+                if delay and not self._closing:
+                    self._condition.wait(delay)
+                local = self._wanted_locked()
+                closing = self._closing
+            owner.set_interested(local)
+            return local or (not closing and owner.has_interest())
 
-    def _remove_journal(self) -> None:
-        if self._journal_path is None:
-            return
-        try:
-            self._journal_path.unlink(missing_ok=True)
-        except OSError:
-            logger.warning("The audio ducking journal could not be removed", exc_info=True)
-
-    def _recover(self, backend: SessionBackend) -> None:
-        """Restore what a previous Desktop left ducked, then forget the journal.
-
-        A session counts as still ducked when its volume lies between the ducked
-        and the original volume (a ramp may have been cut off). Sessions of an
-        app that restarted meanwhile match by the app's identifier, since
-        Windows gives them the remembered volume.
-        """
-        if self._journal_path is None:
-            return
-        try:
-            raw = json.loads(self._journal_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return
-        except OSError, ValueError:
-            logger.warning("The audio ducking journal is unreadable; it is discarded")
-            self._remove_journal()
-            return
-        recorded = raw.get("sessions") if isinstance(raw, dict) else None
-        by_instance: dict[str, tuple[float, float]] = {}
-        by_identifier: dict[str, tuple[float, float]] = {}
-        for item in recorded if isinstance(recorded, list) else []:
-            if not isinstance(item, dict):
-                continue
-            original, goal = item.get("original"), item.get("goal")
-            if not isinstance(original, int | float) or not isinstance(goal, int | float):
-                continue
-            volumes = (float(original), float(goal))
-            if isinstance(item.get("instance"), str):
-                by_instance[item["instance"]] = volumes
-            if isinstance(item.get("identifier"), str) and item["identifier"]:
-                by_identifier[item["identifier"]] = volumes
-        targets: dict[str, float] = {}
-        for session in backend.sessions():
-            found = by_instance.get(session.instance) or by_identifier.get(session.identifier)
-            if found is None:
-                continue
-            original, goal = found
-            if goal - _TOLERANCE <= session.volume < original - _TOLERANCE:
-                targets[session.instance] = original
-        if targets:
-            backend.set_volumes(targets)
-            logger.info("Restored %d app volumes a previous Desktop left ducked", len(targets))
-        self._remove_journal()
+        while True:
+            if changes.ramp(
+                down=True, seconds=self._duck_seconds, interrupted=lambda delay: not wanted(delay)
+            ):
+                # Sleep indefinitely for a local recording. Only a foreign hold
+                # needs polling once no recording in this Desktop remains.
+                while True:
+                    with self._condition:
+                        self._condition.wait_for(lambda: not self._wanted_locked())
+                    if not wanted():
+                        break
+                    with self._condition:
+                        self._condition.wait_for(
+                            lambda: self._wanted_locked() or self._closing, timeout=_OWNER_POLL
+                        )
+            with self._condition:
+                closing = self._closing
+            if closing and owner.has_interest():
+                return False
+            seconds = 0.0 if closing else self._restore_seconds
+            if changes.ramp(down=False, seconds=seconds, interrupted=wanted):
+                return True

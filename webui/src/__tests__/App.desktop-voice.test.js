@@ -392,7 +392,11 @@ describe('App Desktop Voice feedback', () => {
 
   it('tells a Desktop that lowers other apps while the page records', async () => {
     installDesktop({
-      capabilities: { ...VOICE_CAPABILITIES, audioDucking: true },
+      capabilities: {
+        ...VOICE_CAPABILITIES,
+        audioDucking: true,
+        dictation: true,
+      },
     });
     let answerFirst;
     api.setPageRecording = vi
@@ -404,6 +408,8 @@ describe('App Desktop Voice feedback', () => {
       )
       .mockResolvedValue({});
     await mountApp();
+    pushDictation(true);
+    await settle();
     expect(api.setPageRecording).not.toHaveBeenCalled();
 
     const release = claimMicrophone();
@@ -413,6 +419,11 @@ describe('App Desktop Voice feedback', () => {
     expect(api.setPageRecording.mock.calls).toEqual([[true]]);
     answerFirst({});
     await settle();
+    expect(api.setPageRecording.mock.calls).toEqual([[true], [false]]);
+    expect(microphoneInUse()).toBe(true);
+    pushDictation(false);
+    await settle();
+    expect(microphoneInUse()).toBe(false);
     expect(api.setPageRecording.mock.calls).toEqual([[true], [false]]);
 
     // Leaving the page ends a recording that is still running.

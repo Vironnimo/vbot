@@ -490,8 +490,6 @@ def _run_desktop(
     window.events.loaded += permissions.page_loaded
     # Clear the old page's count before pywebview exposes the bridge to the new page.
     window.events.before_load += taskbar_badge.clear
-    # A new document cannot end the old one's recording.
-    window.events.before_load += lambda: ducking.set_page_recording(False)
     page_events.attach_window(window)
     instance.listen(
         desktop_window.activation_handler(

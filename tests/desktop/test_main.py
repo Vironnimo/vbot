@@ -160,9 +160,10 @@ class LaunchSeams:
 
 
 @pytest.fixture(autouse=True)
-def launch_seams(monkeypatch: pytest.MonkeyPatch) -> LaunchSeams:
+def launch_seams(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> LaunchSeams:
     """Keep Desktop navigation expectations deterministic and the host untouched."""
 
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     seams = LaunchSeams()
     monkeypatch.setattr(desktop_main._http, "prewarm_outbound_http", lambda: None)
     monkeypatch.setattr(desktop_connection, "uuid4", lambda: _FixedUuid())
@@ -496,6 +497,7 @@ def test_desktop_stays_a_thin_client_of_the_server() -> None:
         "core.tools.shell_environment",
         "core.tools.terminal_backend",
         "core.utils.crash_logging",
+        "core.utils.file_lock",
         "core.utils.file_status",
         "core.utils.ids",
         "core.utils.logging",

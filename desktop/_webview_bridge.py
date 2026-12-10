@@ -31,6 +31,7 @@ class DocumentBridge:
         permissions: PagePermissions,
         selected: Callable[[], str | None],
     ) -> None:
+        self._bridge = bridge
         self._permissions = permissions
         self._selected = selected
         self._methods = {
@@ -39,20 +40,27 @@ class DocumentBridge:
             if not name.startswith("_") and callable(method)
         }
         self._lock = threading.Lock()
+        # Keep the next credential unpublished until the old document's hold ends.
+        self._navigation_lock = threading.Lock()
         self._key = ""
         self._origin: str | None = None
 
     def invalidate(self) -> None:
-        with self._lock:
-            self._key = ""
-            self._origin = None
+        with self._navigation_lock:
+            with self._lock:
+                had_server_page = bool(self._key) and self._origin is not None
+                self._key = ""
+                self._origin = None
+            if had_server_page:
+                # The ducking lock also protects changes that check the credential.
+                self._bridge._end_page_recording()
 
     def prepare(self, page_url: str | None) -> str:
         """Issue one credential for the native renderer's current top-level URL."""
         origin = url_origin(page_url)
         selected = url_origin(self._selected())
         shell = not page_url or page_url.startswith(("about:", "data:", "file:"))
-        with self._lock:
+        with self._navigation_lock, self._lock:
             self._origin = origin
             self._key = secrets.token_hex(32) if shell or origin and origin == selected else ""
             key = self._key
@@ -184,7 +192,8 @@ def bind_webview_transport(
                     return
 
             def navigation_start(browser: Any, sender: Any, event: Any) -> None:
-                transport.invalidate()
+                if browser.pywebview_window is window:
+                    transport.invalidate()
                 original_starting(browser, sender, event)
 
             edge.EdgeChrome.on_script_notify = message_received

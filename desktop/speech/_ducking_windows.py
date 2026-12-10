@@ -2,7 +2,7 @@
 
 Every app that plays sound owns an audio session on a playback endpoint, with
 its own volume beside the endpoint's master volume (the Volume Mixer's app
-sliders). This backend lists the sessions of other processes on every active
+sliders). This backend lists the sessions of other apps on every active
 playback endpoint and sets their volumes, through raw COM vtable calls like the
 echo reference's endpoint discovery (``_echo_windows.py``), so no COM package
 is needed.
@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Iterator, Mapping
-from typing import Any
+from collections.abc import Callable, Iterator, Mapping
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any
 
 from desktop.speech.ducking import AppSession
+
+if TYPE_CHECKING:
+    import psutil  # type: ignore[import-untyped]
 
 _CLSID_ENUMERATOR = "{BCDE0395-E52F-467C-8E3D-C4579291692E}"
 _IID_ENUMERATOR = "{A95664D2-9614-4F35-A746-DE8DB63617E6}"
@@ -50,13 +54,14 @@ _GET_VOLUME = 4
 
 
 class CoreAudioSessions:
-    """Other processes' audio sessions on the active playback endpoints."""
+    """Other apps' audio sessions on the active playback endpoints."""
 
     # Set in __init__, which raises before on other platforms.
     _ctypes: Any
     _enumerator: Any
     _uninitialize: bool
     _own_process: int
+    _desktop_process: Callable[[psutil.Process, int], bool]
     _query: Any
     _release: Any
     _enum_endpoints: Any
@@ -82,6 +87,9 @@ class CoreAudioSessions:
         self._enumerator = ctypes.c_void_p()
         self._uninitialize = False
         self._own_process = os.getpid()
+        # psutil's process identity includes creation time, so a reused PID has
+        # to be classified again. Stable sessions skip the parent queries.
+        self._desktop_process = lru_cache(maxsize=128)(_desktop_process)
         hresult = ctypes.c_long
         pointer = ctypes.c_void_p
         out = ctypes.POINTER(ctypes.c_void_p)
@@ -138,7 +146,7 @@ class CoreAudioSessions:
             self._ole32.CoUninitialize()
 
     def sessions(self) -> list[AppSession]:
-        """Return every other process's live session with its current volume."""
+        """Return other apps' live sessions with their current volumes."""
         found: list[AppSession] = []
         for control, volume in self._each_session():
             identifier = self._text(control, _SESSION_IDENTIFIER)
@@ -154,21 +162,29 @@ class CoreAudioSessions:
                 )
         return found
 
-    def set_volumes(self, volumes: Mapping[str, float]) -> None:
-        """Set the volume of each listed session instance that still exists."""
+    def set_volumes(self, volumes: Mapping[str, float]) -> set[str]:
+        """Set the requested volumes and return the instances Core Audio accepted."""
+        applied: set[str] = set()
         if not volumes:
-            return
+            return applied
         for control, volume in self._each_session():
             instance = self._text(control, _SESSION_INSTANCE)
-            target = volumes.get(instance) if instance else None
+            if not instance:
+                continue
+            target = volumes.get(instance)
             if target is not None:
                 level = min(1.0, max(0.0, target))
-                self._call(volume, _SET_VOLUME, self._set_volume, self._ctypes.c_float(level), None)
+                result = self._call(
+                    volume, _SET_VOLUME, self._set_volume, self._ctypes.c_float(level), None
+                )
+                if result >= 0:
+                    applied.add(instance)
+        return applied
 
     # -- COM helpers -------------------------------------------------------------
 
     def _each_session(self) -> Iterator[tuple[Any, Any]]:
-        """Yield ``(IAudioSessionControl2, ISimpleAudioVolume)`` of other processes' sessions.
+        """Yield ``(IAudioSessionControl2, ISimpleAudioVolume)`` of other apps' sessions.
 
         Both interfaces are released once the consumer moves on.
         """
@@ -262,11 +278,11 @@ class CoreAudioSessions:
             return
         try:
             process = ctypes.c_ulong()
-            # Multi-process sessions answer with a success code and process 0.
+            # A multi-process session reports the PID that created it.
             if self._call(control2, _SESSION_PROCESS, self._process, ctypes.byref(process)) < 0:
                 return
-            if process.value == self._own_process:
-                return  # vBot's own cues stay at their level.
+            if self._is_desktop_audio(process.value):
+                return
             volume = self._interface(control, _IID_SIMPLE_VOLUME)
             if volume is None:
                 return
@@ -276,6 +292,19 @@ class CoreAudioSessions:
                 self._call(volume, _RELEASE, self._release)
         finally:
             self._call(control2, _RELEASE, self._release)
+
+    def _is_desktop_audio(self, pid: int) -> bool:
+        if pid == self._own_process:
+            return True  # Native cues play in the Desktop process.
+        if pid == 0:
+            return False
+        import psutil
+
+        try:
+            return self._desktop_process(psutil.Process(pid), self._own_process)
+        except psutil.Error:
+            # Leave process ownership unclassified if it exited or cannot be inspected.
+            return False
 
     def _interface(self, instance: Any, iid_text: str) -> Any:
         ctypes = self._ctypes
@@ -309,6 +338,18 @@ class CoreAudioSessions:
         if result < 0:
             raise OSError(f"invalid GUID {text}")
         return guid
+
+
+def _desktop_process(process: psutil.Process, own_pid: int) -> bool:
+    """Recognize installed Desktops and WebView2 processes belonging to a Desktop."""
+    while process.pid != own_pid:
+        name = process.name().casefold()
+        if name == "vbot.desktop.exe":
+            return True
+        if name != "msedgewebview2.exe" or (parent := process.parent()) is None:
+            return False
+        process = parent
+    return True
 
 
 def default_sessions() -> CoreAudioSessions | None:
