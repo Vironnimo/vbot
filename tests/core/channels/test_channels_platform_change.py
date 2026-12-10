@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, override
 
@@ -194,27 +195,50 @@ async def test_a_platform_change_resets_channel_state_after_the_old_adapter_stop
 async def test_a_disabled_channel_changes_platform_without_an_adapter(
     tmp_path: Path, change: str
 ) -> None:
-    ChannelStorage(tmp_path).save(make_config(enabled=False))
-    service = make_service(tmp_path, known_agent_ids={"assistant", "other"})
+    config = make_config(enabled=False, allowed_chat_ids=["-100"])
+    ChannelStorage(tmp_path).save(replace(config, telegram_grants={"third": ["-100"]}))
+    service = make_service(tmp_path, known_agent_ids={"assistant", "other", "third"})
     try:
         await _fill(service)
+        # An additional Agent's message route and Run button.
+        state = service._state
+        state.record_telegram_messages(
+            _CHANNEL, _BOT, "-100", None, (9,), RouteFacts("third", "ses_third", "gen_third")
+        )
+        state.save_run_button_binding(
+            _CHANNEL,
+            RunButtonBinding(
+                id="third-binding",
+                platform_target="-100",
+                thread_id=None,
+                origin_session_id="ses_third",
+                original_button_data=("run:yes",),
+                created_at=utc_now_timestamp(),
+                origin_agent_id="third",
+            ),
+        )
+        filled = {**_FILLED, "channel_run_buttons": 2, "channel_telegram_outbound": 2}
 
         if change == "platform":
             await service.update_channel(_CHANNEL, **_TO_DISCORD)
             assert _recorded_platform(service) == "discord"
             await _assert_reset(service)
         elif change == "agent":
-            await service.update_channel(_CHANNEL, agent_id="other")
+            # The old main Agent's routes go; an Agent granted again keeps its own.
+            await service.update_channel(
+                _CHANNEL, agent_id="other", telegram_grants={"third": ["-100"]}
+            )
             assert _state_rows(service) == {
                 **_FILLED,
                 "channel_conversations": 0,
-                "channel_run_buttons": 0,
-                "channel_telegram_outbound": 0,
+                "channel_run_buttons": 1,
+                "channel_telegram_outbound": 1,
             }
+            assert state.telegram_message_origin(_CHANNEL, _BOT, "-100", 9) is not None
         else:
             service.start()
             await service.retarget_agent_async("assistant", "other")
-            assert _state_rows(service) == _FILLED
+            assert _state_rows(service) == filled
         assert not service.is_running(_CHANNEL)
     finally:
         await service.aclose()

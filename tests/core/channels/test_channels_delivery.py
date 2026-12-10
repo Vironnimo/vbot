@@ -254,9 +254,10 @@ async def test_a_failed_platform_preflight_and_activity_indicator_leave_live_rep
     [
         ("assistant", None, None),
         ("writer", None, "belongs to Agent assistant, not writer"),
+        ("granted", None, None),
         ("assistant", "alpha", "Identity Agent"),
     ],
-    ids=["own-chat", "another-agents-channel", "project-session"],
+    ids=["own-chat", "another-agents-channel", "granted-chat", "project-session"],
 )
 @pytest.mark.asyncio
 async def test_a_run_relays_to_a_chat_of_its_agents_channel(
@@ -270,6 +271,15 @@ async def test_a_run_relays_to_a_chat_of_its_agents_channel(
     service = await start_with_adapter(tmp_path, monkeypatch, adapter)
     engine = service._connections.active_engine("tg-assistant")
     connect(engine, adapter)
+    if agent_id == "granted":
+        # An additional Telegram Agent reaches the chats granted to it.
+        agent_id = "writer"
+        granted = replace(
+            make_config(), allowed_chat_ids=["555"], telegram_grants={agent_id: ["555"]}
+        )
+        service._storage.save(granted)
+        engine.config.allowed_chat_ids = ["555"]
+        engine.config.telegram_grants[agent_id] = ["555"]
     run = Run(run_id="cron-run", agent_id=agent_id, session_id="cron", project_id=project_id)
     run.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": "Report."}})
     run.mark_completed("Report.")
@@ -279,7 +289,7 @@ async def test_a_run_relays_to_a_chat_of_its_agents_channel(
         else:
             with pytest.raises(ChannelConfigError, match=refusal):
                 await service.relay_run_to_chat(run, "tg-assistant", "555")
-        if agent_id == "writer":
+        if refusal is not None and agent_id == "writer":
             service._storage.save(replace(make_config(), agent_id=agent_id))
             with pytest.raises(ChannelConfigError):
                 await service.relay_run_to_chat(run, "tg-assistant", "555")

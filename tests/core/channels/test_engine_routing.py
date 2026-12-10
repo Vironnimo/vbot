@@ -87,7 +87,9 @@ async def test_the_dm_scope_derives_the_routed_session(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalidated", ["grant", "generation", "group-role", "agent-identity"])
+@pytest.mark.parametrize(
+    "invalidated", ["grant", "generation", "group-role", "agent-identity", "grant-at-ingress"]
+)
 async def test_queued_telegram_reply_rechecks_the_exact_origin(
     tmp_path: Path, invalidated: str
 ) -> None:
@@ -111,6 +113,8 @@ async def test_queued_telegram_reply_rechecks_the_exact_origin(
     try:
         assert await engine.handle_inbound_text(replace(conversation, mentioned_bot=True), "first")
         await held.wait_started(ordinary_route.session_id)
+        if invalidated == "grant-at-ingress":
+            engine.config.telegram_grants.clear()
         assert await engine.handle_inbound_text(reply, "reply")
         if invalidated == "grant":
             engine.config.telegram_grants.clear()
@@ -119,21 +123,23 @@ async def test_queued_telegram_reply_rechecks_the_exact_origin(
             sessions.create(agent_id, session_id=user_session.id)
         elif invalidated == "agent-identity":
             identity = "replacement"
-        else:
+        elif invalidated == "group-role":
             access.admin_user_ids.clear()
         held.release()
         await drain(engine, conversation.chat_id)
-        trigger.assert_awaited_once()
-        assert trigger.await_args is not None
-        assert trigger.await_args.args[0] == "assistant"
+        # An origin unavailable at ingress routes the reply like any message, to the
+        # main Agent's active Session; one lost while queued ends the reply.
+        expected = 2 if invalidated == "grant-at-ingress" else 1
+        assert [call.args[0] for call in trigger.await_args_list] == ["assistant"] * expected
     finally:
         held.release()
         await engine.stop()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", ["in_place", "by_replacement_engine"])
 async def test_telegram_reply_revalidates_after_waiting_in_the_busy_session_queue(
-    tmp_path: Path,
+    tmp_path: Path, revoked: str
 ) -> None:
     agent_id = "research"
     provider = BlockingStubAdapter()
@@ -148,7 +154,12 @@ async def test_telegram_reply_revalidates_after_waiting_in_the_busy_session_queu
     trigger = TriggerService(build_chat_loop(runtime), runs, cast(Any, runtime))
     config = make_config()
     config.telegram_grants[agent_id] = ["12345"]
-    engine = make_channel_engine(tmp_path, config, trigger, sessions)
+    # The Channel's engine of the moment, as ChannelService resolves it.
+    current: list[Any] = []
+    engine = make_channel_engine(
+        tmp_path, config, trigger, sessions, current_engine=lambda: current[0]
+    )
+    current.append(engine)
     connect(engine, FakeTransport())
     queued = asyncio.Event()
     unsubscribe = runs.add_queue_changed_callback(lambda _address: queued.set())
@@ -163,7 +174,13 @@ async def test_telegram_reply_revalidates_after_waiting_in_the_busy_session_queu
         assert await engine.handle_inbound_text(reply, "only while authorized")
         await asyncio.wait_for(queued.wait(), QUEUE_DRAIN_TIMEOUT_SECONDS)
         assert len(runs.list_queued(agent_id, session.id, project_id=None)) == 1
-        config.telegram_grants.clear()
+        if revoked == "in_place":
+            config.telegram_grants.clear()
+        else:
+            # A configuration change replaced the engine that queued the Run.
+            current[0] = make_channel_engine(
+                tmp_path, replace(config, telegram_grants={}), trigger, sessions
+            )
         provider.release.set()
         await active.wait()
         await drain(engine, reply.chat_id)

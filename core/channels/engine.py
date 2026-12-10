@@ -154,8 +154,12 @@ class ChannelConversationEngine:
         access_registry: ChannelAccessRegistry | None = None,
         tool_catalog: Callable[[], Sequence[Any]] = tuple,
         telegram_agent_identity: Callable[[str], str | None] | None = None,
+        current_engine: Callable[[], ChannelConversationEngine | None] | None = None,
     ) -> None:
         self._config = config
+        # The Channel's engine at call time: a Run queued here can start after a
+        # configuration change replaced this engine, and must meet the new rules.
+        self._current_engine = current_engine
         self._trigger_service = trigger_service
         self._chat_sessions = chat_sessions
         self._attachment_store = attachment_store
@@ -347,8 +351,7 @@ class ChannelConversationEngine:
                 )
             return False
 
-        if not await self._admit_reply_origin(conversation):
-            return False
+        conversation = await self._admitted_reply_origin(conversation)
         if not await self._enqueue_chat_work(
             conversation.chat_id,
             _QueuedInboundMessage(
@@ -424,8 +427,7 @@ class ChannelConversationEngine:
                     )
             return False
 
-        if not await self._admit_reply_origin(conversation):
-            return False
+        conversation = await self._admitted_reply_origin(conversation)
         if not await self._enqueue_chat_work(
             conversation.chat_id,
             _QueuedInboundMedia(
@@ -779,12 +781,19 @@ class ChannelConversationEngine:
         )
         return route.session_id == active.session_id
 
-    async def _admit_reply_origin(self, conversation: ConversationFacts) -> bool:
+    async def _admitted_reply_origin(self, conversation: ConversationFacts) -> ConversationFacts:
+        """Keep a reply's exact origin while it may route there, else route it normally.
+
+        A reply the origin cannot take (another sender's Session, a revoked grant, a
+        replaced Agent) reaches the conversation's active Session, as before origins.
+        """
         route = conversation.reply_origin
-        return route is None or (
+        if route is None or (
             await self._reply_origin_authorized(conversation)
             and await self._routing.origin_agent_matches(route)
-        )
+        ):
+            return conversation
+        return replace(conversation, reply_origin=None)
 
     async def _origin_route(
         self,
@@ -833,30 +842,31 @@ class ChannelConversationEngine:
         self, conversation: ConversationFacts, origin: RouteFacts
     ) -> Callable[[], None]:
         """Recheck live Channel access if a busy Session puts the Run in its Queue."""
-        bot_id = conversation.telegram_bot_id
-        require_group_admin = conversation.kind == "group" and (
-            origin.agent_id != self._config.agent_id or conversation.sender_role == "admin"
-        )
 
         def check() -> None:
-            if (
-                self._stopped
-                or (
-                    bot_id is not None
-                    and (
-                        self._replies.telegram_bot_id != bot_id
-                        or conversation.chat_id not in self._config.allowed_chat_ids
-                    )
-                )
-                or (
-                    origin.agent_id != self._config.agent_id
-                    and not self._extra_agent_allowed(conversation, origin)
-                )
-                or (require_group_admin and not self._access.origin_sender_authorized(conversation))
-            ):
+            engine = self if self._current_engine is None else self._current_engine()
+            if engine is None or not engine._origin_still_allowed(conversation, origin):
                 raise RunAdmissionBlockedError("The Channel's origin route is no longer available")
 
         return check
+
+    def _origin_still_allowed(self, conversation: ConversationFacts, origin: RouteFacts) -> bool:
+        bot_id = conversation.telegram_bot_id
+        if self._stopped or (
+            bot_id is not None
+            and (
+                self._replies.telegram_bot_id != bot_id
+                or conversation.chat_id not in self._config.allowed_chat_ids
+            )
+        ):
+            return False
+        main = origin.agent_id == self._config.agent_id
+        if not main and not self._extra_agent_allowed(conversation, origin):
+            return False
+        require_group_admin = conversation.kind == "group" and (
+            not main or conversation.sender_role == "admin"
+        )
+        return not require_group_admin or self._access.origin_sender_authorized(conversation)
 
     async def _enqueue_observed_message(
         self,
