@@ -57,6 +57,7 @@ Without a proven generation the saved attribution stands; address or Run-id reus
   `record_input_estimate` writes synchronously, so callers run it on their
   workers. Learning rule, limits, storage and estimator versions:
   `usage/calibration.md`.
+- `finish(..., cache_probe=CacheProbe(...))` also teaches the prompt cache retention in the same write; `prompt_cache_retention_seconds(provider)` returns the learned retention or None, read without touching the database. Learning rule and storage: `usage/cache-retention.md`.
 - `read_since(revision, *, page_size=1000)` streams the current versions of
   changed calls as `UsagePage(revision, records)` pages in revision order, each
   from its own short read transaction (never one read held open while the
@@ -144,5 +145,6 @@ Read these only when your task matches - not by default.
 
 - Changing what `finish` and `update` store: counter bounds, `request_token_parts`, charge precedence, Live Voice reports, Decision prices, or the startup correction of oversized measurements -> `usage/recording.md`
 - Changing the input estimate calibration: learning rule, limits, storage, estimator versions -> `usage/calibration.md`
+- Changing the learned prompt cache retention: probes, buckets, storage -> `usage/cache-retention.md`
 - Changing the Session-history import, its cursor and revisits, or retained-request attribution -> `usage/history-import.md`
 - Changing owned-group totals or their change feed (`execution_totals`, `execution_changes`) -> `usage/group-totals.md`

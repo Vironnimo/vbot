@@ -986,6 +986,7 @@ def _build_request(values: Mapping[str, Any]) -> RequestRules:
             "tool_call_ids",
             "fast_mode",
             "prompt_cache",
+            "prompt_cache_retention_seconds",
         )
         if key in values
     }

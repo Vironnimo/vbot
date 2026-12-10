@@ -341,6 +341,10 @@ class RequestRules:
     ``output_limit_collapse`` sends exactly one output-limit field: every
     output-limit alias a caller supplies collapses into ``output_limit_field``
     and the smallest positive value wins.
+    ``prompt_cache_retention_seconds`` is the inactivity after which the
+    Provider's prompt cache is known to be gone; Compaction treats the cache as
+    cold after a longer pause (``compaction/soft-compaction.md``). Unset means
+    unknown: the learned or default value applies.
     """
 
     input_token_limit: int | None = field(default=None, kw_only=True)
@@ -358,6 +362,7 @@ class RequestRules:
     tool_call_ids: ToolCallIdProfile = "none"
     fast_mode: bool = False
     prompt_cache: PromptCacheStyle = "none"
+    prompt_cache_retention_seconds: int | None = None
     options: Mapping[str, JsonValue] = field(default_factory=lambda: _EMPTY)
 
     @property

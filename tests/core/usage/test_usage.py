@@ -23,7 +23,13 @@ from core.model_tasks.image import ImageExecutionError
 from core.models.pricing import TokenPricing, TokenRates
 from core.providers.errors import NetworkError, ProviderRateLimitError, ProviderUsageLimitError
 from core.sessions import ChatSessionManager
-from core.usage import MAX_REQUEST_TOKENS, UsagePage, UsageRecorder, set_request_token_sum
+from core.usage import (
+    MAX_REQUEST_TOKENS,
+    CacheProbe,
+    UsagePage,
+    UsageRecorder,
+    set_request_token_sum,
+)
 from core.utils.errors import ProviderError
 from tests.core.sessions.history_fixtures import seed_history
 from tests.core.usage.usage_test_support import read_ledger
@@ -1070,6 +1076,51 @@ async def test_input_estimate_calibration_learns_per_model_and_survives_restart(
                 last_call, {"input_tokens": 125_000}, input_estimate=(model, 100_000)
             )
             assert reopened.input_estimate_factor(model) == learned
+    finally:
+        reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_prompt_cache_retention_learns_from_cache_probes_and_survives_restart(
+    recorder: UsageRecorder,
+):
+    async def probe(pause: float, cache_read: int | None, *, status: str = "completed") -> None:
+        call = await recorder.start(model="p/m", kind="chat")
+        usage = {"input_tokens": 60_000}
+        if cache_read is not None:
+            usage["cache_read_tokens"] = cache_read
+        await recorder.finish(
+            call,
+            usage,
+            status=status,
+            failure=RuntimeError("lost") if status == "failed" else None,
+            cache_probe=CacheProbe("p", pause, 50_000),
+        )
+
+    for _ in range(4):
+        # Neither a failed call, a Provider without cache reports nor a tiny
+        # prefix is evidence.
+        await probe(3_000, 0, status="failed")
+        await probe(3_000, None)
+    tiny = await recorder.start(model="p/m", kind="chat")
+    await recorder.finish(tiny, {"cache_read_tokens": 0}, cache_probe=CacheProbe("p", 3_000, 900))
+    assert recorder.prompt_cache_retention_seconds("p") is None
+    for _ in range(4):
+        await probe(400, 49_000)
+        await probe(1_500, 10_000)
+        await probe(2_500, 0)
+    # The cache survives five minutes and is gone from twenty on.
+    assert recorder.prompt_cache_retention_seconds("p") == 1_200
+    assert recorder.prompt_cache_retention_seconds("other") is None
+    for _ in range(8):
+        await probe(1_500, 49_000)
+    # A bucket that hits again moves the learned retention past it.
+    assert recorder.prompt_cache_retention_seconds("p") == 2_400
+    path = recorder.database.path
+    recorder.close()
+    reopened = UsageRecorder(path)
+    try:
+        assert reopened.prompt_cache_retention_seconds("p") == 2_400
     finally:
         reopened.close()
 
