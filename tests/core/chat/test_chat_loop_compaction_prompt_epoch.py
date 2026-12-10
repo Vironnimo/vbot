@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -12,10 +12,12 @@ import pytest
 
 from core.agents.temporary import TemporaryAgentConfig, TemporaryAgentRegistry
 from core.chat import ChatMessage
+from core.chat import _soft_compaction as soft_compaction
 from core.chat._effort_epoch import EffortPin
 from core.chat._prompt_block_epoch import PromptBlockPin
 from core.chat._run_permissions import PermissionInputs
 from core.chat._run_state import RequestBuildInputs, _RunRequest
+from core.chat._soft_compaction import RetireImages
 from core.chat._tool_epoch import ToolEpochPin
 from core.chat.compaction_host import ChatCompactionHost
 from core.chat.content_blocks import MediaBlock
@@ -306,6 +308,17 @@ async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
     first.image_budget.record_delivered(first.request_state.messages)
     tool_pin = runtime.chat_sessions.prompt_pin(session.address, PINNED_TOOL_DEFINITIONS_SLOT)
     roles = persisted_roles(session.load())
+
+    @dataclass(frozen=True)
+    class KeepTwoImages:
+        name: str = "keep_two"
+
+        def edits(self, messages, budget, facts):
+            delivered = [key for key, _index in budget.delivered_images(messages)]
+            return [RetireImages(tuple(delivered[:-2]))] if len(delivered) > 2 else []
+
+    # The epoch mechanics hold for any rule; the image rule has its own test.
+    monkeypatch.setattr(soft_compaction, "RULES", (KeepTwoImages(),))
     monkeypatch.setattr(
         type(target.adapter),
         "prompt_cache_retention_seconds",
@@ -330,7 +343,7 @@ async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
         assert first.cache_probe.prefix_tokens == 50_000
         assert first.cache_probe.pause_seconds == pytest.approx(1_200, abs=60)
         return
-    # The new prompt epoch keeps the two newest images and pins its own Tool list.
+    # The new prompt epoch shows the rule's edits and pins its own Tool list.
     assert first.cache_probe is None
     assert new_pin is not None and new_pin["epoch"] != tool_pin["epoch"]
     assert image_count(state.messages) == 2

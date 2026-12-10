@@ -3,9 +3,10 @@
 A new prompt epoch breaks the Provider prompt cache anyway. Soft compaction
 uses such moments to clean up the effective context without a summary or a
 Model call: when the cache went cold (a pause longer than the route's prompt
-cache retention, or another route than the previous request's), and at every
-Compaction. Canonical history never changes; the edits hold for the new epoch,
-so every request of the epoch shows the same notices.
+cache retention, or another route than the previous request's). A Compaction
+never applies the rules: it can start mid-Run, while the Agent still works with
+what it just viewed. Canonical history never changes; the edits hold for the
+new epoch, so every request of the epoch shows the same notices.
 
 Rules see the request messages as the Model would receive them and return
 edits. ``RetireImages`` is the one edit kind so far; it reuses the image
@@ -33,10 +34,16 @@ _MIN_PROBE_PAUSE_SECONDS = 300
 
 @dataclass(frozen=True)
 class SoftCompactionFacts:
-    """Why a soft compaction runs: ``cache_cold`` or ``route_changed``."""
+    """What the rules know about the Session when a soft compaction runs.
+
+    ``reason`` is ``cache_cold`` or ``route_changed``. ``last_run_identities``
+    holds the message ids and Tool call ids of the Run before the pause and of
+    the Run about to start; empty means the whole Session is that recent.
+    """
 
     reason: str
     pause_seconds: float | None = None
+    last_run_identities: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -64,15 +71,17 @@ class SoftCompactionRule(Protocol):
 
 
 @dataclass(frozen=True)
-class RecentImagesRule:
-    """Keep the newest delivered images within the latest Tool Results; retire the rest.
+class LastRunImagesRule:
+    """Keep the user's images and the newest images of the last Run; retire the rest.
 
-    Images the Model has not received yet are never touched.
+    Tool images age fast: a screenshot shows a state the work has moved past,
+    and the Agent's replies already hold what it saw. Images the user sent are
+    often the subject of the whole Session, so they stay. Images the Model has
+    not received yet are never touched.
     """
 
-    name: str = "recent_images"
-    keep_images: int = 2
-    tool_result_window: int = 20
+    name: str = "last_run_images"
+    max_last_run_images: int = 10
 
     def edits(
         self,
@@ -80,34 +89,33 @@ class RecentImagesRule:
         budget: RequestImageBudget,
         facts: SoftCompactionFacts,
     ) -> list[ContextEdit]:
-        delivered = budget.delivered_images(messages)
-        if not delivered:
-            return []
-        tool_results = [
-            index for index, message in enumerate(messages) if message.get("role") == "tool"
+        delivered = [key for key, _index in budget.delivered_images(messages)]
+        recent = [
+            key
+            for key in delivered
+            if key[0] != "user"
+            and (not facts.last_run_identities or key[1] in facts.last_run_identities)
         ]
-        window_start = (
-            tool_results[-self.tool_result_window]
-            if len(tool_results) >= self.tool_result_window
-            else 0
-        )
-        recent = [key for key, index in delivered if index >= window_start]
-        kept = set(recent[-self.keep_images :]) if self.keep_images > 0 else set()
-        retired = tuple(key for key, _index in delivered if key not in kept)
+        kept = set(recent[-self.max_last_run_images :]) if self.max_last_run_images > 0 else set()
+        retired = tuple(key for key in delivered if key[0] != "user" and key not in kept)
         return [RetireImages(retired)] if retired else []
 
 
-RULES: tuple[SoftCompactionRule, ...] = (RecentImagesRule(),)
+RULES: tuple[SoftCompactionRule, ...] = (LastRunImagesRule(),)
 
 
 def plan_edits(
     messages: list[JsonObject],
     budget: RequestImageBudget,
     facts: SoftCompactionFacts,
-    rules: Sequence[SoftCompactionRule] = RULES,
+    rules: Sequence[SoftCompactionRule] | None = None,
 ) -> list[ContextEdit]:
-    """Every rule's edits for *messages*, in rule order."""
-    return [edit for rule in rules for edit in rule.edits(messages, budget, facts)]
+    """Every rule's edits for *messages*, in rule order (default: ``RULES``)."""
+    return [
+        edit
+        for rule in (RULES if rules is None else rules)
+        for edit in rule.edits(messages, budget, facts)
+    ]
 
 
 def changes_context(edits: Sequence[ContextEdit], budget: RequestImageBudget) -> bool:
@@ -165,7 +173,10 @@ def cache_state(
     if previous is None:
         return CacheState(None, None)
     if previous.model != public_model:
-        return CacheState(SoftCompactionFacts("route_changed"), None)
+        return CacheState(
+            SoftCompactionFacts("route_changed", last_run_identities=_last_run(session_messages)),
+            None,
+        )
     try:
         ended = datetime.fromisoformat(previous.timestamp).timestamp()
     except ValueError:
@@ -179,5 +190,28 @@ def cache_state(
         else None
     )
     if pause > retention_seconds():
-        return CacheState(SoftCompactionFacts("cache_cold", pause), probe)
+        return CacheState(
+            SoftCompactionFacts("cache_cold", pause, _last_run(session_messages)), probe
+        )
     return CacheState(None, probe)
+
+
+def _last_run(session_messages: Sequence[ChatMessage]) -> frozenset[str]:
+    """Message and Tool call ids since the end of the Run before the last one.
+
+    Every Run ends with a ``run_summary``: the messages after the second-to-last
+    one belong to the last Run and to the Run about to start. Empty when the
+    Session has no earlier Run.
+    """
+    identities: set[str] = set()
+    summaries = 0
+    for message in reversed(session_messages):
+        if message.role == "run_summary":
+            summaries += 1
+            if summaries == 2:
+                return frozenset(identities)
+            continue
+        identities.add(message.id)
+        if message.tool_call_id:
+            identities.add(message.tool_call_id)
+    return frozenset()

@@ -25,9 +25,9 @@ The same scan yields a `CacheProbe` (Provider id, pause, previous measured input
 
 ## Rules
 
-A rule implements `SoftCompactionRule`: `name` and `edits(messages, budget, facts) -> list[ContextEdit]`. It receives the effective request messages, the new epoch's `RequestImageBudget` and `SoftCompactionFacts(reason, pause_seconds)`, and returns edits; it never writes itself. `RULES` lists the active rules in order. `ContextEdit` is a union of edit types; today only `RetireImages(keys)`. A new kind of edit adds a type to the union and its application in `apply_edits`.
+A rule implements `SoftCompactionRule`: `name` and `edits(messages, budget, facts) -> list[ContextEdit]`. It receives the effective request messages, the new epoch's `RequestImageBudget` and `SoftCompactionFacts(reason, pause_seconds, last_run_identities)`, and returns edits; it never writes itself. `last_run_identities` holds the message and Tool call ids after the second-to-last `run_summary` (every Run ends with one), i.e. the last Run and the one about to start; it is empty when the Session has no earlier Run. `RULES` lists the active rules in order. `ContextEdit` is a union of edit types; today only `RetireImages(keys)`. A new kind of edit adds a type to the union and its application in `apply_edits`.
 
-`RecentImagesRule`: within the last 20 Tool Results, keep the newest 2 delivered images; retire every other delivered image of the request. Fresh (undelivered) images are never retired. Retired images get the delivered-image notice (`chat/request-building.md` -> image budget).
+`LastRunImagesRule` (user decision 2026-12-10): images the user sent always stay; of all other delivered images, keep the newest 10 from the last Run and retire the rest. Tool images age fast and the Agent's replies hold what it saw; user images are often the subject of the Session. Fresh (undelivered) images are never retired. Retired images get the delivered-image notice (`chat/request-building.md` -> image budget).
 
 ## Commit
 
@@ -35,4 +35,4 @@ If no rule changes anything, nothing is written and the cache stays intact. Othe
 
 ## Tests
 
-`tests/core/chat/test_chat_loop_compaction_prompt_epoch.py` (`test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch`, `test_compaction_image_epoch_matches_its_reload`).
+`tests/core/chat/test_chat_loop_compaction_prompt_epoch.py`: `test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch` (trigger and epoch commit, with a stand-in rule) and `test_compaction_image_epoch_matches_its_reload` (a Compaction keeps its images). `tests/core/chat/test_soft_compaction_rules.py`: the image rule.
