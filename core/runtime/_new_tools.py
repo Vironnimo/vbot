@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from core.agents.agents import AgentStore
     from core.projects.store import ProjectStore
     from core.runtime.runtime import Runtime
+    from core.storage.storage import StorageManager
     from core.tools.availability import ToolAccess
 
 _LOGGER = get_logger("tools.new")
@@ -49,13 +50,17 @@ def attach_known_tools(runtime: Runtime, *, fresh_instance: bool) -> KnownTools:
     known = KnownTools(storage.data_dir, migrate=migrate, changed=changed)
 
     def migrate_telegram_denials() -> None:
-        if fresh_instance or runtime._agents is None:
+        if fresh_instance:
             return
-        changed_agents = runtime._agents.adjust_tool_access(
-            _preserve_telegram_denial, include_extension_owned=True
+        changed_policies = _adjust_stored_policies(
+            runtime._agents, runtime._projects, _preserve_telegram_denial
         )
-        if changed_agents:
-            _LOGGER.info("Kept earlier Telegram Tool denials (agents=%s)", ",".join(changed_agents))
+        if _adjust_default_policy(storage, _preserve_telegram_denial):
+            changed_policies.append("defaults.agent")
+        if changed_policies:
+            _LOGGER.info(
+                "Kept earlier Telegram Tool denials (policies=%s)", ",".join(changed_policies)
+            )
 
     known.migrate_once(_TELEGRAM_DENIALS_MIGRATION, migrate_telegram_denials)
 
@@ -77,7 +82,19 @@ def _preserve_earlier_access(
     agents: AgentStore | None, projects: ProjectStore | None, names: Sequence[str]
 ) -> None:
     """Keep All-mode policies without the Tools they needed a grant for before."""
-    adjust = partial(_preserved, names=tuple(names))
+    changed = _adjust_stored_policies(agents, projects, partial(_preserved, names=tuple(names)))
+    if changed:
+        _LOGGER.info(
+            "Kept earlier Tool access (tools=%s agents=%s)", ",".join(names), ",".join(changed)
+        )
+
+
+def _adjust_stored_policies(
+    agents: AgentStore | None,
+    projects: ProjectStore | None,
+    adjust: Callable[[ToolAccess], ToolAccess],
+) -> list[str]:
+    """Rewrite the Agents' policies and their Project overrides; return what changed."""
     changed: list[str] = []
     if agents is not None:
         changed.extend(agents.adjust_tool_access(adjust, include_extension_owned=True))
@@ -97,10 +114,38 @@ def _preserve_earlier_access(
                         project.project_id, agent_id, "tool_access", updated.to_dict()
                     )
                     changed.append(f"{agent_id}@{project.project_id}")
-    if changed:
-        _LOGGER.info(
-            "Kept earlier Tool access (tools=%s agents=%s)", ",".join(names), ",".join(changed)
-        )
+    return changed
+
+
+def _adjust_default_policy(
+    storage: StorageManager, adjust: Callable[[ToolAccess], ToolAccess]
+) -> bool:
+    """Rewrite the stored starting Tool access of new Agents; an unset one stays unset."""
+    stored = storage.load_defaults().get("agent", {}).get("tool_access")
+    try:
+        if stored is None or adjust(normalize_tool_access(stored)) == normalize_tool_access(stored):
+            return False
+    except ValueError:
+        return False
+
+    def mutate(settings: dict[str, Any]) -> bool:
+        defaults = settings.get("defaults")
+        agent = defaults.get("agent") if isinstance(defaults, dict) else None
+        raw = agent.get("tool_access") if isinstance(agent, dict) else None
+        if raw is None:
+            return False
+        try:
+            current = normalize_tool_access(raw)
+        except ValueError:
+            return False
+        updated = adjust(current)
+        if updated == current:
+            return False
+        assert isinstance(agent, dict)
+        agent["tool_access"] = updated.to_dict()
+        return True
+
+    return storage.update_settings(mutate)
 
 
 def _preserved(access: ToolAccess, *, names: tuple[str, ...]) -> ToolAccess:

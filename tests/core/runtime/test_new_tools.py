@@ -97,6 +97,11 @@ def test_upgrade_preserves_telegram_denials_once_before_offering_the_tool(tmp_pa
     runtime._agents.create("denied", "Denied", tool_access=denied)
     runtime._agents.create("selected", "Selected", tool_access=selected)
     runtime._agents.create("all", "All", tool_access={"mode": "all"})
+    runtime._projects.create("site", "Site", tmp_path)
+    runtime._projects.set_override("site", "all", "tool_access", denied)
+    runtime._storage.update_settings(
+        lambda settings: settings.update({"defaults": {"agent": {"tool_access": denied}}})
+    )
     path = runtime._storage.data_dir / "known_tools.json"
     path.write_text('{"format_version":1,"known":["channel_send"]}', encoding="utf-8")
 
@@ -108,6 +113,10 @@ def test_upgrade_preserves_telegram_denials_once_before_offering_the_tool(tmp_pa
     assert runtime._agents.get("denied").tool_access.denied == ("channel_send", "telegram")
     assert runtime._agents.get("selected").tool_access.to_dict() == selected
     assert runtime._agents.get("all").tool_access.denied == ()
+    # Project overrides and the starting access of new Agents keep the denial too.
+    migrated = {"mode": "all", "denied": ["channel_send", "telegram"]}
+    assert runtime._projects.get("site").overrides["all"]["tool_access"] == migrated
+    assert runtime._storage.load_defaults()["agent"]["tool_access"] == migrated
     known.flush()
 
     # A subsequent decision can allow Telegram while channel_send stays denied.
