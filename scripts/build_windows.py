@@ -54,7 +54,6 @@ RUNTIME_KEY_FILES = (
     "scripts/package_build.py",
     "cli/application/runtime_sqlite.py",
 )
-SEARCH_TARGET = "x86_64-pc-windows-msvc"
 RUNTIME_DLL = f"python{PYTHON_VERSION.replace('.', '')}.dll"
 
 
@@ -308,7 +307,7 @@ def build(args: argparse.Namespace) -> Path:
     if package.exists():
         shutil.rmtree(package)
     version_root = package / "versions" / safe_version_id(args.version, args.revision)
-    copy_application(source, version_root / "app", args.shape, search_target=SEARCH_TARGET)
+    copy_application(source, version_root / "app", args.shape, platform=PLATFORM)
     runtime_cache = Path(str(args.runtime_cache)).resolve() if args.runtime_cache else None
     prepare_runtime(
         runtime, version_root / "runtime", app_source=source, shape=args.shape, cache=runtime_cache

@@ -235,6 +235,7 @@ class CronExecution:
                     )
                     admitted = outcome.admitted
                     return outcome
+                email_batch = batch if latest.schedule_type == "email" else None
                 context = _context.run_context(
                     latest,
                     self._owner._timezone,
@@ -242,7 +243,7 @@ class CronExecution:
                     event_due=event_due,
                     change=change,
                     webhook=batch if latest.schedule_type == "webhook" else None,
-                    email=batch if latest.schedule_type == "email" else None,
+                    email=email_batch,
                 )
                 run: Any | None = None
                 result: Any = None
@@ -270,6 +271,20 @@ class CronExecution:
                         return note
 
                     start_options["context_note_factory"] = context_at_start
+                elif email_batch is not None and any(
+                    mail.mailbox_reference is not None for mail in email_batch.items
+                ):
+                    email_job = latest
+
+                    def email_context_at_start() -> str:
+                        return _context.run_context(
+                            email_job,
+                            self._owner._timezone,
+                            email=email_batch,
+                            email_account=self._owner._emails.mailbox_account(email_job),
+                        )
+
+                    start_options["context_note_factory"] = email_context_at_start
                 try:
                     # Cron Runs never show as the Agent's running work; a job that
                     # delivers to vBot reports the finished Run there, decided by

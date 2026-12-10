@@ -110,6 +110,7 @@ If `inspect` reports `No text layer on pages ...`, render those pages with `--pa
 
 ## Deliver
 
-- In a chat Channel, send the PDF with `channel_send` in `file_paths`. Elsewhere, write `file:<absolute path of the PDF>` in your reply.
+- In a messenger Channel, send the PDF with `channel_send` in `file_paths` when available. For email delivery, use the `himalaya` Skill when available. If delivery is unavailable, tell the user to open this Session in the web chat to get the file.
+- In WebUI/Desktop or the TUI, write `file:<absolute path of the PDF>` in your reply. In one-shot CLI chat, give the absolute path.
 - Delete the `pages` folder of renders after delivery. Keep the HTML in `pdf-work/`, so later changes start from it.
 - Report in the user's language, in this order: the file with page count and size; the design you chose, in one sentence; each missing fact you marked; each installation; whether the look was checked on rendered pages; problems left.

@@ -10,6 +10,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
+from core.chat import ReplySurface
 from core.sessions import SessionAddress
 from tests.core.tools.channel_send_test_support import (
     channel_send,
@@ -35,8 +36,19 @@ def _channels(name: str) -> tuple[Mock, ...]:
             make_channel_config(channel_id="dc-team", platform="discord", allowed_chat_ids=[9]),
         ),
         "discord": (make_channel_config(channel_id="dc-team", platform="discord"),),
-        "email": (make_channel_config(channel_id="mail-main", platform="email"),),
+        "telegram-email": (
+            make_channel_config(allowed_chat_ids=[111]),
+            make_channel_config(channel_id="mail-main", platform="email"),
+        ),
+        "foreign-mail": (
+            make_channel_config(allowed_chat_ids=[111]),
+            make_channel_config(channel_id="telegram", platform="email", agent_id="agent-2"),
+            make_channel_config(
+                channel_id="111", platform="email", agent_id="agent-2", enabled=False
+            ),
+        ),
         "mailto-channel": (make_channel_config(channel_id="mailto"),),
+        "telegram-named-email": (make_channel_config(channel_id="email"),),
         "other-agent": (make_channel_config(agent_id="agent-2"),),
         "none": (),
     }[name]
@@ -53,11 +65,25 @@ def _tool(tmp_path: Path, channels: str, **options: Any) -> Any:
     ("channels", "arguments", "channel", "chat"),
     [
         pytest.param(
+            "foreign-mail",
+            {"channel": "telegram", "target": "111", "message": "Hi"},
+            "tg-main",
+            "111",
+            id="other-agents-email-ids-do-not-reserve-platform-or-chat-aliases",
+        ),
+        pytest.param(
             "mailto-channel",
             {"target": "mailto:111", "message": "Hi"},
             "mailto",
             "111",
             id="owned-channel-precedes-mailto-scheme",
+        ),
+        pytest.param(
+            "telegram-named-email",
+            {"target": "email:111", "message": "Hi"},
+            "email",
+            "111",
+            id="owned-channel-precedes-email-platform",
         ),
         pytest.param(
             "one", {"channel_id": "", "message": "Hi"}, "tg-main", "111", id="empty-channel"
@@ -66,11 +92,11 @@ def _tool(tmp_path: Path, channels: str, **options: Any) -> Any:
             "one", {"channel_id": None, "message": "Hi"}, "tg-main", "111", id="null-channel"
         ),
         pytest.param(
-            "email",
-            {"target": "mailto:hello@example.test", "message": "Hi"},
-            "mail-main",
-            "mailto:hello@example.test",
-            id="mailto-target",
+            "telegram-email",
+            {"message": "Hi"},
+            "tg-main",
+            "111",
+            id="single-messenger-alongside-email",
         ),
         pytest.param(
             "telegram-discord",
@@ -98,8 +124,54 @@ def test_the_call_selects_one_channel(
     data = delivered(envelope)
     assert set(data) == {"content"}
     assert channel in data["content"] and chat in data["content"]
-    platform = "email" if channels == "email" else "telegram"
-    assert tool.sent() == [(channel, "Hi", chat, options(expected_platform=platform))]
+    assert tool.sent() == [(channel, "Hi", chat, options())]
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        {"channel_id": "mail-main"},
+        {"channel_id": "disabled-mail"},
+        {"platform": "Email"},
+        {"target": "mail-main"},
+        {"target": "mail-main:hello@example.test"},
+        {"target": "email:hello@example.test"},
+        {"target": "mailto:hello@example.test"},
+        {"to": "Name <hello@example.test>"},
+        {"platform_target": "hello@example.test"},
+        {"channel_id": "tg-main", "channel": "mail-main"},
+    ],
+)
+def test_an_email_send_never_falls_back_to_a_messenger_channel(
+    tmp_path: Path, destination: dict[str, str]
+) -> None:
+    tool = _tool(tmp_path, "telegram-email")
+    tool.service.list_channels.return_value.append(
+        make_channel_config(channel_id="disabled-mail", platform="email", enabled=False)
+    )
+
+    message = refused(tool.call({"message": "Hi", **destination}))
+
+    assert "himalaya" in message
+    assert "tg-main" not in message
+    assert tool.sent() == []
+
+
+def test_a_send_from_an_email_run_needs_an_explicit_messenger_channel(tmp_path: Path) -> None:
+    tool = _tool(tmp_path, "telegram-email")
+    surface = ReplySurface.channel(
+        platform="email",
+        platform_display_name="Email",
+        channel_id="mail-main",
+        platform_target="hello@example.test",
+        thread_id="<mail@example.test>",
+    )
+
+    refused(tool.call({"message": "Hi"}, reply_surface=surface))
+    assert tool.sent() == []
+
+    delivered(tool.call({"channel_id": "tg-main", "message": "Hi"}, reply_surface=surface))
+    assert tool.sent() == [("tg-main", "Hi", "111", options())]
 
 
 @pytest.mark.parametrize(
@@ -508,6 +580,9 @@ def test_list_shows_channels_this_chat_and_allowed_chats(tmp_path: Path) -> None
         tmp_path,
         make_channel_config(allowed_chat_ids=[111, 222]),
         make_channel_config(channel_id="dc-team", platform="discord"),
+        make_channel_config(
+            channel_id="mail-main", platform="email", allowed_chat_ids=["hello@example.test"]
+        ),
         reply_target={"channel_id": "tg-main", "platform_target": "222", "thread_id": "7"},
     )
 

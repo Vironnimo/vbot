@@ -39,6 +39,8 @@ CHANNEL_UPDATE_FLAGS = (
     "--email-folder",
     "--require-sender-authentication",
     "--trusted-authserv-id",
+    "--mailbox-access",
+    "--no-mailbox-access",
 )
 
 
@@ -64,6 +66,7 @@ def _public_channel(row: object) -> dict[str, Any]:
         "connected",
         "failure_reason",
         "adapter_restart_requested",
+        "mailbox_access",
     )
     if isinstance(email := row.get("email"), Mapping):
         result["email"] = public_fields(
@@ -77,6 +80,7 @@ def _public_channel(row: object) -> dict[str, Any]:
             "folders",
             "trusted_authserv_ids",
             "require_sender_authentication",
+            "mailbox_access",
         )
     if isinstance(credential := row.get("credential"), Mapping):
         result["credential"] = public_fields(credential, "key", "effective_source", "applied")
@@ -328,10 +332,15 @@ def channel_update(
     )
 
 
-def channel_enable(instance: ServerInstance, channel_id: str) -> CommandResult:
+def channel_enable(
+    instance: ServerInstance, channel_id: str, require_no_mailbox_access: bool = False
+) -> CommandResult:
     """Enable a channel listener via `channel.enable` RPC."""
 
-    payload = _rpc_call(instance, "channel.enable", {"id": channel_id})
+    params: dict[str, Any] = {"id": channel_id}
+    if require_no_mailbox_access:
+        params["require_no_mailbox_access"] = True
+    payload = _rpc_call(instance, "channel.enable", params)
     if not payload.ok:
         return payload.to_command_result()
     return CommandResult(
@@ -380,6 +389,8 @@ def channel_status(instance: ServerInstance, channel_id: str) -> CommandResult:
     ]
     if isinstance(payload.data.get("connected"), bool):
         lines.append(f"connected={_bool_text(payload.data['connected'])}")
+    if isinstance(payload.data.get("mailbox_access"), bool):
+        lines.append(f"mailbox_access={_bool_text(payload.data['mailbox_access'])}")
     lines.extend(_format_denied_chats(resolved_id, payload.data.get("denied_chats")))
     return CommandResult(
         data={"id": channel_id, **_public_channel(payload.data)},
@@ -776,6 +787,7 @@ def _format_channel_row(channel: object) -> str:
             f" smtp={email.get('smtp_host')}:{email.get('smtp_port')}/{email.get('smtp_security')}"
             f" folders={_format_allowed_chat_ids(email.get('folders'))}"
             f" trusted_authserv_ids={_format_allowed_chat_ids(email.get('trusted_authserv_ids'))}"
+            f" mailbox_access={_bool_text(email.get('mailbox_access', False))}"
         )
     return record_fields(fields, separator="")
 

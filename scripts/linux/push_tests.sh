@@ -52,6 +52,7 @@ export PATH="$venv/bin:$PATH"
 native=resources/native
 if [ -d "$cache/native" ]; then mkdir -p "$native" && cp -a "$cache/native/." "$native/"; fi
 "$python" -m cli.search_runtime >/dev/null || fail "the search engine could not be provisioned"
+"$python" -m cli.himalaya_runtime >/dev/null || fail "Himalaya CLI could not be provisioned"
 rm -rf "$cache/native" && cp -a "$native" "$cache/native"
 export TIKTOKEN_CACHE_DIR=$cache/tiktoken
 "$python" -c "import tiktoken; tiktoken.get_encoding('o200k_base'); tiktoken.get_encoding('cl100k_base')" \

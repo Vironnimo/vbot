@@ -222,6 +222,7 @@ def command_environment(
     base: dict[str, str] | None = None,
     variables: Mapping[str, str] | None = None,
     credentials: Mapping[str, str] | None = None,
+    binary_directory: Path | None = None,
     scratch: ScratchFolder | None = None,
     confined: bool = False,
     credential_names: Container[str] = frozenset(),
@@ -240,6 +241,9 @@ def command_environment(
         _withhold(environment, credential_names)
     _apply(environment, variables or {})
     _apply(environment, credentials or {})
+    if binary_directory is not None:
+        path = _get(environment, "PATH")
+        _apply(environment, {"PATH": str(binary_directory) + (os.pathsep + path if path else "")})
     if scratch is not None:
         _apply(environment, scratch_environment(scratch))
     _remove(environment, (RUN_PROJECT_ID_ENV, UPDATE_HANDOFF_ENV, SHELL_CLI_ENV))

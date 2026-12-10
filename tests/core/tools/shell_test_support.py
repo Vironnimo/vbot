@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from core.channels.himalaya import Mailboxes
 from core.permissions import PermissionBoundary
 from core.projects import ProjectNotFoundError
 from core.secrets.agent_secrets import AgentSecrets
@@ -83,6 +84,7 @@ class Shell:
         shell_cli: ShellCliAccess | None = None,
         permissions: PermissionBoundary = PermissionBoundary.UNRESTRICTED,
         credential_names: Container[str] = frozenset(),
+        mailboxes: Mailboxes | None = None,
         credential_resolver: Callable[[str], str] = lambda name: f"value-of-{name}",
         subagents: SubAgentTree | None = None,
         review_shell: Any = None,
@@ -97,6 +99,7 @@ class Shell:
             commands.manager,
             credential_resolver=credential_resolver,
             credential_names=lambda: credential_names,
+            mailboxes=mailboxes,
             update_handoffs=update_handoffs,
             projects=projects,  # type: ignore[arg-type]
             scratch_areas=scratch_areas,

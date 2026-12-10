@@ -32,7 +32,7 @@ from core.channels.adapter import ConversationFacts, FileData
 from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError, EmailSettings
 from core.channels.email import EmailChannelAdapter
 from core.channels.engine import ChannelConversationEngine
-from core.channels.mail import InboundMail, MailAttachment
+from core.channels.mail import InboundMail, MailAttachment, MailboxReference, mailbox_account_key
 from core.channels.state import ChannelStateStore
 from tests.core.channels.channels_test_support import wait_until
 from tests.core.channels.engine_test_support import channel_state
@@ -110,8 +110,9 @@ class FakeMailbox:
         mailbox = self.folders[folder]
         return FolderStatus(uid_validity=mailbox.uid_validity, uid_next=mailbox.uid_next)
 
-    def select(self, folder: str) -> None:
+    def select(self, folder: str) -> int:
         self.selected = folder
+        return self.folders[folder].uid_validity
 
     def uids_after(self, last_uid: int) -> list[int]:
         return sorted(uid for uid in self.folders[self.selected].mails if uid > last_uid)
@@ -384,10 +385,14 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
     )
     # A mail without a Message-ID gets a stable stand-in.
     await harness.deliver(make_mail(sender="x@example.org").replace(b"Message-ID", b"X-Old-ID"))
+    await harness.deliver(
+        b"Message-ID: <other@example.org>\r\n" + make_mail(sender="duplicate@example.org")
+    )
 
     [(facts, text, media)] = harness.engine.inbound
     assert (facts.chat_id, text, media) == (_ME, "Subject: Plan\n\nHello", 1)
-    invoice, anonymous = harness.sink.mails
+    invoice, anonymous, duplicate = harness.sink.mails
+    account_key = mailbox_account_key(_SETTINGS)
     assert invoice == InboundMail(
         channel_id=_CHANNEL,
         message_id="<n1@shop.example.org>",
@@ -402,8 +407,11 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
         text="# Invoice\n\nTotal **12 EUR**",
         text_cut=False,
         attachments=(MailAttachment("report.pdf", "application/pdf", len(report[1])),),
+        mailbox_reference=MailboxReference(account_key, 1, 3, "<n1@shop.example.org>"),
     )
     assert anonymous.message_id.endswith(f"@{_CHANNEL}.vbot.invalid>")
+    assert anonymous.mailbox_reference == MailboxReference(account_key, 1, 4)
+    assert duplicate.mailbox_reference == MailboxReference(account_key, 1, 5)
 
     single = BytesParser(policy=policy.default).parsebytes(
         make_mail(message_id="<scan@example.com>")
@@ -529,6 +537,29 @@ async def test_a_changed_mailbox_restarts_at_its_newest_mail(
     assert "Email folder restarts at its newest mail" in caplog.text
     await harness.deliver(make_mail())
     assert len(harness.engine.inbound) == 1
+
+
+@pytest.mark.asyncio
+async def test_imap_generation_change_between_status_and_selection_cannot_admit_a_mail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter, state, mailbox, engine, sink, _sent = make_adapter(tmp_path)
+    watermark = MailboxWatermark("imap.example.com/bot@example.com", 1, 0)
+    state.email.save_watermark(_CHANNEL, "INBOX", watermark)
+    mailbox.folders["INBOX"].add(make_mail(sender="outside@example.org"))
+    select = mailbox.select
+
+    def select_changed_folder(folder: str) -> int:
+        mailbox.folders[folder].uid_validity = 2
+        return select(folder)
+
+    monkeypatch.setattr(mailbox, "select", select_changed_folder)
+    with pytest.raises(ChannelError) as failure:
+        await adapter.start()
+    assert failure.value.retryable
+    assert state.email.watermark(_CHANNEL, "INBOX") == watermark
+    assert sink.mails == []
+    assert engine.inbound == []
 
 
 @pytest.mark.asyncio
@@ -744,6 +775,10 @@ class FakeImapClient:
         self.commands.append(("SELECT", folder, readonly))
         return "OK", [b"7"]
 
+    def response(self, code: str) -> tuple[str, list[bytes]]:
+        assert code == "UIDVALIDITY"
+        return code, [b"3"]
+
     def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
         self.commands.append(("UID", command, *args))
         if command == "SEARCH":
@@ -779,7 +814,7 @@ def test_imap_mailbox_reads_without_changing_the_mailbox(monkeypatch: pytest.Mon
     with pytest.raises(IdleRejectedError):
         mailbox.idle(15)
     assert mailbox.status("Entwürfe") == FolderStatus(uid_validity=3, uid_next=8)
-    mailbox.select("Entwürfe")
+    assert mailbox.select("Entwürfe") == 3
     assert mailbox.uids_after(7) == []
     assert mailbox.fetch(7) == (b"mail!", False)
     FakeImapClient.size = 60 * 1024 * 1024

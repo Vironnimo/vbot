@@ -1,0 +1,25 @@
+{
+  "version": "3.0.0",
+  "artifacts": {
+    "x86_64-windows": {
+      "url": "https://github.com/pimalaya/himalaya/releases/download/v3.0.0/himalaya.x86_64-windows.zip",
+      "sha256": "c4db8f443a583c04bca2c9eb03f4635a45e42c66bd34543c6f4cbae6e545f2b3",
+      "binary_sha256": "83231385fb0f90e63be47ef20f650222483498496dc67437adde3e29aa0455ae"
+    },
+    "x86_64-linux": {
+      "url": "https://github.com/pimalaya/himalaya/releases/download/v3.0.0/himalaya.x86_64-linux.tgz",
+      "sha256": "508514408465f03578b36d2c57e7ad5bbcfd023193931d7524a3a36664a2128b",
+      "binary_sha256": "34c7652c17cea256874144ac203606509a800a720f6b59c7efe804f7be735804"
+    },
+    "aarch64-linux": {
+      "url": "https://github.com/pimalaya/himalaya/releases/download/v3.0.0/himalaya.aarch64-linux.tgz",
+      "sha256": "2045bb610f8c6829866a5f89f5e0e91606c3612c66533ff93c7eebbf36c1815f",
+      "binary_sha256": "1ba93416c5887f870ca75d36d9c82a6cdd73cb7ab5f6f8b97fc6c8e1b5aafef8"
+    },
+    "armv7l-linux": {
+      "url": "https://github.com/pimalaya/himalaya/releases/download/v3.0.0/himalaya.armv7l-linux.tgz",
+      "sha256": "96ff7fde676c09da9f6eb366b25ad4ac0598c241fb5afc92984dc57416eb1421",
+      "binary_sha256": "a14044aed0e109b6f2e945ff5a5f53e6d5b9c3ccf6dd964f04960303a74f0bf9"
+    }
+  }
+}

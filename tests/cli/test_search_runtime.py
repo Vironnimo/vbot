@@ -5,6 +5,7 @@ import io
 import json
 import subprocess
 import sys
+import tarfile
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +15,7 @@ from typing import override
 import pytest
 
 from cli.search_runtime import provision_search_runtime
+from core.utils.himalaya_binary import require_binary as require_himalaya
 from core.utils.search_binary import binary_spec, require_binary
 
 
@@ -52,7 +54,8 @@ def test_download_is_verified_and_extracts_only_executable(tmp_path, monkeypatch
 
     monkeypatch.setattr("urllib.request.OpenerDirector.open", download)
     monkeypatch.setattr(
-        "cli.search_runtime.subprocess.run", lambda *a, **k: subprocess.CompletedProcess(a, 0)
+        "cli._native_runtime.subprocess.run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=b"PCRE2"),
     )
     assert (
         provision_search_runtime(tmp_path / "resources", target="x86_64-pc-windows-msvc") == target
@@ -121,6 +124,18 @@ def test_clean_builder_downloads_asset_without_site_packages(tmp_path):
     root = tmp_path / "source"
     resources = root / "resources"
     target, archive = asset(resources, executable)
+    himalaya_executable = require_himalaya().read_bytes()
+    himalaya_data = io.BytesIO()
+    with tarfile.open(fileobj=himalaya_data, mode="w:gz", compresslevel=1) as bundle:
+        member = tarfile.TarInfo("himalaya.exe")
+        member.size = len(himalaya_executable)
+        bundle.addfile(member, io.BytesIO(himalaya_executable))
+        # The upstream Linux archive also contains a documentation directory
+        # named after the executable.
+        docs = tarfile.TarInfo("share/doc/himalaya.exe")
+        docs.type = tarfile.DIRTYPE
+        bundle.addfile(docs)
+    himalaya_archive = himalaya_data.getvalue()
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -137,9 +152,10 @@ def test_clean_builder_downloads_asset_without_site_packages(tmp_path):
                 self.end_headers()
             else:
                 self.send_response(200)
-                self.send_header("Content-Length", str(len(archive)))
+                body = himalaya_archive if self.path == "/himalaya.tgz" else archive
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(archive)
+                self.wfile.write(body)
 
         @override
         def log_message(self, *args):
@@ -155,6 +171,20 @@ def test_clean_builder_downloads_asset_without_site_packages(tmp_path):
             f"http://127.0.0.1:{server.server_port}/redirect.zip"
         )
         manifest_path.write_text(json.dumps(manifest))
+        (resources / "himalaya.lock.json").write_text(
+            json.dumps(
+                {
+                    "version": "3.0.0",
+                    "artifacts": {
+                        "x86_64-windows": {
+                            "url": f"http://127.0.0.1:{server.server_port}/himalaya.tgz",
+                            "sha256": hashlib.sha256(himalaya_archive).hexdigest(),
+                            "binary_sha256": hashlib.sha256(himalaya_executable).hexdigest(),
+                        }
+                    },
+                }
+            )
+        )
         from cli.application.payload import app_paths
 
         for relative in app_paths("server"):
@@ -171,7 +201,7 @@ def test_clean_builder_downloads_asset_without_site_packages(tmp_path):
             "import sys; from pathlib import Path; "
             "from cli.application.payload import copy_application; "
             "copy_application(Path(sys.argv[1]), Path(sys.argv[2]), 'server', "
-            "search_target='x86_64-pc-windows-msvc')"
+            "platform='windows-x86_64')"
         )
         result = subprocess.run(
             [sys.executable, "-S", "-c", probe, str(root), str(destination)],
@@ -183,7 +213,12 @@ def test_clean_builder_downloads_asset_without_site_packages(tmp_path):
         assert result.returncode == 0, result.stderr
         installed = destination / target.relative_to(root)
         assert installed.read_bytes() == executable
-        first, expired, retry, download = requests
+        installed_himalaya = (
+            destination / "resources/native/himalaya/3.0.0/x86_64-windows/himalaya.exe"
+        )
+        assert installed_himalaya.read_bytes() == himalaya_executable
+        first, expired, retry, download, himalaya = requests
+        assert himalaya == "/himalaya.tgz"
         assert (first, expired, download) == ("/redirect.zip", "/expired", "/rg.zip")
         assert retry.startswith("/redirect.zip?vbot_retry=")
     finally:

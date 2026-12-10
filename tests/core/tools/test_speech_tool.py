@@ -299,6 +299,14 @@ async def test_file_only_speech_returns_a_manual_recording_without_starting_play
             False,
             "channel_send",
         ),
+        (
+            ReplySurface.channel(
+                platform="email", platform_display_name="Email", channel_id="inbox"
+            ),
+            {},
+            False,
+            "web chat",
+        ),
     ],
 )
 async def test_speech_playback_and_delivery_outside_web_chat(
@@ -325,6 +333,8 @@ async def test_speech_playback_and_delivery_outside_web_chat(
     assert result["data"]["artifact"]["path"] == model_path(tmp_path / "speech.mp3")
     if guidance is not None:
         assert guidance in result["data"]["note"]
+    if surface is not None and surface.platform == "email":
+        assert "channel_send" not in result["data"]["note"]
 
 
 def _provider_failure(cause: ProviderError) -> SpeechExecutionError:

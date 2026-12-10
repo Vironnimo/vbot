@@ -303,7 +303,10 @@ def _resolve_skill_address(
     if PurePosixPath(text).is_absolute() or PureWindowsPath(text).drive:
         matches = []
         for name in names:
-            skill = registry.get(name)
+            try:
+                skill = registry.get(name)
+            except KeyError:
+                continue
             base = skill.resource_directory or skill.path.parent.as_posix()
             relative = absolute_package_path(text, base)
             if relative is not None:
@@ -481,8 +484,13 @@ def make_skill_handler(
                 ),
             )
         skill_name, named_file = located
-        skill = skill_registry.get(skill_name)
-        if not _is_skill_allowed(skill_registry, skill_name, context.allowed_skills):
+        try:
+            skill = skill_registry.get(skill_name)
+        except KeyError:
+            skill = None
+        if skill is None or not _is_skill_allowed(
+            skill_registry, skill_name, context.allowed_skills
+        ):
             return tool_failure(
                 "skill_not_found",
                 f"Skill '{skill_name}' is not allowed for this Agent. "

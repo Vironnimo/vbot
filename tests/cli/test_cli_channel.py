@@ -103,6 +103,7 @@ def test_channel_add_sends_the_connection_and_prints_the_channel_frame(
                 "--imap-host", "imap.example.com", "--smtp-host", "smtp.example.com",
                 "--smtp-port", "587", "--email-folder", "INBOX", "Invoices",
                 "--trusted-authserv-id", "mx.example.com",
+                "--mailbox-access",
             ),
             {
                 "token_env_var": "MAIL_PASSWORD",
@@ -113,9 +114,10 @@ def test_channel_add_sends_the_connection_and_prints_the_channel_frame(
                     "smtp_port": 587,
                     "folders": ["INBOX", "Invoices"],
                     "trusted_authserv_ids": ["mx.example.com"],
+                    "mailbox_access": True,
                 },
             },
-            ("email=bot@example.com",),
+            ("email=bot@example.com", "mailbox_access=yes"),
             id="email",
         ),
     ],
@@ -358,6 +360,11 @@ def test_channel_status_lists_the_denied_chats(
             {"email": {"trusted_authserv_ids": []}},
             id="clear-authentication-servers",
         ),
+        pytest.param(
+            ("--no-mailbox-access",),
+            {"email": {"mailbox_access": False}},
+            id="revoke-mailbox-access",
+        ),
     ],
 )  # fmt: skip
 def test_channel_update_sends_only_the_given_changes(
@@ -387,8 +394,19 @@ def test_channel_update_without_changes_names_every_option(rpc: FakeRpc, run_cli
         "--response-mode",
         "--mention-pattern",
         "--observe-unaddressed",
+        "--mailbox-access",
+        "--no-mailbox-access",
     ):
         assert option in out
+
+
+def test_channel_update_rejects_conflicting_mailbox_access_flags(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    with pytest.raises(SystemExit):
+        run_cli("channel", "update", "mail", "--mailbox-access", "--no-mailbox-access")
+
+    assert rpc.calls == []
 
 
 def test_channel_update_rejects_the_legacy_owner_flag(rpc: FakeRpc, run_cli: RunCli) -> None:

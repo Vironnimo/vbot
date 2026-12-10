@@ -158,8 +158,9 @@ def _skill_names(result: dict[str, Any]) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_no_agent_address_returns_global_skills_sorted_by_name() -> None:
+async def test_no_agent_address_returns_the_unscoped_skill_pool_sorted_by_name() -> None:
     state = _state(global_names=["frontend-design", "debugging"])
+    state.runtime.skills = _Registry(["himalaya", "frontend-design", "debugging"])
 
     result = await _list_commands(state, {})
 

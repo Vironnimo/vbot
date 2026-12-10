@@ -242,6 +242,21 @@ def _smoke(package: Path, payload: Path, *, speech: bool) -> None:
             raise RuntimeError("Native installation has the wrong shape")
         initial = root / "versions" / installed["version"]
         python = initial / "runtime" / "vBot.Python.exe"
+        if shape != "desktop-client":
+            _run(
+                [
+                    str(python),
+                    "-c",
+                    "import subprocess; "
+                    "from core.utils.himalaya_binary import require_binary; "
+                    "binary = require_binary(); expected = binary.parent.parent.name; "
+                    "version = subprocess.check_output([str(binary), '--version'], timeout=10); "
+                    "assert version.startswith(f'himalaya v{expected} '.encode()), version",
+                ],
+                environment,
+                temporary,
+                transcript,
+            )
         _run(
             [
                 str(python),

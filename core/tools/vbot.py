@@ -130,7 +130,11 @@ def register_vbot_tool(
                 await check_authority(context)
                 result = await execute(
                     check_agent_access=False,
-                    reviewed_inputs={"files": reviewed_files, "profile": review.profile},
+                    reviewed_inputs={
+                        "files": reviewed_files,
+                        "profile": review.profile,
+                        "rights": review.rights,
+                    },
                 )
         finally:
             if grant is not None:

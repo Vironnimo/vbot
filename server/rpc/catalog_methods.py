@@ -201,7 +201,7 @@ async def _command_skill_suggestions(
 ) -> list[Any]:
     """Return the skills offered for autocomplete, sorted by name.
 
-    ``address is None`` → the global skill list (no agent scope). With an address,
+    ``address is None`` → the Skill pool without an Agent's access. With an address,
     the agent is resolved and its effective skills are filtered against the
     agent-aware project-scoped registry, so an agent's suggestions are exactly the
     skills it could actually activate. The scope comes from the same shared policy
@@ -222,7 +222,7 @@ async def _command_skill_suggestions(
     """
     if address is None:
         return await _CATALOG_WORKERS.for_owner(("skills", "")).run(
-            _sorted_filtered_skills, state.runtime.skills, ["*"]
+            _unscoped_skill_suggestions, state.runtime
         )
     agent_id, project_id = address
     resolver = state.runtime.agent_resolver
@@ -250,6 +250,10 @@ def _agent_skill_suggestions(
     return _sorted_filtered_skills(
         runtime.skills_for(skill_project_id, identity_agent_id), allowed_skills
     )
+
+
+def _unscoped_skill_suggestions(runtime: Any) -> list[Any]:
+    return _sorted_filtered_skills(runtime.skills_for(None), ["*"])
 
 
 def _sorted_filtered_skills(skill_registry: Any, allowed_skills: list[str]) -> list[Any]:

@@ -374,9 +374,13 @@ def run_checks(checkout: Path, log: TextIO) -> list[Step]:
         record(packages)
 
     if dependencies.passed:
-        engine = _command_step("search engine", [python, "-m", "cli.search_runtime"], checkout, log)
-        if not engine.passed:
-            record(engine)
+        for label, module in (
+            ("search engine", "cli.search_runtime"),
+            ("Himalaya CLI", "cli.himalaya_runtime"),
+        ):
+            result = _command_step(label, [python, "-m", module], checkout, log)
+            if not result.passed:
+                record(result)
         ruff = [python, "-m", "ruff"]
         record(_command_step("ruff format", [*ruff, "format", "--check", "."], checkout, log))
         lint = [*ruff, "check", "--output-format", "concise", "."]

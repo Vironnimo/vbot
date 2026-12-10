@@ -51,7 +51,7 @@ def dispatch_channel_command(
     list_channels: Callable[[ServerInstance], CommandResult],
     remove_channel: Callable[[ServerInstance, str], CommandResult],
     update_channel: Callable[[ServerInstance, str, dict[str, Any]], CommandResult],
-    enable_channel: Callable[[ServerInstance, str], CommandResult],
+    enable_channel: Callable[[ServerInstance, str, bool], CommandResult],
     disable_channel: Callable[[ServerInstance, str], CommandResult],
     channel_status_fn: Callable[[ServerInstance, str], CommandResult],
     set_channel_token: Callable[[ServerInstance, str, str], CommandResult],
@@ -131,9 +131,11 @@ def dispatch_channel_command(
         changes = _channel_changes_from_args(args)
         if settings is not None:
             changes["settings"] = settings
+        if getattr(args, "_require_no_mailbox_access", False):
+            changes["require_no_mailbox_access"] = True
         return update_channel(instance, args.id, changes)
     if args.command == "enable":
-        return enable_channel(instance, args.id)
+        return enable_channel(instance, args.id, getattr(args, "_require_no_mailbox_access", False))
     if args.command == "disable":
         return disable_channel(instance, args.id)
     if args.command == "status":
@@ -189,6 +191,7 @@ def _email_from_args(args: argparse.Namespace) -> dict[str, Any]:
         ("smtp_security", args.smtp_security),
         ("folders", args.email_folders),
         ("trusted_authserv_ids", args.trusted_authserv_ids),
+        ("mailbox_access", args.mailbox_access),
     ):
         if value is not None:
             email[key] = value

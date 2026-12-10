@@ -37,6 +37,7 @@ from tests.core.tools.channel_send_test_support import (
     channel_send,
     delivered,
     make_channel_config,
+    make_chat_sessions,
     model_text,
     options,
     refused,
@@ -429,6 +430,26 @@ def test_whatsapp_self_sends_and_their_notes_stay_with_the_intended_account(
 
 def _reply_target(chat: str) -> dict[str, Any]:
     return {"last_reply_target": {"channel_id": "tg-main", "platform_target": chat}}
+
+
+def test_a_reconfigured_messenger_channel_does_not_inherit_an_email_destination(
+    tmp_path: Path,
+) -> None:
+    sessions = make_chat_sessions(
+        {"platform": "email", **_reply_target("previous-recipient@example.test")}
+    )
+    tool = channel_send(tmp_path, sessions=sessions)
+    surface = ReplySurface.channel(
+        platform="email",
+        platform_display_name="Email",
+        channel_id="tg-main",
+        platform_target="recipient@example.test",
+        thread_id="<mail@example.test>",
+    )
+
+    delivered(tool.call({"channel_id": "tg-main", "message": "Hi"}, reply_surface=surface))
+
+    assert tool.sent() == [("tg-main", "Hi", "111", options())]
 
 
 @pytest.mark.parametrize(

@@ -237,6 +237,9 @@ _CHANNEL_EMAIL_FIELDS = {
     "folders": {**array(_text("IMAP folder name.")), "minItems": 1},
     "require_sender_authentication": boolean(),
     "trusted_authserv_ids": array(_text("Trusted Authentication-Results authserv-id.")),
+    "mailbox_access": boolean(
+        "Grant the owning Agent full mailbox access while the email Channel is enabled."
+    ),
 }
 _CHANNEL_FIELDS = {
     "id": {**_ID, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
@@ -290,6 +293,40 @@ _CHANNEL_CREATE["allOf"] = [
                 "email": obj(_CHANNEL_EMAIL_FIELDS, ("address", "imap_host", "smtp_host"))
             },
         },
+    },
+]
+_CHANNEL_ENABLE_PRECONDITION = boolean("Enable only if the Channel has no mailbox grant.")
+_CHANNEL_UPDATE = params(
+    {
+        **_CHANNEL_FIELDS,
+        "mailbox_grant_basis": {
+            **string("Opaque basis from channel.list for an explicit mailbox grant."),
+            "pattern": "^[0-9a-f]{64}$",
+        },
+        "require_no_mailbox_access": _CHANNEL_ENABLE_PRECONDITION,
+    },
+    ("id",),
+)
+_CHANNEL_UPDATE["allOf"] = [
+    {
+        "if": {"required": ["mailbox_grant_basis"]},
+        "then": {
+            "required": ["email"],
+            "properties": {
+                "email": {
+                    "type": "object",
+                    "required": ["mailbox_access"],
+                    "properties": {"mailbox_access": {"const": True}},
+                },
+            },
+        },
+    },
+    {
+        "if": {
+            "required": ["require_no_mailbox_access"],
+            "properties": {"require_no_mailbox_access": {"const": True}},
+        },
+        "then": {"required": ["enabled"], "properties": {"enabled": {"const": True}}},
     },
 ]
 _ARCHIVE_FILTERS = {
@@ -570,7 +607,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "channel.update",
         "execute",
-        params(_CHANNEL_FIELDS, ("id",)),
+        _CHANNEL_UPDATE,
         ("channels",),
         "Patch a Channel; platform and Agent changes use normal lifecycle transitions.",
     ),
@@ -584,7 +621,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "channel.enable",
         "execute",
-        _ID_PARAMS,
+        params({"id": _ID, "require_no_mailbox_access": _CHANNEL_ENABLE_PRECONDITION}, ("id",)),
         ("channels",),
         "Enable and start a Channel through canonical adapter supervision.",
     ),

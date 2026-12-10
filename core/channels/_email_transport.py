@@ -43,8 +43,8 @@ class MailboxConnection(Protocol):
 
     def status(self, folder: str) -> FolderStatus: ...
 
-    def select(self, folder: str) -> None:
-        """Open ``folder`` read-only."""
+    def select(self, folder: str) -> int | None:
+        """Open ``folder`` read-only and return the UIDVALIDITY of that selection."""
 
     def uids_after(self, last_uid: int) -> list[int]:
         """Return the selected folder's UIDs above ``last_uid``, ascending."""
@@ -138,10 +138,15 @@ class ImapMailbox:
             raise ChannelConfigError(f"The IMAP folder {folder!r} cannot be opened")
         return FolderStatus(uid_validity=values[b"UIDVALIDITY"], uid_next=values[b"UIDNEXT"])
 
-    def select(self, folder: str) -> None:
+    def select(self, folder: str) -> int | None:
         typ, _data = self._client.select(quote_folder(folder), readonly=True)
         if typ != "OK":
             raise ChannelConfigError(f"The IMAP folder {folder!r} cannot be opened")
+        _code, data = self._client.response("UIDVALIDITY")
+        value = data[-1] if data else None
+        if isinstance(value, bytes) and value.isdigit() and len(value) <= 10:
+            return int(value)
+        return None
 
     def uids_after(self, last_uid: int) -> list[int]:
         typ, data = self._client.uid("SEARCH", "UID", f"{last_uid + 1}:*")

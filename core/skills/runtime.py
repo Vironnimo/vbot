@@ -43,6 +43,7 @@ from core.skills.authoring import (
 )
 from core.skills.policy import SkillPackageRef, SkillPolicy, SkillPolicyService
 from core.skills.skills import (
+    MAILBOX_SKILL,
     SKILL_ORIGIN_AGENT,
     SKILL_ORIGIN_BUNDLED,
     SKILL_ORIGIN_GLOBAL,
@@ -116,6 +117,7 @@ class SkillRuntime:
         reload_skills: Callable[[], None],
         authoring: SkillAuthoringService | None = None,
         docs_path: Path | None = None,
+        mailbox_access: Callable[[str], bool] | None = None,
     ) -> None:
         self._skills = registry
         self._docs_path = docs_path
@@ -130,6 +132,7 @@ class SkillRuntime:
         self._resources_path = resources_path
         self._logger = logger
         self._reload = reload_skills
+        self._mailbox_access = mailbox_access
         # Every receiver's registry build meets the same stale policy entries:
         # warn once per entry until it is resolved, not once per build.
         self._stale_shared = LoggedConditions()
@@ -544,8 +547,7 @@ class SkillRuntime:
     ) -> SkillRegistry:
         """Return the skill registry a run should use, scoped to project and agent.
 
-        ``project_id is None`` and ``identity_agent_id is None`` (a plain identity
-        run) returns the global registry byte-for-byte. A set ``project_id`` returns
+        ``project_id is None`` starts with the global registry. A set ``project_id`` returns
         the project's merged registry — the project's own skill directory (its
         declared source format's location) first,
         then the bundled pool. When ``identity_agent_id`` names an **identity** agent,
@@ -589,8 +591,18 @@ class SkillRuntime:
             ):
                 return self._agent_skill_registry(project_id, agent.id, exclusions)
         if project_bundle is None:
-            return self._skills
+            return self._scope_mailbox_skill(self._skills, agent.id if agent is not None else None)
         return project_bundle.registry
+
+    def _scope_mailbox_skill(
+        self, registry: SkillRegistry, agent_id: str | None = None
+    ) -> SkillRegistry:
+        mailbox_access = self._mailbox_access
+        if agent_id is None or mailbox_access is None:
+            return registry.hide_package(MAILBOX_SKILL)
+        # Runs hold their registry across multiple Tool calls. Read the Channel
+        # owner's published snapshot when the package is requested, not at scan time.
+        return registry.hide_package(MAILBOX_SKILL, when=lambda: not mailbox_access(agent_id))
 
     def refresh_skills_for(
         self, project_id: str | None, identity_agent_id: str | None = None
@@ -843,13 +855,17 @@ class SkillRuntime:
         ]
         if not packages:
             return SkillRegistry({}).restricted_to(names)
-        return SkillRegistry.load(
-            packages[0],
-            extra_dirs=packages[1:],
-            environment=self._skill_environment(self._storage.load_environment()),
-            origins=[SKILL_ORIGIN_BUNDLED] * len(packages),
-            package_sources=[("bundled", None)] * len(packages),
-        ).restricted_to(names)
+        return (
+            SkillRegistry.load(
+                packages[0],
+                extra_dirs=packages[1:],
+                environment=self._skill_environment(self._storage.load_environment()),
+                origins=[SKILL_ORIGIN_BUNDLED] * len(packages),
+                package_sources=[("bundled", None)] * len(packages),
+            )
+            .restricted_to(names)
+            .hide_package(MAILBOX_SKILL)
+        )
 
     def _build_agent_skill_registry(
         self,
@@ -947,7 +963,7 @@ class SkillRuntime:
             registry.bind_ssh_resources(
                 project.repository_root(), project.ssh_directory, project_bundle.ssh_requirements
             )
-        return registry
+        return self._scope_mailbox_skill(registry, agent_id)
 
     def _receives_shared_skills(self, receiver_agent_id: str) -> bool:
         """Whether any other Identity Agent has shared Skills to this receiver.
@@ -1228,7 +1244,7 @@ class SkillRuntime:
             self._inventory.remember_catalog(project, registry)
         names = scan_project_skill_names(project.skill_roots, environment, scan=scan)
         return _ProjectSkillBundle(
-            registry=registry,
+            registry=self._scope_mailbox_skill(registry),
             names=names,
             project=project,
             ssh_requirements=facts,

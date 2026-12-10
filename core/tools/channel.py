@@ -62,7 +62,7 @@ from core.tools._channel_targets import (
     _allowed_text,
     _list_targets,
     _one_value,
-    _owned_channels,
+    _owned_messenger_channels,
     _platform_name,
     _PreparedChannelSend,
     _resolve_channel,
@@ -78,7 +78,7 @@ _SEND_CANCEL_GRACE_SECONDS = 10.0
 
 CHANNEL_SEND_TOOL_NAME = "channel_send"
 CHANNEL_SEND_TOOL_DESCRIPTION = (
-    "Send messages or local files through your messaging Channels. "
+    "Send messages or local files through your messenger Channels. "
     "Text replies to Channel messages are delivered automatically."
 )
 _DEFAULT_DONE_LABEL = "Done"
@@ -90,7 +90,10 @@ CHANNEL_SEND_TOOL_PARAMETERS: JsonObject = {
         "channel_id": {
             "type": "string",
             "minLength": 1,
-            "description": "Channel id. Omit if you have only one enabled Channel.",
+            "description": (
+                "Messenger Channel id. Outside an email conversation, omit if you have only "
+                "one enabled messenger Channel."
+            ),
         },
         "message": {
             "type": "string",
@@ -209,7 +212,6 @@ _CHANNEL_PROFILE_FIELDS: dict[str, tuple[str, ...]] = {
     "slack": ("channel_id", "message", "platform_target", "thread_id", "file_paths"),
     "mattermost": ("channel_id", "message", "platform_target", "thread_id", "file_paths"),
     "whatsapp": ("channel_id", "message", "platform_target", "file_paths"),
-    "email": ("channel_id", "message", "platform_target", "file_paths"),
 }
 
 
@@ -251,8 +253,6 @@ def _channel_send_definition_profile(platforms: list[str]) -> ToolDefinitionProf
         properties["platform_target"]["description"] += " For a Discord thread, use its id here."
     if "whatsapp" in platforms:
         properties["platform_target"]["description"] += " WhatsApp can send only to your self chat."
-    if "email" in platforms:
-        properties["platform_target"]["description"] += " For Email, use the email address."
     return ToolDefinitionProfile(
         key=f"platforms:{','.join(platforms)}",
         description=CHANNEL_SEND_TOOL_DESCRIPTION,
@@ -264,7 +264,7 @@ def _channel_send_profile_resolver(channel_service: ChannelService):
     def resolve(
         context: ToolDefinitionProfileContext,
     ) -> ToolDefinitionProfile | None:
-        configs = _owned_channels(channel_service, context.agent_id)
+        configs = _owned_messenger_channels(channel_service.list_channels(), context.agent_id)
         if not configs:
             return None
         return _channel_send_definition_profile(sorted({config.platform for config in configs}))
@@ -492,7 +492,7 @@ def _prepare_channel_send(
     max_size_bytes: int,
 ) -> _PreparedChannelSend:
     channel_config, target_chat, target_thread = _resolve_channel(
-        channel_service, context.agent_id, arguments
+        channel_service, context, arguments
     )
     requested_platform_target = _one_value(
         arguments, "platform_target", target_chat, channel_config

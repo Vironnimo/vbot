@@ -18,7 +18,7 @@ from email.utils import format_datetime, getaddresses, make_msgid, parsedate_to_
 
 from core.channels.adapter import FileData
 from core.channels.config import normalize_email_address
-from core.channels.mail import MAIL_TEXT_MAX_CHARS, InboundMail, MailAttachment
+from core.channels.mail import MAIL_TEXT_MAX_CHARS, InboundMail, MailAttachment, MailboxReference
 from core.utils.timestamps import format_canonical_timestamp
 
 _SUBJECT_MAX_CHARS = 78
@@ -58,12 +58,20 @@ class ParsedMail:
     text_cut: bool
     attachments: tuple[ParsedAttachment, ...]
     references: tuple[str, ...]
+    header_message_id: str | None
 
     @property
     def sender_authenticated(self) -> bool:
         return self.sender_authserv_id is not None
 
-    def inbound_mail(self, *, channel_id: str, folder: str, received_at: str) -> InboundMail:
+    def inbound_mail(
+        self,
+        *,
+        channel_id: str,
+        folder: str,
+        received_at: str,
+        mailbox_reference: MailboxReference | None,
+    ) -> InboundMail:
         return InboundMail(
             channel_id=channel_id,
             message_id=self.message_id,
@@ -78,6 +86,7 @@ class ParsedMail:
             text=self.text,
             text_cut=self.text_cut,
             sender_authserv_id=self.sender_authserv_id,
+            mailbox_reference=mailbox_reference,
             attachments=tuple(
                 MailAttachment(
                     filename=attachment.filename,
@@ -102,10 +111,22 @@ def parse_mail(
         and len(from_addresses) == 1
         and not getattr(from_headers[0], "defects", ())
     )
-    message_id = _message_id(message.get("Message-ID")) or fallback_message_id
+    message_id_headers = message.get_all("Message-ID", [])
+    first_message_id = message_id_headers[0] if message_id_headers else None
+    message_id = _message_id(first_message_id)
+    header_message_id = (
+        message_id
+        if len(message_id_headers) == 1
+        and not getattr(first_message_id, "defects", ())
+        and message_id is not None
+        and message_id == str(first_message_id).strip()
+        and message_id.isascii()
+        and len(message_id) <= 998
+        else None
+    )
     text, cut = _body_text(message)
     return ParsedMail(
-        message_id=message_id,
+        message_id=message_id or fallback_message_id,
         sender=sender,
         sender_name=name,
         sender_authserv_id=(
@@ -125,6 +146,7 @@ def parse_mail(
         text_cut=cut,
         attachments=tuple(_attachments(message)),
         references=_references(message),
+        header_message_id=header_message_id,
     )
 
 

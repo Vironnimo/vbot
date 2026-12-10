@@ -18,6 +18,7 @@ from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from core.channels.himalaya import CONFIG_KEY
 from core.skills._availability import RequirementEvaluator
 from core.skills._ssh_requirements import UNCHECKED, SshRequirements
 from core.skills.policy import SkillPackageRef
@@ -52,6 +53,7 @@ RESOURCE_DIRECTORIES = ("scripts", "references", "assets")
 SKILL_ORIGIN_AGENT = "agent"
 SKILL_ORIGIN_GLOBAL = "global"
 SKILL_ORIGIN_BUNDLED = "bundled"
+MAILBOX_SKILL = SkillPackageRef("bundled", "himalaya")
 SKILL_ORIGIN_PROJECT_PREFIX = "project:"
 
 _LOGGER = get_logger("skills")
@@ -297,6 +299,7 @@ class SkillRegistry:
     ) -> None:
         self._skills = skills
         self._selection_ceiling: frozenset[str] | None = None
+        self._package_visibility: tuple[tuple[str, Callable[[], bool] | None], ...] = ()
         self._ssh_requirements: dict[Path, SshRequirements] = {}
         self._environment_source: SkillRegistry | None = None
         self._diagnostics = list(diagnostics or [])
@@ -398,6 +401,20 @@ class SkillRegistry:
         view._environment_source = self._environment_source or self
         return view
 
+    def hide_package(
+        self, package: SkillPackageRef, *, when: Callable[[], bool] | None = None
+    ) -> SkillRegistry:
+        """Hide one resolved package, optionally consulting a live predicate at lookup."""
+        name = next(
+            (name for name, skill in self._skills.items() if skill.package_ref == package), None
+        )
+        if name is None:
+            return self
+        view = copy.copy(self)
+        view._package_visibility += ((name, when),)
+        view._environment_source = self._environment_source or self
+        return view
+
     def same_catalog(self, other: SkillRegistry) -> bool:
         """Whether replacing this registry would leave its complete catalog unchanged."""
         return (
@@ -410,6 +427,7 @@ class SkillRegistry:
             and self._always_allowed == other._always_allowed
             and self._allowlist_exclusions == other._allowlist_exclusions
             and self._selection_ceiling == other._selection_ceiling
+            and self._package_visibility == other._package_visibility
         )
 
     @property
@@ -424,8 +442,8 @@ class SkillRegistry:
 
     def reload_environment(self, environment: dict[str, str]) -> None:
         """Refresh requirement inputs while preserving loaded packages and policy."""
-        self._environment = _requirement_environment(environment)
-        self._environment_source = None
+        source = self._environment_source or self
+        source._environment = _requirement_environment(environment)
 
     def bind_ssh_resources(
         self, snapshot: Path, directory: SshDirectory, facts: SshRequirements = UNCHECKED
@@ -451,14 +469,18 @@ class SkillRegistry:
         Raises:
             KeyError: If no loaded skill matches *name*.
         """
-        try:
-            return self._skills[name]
-        except KeyError:
-            raise KeyError(f"Skill not found: {name}") from None
+        skill = self._skills.get(name)
+        if skill is None or any(
+            hidden_name == name and (when is None or when())
+            for hidden_name, when in self._package_visibility
+        ):
+            raise KeyError(f"Skill not found: {name}")
+        return skill
 
     def list_all(self) -> list[SkillMetadata]:
         """Return all loaded skills sorted by name."""
-        return [self._skills[name] for name in sorted(self._skills)]
+        skills = self._visible_skills()
+        return [skills[name] for name in sorted(skills)]
 
     def excluded_skills(self) -> list[SkillMetadata]:
         """Return the turned-off packages this registry skipped, sorted by name.
@@ -499,18 +521,21 @@ class SkillRegistry:
         Skills with unmet vBot requirements remain loadable but are not returned
         for prompt/tool visibility.
         """
-        allowed_names = self._allowed_names(allowed_skills)
-        evaluator = self._requirement_evaluator(allowed_names)
+        skills = self._visible_skills()
+        allowed_names = self._allowed_names(allowed_skills, skills)
+        evaluator = self._requirement_evaluator(skills, allowed_names)
         return [
-            skill
-            for skill in self.list_all()
-            if skill.name in allowed_names and evaluator.is_available(skill)
+            skills[name] for name in sorted(allowed_names) if evaluator.is_available(skills[name])
         ]
 
     def is_allowed(self, name: str, allowed_skills: Sequence[str] | None) -> bool:
         """Return whether a loaded skill is visible through an allowlist."""
 
-        return name in self._allowed_names(allowed_skills)
+        try:
+            self.get(name)
+        except KeyError:
+            return False
+        return name in self._allowed_names(allowed_skills, self._skills)
 
     def availability_for(
         self,
@@ -519,11 +544,13 @@ class SkillRegistry:
     ) -> SkillAvailability:
         """Return the runtime availability of a loadable skill."""
 
-        skill = self._skills.get(name)
+        skills = self._visible_skills()
+        skill = skills.get(name)
         if skill is None:
             return SkillAvailability("invalid", (f"skill '{name}' is not loadable",), ())
 
-        return self.availability_for_package(skill, allowed_skills)
+        allowed_names = self._allowed_names(allowed_skills, skills)
+        return self._requirement_evaluator(skills, allowed_names).availability(skill)
 
     def availability_for_package(
         self,
@@ -535,25 +562,48 @@ class SkillRegistry:
         Inventory may supply a same-named package shadowed in the merged pool;
         its own requirements must still determine its displayed availability.
         """
-        allowed_names = self._allowed_names(allowed_skills)
-        return self._requirement_evaluator(allowed_names).availability(skill)
+        skills = self._visible_skills()
+        allowed_names = self._allowed_names(allowed_skills, skills)
+        return self._requirement_evaluator(skills, allowed_names).availability(skill)
 
-    def _requirement_evaluator(self, allowed_names: set[str]) -> RequirementEvaluator:
+    def _visible_skills(self) -> dict[str, SkillMetadata]:
+        hidden = {name for name, when in self._package_visibility if when is None or when()}
+        if not hidden:
+            return self._skills
+        return {name: skill for name, skill in self._skills.items() if name not in hidden}
+
+    def _requirement_evaluator(
+        self, skills: Mapping[str, SkillMetadata], allowed_names: set[str]
+    ) -> RequirementEvaluator:
         environment = (self._environment_source or self)._environment
+
+        def environment_value(name: str) -> str | None:
+            # The Shell supplies this virtual grant only at command launch.
+            # A visible managed package needs no operator-set environment key.
+            if (
+                name == CONFIG_KEY
+                and (skill := skills.get(MAILBOX_SKILL.name))
+                and skill.package_ref == MAILBOX_SKILL
+            ):
+                return "managed"
+            return environment.get(_environment_key(name))
+
         return RequirementEvaluator(
-            self._skills,
+            skills,
             allowed_names,
-            lambda name: environment.get(_environment_key(name)),
+            environment_value,
             self._ssh_requirements,
         )
 
-    def _allowed_names(self, allowed_skills: Sequence[str] | None) -> set[str]:
+    def _allowed_names(
+        self, allowed_skills: Sequence[str] | None, skills: Mapping[str, SkillMetadata]
+    ) -> set[str]:
         if allowed_skills is None or WILDCARD_ALLOWLIST in allowed_skills:
-            allowed = set(self._skills)
+            allowed = set(skills)
         else:
-            allowed = {name for name in allowed_skills if name in self._skills}
+            allowed = {name for name in allowed_skills if name in skills}
         allowed -= self._allowlist_exclusions
-        allowed |= {name for name in self._always_allowed if name in self._skills}
+        allowed |= {name for name in self._always_allowed if name in skills}
         if self._selection_ceiling is not None:
             allowed &= self._selection_ceiling
         return allowed

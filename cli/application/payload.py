@@ -106,11 +106,15 @@ def _share_bundled_page_fonts(app_root: Path) -> None:
                 font.unlink()
 
 
-def copy_application(source: Path, destination: Path, shape: str, *, search_target: str) -> None:
-    """Copy the safe runtime source surface while preserving repository-relative paths.
+_NATIVE_TARGETS = {
+    "windows-x86_64": ("x86_64-pc-windows-msvc", "x86_64-windows"),
+    "linux-aarch64": ("aarch64-unknown-linux-gnu", "aarch64-linux"),
+    "linux-x86_64": ("x86_64-unknown-linux-musl", "x86_64-linux"),
+}
 
-    *search_target* names the ripgrep build the package's platform runs.
-    """
+
+def copy_application(source: Path, destination: Path, shape: str, *, platform: str) -> None:
+    """Copy the safe runtime source surface and provision platform-specific native files."""
     source = source.resolve()
     for relative in app_paths(shape):
         item = source / relative
@@ -125,16 +129,13 @@ def copy_application(source: Path, destination: Path, shape: str, *, search_targ
             shutil.copy2(item, target)
     if shape != "desktop-client":
         _share_bundled_page_fonts(destination)
-        # Imported here, not at module level: native-host compilation imports
-        # this module from a stdlib-only build environment. Search provisioning
-        # must also work without installed application dependencies.
+        # Both provisioners also run without installed application dependencies.
+        from cli.himalaya_runtime import provision_himalaya_runtime
         from cli.search_runtime import provision_search_runtime
-        from core.utils.search_binary import binary_spec
 
-        output, _ = binary_spec(destination / "resources", search_target)
-        if (source / "resources/ripgrep.lock.json").is_file():
-            candidate, _ = binary_spec(source / "resources", search_target)
-            if candidate.is_file() and not candidate.is_symlink():
-                output.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(candidate, output)
-        provision_search_runtime(destination / "resources", target=search_target)
+        search_target, himalaya_target = _NATIVE_TARGETS[platform]
+        source_resources, app_resources = source / "resources", destination / "resources"
+        provision_search_runtime(app_resources, target=search_target, reuse_from=source_resources)
+        provision_himalaya_runtime(
+            app_resources, target=himalaya_target, reuse_from=source_resources
+        )

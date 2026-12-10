@@ -6,7 +6,7 @@ import asyncio
 import logging
 import threading
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -211,7 +211,9 @@ async def test_adapter_replacement_drains_migration_before_loading_current_confi
     updating: asyncio.Task[None] | None = None
     try:
         await asyncio.wait_for(adapters[0].started.wait(), timeout=5)
-        fields = {"platform": "discord"} if change_platform else {"response_mode": "all"}
+        fields: dict[str, Any] = (
+            {"platform": "discord"} if change_platform else {"response_mode": "all"}
+        )
         if replacement == "agent-change":
             fields = {"agent_id": "other"}
         updating = asyncio.create_task(service.update_channel(config.id, **fields))

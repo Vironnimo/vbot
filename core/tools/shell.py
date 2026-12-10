@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from core.channels import himalaya
 from core.permissions import CommandChecker, PermissionDenied
 from core.projects import ProjectStore
 from core.runs import TOOL_CALL_OUTPUT_EVENT
@@ -99,6 +100,7 @@ from core.tools.tools import (
     tool_failure,
 )
 from core.tools.update_handoff import UpdateHandoffGrant, UpdateHandoffs, issue_for_tool_context
+from core.utils import himalaya_binary
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
 
@@ -114,6 +116,7 @@ from ._shell_definition import (
 )
 
 if TYPE_CHECKING:
+    from core.channels import ChannelConfig
     from core.subagents import SubAgentTree
     from core.tools.shell_cli import ShellCliAccess, ShellCliGrant
 
@@ -250,6 +253,7 @@ class ShellTool:
         cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
         credential_resolver: CredentialResolver | None = None,
         credential_names: CredentialNames | None = None,
+        mailboxes: himalaya.Mailboxes | None = None,
         update_handoffs: UpdateHandoffs | None = None,
         projects: ProjectStore | None = None,
         scratch_areas: ScratchAreas | None = None,
@@ -271,6 +275,7 @@ class ShellTool:
         self._has_shell_reviewers = has_shell_reviewers
         self._resolve_credential = credential_resolver or (lambda _name: "")
         self._credential_names: CredentialNames = credential_names or frozenset
+        self._mailboxes = mailboxes or (lambda _agent_id: ())
         self._secrets = secrets
         self._update_handoffs = update_handoffs
         self._projects = projects
@@ -307,6 +312,20 @@ class ShellTool:
             call = await self._prepare_call(context, arguments, names, withheld, secret_targets)
         except _NotStartedError as failure:
             return failure.result
+        mailboxes: tuple[ChannelConfig, ...] = ()
+        binary_directory = None
+        if himalaya.CONFIG_KEY in call.credential_names:
+            if context.project_id is None:
+                mailboxes = self._mailboxes(context.agent_id)
+            if not mailboxes:
+                return _cannot_start(
+                    "You have no enabled Email Channel with mailbox access.",
+                    tool_name=shell_name,
+                ).result
+            try:
+                binary_directory = (await run_tool_worker(himalaya_binary.require_binary)).parent
+            except ValueError as error:
+                return _cannot_start(str(error), tool_name=shell_name).result
         credential_sources = {name: name for name in call.credential_names}
         for key in call.secret_keys:
             for name, labels in secret_targets[key.upper()].items():
@@ -327,6 +346,7 @@ class ShellTool:
                 partial(
                     command_environment,
                     None,
+                    binary_directory=binary_directory,
                     cli_launchers=self._cli_launchers,
                     variables=call.variables,
                     scratch=scratch,
@@ -391,13 +411,16 @@ class ShellTool:
                     cli_grant,
                     checked_environment,
                     ssh_output=ssh_output,
+                    grants=grants,
+                    mailboxes=mailboxes,
+                    binary_directory=binary_directory,
                     refresh_environment=context.approval_requested
                     or review is True
                     or bool(call.credential_names or call.secret_keys or call.secret_variables),
                 )
             except _NotStartedError as failure:
                 return failure.result
-            if handoff is not None or cli_grant is not None:
+            if handoff is not None or cli_grant is not None or mailboxes:
                 self._keep(self._release_when_finished(command_id, grants.pop_all().close))
         if call.background:
             report = self._commands.to_background(command_id, deliver=True)
@@ -590,6 +613,9 @@ class ShellTool:
         checked: _ShellPermissionEnvironment | None,
         *,
         ssh_output: _SshOutputAccess | None,
+        grants: contextlib.ExitStack,
+        mailboxes: tuple[ChannelConfig, ...],
+        binary_directory: Path | None,
         refresh_environment: bool,
     ) -> str:
         shell_name = context.model_tool_name(SHELL_TOOL_NAME)
@@ -616,7 +642,23 @@ class ShellTool:
                         "Check the command and pass a valid remote workdir."
                     )
                     raise _cannot_start(problem, tool_name=target.shell_name) from error
-            credentials = {name: self._resolve_credential(name) for name in call.credential_names}
+            credentials = {
+                name: self._resolve_credential(name)
+                for name in call.credential_names
+                if name != himalaya.CONFIG_KEY
+            }
+            if mailboxes:
+                try:
+                    credentials.update(
+                        grants.enter_context(
+                            himalaya.command_accounts(mailboxes, self._resolve_credential)
+                        )
+                    )
+                except (OSError, ValueError) as error:
+                    raise _cannot_start(
+                        "vBot could not create the temporary Himalaya configuration.",
+                        tool_name=shell_name,
+                    ) from error
             for name, value in (credentials | secret_environment).items():
                 if replace_lone_surrogates(value) is not value:
                     raise ToolContractError(
@@ -625,8 +667,9 @@ class ShellTool:
                     )
             if self._secrets is not None:
                 # A credential the process inherited is masked once a command got it.
-                for value in credentials.values():
-                    self._secrets.remember_value(value)
+                for name, value in credentials.items():
+                    if name != himalaya.CONFIG_KEY:
+                        self._secrets.remember_value(value)
             credentials.update(secret_environment)
             if checked is not None and not refresh_environment and cli_grant is None:
                 environment = checked.environment
@@ -643,6 +686,7 @@ class ShellTool:
                     shell_cli=cli_grant.environment_value if cli_grant else None,
                     variables=call.variables,
                     credentials=credentials,
+                    binary_directory=binary_directory,
                     scratch=scratch,
                     confined=context.permissions.restricted,
                     credential_names=withheld,
@@ -653,6 +697,7 @@ class ShellTool:
                 public_environment = command_environment(
                     None,
                     base=environment.base,
+                    binary_directory=binary_directory,
                     cli_launchers=self._cli_launchers,
                     variables=call.variables,
                     scratch=scratch,
@@ -676,9 +721,14 @@ class ShellTool:
         if checked is not None and public_environment is not None:
             checked.update_visible(public_environment)
 
-        authorize_launch = partial(
-            _revalidate_preparation, context, confined, force_refresh=target is not None
-        )
+        async def authorize_launch() -> None:
+            await _revalidate_preparation(context, confined, force_refresh=target is not None)
+            if mailboxes and mailboxes != self._mailboxes(context.agent_id):
+                raise _cannot_start(
+                    "Mailbox access changed. List the available accounts again before continuing.",
+                    tool_name=shell_name,
+                )
+
         if target is None:
             await run_tool_worker_guarded(
                 authorize_launch, validate_workdir, context, arguments, call.local_workdir
@@ -885,6 +935,7 @@ def register_shell_tool(
     cli_launchers: CliLaunchers = NO_CLI_LAUNCHERS,
     credential_resolver: CredentialResolver | None = None,
     credential_names: CredentialNames | None = None,
+    mailboxes: himalaya.Mailboxes | None = None,
     prompt_blocks: ToolPromptBlockRegistry | None = None,
     update_handoffs: UpdateHandoffs | None = None,
     projects: ProjectStore | None = None,
@@ -912,6 +963,7 @@ def register_shell_tool(
         cli_launchers=cli_launchers,
         credential_resolver=credential_resolver,
         credential_names=credential_names,
+        mailboxes=mailboxes,
         update_handoffs=update_handoffs,
         projects=projects,
         scratch_areas=scratch_areas,

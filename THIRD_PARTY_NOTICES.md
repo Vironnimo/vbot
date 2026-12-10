@@ -8,6 +8,15 @@ including PCRE2 10.45. Exact archives and executable digests are recorded in
 `resources/ripgrep.lock.json`. The accompanying MIT and PCRE2 license notices
 are distributed in `resources/licenses/ripgrep.txt` and `resources/licenses/pcre2.txt`.
 
+## Email CLI
+
+Server installations include the unmodified Himalaya 3.0.0 executable from
+[Pimalaya's release](https://github.com/pimalaya/himalaya/releases/tag/v3.0.0).
+Himalaya is copyright 2022-2026 soywod and distributed under MIT or Apache-2.0.
+The license texts are in `resources/licenses/himalaya-mit.txt` and
+`resources/licenses/himalaya-apache.txt`. The pinned release archives and
+executable digests are recorded in `resources/himalaya.lock.json`.
+
 ## Local speech models
 
 Optional local speech recognition downloads unmodified pretrained model weights

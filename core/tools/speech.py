@@ -310,7 +310,11 @@ def make_generate_speech_handler(speech_service: Any):
             )
         elif surface is not None and surface.kind == "channel":
             notes.append(f"The recording was not sent to {surface.platform_display_name}.")
-            if not missing_path and context.can_call("channel_send"):
+            if (
+                surface.platform != "email"
+                and not missing_path
+                and context.can_call("channel_send")
+            ):
                 notes.append(
                     "To deliver it here, pass the returned path in channel_send.file_paths."
                 )

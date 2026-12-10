@@ -82,7 +82,7 @@ def run(
     list_channels: Callable[[ServerInstance], CommandResult] | None = None,
     remove_channel: Callable[[ServerInstance, str], CommandResult] | None = None,
     update_channel: Callable[[ServerInstance, str, dict[str, Any]], CommandResult] | None = None,
-    enable_channel: Callable[[ServerInstance, str], CommandResult] | None = None,
+    enable_channel: Callable[[ServerInstance, str, bool], CommandResult] | None = None,
     disable_channel: Callable[[ServerInstance, str], CommandResult] | None = None,
     channel_status_fn: Callable[[ServerInstance, str], CommandResult] | None = None,
     set_channel_token: Callable[[ServerInstance, str, str], CommandResult] | None = None,

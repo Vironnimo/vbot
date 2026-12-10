@@ -829,7 +829,8 @@ class Runtime(RuntimeServiceGraph):
 
         if enabled is None:
             enabled = (
-                self._channel_service is not None and self._channel_service.has_enabled_channels()
+                self._channel_service is not None
+                and self._channel_service.has_enabled_channels(include_email=False)
             )
         if self._channel_service is None or not enabled:
             self._tools.unregister("channel_send")
@@ -863,7 +864,7 @@ class Runtime(RuntimeServiceGraph):
         return self._recall
 
     def reload_channel_tool(self) -> None:
-        """Re-register channel_send based on persisted enabled Channel configs."""
+        """Re-register channel_send based on persisted enabled messenger Channel configs."""
         self._ensure_started()
         self._sync_channel_tool_registration()
 

@@ -58,7 +58,7 @@ from core.channels.config import (
     normalize_email_address,
 )
 from core.channels.engine import ChannelConversationEngine
-from core.channels.mail import InboundMailSink
+from core.channels.mail import InboundMailSink, MailboxReference, mailbox_account_key
 from core.chat.content_blocks import ContentBlock
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
@@ -127,6 +127,7 @@ class EmailChannelAdapter(ChannelAdapter):
         self._allowed = frozenset(config.allowed_chat_ids)
         # The account the watermarks count for: another server or user restarts them.
         self._account = f"{self._settings.imap_host.lower()}/{self._settings.username}"
+        self._mailbox_account_key = mailbox_account_key(self._settings)
         self._denied = DeniedChatLog()
         self._mailbox: MailboxConnection | None = None
         self._connected = False
@@ -295,11 +296,13 @@ class EmailChannelAdapter(ChannelAdapter):
             return True
         if status.uid_next - 1 <= watermark.last_uid:
             return True
-        await self._mailbox_io(mailbox, mailbox.select, folder)
+        selected_validity = await self._mailbox_io(mailbox, mailbox.select, folder)
+        if selected_validity is not None and selected_validity != status.uid_validity:
+            raise ChannelError("IMAP folder changed while it was opening", retryable=True)
         for uid in await self._mailbox_io(mailbox, mailbox.uids_after, watermark.last_uid):
             raw, header_only = await self._mailbox_io(mailbox, mailbox.fetch, uid)
             if raw and not await self._handle_mail(
-                raw, header_only, folder, status.uid_validity, uid
+                raw, header_only, folder, status.uid_validity, uid, selected_validity
             ):
                 return False
             watermark = replace(watermark, last_uid=uid)
@@ -309,7 +312,13 @@ class EmailChannelAdapter(ChannelAdapter):
         return True
 
     async def _handle_mail(
-        self, raw: bytes, header_only: bool, folder: str, uid_validity: int, uid: int
+        self,
+        raw: bytes,
+        header_only: bool,
+        folder: str,
+        uid_validity: int,
+        uid: int,
+        selected_validity: int | None,
     ) -> bool:
         """Route one mail; False when its triggers could not take it yet."""
         folder_key = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:12]
@@ -334,10 +343,22 @@ class EmailChannelAdapter(ChannelAdapter):
         sink = self._mail_sink()
         if sink is None:
             return True
+        reference = (
+            MailboxReference(
+                self._mailbox_account_key, selected_validity, uid, mail.header_message_id
+            )
+            if selected_validity is not None
+            and 0 < selected_validity <= 0xFFFFFFFF
+            and 0 < uid <= 0xFFFFFFFF
+            else None
+        )
         try:
             await sink.accept_mail(
                 mail.inbound_mail(
-                    channel_id=self._config.id, folder=folder, received_at=utc_now_timestamp()
+                    channel_id=self._config.id,
+                    folder=folder,
+                    received_at=utc_now_timestamp(),
+                    mailbox_reference=reference,
                 )
             )
         except Exception:

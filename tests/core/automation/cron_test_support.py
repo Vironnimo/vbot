@@ -16,6 +16,7 @@ from core.automation.cron import (
 )
 from core.calendar import CalendarService
 from core.channels import ChannelConfigError, ChannelNotFoundError
+from core.channels.config import EmailSettings
 from core.permissions import PermissionCeiling, PermissionRefusal
 from core.runs import RunStatus
 from core.secrets import KeyFileProtection, SecretStore
@@ -93,21 +94,35 @@ class FakeChats:
     platforms: dict[str, str] = field(default_factory=dict)
     whatsapp_routes: dict[str, str] = field(default_factory=dict)
     email_authserv_ids: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    email_settings: dict[str, EmailSettings] = field(default_factory=dict)
+    disabled_channels: set[str] = field(default_factory=set)
     relayed: list[tuple[Any, str, str, str | None]] = field(default_factory=list)
     sent: list[tuple[str, str, str, str | None]] = field(default_factory=list)
     notes: list[tuple[str, str, str, str | None, str | None]] = field(default_factory=list)
 
     async def get_channel(self, channel_id: str) -> SimpleNamespace:
+        return self._channel(channel_id)
+
+    def list_channels(self) -> list[SimpleNamespace]:
+        return [self._channel(channel_id) for channel_id in self.owners]
+
+    def _channel(self, channel_id: str) -> SimpleNamespace:
         if channel_id not in self.owners:
             raise ChannelNotFoundError(f"Channel not found: {channel_id}")
         platform = self.platforms.get(
             channel_id, "email" if channel_id.startswith("mail-") else "telegram"
         )
         return SimpleNamespace(
+            id=channel_id,
+            enabled=channel_id not in self.disabled_channels,
             agent_id=self.owners[channel_id],
             platform=platform,
             email=(
-                SimpleNamespace(trusted_authserv_ids=self.email_authserv_ids.get(channel_id, ()))
+                self.email_settings.get(channel_id)
+                or SimpleNamespace(
+                    trusted_authserv_ids=self.email_authserv_ids.get(channel_id, ()),
+                    mailbox_access=False,
+                )
                 if platform == "email"
                 else None
             ),

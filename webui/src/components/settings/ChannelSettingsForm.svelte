@@ -18,8 +18,10 @@
     channelAgents,
     channelDmScopeOptions,
     channelSmtpSecurityOptions,
+    mailboxGrantAvailable = true,
     setChannelFormField,
   } = $props();
+  const uid = $props.id();
   let creating = $derived(channelFormMode === CHANNEL_FORM_MODE_CREATE);
   let email = $derived(channelFormValues.platform === 'email');
   // The email account's text rows: [field, label key, placeholder].
@@ -151,6 +153,35 @@
       />
     </div>
   </div>
+
+  {#if email}
+    <div class="s-row">
+      <div class="s-row-info">
+        <span class="s-row-label"
+          >{t('settings.channels.email.mailbox_access')}</span
+        >
+        <div class="s-row-desc" id={`${uid}-mailbox-access-description`}>
+          {t('settings.channels.email.mailbox_access.description')}
+          {#if !mailboxGrantAvailable}
+            {t('settings.channels.email.mailbox_access.save_first')}
+          {:else if !creating && channelFormValues.mailbox_access}
+            {t('settings.channels.email.mailbox_access.regrant')}
+          {/if}
+        </div>
+      </div>
+      <div class="s-row-control">
+        <Toggle
+          checked={channelFormValues.mailbox_access}
+          disabled={(!mailboxGrantAvailable &&
+            !channelFormValues.mailbox_access) ||
+            (channelBusy && creating)}
+          ariaLabel={t('settings.channels.email.mailbox_access')}
+          aria-describedby={`${uid}-mailbox-access-description`}
+          onChange={(next) => setChannelFormField('mailbox_access', next)}
+        />
+      </div>
+    </div>
+  {/if}
 
   <div class="s-row">
     <div class="s-row-info">

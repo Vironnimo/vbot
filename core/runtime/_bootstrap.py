@@ -31,7 +31,8 @@ from core.automation import (
     TriggerService,
 )
 from core.calendar import CalendarService
-from core.channels import ChannelService, ChannelStorage
+from core.channels import ChannelConfig, ChannelService, ChannelStorage
+from core.channels.himalaya import mailbox_channels
 from core.chat import ChatLoop, ChatLoopDependencies, ChatMessage, CommandDispatcher
 from core.chat.block_resolver import ContentBlockResolver
 from core.chat.local_date import local_date_reminder
@@ -822,7 +823,13 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
                 "see vbot.skills warnings for details",
                 invalid_skill_count,
             )
+
+        def mailboxes(agent_id: str) -> tuple[ChannelConfig, ...]:
+            service = runtime._channel_service
+            return mailbox_channels(service.list_channels(), agent_id) if service else ()
+
         runtime._skill_runtime = SkillRuntime(
+            mailbox_access=lambda agent_id: bool(mailboxes(agent_id)),
             registry=runtime._skills,
             docs_path=prepared_skills.docs_path,
             policy=runtime._skill_policy,
@@ -1102,6 +1109,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         register_shell_tool(
             runtime._tools,
             runtime._command_manager,
+            mailboxes=mailboxes,
             cli_launchers=runtime._cli_launchers,
             credential_resolver=runtime.resolve_environment_credential,
             credential_names=runtime.environment_credential_names,

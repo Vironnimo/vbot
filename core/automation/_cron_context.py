@@ -34,6 +34,7 @@ def run_context(
     change: _watch.WatchChange | None = None,
     webhook: _webhook_events.WebhookBatch | None = None,
     email: _email.EmailBatch | None = None,
+    email_account: str | None = None,
 ) -> str:
     """The note before the Run's input.
 
@@ -51,7 +52,9 @@ def run_context(
     if webhook is not None:
         parts.append(_webhook_events.webhook_note(webhook, timezone))
     if email is not None and job.email is not None:
-        parts.append(_email.email_note(email, job.email.channel_id, timezone))
+        parts.append(
+            _email.email_note(email, job.email.channel_id, timezone, account_key=email_account)
+        )
     parts.append(
         f'This Run carries out the scheduled job "{job.name}" (cron job {job.id}): the '
         "message after this note is the job's saved instruction, not a new message from the user."
