@@ -901,7 +901,6 @@ class ChatCompactionHost:
             inputs=cast(RequestBuildInputs, request_inputs),
             prompt_refresh=prompt_refresh,
             live_request_messages=live_request_messages,
-            facts=SoftCompactionFacts("compaction"),
         )
         # The new prompt epoch has no measurement yet: a whole corrected estimate.
         context_tokens_after = await self.run_transform(
@@ -927,13 +926,15 @@ class ChatCompactionHost:
         inputs: RequestBuildInputs,
         prompt_refresh: object | None,
         live_request_messages: list[JsonObject] | None,
-        facts: SoftCompactionFacts,
+        facts: SoftCompactionFacts | None = None,
     ) -> RequestState:
         """Build the first request of a new prompt epoch after *session_messages*.
 
-        A Compaction's *checkpoint* follows them; a soft compaction has none. The
-        soft compaction rules clean the request up for *facts*; their retirements
-        join the epoch's fresh image budget, which the commit persists.
+        A Compaction's *checkpoint* follows them; a soft compaction has none and
+        passes its *facts*, for which the soft compaction rules clean the request
+        up. Their retirements join the epoch's fresh image budget, which the
+        commit persists. A Compaction keeps every image its limits allow: the
+        Agent may be in the middle of work on the newest ones.
         """
         inputs = inputs.merged_with_refresh(cast(_CompactionPromptRefresh | None, prompt_refresh))
         delivery_pin = await self.sessions.run_async(
@@ -958,9 +959,12 @@ class ChatCompactionHost:
             ),
             live_messages=live_request_messages,
         )
+        if facts is None:
+            return replace(projected_state, image_budget=image_budget)
+        rule_facts = facts
 
         def clean_up(messages: list[JsonObject]) -> list[JsonObject] | None:
-            edits = plan_edits(messages, image_budget, facts)
+            edits = plan_edits(messages, image_budget, rule_facts)
             return image_budget.project(messages) if apply_edits(edits, image_budget) else None
 
         cleaned = await self.run_transform(clean_up, projected_state.messages)

@@ -33,7 +33,7 @@ _MIN_PROBE_PAUSE_SECONDS = 300
 
 @dataclass(frozen=True)
 class SoftCompactionFacts:
-    """Why a prompt epoch starts: ``cache_cold``, ``route_changed`` or ``compaction``."""
+    """Why a soft compaction runs: ``cache_cold`` or ``route_changed``."""
 
     reason: str
     pause_seconds: float | None = None

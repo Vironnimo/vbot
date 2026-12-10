@@ -202,10 +202,8 @@ async def test_compaction_image_epoch_matches_its_reload(
     else:
         rebuilt = await compact_context(loop, context)
         assert context.image_budget is (old_budget if stale else projected[-1].image_budget)
-        assert image_count(rebuilt.messages) == (2 if stale else 1 if image_limit else 2)
-    # The new epoch keeps the newest two delivered images (soft compaction
-    # rules), and at most half a count limit.
-    expected = 2 if stale else 1 if image_limit else 2
+        assert image_count(rebuilt.messages) == (2 if stale else 1 if image_limit else 3)
+    expected = 2 if stale else 1 if image_limit else 3
     reloaded = await loop._requests.build_request_state(
         runtime.agents.get("coder"),
         session,

@@ -15,7 +15,7 @@ Every request of a prompt epoch resends the same prefix so the Provider cache ho
 - the pause since it exceeds the route's cache retention: reason `cache_cold`;
 - otherwise nothing changes.
 
-Every Compaction checkpoint applies the same rules to its projected request (reason `compaction`), because it starts a new epoch anyway.
+A Compaction checkpoint never applies the rules: it can start in the middle of a Run, where the Agent may still be working with the images it just viewed, so its new epoch keeps every image the Provider limits allow (user decision 2026-12-10).
 
 ## Cache retention
 
