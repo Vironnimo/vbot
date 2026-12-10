@@ -90,6 +90,34 @@ def test_first_run_keeps_all_mode_without_the_tools_that_needed_a_grant(
     known.flush()
 
 
+def test_upgrade_preserves_telegram_denials_once_before_offering_the_tool(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path)
+    denied = {"mode": "all", "denied": ["channel_send"]}
+    selected = {"mode": "selected", "allowed": ["channel_send"]}
+    runtime._agents.create("denied", "Denied", tool_access=denied)
+    runtime._agents.create("selected", "Selected", tool_access=selected)
+    runtime._agents.create("all", "All", tool_access={"mode": "all"})
+    path = runtime._storage.data_dir / "known_tools.json"
+    path.write_text('{"format_version":1,"known":["channel_send"]}', encoding="utf-8")
+
+    # An Agent can gain a Telegram Channel later, so the deny must already exist.
+    known = attach_known_tools(runtime, fresh_instance=False)
+    _register(runtime._tools, "telegram")
+
+    assert known.pending(["telegram"]) == ("telegram",)
+    assert runtime._agents.get("denied").tool_access.denied == ("channel_send", "telegram")
+    assert runtime._agents.get("selected").tool_access.to_dict() == selected
+    assert runtime._agents.get("all").tool_access.denied == ()
+    known.flush()
+
+    # A subsequent decision can allow Telegram while channel_send stays denied.
+    runtime._agents.update("denied", tool_access=denied)
+    reopened = attach_known_tools(runtime, fresh_instance=False)
+    assert runtime._agents.get("denied").tool_access.to_dict() == denied
+    assert reopened.pending(["telegram"]) == ("telegram",)
+    reopened.flush()
+
+
 @pytest.mark.asyncio
 async def test_registry_offers_tools_while_an_earlier_registration_is_being_saved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

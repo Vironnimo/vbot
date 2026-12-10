@@ -81,6 +81,7 @@ class TelegramInboundBuffer:
                 is_reply_to_bot=(
                     buffered_conversation.is_reply_to_bot or conversation.is_reply_to_bot
                 ),
+                reply_origin=buffered_conversation.reply_origin or conversation.reply_origin,
             )
         else:
             self._album_buffers[album_key] = [message]
@@ -227,6 +228,7 @@ class TelegramInboundBuffer:
             conversation,
             mentioned_bot=(conversation.mentioned_bot or pending.conversation.mentioned_bot),
             is_reply_to_bot=(conversation.is_reply_to_bot or pending.conversation.is_reply_to_bot),
+            reply_origin=conversation.reply_origin or pending.conversation.reply_origin,
         )
         return pending, merged_conversation
 

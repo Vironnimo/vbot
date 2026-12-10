@@ -18,6 +18,8 @@ import pytest
 
 from core.channels import ChannelConfig, ChannelConfigError, ChannelNotFoundError, DeniedChatFacts
 from core.channels.config import EmailSettings
+from server.access import bound_principal
+from server.access._principal import HOST
 from server.events import ServerEventBus
 from server.rpc import secret_methods
 from tests.core.channels.channels_test_support import make_service
@@ -241,6 +243,11 @@ async def test_channel_create_saves_the_config(params: JsonObject, expected: Cha
     assert result == {
         **expected.to_dict(),
         **(
+            {"telegram_grants_basis": expected.telegram_grants_basis}
+            if expected.platform == "telegram"
+            else {}
+        ),
+        **(
             {"mailbox_grant_basis": expected.mailbox_grant_basis}
             if expected.email is not None
             else {}
@@ -389,7 +396,7 @@ async def test_channel_update_saves_normalized_fields(
 
     result = await rpc_result(state, "channel.update", id="tg-assistant", **params)
 
-    assert result == saved.to_dict()
+    assert result == {**saved.to_dict(), "telegram_grants_basis": saved.telegram_grants_basis}
     state.runtime.channel_service.update_channel.assert_called_once_with("tg-assistant", **updates)
     assert state.runtime.agents.get.called is validates_agent
     assert resource_changes(state) == [_CHANNELS_CHANGED]
@@ -490,6 +497,88 @@ async def test_unreviewed_channel_activation_refuses_a_concurrent_mailbox_grant(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+async def test_telegram_grant_updates_check_operator_and_reviewed_channel(tmp_path: Path) -> None:
+    service = make_service(tmp_path, known_agent_ids={"assistant", "helper"})
+    state = _state()
+    state.runtime.channel_service = service
+    config = _channel_config(
+        allowed_chat_ids=["1", "2"], enabled=False, telegram_grants={"helper": ["2"]}
+    )
+    try:
+        with bound_principal(HOST):
+            created = await rpc_result(state, "channel.create", **config.to_dict())
+        assert created["telegram_grants"] == {"helper": ["2"]}
+        channel_id = config.id
+        [shown] = (await rpc_result(state, "channel.list"))["channels"]
+        basis = shown["telegram_grants_basis"]
+        assert basis == created["telegram_grants_basis"]
+        grants = {"helper": ["1"]}
+        with bound_principal(HOST, agent_cli=True):
+            error = await rpc_error(
+                state,
+                "channel.update",
+                id=channel_id,
+                telegram_grants=grants,
+                telegram_grants_basis=basis,
+            )
+        assert error["code"] == "access_denied"
+
+        with bound_principal(HOST):
+            result = await rpc_result(
+                state,
+                "channel.update",
+                id=channel_id,
+                telegram_grants=grants,
+                telegram_grants_basis=basis,
+            )
+            assert result["telegram_grants"] == grants
+            assert result["telegram_grants_basis"] != basis
+            for stale in ({"telegram_grants_basis": basis}, {}):
+                error = await rpc_error(
+                    state, "channel.update", id=channel_id, telegram_grants={}, **stale
+                )
+                assert error["code"] == "channel_telegram_grants_conflict"
+
+        status = await rpc_result(state, "channel.status", id=channel_id)
+        assert status["has_telegram_grants"] is True
+        error = await rpc_error(
+            state, "channel.enable", id=channel_id, require_no_mailbox_access=True
+        )
+        assert error["code"] == "channel_telegram_grants_conflict"
+        saved = await service.get_channel(channel_id)
+        assert saved.telegram_grants == grants and saved.enabled is False
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+async def test_unreviewed_binding_update_refuses_a_concurrent_telegram_switch(
+    tmp_path: Path,
+) -> None:
+    service = make_service(tmp_path, known_agent_ids={"assistant", "other"})
+    state = _state()
+    state.runtime.channel_service = service
+    config = _channel_config(platform="discord", enabled=False)
+    try:
+        await service.create_channel(config)
+        status = await rpc_result(state, "channel.status", id=config.id)
+        assert status["platform"] == "discord"
+        await service.update_channel(config.id, platform="telegram")
+
+        error = await rpc_error(
+            state, "channel.update", id=config.id, agent_id="other", require_no_mailbox_access=True
+        )
+
+        assert error["code"] == "channel_telegram_grants_conflict"
+        assert (await service.get_channel(config.id)).agent_id == "assistant"
+        assert resource_changes(state) == []
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("was_granted", "grant", "skills_changed"),
     [(False, True, True), (True, False, True), (True, True, False)],
@@ -541,6 +630,8 @@ async def test_channel_lifecycle_methods_call_service(
         expected = config.to_dict()
         if mailbox_access:
             expected["mailbox_grant_basis"] = config.mailbox_grant_basis
+        else:
+            expected["telegram_grants_basis"] = config.telegram_grants_basis
         assert result == expected
     getattr(state.runtime.channel_service, service_method).assert_called_once_with("tg-assistant")
     events = [_CHANNELS_CHANGED, _SKILLS_CHANGED] if mailbox_access else [_CHANNELS_CHANGED]
@@ -766,6 +857,7 @@ async def test_channel_status_reports_health_and_denied_chats(
 
     assert result == {
         "id": "tg-assistant",
+        "platform": config.platform,
         "enabled": True,
         "running": running,
         "failed": not running,

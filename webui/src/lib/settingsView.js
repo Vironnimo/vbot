@@ -36,6 +36,8 @@ export {
   buildChannelUpdatePayload,
   getAgentItems,
   mergeChannelStatuses,
+  parseAllowedChatIds,
+  restrictTelegramGrants,
 } from './settingsView/channels.js';
 export {
   normalizeAgentDefaultsSettings,

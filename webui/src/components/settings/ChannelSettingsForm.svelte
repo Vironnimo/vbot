@@ -7,6 +7,7 @@
   import Toggle from '../ui/Toggle.svelte';
   import Dropdown from '../Dropdown.svelte';
   import ChannelPlatformSettings from './ChannelPlatformSettings.svelte';
+  import TelegramGrantsEditor from './channels/TelegramGrantsEditor.svelte';
   let {
     channelFormMode,
     channelFormError,
@@ -19,6 +20,8 @@
     channelDmScopeOptions,
     channelSmtpSecurityOptions,
     mailboxGrantAvailable = true,
+    telegramGrantsAvailable = true,
+    telegramGrantsBasis = null,
     setChannelFormField,
   } = $props();
   const uid = $props.id();
@@ -153,6 +156,19 @@
       />
     </div>
   </div>
+
+  {#if channelFormValues.platform === 'telegram'}
+    <TelegramGrantsEditor
+      agentOptions={channelAgentOptions}
+      mainAgentId={channelFormValues.agent_id}
+      allowedChatIds={channelFormValues.allowed_chat_ids}
+      grants={channelFormValues.telegram_grants}
+      available={telegramGrantsAvailable}
+      basis={telegramGrantsBasis}
+      disabled={channelBusy && creating}
+      onChange={(grants) => setChannelFormField('telegram_grants', grants)}
+    />
+  {/if}
 
   {#if email}
     <div class="s-row">

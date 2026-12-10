@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from itertools import batched
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from core.attachments import AttachmentStore
 from core.channels._group_attachments import store_inbound_attachment
@@ -14,6 +14,7 @@ from core.channels.adapter import (
     DeliveryProgress,
     FileData,
     QuotedMessageFacts,
+    RouteFacts,
     content_blocks_for_attachment,
     parse_bound_run_callback_data,
     retry_send_part,
@@ -26,6 +27,12 @@ from core.extensions import (
 from core.utils.logging import get_logger
 from core.utils.retry import retry_async
 
+from ._telegram_actions import (
+    TELEGRAM_CAPTION_LIMIT,
+    TelegramAction,
+    TelegramReceipt,
+    perform_telegram_action,
+)
 from ._telegram_api import (
     _buttons_to_markup,
     _load_telegram,
@@ -56,7 +63,6 @@ from ._telegram_messages import (
 )
 
 _LOGGER = get_logger("channels.telegram")
-TELEGRAM_CAPTION_LIMIT = 1024
 _TYPING_ACTION = "typing"
 _TYPING_REFRESH_SECONDS = 4.0
 _INBOUND_MEDIA_RETRY_INITIAL_SECONDS = 1.0
@@ -64,6 +70,10 @@ _INBOUND_MEDIA_RETRY_INITIAL_SECONDS = 1.0
 # the sender's data center first; for a fresh voice or video message that can take
 # longer than PTB's 5 s default read timeout, and every retry would hit it again.
 _INBOUND_FILE_READ_TIMEOUT_SECONDS = 30.0
+
+
+class _RecordReplyOrigin(Protocol):
+    async def __call__(self, message: Any, *, origin: RouteFacts, bot_id: int) -> None: ...
 
 
 class TelegramTransport:
@@ -85,6 +95,7 @@ class TelegramTransport:
         self._require_bot = bot
         self._attachment_store = attachment_store
         self.bot_id: int | None = None
+        self.record_reply_origin: _RecordReplyOrigin | None = None
         self._adopt_migration = adopt_migration
         self._retarget_keyboard = retarget_keyboard
         self._migrated_chats: dict[int, int] = {}
@@ -95,12 +106,12 @@ class TelegramTransport:
     def remember_migration(self, old: int, new: int) -> None:
         self._migrated_chats[old] = new
 
-    async def _send_request(self, method: Callable[..., Awaitable[Any]], **payload: Any) -> None:
+    async def _send_request[T](self, method: Callable[..., Awaitable[T]], **payload: Any) -> T:
         """Switch only the single request that Telegram explicitly refused."""
         old = payload["chat_id"]
         current = self.current_chat_id(old)
 
-        async def send_to(target: int) -> None:
+        async def send_to(target: int) -> T:
             payload["chat_id"] = target
             if target != old:
                 payload.pop("reply_parameters", None)
@@ -117,13 +128,12 @@ class TelegramTransport:
                         await self._retarget_keyboard(
                             str(old), str(target), None if thread is None else str(thread), bindings
                         )
-            await method(**payload)
+            return await method(**payload)
 
         errors = _load_telegram_error()
         with _telegram_error_boundary(self._channel_id, write=True):
             try:
-                await send_to(current)
-                return
+                return await send_to(current)
             except errors.ChatMigrated as error:
                 new = error.new_chat_id
                 if (
@@ -139,7 +149,18 @@ class TelegramTransport:
             # ChatMigrated: its text contains an external chat ID.
             if not await self._adopt_migration(current, new):
                 raise ChannelError("Telegram group migration could not be verified")
-            await send_to(new)
+            return await send_to(new)
+
+    async def perform(
+        self,
+        action: TelegramAction,
+        *,
+        on_confirmed: Callable[[TelegramReceipt], Awaitable[None]] | None = None,
+    ) -> TelegramReceipt:
+        """Execute an explicit action for the exact authorized Telegram target."""
+        return await perform_telegram_action(
+            self._require_bot(), self._channel_id, action, on_confirmed=on_confirmed
+        )
 
     async def send(
         self,
@@ -199,6 +220,7 @@ class TelegramTransport:
         message_thread_id: int | None = None,
         reply_markup: Any = None,
         reply_parameters: Any = None,
+        record_message: Callable[[Any], Awaitable[None]] | None = None,
     ) -> None:
         # A keyboard belongs on the final visible message, so it rides only on the
         # last chunk of a split reply.
@@ -206,7 +228,7 @@ class TelegramTransport:
         last_index = len(chunks) - 1
         with DeliveryProgress() as progress:
             for index, chunk in enumerate(chunks):
-                await self._send_chunk(
+                message = await self._send_chunk(
                     bot,
                     chat_id,
                     chunk,
@@ -215,6 +237,8 @@ class TelegramTransport:
                     reply_parameters=reply_parameters if index == 0 else None,
                 )
                 progress.delivered()
+                if record_message is not None:
+                    await record_message(message)
 
     async def _send_chunk(
         self,
@@ -225,7 +249,7 @@ class TelegramTransport:
         message_thread_id: int | None,
         reply_markup: Any,
         reply_parameters: Any,
-    ) -> None:
+    ) -> Any:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": chunk}
         if message_thread_id is not None:
             payload["message_thread_id"] = message_thread_id
@@ -234,7 +258,7 @@ class TelegramTransport:
         if reply_parameters is not None:
             payload["reply_parameters"] = reply_parameters
 
-        await retry_send_part(self._send_request, bot.send_message, **payload)
+        return await retry_send_part(self._send_request, bot.send_message, **payload)
 
     async def _send_with_files(
         self,
@@ -349,10 +373,11 @@ class TelegramTransport:
         reply_to_message_id: str | None = None,
         thread_id: str | None = None,
         buttons: list[list[InteractionButton]] | None = None,
+        record_message: Callable[[Any], Awaitable[None]] | None = None,
     ) -> None:
         """Deliver one outbound text reply (engine transport callback)."""
         reply_parameters = self._build_reply_parameters(reply_to_message_id)
-        if reply_parameters is None:
+        if reply_parameters is None and record_message is None:
             await self.send(text, platform_target, thread_id=thread_id, buttons=buttons)
             return
 
@@ -370,6 +395,7 @@ class TelegramTransport:
                 normalized_message,
                 message_thread_id=message_thread_id,
                 reply_parameters=reply_parameters,
+                record_message=record_message,
                 reply_markup=_buttons_to_markup(buttons) if buttons else None,
             )
 

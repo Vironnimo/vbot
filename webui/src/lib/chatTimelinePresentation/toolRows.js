@@ -422,6 +422,20 @@ function humanReadableToolLabel(toolName, argumentsValue) {
     return subAgentToolLabel(toolName, args) ?? '';
   }
 
+  if (toolName === 'telegram') {
+    const detail = ['text', 'caption', 'question', 'topic_name']
+      .map((key) => trimmedString(args[key]))
+      .find(Boolean);
+    return [
+      trimmedString(args.action),
+      trimmedString(args.channel_id),
+      trimmedString(args.chat_id),
+      detail,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+
   if (toolName === 'cron') {
     const action = trimmedString(args.action);
     if (action) {

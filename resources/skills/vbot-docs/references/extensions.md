@@ -205,8 +205,8 @@ def register(api):
 
 - `event` (`InteractionEvent`) carries `platform`, `channel_id`, `chat_id`, `user_id`, `message_id`, `data` (the tapped payload), `buttons` (the message's current keyboard as rows of `InteractionButton`) and optionally `text`, `user_display_name` and `thread_id`. vBot stores no button state; compute the edit from the event.
 - `responder.answer(text=None, *, alert=False)` acknowledges the tap: no text silently, a text as a toast, or as a dialog with `alert=True`. `responder.edit(*, text=None, buttons=None)` rewrites the message. Without `answer()`, and after a handler error, which is logged, vBot acknowledges the tap itself.
-- Send buttons with the `channel_send` Tool's `buttons` parameter (rows of `{label, data}`) or an adapter's `send(..., buttons=...)`. Only Telegram supports buttons; callback data holds at most 64 bytes. For a list the user ticks and submits, `channel_send` has a `checklist` parameter that needs no Extension.
-- A `run:<payload>` button wakes the Agent instead of an Extension. Sent through `channel_send` from an Identity Agent Session, its tap starts at most one Run in that Session, the reply goes to Telegram, and later Telegram messages continue there until `/new`; when that Session was deleted, the tap reports it unavailable. From a Project Session, the tap goes to the Channel's current Identity Session. Emit only `run:<payload>`; never build the value vBot puts on the Telegram message.
+- On Telegram, send buttons with the `telegram` Tool's `buttons` parameter (rows of `{label, data}`) or the adapter's `send(..., buttons=...)`. Callback data holds at most 64 bytes. For a list the user ticks and submits, `telegram` has a `checklist` parameter that needs no Extension.
+- A `run:<payload>` button wakes the Agent instead of an Extension. Sent through `telegram`, its tap starts at most one Run in the sending Identity Agent's Session, the reply goes to Telegram, and later Telegram messages continue there until `/new`; when that Session was deleted, the tap reports it unavailable. Emit only `run:<payload>`; never build the value vBot puts on the Telegram message.
 
 ## Settings schema
 

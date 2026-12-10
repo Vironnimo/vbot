@@ -33,7 +33,7 @@ def create_adapter(
     state: ChannelStateStore,
     capture_agent_identity: Callable[[str], str],
     channel_root: Path,
-    chat_migration_persister: Callable[..., None],
+    chat_migration_persister: Callable[..., bool],
     migration_account_is_current: Callable[[ChannelConfig, str], bool],
     interaction_dispatcher: Callable[[InteractionEvent, InteractionResponder], Awaitable[bool]]
     | None,

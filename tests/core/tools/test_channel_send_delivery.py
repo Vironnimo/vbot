@@ -8,9 +8,7 @@ import json
 import logging
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -18,21 +16,10 @@ import core.tools.channel as channel_tool_module
 from core.channels import (
     ChannelError,
     ChannelNotFoundError,
-    ChecklistItem,
-    checklist_keyboard,
 )
-from core.channels.adapter import ConversationFacts, RouteFacts
-from core.channels.telegram import TelegramChannelAdapter
 from core.chat.messages import ReplySurface
-from core.extensions import InteractionButton
 from core.sessions import ChatSessionManager, SessionAddress
 from core.tools import ToolCall, ToolExecutor
-from tests.core.channels.channels_test_support import (
-    make_config as make_real_channel_config,
-)
-from tests.core.channels.channels_test_support import (
-    make_service as make_channel_service,
-)
 from tests.core.tools.channel_send_test_support import (
     channel_send,
     delivered,
@@ -46,110 +33,14 @@ from tests.core.tools.tools_test_support import make_execution_config
 
 
 @pytest.mark.parametrize(
-    ("data", "project_id", "run_origin"),
-    [
-        pytest.param("chk:milk", None, None, id="handler-button"),
-        pytest.param(
-            "run:done",
-            None,
-            RouteFacts(agent_id="agent-1", session_id="session-1"),
-            id="run-button-wakes-this-session",
-        ),
-        # A Project Session keeps the raw callback: Channels route Identity Sessions only.
-        pytest.param("run:done", "project-1", None, id="run-button-in-project"),
-    ],
-)
-@pytest.mark.parametrize("dialect", ["canonical", "telegram", "both"])
-def test_buttons_reach_the_channel(
-    tmp_path: Path, data: str, project_id: str | None, run_origin: RouteFacts | None, dialect: str
-) -> None:
-    tool = channel_send(tmp_path)
-
-    def button(label: str, data: str) -> dict[str, str]:
-        return {
-            **({"label": label, "data": data} if dialect != "telegram" else {}),
-            **({"text": label, "callback_data": data} if dialect != "canonical" else {}),
-        }
-
-    envelope = tool.call(
-        {
-            "message": "Shopping list",
-            "platform_target": "111",
-            "buttons": [[button("Milk ⬜", data), button("Eggs", "chk:eggs")]],
-        },
-        project_id=project_id,
-    )
-
-    delivered(envelope)
-    buttons = [
-        [InteractionButton(label="Milk ⬜", data=data), InteractionButton("Eggs", "chk:eggs")]
-    ]
-    expected = options(buttons=buttons)
-    if run_origin is not None:
-        expected["run_origin"] = run_origin
-    assert tool.sent() == [("tg-main", "Shopping list", "111", expected)]
-    assert json.loads(tool.note().split("\n", 1)[1])["buttons"] == [["Milk ⬜", "Eggs"]]
-
-
-@pytest.mark.parametrize(
-    ("project_id", "run_origin"),
-    [
-        (None, RouteFacts(agent_id="agent-1", session_id="session-1")),
-        ("project-1", None),
-    ],
-    ids=["identity-session", "project-session"],
-)
-def test_a_checklist_reaches_the_channel_as_its_keyboard(
-    tmp_path: Path, project_id: str | None, run_origin: RouteFacts | None
-) -> None:
-    tool = channel_send(tmp_path)
-
-    envelope = tool.call(
-        {
-            "message": "Shopping list",
-            "platform_target": "111",
-            "checklist": [
-                {"id": "a1", "label": "200 g Spaghetti"},
-                {"id": "b2-c3", "label": "Eggs", "checked": "true"},
-            ],
-            "buttons": [[{"label": "Clear", "data": "run:clear"}]],
-            "done_label": "Fertig",
-        },
-        project_id=project_id,
-    )
-
-    delivered(envelope)
-    items = [
-        ChecklistItem(id="a1", label="200 g Spaghetti", checked=False),
-        ChecklistItem(id="b2-c3", label="Eggs", checked=True),
-    ]
-    keyboard = checklist_keyboard(
-        items,
-        done_label="Fertig",
-        extra_rows=[[InteractionButton(label="Clear", data="run:clear")]],
-    )
-    expected = options(buttons=keyboard)
-    if run_origin is not None:
-        # The done button wakes the Session that sent the checklist.
-        expected["run_origin"] = run_origin
-    assert tool.sent() == [("tg-main", "Shopping list", "111", expected)]
-    # The chat's Session keeps the items, so later messages there have them as context.
-    note = tool.note()
-    assert json.loads(note.split("\n", 1)[1])["checklist"] == [
-        {"id": "a1", "label": "200 g Spaghetti", "checked": False},
-        {"id": "b2-c3", "label": "Eggs", "checked": True},
-    ]
-
-
-@pytest.mark.parametrize(
     ("error", "code"),
     [
         (
-            ChannelNotFoundError("Channel not active: tg-main"),
+            ChannelNotFoundError("Channel not active: sl-main"),
             "channel_not_found",
         ),
         (
-            ChannelError("Telegram rejected the message"),
+            ChannelError("Slack rejected the message"),
             "channel_error",
         ),
         (
@@ -230,13 +121,13 @@ def test_the_chats_session_gets_a_note_of_what_was_sent(
     delivered(envelope)
     note = tool.note()
     tool.service.record_outbound_note.assert_awaited_once_with(
-        "tg-main",
+        "sl-main",
         "111",
         note,
         thread_id=thread,
         skip_session_id="session-1",
         expected_agent_id="agent-1",
-        expected_platform="telegram",
+        expected_platform="slack",
     )
     assert json.loads(note.split("\n", 1)[1]) == {"sender_agent_id": "agent-1", **record}
     assert "</system-reminder>" not in note
@@ -253,7 +144,7 @@ def test_a_note_that_cannot_be_recorded_keeps_the_send_successful(
         envelope = tool.call({"message": "Task finished"})
 
     delivered(envelope)
-    assert tool.sent() == [("tg-main", "Task finished", "111", options())]
+    assert tool.sent() == [("sl-main", "Task finished", "111", options())]
     assert "Could not record channel_send outbound note" in caplog.text
 
 
@@ -317,27 +208,6 @@ async def test_a_cancel_without_a_run_cancel_stops_the_send(tmp_path: Path) -> N
     assert stopped.is_set()
 
 
-@pytest.mark.parametrize("field,alias", [("label", "text"), ("data", "callback_data")])
-def test_conflicting_button_aliases_never_send(tmp_path: Path, field: str, alias: str) -> None:
-    tool = channel_send(tmp_path)
-    button = {"label": "A", "data": "run:a", alias: "different"}
-    result = refused(tool.call({"message": "Pick", "buttons": [[button]]}))
-    assert field in result and alias in result
-    assert tool.sent() == []
-
-
-@pytest.mark.parametrize("buttons", [None, [[{"label": "A", "data": "run:a"}]]])
-def test_a_done_label_without_a_checklist_reports_no_effect(tmp_path: Path, buttons: Any) -> None:
-    tool = channel_send(tmp_path)
-    args = {"message": "Pick", "done_label": "Fertig"}
-    if buttons:
-        args["buttons"] = buttons
-    data = delivered(tool.call(args))
-    assert "done_label" in data["note"]
-    sent_buttons = tool.sent()[0][3]["buttons"]
-    assert [b.label for row in sent_buttons or [] for b in row] == (["A"] if buttons else [])
-
-
 def test_a_target_lookup_timeout_has_no_delivery_effect(tmp_path: Path) -> None:
     tool = channel_send(tmp_path)
     tool.sessions.get_metadata_async.side_effect = TimeoutError()
@@ -355,7 +225,7 @@ async def test_sends_in_one_model_turn_keep_their_delivery_order(tmp_path: Path)
     release = asyncio.Event()
 
     async def send(_channel: str, message: str | None, _target: str, **kwargs: Any) -> None:
-        kind = "file" if kwargs["files"] else "buttons"
+        kind = "file" if kwargs["files"] else "message"
         events.append("start:" + kind)
         if kind == "file":
             first_started.set()
@@ -369,16 +239,16 @@ async def test_sends_in_one_model_turn_keep_their_delivery_order(tmp_path: Path)
     batch.add(ToolCall(id="file", name="channel_send", arguments={"file_paths": ["report.pdf"]}))
     batch.add(
         ToolCall(
-            id="buttons",
+            id="message",
             name="channel_send",
-            arguments={"message": "Pick", "buttons": [[{"label": "OK", "data": "run:ok"}]]},
+            arguments={"message": "The report is attached."},
         )
     )
     await first_started.wait()
     release.set()
     results = await batch.results()
     assert all(result["ok"] for result in results)
-    assert events == ["start:file", "end:file", "start:buttons", "end:buttons"]
+    assert events == ["start:file", "end:file", "start:message", "end:message"]
 
 
 @pytest.mark.parametrize(
@@ -429,37 +299,36 @@ def test_whatsapp_self_sends_and_their_notes_stay_with_the_intended_account(
 
 
 def _reply_target(chat: str) -> dict[str, Any]:
-    return {"last_reply_target": {"channel_id": "tg-main", "platform_target": chat}}
+    return {"last_reply_target": {"channel_id": "sl-main", "platform_target": chat}}
 
 
-def test_a_reconfigured_messenger_channel_does_not_inherit_an_email_destination(
-    tmp_path: Path,
+@pytest.mark.parametrize("platform", ["email", "telegram"])
+def test_a_reconfigured_messenger_channel_does_not_inherit_an_old_platform_destination(
+    tmp_path: Path, platform: str
 ) -> None:
-    sessions = make_chat_sessions(
-        {"platform": "email", **_reply_target("previous-recipient@example.test")}
-    )
+    sessions = make_chat_sessions({"platform": platform, **_reply_target("previous-recipient")})
     tool = channel_send(tmp_path, sessions=sessions)
     surface = ReplySurface.channel(
-        platform="email",
-        platform_display_name="Email",
-        channel_id="tg-main",
-        platform_target="recipient@example.test",
-        thread_id="<mail@example.test>",
+        platform=platform,
+        platform_display_name=platform.title(),
+        channel_id="sl-main",
+        platform_target="999",
+        thread_id="73",
     )
 
-    delivered(tool.call({"channel_id": "tg-main", "message": "Hi"}, reply_surface=surface))
+    delivered(tool.call({"channel_id": "sl-main", "message": "Hi"}, reply_surface=surface))
 
-    assert tool.sent() == [("tg-main", "Hi", "111", options())]
+    assert tool.sent() == [("sl-main", "Hi", "111", options())]
 
 
 @pytest.mark.parametrize(
     ("surface_channel", "arguments", "expected_chat", "expected_thread"),
     [
-        ("tg-main", {}, "111", "42"),
-        ("tg-main", {"thread_id": "73"}, "111", "73"),
-        ("tg-main", {"platform_target": "111"}, "111", None),
-        ("tg-main", {"platform_target": "333", "thread_id": "73"}, "333", "73"),
-        ("tg-other", {}, "222", "99"),
+        ("sl-main", {}, "111", "42"),
+        ("sl-main", {"thread_id": "73"}, "111", "73"),
+        ("sl-main", {"platform_target": "111"}, "111", None),
+        ("sl-main", {"platform_target": "333", "thread_id": "73"}, "333", "73"),
+        ("sl-other", {}, "222", "99"),
     ],
     ids=["run-destination", "explicit-topic", "explicit-chat", "explicit-both", "other-channel"],
 )
@@ -473,11 +342,11 @@ def test_sends_prefer_the_admitted_runs_destination_over_later_session_routing(
     # Another inbound chat or topic has already updated this Session's metadata.
     tool = channel_send(
         tmp_path,
-        reply_target={"channel_id": "tg-main", "platform_target": "222", "thread_id": "99"},
+        reply_target={"channel_id": "sl-main", "platform_target": "222", "thread_id": "99"},
     )
     surface = ReplySurface.channel(
-        platform="telegram",
-        platform_display_name="Telegram",
+        platform="slack",
+        platform_display_name="Slack",
         channel_id=surface_channel,
         platform_target="111",
         thread_id="42",
@@ -492,7 +361,7 @@ def test_sends_prefer_the_admitted_runs_destination_over_later_session_routing(
     assert sent[3]["thread_id"] == expected_thread
     assert sent[3]["files"][0].filename == "report.pdf"
     listed = model_text(tool.call({"action": "list"}, reply_surface=surface))
-    default_chat, default_thread = ("111", "42") if surface_channel == "tg-main" else ("222", "99")
+    default_chat, default_thread = ("111", "42") if surface_channel == "sl-main" else ("222", "99")
     assert f"this conversation's chat: {default_chat}, thread {default_thread}" in listed
 
 
@@ -521,7 +390,7 @@ async def test_a_project_session_never_uses_a_same_named_identity_sessions_chat(
         listed = await tool.dispatch({"action": "list"}, project_id="project-one")
 
         delivered(sent)
-        assert tool.sent() == [("tg-main", "Project result", expected, options())]
+        assert tool.sent() == [("sl-main", "Project result", expected, options())]
         old = sessions.get(project.address).generation_id
         await sessions.archive(project.address)
         sessions.create("agent-1", session_id="session-1", project_id="project-one")
@@ -566,79 +435,4 @@ def test_the_reply_target_is_read_on_the_session_pool(
         assert tool.sent()[0][2] == "111"
         assert threads["target"].startswith("vbot-db-sessions")
     finally:
-        sessions.close()
-
-
-@pytest.mark.usefixtures("current_format_data_directory")
-@pytest.mark.parametrize("first_target", ["inbound_topic", "explicit_topic"])
-@pytest.mark.asyncio
-async def test_file_deliveries_keep_the_actual_topic_for_followup_sends(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_target: str
-) -> None:
-    sessions = ChatSessionManager(tmp_path)
-    service = make_channel_service(tmp_path, chat_sessions=sessions)
-    config = make_real_channel_config(allowed_chat_ids=[-10001])
-    adapter = TelegramChannelAdapter(config, service._new_engine(config), lambda _key: "test-token")
-    bot = SimpleNamespace(send_document=AsyncMock())
-    adapter._application = SimpleNamespace(
-        bot=bot, updater=None, stop=AsyncMock(), shutdown=AsyncMock()
-    )
-    started = asyncio.Event()
-
-    async def hold_network_listener() -> None:
-        started.set()
-        await asyncio.Future()
-
-    monkeypatch.setattr(adapter, "start", hold_network_listener)
-    monkeypatch.setattr(service, "_create_adapter", lambda _config, **_kwargs: adapter)
-    tool = channel_send(tmp_path, service=service, sessions=sessions)
-    (tool.workspace / "report.pdf").write_bytes(b"%PDF-1.7\n")
-    try:
-        await service.create_channel(config)
-        await asyncio.wait_for(started.wait(), timeout=5)
-        route, _ = await adapter._engine._routing._prepare_inbound_route_async(
-            ConversationFacts(
-                platform="telegram",
-                channel_id=config.id,
-                chat_id="-10001",
-                user_id="1",
-                access_scope_id="-10001",
-                kind="group",
-                thread_id="42",
-            )
-        )
-        caller = {"agent_id": "assistant", "session_id": route.session_id}
-        address = SessionAddress(project_id=None, **caller)
-        expected_topic = "73" if first_target == "explicit_topic" else "42"
-        for index in range(2):
-            arguments: dict[str, Any] = {"channel_id": config.id, "file_paths": ["report.pdf"]}
-            if index == 0 and first_target == "explicit_topic":
-                arguments.update(platform_target="-10001", thread_id=expected_topic)
-            result = await tool.dispatch(arguments, **caller)
-            delivered(result)
-
-        assert [call.kwargs["message_thread_id"] for call in bot.send_document.await_args_list] == [
-            int(expected_topic),
-            int(expected_topic),
-        ]
-        assert sessions.get_metadata(address)["last_reply_target"] == {
-            "channel_id": config.id,
-            "platform_target": "-10001",
-            "thread_id": expected_topic,
-        }
-        # The chat's Session is the sender here: it holds the calls, so no note is added.
-        assert [entry for entry in sessions.get(address).load() if entry.role == "note"] == []
-
-        # An explicit chat target without a topic is a new unthreaded delivery;
-        # it must clear the previous topic instead of silently inheriting it.
-        result = await tool.dispatch(
-            {"channel_id": config.id, "platform_target": "-10001", "file_paths": ["report.pdf"]},
-            **caller,
-        )
-        delivered(result)
-        assert "message_thread_id" not in bot.send_document.await_args.kwargs
-        assert "thread_id" not in sessions.get_metadata(address)["last_reply_target"]
-    finally:
-        await service.aclose()
-        service.close()
         sessions.close()

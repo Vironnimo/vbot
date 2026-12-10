@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -62,6 +62,7 @@ _MUTABLE_FIELDS = frozenset(
         "dm_scope",
         "allowed_chat_ids",
         "token_env_var",
+        "telegram_grants",
         "enabled",
         "response_mode",
         "mention_patterns",
@@ -151,6 +152,10 @@ class ChannelMailboxGrantConflictError(ChannelConfigError):
     """A reviewed mailbox access precondition no longer holds."""
 
 
+class ChannelTelegramGrantsConflictError(ChannelConfigError):
+    """The Telegram grant review no longer matches the saved configuration."""
+
+
 class ChannelPlatformUnavailableError(ChannelConfigError):
     """The configured platform must be registered before this Channel can start."""
 
@@ -222,6 +227,8 @@ def validate_channel_data(data: Any) -> list[JsonDiagnostic]:
     )
     allowed_chat_ids = data.get("allowed_chat_ids", [])
     _validate_platform_id_list(diagnostics, "$.allowed_chat_ids", allowed_chat_ids)
+    if "telegram_grants" in data:
+        _validate_telegram_grants(diagnostics, data)
     if isinstance(platform, str) and platform in ALLOWED_CHANNEL_PLATFORMS - {"whatsapp"}:
         validate_non_empty_string(
             diagnostics, "$.token_env_var", data.get("token_env_var"), required=True
@@ -457,6 +464,35 @@ def _validate_platform_id_list(diagnostics: list[JsonDiagnostic], path: str, val
             add_error(diagnostics, f"{path}[{index}]", "must not be empty")
 
 
+def _validate_telegram_grants(diagnostics: list[JsonDiagnostic], data: dict[str, Any]) -> None:
+    root = "$.telegram_grants"
+    grants = data["telegram_grants"]
+    if not isinstance(grants, dict):
+        add_error(diagnostics, root, "must be an object mapping Agent ids to chat id lists")
+        return
+    if grants and data.get("platform") != "telegram":
+        add_error(diagnostics, root, "is only valid for the Telegram platform")
+        return
+    primary = data.get("agent_id")
+    chats = data.get("allowed_chat_ids", [])
+    allowed = {str(chat_id).strip() for chat_id in chats} if isinstance(chats, list) else set()
+    for agent_id, chat_ids in grants.items():
+        if not is_valid_agent_id(agent_id):
+            add_error(diagnostics, root, "keys must be Identity Agent ids")
+            continue
+        path = f"{root}.{agent_id}"
+        if isinstance(primary, str) and agent_id == primary.strip():
+            add_error(diagnostics, path, "must name an Agent other than the Channel's main Agent")
+        if (
+            not isinstance(chat_ids, list)
+            or not chat_ids
+            or not all(isinstance(chat_id, str) and chat_id.strip() for chat_id in chat_ids)
+        ):
+            add_error(diagnostics, path, "must be a non-empty list of chat id strings")
+        elif any(chat_id.strip() not in allowed for chat_id in chat_ids):
+            add_error(diagnostics, path, "must contain only chats in allowed_chat_ids")
+
+
 def _validate_regex_list(diagnostics: list[JsonDiagnostic], path: str, value: Any) -> None:
     if not isinstance(value, list):
         add_error(diagnostics, path, "must be a list of regex strings")
@@ -490,6 +526,19 @@ class ChannelConfig:
     # The mail account of an email Channel; None for every other platform.
     email: EmailSettings | None = None
     settings: dict[str, Any] = field(default_factory=dict)
+    telegram_grants: dict[str, list[str]] = field(default_factory=dict)
+
+    @property
+    def telegram_grants_basis(self) -> str | None:
+        """Identify the Telegram configuration an operator saw while editing grants."""
+        if self.platform != "telegram":
+            return None
+        binding = (self.agent_id, self.token_env_var, self.allowed_chat_ids, self.telegram_grants)
+        return hashlib.sha256(json.dumps(binding, sort_keys=True).encode("ascii")).hexdigest()
+
+    def references_agent(self, agent_id: str) -> bool:
+        """Whether deleting or renaming this Agent would affect the Channel's access."""
+        return self.agent_id == agent_id or agent_id in self.telegram_grants
 
     @property
     def mailbox_grant_basis(self) -> str | None:
@@ -530,6 +579,8 @@ class ChannelConfig:
             payload["settings"] = copy.deepcopy(self.settings)
         if self.email is not None:
             payload["email"] = _email_payload(self.email)
+        if self.telegram_grants:
+            payload["telegram_grants"] = copy.deepcopy(self.telegram_grants)
         return payload
 
     @classmethod
@@ -545,6 +596,7 @@ class ChannelConfig:
             token_env_var=payload.get("token_env_var", ""),
             enabled=payload.get("enabled", True),
             settings=copy.deepcopy(payload.get("settings", {})),
+            telegram_grants=payload.get("telegram_grants", {}),
             response_mode=payload.get("response_mode", _DEFAULT_RESPONSE_MODE),
             mention_patterns=list(payload.get("mention_patterns") or []),
             observe_unaddressed=payload.get("observe_unaddressed", False),
@@ -571,6 +623,7 @@ class ChannelConfig:
                 "token_env_var": self.token_env_var,
                 "enabled": self.enabled,
                 "settings": self.settings,
+                "telegram_grants": self.telegram_grants,
                 "response_mode": self.response_mode,
                 "mention_patterns": self.mention_patterns,
                 "observe_unaddressed": self.observe_unaddressed,
@@ -593,6 +646,42 @@ class ChannelConfig:
         self.server_url = self.server_url.strip().rstrip("/")
         self.allowed_chat_ids = [str(value).strip() for value in self.allowed_chat_ids]
         self.mention_patterns = list(self.mention_patterns)
+        self.telegram_grants = {
+            agent_id: list(dict.fromkeys(chat_id.strip() for chat_id in chat_ids))
+            for agent_id, chat_ids in self.telegram_grants.items()
+        }
+
+
+def telegram_chats_for(config: ChannelConfig, agent_id: str) -> tuple[str, ...]:
+    """Telegram chats explicitly granted to this additional Identity Agent."""
+    if config.platform != "telegram" or agent_id == config.agent_id:
+        return ()
+    return tuple(
+        chat_id
+        for chat_id in config.telegram_grants.get(agent_id, ())
+        if chat_id in config.allowed_chat_ids
+    )
+
+
+def with_migrated_telegram_chat(
+    config: ChannelConfig, old_chat_id: str, new_chat_id: str
+) -> ChannelConfig:
+    """Move the verified chat id in the normal allowlist and each additional grant."""
+
+    def migrated(chat_ids: list[str]) -> list[str]:
+        return list(
+            dict.fromkeys(
+                new_chat_id if chat_id == old_chat_id else chat_id for chat_id in chat_ids
+            )
+        )
+
+    return replace(
+        config,
+        allowed_chat_ids=migrated(config.allowed_chat_ids),
+        telegram_grants={
+            agent_id: migrated(chat_ids) for agent_id, chat_ids in config.telegram_grants.items()
+        },
+    )
 
 
 def _raise_channel_config_errors(payload: Any) -> None:

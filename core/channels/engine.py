@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import OrderedDict, deque
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
@@ -39,6 +39,7 @@ from core.channels.adapter import (
     RunButtonClaim,
     parse_bound_run_callback_data,
 )
+from core.channels.config import telegram_chats_for, with_migrated_telegram_chat
 from core.channels.platforms import call_transport
 from core.chat.commands import (
     CommandDispatcher,
@@ -49,9 +50,11 @@ from core.chat.commands import (
 )
 from core.chat.content_blocks import ContentBlock, TextBlock
 from core.runs import (
+    RunAdmissionBlockedError,
     WaitingWorkLimitError,
 )
 from core.secrets.detection import detect_api_keys
+from core.sessions import SessionNotFoundError
 from core.utils.logging import get_logger
 from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
@@ -74,7 +77,7 @@ from ._conversation_content import (
     _sender_tag,
 )
 from ._conversation_replies import ChannelReplies
-from ._conversation_routing import ChannelSessionRouting, _session_address
+from ._conversation_routing import ChannelSessionRouting
 from ._conversation_work import (
     ConversationTransport,
     _QueuedInboundMedia,
@@ -150,6 +153,7 @@ class ChannelConversationEngine:
         run_button_binding_registry: RunButtonBindingRegistry | None = None,
         access_registry: ChannelAccessRegistry | None = None,
         tool_catalog: Callable[[], Sequence[Any]] = tuple,
+        telegram_agent_identity: Callable[[str], str | None] | None = None,
     ) -> None:
         self._config = config
         self._trigger_service = trigger_service
@@ -173,7 +177,12 @@ class ChannelConversationEngine:
         self._run_button_binding_registry = run_button_binding_registry
         self._access = ChannelAccessPolicy(config, access_registry, tool_catalog)
         self._conversation_pointers = conversation_pointers
-        self._routing = ChannelSessionRouting(config, chat_sessions, conversation_pointers)
+        self._routing = ChannelSessionRouting(
+            config,
+            chat_sessions,
+            conversation_pointers,
+            telegram_agent_identity=telegram_agent_identity,
+        )
         self._replies = ChannelReplies(
             config,
             trigger_service,
@@ -183,6 +192,7 @@ class ChannelConversationEngine:
             run_button_binding_registry=run_button_binding_registry,
             access=self._access,
             owner=self._owner,
+            telegram_origin_agent_matches=self._routing.origin_agent_matches,
         )
 
         # One FIFO and worker per conversation while it has work; an idle
@@ -228,6 +238,12 @@ class ChannelConversationEngine:
     async def migrate_group_conversation(self, old_chat_id: str, new_chat_id: str) -> bool:
         """Preserve the active Session across a platform group-id migration."""
         return await self._routing.migrate_group_conversation(old_chat_id, new_chat_id)
+
+    def adopt_migrated_telegram_chat(self, old_chat_id: str, new_chat_id: str) -> None:
+        """Publish a committed id migration into this engine and its shared config readers."""
+        updated = with_migrated_telegram_chat(self._config, old_chat_id, new_chat_id)
+        self._config.allowed_chat_ids = updated.allowed_chat_ids
+        self._config.telegram_grants = updated.telegram_grants
 
     def should_respond(
         self, conversation: ConversationFacts, gating_texts: Sequence[str | None] = ()
@@ -331,6 +347,8 @@ class ChannelConversationEngine:
                 )
             return False
 
+        if not await self._admit_reply_origin(conversation):
+            return False
         if not await self._enqueue_chat_work(
             conversation.chat_id,
             _QueuedInboundMessage(
@@ -406,6 +424,8 @@ class ChannelConversationEngine:
                     )
             return False
 
+        if not await self._admit_reply_origin(conversation):
+            return False
         if not await self._enqueue_chat_work(
             conversation.chat_id,
             _QueuedInboundMedia(
@@ -547,10 +567,11 @@ class ChannelConversationEngine:
     ) -> InteractionTriggerStatus:
         """Wake the agent from a run-triggering button tap (reserved ``run:`` prefix).
 
-        A ``channel_send``-bound tap atomically claims its durable origin, points
-        the Channel conversation at that Session, then enters the same per-chat
-        FIFO as following messages. Unbound ``run:<payload>`` buttons, sent without
-        a Run origin (for example from a Project Session), route to the Channel's
+        A ``telegram``-bound tap atomically claims its durable origin, points
+        the main Agent's Channel conversation at that Session, and enters the same
+        per-chat FIFO as following messages. Telegram groups point only after Run
+        admission. Unbound ``run:<payload>`` buttons, sent without
+        a Run origin (for example by an Extension), route to the Channel's
         current active Session.
         """
         conversation = await self._access._snapshot_group_sender(conversation)
@@ -598,18 +619,26 @@ class ChannelConversationEngine:
 
             def claim_binding() -> None:
                 nonlocal claim
+                bot_scope = (
+                    {"bot_id": conversation.telegram_bot_id}
+                    if conversation.telegram_bot_id is not None
+                    else {}
+                )
                 claim = registry.claim_run_button_binding(
                     self._config.id,
                     binding_id,
                     platform_target=conversation.chat_id,
                     thread_id=conversation.thread_id,
                     delivery_key=inbox_claim.key if inbox_claim is not None else None,
+                    **bot_scope,
                 )
 
-            def point_at_origin(origin_session_id: str) -> None:
+            def point_at_origin(origin: RouteFacts) -> None:
                 nonlocal pointed, previous_session_id
+                if not self._routing.origin_agent_matches_now(origin):
+                    return
                 previous_session_id = self._routing._point_conversation_at_session(
-                    conversation, origin_session_id
+                    conversation, origin.session_id
                 )
                 pointed = True
 
@@ -639,26 +668,35 @@ class ChannelConversationEngine:
                     return "already_handled"
                 if claim.status != "claimed" or claim.binding is None:
                     return "unavailable"
-                origin_session_id = claim.binding.origin_session_id
+                route = RouteFacts(
+                    claim.binding.origin_agent_id or self._config.agent_id,
+                    claim.binding.origin_session_id,
+                    claim.binding.origin_generation_id,
+                    agent_identity=claim.binding.origin_agent_identity,
+                )
+                foreign_agent = route.agent_id != self._config.agent_id
+                if foreign_agent and not self._extra_agent_allowed(conversation, route):
+                    return "denied"
                 restored_event = _restore_bound_interaction_event(
                     claim.binding, event, button_index
                 )
-                if restored_event is None or not await self._chat_sessions.run_async(
-                    self._chat_sessions.exists,
-                    _session_address(self._config.agent_id, origin_session_id),
-                ):
+                live_route = await self._routing.live_origin(route)
+                if restored_event is None or live_route is None:
                     terminal = True
                     return "unavailable"
-                await self._conversation_pointers.run_async(point_at_origin, origin_session_id)
+                if not self._access.origin_sender_authorized(conversation):
+                    return "denied"
+                if not foreign_agent and not self._defer_group_pointer(conversation):
+                    await self._conversation_pointers.run_async(point_at_origin, live_route)
+                    if not pointed:
+                        terminal = True
+                        return "unavailable"
                 admitted = await self._enqueue_chat_work(
                     conversation.chat_id,
                     _QueuedInternalPrompt(
                         conversation=conversation,
                         prompt=_format_interaction_note(conversation, restored_event),
-                        route=RouteFacts(
-                            agent_id=self._config.agent_id,
-                            session_id=origin_session_id,
-                        ),
+                        route=live_route,
                         binding_id=claim.binding.id,
                         retry_keyboard=_interaction_retry_keyboard(event),
                     ),
@@ -687,6 +725,138 @@ class ChannelConversationEngine:
         return "busy"
 
     # -- Queue / workers --------------------------------------------------------------
+
+    def _defer_group_pointer(self, conversation: ConversationFacts) -> bool:
+        return conversation.platform == "telegram" and conversation.kind == "group"
+
+    async def _group_origin_point_after_admission(
+        self, conversation: ConversationFacts, route: RouteFacts
+    ) -> Callable[[], Awaitable[None]] | None:
+        if route.agent_id != self._config.agent_id or not self._defer_group_pointer(conversation):
+            return None
+        anchor = self._routing._derive_session_id(conversation)
+        previous = await self._conversation_pointers.run_async(
+            self._conversation_pointers.active_session_id, self._config.id, anchor
+        )
+        guard = self._origin_start_guard(conversation, route)
+
+        def point() -> None:
+            try:
+                guard()
+            except RunAdmissionBlockedError:
+                return
+            if not self._routing.origin_agent_matches_now(route):
+                return
+            self._conversation_pointers.point_conversation(
+                self._config.id,
+                anchor,
+                conversation.kind,
+                route.session_id,
+                expected_previous=previous,
+            )
+
+        async def after_admitted() -> None:
+            await self._conversation_pointers.run_async(point)
+
+        return after_admitted
+
+    def _extra_agent_allowed(self, conversation: ConversationFacts, route: RouteFacts) -> bool:
+        return conversation.platform == "telegram" and conversation.chat_id in telegram_chats_for(
+            self._config, route.agent_id
+        )
+
+    async def _reply_origin_authorized(self, conversation: ConversationFacts) -> bool:
+        route = conversation.reply_origin
+        assert route is not None
+        if route.agent_id != self._config.agent_id:
+            return self._extra_agent_allowed(
+                conversation, route
+            ) and self._access.origin_sender_authorized(conversation)
+        if self._access.origin_sender_authorized(conversation):
+            return True
+        active, _anchored = await self._conversation_pointers.run_async(
+            self._routing._route_facts, conversation
+        )
+        return route.session_id == active.session_id
+
+    async def _admit_reply_origin(self, conversation: ConversationFacts) -> bool:
+        route = conversation.reply_origin
+        return route is None or (
+            await self._reply_origin_authorized(conversation)
+            and await self._routing.origin_agent_matches(route)
+        )
+
+    async def _origin_route(
+        self,
+        conversation: ConversationFacts,
+        origin: RouteFacts,
+        *,
+        button: bool,
+    ) -> RouteFacts | None:
+        bot_id = conversation.telegram_bot_id
+        if bot_id is not None and (
+            self._replies.telegram_bot_id != bot_id
+            or conversation.chat_id not in self._config.allowed_chat_ids
+        ):
+            return None
+        if button:
+            if not self._access.origin_sender_authorized(conversation):
+                return None
+            if origin.agent_id != self._config.agent_id and not self._extra_agent_allowed(
+                conversation, origin
+            ):
+                return None
+        elif not await self._reply_origin_authorized(conversation):
+            return None
+        return await self._routing.live_origin(origin)
+
+    async def _process_origin(
+        self,
+        conversation: ConversationFacts,
+        origin: RouteFacts,
+        reply_plan: ReplyPlanFacts,
+        *,
+        button: bool = False,
+    ) -> RouteFacts | None:
+        route = await self._origin_route(conversation, origin, button=button)
+        if route is None:
+            return None
+        try:
+            await self._chat_sessions.run_async(
+                self._routing._update_session_metadata, route, conversation, reply_plan
+            )
+        except SessionNotFoundError:
+            return None
+        return route
+
+    def _origin_start_guard(
+        self, conversation: ConversationFacts, origin: RouteFacts
+    ) -> Callable[[], None]:
+        """Recheck live Channel access if a busy Session puts the Run in its Queue."""
+        bot_id = conversation.telegram_bot_id
+        require_group_admin = conversation.kind == "group" and (
+            origin.agent_id != self._config.agent_id or conversation.sender_role == "admin"
+        )
+
+        def check() -> None:
+            if (
+                self._stopped
+                or (
+                    bot_id is not None
+                    and (
+                        self._replies.telegram_bot_id != bot_id
+                        or conversation.chat_id not in self._config.allowed_chat_ids
+                    )
+                )
+                or (
+                    origin.agent_id != self._config.agent_id
+                    and not self._extra_agent_allowed(conversation, origin)
+                )
+                or (require_group_admin and not self._access.origin_sender_authorized(conversation))
+            ):
+                raise RunAdmissionBlockedError("The Channel's origin route is no longer available")
+
+        return check
 
     async def _enqueue_observed_message(
         self,
@@ -887,21 +1057,18 @@ class ChannelConversationEngine:
                 route, reply_plan = await self._routing._prepare_inbound_route_async(
                     queued.conversation
                 )
+                after_admitted = None
             else:
-                route = queued.route
                 reply_plan = self._routing._reply_plan_for(queued.conversation)
-                exists = await self._chat_sessions.run_async(
-                    self._chat_sessions.exists,
-                    _session_address(route.agent_id, route.session_id),
+                origin_route = await self._process_origin(
+                    queued.conversation, queued.route, reply_plan, button=True
                 )
-                if not exists:
-                    await self._replies.send(reply_plan, _FAILED_REPLY)
+                if origin_route is None:
+                    await self._replies.answer_admitted(queued.pending, reply_plan, _FAILED_REPLY)
                     return
-                await self._chat_sessions.run_async(
-                    self._routing._update_session_metadata,
-                    route,
-                    queued.conversation,
-                    reply_plan,
+                route = origin_route
+                after_admitted = await self._group_origin_point_after_admission(
+                    queued.conversation, route
                 )
             await self._replies.trigger_and_relay(
                 route,
@@ -911,6 +1078,13 @@ class ChannelConversationEngine:
                 internal=True,
                 waiting_work_admission=queued.admission,
                 pending=queued.pending,
+                origin_bot_id=queued.conversation.telegram_bot_id if queued.route else None,
+                start_guard=(
+                    self._origin_start_guard(queued.conversation, route)
+                    if queued.route is not None and queued.conversation.platform == "telegram"
+                    else None
+                ),
+                after_admitted=after_admitted,
             )
             return
         await self._process_queued_message(queued)
@@ -923,7 +1097,10 @@ class ChannelConversationEngine:
     async def _process_queued_message(self, queued: _QueuedInboundMessage) -> None:
         # Prepared commands have their own queued-work type; only plain messages
         # reach this path, so processing goes straight to trigger/relay.
-        route, reply_plan = await self._routing._prepare_inbound_route_async(queued.conversation)
+        route, reply_plan = await self._message_route(queued.conversation)
+        if route is None:
+            await self._replies.answer_admitted(queued.pending, reply_plan, _FAILED_REPLY)
+            return
         content: str | list[ContentBlock] = queued.message.content
         if queued.conversation.kind == "group" and queued.raw_message is not None:
             try:
@@ -960,6 +1137,11 @@ class ChannelConversationEngine:
             if quoted is not None:
                 content = await self._content_with_quoted_message(queued, quoted)
 
+        if queued.conversation.reply_origin is not None and not await self._origin_route(
+            queued.conversation, route, button=False
+        ):
+            await self._replies.answer_admitted(queued.pending, reply_plan, _FAILED_REPLY)
+            return
         await self._replies.trigger_and_relay(
             route,
             reply_plan,
@@ -968,7 +1150,24 @@ class ChannelConversationEngine:
             sender=self._access._sender_for(queued.conversation),
             waiting_work_admission=queued.admission,
             pending=queued.pending,
+            origin_bot_id=(
+                queued.conversation.telegram_bot_id if queued.conversation.reply_origin else None
+            ),
+            start_guard=(
+                self._origin_start_guard(queued.conversation, route)
+                if queued.conversation.reply_origin is not None
+                else None
+            ),
         )
+
+    async def _message_route(
+        self, conversation: ConversationFacts
+    ) -> tuple[RouteFacts | None, ReplyPlanFacts]:
+        origin = conversation.reply_origin
+        if origin is None:
+            return await self._routing._prepare_inbound_route_async(conversation)
+        reply_plan = self._routing._reply_plan_for(conversation)
+        return await self._process_origin(conversation, origin, reply_plan), reply_plan
 
     async def _content_with_quoted_message(
         self,
@@ -1004,7 +1203,10 @@ class ChannelConversationEngine:
         return blocks
 
     async def _process_queued_media(self, queued: _QueuedInboundMedia) -> None:
-        route, reply_plan = await self._routing._prepare_inbound_route_async(queued.conversation)
+        route, reply_plan = await self._message_route(queued.conversation)
+        if route is None:
+            await self._replies.answer_admitted(queued.pending, reply_plan, _FAILED_REPLY)
+            return
         # Per-message handling: one failing album item must not drop its siblings,
         # and every failure produces user-visible feedback instead of silence.
         content_blocks: list[ContentBlock] = []
@@ -1045,6 +1247,11 @@ class ChannelConversationEngine:
         if not content_blocks:
             return
 
+        if queued.conversation.reply_origin is not None and not await self._origin_route(
+            queued.conversation, route, button=False
+        ):
+            await self._replies.answer_admitted(queued.pending, reply_plan, _FAILED_REPLY)
+            return
         await self._replies.trigger_and_relay(
             route,
             reply_plan,
@@ -1053,6 +1260,14 @@ class ChannelConversationEngine:
             sender=self._access._sender_for(queued.conversation),
             waiting_work_admission=queued.admission,
             pending=queued.pending,
+            origin_bot_id=(
+                queued.conversation.telegram_bot_id if queued.conversation.reply_origin else None
+            ),
+            start_guard=(
+                self._origin_start_guard(queued.conversation, route)
+                if queued.conversation.reply_origin is not None
+                else None
+            ),
         )
 
     # -- Trigger / relay --------------------------------------------------------------
@@ -1157,7 +1372,9 @@ class ChannelConversationEngine:
             agent_id=route.agent_id,
             session_id=route.session_id,
             project_id=None,
-            reply_surface=self._replies.reply_surface(conversation.kind, reply_plan),
+            reply_surface=self._replies.reply_surface(
+                conversation.kind, reply_plan, message_id=conversation.message_id
+            ),
             sender=self._access._sender_for(conversation),
         )
         try:

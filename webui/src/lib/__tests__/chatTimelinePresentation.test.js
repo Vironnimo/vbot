@@ -540,6 +540,17 @@ describe('Tool row presentation', () => {
       { action: 'disable', id: 'cron_abc' },
       'disable · cron_abc',
     ],
+    [
+      'a Telegram action with its Channel, chat, and content',
+      'telegram',
+      {
+        action: 'poll',
+        channel_id: 'tg-team',
+        chat_id: '-1001',
+        question: 'Which day?',
+      },
+      'poll · tg-team · -1001 · Which day?',
+    ],
   ])('summarizes %s', (_label, name, args, summary) => {
     expect(primaryText({ name, arguments: args })).toBe(summary);
   });

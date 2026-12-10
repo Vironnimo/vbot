@@ -140,7 +140,7 @@ def test_files_reach_the_channel(
 
     delivered(envelope)
     [(channel_id, sent_message, target, options)] = tool.sent()
-    assert (channel_id, sent_message, target) == ("tg-main", message, "111")
+    assert (channel_id, sent_message, target) == ("sl-main", message, "111")
     assert [(item.filename, item.media_type) for item in options["files"] or []] == files
     assert [item.data for item in options["files"] or []] == [
         (tool.workspace / name).read_bytes() for name, _type in files

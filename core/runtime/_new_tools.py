@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from core.tools.availability import normalize_tool_access
+from core.tools.availability import TOOL_ACCESS_MODE_ALL, normalize_tool_access
 from core.tools.known_tools import (
     KnownTools,
     preserve_earlier_access,
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from core.tools.availability import ToolAccess
 
 _LOGGER = get_logger("tools.new")
+_TELEGRAM_DENIALS_MIGRATION = "telegram_tool_denials"
 
 
 def attach_known_tools(runtime: Runtime, *, fresh_instance: bool) -> KnownTools:
@@ -47,12 +48,29 @@ def attach_known_tools(runtime: Runtime, *, fresh_instance: bool) -> KnownTools:
 
     known = KnownTools(storage.data_dir, migrate=migrate, changed=changed)
 
+    def migrate_telegram_denials() -> None:
+        if fresh_instance or runtime._agents is None:
+            return
+        changed_agents = runtime._agents.adjust_tool_access(
+            _preserve_telegram_denial, include_extension_owned=True
+        )
+        if changed_agents:
+            _LOGGER.info("Kept earlier Telegram Tool denials (agents=%s)", ",".join(changed_agents))
+
+    known.migrate_once(_TELEGRAM_DENIALS_MIGRATION, migrate_telegram_denials)
+
     def observe() -> None:
         known.observe(registry.list_tools(include_internal=True))
 
     observe()
     registry.add_change_listener(observe)
     return known
+
+
+def _preserve_telegram_denial(access: ToolAccess) -> ToolAccess:
+    if access.mode == TOOL_ACCESS_MODE_ALL and "channel_send" in access.denied:
+        return with_tool_choice(access, "telegram", False)
+    return access
 
 
 def _preserve_earlier_access(

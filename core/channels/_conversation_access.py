@@ -92,6 +92,23 @@ class ChannelAccessPolicy:
             return True
         return conversation.sender_role == "admin"
 
+    def origin_sender_authorized(self, conversation: ConversationFacts) -> bool:
+        """An exact foreign route requires the original and current group admin role."""
+        if conversation.kind != "group":
+            return True
+        if not self._command_sender_authorized(conversation):
+            return False
+        registry = self._access_registry
+        return (
+            registry is None
+            or registry.role_for(
+                self._config.id,
+                conversation.access_scope_id or conversation.chat_id,
+                conversation.user_id,
+            )
+            == "admin"
+        )
+
     def _sender_for(self, conversation: ConversationFacts) -> MessageSender | None:
         # Sender identity is group-only in v1; DM turns stay unattributed.
         if conversation.kind != "group":

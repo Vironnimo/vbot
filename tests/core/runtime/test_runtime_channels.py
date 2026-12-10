@@ -1,4 +1,4 @@
-"""Runtime startup of configured Channels and their ``channel_send`` Tool."""
+"""Runtime startup of configured Channels and their messaging Tools."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from core.agents.agents import AgentStore
 from core.channels import ChannelService
 from core.runtime._configuration import _resolve_resources_path
 from core.runtime.runtime import Runtime
+from core.tools.availability import TOOL_CONSTRAINT_IDENTITY_AGENT
 from core.utils.config import Config
 from tests.core.channels.channels_test_support import BlockingAdapter
 
@@ -67,7 +68,11 @@ def _seed_assistant_channel(config: Config, *, platform: str = "telegram") -> No
         _write_email_channel(config)
     else:
         _write_channel(
-            config.data_dir, "tg-assistant", "assistant", "TELEGRAM_BOT_TOKEN_TG_ASSISTANT"
+            config.data_dir,
+            "tg-assistant",
+            "assistant",
+            "TELEGRAM_BOT_TOKEN_TG_ASSISTANT",
+            platform=platform,
         )
 
 
@@ -101,12 +106,17 @@ async def test_runtime_start_runs_enabled_channel_adapters_until_stop(
 ) -> None:
     _seed_assistant_channel(config)
     _write_email_channel(config)
+    _write_channel(
+        config.data_dir, "dc-assistant", "assistant", "DISCORD_TEST_TOKEN", platform="discord"
+    )
     adapter = BlockingAdapter()
     email_adapter = BlockingAdapter()
+    discord_adapter = BlockingAdapter()
+    adapters = {"telegram": adapter, "email": email_adapter, "discord": discord_adapter}
     monkeypatch.setattr(
         ChannelService,
         "_create_adapter",
-        lambda _service, cfg: email_adapter if cfg.platform == "email" else adapter,
+        lambda _service, cfg, **_kwargs: adapters[cfg.platform],
     )
     runtime = Runtime(config)
 
@@ -114,7 +124,9 @@ async def test_runtime_start_runs_enabled_channel_adapters_until_stop(
     try:
         await asyncio.wait_for(adapter.started.wait(), timeout=5)
         await asyncio.wait_for(email_adapter.started.wait(), timeout=5)
-        tool = runtime.tools.get("channel_send")
+        await asyncio.wait_for(discord_adapter.started.wait(), timeout=5)
+        telegram = runtime.tools.get("telegram")
+        channel_send = runtime.tools.get("channel_send")
         service = runtime.channel_service
         assert service.has_active_channels() is True
         loop_thread = threading.get_ident()
@@ -127,10 +139,16 @@ async def test_runtime_start_runs_enabled_channel_adapters_until_stop(
 
         monkeypatch.setattr(service, "_validate_agent_exists", checked)
         await service.enable_channel("tg-assistant")
-        assert runtime.tools.get("channel_send") is tool
+        assert runtime.tools.get("telegram") is telegram
         await service.disable_channel("tg-assistant")
+        assert "telegram" not in {entry.name for entry in runtime.tools.list_tools()}
+        assert runtime.tools.get("channel_send") is channel_send
+        await service.disable_channel("dc-assistant")
         assert service.is_running("mail-assistant")
         assert "channel_send" not in [entry.name for entry in runtime.tools.list_tools()]
+        await service.enable_channel("tg-assistant")
+        assert runtime.tools.get("telegram") is not telegram
+        assert "channel_send" not in {entry.name for entry in runtime.tools.list_tools()}
         assert validations and loop_thread not in validations
     finally:
         await runtime.aclose()
@@ -138,17 +156,39 @@ async def test_runtime_start_runs_enabled_channel_adapters_until_stop(
     assert email_adapter.stopped.is_set()
 
 
-@pytest.mark.parametrize(("platform", "offered"), [("telegram", True), ("email", False)])
-def test_runtime_channel_send_registration_comes_from_enabled_messenger_configs(
-    config: Config, platform: str, offered: bool
+@pytest.mark.parametrize(
+    ("platform", "offered"),
+    [("telegram", {"telegram"}), ("discord", {"channel_send"}), ("email", set())],
+)
+def test_runtime_messaging_tools_follow_enabled_channel_platforms(
+    config: Config, platform: str, offered: set[str]
 ) -> None:
     _seed_assistant_channel(config, platform=platform)
     runtime = Runtime(config)
 
     runtime.start()
     try:
-        assert ("channel_send" in [tool.name for tool in runtime.tools.list_tools()]) is offered
+        tools = {tool.name for tool in runtime.tools.list_tools()}
+        assert tools & {"telegram", "channel_send"} == offered
         assert runtime.channel_service.has_enabled_channels() is True
         assert runtime.channel_service.has_active_channels() is False
+    finally:
+        runtime.stop()
+
+
+def test_runtime_telegram_is_a_separate_tool_access_choice(config: Config) -> None:
+    _seed_assistant_channel(config)
+    runtime = Runtime(config)
+    runtime.start()
+    try:
+        assert TOOL_CONSTRAINT_IDENTITY_AGENT in runtime.tools.get("telegram").constraints
+        for policy, visible in (
+            ({"mode": "selected", "allowed": ["channel_send"]}, False),
+            ({"mode": "selected", "allowed": ["telegram"]}, True),
+            ({"mode": "all", "denied": ["telegram"]}, False),
+        ):
+            agent = runtime.agents.update("assistant", tool_access=policy)
+            definitions = runtime.system_prompts.provider_tool_definitions(agent)
+            assert ("telegram" in {item["name"] for item in definitions}) is visible
     finally:
         runtime.stop()

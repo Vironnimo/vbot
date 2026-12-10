@@ -17,7 +17,7 @@ from core.agents import AgentReferencedError
 from core.automation.cron import CronDelivery
 from core.channels import ChannelConfig
 from core.channels._telegram_inbox import TelegramInput
-from core.channels.adapter import PendingReply, ReplyPlanFacts, RouteFacts
+from core.channels.adapter import PendingReply, ReplyPlanFacts, RouteFacts, RunButtonBinding
 from core.chat import ChatMessage
 from core.runtime.runtime import Runtime
 from core.secrets.agent_secrets import Lifetime
@@ -133,6 +133,11 @@ def _assert_agent_is(runtime: Runtime, agent_id: str, current_session_id: str) -
     assert {
         channel.id: channel.agent_id for channel in runtime.channel_service.list_channels()
     } == {"tg-coder": agent_id, "tg-previous": "main"}
+    assert next(
+        channel.telegram_grants
+        for channel in runtime.channel_service.list_channels()
+        if channel.id == "tg-previous"
+    ) == {agent_id: ["12345"]}
     jobs = runtime.cron_service.list_jobs()
     assert [job.agent_id for job in jobs if job.status == "active"] == [agent_id] * 3
     assert [job.agent_id for job in jobs if job.status == "completed"] == ["coder"]
@@ -309,14 +314,14 @@ async def test_a_live_rename_moves_every_reference_or_none(
         else:
             outcome = await runtime.rename_agent("coder", "researcher")
             assert outcome.agent.id == "researcher"
-            assert outcome.channel_ids == ("tg-coder",)
+            assert outcome.channel_ids == ("tg-coder", "tg-previous")
             assert len(outcome.automation_ids) == 3
 
         _assert_agent_is(runtime, "coder" if fails else "researcher", current_session_id)
         await _assert_owed_replies(runtime, "coder" if fails else "researcher")
         # Every change of a running Channel, forward and back, runs on this Event
         # Loop, which owns the Channel adapters.
-        changes = (2 if fails else 1) if channels_running else 0
+        changes = (4 if fails else 2) if channels_running else 0
         assert channel_loops == [asyncio.get_running_loop()] * changes
         assert started_adapters == []
         assert automation_threads == {threading.get_ident()}
@@ -439,14 +444,14 @@ def _kill_reverting_owed_replies(runtime: Runtime, patch: pytest.MonkeyPatch) ->
         patch,
     )
     service = runtime.channel_service
-    retarget = service.retarget_owed_run_replies_async
+    retarget = service.retarget_agent_routes_async
 
     async def interrupt(source: str, target: str, keys: tuple[tuple[str, str], ...]) -> None:
         if target == "coder":
             raise _Killed
         await retarget(source, target, keys)
 
-    patch.setattr(service, "retarget_owed_run_replies_async", interrupt)
+    patch.setattr(service, "retarget_agent_routes_async", interrupt)
 
 
 @pytest.mark.asyncio
@@ -494,13 +499,16 @@ async def _seed_owed_replies(runtime: Runtime) -> None:
     session = sessions.get(address)
     state = runtime.channel_service._state
     await state.run_async(state.adopt, {"tg-coder": "telegram"})
-    inbox = state.telegram_inbox("tg-coder", 12, runtime.agents.capture_creation_identity("coder"))
+    identity = runtime.agents.capture_creation_identity("coder")
+    inbox = state.telegram_inbox("tg-coder", 12, identity)
     await state.run_async(inbox.receive, [TelegramInput(3, "held input", "12345")])
     await runtime.channel_service.create_channel(
         ChannelConfig(
             id="tg-previous",
             platform="telegram",
             agent_id="main",
+            allowed_chat_ids=["12345"],
+            telegram_grants={"coder": ["12345"]},
             token_env_var="TELEGRAM_BOT_TOKEN_TG_PREVIOUS",
             enabled=False,
         )
@@ -509,6 +517,29 @@ async def _seed_owed_replies(runtime: Runtime) -> None:
     session.start_run(run_id)
     session.for_run(run_id).append(ChatMessage.assistant(model="model", content="Complete answer"))
     now = utc_now_timestamp()
+    for message_id, agent_identity in ((10, identity), (11, "retired-coder")):
+        # A reused slug, even with a restored copy of the same Session generation,
+        # is insufficient to carry a preceding Agent's message or button.
+        origin = RouteFacts("coder", "kept", session.generation_id, agent_identity)
+        await state.run_async(
+            state.record_telegram_messages, "tg-previous", 12, "12345", None, (message_id,), origin
+        )
+        await state.run_async(
+            state.save_run_button_binding,
+            "tg-previous",
+            RunButtonBinding(
+                id=f"button-{message_id}",
+                platform_target="12345",
+                thread_id=None,
+                origin_session_id="kept",
+                original_button_data=("run:continue",),
+                created_at=now,
+                origin_agent_id="coder",
+                origin_generation_id=session.generation_id,
+                bot_id=12,
+                origin_agent_identity=agent_identity,
+            ),
+        )
     session._store.execution.finish_run(
         address,
         SessionRunCompletion(
@@ -540,12 +571,31 @@ async def _seed_owed_replies(runtime: Runtime) -> None:
 
 async def _assert_owed_replies(runtime: Runtime, agent_id: str) -> None:
     service = runtime.channel_service
-    inbox = service._state.telegram_inbox(
-        "tg-coder", 12, runtime.agents.capture_creation_identity(agent_id)
-    )
+    state = service._state
+    identity = runtime.agents.capture_creation_identity(agent_id)
+    inbox = state.telegram_inbox("tg-coder", 12, identity)
     assert await service._state.run_async(inbox.pending) == [(3, "held input", False)]
     assert not await service._state.run_async(inbox.replaced_owner_inputs)
     assert (await service.get_channel("tg-previous")).agent_id == "main"
+    generation = runtime.chat_sessions.get(SessionAddress(None, agent_id, "kept")).generation_id
+    for message_id, owner, stamp in ((10, agent_id, identity), (11, "coder", "retired-coder")):
+        route = await state.run_async(
+            state.telegram_message_origin, "tg-previous", 12, "12345", message_id
+        )
+        assert route == RouteFacts(owner, "kept", generation, stamp)
+        claim = await state.run_async(
+            state.claim_run_button_binding,
+            "tg-previous",
+            f"button-{message_id}",
+            platform_target="12345",
+            thread_id=None,
+            bot_id=12,
+        )
+        assert claim.status == "claimed" and claim.binding is not None
+        assert claim.binding.origin_agent_id == owner
+        assert claim.binding.origin_generation_id == generation
+        assert claim.binding.origin_agent_identity == stamp
+        state.finish_run_button_claim("tg-previous", claim.binding.id)
     for channel_id, reply_id, expected in (
         ("tg-coder", "owned", agent_id),
         ("tg-coder", "stale-source", "coder"),
@@ -571,7 +621,7 @@ async def test_owed_reply_reads_renamed_history_in_its_existing_channel_engine(
     retry_waiting, allow_retry, retry_due = asyncio.Event(), asyncio.Event(), asyncio.Event()
     sessions_moved, allow_retarget = asyncio.Event(), asyncio.Event()
     read_route = state.owed_run_reply_route
-    retarget = service.retarget_owed_run_replies_async
+    retarget = service.retarget_agent_routes_async
     route_reads: list[tuple[str, str]] = []
 
     async def delayed_retry(_delay: float) -> None:
@@ -592,7 +642,7 @@ async def test_owed_reply_reads_renamed_history_in_its_existing_channel_engine(
 
     monkeypatch.setattr(replies_module, "_retry_sleep", delayed_retry)
     monkeypatch.setattr(state, "owed_run_reply_route", record_route_read)
-    monkeypatch.setattr(service, "retarget_owed_run_replies_async", hold_channel_retarget)
+    monkeypatch.setattr(service, "retarget_agent_routes_async", hold_channel_retarget)
     engine = service._new_engine(await service.get_channel(channel_id))
     transport = FakeTransport()
     connect(engine, transport)

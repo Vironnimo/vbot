@@ -326,7 +326,7 @@ def _telegram_error_boundary(channel_id: str, *, write: bool = False) -> Iterato
     """Translate python-telegram-bot API errors into ChannelError at the adapter boundary.
 
     PTB raises ``telegram.error.TelegramError`` (e.g. ``BadRequest``) when the Bot API rejects
-    a request. Channel ingress, ``channel_send``, and the engine relay handle the ChannelError
+    a request. Channel ingress, ``telegram``, and the engine relay handle the ChannelError
     family, so an unwrapped PTB error would surface as an unexpected exception instead of a
     clean failure. Transient faults are marked retryable so downloads and reply delivery can
     retry them; for a ``write`` only those after which Telegram cannot have posted anything

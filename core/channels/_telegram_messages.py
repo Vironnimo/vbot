@@ -309,7 +309,9 @@ def _parse_thread_id(thread_id: str | None) -> int | None:
 def telegram_binding_target(platform_target: str, thread_id: str | None) -> tuple[str, str | None]:
     """Use the same decimal IDs for bindings that the Bot API returns on a tap."""
     topic = _parse_thread_id(thread_id)
-    return str(_parse_platform_target(platform_target)), None if topic is None else str(topic)
+    chat = _parse_platform_target(platform_target)
+    # Telegram delivers the General topic as an unthreaded group message.
+    return str(chat), None if topic is None or (chat < 0 and topic == 1) else str(topic)
 
 
 def _is_integer(value: object) -> TypeGuard[int]:

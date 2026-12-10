@@ -449,6 +449,7 @@ class ReplySurface:
     # change surface identity or enter the persisted reminder/Model context.
     platform_target: str | None = field(default=None, compare=False, repr=False)
     thread_id: str | None = field(default=None, compare=False, repr=False)
+    message_id: str | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.kind in {"webui", "tui", "cli"}:
@@ -461,6 +462,7 @@ class ReplySurface:
                     self.conversation_kind,
                     self.platform_target,
                     self.thread_id,
+                    self.message_id,
                 )
             ):
                 raise ChatError(f"{self.kind} reply surfaces cannot include Channel fields")
@@ -473,6 +475,8 @@ class ReplySurface:
             raise ChatError("channel reply surface conversation_kind must be direct or group")
         if self.platform_target is not None and not self.platform_target:
             raise ChatError("channel reply destination must be non-empty")
+        if self.message_id is not None and (not self.platform_target or not self.message_id):
+            raise ChatError("channel reply message needs a destination and a non-empty id")
         if self.thread_id is not None and (not self.platform_target or not self.thread_id):
             raise ChatError("channel reply thread needs a destination and a non-empty id")
 
@@ -512,6 +516,7 @@ class ReplySurface:
         conversation_kind: ConversationKind = "direct",
         platform_target: str | None = None,
         thread_id: str | None = None,
+        message_id: str | None = None,
     ) -> ReplySurface:
         """Return one configured Channel reply surface."""
         return cls(
@@ -522,6 +527,7 @@ class ReplySurface:
             conversation_kind=conversation_kind,
             platform_target=platform_target,
             thread_id=thread_id,
+            message_id=message_id,
         )
 
     @property

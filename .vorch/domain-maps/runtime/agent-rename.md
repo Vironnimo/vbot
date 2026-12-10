@@ -13,6 +13,8 @@ How Runtime orchestrates renaming an Identity Agent across every service that re
 
 Before the Agent store writes the rename record, Channels selects the exact owed reply keys whose Session id and local Run id match a Session generation the rename will move. Selection covers every Channel and leaves stale or inherited Run references outside the record. Once Sessions move, Runtime updates only those stored replies' history Agent ids, before retargeting Channel configurations. A rollback or startup recovery uses the same recorded keys in the journal's direction. A reply keeps its original Channel, destination, thread, retry time and send claim, even when another Agent now serves that Channel.
 
+Telegram message and Run-button origins carry the sending Identity Agent's persisted creation stamp. After moving the Agent-owned tree, Runtime reads that same stamp at the journal's target id and retargets only Telegram origins with the journal's source id and that stamp. Completion, rollback and startup recovery use the same rule. Origins of a retired Agent that used either id stay scoped to the retired Agent.
+
 Afterwards Runtime invalidates both ids' Skills and removes the moved Sessions' old addresses from the Recall indexes, best effort (`tests/core/runtime/test_runtime_agent_rename.py`).
 
 ## Threading, compound mutation and failure
@@ -25,4 +27,4 @@ The Channel owed-reply route lock spans key selection, the Session move or rever
 
 ## `agent_references`
 
-`agent_references(agent_id)` (async), which the `agent.delete` guard awaits, names only what would still start Runs or answer as the Agent: its Channels, whose configs it reads off the Event Loop (`list_channels_async`), plus `AutomationReferences.agent_references` (`automation.md`); delegation allow-lists do not count, because the archive records and removes the Agent from them (`archive/operations.md` -> Archive order).
+`agent_references(agent_id)` (async), which the `agent.delete` guard awaits, includes primary Channel bindings and Telegram chat grants, whose configs it reads off the Event Loop (`list_channels_async`), plus `AutomationReferences.agent_references` (`automation.md`). The rename moves both kinds of Channel reference in the same recoverable step. Delegation allow-lists take the archive path that records and removes the Agent from them (`archive/operations.md` -> Archive order).

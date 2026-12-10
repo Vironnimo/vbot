@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,7 +29,7 @@ def channel_tolerance_cases() -> list[dict[str, Any]]:
         {"id": name, "arguments": _channel_send_scenario(name).expected_arguments}
         for name in CHANNEL_SEND_CASES
     ]
-    base = {"channel_id": "telegram-probe", "message": "Fixture message", "platform_target": 123}
+    base = {"channel_id": "slack-probe", "message": "Fixture message", "platform_target": 123}
     cases.extend(
         [
             {"id": "wrapper", "arguments": {"send": base}},
@@ -38,7 +37,7 @@ def channel_tolerance_cases() -> list[dict[str, Any]]:
             {
                 "id": "scalar_file",
                 "arguments": {
-                    "channel_id": "telegram-probe",
+                    "channel_id": "slack-probe",
                     "filePaths": "artifacts/provider-tool-probe.txt",
                 },
             },
@@ -81,11 +80,11 @@ async def channel_case(
             file.parent.mkdir(exist_ok=True)
             file.write_bytes(b"fixture content")
         platforms = (
-            ("discord", "telegram")
+            ("discord", "slack")
             if case["id"].startswith("mixed_")
             else ("discord",)
             if case["id"].startswith("discord_")
-            else ("telegram",)
+            else ("slack",)
         )
         configs = [
             ChannelConfig(
@@ -110,7 +109,6 @@ async def channel_case(
                         {"name": f.filename, "body": f.data.decode()}
                         for f in options.get("files") or []
                     ],
-                    "buttons": [[asdict(b) for b in row] for row in options.get("buttons") or []],
                 }
             )
 
@@ -194,7 +192,6 @@ async def channel_case(
                         {"name": Path(p).name, "body": "fixture content"}
                         for p in expected.get("file_paths", [])
                     ]
-                    checks["buttons"] = delivery["buttons"] == expected.get("buttons", [])
                     checks["saved_note"] = any(
                         m.role == "note" or "channel_send" in str(m.content) for m in target.load()
                     )

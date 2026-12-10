@@ -16,15 +16,28 @@ from core.access.local_token import read_local_access
 def changes_agent_access(args: argparse.Namespace, instance: ServerInstance) -> bool:
     """Classify a parsed command before any command handler or mutation runs."""
     if args.area == "channel":
-        if args.command in {"add", "update"} and args.mailbox_access is not None:
+        if args.command in {"add", "update"} and (
+            args.mailbox_access is not None or (args.platform or "").strip() == "telegram"
+        ):
             return True
-        if _activates_channel(args):
+        activation = _activates_channel(args)
+        changes_binding = _changes_channel_binding(args)
+        if activation or changes_binding:
             from cli.rpc_client import rpc_call
 
             status = rpc_call(instance, "channel.status", {"id": args.id})
             if not status.ok:
                 raise ValueError(status.message)
-            needs_review = status.data.get("mailbox_access") is True
+            needs_review = bool(
+                (changes_binding and status.data.get("platform") == "telegram")
+                or (
+                    activation
+                    and (
+                        status.data.get("mailbox_access") is True
+                        or status.data.get("has_telegram_grants") is True
+                    )
+                )
+            )
             args._require_no_mailbox_access = not needs_review
             return needs_review
         return args.command in {"set-member-tools", "grant-admin", "revoke-admin"} or (
@@ -105,6 +118,15 @@ def _activates_channel(args: argparse.Namespace) -> bool:
     return bool(
         args.area == "channel"
         and (args.command == "enable" or (args.command == "update" and args.enabled == "true"))
+    )
+
+
+def _changes_channel_binding(args: argparse.Namespace) -> bool:
+    return bool(
+        args.area == "channel"
+        and args.command == "update"
+        and args.platform is None
+        and (args.agent is not None or args.token_env is not None)
     )
 
 
@@ -271,8 +293,8 @@ def main() -> int:
 
     def check_access(args: argparse.Namespace) -> None:
         if resumed:
-            # A file-only approval cannot authorize an intervening mailbox grant.
-            if not reviewed_rights and _activates_channel(args):
+            # A file-only approval cannot authorize an intervening Channel access change.
+            if not reviewed_rights and (_activates_channel(args) or _changes_channel_binding(args)):
                 args._require_no_mailbox_access = True
             return
         if args.area == "extensions" and args.command == "run":

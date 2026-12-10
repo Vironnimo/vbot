@@ -27,28 +27,29 @@ CALLING_SESSION = SessionAddress(project_id=None, agent_id="agent-1", session_id
 def _channels(name: str) -> tuple[Mock, ...]:
     return {
         "one": (make_channel_config(allowed_chat_ids=[111]),),
-        "two-telegram": (
+        "two-slack": (
             make_channel_config(allowed_chat_ids=[111]),
-            make_channel_config(channel_id="tg-family", allowed_chat_ids=[222]),
+            make_channel_config(channel_id="sl-family", allowed_chat_ids=[222]),
         ),
-        "telegram-discord": (
+        "slack-discord": (
             make_channel_config(allowed_chat_ids=[111]),
             make_channel_config(channel_id="dc-team", platform="discord", allowed_chat_ids=[9]),
         ),
         "discord": (make_channel_config(channel_id="dc-team", platform="discord"),),
-        "telegram-email": (
+        "slack-email": (
             make_channel_config(allowed_chat_ids=[111]),
             make_channel_config(channel_id="mail-main", platform="email"),
         ),
         "foreign-mail": (
             make_channel_config(allowed_chat_ids=[111]),
-            make_channel_config(channel_id="telegram", platform="email", agent_id="agent-2"),
+            make_channel_config(channel_id="slack", platform="email", agent_id="agent-2"),
             make_channel_config(
                 channel_id="111", platform="email", agent_id="agent-2", enabled=False
             ),
         ),
         "mailto-channel": (make_channel_config(channel_id="mailto"),),
-        "telegram-named-email": (make_channel_config(channel_id="email"),),
+        "slack-named-email": (make_channel_config(channel_id="email"),),
+        "slack-named-telegram": (make_channel_config(channel_id="telegram"),),
         "other-agent": (make_channel_config(agent_id="agent-2"),),
         "none": (),
     }[name]
@@ -66,8 +67,8 @@ def _tool(tmp_path: Path, channels: str, **options: Any) -> Any:
     [
         pytest.param(
             "foreign-mail",
-            {"channel": "telegram", "target": "111", "message": "Hi"},
-            "tg-main",
+            {"channel": "slack", "target": "111", "message": "Hi"},
+            "sl-main",
             "111",
             id="other-agents-email-ids-do-not-reserve-platform-or-chat-aliases",
         ),
@@ -79,36 +80,43 @@ def _tool(tmp_path: Path, channels: str, **options: Any) -> Any:
             id="owned-channel-precedes-mailto-scheme",
         ),
         pytest.param(
-            "telegram-named-email",
+            "slack-named-email",
             {"target": "email:111", "message": "Hi"},
             "email",
             "111",
             id="owned-channel-precedes-email-platform",
         ),
         pytest.param(
-            "one", {"channel_id": "", "message": "Hi"}, "tg-main", "111", id="empty-channel"
+            "slack-named-telegram",
+            {"target": "telegram:111", "message": "Hi"},
+            "telegram",
+            "111",
+            id="owned-channel-precedes-telegram-platform",
         ),
         pytest.param(
-            "one", {"channel_id": None, "message": "Hi"}, "tg-main", "111", id="null-channel"
+            "one", {"channel_id": "", "message": "Hi"}, "sl-main", "111", id="empty-channel"
         ),
         pytest.param(
-            "telegram-email",
+            "one", {"channel_id": None, "message": "Hi"}, "sl-main", "111", id="null-channel"
+        ),
+        pytest.param(
+            "slack-email",
             {"message": "Hi"},
-            "tg-main",
+            "sl-main",
             "111",
             id="single-messenger-alongside-email",
         ),
         pytest.param(
-            "telegram-discord",
-            {"action": "send", "channel": "telegram", "target": "111", "message": "Hi"},
-            "tg-main",
+            "slack-discord",
+            {"action": "send", "channel": "slack", "target": "111", "message": "Hi"},
+            "sl-main",
             "111",
             id="platform-as-channel",
         ),
         pytest.param(
-            "telegram-discord",
-            {"channel_id": "Telegram", "message": "Hi"},
-            "tg-main",
+            "slack-discord",
+            {"channel_id": "Slack", "message": "Hi"},
+            "sl-main",
             "111",
             id="platform-as-channel-id",
         ),
@@ -139,13 +147,13 @@ def test_the_call_selects_one_channel(
         {"target": "mailto:hello@example.test"},
         {"to": "Name <hello@example.test>"},
         {"platform_target": "hello@example.test"},
-        {"channel_id": "tg-main", "channel": "mail-main"},
+        {"channel_id": "sl-main", "channel": "mail-main"},
     ],
 )
 def test_an_email_send_never_falls_back_to_a_messenger_channel(
     tmp_path: Path, destination: dict[str, str]
 ) -> None:
-    tool = _tool(tmp_path, "telegram-email")
+    tool = _tool(tmp_path, "slack-email")
     tool.service.list_channels.return_value.append(
         make_channel_config(channel_id="disabled-mail", platform="email", enabled=False)
     )
@@ -153,74 +161,120 @@ def test_an_email_send_never_falls_back_to_a_messenger_channel(
     message = refused(tool.call({"message": "Hi", **destination}))
 
     assert "himalaya" in message
-    assert "tg-main" not in message
+    assert "sl-main" not in message
     assert tool.sent() == []
 
 
-def test_a_send_from_an_email_run_needs_an_explicit_messenger_channel(tmp_path: Path) -> None:
-    tool = _tool(tmp_path, "telegram-email")
+@pytest.mark.parametrize(
+    "destination",
+    [
+        {},
+        {"channel_id": "tg-main"},
+        {"channel_id": "tg-disabled"},
+        {"channel_id": "tg-main", "target": "misformatted:target:here:extra"},
+        {"channel": "Telegram"},
+        {"target": "tg-main"},
+        {"target": "tg-main:-1001:17"},
+        {"target": "telegram:-1001:17"},
+        {"target": "-1001"},
+        {"platform_target": "-1001"},
+        {"channel_id": "sl-main", "channel": "tg-main"},
+        {"target": "tg-granted"},
+        {"buttons": [[{"label": "Pick", "data": "run:pick"}]]},
+        {"checklist": [{"id": "1", "label": "Pick"}]},
+        {"channel_id": "sl-main", "doneLabel": "Done"},
+    ],
+)
+def test_an_old_telegram_send_never_falls_back_to_another_channel(
+    tmp_path: Path, destination: dict[str, Any]
+) -> None:
+    tool = channel_send(
+        tmp_path,
+        make_channel_config(allowed_chat_ids=[111]),
+        make_channel_config(channel_id="tg-main", platform="telegram"),
+        make_channel_config(channel_id="tg-disabled", platform="telegram", enabled=False),
+        make_channel_config(
+            channel_id="tg-granted",
+            platform="telegram",
+            agent_id="agent-2",
+            telegram_grants={"agent-1": ["-1001"]},
+        ),
+    )
+
+    message = refused(tool.call({"message": "Hi", **destination}))
+
+    assert "telegram Tool" in message
+    assert "sl-main" not in message
+    assert tool.sent() == []
+
+
+@pytest.mark.parametrize("platform", ["email", "telegram"])
+def test_a_send_from_another_platform_run_needs_an_explicit_channel(
+    tmp_path: Path, platform: str
+) -> None:
+    tool = _tool(tmp_path, "slack-email")
     surface = ReplySurface.channel(
-        platform="email",
-        platform_display_name="Email",
-        channel_id="mail-main",
-        platform_target="hello@example.test",
-        thread_id="<mail@example.test>",
+        platform=platform,
+        platform_display_name=platform.title(),
+        channel_id=f"{platform}-main",
+        platform_target="999",
+        thread_id="17",
     )
 
     refused(tool.call({"message": "Hi"}, reply_surface=surface))
     assert tool.sent() == []
 
-    delivered(tool.call({"channel_id": "tg-main", "message": "Hi"}, reply_surface=surface))
-    assert tool.sent() == [("tg-main", "Hi", "111", options())]
+    delivered(tool.call({"channel_id": "sl-main", "message": "Hi"}, reply_surface=surface))
+    assert tool.sent() == [("sl-main", "Hi", "111", options())]
 
 
 @pytest.mark.parametrize(
     ("channels", "arguments", "code", "message"),
     [
         pytest.param(
-            "two-telegram",
+            "two-slack",
             {"message": "Hi"},
             "invalid_arguments",
             'channel_send was not run: it needs "channel_id"; you have several Channels: '
-            '{"channel_id":"tg-family","message":"Hi"} or {"channel_id":"tg-main","message":"Hi"}',
+            '{"channel_id":"sl-family","message":"Hi"} or {"channel_id":"sl-main","message":"Hi"}',
             id="several-channels",
         ),
         pytest.param(
-            "two-telegram",
-            {"channel": "Telegram", "message": "Hi"},
+            "two-slack",
+            {"channel": "Slack", "message": "Hi"},
             "invalid_arguments",
-            "channel_send was not run: you have several Telegram Channels: "
-            '{"channel_id":"tg-family","message":"Hi"} or {"channel_id":"tg-main","message":"Hi"}',
+            "channel_send was not run: you have several Slack Channels: "
+            '{"channel_id":"sl-family","message":"Hi"} or {"channel_id":"sl-main","message":"Hi"}',
             id="platform-with-several-channels",
         ),
         pytest.param(
             "one",
             {"channel": "discord", "message": "Hi"},
             "invalid_arguments",
-            "channel_send was not run: you have no Discord Channel; your Channels are tg-main "
-            '(Telegram): {"channel_id":"tg-main","message":"Hi"}',
+            "channel_send was not run: you have no Discord Channel; your Channels are sl-main "
+            '(Slack): {"channel_id":"sl-main","message":"Hi"}',
             id="platform-without-channel",
         ),
         pytest.param(
             "one",
             {"channel": "signal", "message": "Hi"},
             "invalid_arguments",
-            'channel_send was not run: you have no Channel "signal"; your Channels are tg-main '
-            '(Telegram): {"channel_id":"tg-main","message":"Hi"}',
+            'channel_send was not run: you have no Channel "signal"; your Channels are sl-main '
+            '(Slack): {"channel_id":"sl-main","message":"Hi"}',
             id="unknown-channel-name",
         ),
         pytest.param(
-            "two-telegram",
-            {"channel_id": "tg-main", "target": "tg-family:222", "message": "Hi"},
+            "two-slack",
+            {"channel_id": "sl-main", "target": "sl-family:222", "message": "Hi"},
             "invalid_arguments",
             "channel_send was not run: the call names different Channels: "
-            '{"channel_id":"tg-main","platform_target":"222","message":"Hi"} or '
-            '{"channel_id":"tg-family","platform_target":"222","message":"Hi"}',
+            '{"channel_id":"sl-main","platform_target":"222","message":"Hi"} or '
+            '{"channel_id":"sl-family","platform_target":"222","message":"Hi"}',
             id="two-channels",
         ),
         pytest.param(
             "other-agent",
-            {"channel_id": "tg-main", "message": "Hi"},
+            {"channel_id": "sl-main", "message": "Hi"},
             "channel_not_found",
             "Agent agent-1 has no enabled Channel to send through.",
             id="other-agents-channel",
@@ -261,7 +315,7 @@ def test_a_call_without_one_clear_channel_is_refused(
         pytest.param(
             [111],
             None,
-            {"target": "telegram:-1001:17", "message": "Hi"},
+            {"target": "slack:-1001:17", "message": "Hi"},
             "-1001",
             "17",
             False,
@@ -287,7 +341,7 @@ def test_a_call_without_one_clear_channel_is_refused(
         ),
         pytest.param(
             [111, 222],
-            {"channel_id": "tg-main", "platform_target": "222", "thread_id": "5"},
+            {"channel_id": "sl-main", "platform_target": "222", "thread_id": "5"},
             {"message": "Hi"},
             "222",
             "5",
@@ -296,7 +350,7 @@ def test_a_call_without_one_clear_channel_is_refused(
         ),
         pytest.param(
             [111, 222],
-            {"channel_id": "tg-main", "platform_target": "222", "thread_id": "5"},
+            {"channel_id": "sl-main", "platform_target": "222", "thread_id": "5"},
             {"message": "Hi", "thread_id": "9"},
             "222",
             "9",
@@ -305,7 +359,7 @@ def test_a_call_without_one_clear_channel_is_refused(
         ),
         pytest.param(
             [111],
-            {"channel_id": "tg-other", "platform_target": "12345"},
+            {"channel_id": "sl-other", "platform_target": "12345"},
             {"message": "Hi"},
             "111",
             None,
@@ -334,7 +388,7 @@ def test_the_call_selects_one_chat(
     assert chat in data["content"]
     if thread is not None:
         assert thread in data["content"]
-    assert tool.sent() == [("tg-main", "Hi", chat, options(thread_id=thread))]
+    assert tool.sent() == [("sl-main", "Hi", chat, options(thread_id=thread))]
     assert tool.sessions.get_metadata.call_args_list == (
         [call(CALLING_SESSION)] if reads_metadata else []
     )
@@ -365,35 +419,35 @@ def test_the_call_selects_one_chat(
         pytest.param(
             [111, 222],
             {"message": "Hi"},
-            "channel_send was not run: this conversation is not with a chat on tg-main, and "
+            "channel_send was not run: this conversation is not with a chat on sl-main, and "
             "the Channel allows 2 chats, so it is not clear which one is meant. Choose one: "
-            '{"channel_id":"tg-main","platform_target":"111","message":"Hi"} or '
-            '{"channel_id":"tg-main","platform_target":"222","message":"Hi"}',
+            '{"channel_id":"sl-main","platform_target":"111","message":"Hi"} or '
+            '{"channel_id":"sl-main","platform_target":"222","message":"Hi"}',
             id="several-allowed-chats",
         ),
         pytest.param(
             [],
             {"message": "Hi"},
-            "channel_send was not run: this conversation is not with a chat on tg-main, and "
+            "channel_send was not run: this conversation is not with a chat on sl-main, and "
             "the Channel allows no chats yet, so there is no chat to send to by default. Give "
-            "the chat's id on Telegram. Send: "
-            '{"channel_id":"tg-main","platform_target":"<chat id>","message":"Hi"}',
+            "the chat's id on Slack. Send: "
+            '{"channel_id":"sl-main","platform_target":"<chat id>","message":"Hi"}',
             id="no-allowed-chat",
         ),
         pytest.param(
             [111],
-            {"platform_target": "111", "target": "telegram:222", "message": "Hi"},
+            {"platform_target": "111", "target": "slack:222", "message": "Hi"},
             'channel_send was not run: "platform_target" "111" and "target" name different '
-            'values: {"channel_id":"tg-main","platform_target":"111","message":"Hi"} or '
-            '{"channel_id":"tg-main","platform_target":"222","message":"Hi"}',
+            'values: {"channel_id":"sl-main","platform_target":"111","message":"Hi"} or '
+            '{"channel_id":"sl-main","platform_target":"222","message":"Hi"}',
             id="target-disagrees",
         ),
         pytest.param(
             [111],
             {"target": "signal:+4917", "message": "Hi"},
             'channel_send was not run: "target" "signal:+4917" is not "channel:chat" with one '
-            "of your Channels (tg-main). Name the Channel and the chat separately. Send: "
-            '{"channel_id":"tg-main","platform_target":"<chat id>","message":"Hi"}',
+            "of your Channels (sl-main). Name the Channel and the chat separately. Send: "
+            '{"channel_id":"sl-main","platform_target":"<chat id>","message":"Hi"}',
             id="target-without-channel",
         ),
     ],
@@ -438,7 +492,7 @@ def test_other_call_shapes_still_send(tmp_path: Path, arguments: Any) -> None:
     envelope = tool.call(arguments)
 
     delivered(envelope)
-    assert tool.sent() == [("tg-main", "Hi", "111", options())]
+    assert tool.sent() == [("sl-main", "Hi", "111", options())]
 
 
 @pytest.mark.parametrize(
@@ -448,51 +502,11 @@ def test_other_call_shapes_still_send(tmp_path: Path, arguments: Any) -> None:
             "one",
             {"platform_target": "111"},
             'channel_send was not run: it needs "message", "file_paths", or both. Send: '
-            '{"channel_id":"tg-main","platform_target":"111","message":"<text to send>"}',
+            '{"channel_id":"sl-main","platform_target":"111","message":"<text to send>"}',
             id="nothing-to-send",
-        ),
-        pytest.param(
-            "one",
-            {"message": "Hi", "buttons": [[]]},
-            'channel_send was not run: "buttons[0]" must not be empty.',
-            id="empty-button-row",
-        ),
-        pytest.param(
-            "one",
-            {"message": "Hi", "buttons": [[{"label": "Milk"}]]},
-            "channel_send was not run:\n"
-            "- \"buttons[0][0].data\" is required: Callback payload as '<prefix>:<payload>'; "
-            "max 64 UTF-8 bytes.\n"
-            "channel_send parameters: channel_id, message, platform_target, thread_id, "
-            "file_paths, buttons, checklist, done_label.",
-            id="button-without-data",
         ),
         pytest.param("one", {"message": "   "}, None, id="blank-text-without-files"),
         pytest.param("one", {"action": None, "message": "Hi"}, None, id="invalid-send-action"),
-        pytest.param(
-            "one",
-            {"message": "Hi", "buttons": [[{"label": "Milk", "data": "chk:milk", "x": True}]]},
-            None,
-            id="unknown-button-field",
-        ),
-        pytest.param(
-            "one",
-            {
-                "message": "Shopping list",
-                "checklist": [{"id": "a1", "label": "Milk"}, {"id": "a1", "label": "Eggs"}],
-            },
-            'channel_send was not run: the id "a1" appears on more than one checklist item. '
-            "Give each item its own id.",
-            id="repeated-checklist-id",
-        ),
-        pytest.param(
-            "one",
-            {"message": "Shopping list", "checklist": [{"id": "x" * 59, "label": "Milk"}]},
-            f'channel_send was not run: checklist item 1 has the id "{"x" * 59}" of 59 bytes; '
-            "an id can have at most 58. Use shorter ids, such as item numbers you map back to "
-            "the items.",
-            id="checklist-id-too-long",
-        ),
         pytest.param(
             "discord",
             {"message": "Hello", "platform_target": "12345", "thread_id": "42"},
@@ -502,7 +516,7 @@ def test_other_call_shapes_still_send(tmp_path: Path, arguments: Any) -> None:
             id="field-no-channel-offers",
         ),
         pytest.param(
-            "telegram-discord",
+            "slack-discord",
             {
                 "channel_id": "dc-team",
                 "message": "Hello",
@@ -510,10 +524,10 @@ def test_other_call_shapes_still_send(tmp_path: Path, arguments: Any) -> None:
                 "thread_id": "42",
             },
             None,
-            id="telegram-field-on-discord",
+            id="thread-field-on-discord",
         ),
         pytest.param(
-            "telegram-discord",
+            "slack-discord",
             {
                 "channel_id": "dc-team",
                 "message": "Hello",
@@ -534,7 +548,7 @@ def test_malformed_or_unsupported_fields_are_refused(
     envelope = tool.call(arguments)
 
     refusal = refused(envelope)
-    if channels == "telegram-discord" and "buttons" not in arguments:
+    if channels == "slack-discord" and "buttons" not in arguments:
         correction = json.loads(refusal.split("Send: ", 1)[1])
         assert correction == {"channel_id": "dc-team", "platform_target": "42", "message": "Hello"}
     elif message is not None:
@@ -546,7 +560,7 @@ def test_malformed_or_unsupported_fields_are_refused(
 def test_a_stand_in_message_is_never_sent(tmp_path: Path, message: str) -> None:
     tool = channel_send(tmp_path)
 
-    envelope = tool.call({"channel_id": "tg-main", "message": message})
+    envelope = tool.call({"channel_id": "sl-main", "message": message})
 
     assert refused(envelope) == (
         f'channel_send was not run: message "{message.strip()}" is a stand-in, so nothing '
@@ -559,19 +573,19 @@ def test_a_stand_in_message_with_files_offers_the_files_alone(tmp_path: Path) ->
     tool = channel_send(tmp_path)
     (tool.workspace / "a.txt").write_text("a", encoding="utf-8")
 
-    refusal = tool.call({"target": "telegram:111", "message": "<text to send>\nMEDIA:a.txt"})
+    refusal = tool.call({"target": "slack:111", "message": "<text to send>\nMEDIA:a.txt"})
     envelope = tool.call(
-        {"channel_id": "tg-main", "platform_target": "111", "file_paths": ["a.txt"]}
+        {"channel_id": "sl-main", "platform_target": "111", "file_paths": ["a.txt"]}
     )
 
     assert refused(refusal) == (
         'channel_send was not run: message "<text to send>" is a stand-in, so nothing was '
         "sent. Put the actual text in its place, or send the files alone. Send: "
-        '{"channel_id":"tg-main","platform_target":"111","file_paths":["a.txt"]}'
+        '{"channel_id":"sl-main","platform_target":"111","file_paths":["a.txt"]}'
     )
     delivered(envelope)
     [(channel_id, message, target, sent_options)] = tool.sent()
-    assert (channel_id, message, target) == ("tg-main", None, "111")
+    assert (channel_id, message, target) == ("sl-main", None, "111")
     assert [item.filename for item in sent_options["files"]] == ["a.txt"]
 
 
@@ -580,10 +594,11 @@ def test_list_shows_channels_this_chat_and_allowed_chats(tmp_path: Path) -> None
         tmp_path,
         make_channel_config(allowed_chat_ids=[111, 222]),
         make_channel_config(channel_id="dc-team", platform="discord"),
+        make_channel_config(channel_id="tg-main", platform="telegram", allowed_chat_ids=[999]),
         make_channel_config(
             channel_id="mail-main", platform="email", allowed_chat_ids=["hello@example.test"]
         ),
-        reply_target={"channel_id": "tg-main", "platform_target": "222", "thread_id": "7"},
+        reply_target={"channel_id": "sl-main", "platform_target": "222", "thread_id": "7"},
     )
 
     envelope = tool.call({"action": "list_targets"})
@@ -593,7 +608,7 @@ def test_list_shows_channels_this_chat_and_allowed_chats(tmp_path: Path) -> None
         "channels: 2\n\n"
         "dc-team (Discord)\n"
         "  allowed chats: none yet\n\n"
-        "tg-main (Telegram)\n"
+        "sl-main (Slack)\n"
         "  this conversation's chat: 222, thread 7\n"
         "  allowed chats: 111, 222"
     )

@@ -22,7 +22,7 @@ from core.channels import (
     validate_channel_data,
     validate_channel_document,
 )
-from core.channels.config import EmailSettings
+from core.channels.config import EmailSettings, telegram_chats_for
 from tests.core.channels.channels_test_support import make_config, make_service
 
 pytestmark = pytest.mark.usefixtures("current_format_data_directory")
@@ -33,6 +33,69 @@ _EMAIL = {
     "imap_host": "imap.example.com",
     "smtp_host": "smtp.example.com",
 }
+
+
+@pytest.mark.parametrize(
+    ("platform", "grants", "path"),
+    [
+        ("discord", {"other": ["1"]}, "$.telegram_grants"),
+        ("telegram", {"other": []}, "$.telegram_grants.other"),
+        ("telegram", {"other": ["2"]}, "$.telegram_grants.other"),
+        ("telegram", {"assistant": ["1"]}, "$.telegram_grants.assistant"),
+        ("telegram", {"other@project": ["1"]}, "$.telegram_grants"),
+    ],
+)
+def test_telegram_grants_validate_the_platform_agent_and_chat_scope(
+    platform: str, grants: dict[str, list[str]], path: str
+) -> None:
+    payload = make_config_payload(platform=platform, allowed_chat_ids=["1"], telegram_grants=grants)
+    assert {item.path for item in validate_channel_data(payload) if item.severity == "error"} == {
+        path
+    }
+
+
+@pytest.mark.asyncio
+async def test_telegram_grants_shrink_with_the_allowlist_and_end_on_reassignment(
+    tmp_path: Path,
+) -> None:
+    service = make_service(tmp_path, known_agent_ids={"assistant", "other", "third"})
+    config = ChannelConfig.from_dict(
+        make_config_payload(
+            enabled=False,
+            allowed_chat_ids=["1", "2"],
+            telegram_grants={"other": ["1", "2"], "third": ["2"]},
+        )
+    )
+    try:
+        await service.create_channel(config)
+        saved = await service.get_channel(config.id)
+        assert telegram_chats_for(saved, "other") == ("1", "2")
+        assert telegram_chats_for(saved, "assistant") == ()
+
+        await service.update_channel(config.id, allowed_chat_ids=["1"])
+        await service.update_channel(config.id, allowed_chat_ids=["1", "2", "3"])
+        assert (await service.get_channel(config.id)).telegram_grants == {"other": ["1"]}
+
+        with pytest.raises(ChannelConfigError, match="Unknown agent_id: missing"):
+            await service.update_channel(config.id, telegram_grants={"missing": ["1"]})
+        assert (await service.get_channel(config.id)).telegram_grants == {"other": ["1"]}
+
+        await service.update_channel(config.id, agent_id="third")
+        assert (await service.get_channel(config.id)).telegram_grants == {}
+        await service.update_channel(config.id, telegram_grants={"other": ["1"]})
+        await service.update_channel(config.id, platform="discord")
+        assert (await service.get_channel(config.id)).telegram_grants == {}
+
+        with pytest.raises(ChannelConfigError, match="Set allowed_chat_ids for Telegram"):
+            await service.update_channel(
+                config.id, platform="telegram", telegram_grants={"other": ["1"]}
+            )
+        await service.update_channel(
+            config.id, platform="telegram", allowed_chat_ids=["1"], telegram_grants={"other": ["1"]}
+        )
+        assert (await service.get_channel(config.id)).telegram_grants == {"other": ["1"]}
+    finally:
+        service.close()
 
 
 def make_config_payload(**overrides: Any) -> dict[str, Any]:

@@ -207,7 +207,7 @@ async def test_a_crashing_adapter_restarts_with_capped_backoff_until_it_recovers
     engines: list[object] = []
     hook_calls = 0
 
-    def hook(_enabled: bool) -> None:
+    def hook(_platforms: frozenset[str]) -> None:
         nonlocal hook_calls
         hook_calls += 1
 

@@ -47,9 +47,10 @@ export const CHANNEL_FORM_MODE_CREATE = 'create';
 export const CHANNEL_FORM_MODE_EDIT = 'edit';
 
 export function createChannelFormValues(channel = null) {
+  const platform = textOrFallback(channel?.platform, CHANNEL_PLATFORM_TELEGRAM);
   return {
     id: textOrEmpty(channel?.id),
-    platform: textOrFallback(channel?.platform, CHANNEL_PLATFORM_TELEGRAM),
+    platform,
     agent_id: textOrEmpty(channel?.agent_id),
     dm_scope: textOrFallback(
       channel?.dm_scope,
@@ -59,6 +60,14 @@ export function createChannelFormValues(channel = null) {
     app_token_env_var: textOrEmpty(channel?.app_token_env_var),
     server_url: textOrEmpty(channel?.server_url),
     allowed_chat_ids: formatAllowedChatIds(channel?.allowed_chat_ids),
+    telegram_grants:
+      platform === CHANNEL_PLATFORM_TELEGRAM
+        ? restrictTelegramGrants(
+            channel?.telegram_grants,
+            channel?.allowed_chat_ids,
+            channel?.agent_id,
+          )
+        : {},
     ...emailFormValues(channel?.email),
     settings: isPlainObject(channel?.settings)
       ? JSON.parse(JSON.stringify(channel.settings))
@@ -275,12 +284,23 @@ export function buildChannelCreatePayload(form) {
   if (hasOwn(source, 'settings') && !isPlainObject(source.settings))
     throw new TypeError('settings must be an object');
 
+  const telegramGrants =
+    source.platform === CHANNEL_PLATFORM_TELEGRAM
+      ? restrictTelegramGrants(
+          source.telegram_grants,
+          source.allowed_chat_ids,
+          source.agent_id,
+        )
+      : {};
   return {
     id: requiredText(source.id, 'id'),
     platform: requiredPlatform(source.platform),
     agent_id: requiredText(source.agent_id, 'agent_id'),
     dm_scope: resolveDmScope(source.dm_scope),
     allowed_chat_ids: parseAllowedChatIds(source.allowed_chat_ids),
+    ...(Object.keys(telegramGrants).length
+      ? { telegram_grants: telegramGrants }
+      : {}),
     ...connectionFields(source),
     ...(isPlainObject(source.settings) && Object.keys(source.settings).length
       ? { settings: source.settings }
@@ -346,6 +366,18 @@ export function buildChannelUpdatePayload(form, baseline = null) {
     }
   }
 
+  if (
+    source.platform === CHANNEL_PLATFORM_TELEGRAM &&
+    hasOwn(source, 'telegram_grants')
+  ) {
+    payload.telegram_grants = restrictTelegramGrants(
+      source.telegram_grants,
+      source.allowed_chat_ids,
+      source.agent_id,
+    );
+    hasUpdates = true;
+  }
+
   if (source.platform === 'email' && hasOwn(source, 'email_address')) {
     payload.email = emailSettings(source);
     hasUpdates = true;
@@ -366,6 +398,24 @@ export function buildChannelUpdatePayload(form, baseline = null) {
   if (baseline) {
     const previous = buildChannelUpdatePayload(baseline);
     for (const key of Object.keys(payload)) {
+      if (key === 'telegram_grants') {
+        // The server prunes grants on an allowlist change and clears them on
+        // a platform or main Agent change. Send only an explicit difference.
+        const implicit =
+          source.platform === baseline.platform &&
+          source.agent_id === baseline.agent_id
+            ? restrictTelegramGrants(
+                previous.telegram_grants,
+                source.allowed_chat_ids,
+                source.agent_id,
+              )
+            : {};
+        if (
+          JSON.stringify(payload.telegram_grants) === JSON.stringify(implicit)
+        )
+          delete payload.telegram_grants;
+        continue;
+      }
       if (key === 'email' && baseline.platform === 'email') {
         for (const [field, accountField] of Object.entries(EMAIL_FORM_FIELDS)) {
           const derivedChoice =
@@ -429,6 +479,11 @@ function normalizeChannel(channel) {
         ? dmScopeCandidate
         : CHANNEL_DM_SCOPE_PER_CONVERSATION,
     allowed_chat_ids: allowedChatIds,
+    telegram_grants: channel?.telegram_grants,
+    telegram_grants_basis:
+      typeof channel?.telegram_grants_basis === 'string'
+        ? channel.telegram_grants_basis
+        : null,
     token_env_var: asOptionalText(channel?.token_env_var) ?? '',
     app_token_env_var: asOptionalText(channel?.app_token_env_var) ?? '',
     server_url: asOptionalText(channel?.server_url) ?? '',
@@ -487,7 +542,7 @@ function validateDmScope(dmScope) {
   return dmScope;
 }
 
-function parseAllowedChatIds(value) {
+export function parseAllowedChatIds(value) {
   const values = normalizeAllowedChatIdValues(value);
   const result = [];
   const seen = new Set();
@@ -502,6 +557,24 @@ function parseAllowedChatIds(value) {
   }
 
   return result;
+}
+
+export function restrictTelegramGrants(grants, chatIds, mainAgentId) {
+  if (!isPlainObject(grants)) return {};
+  const allowed = new Set(parseAllowedChatIds(chatIds));
+  return Object.fromEntries(
+    Object.entries(grants)
+      .filter(
+        ([agentId, selected]) =>
+          agentId !== mainAgentId && Array.isArray(selected),
+      )
+      .map(([agentId, selected]) => [
+        agentId,
+        [...new Set(selected.filter((chatId) => allowed.has(chatId)))].sort(),
+      ])
+      .filter(([, selected]) => selected.length > 0)
+      .sort(([left], [right]) => left.localeCompare(right)),
+  );
 }
 
 function normalizeAllowedChatIdValues(value) {

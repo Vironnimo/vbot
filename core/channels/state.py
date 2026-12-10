@@ -31,6 +31,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import EllipsisType
 from typing import Any
 
 from core.channels._access_state import (
@@ -78,6 +79,7 @@ from core.utils.workers import settle_before_cancelling
 # Socket platforms may redeliver recent events after a reconnect; remembering the
 # newest receipts per Channel bounds both the dedupe window and the table.
 RECEIVED_MESSAGE_WINDOW = 4096
+TELEGRAM_OUTBOUND_WINDOW = 4096
 
 # A reply still owed after this long, for example while its Channel was disabled,
 # no longer fits the conversation and is dropped instead of sent.
@@ -219,7 +221,7 @@ class ChannelStateStore:
         return reset
 
     def clear_agent_routes(self, channel_id: str) -> None:
-        """Discard Session pointers and buttons when another Agent takes a Channel.
+        """Discard Session pointers, buttons and sent-message routes on reassignment.
 
         Platform access, receipts and the polling watermark still belong to the
         same platform account and stay intact. Existing owed replies carry
@@ -234,6 +236,9 @@ class ChannelStateStore:
             )
             connection.execute(
                 "DELETE FROM channel_run_buttons WHERE channel_id = ?", (normalized_id,)
+            )
+            connection.execute(
+                "DELETE FROM channel_telegram_outbound WHERE channel_id = ?", (normalized_id,)
             )
 
         self._database.write(clear)
@@ -560,8 +565,10 @@ class ChannelStateStore:
         conversation_id: str,
         conversation_kind: str,
         session_id: str,
+        *,
+        expected_previous: str | None | EllipsisType = ...,
     ) -> str | None:
-        """Route a conversation to ``session_id``; return the pointer it replaced."""
+        """Read the previous pointer and redirect it if the caller's expectation still holds."""
         normalized_id = _normalize_channel_id(channel_id)
         if conversation_kind not in _CONVERSATION_KINDS:
             raise ChannelError(f"Unknown Channel conversation kind: {conversation_kind}")
@@ -574,6 +581,9 @@ class ChannelStateStore:
                 "WHERE channel_id = ? AND conversation_id = ?",
                 (normalized_id, conversation_id),
             ).fetchone()
+            previous = None if row is None else row[0]
+            if expected_previous is not ... and previous != expected_previous:
+                return previous
             connection.execute(
                 "INSERT INTO channel_conversations "
                 "(channel_id, conversation_id, conversation_kind, active_session_id, updated_at) "
@@ -584,7 +594,7 @@ class ChannelStateStore:
                 "updated_at = excluded.updated_at",
                 (normalized_id, conversation_id, conversation_kind, session_id, updated_at),
             )
-            return None if row is None else row[0]
+            return previous
 
         return self._database.write(point)
 
@@ -620,13 +630,17 @@ class ChannelStateStore:
     def save_run_button_binding(self, channel_id: str, binding: RunButtonBinding) -> None:
         """Persist one pending origin binding before its message is sent."""
         normalized_id = _normalize_channel_id(channel_id)
+        if binding.bot_id is not None:
+            _telegram_id(binding.bot_id, "Telegram bot id", minimum=1)
 
         def save(connection: sqlite3.Connection) -> None:
             _registered_self_user_id(connection, normalized_id)
             connection.execute(
                 "INSERT INTO channel_run_buttons "
                 "(channel_id, binding_id, platform_target, thread_id, origin_session_id, "
-                "button_data_json, created_at, consumed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "button_data_json, created_at, consumed_at, origin_agent_id, "
+                "origin_generation_id, bot_id, origin_agent_identity) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     normalized_id,
                     binding.id,
@@ -636,6 +650,10 @@ class ChannelStateStore:
                     json.dumps(list(binding.original_button_data), ensure_ascii=False),
                     binding.created_at,
                     utc_now_timestamp() if binding.consumed else None,
+                    binding.origin_agent_id,
+                    binding.origin_generation_id,
+                    binding.bot_id,
+                    binding.origin_agent_identity,
                 ),
             )
 
@@ -677,6 +695,7 @@ class ChannelStateStore:
         platform_target: str,
         thread_id: str | None,
         delivery_key: str | None = None,
+        bot_id: int | None = None,
     ) -> RunButtonClaim:
         """Consume a binding once, when its original target and thread tap a Run button.
 
@@ -684,13 +703,19 @@ class ChannelStateStore:
         rejected admission restores the binding before releasing that lease.
         """
         normalized_id = _normalize_channel_id(channel_id)
+        if bot_id is not None:
+            _telegram_id(bot_id, "Telegram bot id", minimum=1)
 
         def claim(connection: sqlite3.Connection) -> RunButtonClaim:
             _normalize_legacy_telegram_bindings(connection, normalized_id, binding_ids={binding_id})
             binding = _run_button_binding(connection, normalized_id, binding_id)
             if binding is None:
                 return RunButtonClaim(status="missing")
-            if binding.platform_target != platform_target or binding.thread_id != thread_id:
+            if (
+                binding.platform_target != platform_target
+                or binding.thread_id != thread_id
+                or (binding.bot_id is not None and binding.bot_id != bot_id)
+            ):
                 return RunButtonClaim(status="target_mismatch", binding=binding)
             claimed = connection.execute(
                 "UPDATE channel_run_buttons SET consumed_at = ?, consumed_by_delivery = ? "
@@ -700,18 +725,7 @@ class ChannelStateStore:
             ).rowcount
             if claimed != 1:
                 return RunButtonClaim(status="consumed", binding=binding)
-            return RunButtonClaim(
-                status="claimed",
-                binding=RunButtonBinding(
-                    id=binding.id,
-                    platform_target=binding.platform_target,
-                    thread_id=binding.thread_id,
-                    origin_session_id=binding.origin_session_id,
-                    original_button_data=binding.original_button_data,
-                    created_at=binding.created_at,
-                    consumed=True,
-                ),
-            )
+            return RunButtonClaim(status="claimed", binding=replace(binding, consumed=True))
 
         key = (normalized_id, binding_id)
         with self._run_button_claims_lock:
@@ -867,13 +881,19 @@ class ChannelStateStore:
 
         def read(connection: sqlite3.Connection) -> RouteFacts | None:
             row = connection.execute(
-                "SELECT agent_id, session_id FROM channel_pending_replies "
+                "SELECT agent_id, session_id, origin_generation_id, origin_agent_identity "
+                "FROM channel_pending_replies "
                 "WHERE channel_id = ? AND reply_id = ? AND run_id IS NOT NULL",
                 (channel_id, reply_id),
             ).fetchone()
             if row is None or row["agent_id"] is None or row["session_id"] is None:
                 return None
-            return RouteFacts(agent_id=row["agent_id"], session_id=row["session_id"])
+            return RouteFacts(
+                agent_id=row["agent_id"],
+                session_id=row["session_id"],
+                generation_id=row["origin_generation_id"],
+                agent_identity=row["origin_agent_identity"],
+            )
 
         return await self._database.read_async(read)
 
@@ -900,8 +920,8 @@ class ChannelStateStore:
                 "INSERT INTO channel_pending_replies (channel_id, reply_id, platform_target, "
                 "thread_id, reply_to_message_id, agent_id, session_id, run_id, binding_id, "
                 "owner, created_at, sending_at, retry_keyboard_json, "
-                "recovery_notice, recovery_bot_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?) "
+                "recovery_notice, recovery_bot_id, origin_generation_id, origin_agent_identity) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (channel_id, reply_id) DO UPDATE SET "
                 "platform_target = excluded.platform_target, thread_id = excluded.thread_id, "
                 "reply_to_message_id = excluded.reply_to_message_id, "
@@ -910,7 +930,9 @@ class ChannelStateStore:
                 "COALESCE(excluded.binding_id, channel_pending_replies.binding_id), "
                 "owner = excluded.owner, retry_keyboard_json = excluded.retry_keyboard_json, "
                 "recovery_notice = excluded.recovery_notice, "
-                "recovery_bot_id = excluded.recovery_bot_id",
+                "recovery_bot_id = excluded.recovery_bot_id, "
+                "origin_generation_id = excluded.origin_generation_id, "
+                "origin_agent_identity = excluded.origin_agent_identity",
                 (
                     normalized_id,
                     reply.id,
@@ -930,6 +952,8 @@ class ChannelStateStore:
                     ),
                     reply.recovery_notice,
                     reply.recovery_bot_id,
+                    None if route is None else route.generation_id,
+                    None if route is None else route.agent_identity,
                 ),
             )
 
@@ -1023,7 +1047,8 @@ class ChannelStateStore:
             rows = connection.execute(
                 "SELECT reply_id, platform_target, thread_id, reply_to_message_id, agent_id, "
                 "session_id, run_id, binding_id, owner, created_at, retry_keyboard_json, "
-                "retry_at, recovery_notice, recovery_bot_id "
+                "retry_at, recovery_notice, recovery_bot_id, origin_generation_id, "
+                "origin_agent_identity "
                 "FROM channel_pending_replies "
                 f"WHERE {where} ORDER BY created_at, reply_id",
                 args,
@@ -1031,6 +1056,118 @@ class ChannelStateStore:
             return [_pending_reply(normalized_id, tuple(row)) for row in rows], dropped
 
         return self._database.write(take)
+
+    # -- Confirmed outbound Telegram messages -------------------------------------------
+
+    def retarget_telegram_origins(
+        self, source_agent_id: str, target_agent_id: str, agent_identity: str
+    ) -> None:
+        """Retarget Telegram origins of exactly the Agent incarnation being renamed."""
+
+        def retarget(connection: sqlite3.Connection) -> None:
+            args = (target_agent_id, source_agent_id, agent_identity)
+            connection.execute(
+                "UPDATE channel_telegram_outbound SET agent_id = ? WHERE agent_id = ? "
+                "AND agent_identity = ?",
+                args,
+            )
+            connection.execute(
+                "UPDATE channel_run_buttons SET origin_agent_id = ? WHERE origin_agent_id = ? "
+                "AND origin_agent_identity = ?",
+                args,
+            )
+
+        self._database.write(retarget)
+
+    def record_telegram_messages(
+        self,
+        channel_id: str,
+        bot_id: int,
+        chat_id: str,
+        thread_id: str | None,
+        message_ids: tuple[int, ...],
+        origin: RouteFacts,
+    ) -> None:
+        """Remember concrete messages the verified bot acknowledged for this origin."""
+        if not message_ids:
+            return
+        channel_id = _normalize_channel_id(channel_id)
+        bot_id = _telegram_id(bot_id, "Telegram bot id", minimum=1)
+        chat_id, thread_id = _telegram_outbound_target(chat_id, thread_id)
+        ids = tuple(_telegram_id(value, "Telegram message id", minimum=1) for value in message_ids)
+        recorded_at = utc_now_timestamp()
+
+        def record(connection: sqlite3.Connection) -> None:
+            row = connection.execute(
+                "SELECT platform FROM channels WHERE channel_id = ?", (channel_id,)
+            ).fetchone()
+            if row is None:
+                raise ChannelNotFoundError(f"Channel not found: {channel_id}")
+            if row[0] != "telegram":
+                raise ChannelConfigError(f"Channel is not Telegram: {channel_id}")
+            connection.executemany(
+                "INSERT INTO channel_telegram_outbound "
+                "(channel_id, bot_id, chat_id, message_id, thread_id, agent_id, session_id, "
+                "generation_id, agent_identity, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (channel_id, bot_id, chat_id, message_id) DO NOTHING",
+                (
+                    (
+                        channel_id,
+                        bot_id,
+                        chat_id,
+                        message_id,
+                        thread_id,
+                        origin.agent_id,
+                        origin.session_id,
+                        origin.generation_id,
+                        origin.agent_identity,
+                        recorded_at,
+                    )
+                    for message_id in ids
+                ),
+            )
+            connection.execute(
+                "DELETE FROM channel_telegram_outbound WHERE (channel_id, bot_id, chat_id, "
+                "message_id) IN (SELECT channel_id, bot_id, chat_id, message_id "
+                "FROM channel_telegram_outbound WHERE channel_id = ? "
+                "ORDER BY recorded_at DESC, bot_id DESC, chat_id DESC, message_id DESC "
+                "LIMIT -1 OFFSET ?)",
+                (channel_id, TELEGRAM_OUTBOUND_WINDOW),
+            )
+
+        self._database.write(record)
+
+    def telegram_message_origin(
+        self,
+        channel_id: str,
+        bot_id: int,
+        chat_id: str,
+        message_id: int,
+        *,
+        thread_id: str | None | EllipsisType = ...,
+    ) -> RouteFacts | None:
+        """Look up a bot-owned message, optionally checking the exact topic (including None)."""
+        channel_id = _normalize_channel_id(channel_id)
+        bot_id = _telegram_id(bot_id, "Telegram bot id", minimum=1)
+        message_id = _telegram_id(message_id, "Telegram message id", minimum=1)
+        chat_id, topic = _telegram_outbound_target(
+            chat_id, None if isinstance(thread_id, EllipsisType) else thread_id
+        )
+        with self._database.read() as connection:
+            row = connection.execute(
+                "SELECT thread_id, agent_id, session_id, generation_id, agent_identity "
+                "FROM channel_telegram_outbound WHERE channel_id = ? AND bot_id = ? "
+                "AND chat_id = ? AND message_id = ?",
+                (channel_id, bot_id, chat_id, message_id),
+            ).fetchone()
+        if row is None or (thread_id is not ... and row["thread_id"] != topic):
+            return None
+        return RouteFacts(
+            agent_id=row["agent_id"],
+            session_id=row["session_id"],
+            generation_id=row["generation_id"],
+            agent_identity=row["agent_identity"],
+        )
 
     # -- Telegram polling watermark ---------------------------------------------------
 
@@ -1098,6 +1235,8 @@ def _pending_reply(channel_id: str, row: tuple[Any, ...]) -> PendingReply:
         retry_at,
         recovery_notice,
         recovery_bot_id,
+        origin_generation_id,
+        origin_agent_identity,
     ) = row
     return PendingReply(
         id=str(reply_id),
@@ -1110,7 +1249,12 @@ def _pending_reply(channel_id: str, row: tuple[Any, ...]) -> PendingReply:
         owner=str(owner),
         created_at=str(created_at),
         route=(
-            RouteFacts(agent_id=str(agent_id), session_id=str(session_id))
+            RouteFacts(
+                agent_id=str(agent_id),
+                session_id=str(session_id),
+                generation_id=origin_generation_id,
+                agent_identity=origin_agent_identity,
+            )
             if agent_id is not None and session_id is not None
             else None
         ),
@@ -1124,10 +1268,17 @@ def _pending_reply(channel_id: str, row: tuple[Any, ...]) -> PendingReply:
 
 
 def _telegram_id(value: int, name: str, *, minimum: int) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value < 2**63:
         qualifier = "positive" if minimum > 0 else "non-negative"
-        raise ChannelError(f"{name} must be a {qualifier} integer")
+        raise ChannelError(f"{name} must be a {qualifier} integer that fits in 64 bits")
     return value
+
+
+def _telegram_outbound_target(chat_id: str, thread_id: str | None) -> tuple[str, str | None]:
+    chat, topic = telegram_binding_target(chat_id, thread_id)
+    if chat == "0" or (topic is not None and int(topic) <= 0):
+        raise ChannelConfigError("A Telegram destination needs a nonzero chat id and a valid topic")
+    return chat, topic
 
 
 def _platform(platform: str) -> str:
@@ -1225,12 +1376,24 @@ def _run_button_binding(
 ) -> RunButtonBinding | None:
     row = connection.execute(
         "SELECT platform_target, thread_id, origin_session_id, button_data_json, created_at, "
-        "consumed_at FROM channel_run_buttons WHERE channel_id = ? AND binding_id = ?",
+        "consumed_at, origin_agent_id, origin_generation_id, bot_id, origin_agent_identity "
+        "FROM channel_run_buttons WHERE channel_id = ? AND binding_id = ?",
         (channel_id, binding_id),
     ).fetchone()
     if row is None:
         return None
-    platform_target, thread_id, origin_session_id, button_data_json, created_at, consumed_at = row
+    (
+        platform_target,
+        thread_id,
+        origin_session_id,
+        button_data_json,
+        created_at,
+        consumed_at,
+        origin_agent_id,
+        origin_generation_id,
+        bot_id,
+        origin_agent_identity,
+    ) = row
     button_data = json.loads(button_data_json)
     if not all(isinstance(item, str) for item in button_data):
         raise ChannelError(f"Run-button binding {binding_id!r} has invalid button data")
@@ -1242,6 +1405,10 @@ def _run_button_binding(
         original_button_data=tuple(button_data),
         created_at=created_at,
         consumed=consumed_at is not None,
+        origin_agent_id=origin_agent_id,
+        origin_generation_id=origin_generation_id,
+        bot_id=bot_id,
+        origin_agent_identity=origin_agent_identity,
     )
 
 

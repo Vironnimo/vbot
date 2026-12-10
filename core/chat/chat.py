@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
-from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from core.agents import is_live_agent
@@ -398,6 +397,8 @@ class ChatLoop:
         context_note_factory: Callable[[], str] | None = None,
         permission_ceiling: PermissionCeiling | None = None,
         auto_resume_of: str | None = None,
+        start_guard: Callable[[], None] | None = None,
+        prepare_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> Run:
         """Start one chat run against an existing session for server-facing callers.
 
@@ -431,6 +432,9 @@ class ChatLoop:
         ``context_note_factory`` replaces that note at actual Run start, after
         any Queue wait. It must be synchronous and use only in-memory state;
         it may refuse admission before a Run is created.
+
+        ``start_guard`` can refuse admission at the same point without supplying a note.
+        ``prepare_guard`` can perform I/O once the Run preparation holds the target stable.
 
         ``permission_ceiling`` bounds this Run by the boundary of the Session
         that caused it (a Cron job's creator) on top of the Agent's own rules.
@@ -466,6 +470,8 @@ class ChatLoop:
             context_note_factory=context_note_factory,
             permission_ceiling=permission_ceiling,
             auto_resume_of=auto_resume_of,
+            start_guard=start_guard,
+            prepare_guard=prepare_guard,
         )
 
     async def edit_run(
@@ -608,6 +614,8 @@ class ChatLoop:
         permission_ceiling: PermissionCeiling | None = None,
         steering: bool = False,
         expected_session_generation_id: str | None = None,
+        start_guard: Callable[[], None] | None = None,
+        prepare_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> QueuedRunItem:
         """Queue one chat run for a busy session or start it immediately when idle.
 
@@ -620,6 +628,8 @@ class ChatLoop:
         async with self._dependencies.run_manager.prepare_admission(
             agent_id, project_id=project_id, session_id=session_id
         ) as preparation:
+            if prepare_guard is not None:
+                await prepare_guard()
             _validate_run_tool_iteration_limit(max_tool_iterations)
             session = await self._get_session_async(agent_id, session_id, project_id=project_id)
             if expected_session_generation_id not in (None, session.generation_id):
@@ -671,6 +681,7 @@ class ChatLoop:
                 steering_request.supports_steering
                 and run_kind in {RunKind.USER, RunKind.LIVE}
                 and context_note_factory is None
+                and start_guard is None
             )
             if steering and not steerable:
                 raise ChatError("this queued input cannot steer a Run")
@@ -695,7 +706,9 @@ class ChatLoop:
                     completion_activity=completion_activity,
                     schedule_id=schedule_id,
                     notification_policy=notification_policy,
-                    prepare_executor=_context_preparer(context_note_factory, masker_for_input),
+                    prepare_executor=_run_start_preparer(
+                        context_note_factory, masker_for_input, start_guard
+                    ),
                     expected_session_generation_id=session.generation_id,
                 ),
             )
@@ -877,6 +890,8 @@ class ChatLoop:
         context_note_factory: Callable[[], str] | None = None,
         permission_ceiling: PermissionCeiling | None = None,
         auto_resume_of: str | None = None,
+        start_guard: Callable[[], None] | None = None,
+        prepare_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> Run:
         _validate_run_tool_iteration_limit(max_tool_iterations)
         if continuation_source is not None and (
@@ -892,6 +907,8 @@ class ChatLoop:
             project_id=project_id,
             session_id=new_session.session_id if new_session is not None else session_id,
         ) as preparation:
+            if prepare_guard is not None:
+                await prepare_guard()
             session = None
             if new_session is None:
                 try:
@@ -1027,7 +1044,9 @@ class ChatLoop:
                         completion_activity=completion_activity,
                         schedule_id=schedule_id,
                         notification_policy=notification_policy,
-                        prepare_executor=_context_preparer(context_note_factory, masker_for_input),
+                        prepare_executor=_run_start_preparer(
+                            context_note_factory, masker_for_input, start_guard
+                        ),
                         source_session_id=source_session_id,
                         parent_source=(
                             continuation_source.parent_source if continuation_source else None
@@ -1347,12 +1366,23 @@ def _validate_run_tool_iteration_limit(max_tool_iterations: int | None) -> None:
         raise ChatError("max tool iterations must not be negative")
 
 
-def _context_preparer(
+def _run_start_preparer(
     factory: Callable[[], str] | None,
     masker_for_input: Callable[[], SecretMasker],
+    guard: Callable[[], None] | None,
 ) -> Callable[[RunExecutor], RunExecutor] | None:
-    """Resolve programmatic context once at Run start, after any Queue wait."""
-    return None if factory is None else partial(_prepare_context_input, factory, masker_for_input)
+    """Check live access and resolve programmatic context at actual Run start."""
+    if factory is None and guard is None:
+        return None
+
+    def prepare(executor: RunExecutor) -> RunExecutor:
+        if guard is not None:
+            guard()
+        if factory is not None:
+            return _prepare_context_input(factory, masker_for_input, executor)
+        return executor
+
+    return prepare
 
 
 def _prepare_context_input(

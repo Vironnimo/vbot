@@ -420,6 +420,7 @@ def make_channel_engine(
     run_button_binding_registry: RunButtonBindingRegistry | None = None,
     access_registry: ChannelAccessRegistry | None = None,
     tool_catalog: Callable[[], Sequence[Any]] = tuple,
+    telegram_agent_identity: Callable[[str], str | None] | None = None,
 ) -> ChannelConversationEngine:
     """Build a Channel's engine on the data directory's Channel state, as the service does."""
     state = channel_state(data_dir, config.id)
@@ -434,6 +435,7 @@ def make_channel_engine(
         attachment_store=AttachmentStore(data_dir),
         run_button_binding_registry=run_button_binding_registry,
         tool_catalog=tool_catalog,
+        telegram_agent_identity=telegram_agent_identity,
         access_registry=access_registry
         or cast(ChannelAccessRegistry, MemoryChannelAccessRegistry([])),
     )
@@ -482,6 +484,7 @@ def make_engine(
     access_registry: ChannelAccessRegistry | None = None,
     tool_catalog: Callable[[], Sequence[Any]] = tuple,
     running_run: Run | None = None,
+    telegram_agent_identity: Callable[[str], str | None] | None = None,
 ) -> tuple[ChannelConversationEngine, ChatSessionManager, AsyncMock, FakeTransport]:
     """Build an engine on real Sessions and the data directory's Channel state.
 
@@ -511,6 +514,7 @@ def make_engine(
         command_dispatcher=command_dispatcher,
         run_button_binding_registry=run_button_binding_registry,
         tool_catalog=tool_catalog,
+        telegram_agent_identity=telegram_agent_identity,
         access_registry=access_registry
         or cast(
             ChannelAccessRegistry,

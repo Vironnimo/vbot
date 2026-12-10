@@ -76,11 +76,12 @@ def make_context(workspace: Path) -> ToolContext:
 
 def make_channel_config(
     *,
-    channel_id: str = "tg-main",
+    channel_id: str = "sl-main",
     agent_id: str = "agent-1",
-    platform: str = "telegram",
+    platform: str = "slack",
     enabled: bool = True,
     allowed_chat_ids: list[int] | list[str] | None = None,
+    telegram_grants: dict[str, list[str]] | None = None,
 ) -> Mock:
     return Mock(
         id=channel_id,
@@ -88,6 +89,10 @@ def make_channel_config(
         platform=platform,
         enabled=enabled,
         allowed_chat_ids=allowed_chat_ids or [],
+        telegram_grants=telegram_grants or {},
+        references_agent=lambda candidate: (
+            candidate == agent_id or candidate in (telegram_grants or {})
+        ),
     )
 
 
@@ -140,7 +145,7 @@ def channel_send(
     sessions: Any = None,
     max_attachment_size_bytes: int = MAX_ATTACHMENT_BYTES,
 ) -> ChannelSend:
-    """Register channel_send for ``configs`` (default: tg-main allowing chat 111).
+    """Register channel_send for ``configs`` (default: sl-main allowing chat 111).
 
     ``reply_target`` is the calling Session's last Reply Target. The default Channel
     service records sends and outbound notes.
@@ -172,7 +177,7 @@ def options(**values: Any) -> dict[str, Any]:
         "thread_id": None,
         "buttons": None,
         "expected_agent_id": "agent-1",
-        "expected_platform": "telegram",
+        "expected_platform": "slack",
         **values,
     }
 

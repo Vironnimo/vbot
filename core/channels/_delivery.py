@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from core.channels._telegram_actions import SHARED_TELEGRAM_ACTIONS, TelegramAction, TelegramReceipt
 from core.channels._telegram_messages import telegram_binding_target
 from core.channels.adapter import (
     FileData,
@@ -18,13 +19,14 @@ from core.channels.adapter import (
 from core.channels.platforms import call_transport
 from core.chat.messages import ReplySurface
 from core.extensions import InteractionButton
-from core.sessions import SessionAddress
+from core.sessions import ChatSessionError, SessionAddress
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.channels.adapter import ChannelAdapter
+    from core.channels.telegram import TelegramChannelAdapter
     from core.runs import Run
     from core.sessions import ChatSessionManager
 
@@ -33,6 +35,7 @@ from core.channels.config import (
     ChannelConfigError,
     ChannelError,
     _normalize_channel_id,
+    telegram_chats_for,
 )
 
 if TYPE_CHECKING:
@@ -117,6 +120,144 @@ def _bind_outbound_run_buttons(
         original_button_data=tuple(original_data),
         created_at=utc_now_timestamp(),
     )
+
+
+def _telegram_adapter(
+    service: ChannelService,
+    channel_id: str,
+    agent_id: str,
+    chat_id: str,
+    *,
+    action: TelegramAction | None = None,
+    expected_basis: str | None = None,
+) -> TelegramChannelAdapter:
+    from core.channels.telegram import TelegramChannelAdapter
+
+    adapter = service._connections.active_adapter(channel_id)
+    if not isinstance(adapter, TelegramChannelAdapter) or adapter.bot_id is None:
+        raise ChannelConfigError("The Telegram bot is not connected. Check the Channel settings.")
+    current = service._storage.cached(channel_id)
+    live = adapter._transport_config
+    if live is None:
+        live = service._connections.active_engine(channel_id).config
+    if (
+        not current.enabled
+        or not live.enabled
+        or current.platform != "telegram"
+        or current.telegram_grants_basis != live.telegram_grants_basis
+        or (expected_basis is not None and current.telegram_grants_basis != expected_basis)
+    ):
+        raise ChannelConfigError("The Telegram Channel changed. Use action=list to check access.")
+    if current.agent_id != agent_id:
+        granted = telegram_chats_for(current, agent_id)
+        if chat_id not in granted or (
+            action is not None
+            and action.from_chat_id is not None
+            and str(action.from_chat_id) not in granted
+        ):
+            raise ChannelConfigError("This Telegram chat is not shared with you. Use action=list.")
+        if action is not None and action.action not in SHARED_TELEGRAM_ACTIONS:
+            raise ChannelConfigError("Only the Channel's main Agent can manage pins and topics.")
+    return adapter
+
+
+async def telegram_action(
+    service: ChannelService,
+    channel_id: str,
+    action: TelegramAction,
+    *,
+    agent_id: str,
+    origin: RouteFacts | None,
+    expected_basis: str | None = None,
+) -> TelegramReceipt:
+    """Authorize the exact bot and both chats, then track confirmed deliveries."""
+    channel_id = _normalize_channel_id(channel_id)
+    chat_id = str(action.chat_id)
+    thread_id = str(action.topic_id) if action.topic_id is not None else None
+
+    def connection() -> TelegramChannelAdapter:
+        return _telegram_adapter(
+            service, channel_id, agent_id, chat_id, action=action, expected_basis=expected_basis
+        )
+
+    adapter = connection()
+    bot_id = adapter.bot_id
+    assert bot_id is not None
+    if origin is None:
+        raise ChannelConfigError("Telegram requires an Identity Agent Session.")
+    if origin.agent_id != agent_id:
+        raise ChannelConfigError("The Telegram sender does not match this Session.")
+    address = SessionAddress(project_id=None, agent_id=agent_id, session_id=origin.session_id)
+    try:
+        session, _ = await service._chat_sessions.get_input_target_async(
+            address, expected_generation_id=origin.generation_id
+        )
+    except ChatSessionError as error:
+        raise ChannelConfigError("This Session ended. No Telegram action was taken.") from error
+    state = service._state
+    stamp = await state.run_async(service._agent_store.capture_creation_identity, agent_id)
+    origin = replace(origin, generation_id=session.generation_id, agent_identity=stamp)
+    if action.action in ("edit", "delete"):
+        if action.message_id is None:
+            raise ChannelConfigError("Use the message_id returned by telegram.")
+        author = await state.run_async(
+            state.telegram_message_origin, channel_id, bot_id, chat_id, action.message_id
+        )
+        owner = None
+        if (
+            author is not None
+            and author.agent_id == agent_id
+            and author.agent_identity == stamp
+            and author.generation_id
+        ):
+            sessions = service._chat_sessions
+            owner = await sessions.run_async(sessions.generation_address, author.generation_id)
+        if owner is None or owner.agent_id != agent_id or owner.project_id is not None:
+            raise ChannelConfigError("You can only change your own tracked Telegram messages.")
+    buttons = _normalize_outbound_buttons(
+        [list(row) for row in action.buttons] if action.buttons is not None else None
+    )
+
+    async def record(part: TelegramReceipt) -> None:
+        if not part.message_ids:
+            return
+        # A reply to the first post can arrive while later uploads are still running.
+        await state.run_async(
+            state.record_telegram_messages,
+            channel_id,
+            bot_id,
+            str(part.chat_id),
+            str(part.topic_id) if part.topic_id is not None else None,
+            part.message_ids,
+            origin,
+        )
+
+    saved: list[RunButtonBinding] = []
+    started = False
+    try:
+        if buttons:
+            buttons = await state.run_async(
+                _bind_run_buttons,
+                service,
+                channel_id,
+                buttons,
+                platform_target=chat_id,
+                thread_id=thread_id,
+                run_origin=origin,
+                saved=saved,
+                telegram_bot_id=bot_id,
+            )
+        if connection() is not adapter or adapter.bot_id != bot_id:
+            raise ChannelConfigError("The Telegram connection changed. Check the Channel first.")
+        started = True
+        receipt = await adapter.perform(replace(action, buttons=buttons), on_confirmed=record)
+        return replace(receipt, bot_id=bot_id)
+    except BaseException as error:
+        if saved and (
+            not started or isinstance(error, ChannelError) and not error.possibly_delivered
+        ):
+            await _discard_unsent_binding(service, channel_id, saved[0])
+        raise
 
 
 async def send(
@@ -365,6 +506,8 @@ async def record_outbound_note(
     skip_session_id: str | None = None,
     expected_agent_id: str | None = None,
     expected_platform: str | None = None,
+    telegram_bot_id: int | None = None,
+    telegram_basis: str | None = None,
 ) -> bool:
     """Add *note* to the Session that mirrors one chat, creating that Session.
 
@@ -373,15 +516,33 @@ async def record_outbound_note(
     """
     normalized_id = _normalize_channel_id(channel_id)
     _check_chat_target(platform_target, thread_id)
-    adapter = _delivery_adapter(service, normalized_id, expected_agent_id, expected_platform)
+    adapter: ChannelAdapter
+    if expected_platform == "telegram" and telegram_bot_id is not None and expected_agent_id:
+        bot = _telegram_adapter(
+            service,
+            normalized_id,
+            expected_agent_id,
+            platform_target,
+            expected_basis=telegram_basis,
+        )
+        if bot.bot_id != telegram_bot_id:
+            return False
+        adapter = bot
+    else:
+        adapter = _delivery_adapter(service, normalized_id, expected_agent_id, expected_platform)
     route = await outbound_route(adapter, platform_target, thread_id=thread_id)
-    if route.session_id == skip_session_id:
+    if route.session_id == skip_session_id and expected_agent_id in (None, route.agent_id):
         return False
     chat_sessions = service._chat_sessions
     target = SessionAddress(project_id=None, agent_id=route.agent_id, session_id=route.session_id)
     # The lock serializes the note against an open Tool cycle of that Session.
     # It is task-reentrant, so a Run may write a note into its own Session.
     async with chat_sessions.write_lock(target):
+        if (
+            telegram_bot_id is not None
+            and service._connections.active_adapter(normalized_id) is not adapter
+        ):
+            return False
         await chat_sessions.run_async(_append_note, chat_sessions, target, note)
     return True
 
@@ -426,10 +587,14 @@ def _bind_run_buttons(
     thread_id: str | None,
     run_origin: RouteFacts,
     saved: list[RunButtonBinding],
+    telegram_bot_id: int | None = None,
 ) -> list[list[InteractionButton]]:
     """Check that the origin Agent owns the Channel, then persist its Run-button binding."""
     config = service._storage.get(channel_id)
-    if run_origin.agent_id != config.agent_id:
+    if run_origin.agent_id != config.agent_id and not (
+        telegram_bot_id is not None
+        and platform_target in telegram_chats_for(config, run_origin.agent_id)
+    ):
         raise ChannelConfigError(
             f"Run-button origin agent {run_origin.agent_id} does not own Channel {channel_id}"
         )
@@ -442,6 +607,14 @@ def _bind_run_buttons(
         origin_session_id=run_origin.session_id,
     )
     if binding is not None:
+        if telegram_bot_id is not None:
+            binding = replace(
+                binding,
+                bot_id=telegram_bot_id,
+                origin_agent_id=run_origin.agent_id,
+                origin_agent_identity=run_origin.agent_identity,
+                origin_generation_id=run_origin.generation_id,
+            )
         service._state.save_run_button_binding(channel_id, binding)
         # Recorded inside the worker: cancellation drains the worker but does not
         # return its result, and the caller must still discard the unsent binding.
