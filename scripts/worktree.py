@@ -222,20 +222,27 @@ class WorktreeManager:
             return 1
 
         seed_native_resources(self.context.project_root, worktree_path)
-        print("installing the verified search engine...", flush=True)
-        return_code, stderr = self.context.run_command(
-            [sys.executable, "-m", "cli.search_runtime"], cwd=worktree_path
-        )
-        if return_code != 0:
-            self.removal.cleanup_failed_create(
-                name,
-                worktree_path,
-                data_dir,
-                managed_branch=managed_branch,
-                marker_data=marker_data,
+        for label, module in (
+            ("search engine", "cli.search_runtime"),
+            ("Himalaya CLI", "cli.himalaya_runtime"),
+        ):
+            # A worktree can start from a revision before the dependency was bundled.
+            if not (worktree_path / f"{module.replace('.', '/')}.py").is_file():
+                continue
+            print(f"installing the verified {label}...", flush=True)
+            return_code, stderr = self.context.run_command(
+                [sys.executable, "-m", module], cwd=worktree_path
             )
-            print_error(f"search engine installation failed: {stderr}")
-            return 1
+            if return_code != 0:
+                self.removal.cleanup_failed_create(
+                    name,
+                    worktree_path,
+                    data_dir,
+                    managed_branch=managed_branch,
+                    marker_data=marker_data,
+                )
+                print_error(f"{label} installation failed: {stderr}")
+                return 1
         # The WebUI is not built here: `test-env.py start` builds it before every start.
         print("copying webui dependencies from the primary checkout...", flush=True)
         if not seed_webui_packages(self.context.project_root, worktree_path):

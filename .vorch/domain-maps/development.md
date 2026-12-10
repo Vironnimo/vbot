@@ -10,7 +10,7 @@ Provider probe CLIs and their disposable Eval workers use Runtime-owned startup 
 
 ## Interpreter and SQLite
 
-The development interpreter must run the SQLite the packages bundle, because its SQLite decides the journal mode of every database (`database.md`), so tests and measurements see what installations run. On Windows run `python -m cli.application.runtime_sqlite` from an elevated terminal after installing or upgrading Python. The Windows installer can remove the pinned DLL even on a patch upgrade. On Linux use a Python whose SQLite runs WAL, such as the packages' runtime of `scripts/linux/python.lock.json`. `cli.application.runtime_sqlite.interpreter_problem` names a mismatch, and `scripts/push.py` (its `sqlite` step), `perf_bench.py` and `perf_load.py` refuse to run on one. Worktrees, push checks, CI and packaging provision rg via `cli.search_runtime`.
+The development interpreter must run the SQLite the packages bundle, because its SQLite decides the journal mode of every database (`database.md`), so tests and measurements see what installations run. On Windows run `python -m cli.application.runtime_sqlite` from an elevated terminal after installing or upgrading Python. The Windows installer can remove the pinned DLL even on a patch upgrade. On Linux use a Python whose SQLite runs WAL, such as the packages' runtime of `scripts/linux/python.lock.json`. `cli.application.runtime_sqlite.interpreter_problem` names a mismatch, and `scripts/push.py` (its `sqlite` step), `perf_bench.py` and `perf_load.py` refuse to run on one. Worktrees, push checks, CI and packaging provision the locked native programs via `cli.search_runtime` and `cli.himalaya_runtime`.
 
 ## Dependencies
 

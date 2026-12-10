@@ -59,6 +59,7 @@ deferred-update-checkpoint-protocol = 1
 
 [tool.vbot.native-dependencies]
 ripgrep = "resources/ripgrep.lock.json"
+himalaya = "resources/himalaya.lock.json"
 
 [tool.pytest.ini_options]
 addopts = "-n auto --dist=worksteal --timeout=30 --import-mode=importlib -m \"not stress\""

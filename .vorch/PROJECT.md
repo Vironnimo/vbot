@@ -122,6 +122,7 @@ How to read the maps: `AGENTS.md` -> Load context for the task.
 ```bash
 pip install -e ".[dev]"
 python -m cli.search_runtime          # bundled rg for Agent shells and the Chat file picker
+python -m cli.himalaya_runtime        # bundled email CLI for mailbox access
 git config core.hooksPath .githooks   # once per clone; worktrees share it
 ```
 Use the current interpreter; do not assume a virtual environment for installs, checks or runtime commands. It must run the SQLite the packages bundle; how to set that up, and why: `development.md` -> Interpreter and SQLite. Before editing the installers in `scripts/`, read [USAGE.md](../USAGE.md#installation) and `cli/application.md`.

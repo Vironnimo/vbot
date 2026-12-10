@@ -109,17 +109,21 @@ def _source(tmp_path: Path) -> Path:
     (source / "pyproject.toml").write_text(
         "[tool.vbot.package]\nserver-access-protocol = 1\n", encoding="utf-8"
     )
-    native = source / "resources/native/ripgrep/fixture/x86_64-pc-windows-msvc/rg.exe"
-    native.parent.mkdir(parents=True)
-    native.write_bytes(b"verified fixture executable")
-    artifact = {
-        "binary_sha256": hashlib.sha256(native.read_bytes()).hexdigest(),
-        "sha256": "0" * 64,
-        "url": "https://example.invalid/never-download.zip",
-    }
-    (source / "resources/ripgrep.lock.json").write_text(
-        json.dumps({"version": "fixture", "artifacts": {"x86_64-pc-windows-msvc": artifact}})
-    )
+    for dependency, target, name in (
+        ("ripgrep", "x86_64-pc-windows-msvc", "rg.exe"),
+        ("himalaya", "x86_64-windows", "himalaya.exe"),
+    ):
+        native = source / f"resources/native/{dependency}/fixture/{target}/{name}"
+        native.parent.mkdir(parents=True)
+        native.write_bytes(name.encode())
+        artifact = {
+            "binary_sha256": hashlib.sha256(native.read_bytes()).hexdigest(),
+            "sha256": "0" * 64,
+            "url": "https://example.invalid/never-download.zip",
+        }
+        (source / f"resources/{dependency}.lock.json").write_text(
+            json.dumps({"version": "fixture", "artifacts": {target: artifact}})
+        )
     return source
 
 
@@ -238,9 +242,7 @@ def test_copy_application_respects_shape_and_exclusions(
         (root / "fonts").mkdir()
         (root / "fonts/OFL.txt").write_text("Font license", encoding="utf-8")
 
-    build_windows.copy_application(
-        source, destination, shape, search_target=build_windows.SEARCH_TARGET
-    )
+    build_windows.copy_application(source, destination, shape, platform=build_windows.PLATFORM)
 
     assert (destination / "changelog" / "included.txt").is_file()
     assert (destination / "vbot_extension_sdk").exists()
@@ -251,6 +253,9 @@ def test_copy_application_respects_shape_and_exclusions(
     if shape == "desktop-client":
         assert not (destination / sdk_path).exists()
     else:
+        assert (
+            destination / "resources/native/himalaya/fixture/x86_64-windows/himalaya.exe"
+        ).read_bytes() == b"himalaya.exe"
         assert (destination / sdk_path).read_bytes() == b"built extension SDK"
         assert not (destination / page_web / font).exists()
         marker = destination / page_web / ".vbot-shared-fonts" / (font.name + ".ref")
@@ -280,7 +285,7 @@ def test_copy_application_rejects_source_links(tmp_path: Path) -> None:
 
     with pytest.raises(build_windows.BuildError, match="contains a link"):
         build_windows.copy_application(
-            source, tmp_path / "app", "server", search_target=build_windows.SEARCH_TARGET
+            source, tmp_path / "app", "server", platform=build_windows.PLATFORM
         )
 
 

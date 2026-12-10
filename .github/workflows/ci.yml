@@ -85,8 +85,10 @@ jobs:
           else
             echo "$RUNNER_TEMP/vbot-tests/bin" >> "$GITHUB_PATH"
           fi
-      - name: Provision the pinned search engine
-        run: python -m cli.search_runtime
+      - name: Provision the pinned native programs
+        run: |
+          python -m cli.search_runtime
+          python -m cli.himalaya_runtime
       - name: Provision the token estimation encodings
         # tiktoken downloads an encoding on first use, without a timeout; the
         # tests then read this job's cache instead of the network.

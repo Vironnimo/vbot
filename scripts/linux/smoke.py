@@ -98,6 +98,20 @@ def smoke(package: Path) -> None:
         if installed["shape"] != "server" or installed["version"] != manifest["version_id"]:
             raise RuntimeError(f"The installation reports the wrong version: {installed}")
         initial = root / "versions" / installed["version"]
+        _run(
+            [
+                str(initial / "runtime" / "bin" / "python3"),
+                "-c",
+                "import subprocess; "
+                "from core.utils.himalaya_binary import require_binary; "
+                "binary = require_binary(); expected = binary.parent.parent.name; "
+                "version = subprocess.check_output([str(binary), '--version'], timeout=10); "
+                "assert version.startswith(f'himalaya v{expected} '.encode()), version",
+            ],
+            environment,
+            temporary,
+            transcript,
+        )
         _run([str(cli), "server", "start"], environment, temporary, transcript)
         _run([str(cli), "server", "status"], environment, temporary, transcript)
         # A distinct local identity exercises the complete independent updater:

@@ -42,10 +42,7 @@ from scripts.package_build import (
 from scripts.package_build import version_id as safe_version_id
 
 SHAPE = "server"
-PLATFORMS = {
-    "linux-aarch64": "aarch64-unknown-linux-gnu",
-    "linux-x86_64": "x86_64-unknown-linux-musl",
-}
+PLATFORMS = ("linux-aarch64", "linux-x86_64")
 PYTHON = f"python{PYTHON_VERSION}"
 #: Lets every runtime invocation, also in isolated mode, import the application.
 APPLICATION_PATH_FILE = "vbot-application.pth"
@@ -213,7 +210,7 @@ def build(args: argparse.Namespace) -> Path:
     if package.exists():
         shutil.rmtree(package)
     version_root = package / "versions" / safe_version_id(args.version, args.revision)
-    copy_application(source, version_root / "app", SHAPE, search_target=PLATFORMS[platform])
+    copy_application(source, version_root / "app", SHAPE, platform=platform)
     runtime = version_root / "runtime"
     archive = fetch_runtime(_runtime_lock(source, platform), Path(str(args.cache)).resolve())
     extract_runtime(archive, runtime)
