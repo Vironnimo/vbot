@@ -49,7 +49,7 @@ function followDesktopDictation() {
   let stopped = false;
   function applyRecording(recording) {
     if (recording) {
-      release ??= claimMicrophone();
+      release ??= claimMicrophone({ fromPage: false });
     } else {
       release?.();
       release = null;
@@ -76,10 +76,9 @@ function followDesktopDictation() {
 /**
  * While this page records (the Chat microphone, Terminal dictation), the
  * Desktop lowers other apps. Bridge calls run on their own threads, so each
- * report waits for the previous one: a quick start and stop cannot arrive in
- * the wrong order and leave other apps quiet. A Desktop dictation's claim
- * counts too; the Desktop holds once more for that moment. Returns the stop
- * function, which reports the end of a running recording.
+ * report waits for acknowledgement of the previous one, which is independent
+ * of any native consent dialog. Returns the stop function, which reports the
+ * end of a running recording.
  */
 function followPageRecordings() {
   let reported = false;
@@ -91,8 +90,8 @@ function followPageRecordings() {
       .then(() => setDesktopPageRecording(recording))
       .catch(() => {});
   }
-  const stopListening = onMicrophoneUse(report);
-  report(microphoneInUse());
+  const stopListening = onMicrophoneUse(report, { pageOnly: true });
+  report(microphoneInUse({ pageOnly: true }));
   return () => {
     stopListening();
     report(false);

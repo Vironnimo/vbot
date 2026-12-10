@@ -216,6 +216,8 @@ class DesktopBridge:
         # window; serialize them across pywebview's call threads.
         self._connection_lock = threading.Lock()
         self._speech_lock = threading.Lock()
+        self._page_recording_lock = threading.Lock()
+        self._page_recording_revision = 0
 
     # -- Capabilities and system actions ---------------------------------------
 
@@ -340,13 +342,39 @@ class DesktopBridge:
     def setPageRecording(self, recording: Any) -> dict[str, bool]:  # noqa: N802
         """Note whether the page records from the microphone, so other apps play quieter.
 
-        The hold ends with ``false`` or when a new document loads.
+        Acknowledge the report immediately, even while the page awaits native consent.
+        The hold ends with ``false`` or when the document's credential is invalidated.
         """
         if not isinstance(recording, bool):
             raise BridgeError("page_recording_invalid")
-        if self._ducking is not None:
-            self._ducking.set_page_recording(recording)
+        ducking = self._ducking
+        if ducking is None or not ducking.supported:
+            return {"recording": recording}
+
+        document_is_current = self._permissions.document_guard()
+        with self._page_recording_lock:
+            if not document_is_current():
+                return {"recording": recording}
+            self._page_recording_revision += 1
+            revision = self._page_recording_revision
+
+        def current() -> bool:
+            with self._page_recording_lock:
+                return revision == self._page_recording_revision and document_is_current()
+
+        if not recording:
+            ducking.set_page_recording(False, current=current)
+        else:
+            self._permissions.request_audio_ducking(
+                eligible=lambda: current() and bool(ducking.status()["enabled"]),
+                activate=lambda: ducking.set_page_recording(True, current=current),
+            )
         return {"recording": recording}
+
+    def _end_page_recording(self) -> None:
+        """Release the invalidated document's hold before its successor can report."""
+        if self._ducking is not None:
+            self._ducking.set_page_recording(False)
 
     def _require_ducking(self) -> AudioDucking:
         if self._ducking is None:

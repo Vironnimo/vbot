@@ -18,6 +18,7 @@ import pytest
 from core.utils import process_flags
 from desktop import access as desktop_access
 from desktop import connection as desktop_connection
+from desktop import page_permissions as desktop_page_permissions
 from desktop._webview_bridge import DocumentBridge
 from desktop.bridge import BridgeError, DesktopBridge, configure_bridge_logging
 from desktop.connection import ConnectionController
@@ -200,7 +201,8 @@ def test_claude_code_login_is_available_only_to_the_live_page_of_the_local_serve
 def test_native_bridge_binds_calls_and_replies_to_the_selected_document() -> None:
     page = [OWN_SERVER]
     permissions = _page_permissions(lambda: page[0])
-    bridge, voice = _bridge(permissions=permissions)
+    ducking = FakeDucking()
+    bridge, voice = _bridge(permissions=permissions, ducking=ducking)
     transport = DocumentBridge(bridge, permissions, lambda: page[0])
     replies: list[str] = []
     returned = threading.Event()
@@ -220,11 +222,18 @@ def test_native_bridge_binds_calls_and_replies_to_the_selected_document() -> Non
     assert voice.calls == [("update_config", ({"active_model_ids": []},))]
     assert OWN_SERVER in replies[0] and key[1] in replies[0]
     returned.clear()
+    transport.dispatch(window, "setPageRecording", [key[1], True], "2", source=OWN_SERVER)
+    assert returned.wait(1)
+    assert ducking.calls == [("page", True)]
+    returned.clear()
     transport.dispatch(window, "updateVoiceConfig", args, "2", source="https://elsewhere.test")
     transport.invalidate()
+    # The navigation can stall after losing the credential and never load a new page.
+    assert ducking.calls == [("page", True), ("page", False)]
     transport.dispatch(window, "updateVoiceConfig", args, "3", source=OWN_SERVER)
     assert transport.prepare("https://elsewhere.test/chat") == ""
-    assert len(voice.calls) == len(replies) == 1
+    assert len(voice.calls) == 1
+    assert len(replies) == 2
 
 
 def test_a_server_switch_does_not_activate_after_its_document_leaves(tmp_path: Path) -> None:
@@ -546,19 +555,39 @@ def test_microphone_methods_delegate_to_the_service(
 
 
 class FakeDucking:
-    def __init__(self, *, supported: bool = True) -> None:
+    def __init__(self, *, supported: bool = True, enabled: bool = True) -> None:
         self.supported = supported
+        self.enabled = enabled
         self.calls: list[tuple[str, Any]] = []
 
     def status(self) -> dict[str, Any]:
-        return {"supported": self.supported, "enabled": True, "level": 0.25}
+        return {"supported": self.supported, "enabled": self.enabled, "level": 0.25}
 
     def update(self, changes: Any) -> dict[str, Any]:
         self.calls.append(("update", changes))
         return {**self.status(), "level": 0.4}
 
-    def set_page_recording(self, recording: bool) -> None:
-        self.calls.append(("page", recording))
+    def set_page_recording(
+        self, recording: bool, *, current: Callable[[], bool] | None = None
+    ) -> None:
+        if (current is None or current()) and (not recording or self.enabled):
+            self.calls.append(("page", recording))
+
+
+@pytest.fixture
+def pending_audio_consent(monkeypatch: pytest.MonkeyPatch) -> list[Callable[[], None]]:
+    """Run a scheduled native confirmation explicitly so tests need no GUI or waits."""
+    pending: list[Callable[[], None]] = []
+
+    def worker(
+        *, target: Callable[[str], None], args: tuple[str], **_options: Any
+    ) -> SimpleNamespace:
+        return SimpleNamespace(start=lambda: pending.append(lambda: target(*args)))
+
+    monkeypatch.setattr(
+        desktop_page_permissions, "threading", SimpleNamespace(Lock=threading.Lock, Thread=worker)
+    )
+    return pending
 
 
 def test_audio_ducking_is_offered_where_the_desktop_can_lower_other_apps() -> None:
@@ -579,6 +608,99 @@ def test_audio_ducking_is_offered_where_the_desktop_can_lower_other_apps() -> No
     assert absent.setPageRecording(False) == {"recording": False}
     with pytest.raises(BridgeError, match="^audio_ducking_unavailable$"):
         absent.getAudioDucking()
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_remote_page_audio_ducking_asks_once_per_origin(
+    pending_audio_consent: list[Callable[[], None]], allowed: bool
+) -> None:
+    page = ["https://first.example"]
+    asked: list[tuple[str, str]] = []
+
+    def confirm(title: str, message: str) -> bool:
+        asked.append((title, message))
+        return allowed
+
+    permissions = _page_permissions(lambda: page[0], confirm)
+    ducking = FakeDucking()
+    bridge, _ = _bridge(ducking=ducking, permissions=permissions)
+
+    assert bridge.setPageRecording(True) == {"recording": True}
+    bridge.setPageRecording(True)
+    assert not ducking.calls
+    assert len(pending_audio_consent) == 1
+    pending_audio_consent.pop()()
+    assert ducking.calls == ([("page", True)] if allowed else [])
+    assert len(asked) == 1
+    assert page[0] in asked[0][1]
+
+    bridge.setPageRecording(False)
+    bridge.setPageRecording(True)
+    assert not pending_audio_consent
+    assert ducking.calls[-1] == ("page", allowed)
+
+    page[0] = "https://second.example"
+    permissions.page_loaded()
+    ducking.calls.clear()
+    bridge.setPageRecording(True)
+    assert not ducking.calls
+    pending_audio_consent.pop()()
+    assert len(asked) == 2
+    assert page[0] in asked[1][1]
+
+
+@pytest.mark.parametrize("event", ["stop", "restart", "navigation", "disable"])
+def test_consent_tracks_the_latest_recording_while_the_dialog_is_open(
+    pending_audio_consent: list[Callable[[], None]], event: str
+) -> None:
+    origin = "https://remote.example"
+    document_current = True
+    ducking = FakeDucking()
+
+    def confirm(_title: str, _message: str) -> bool:
+        nonlocal document_current
+        if event in {"stop", "restart"}:
+            with permissions.document(origin, lambda: document_current):
+                bridge.setPageRecording(False)
+                if event == "restart":
+                    bridge.setPageRecording(True)
+        elif event == "navigation":
+            # A new document at the same URL still invalidates the old credential.
+            document_current = False
+        else:
+            ducking.enabled = False
+        return True
+
+    permissions = _page_permissions(lambda: origin, confirm)
+    bridge, _ = _bridge(ducking=ducking, permissions=permissions)
+
+    with permissions.document(origin, lambda: document_current):
+        bridge.setPageRecording(True)
+    pending_audio_consent.pop()()
+
+    expected = {
+        "stop": [("page", False)],
+        "restart": [("page", False), ("page", True)],
+        "navigation": [],
+        "disable": [],
+    }
+    assert ducking.calls == expected[event]
+    assert not pending_audio_consent
+
+
+@pytest.mark.parametrize(("supported", "enabled"), [(False, True), (True, False)])
+def test_unavailable_page_ducking_skips_consent_and_does_not_open_a_hold(
+    pending_audio_consent: list[Callable[[], None]], supported: bool, enabled: bool
+) -> None:
+    permissions = _page_permissions(lambda: "https://remote.example")
+    ducking = FakeDucking(supported=supported, enabled=enabled)
+    bridge, _ = _bridge(ducking=ducking, permissions=permissions)
+
+    bridge.setPageRecording(True)
+    ducking.enabled = True
+
+    assert not pending_audio_consent
+    assert not ducking.calls
 
 
 # -- Voice -------------------------------------------------------------------------

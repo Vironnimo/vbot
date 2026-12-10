@@ -58,6 +58,8 @@ class PagePermissions:
         self._clipboard_origins: set[str] = set()
         self._server_list_origins: set[str] = set()
         self._sharing_status_origins: set[str] = set()
+        self._audio_ducking_choices: dict[str, bool] = {}
+        self._audio_ducking_pending: dict[str, tuple[Callable[[], bool], Callable[[], None]]] = {}
         self._document: ContextVar[tuple[str | None, Callable[[], bool]] | None] = ContextVar(
             "desktop_document", default=None
         )
@@ -76,8 +78,12 @@ class PagePermissions:
 
     def document_is_current(self) -> bool:
         """Whether the document that started the bridge call still owns it."""
+        return self.document_guard()()
+
+    def document_guard(self) -> Callable[[], bool]:
+        """Capture the current call's document check for deferred work."""
         document = self._document.get()
-        return document is None or document[1]()
+        return document[1] if document is not None else lambda: True
 
     def list_servers(self) -> None:
         self._ask_once(
@@ -131,6 +137,65 @@ class PagePermissions:
             "{page} asks to change the microphone, echo or "
             "audio ducking settings used by Voice and dictation. Allow this change?",
         )
+
+    def request_audio_ducking(
+        self,
+        *,
+        eligible: Callable[[], bool],
+        activate: Callable[[], None],
+    ) -> None:
+        """Authorize the latest recording while its native dialog runs independently."""
+        if not eligible():
+            return
+        origin = self._page_origin()
+        if origin is None:
+            return
+        if self._own_server(origin):
+            activate()
+            return
+        with self._lock:
+            if not eligible():
+                return
+            allowed = self._audio_ducking_choices.get(origin)
+            if allowed is None:
+                pending = origin in self._audio_ducking_pending
+                self._audio_ducking_pending[origin] = (eligible, activate)
+                if not pending:
+                    worker = threading.Thread(
+                        target=self._confirm_audio_ducking,
+                        args=(origin,),
+                        name="vbot-page-audio-ducking-consent",
+                        daemon=True,
+                    )
+                    try:
+                        worker.start()
+                    except RuntimeError:
+                        del self._audio_ducking_pending[origin]
+                        raise
+                return
+        if allowed:
+            activate()
+
+    def _confirm_audio_ducking(self, origin: str) -> None:
+        with self._lock:
+            eligible, _ = self._audio_ducking_pending[origin]
+            if not eligible():
+                del self._audio_ducking_pending[origin]
+                return
+        allowed = self._ask_user(
+            origin,
+            "Lower other apps while recording",
+            "{page} asks to lower the volume of other apps on this computer while it reports "
+            "that it is recording. Allow this until vBot Desktop closes?",
+        )
+        with self._lock:
+            self._audio_ducking_choices[origin] = allowed
+            _, activate = self._audio_ducking_pending.pop(origin)
+        if allowed:
+            try:
+                activate()
+            except Exception:
+                logger.exception("Could not start audio ducking for a page recording")
 
     def configure_hotkey(self) -> None:
         self._ask(
@@ -285,12 +350,7 @@ class PagePermissions:
         origin = current
         if self._own_server(origin) and self._page_origin() == origin:
             return
-        page = f"The page of {origin}"
-        try:
-            allowed = self._confirm(title, message.format(page=page, server=server))
-        except Exception:
-            logger.warning("The Desktop could not ask before a page action", exc_info=True)
-            allowed = False
+        allowed = self._ask_user(origin, title, message, server=server)
         if self._page_origin() != origin:
             raise PageActionDeclined(
                 f"{title}: the server page changed",
@@ -299,6 +359,14 @@ class PagePermissions:
         if not allowed:
             logger.info("A page action was declined (%s, origin=%s)", title, origin)
             raise PageActionDeclined(f"{title}: declined")
+
+    def _ask_user(self, origin: str, title: str, message: str, *, server: str = "") -> bool:
+        page = f"The page of {origin}"
+        try:
+            return self._confirm(title, message.format(page=page, server=server))
+        except Exception:
+            logger.warning("The Desktop could not ask before a page action", exc_info=True)
+            return False
 
 
 def _shown(value: Any) -> str:
