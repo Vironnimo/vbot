@@ -270,8 +270,8 @@ def _edit_request(bot: Any, action: TelegramAction, payload: dict[str, Any]) -> 
 
 def _poll_request(bot: Any, action: TelegramAction) -> _Request:
     question, options, correct = action.question, action.options, action.correct_option_ids
-    if not question or not question.strip() or not 1 <= len(options) <= 12:
-        raise ChannelConfigError("A Telegram poll needs a question and 1 to 12 options")
+    if not question or not question.strip() or not 2 <= len(options) <= 12:
+        raise ChannelConfigError("A Telegram poll needs a question and 2 to 12 options")
     _check_text_length(question, 300, "Poll question")
     for option in options:
         if not option.strip():
