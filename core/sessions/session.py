@@ -171,6 +171,13 @@ class ChatSession:
             patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
+    async def start_prompt_epoch_async(self, epoch: PromptEpoch) -> None:
+        """Start a prompt epoch without a checkpoint; see ``SessionStore.start_prompt_epoch``."""
+        await self._store.write_async(
+            lambda: self._store.start_prompt_epoch(self.address, epoch),
+            patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
+        )
+
     def apply_edit(
         self,
         target_message_id: str,

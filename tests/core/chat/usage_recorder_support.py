@@ -12,9 +12,14 @@ class RecordingUsageRecorder:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
         self.input_estimates: list[tuple[str, int, int]] = []
+        self.cache_probes: list[Any] = []
+        self.cache_retention: dict[str, int] = {}
 
     def input_estimate_factor(self, model: str) -> float:
         return 1.0
+
+    def prompt_cache_retention_seconds(self, provider: str) -> int | None:
+        return self.cache_retention.get(provider)
 
     def record_input_estimate(self, model: str, *, measured: int, estimated: int) -> None:
         self.input_estimates.append((model, measured, estimated))
@@ -35,7 +40,10 @@ class RecordingUsageRecorder:
         status: str = "completed",
         failure: Any = None,
         input_estimate: tuple[str, int] | None = None,
+        cache_probe: Any = None,
     ) -> dict[str, Any]:
+        if cache_probe is not None:
+            self.cache_probes.append(cache_probe)
         row = next(call for call in self.calls if call["id"] == call_id)
         row["status"] = status
         row["failure_class"] = classify_failure(failure)[0] if status == "failed" else None

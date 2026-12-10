@@ -55,6 +55,13 @@ if TYPE_CHECKING:
     from core.chat._output_speed import OutputTimer
     from core.chat._request_builder import RequestBuilder
     from core.chat._run_state import ChatLoopDependencies, _ModelTarget, _RunExecutionContext
+    from core.usage import CacheProbe
+
+
+def _take_cache_probe(context: _RunExecutionContext, target: _ModelTarget) -> CacheProbe | None:
+    """The Run's pending cache probe, once, when this request went to its Provider."""
+    probe, context.cache_probe = context.cache_probe, None
+    return probe if probe is not None and probe.provider == target.provider_id else None
 
 
 class ModelStepBoundary:
@@ -279,6 +286,7 @@ class ModelStepBoundary:
                 input_estimate=request_estimate.calibration_sample
                 if context.context_usage.calibration is recorder
                 else None,
+                cache_probe=_take_cache_probe(context, target),
             )
             assistant_message = replace(assistant_message, usage=usage)
         return assistant_message

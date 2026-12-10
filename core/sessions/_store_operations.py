@@ -56,13 +56,23 @@ def commit_compaction(
     if not _store_history.cursor_is_current(connection, address, since):
         return None
     _store_mutations.append_messages(connection, address, [checkpoint], run_id=run_id)
+    start_prompt_epoch(connection, address, epoch)
+    delta = _store_history.message_rows_since(connection, address, since)
+    assert delta is not None
+    return _store_history.read_batch(delta)
+
+
+def start_prompt_epoch(
+    connection: sqlite3.Connection, address: SessionAddress, epoch: PromptEpoch
+) -> None:
+    """Replace the live Session's prompt pins and seen Skills with *epoch*'s.
+
+    History stays unchanged; the prompt-cache affinity id stays as well.
+    """
     session_key = int(_store_values._require_live(connection, address)["session_key"])
     _store_prompts.replace_pins(connection, session_key, epoch.pins)
     if epoch.seen_skills is not None:
         _store_prompts.replace_seen_skills(connection, session_key, epoch.seen_skills)
-    delta = _store_history.message_rows_since(connection, address, since)
-    assert delta is not None
-    return _store_history.read_batch(delta)
 
 
 def _edit_target(

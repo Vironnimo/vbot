@@ -885,6 +885,17 @@ class SessionStore:
             patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
+    def start_prompt_epoch(self, address: SessionAddress, epoch: PromptEpoch) -> None:
+        """Start a prompt epoch without a checkpoint: replace pins and seen Skills.
+
+        Soft compaction uses it (``compaction/soft-compaction.md``); history and
+        the prompt-cache affinity id stay unchanged.
+        """
+        self._execute_write(
+            lambda connection: _store_operations.start_prompt_epoch(connection, address, epoch),
+            patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
+        )
+
     def apply_edit(
         self,
         address: SessionAddress,

@@ -457,6 +457,7 @@ class AgenticProgression:
                     continuation_request_messages=messages_for_request,
                     request_estimate=request_estimate,
                     allow_continuation=True,
+                    allow_soft=True,
                 )
                 context.request_state = compacted_state
                 if context.compaction_attempts != attempts:

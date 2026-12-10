@@ -265,11 +265,17 @@ async def test_a_cancel_while_the_finished_stream_records_usage_keeps_started_ca
             status: str = "completed",
             failure: Any = None,
             input_estimate: tuple[str, int] | None = None,
+            cache_probe: Any = None,
         ) -> Any:
             recording.set()
             await release.wait()
             return await super().finish(
-                call_id, usage, status=status, failure=failure, input_estimate=input_estimate
+                call_id,
+                usage,
+                status=status,
+                failure=failure,
+                input_estimate=input_estimate,
+                cache_probe=cache_probe,
             )
 
     async def tool_turn() -> AsyncIterator[JsonObject]:

@@ -13,11 +13,8 @@ from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 PINNED_IMAGE_RETIREMENT_SLOT = "pinned_image_retirement"
 # Delivery evidence survives Compaction, which resets retirement but retains images.
 PINNED_IMAGE_DELIVERY_SLOT = "pinned_image_delivery"
-_IMAGE_BUDGET_NOTE = (
-    "[This image was supplied in an earlier Model request and has now been omitted "
-    "to make room for more images. Its file path remains available. "
-    "Read the file again if you need to inspect it.]"
-)
+_SEEN_NOTE = "This image was shown to you earlier and is now omitted."
+_READ_AGAIN = " Use read on the path below to view it again."
 _OMITTED_NOTE = "This image was omitted to fit the request."
 _READ_SEPARATELY = " Use read on the path below to view it separately."
 _TOO_LARGE_NOTE = (
@@ -40,7 +37,7 @@ class _Omission(StrEnum):
 
     def note(self, can_read_file: bool) -> str:
         if self is _Omission.DELIVERED:
-            return _IMAGE_BUDGET_NOTE
+            return f"[{_SEEN_NOTE}{_READ_AGAIN if can_read_file else ''}]"
         if self is _Omission.TOO_LARGE:
             return _TOO_LARGE_NOTE
         return f"[{_OMITTED_NOTE}{_READ_SEPARATELY if can_read_file else ''}]"
@@ -225,6 +222,26 @@ class RequestImageBudget:
             return None
         self._unsaved_delivery = False
         return {"images": [list(key) for key in sorted(self._delivered)]}
+
+    def delivered_images(self, messages: list[JsonObject]) -> list[tuple[_ImageKey, int]]:
+        """Delivered images of *messages* in request order, with their message index."""
+        return [
+            (image.key, image.message_index)
+            for image in _request_images(messages, self._digests)
+            if image.key is not None and image.key in self._delivered
+        ]
+
+    def is_retired(self, key: _ImageKey) -> bool:
+        return self._omissions.get(key) is _Omission.DELIVERED
+
+    def retire(self, keys: list[_ImageKey]) -> bool:
+        """Retire delivered images for this epoch; whether any was not retired yet."""
+        changed = False
+        for key in keys:
+            if key in self._delivered and key not in self._omissions:
+                self._omissions[key] = _Omission.DELIVERED
+                changed = self._unsaved = True
+        return changed
 
     def can_retire(self, messages: list[JsonObject]) -> bool:
         return bool(self._delivered) and any(

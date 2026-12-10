@@ -57,6 +57,8 @@ Compact Tool rows retain recorded result status and Command ids, separately from
 
 `commit_compaction(checkpoint, *, since, epoch: PromptEpoch)` appends a `compaction_checkpoint` only while `since` still names the newest entry (same generation, at or above the cursor floor, same `next_seq` and last entry id); otherwise it writes nothing and returns `None`. In the same transaction it replaces the named prompt pins (`epoch.pins`; `None` removes a slot), replaces the seen Skills when `epoch.seen_skills` is given, and leaves the prompt-cache affinity id unchanged; it decodes the delta after `since` as a `SessionReadBatch` before committing, so a decoding failure rolls back both writes.
 
+`start_prompt_epoch(epoch)` (`start_prompt_epoch_async` on `ChatSession`) replaces the same pins and seen Skills without a checkpoint and without a cursor check; soft compaction commits through it under the Session write lock (`compaction/soft-compaction.md`).
+
 ## Sub-Agent reply targets
 
 `append_many` and `apply_edit` with `subagent_reply_target="user" | "parent"` commit the selected recipient with the input, only for a linked Session. Every new entry and terminal Run summary snapshots the current target in `entries.subagent_reply_target`; ordinary Sessions leave it null. This internal Message field never enters Provider requests or public payloads. Migration `sessions.0003_subagent_reply_targets` maps the historical takeover timestamp to user replies once, preserving explicit targets (`subagents.md`).

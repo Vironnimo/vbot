@@ -197,6 +197,10 @@ class CompactionRunHost(Protocol):
 
     def resolve_context_window(self, agent: Any, target: Any) -> int | None: ...
 
+    async def soft_compact(
+        self, context: Any, target: Any, request_messages: list[JsonObject]
+    ) -> RequestState | None: ...
+
     def context_accounting(self, messages: list[ChatMessage]) -> RequestContextUsage: ...
 
 
@@ -422,8 +426,13 @@ class CompactionRunCoordinator:
         continue_same_run: bool = True,
         provider_overflow: bool = False,
         context_window: int | None = None,
+        allow_soft: bool = False,
     ) -> RequestState:
-        """Auto-compact when configured token thresholds are exceeded."""
+        """Auto-compact when configured token thresholds are exceeded.
+
+        With *allow_soft*, the Run's first request that needs no Compaction
+        gets a soft compaction instead when its prompt cache went cold.
+        """
         if context.request_state is None:
             raise AssertionError("Run request state must exist before Compaction")
         current_state = cast(RequestState, context.request_state)
@@ -441,7 +450,9 @@ class CompactionRunCoordinator:
             # A pending request comes from the user; otherwise a configured threshold fired.
             trigger, reason = ("manual", "requested") if forced else ("auto", settings.trigger)
             if not settings.auto and not forced:
-                return current_state
+                return await self._soft_compact(
+                    context, target, current_state, continuation_request_messages, allow_soft
+                )
             if settings.strategy == "continuation" and not allow_continuation:
                 if forced and not continue_same_run:
                     run.emit(COMPACTION_ABORTED_EVENT, {"reason": "run_finished"})
@@ -510,7 +521,9 @@ class CompactionRunCoordinator:
                 if not forced:
                     reason = limit_reason
             if not should_compact and not forced:
-                return current_state
+                return await self._soft_compact(
+                    context, target, current_state, current_request_messages, allow_soft
+                )
             # Only this Run appends through its snapshot, but out-of-band writers
             # (Notes, deliveries) may have advanced the Session; the delta brings the
             # snapshot current, and its cursor is what the checkpoint commit verifies.
@@ -825,6 +838,31 @@ class CompactionRunCoordinator:
                     name="compaction",
                     args={"run_id": run.id, "trigger": "auto"},
                 )
+
+    async def _soft_compact(
+        self,
+        context: Any,
+        target: Any,
+        current_state: RequestState,
+        request_messages: list[JsonObject] | None,
+        allow_soft: bool,
+    ) -> RequestState:
+        """Soft-compact at the Run's first request; any failure keeps the request."""
+        if not allow_soft or context.run.iteration_count != 0:
+            return current_state
+        try:
+            soft_state = await self._host.soft_compact(
+                context, target, request_messages or current_state.messages
+            )
+        except Exception:
+            _LOGGER.warning(
+                "Soft compaction failed; continuing without it (run=%s session=%s)",
+                context.run.id,
+                context.run.session_id,
+                exc_info=True,
+            )
+            return current_state
+        return soft_state if soft_state is not None else current_state
 
     @staticmethod
     def _report_auto_preparation_failure(run: Run, error: Exception) -> None:
