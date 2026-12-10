@@ -124,13 +124,20 @@ def register_telegram_tool(
         try:
             validate_telegram_arguments(arguments)
             configs = _channels(channel_service, context.agent_id, context.project_id)
-            if requested := arguments.get("channel_id"):
-                configs = [config for config in configs if config.id == requested]
             if not configs:
-                raise ToolContractError(
-                    "No matching Telegram Channel is enabled for you. Check your Channel "
-                    "settings or use action=list."
-                )
+                raise ToolContractError("You have no enabled Telegram Channel right now.")
+            if requested := arguments.get("channel_id"):
+                ids = [config.id for config in configs]
+                if requested not in ids and requested.casefold() == TELEGRAM_TOOL_NAME:
+                    # The platform's name where a Channel id belongs means no choice.
+                    del arguments["channel_id"]
+                elif requested not in ids:
+                    raise ToolContractError(
+                        f'"{requested}" is not one of your Telegram Channels. '
+                        f"Use one of: {', '.join(ids)}."
+                    )
+                else:
+                    configs = [config for config in configs if config.id == requested]
             if arguments["action"] == "list":
                 return await _list(configs, chat_sessions, context)
             config = _select(configs, arguments, context)
@@ -143,7 +150,8 @@ def register_telegram_tool(
                 max_attachment_size_bytes,
             )
         except (ToolContractError, ChannelConfigError) as error:
-            return tool_failure("invalid_arguments", str(error))
+            reason = str(error).strip().rstrip(".")
+            return tool_failure("invalid_arguments", f"Nothing was sent or changed. {reason}.")
         except ChannelError as error:
             return _failure(error)
 
@@ -153,7 +161,7 @@ def register_telegram_tool(
         TELEGRAM_TOOL_PARAMETERS,
         handler,
         parallel_safe=False,
-        summary="Send Telegram messages, media and polls, react, and manage your messages.",
+        summary="Send and manage Telegram messages.",
         family="sessions",
         constraints=(TOOL_CONSTRAINT_IDENTITY_AGENT,),
         open_input_schema=True,
@@ -396,11 +404,12 @@ def _failure(error: ChannelError, receipt: TelegramReceipt | None = None) -> Jso
         )
         return tool_failure(
             "delivery_unconfirmed",
-            f"{confirmed}{cause}. Do not repeat the action. Check the chat first to avoid "
-            "duplicates.",
+            f"{confirmed}{cause}. It may already be visible in the chat. Do not repeat the "
+            "action unless the user says it did not arrive.",
             retryable=False,
         )
     return tool_failure(
         "channel_error",
-        f"Telegram did not complete the action. {cause}. Check the target and the bot's access.",
+        f"Telegram did not complete the action, so nothing was sent or changed. {cause}. Check the "
+        "target and the bot's access.",
     )

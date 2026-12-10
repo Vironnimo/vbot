@@ -220,14 +220,20 @@ class ChannelStateStore:
                     )
         return reset
 
-    def clear_agent_routes(self, channel_id: str) -> None:
+    def clear_agent_routes(self, channel_id: str, keep_agent_ids: Sequence[str] = ()) -> None:
         """Discard Session pointers, buttons and sent-message routes on reassignment.
 
-        Platform access, receipts and the polling watermark still belong to the
-        same platform account and stay intact. Existing owed replies carry
-        their own original Agent and Session, independently of these routes.
+        Buttons and sent-message routes of *keep_agent_ids*, the Agents that still
+        reach the Channel after it, stay; legacy buttons without an origin Agent
+        followed the old main Agent and go. Platform access, receipts and the
+        polling watermark still belong to the same platform account and stay
+        intact. Existing owed replies carry their own original Agent and Session,
+        independently of these routes.
         """
         normalized_id = _normalize_channel_id(channel_id)
+        kept = tuple(sorted(set(keep_agent_ids)))
+        # Selects the Agents whose routes go: all of them, or all but the kept ones.
+        removed = f"NOT IN ({', '.join('?' * len(kept))})" if kept else "IS NOT NULL"
 
         def clear(connection: sqlite3.Connection) -> None:
             _registered_self_user_id(connection, normalized_id)
@@ -235,10 +241,14 @@ class ChannelStateStore:
                 "DELETE FROM channel_conversations WHERE channel_id = ?", (normalized_id,)
             )
             connection.execute(
-                "DELETE FROM channel_run_buttons WHERE channel_id = ?", (normalized_id,)
+                "DELETE FROM channel_run_buttons WHERE channel_id = ? "
+                f"AND (origin_agent_id IS NULL OR origin_agent_id {removed})",
+                (normalized_id, *kept),
             )
             connection.execute(
-                "DELETE FROM channel_telegram_outbound WHERE channel_id = ?", (normalized_id,)
+                "DELETE FROM channel_telegram_outbound "
+                f"WHERE channel_id = ? AND agent_id {removed}",
+                (normalized_id, *kept),
             )
 
         self._database.write(clear)

@@ -330,10 +330,25 @@ def test_current_message_is_scoped_to_its_bot_and_chat(tmp_path: Path) -> None:
     first, other = listed["channels"]
     assert (first["chat_id"], first["topic_id"], first["message_id"]) == ("-123", "73", 89)
     assert "message_id" not in other
-    for explicit in ({"channel_id": "tg-second", "chat_id": -123}, {"chat_id": 111}):
+    # list shows every chat anyway, so a chat_id changes nothing.
+    assert delivered(tool.call({"action": "list", "chat_id": -123}, reply_surface=surface)) == (
+        listed
+    )
+    for explicit in (
+        {"channel_id": "tg-second", "chat_id": -123},
+        {"chat_id": 111},
+        {"channel_id": "tg-third"},
+    ):
         refused(tool.call({"action": "react", "emoji": "👍", **explicit}, reply_surface=surface))
     tool.service.telegram_action.assert_not_awaited()
-    delivered(tool.call({"action": "react", "emoji": "👍"}, reply_surface=surface))
+    # The platform's name is no Channel choice; a message id needs no topic.
+    delivered(
+        tool.call(
+            {"action": "react", "emoji": "👍", "channel": "Telegram", "topic_id": 5},
+            reply_surface=surface,
+        )
+    )
+    assert tool.service.telegram_action.await_args.args[0] == "tg-main"
     assert tool.service.telegram_action.await_args.args[1] == TelegramAction(
         action="react", chat_id=-123, message_id=89, emoji="👍"
     )
@@ -396,6 +411,7 @@ def test_profile_and_execution_use_the_same_identity_and_chat_grants(tmp_path: P
         {"action": "unpin"},
         {"action": "list", "file_paths": ["report.pdf"]},
         {"action": "send", "text": "x", "dryRun": True},
+        {"action": "poll", "question": "Which?", "options": ["Only"]},
     ],
 )
 def test_ambiguous_actions_have_no_effect(tmp_path: Path, args: dict[str, Any]) -> None:

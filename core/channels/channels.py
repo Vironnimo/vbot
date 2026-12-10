@@ -8,6 +8,7 @@ import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -957,7 +958,14 @@ class ChannelService:
             telegram_agent_identity=(
                 self._telegram_agent_identity if config.platform == "telegram" else None
             ),
+            current_engine=partial(self._current_engine, config.id),
         )
+
+    def _current_engine(self, channel_id: str) -> ChannelConversationEngine | None:
+        try:
+            return self._connections.active_engine(channel_id)
+        except ChannelNotFoundError:
+            return None
 
     def _telegram_agent_identity(self, agent_id: str) -> str | None:
         agent = self._agent_store.find(agent_id)
@@ -1225,7 +1233,11 @@ class ChannelService:
                 ):
                     _LOGGER.info("Channel state reset for a new platform (channel=%s)", channel_id)
                 if agent_changed:
-                    await self._state.database.run_async(self._state.clear_agent_routes, channel_id)
+                    await self._state.database.run_async(
+                        self._state.clear_agent_routes,
+                        channel_id,
+                        (updated.agent_id, *updated.telegram_grants),
+                    )
                     # A drained Telegram handler may have migrated its chat id
                     # after persistence. The replacement needs that allowlist.
                     updated = await self.get_channel(channel_id)

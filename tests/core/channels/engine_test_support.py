@@ -421,6 +421,7 @@ def make_channel_engine(
     access_registry: ChannelAccessRegistry | None = None,
     tool_catalog: Callable[[], Sequence[Any]] = tuple,
     telegram_agent_identity: Callable[[str], str | None] | None = None,
+    current_engine: Callable[[], ChannelConversationEngine | None] | None = None,
 ) -> ChannelConversationEngine:
     """Build a Channel's engine on the data directory's Channel state, as the service does."""
     state = channel_state(data_dir, config.id)
@@ -438,6 +439,7 @@ def make_channel_engine(
         telegram_agent_identity=telegram_agent_identity,
         access_registry=access_registry
         or cast(ChannelAccessRegistry, MemoryChannelAccessRegistry([])),
+        current_engine=current_engine,
     )
 
 

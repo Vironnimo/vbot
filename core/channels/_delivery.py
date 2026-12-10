@@ -457,7 +457,11 @@ async def _relay(
     saved = await service.get_channel(channel_id)
     engine = service._connections.active_engine(channel_id)
     for config in (saved, engine.config):
-        if config.agent_id != run.agent_id:
+        # An additional Telegram Agent reaches the chats granted to it, like its Tool.
+        granted = run.project_id is None and reply_plan.platform_target in telegram_chats_for(
+            config, run.agent_id
+        )
+        if config.agent_id != run.agent_id and not granted:
             raise ChannelConfigError(
                 f"Channel {channel_id} belongs to Agent {config.agent_id}, not {run.agent_id}"
             )

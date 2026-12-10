@@ -136,6 +136,11 @@ async def test_replies_follow_the_origin_across_tool_posts_and_automatic_answers
             == origin
         )
         assert not sessions.exists(SessionAddress(None, "assistant", f"ch-tg-assistant-{chat_id}"))
+        # The origin stays a WebUI Session; only its reply target follows the chat.
+        metadata = sessions.get_metadata(SessionAddress(None, "research", session_id))
+        assert "source_channel_id" not in metadata
+        assert "platform_conv_id" not in metadata
+        assert metadata["last_reply_target"]["platform_target"] == str(chat_id)
     finally:
         await adapter.stop()
 

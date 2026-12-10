@@ -371,8 +371,14 @@ class ChannelSessionRouting:
             )
 
         if route.generation_id is not None:
+            # An exact origin (the Session that sent the replied-to message, from the
+            # WebUI or another Channel's conversation) keeps what it is; only its
+            # reply target follows this chat, for its later answers and Tools.
+            def retarget(metadata: dict[str, Any]) -> None:
+                metadata["last_reply_target"] = last_reply_target
+
             self._chat_sessions.mutate_metadata(
-                address, update, expected_generation_id=route.generation_id
+                address, retarget, expected_generation_id=route.generation_id
             )
         else:
             self._chat_sessions.ensure_metadata(address, update, create_missing=create_missing)

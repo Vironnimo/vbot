@@ -540,6 +540,44 @@ def test_run_button_claims_are_atomic_and_consumed_rows_block_replays(
         reopened.close()
 
 
+@pytest.mark.asyncio
+async def test_upgrade_lets_telegram_members_keep_sending_through_the_telegram_tool(
+    tmp_path: Path,
+) -> None:
+    write_bootstrap_marker(tmp_path)
+    spec = schema_module.channel_database_spec(tmp_path / "channels.db")
+    old_spec = replace(
+        spec,
+        migrations=tuple(
+            migration
+            for migration in spec.migrations
+            if migration.name != "channels.0004_telegram_member_tools"
+        ),
+    )
+    old = ChannelStateStore(open_database(old_spec))
+    try:
+        for channel_id, platform in (("tg", "telegram"), ("dc", "discord")):
+            old.reset(channel_id, platform)
+            await old.set_member_tools(
+                channel_id, {"mode": "selected", "allowed": ["channel_send", "read"]}, "-100"
+            )
+        await old.set_member_tools("tg", {"mode": "selected", "allowed": ["read"]})
+    finally:
+        old.close()
+
+    current = _open(tmp_path)
+    try:
+        assert current.member_tools_for("tg", "-100").allowed == (
+            "channel_send",
+            "read",
+            "telegram",
+        )
+        assert current.member_tools_for("tg", "").allowed == ("read",)
+        assert current.member_tools_for("dc", "-100").allowed == ("channel_send", "read")
+    finally:
+        current.close()
+
+
 def test_run_button_origin_uses_the_verified_bot_and_survives_an_additive_upgrade(
     tmp_path: Path,
 ) -> None:

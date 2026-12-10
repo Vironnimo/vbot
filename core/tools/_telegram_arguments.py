@@ -18,9 +18,8 @@ from core.tools.tools import JsonObject
 TELEGRAM_TOOL_NAME = "telegram"
 TELEGRAM_TOOL_DESCRIPTION = (
     "Send and manage Telegram messages, polls and forum topics. "
-    "Normal replies are delivered automatically. Use list to see your Channels, "
-    "chats and current message ID. Direct replies and run button taps return to "
-    "the sending Identity Session."
+    "Your normal reply is delivered automatically. When someone replies to a message "
+    "you sent or taps its run button, the input comes back to this Session."
 )
 _STRING = {"type": "string", "minLength": 1}
 _ID = {"type": "integer", "minimum": 1}
@@ -54,7 +53,11 @@ TELEGRAM_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
     "required": ["action"],
     "properties": {
-        "action": {"type": "string", "enum": ["list", *get_args(TelegramActionName.__value__)]},
+        "action": {
+            "type": "string",
+            "enum": ["list", *get_args(TelegramActionName.__value__)],
+            "description": "list shows your Telegram Channels, chats and the current message ID.",
+        },
         "channel_id": {
             **_STRING,
             "description": "Defaults to the current Telegram Channel or your only one.",
@@ -77,7 +80,7 @@ TELEGRAM_TOOL_PARAMETERS: JsonObject = {
             **_ID,
             "description": (
                 "Message to act on. Only react defaults to the incoming message. Edit and "
-                "delete only your own tracked messages."
+                "delete work only on messages you sent."
             ),
         },
         "text": {
@@ -129,9 +132,9 @@ TELEGRAM_TOOL_PARAMETERS: JsonObject = {
             "minItems": 1,
             "items": {"type": "array", "minItems": 1, "items": _BUTTON},
             "description": (
-                "Telegram button rows. Use 'run:<payload>' to wake you with the tapped "
-                "action. Other prefixes require a registered interaction handler. With an "
-                "album, supply separate text for the buttons."
+                "Telegram button rows. A tap on a 'run:<payload>' button wakes you with the "
+                "payload. Other prefixes work only for an Extension that handles them. With "
+                "an album, supply separate text for the buttons."
             ),
         },
         "checklist": {
@@ -165,7 +168,7 @@ TELEGRAM_TOOL_PARAMETERS: JsonObject = {
         "question": {**_STRING, "maxLength": 300},
         "options": {
             "type": "array",
-            "minItems": 1,
+            "minItems": 2,
             "maxItems": 12,
             "items": {**_STRING, "maxLength": 100},
             "description": "Poll answers in display order.",
@@ -295,8 +298,19 @@ def normalize_telegram_arguments(arguments: Any) -> Any:
     return call
 
 
+# Fields an action has no use for but whose presence cannot change its effect: list
+# shows every chat, and a message id names one message across the chat's topics.
+_IGNORED = {
+    "list": {"chat_id", "topic_id"},
+    **{action: {"topic_id"} for action in ("edit", "delete", "react", "pin", "unpin")},
+}
+
+
 def validate_telegram_arguments(call: JsonObject) -> None:
+    """Check one normalized call; drop fields that cannot change what the action does."""
     action = call["action"]
+    for key in _IGNORED.get(action, ()):
+        call.pop(key, None)
     fields = set(call) - {"action", "channel_id"}
     if action != "list":
         fields.discard("chat_id")

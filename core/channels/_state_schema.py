@@ -308,6 +308,17 @@ def _reserve_existing_whatsapp_routes(connection: sqlite3.Connection) -> None:
     )
 
 
+def _allow_telegram_with_channel_send(connection: sqlite3.Connection) -> None:
+    # Telegram sending moved from channel_send to the telegram Tool: a group
+    # ceiling that let members trigger channel_send keeps allowing the sending.
+    connection.execute(
+        "INSERT OR IGNORE INTO channel_member_tools (channel_id, access_scope_id, tool_name) "
+        "SELECT t.channel_id, t.access_scope_id, 'telegram' FROM channel_member_tools AS t "
+        "JOIN channels AS c ON c.channel_id = t.channel_id "
+        "WHERE c.platform = 'telegram' AND t.tool_name = 'channel_send'"
+    )
+
+
 def channel_database_spec(path: Path) -> DatabaseSpec:
     """Declare the canonical Channel state database at ``path`` (``<data-dir>/channels.db``)."""
     return DatabaseSpec(
@@ -327,6 +338,9 @@ def channel_database_spec(path: Path) -> DatabaseSpec:
             # Old readers would send a shared Channel's Run button to the owner
             # even when the binding captures another Agent or Session incarnation.
             Migration("channels.0003_telegram_outbound_routes", breaks_older=True),
+            Migration(
+                "channels.0004_telegram_member_tools", apply=_allow_telegram_with_channel_send
+            ),
         ),
         snapshot_facts=_SNAPSHOT_FACTS,
     )
