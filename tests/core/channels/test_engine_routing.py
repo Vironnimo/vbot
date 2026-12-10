@@ -8,22 +8,34 @@ import logging
 import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 
+from core.automation import TriggerService
 from core.channels._conversation_routing import ChannelSessionRouting
 from core.channels.adapter import RouteFacts
 from core.database import DatabaseUnavailableError
 from core.sessions import ChatSessionManager, SessionAddress
+from tests.core.chat.chat_loop_support import (
+    BlockingStubAdapter,
+    StubAgent,
+    StubRuntime,
+    build_chat_loop,
+)
 
 from .engine_test_support import (
+    QUEUE_DRAIN_TIMEOUT_SECONDS,
     SESSION_ID,
+    FakeTransport,
     HeldRuns,
+    MemoryChannelAccessRegistry,
     channel_state,
     command_outcome,
+    connect,
     drain,
+    make_channel_engine,
     make_command_dispatcher,
     make_completed_run,
     make_config,
@@ -72,6 +84,96 @@ async def test_the_dm_scope_derives_the_routed_session(
         await engine.stop()
 
     assert route == RouteFacts(agent_id="assistant", session_id=expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalidated", ["grant", "generation", "group-role", "agent-identity"])
+async def test_queued_telegram_reply_rechecks_the_exact_origin(
+    tmp_path: Path, invalidated: str
+) -> None:
+    held = HeldRuns()
+    access = MemoryChannelAccessRegistry(["50"])
+    identity = "original"
+    engine, sessions, trigger, _transport = make_engine(
+        tmp_path,
+        trigger_run=held.trigger,
+        access_registry=access,
+        telegram_agent_identity=lambda _agent_id: identity,
+    )
+    agent_id = "research"
+    user_session = sessions.create(agent_id, session_id="webui")
+    conversation = make_conversation(kind="group" if invalidated == "group-role" else "direct")
+    engine.config.telegram_grants[agent_id] = [conversation.chat_id]
+    route = RouteFacts(agent_id, user_session.id, user_session.generation_id, identity)
+    ordinary_route = await engine.ensure_channel_session(conversation)
+    reply = replace(conversation, reply_origin=route, is_reply_to_bot=True)
+
+    try:
+        assert await engine.handle_inbound_text(replace(conversation, mentioned_bot=True), "first")
+        await held.wait_started(ordinary_route.session_id)
+        assert await engine.handle_inbound_text(reply, "reply")
+        if invalidated == "grant":
+            engine.config.telegram_grants.clear()
+        elif invalidated == "generation":
+            sessions.delete(SessionAddress(None, agent_id, user_session.id))
+            sessions.create(agent_id, session_id=user_session.id)
+        elif invalidated == "agent-identity":
+            identity = "replacement"
+        else:
+            access.admin_user_ids.clear()
+        held.release()
+        await drain(engine, conversation.chat_id)
+        trigger.assert_awaited_once()
+        assert trigger.await_args is not None
+        assert trigger.await_args.args[0] == "assistant"
+    finally:
+        held.release()
+        await engine.stop()
+
+
+@pytest.mark.asyncio
+async def test_telegram_reply_revalidates_after_waiting_in_the_busy_session_queue(
+    tmp_path: Path,
+) -> None:
+    agent_id = "research"
+    provider = BlockingStubAdapter()
+    runtime = StubRuntime(
+        data_dir=tmp_path,
+        agent=StubAgent(id=agent_id, model="openai/gpt-5.2", allowed_tools=[]),
+        adapter=provider,
+    )
+    sessions = runtime.chat_sessions
+    session = sessions.create(agent_id, session_id="webui")
+    runs = runtime.chat_runs
+    trigger = TriggerService(build_chat_loop(runtime), runs, cast(Any, runtime))
+    config = make_config()
+    config.telegram_grants[agent_id] = ["12345"]
+    engine = make_channel_engine(tmp_path, config, trigger, sessions)
+    connect(engine, FakeTransport())
+    queued = asyncio.Event()
+    unsubscribe = runs.add_queue_changed_callback(lambda _address: queued.set())
+    active = await trigger.trigger_run(agent_id, "first", session.id)
+
+    try:
+        await asyncio.wait_for(provider.request_started.wait(), QUEUE_DRAIN_TIMEOUT_SECONDS)
+        reply = replace(
+            make_conversation(is_reply_to_bot=True),
+            reply_origin=RouteFacts(agent_id, session.id, session.generation_id),
+        )
+        assert await engine.handle_inbound_text(reply, "only while authorized")
+        await asyncio.wait_for(queued.wait(), QUEUE_DRAIN_TIMEOUT_SECONDS)
+        assert len(runs.list_queued(agent_id, session.id, project_id=None)) == 1
+        config.telegram_grants.clear()
+        provider.release.set()
+        await active.wait()
+        await drain(engine, reply.chat_id)
+        assert len(provider.requests) == 1
+        assert not runs.list_queued(agent_id, session.id, project_id=None)
+    finally:
+        unsubscribe()
+        provider.release.set()
+        await engine.stop()
+        await runs.aclose()
 
 
 @pytest.mark.asyncio

@@ -20,7 +20,8 @@ Repository Profile Skill preloads reuse the existing `skill_content` wrapper and
 
 | Text | Reason |
 |---|---|
-| `In a messenger Channel, send the PDF with channel_send in file_paths when available.` | Sends the file to the messenger through its supported Tool when the Agent has it. |
+| `In a Telegram Channel, use telegram with action: send and file_paths when available.` | Uses the Telegram send action for file delivery. |
+| `In Slack, Mattermost, Discord, or WhatsApp, use channel_send with the current channel_id and file_paths when available.` | Selects the current Channel explicitly even when the Agent also owns a Telegram Channel. |
 | `For email delivery, use the himalaya Skill when available.` | Routes attachment delivery through granted mailbox access instead of a messenger send or an ordinary text reply. |
 | `If delivery is unavailable, tell the user to open this Session in the web chat to get the file.` | Gives the user a way to retrieve the output when the reply surface cannot carry it. |
 | `In WebUI/Desktop or the TUI, write file:<absolute path of the PDF> in your reply.` | Uses the marker where the Accessor turns it into a download. |

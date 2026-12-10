@@ -30,6 +30,7 @@ from core.utils.timestamps import (
 from .engine_test_support import (
     CHANNEL_REPLY_SURFACE,
     SESSION_ID,
+    MemoryChannelAccessRegistry,
     channel_state,
     drain,
     make_completed_run,
@@ -64,6 +65,9 @@ def _bound_tap(
     binding_id: str,
     origin_session_id: str,
     *leading_rows: tuple[InteractionButton, ...],
+    origin_agent_id: str | None = None,
+    origin_generation_id: str | None = None,
+    origin_agent_identity: str | None = None,
 ) -> InteractionEvent:
     """Save one origin-bound Run button and return the tap on it."""
     storage.save_run_button_binding(
@@ -75,6 +79,9 @@ def _bound_tap(
             origin_session_id=origin_session_id,
             original_button_data=("run:done",),
             created_at=utc_now_timestamp(),
+            origin_agent_id=origin_agent_id,
+            origin_generation_id=origin_generation_id,
+            origin_agent_identity=origin_agent_identity,
         ),
     )
     data = bound_run_callback_data(binding_id, 0)
@@ -87,6 +94,107 @@ def _claim_status(storage: ChannelStateStore, binding_id: str) -> str:
     return storage.claim_run_button_binding(
         "tg-assistant", binding_id, platform_target="12345", thread_id=None
     ).status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["original", "replacement"])
+async def test_additional_agent_tap_targets_only_its_bound_session(
+    tmp_path: Path, identity: str
+) -> None:
+    storage = channel_state(tmp_path)
+    trigger = AsyncMock(return_value=make_completed_run(output_text="accepted"))
+    engine, sessions, _, _ = make_engine(
+        tmp_path,
+        trigger_run=trigger,
+        run_button_binding_registry=storage,
+        telegram_agent_identity=lambda _agent_id: identity,
+    )
+    engine.config.telegram_grants["research"] = ["12345"]
+    session = sessions.create("research", session_id="research-webui")
+    event = _bound_tap(
+        storage,
+        "research-button",
+        session.id,
+        origin_agent_id="research",
+        origin_generation_id=session.generation_id,
+        origin_agent_identity="original",
+    )
+    conversation = make_conversation(message_id="777")
+
+    try:
+        if identity == "replacement":
+            assert await engine.trigger_interaction_reply(conversation, event) == "unavailable"
+            trigger.assert_not_awaited()
+            assert storage.active_session_id("tg-assistant", SESSION_ID) is None
+            return
+        assert await engine.trigger_interaction_reply(conversation, event) == "enqueued"
+        await drain(engine, 12345)
+        assert await engine.trigger_interaction_reply(conversation, event) == "already_handled"
+        trigger.assert_awaited_once()
+        call = trigger.await_args
+        assert call is not None
+        assert (call.args[0], call.args[2]) == ("research", session.id)
+        assert call.kwargs["expected_session_generation_id"] == session.generation_id
+        assert storage.active_session_id("tg-assistant", SESSION_ID) is None
+        assert not sessions.exists(_ANCHOR)
+    finally:
+        await engine.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["role-before-queue", "role-at-start", "navigation", None])
+async def test_main_group_tap_points_only_after_authorized_run_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str | None
+) -> None:
+    storage = channel_state(tmp_path)
+    access = MemoryChannelAccessRegistry(["50"])
+    anchor = "ch-tg-assistant-12345"
+    origin_session_id = "private-session"
+    run = make_completed_run(output_text="done", session_id=origin_session_id)
+    run._mark_admitted()
+
+    async def trigger(*_args: Any, **kwargs: Any) -> Any:
+        assert storage.active_session_id("tg-assistant", anchor) == "prior"
+        if change == "role-at-start":
+            access.admin_user_ids.clear()
+        if change == "navigation":
+            storage.point_conversation("tg-assistant", anchor, "group", "later")
+        kwargs["start_guard"]()
+        return run
+
+    engine, sessions, trigger_mock, _ = make_engine(
+        tmp_path,
+        trigger_run=AsyncMock(side_effect=trigger),
+        access_registry=access,
+        run_button_binding_registry=storage,
+    )
+    storage.point_conversation("tg-assistant", anchor, "group", "prior")
+    sessions.create("assistant", session_id="prior")
+    sessions.create("assistant", session_id=origin_session_id)
+    event = _bound_tap(storage, "group-binding", origin_session_id)
+    conversation = make_conversation(kind="group", message_id="777")
+    if change == "role-before-queue":
+        live_origin = engine._routing.live_origin
+
+        async def revoke_during_lookup(route: Any) -> Any:
+            resolved = await live_origin(route)
+            access.admin_user_ids.clear()
+            return resolved
+
+        monkeypatch.setattr(engine._routing, "live_origin", revoke_during_lookup)
+
+    try:
+        outcome = await engine.trigger_interaction_reply(conversation, event)
+        await drain(engine, conversation.chat_id)
+        assert outcome == ("denied" if change == "role-before-queue" else "enqueued")
+        expected_pointer = "prior" if change else origin_session_id
+        if change == "navigation":
+            expected_pointer = "later"
+        assert storage.active_session_id("tg-assistant", anchor) == expected_pointer
+        if change == "role-before-queue":
+            trigger_mock.assert_not_awaited()
+    finally:
+        await engine.stop()
 
 
 @pytest.mark.asyncio
@@ -470,7 +578,7 @@ async def test_aborted_bound_tap_restores_unadmitted_state(
     owner, name = {
         "claim": (storage, "claim_run_button_binding"),
         "pointer": (engine._routing, "_point_conversation_at_session"),
-        "lookup_failure": (sessions, "exists"),
+        "lookup_failure": (sessions, "get"),
     }[stage]
     original = getattr(owner, name)
 

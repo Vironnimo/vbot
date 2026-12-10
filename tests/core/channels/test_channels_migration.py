@@ -42,6 +42,7 @@ async def test_chat_id_migration_swaps_the_allowlist_entry_and_moves_group_acces
     caplog.set_level(logging.DEBUG)
     storage = ChannelStorage(tmp_path)
     config = make_config(enabled=False, allowed_chat_ids=allowed)
+    config.telegram_grants = {"helper": ["-500"]} if "-500" in allowed else {}
     storage.save(config)
     service = make_service(tmp_path)
     try:
@@ -60,6 +61,9 @@ async def test_chat_id_migration_swaps_the_allowlist_entry_and_moves_group_acces
         await asyncio.to_thread(service.record_chat_id_migration, config.id, "-500", "-100500")
 
         assert storage.get(config.id).allowed_chat_ids == migrated
+        assert storage.get(config.id).telegram_grants == (
+            {"helper": ["-100500"]} if "-500" in allowed else {}
+        )
         # Already admitted work using the old id follows the migrated role.
         assert service._state.role_for(config.id, "-500", "owner") == "admin"
         assert service._state.role_for(config.id, "-100500", "owner") == "admin"

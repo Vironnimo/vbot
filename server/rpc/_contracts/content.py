@@ -295,7 +295,9 @@ _CHANNEL_CREATE["allOf"] = [
         },
     },
 ]
-_CHANNEL_ENABLE_PRECONDITION = boolean("Enable only if the Channel has no mailbox grant.")
+_CHANNEL_ACCESS_PRECONDITION = boolean(
+    "Apply only if the change requires no Channel access review."
+)
 _CHANNEL_UPDATE = params(
     {
         **_CHANNEL_FIELDS,
@@ -303,7 +305,7 @@ _CHANNEL_UPDATE = params(
             **string("Opaque basis from channel.list for an explicit mailbox grant."),
             "pattern": "^[0-9a-f]{64}$",
         },
-        "require_no_mailbox_access": _CHANNEL_ENABLE_PRECONDITION,
+        "require_no_mailbox_access": _CHANNEL_ACCESS_PRECONDITION,
     },
     ("id",),
 )
@@ -326,7 +328,13 @@ _CHANNEL_UPDATE["allOf"] = [
             "required": ["require_no_mailbox_access"],
             "properties": {"require_no_mailbox_access": {"const": True}},
         },
-        "then": {"required": ["enabled"], "properties": {"enabled": {"const": True}}},
+        "then": {
+            "anyOf": [
+                {"required": ["enabled"], "properties": {"enabled": {"const": True}}},
+                {"required": ["agent_id"]},
+                {"required": ["token_env_var"]},
+            ],
+        },
     },
 ]
 _ARCHIVE_FILTERS = {
@@ -621,7 +629,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "channel.enable",
         "execute",
-        params({"id": _ID, "require_no_mailbox_access": _CHANNEL_ENABLE_PRECONDITION}, ("id",)),
+        params({"id": _ID, "require_no_mailbox_access": _CHANNEL_ACCESS_PRECONDITION}, ("id",)),
         ("channels",),
         "Enable and start a Channel through canonical adapter supervision.",
     ),
@@ -796,6 +804,11 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
     ),
     "automation.create": _JOB_PERMISSIONS,
     "automation.update": _JOB_PERMISSIONS,
+    "channel.create": {"telegram_grants": "Telegram chat grants are managed by the operator."},
+    "channel.update": {
+        "telegram_grants": "Telegram chat grants are managed by the operator.",
+        "telegram_grants_basis": "Reviews the Channel configuration shown to the operator.",
+    },
     "archive.purge": {
         "confirmation_token": "Confirms the matching set shown in the operator's archive dialog.",
     },

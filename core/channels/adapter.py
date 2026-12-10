@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from types import EllipsisType
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from core.channels.config import ChannelError
@@ -44,6 +45,10 @@ class RunButtonBinding:
     original_button_data: tuple[str, ...]
     created_at: str
     consumed: bool = False
+    origin_agent_id: str | None = None
+    origin_generation_id: str | None = None
+    bot_id: int | None = None
+    origin_agent_identity: str | None = None
 
 
 RunButtonClaimStatus = Literal["claimed", "consumed", "missing", "target_mismatch"]
@@ -71,6 +76,7 @@ class RunButtonBindingRegistry(Protocol):
         platform_target: str,
         thread_id: str | None,
         delivery_key: str | None = None,
+        bot_id: int | None = None,
     ) -> RunButtonClaim: ...
 
     def restore_run_button_binding(self, channel_id: str, binding_id: str) -> bool: ...
@@ -100,6 +106,24 @@ class UpdateOffsetStore(Protocol):
     def telegram_inbox(self, channel_id: str, bot_id: int, owner: str) -> TelegramInbox: ...
 
     def load_update_offset(self, channel_id: str, bot_id: int) -> int: ...
+
+    def telegram_message_origin(
+        self, channel_id: str, bot_id: int, chat_id: str, message_id: int, *, thread_id: str | None
+    ) -> RouteFacts | None: ...
+
+    def record_telegram_messages(
+        self,
+        channel_id: str,
+        bot_id: int,
+        chat_id: str,
+        thread_id: str | None,
+        message_ids: tuple[int, ...],
+        origin: RouteFacts,
+    ) -> None: ...
+
+    async def run_async[Result](
+        self, function: Callable[..., Result], *arguments: Any, **keyword_arguments: Any
+    ) -> Result: ...
 
 
 class ChannelAccessRegistry(Protocol):
@@ -158,6 +182,8 @@ class ConversationPointerStore(Protocol):
         conversation_id: str,
         conversation_kind: str,
         session_id: str,
+        *,
+        expected_previous: str | None | EllipsisType = ...,
     ) -> str | None: ...
 
     def restore_conversation_pointer(
@@ -295,6 +321,9 @@ class ConversationFacts:
     # Addressing facts supplied by the adapter; the engine owns the gating decision.
     mentioned_bot: bool = False
     is_reply_to_bot: bool = False
+    # Telegram supplies this only from a verified bot and matched chat/topic/message.
+    reply_origin: RouteFacts | None = None
+    telegram_bot_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -380,6 +409,8 @@ class RouteFacts:
 
     agent_id: str
     session_id: str
+    generation_id: str | None = None
+    agent_identity: str | None = None
 
 
 @dataclass(frozen=True)

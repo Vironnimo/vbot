@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +29,6 @@ from core.tools.call_syntax import (
 from core.tools.contracts import (
     ToolContract,
     ToolContractError,
-    compile_tool_contract,
     decode_json_argument,
 )
 
@@ -46,10 +44,14 @@ UNADVERTISED_PARAMETERS: dict[str, Any] = {
 REFUSAL_PREFIX = "channel_send was not run: "
 
 _CALL_ORDER = (
+    "action",
     "channel_id",
     "platform_target",
+    "chat_id",
     "thread_id",
+    "topic_id",
     "message",
+    "text",
     "file_paths",
     "buttons",
     "checklist",
@@ -168,46 +170,20 @@ def normalize_channel_send_arguments(contract: ToolContract, arguments: Any) -> 
             "a message or files to a chat. To send, leave action out."
         )
     _read_media_tokens(normalized)
-    buttons = normalized.get("buttons")
-    if isinstance(buttons, list):
-        normalized["buttons"] = [
-            [
-                normalize_call_arguments(
-                    _button_contract(),
-                    button,
-                    field_aliases=SpellingAliases({"label": ("text",), "data": ("callback_data",)}),
-                )
-                for button in row
-            ]
-            if isinstance(row, list)
-            else row
-            for row in buttons
-        ]
     return normalized
 
 
-@cache
-def _button_contract() -> ToolContract:
-    return compile_tool_contract(
-        name="channel_send",
-        input_schema={
-            "type": "object",
-            "properties": {"label": {"type": "string"}, "data": {"type": "string"}},
-        },
-        require_closed_input=False,
-    )
-
-
 def render_call(arguments: Mapping[str, Any], **overrides: Any) -> str:
-    """Render a canonical ``channel_send`` call as compact JSON; None removes a field."""
+    """Render a canonical Channel send as compact JSON; None removes a field."""
     call = {**arguments, **overrides}
     ordered: dict[str, Any] = {}
     for name in _CALL_ORDER:
         if call.get(name) is not None:
             ordered[name] = call[name]
-    message = ordered.get("message")
-    if isinstance(message, str) and len(message) > _LONG_TEXT:
-        ordered["message"] = _STAND_INS["message"]
+    for name in ("message", "text"):
+        message = ordered.get(name)
+        if isinstance(message, str) and len(message) > _LONG_TEXT:
+            ordered[name] = _STAND_INS["message"]
     for name in ("buttons", "checklist"):
         if name in ordered and not isinstance(ordered[name], str):
             ordered[name] = _STAND_INS[name]
@@ -230,8 +206,9 @@ def _action_word(value: Any) -> Any:
     return _ACTION_WORDS.get(value, value)
 
 
-def _file_list(value: Any) -> Any:
+def _file_list(value: Any, *, tool_name: str = "channel_send") -> Any:
     """One path, a path object (``{"media": ...}``) or a list of either becomes a list."""
+    text_field = "text" if tool_name == "telegram" else "message"
     if isinstance(value, str) and value.lstrip().startswith("["):
         try:
             decoded = decode_json_argument(value, {"type": "array"})
@@ -254,7 +231,7 @@ def _file_list(value: Any) -> Any:
             for key, other in fields[1:]:
                 if other != path:
                     raise ToolContractError(
-                        f"{REFUSAL_PREFIX}file_paths[{index}] gives different paths in "
+                        f"{tool_name} was not run: file_paths[{index}] gives different paths in "
                         f"{first_key} and {key}. Nothing was sent. Supply only the intended "
                         "local path."
                     )
@@ -273,9 +250,9 @@ def _file_list(value: Any) -> Any:
             ]
             if unsupported:
                 raise ToolContractError(
-                    f"{REFUSAL_PREFIX}file_paths[{index}] has unsupported field(s): "
+                    f"{tool_name} was not run: file_paths[{index}] has unsupported field(s): "
                     f"{', '.join(unsupported)}. Nothing was sent. Use local file paths; put "
-                    "accompanying text in message and rename a local copy to choose its "
+                    f"accompanying text in {text_field} and rename a local copy to choose its "
                     "sent filename."
                 )
             paths.append(path)
@@ -284,9 +261,10 @@ def _file_list(value: Any) -> Any:
     return paths
 
 
-def _read_media_tokens(arguments: dict[str, Any]) -> None:
+def _read_media_tokens(arguments: dict[str, Any], *, tool_name: str = "channel_send") -> None:
     """Read standalone, unquoted ``MEDIA:<path>`` lines without rewriting other text."""
-    message = arguments.get("message")
+    text_field = "text" if tool_name == "telegram" else "message"
+    message = arguments.get(text_field)
     if not isinstance(message, str) or "MEDIA:" not in message:
         return
     found: list[str] = []
@@ -307,9 +285,9 @@ def _read_media_tokens(arguments: dict[str, Any]) -> None:
         if match is None:
             if fence is None and text.startswith("MEDIA:"):
                 raise ToolContractError(
-                    f"{REFUSAL_PREFIX}Nothing was sent. The standalone MEDIA: line is not "
+                    f"{tool_name} was not run: Nothing was sent. The standalone MEDIA: line is not "
                     "a readable file marker. Put its exact local path in file_paths and "
-                    "remove that line from message; keep any accompanying text."
+                    f"remove that line from {text_field} and keep any accompanying text."
                 )
             kept.append(line)
         else:
@@ -325,28 +303,32 @@ def _read_media_tokens(arguments: dict[str, Any]) -> None:
             paths.append(path)
     arguments["file_paths"] = paths
     if rest.strip():
-        arguments["message"] = rest
+        arguments[text_field] = rest
     else:
-        del arguments["message"]
+        del arguments[text_field]
 
 
-def stand_in_message_refusal(call: Mapping[str, Any]) -> str | None:
+def stand_in_message_refusal(
+    call: Mapping[str, Any], *, tool_name: str = "channel_send"
+) -> str | None:
     """The refusal for a message that is a stand-in such as ``<text to send>``, else None.
 
     ``call`` is the canonical call with its Channel and chat resolved, so the
     files-only alternative reaches the same chat. A stand-in is never sent.
     """
-    message = call.get("message")
+    field = "text" if tool_name == "telegram" else "message"
+    message = call.get(field)
     if not isinstance(message, str) or not _TEMPLATE.match(message):
         return None
-    text = f'message "{message.strip()}" is a stand-in, so nothing was sent.'
+    prefix = f"{tool_name} was not run: "
+    text = f'{field} "{message.strip()}" is a stand-in, so nothing was sent.'
     if call.get("file_paths"):
-        return refusal(
-            f"{text} Put the actual text in its place, or send the files alone.",
-            call,
-            message=None,
+        files_call = render_call(call, **{field: None})
+        return (
+            f"{prefix}{text} Put the actual text in its place, or send the files alone. "
+            f"Send: {files_call}"
         )
-    return f"{REFUSAL_PREFIX}{text} Send the actual text in its place."
+    return f"{prefix}{text} Send the actual text in its place."
 
 
 __all__ = [

@@ -112,54 +112,37 @@ def _bash_scenario(case_name: str) -> ProbeScenario:
 
 def _channel_send_scenario(case_name: str) -> ProbeScenario:
     channel_arguments: dict[str, dict[str, Any]] = {
-        "telegram_message": {
-            "channel_id": "telegram-probe",
+        "slack_message": {
+            "channel_id": "slack-probe",
             "message": "Provider Tool probe complete.",
         },
-        "telegram_target": {
-            "channel_id": "telegram-probe",
+        "slack_target": {
+            "channel_id": "slack-probe",
             "message": "Provider Tool probe complete.",
-            "platform_target": "123456789",
+            "platform_target": "C0123456789",
         },
-        "telegram_file": {
-            "channel_id": "telegram-probe",
+        "slack_file": {
+            "channel_id": "slack-probe",
             "file_paths": ["artifacts/provider-tool-probe.txt"],
         },
-        "telegram_files": {
-            "channel_id": "telegram-probe",
+        "slack_files": {
+            "channel_id": "slack-probe",
             "file_paths": [
                 "artifacts/provider-tool-probe.txt",
                 "artifacts/provider-tool-probe.png",
             ],
-            "platform_target": "123456789",
+            "platform_target": "C0123456789",
         },
-        "telegram_message_file": {
-            "channel_id": "telegram-probe",
+        "slack_message_file": {
+            "channel_id": "slack-probe",
             "message": "Attached probe result.",
             "file_paths": ["artifacts/provider-tool-probe.txt"],
         },
-        "telegram_thread": {
-            "channel_id": "telegram-probe",
+        "slack_thread": {
+            "channel_id": "slack-probe",
             "message": "Threaded probe result.",
-            "platform_target": "123456789",
-            "thread_id": "42",
-        },
-        "telegram_button": {
-            "channel_id": "telegram-probe",
-            "message": "Continue the probe?",
-            "buttons": [[{"label": "Continue", "data": "run:continue"}]],
-        },
-        "telegram_button_rows": {
-            "channel_id": "telegram-probe",
-            "message": "Choose a probe result.",
-            "buttons": [
-                [
-                    {"label": "Accept", "data": "run:accept"},
-                    {"label": "Retry", "data": "run:retry"},
-                ],
-                [{"label": "Cancel", "data": "run:cancel"}],
-            ],
-            "platform_target": "123456789",
+            "platform_target": "C0123456789",
+            "thread_id": "1762610860.123456",
         },
         "discord_message": {
             "channel_id": "discord-probe",
@@ -180,10 +163,11 @@ def _channel_send_scenario(case_name: str) -> ProbeScenario:
             "file_paths": ["artifacts/provider-tool-probe.txt"],
             "platform_target": "987654321",
         },
-        "mixed_telegram_button": {
-            "channel_id": "telegram-probe",
-            "message": "Continue the mixed-profile probe?",
-            "buttons": [[{"label": "Continue", "data": "run:continue"}]],
+        "mixed_slack_thread": {
+            "channel_id": "slack-probe",
+            "message": "Threaded result from the mixed-profile probe.",
+            "platform_target": "C0123456789",
+            "thread_id": "1762610860.123456",
         },
         "mixed_discord_file": {
             "channel_id": "discord-probe",
@@ -192,9 +176,9 @@ def _channel_send_scenario(case_name: str) -> ProbeScenario:
     }
     expected_arguments = channel_arguments[case_name]
     platforms = (
-        ("discord", "telegram")
+        ("discord", "slack")
         if case_name.startswith("mixed_")
-        else (("discord",) if case_name.startswith("discord_") else ("telegram",))
+        else (("discord",) if case_name.startswith("discord_") else ("slack",))
     )
     profile = _channel_send_definition_profile(sorted(platforms))
     rendered_arguments = json.dumps(expected_arguments, ensure_ascii=False, separators=(",", ":"))

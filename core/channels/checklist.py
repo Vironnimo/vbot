@@ -1,6 +1,6 @@
 """Checklist messages: item buttons that toggle in the message, and their submitted changes.
 
-A checklist is an inline keyboard ``channel_send`` builds from the Agent's items:
+A checklist is an inline keyboard ``telegram`` builds from the Agent's items:
 one button per item, then any other buttons of the call, then the done button.
 An item button's label carries the item's current state as a leading glyph and
 its callback data ``chk:<0|1>:<item id>`` the state it was sent with, so the

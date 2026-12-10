@@ -1160,6 +1160,21 @@ export default Object.freeze({
   'settings.channels.id': 'Channel ID',
   'settings.channels.platform': 'Platform',
   'settings.channels.platform.telegram': 'Telegram',
+  'settings.channels.telegram.grants': 'Additional agents',
+  'settings.channels.telegram.grants.description':
+    'Choose the chats each additional Agent can use through this bot.',
+  'settings.channels.telegram.grants.select': 'Select an additional agent',
+  'settings.channels.telegram.grants.selectChats': 'Choose chats',
+  'settings.channels.telegram.grants.add': 'Add agent',
+  'settings.channels.telegram.grants.saveFirst':
+    'Save the Telegram Channel first',
+  'settings.channels.telegram.grants.noChats': 'Allow a chat first',
+  'settings.channels.telegram.grants.noAgents':
+    'No additional agents available',
+  'settings.channels.telegram.grants.chat': 'Allow {agent} in chat {chatId}',
+  'settings.channels.telegram.grants.remove': 'Remove {agent} from this bot',
+  'settings.channels.telegram.grants.conflict':
+    'The Telegram bot or its chat access changed. Review the current settings before changing access for other Agents.',
   'settings.channels.platform.discord': 'Discord',
   'settings.channels.platform.slack': 'Slack',
   'settings.channels.platform.mattermost': 'Mattermost',

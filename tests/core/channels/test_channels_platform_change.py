@@ -17,7 +17,7 @@ from core.channels import (
     ChannelStorage,
 )
 from core.channels._email_state import MailboxWatermark, MailThread
-from core.channels.adapter import RunButtonBinding
+from core.channels.adapter import RouteFacts, RunButtonBinding
 from core.channels.state import ChannelStateStore
 from core.utils.timestamps import utc_now_timestamp
 from tests.core.channels.channels_test_support import (
@@ -40,6 +40,7 @@ _STATE_TABLES = (
     "channel_run_buttons",
     "channel_received",
     "channel_polling",
+    "channel_telegram_outbound",
     "channel_email_mailboxes",
     "channel_email_messages",
 )
@@ -75,6 +76,9 @@ async def _fill(service: ChannelService) -> None:
     state.point_conversation(_CHANNEL, "ch-tg-assistant--100", "group", "ses_group")
     state.point_conversation(_CHANNEL, _MAIN, "direct", "ses_main")
     state.save_update_offset(_CHANNEL, _BOT, 42)
+    state.record_telegram_messages(
+        _CHANNEL, _BOT, "-100", None, (8,), RouteFacts("assistant", "ses_source", "gen_source")
+    )
     state.email.save_watermark(_CHANNEL, "INBOX", MailboxWatermark("imap/bot", 1, 7))
     state.email.record_message(_CHANNEL, "<a@example.com>", MailThread("Hi", ()), outbound=False)
     state.save_run_button_binding(
@@ -176,6 +180,7 @@ async def test_a_platform_change_resets_channel_state_after_the_old_adapter_stop
                 **_FILLED,
                 "channel_conversations": 0,
                 "channel_run_buttons": 0,
+                "channel_telegram_outbound": 0,
                 "channel_participants": 2,
             }
     finally:
@@ -204,6 +209,7 @@ async def test_a_disabled_channel_changes_platform_without_an_adapter(
                 **_FILLED,
                 "channel_conversations": 0,
                 "channel_run_buttons": 0,
+                "channel_telegram_outbound": 0,
             }
         else:
             service.start()

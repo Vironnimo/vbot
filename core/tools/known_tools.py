@@ -46,7 +46,7 @@ from core.utils.logging import get_logger
 from core.utils.workers import OrderedWorker
 
 _LOGGER = get_logger("tools.known")
-_SHAPE = json_document({"known", "pending"})
+_SHAPE = json_document({"known", "pending", "completed_migrations"})
 
 
 def _validate(data: Any) -> list[JsonDiagnostic]:
@@ -56,10 +56,14 @@ def _validate(data: Any) -> list[JsonDiagnostic]:
     if not validate_format_version(diagnostics, data, 1):
         return diagnostics
     warn_unknown_fields(diagnostics, "$", data, _SHAPE)
-    for field in ("known", "pending"):
+    for field, subject in (
+        ("known", "Tool names"),
+        ("pending", "Tool names"),
+        ("completed_migrations", "migration names"),
+    ):
         value = data.get(field, [])
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-            add_error(diagnostics, f"$.{field}", "Expected a list of Tool names")
+            add_error(diagnostics, f"$.{field}", f"Expected a list of {subject}")
     return diagnostics
 
 
@@ -148,10 +152,30 @@ class KnownTools:
         self._baseline = data is None
         self._known: set[str] = set((data or {}).get("known", []))
         self._pending: list[str] = list(dict.fromkeys((data or {}).get("pending", [])))
+        self._completed_migrations: set[str] = set((data or {}).get("completed_migrations", []))
 
     def set_changed(self, changed: Callable[[], None] | None) -> None:
         """Install the callback told when the new Tools change."""
         self._changed = changed
+
+    def migrate_once(self, name: str, migrate: Callable[[], None]) -> None:
+        """Apply an idempotent policy migration during startup before observing Tools."""
+        self._writer.call(partial(self._run_migration, name, migrate))
+
+    def _run_migration(self, name: str, migrate: Callable[[], None]) -> None:
+        with self._lock:
+            if name in self._completed_migrations:
+                return
+        migrate()
+        if self._damaged:
+            return
+        with self._lock:
+            self._completed_migrations.add(name)
+            self._dirty = True
+        # On the first run, save the marker with the initial Tool observation.
+        # A file containing only the marker would end baselining after a crash.
+        if not self._baseline:
+            self._save_observation()
 
     def observe(self, tools: Iterable[Any]) -> None:
         """Record the Tools now registered; new ones wait for the user's decision."""
@@ -221,9 +245,13 @@ class KnownTools:
                 return False
             known = sorted(self._known | done)
             pending = [name for name in self._pending if name not in done]
+            completed_migrations = sorted(self._completed_migrations)
             self._dirty = False
         try:
-            write_json_document(self.path, {"known": known, "pending": pending}, _FORMAT)
+            body = {"known": known, "pending": pending}
+            if completed_migrations:
+                body["completed_migrations"] = completed_migrations
+            write_json_document(self.path, body, _FORMAT)
         except Exception:
             with self._lock:
                 self._dirty = True

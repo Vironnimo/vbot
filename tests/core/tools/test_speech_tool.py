@@ -293,11 +293,19 @@ async def test_file_only_speech_returns_a_manual_recording_without_starting_play
         (ReplySurface.cli(), {"autoplay": True}, True, "server file path"),
         (
             ReplySurface.channel(
-                platform="telegram", platform_display_name="Telegram", channel_id="voice"
+                platform="slack", platform_display_name="Slack", channel_id="voice"
             ),
             {},
             False,
             "channel_send",
+        ),
+        (
+            ReplySurface.channel(
+                platform="telegram", platform_display_name="Telegram", channel_id="voice"
+            ),
+            {},
+            False,
+            "telegram",
         ),
         (
             ReplySurface.channel(
@@ -333,7 +341,7 @@ async def test_speech_playback_and_delivery_outside_web_chat(
     assert result["data"]["artifact"]["path"] == model_path(tmp_path / "speech.mp3")
     if guidance is not None:
         assert guidance in result["data"]["note"]
-    if surface is not None and surface.platform == "email":
+    if surface is not None and surface.platform in {"email", "telegram"}:
         assert "channel_send" not in result["data"]["note"]
 
 

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from core.agents import AgentPlacement, AgentStore
+from core.channels import ChannelConfig
 from core.chat import ChatMessage
 from core.database import DatabaseUnavailableError, SnapshotBarrier
 from core.runs import Run, RunKind
@@ -75,7 +76,7 @@ async def test_agent_rename_publishes_the_mapping_of_retargeted_references(
         child,
         {"subagent_parent": {"agent_id": "coder", "session_id": "parent", "project_id": None}},
     )
-    channels = [SimpleNamespace(id="telegram", agent_id="coder")]
+    channels = [ChannelConfig(id="telegram", platform="telegram", agent_id="coder")]
     # A data snapshot that finds a compound mutation in flight gives up at once.
     state.runtime.snapshot_barrier = SnapshotBarrier(capture_wait_seconds=0.0)
     snapshots_during_rename: list[str] = []
@@ -91,7 +92,7 @@ async def test_agent_rename_publishes_the_mapping_of_retargeted_references(
             snapshots_during_rename.append("held off")
         return tuple(channel.id for channel in moved)
 
-    async def list_channels_async() -> list[SimpleNamespace]:
+    async def list_channels_async() -> list[ChannelConfig]:
         return channels
 
     channel_service = state.runtime.channel_service
@@ -194,9 +195,9 @@ def _channel_references(*entries: JsonObject) -> Callable[[Any], None]:
     """Make the Channel service list *entries*."""
 
     def arrange(state: Any) -> None:
-        listed = [SimpleNamespace(**entry) for entry in entries]
+        listed = [ChannelConfig(platform="telegram", **entry) for entry in entries]
 
-        async def list_channels_async() -> list[SimpleNamespace]:
+        async def list_channels_async() -> list[ChannelConfig]:
             return listed
 
         state.runtime.channel_service.list_channels = lambda: listed
@@ -268,6 +269,14 @@ async def test_a_refused_agent_rename_leaves_every_agent_in_place(
             "agent_in_use",
             "channel:tg-coder",
             id="channel",
+        ),
+        pytest.param(
+            _channel_references(
+                {"id": "tg-shared", "agent_id": "main", "telegram_grants": {"coder": ["1"]}}
+            ),
+            "agent_in_use",
+            "channel:tg-shared",
+            id="telegram-grant",
         ),
         # A bare cron job (no Project) targets the identity Agent.
         pytest.param(

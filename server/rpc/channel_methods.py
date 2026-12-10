@@ -21,8 +21,9 @@ from core.database import DatabaseError
 from core.secrets import credential_name_key
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
+from server.access import ACCESS_DENIED, current_principal
 from server.events import RESOURCE_KIND_CHANNELS, RESOURCE_KIND_DATA_STORE, RESOURCE_KIND_SKILLS
-from server.rpc._mutations import serialized_mutation
+from server.rpc._mutations import MutationHandler, serialized_mutation
 from server.rpc.agent_refs import _agent_reference_lock
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
@@ -47,6 +48,8 @@ def _channel_payload(config: ChannelConfig) -> JsonObject:
     payload = config.to_dict()
     if (basis := config.mailbox_grant_basis) is not None:
         payload["mailbox_grant_basis"] = basis
+    if (telegram_basis := config.telegram_grants_basis) is not None:
+        payload["telegram_grants_basis"] = telegram_basis
     return payload
 
 
@@ -88,6 +91,7 @@ async def _create_channel(state: Any, params: JsonObject) -> JsonObject:
         server_url=_channel_optional_text(params, "server_url"),
         email=_channel_email(params),
         settings=_channel_settings(params),
+        telegram_grants=_channel_telegram_grants(params),
     )
 
     credential_result: JsonObject | None = None
@@ -165,10 +169,28 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
     if "settings" in params:
         updates["settings"] = _channel_settings(params)
     options: dict[str, str | bool] = {}
-    if _optional_bool(params, "require_no_mailbox_access", default=False):
-        if updates.get("enabled") is not True:
+    if "telegram_grants" in params:
+        updates["telegram_grants"] = _channel_telegram_grants(params)
+        # A missing basis matches only a Channel whose saved platform is not Telegram.
+        options["telegram_grants_basis"] = ""
+    if "telegram_grants_basis" in params:
+        basis = params["telegram_grants_basis"]
+        if not isinstance(basis, str) or re.fullmatch(r"[0-9a-f]{64}", basis) is None:
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.telegram_grants_basis is invalid")
+        if "telegram_grants" not in updates:
             raise RpcError(
-                RPC_ERROR_INVALID_REQUEST, "params.require_no_mailbox_access requires enabled=true"
+                RPC_ERROR_INVALID_REQUEST, "params.telegram_grants_basis requires telegram_grants"
+            )
+        options["telegram_grants_basis"] = basis
+    if _optional_bool(params, "require_no_mailbox_access", default=False):
+        if (
+            updates.get("enabled") is not True
+            and not {"agent_id", "token_env_var"} & updates.keys()
+        ):
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST,
+                "params.require_no_mailbox_access requires enabling or changing "
+                "the Channel binding",
             )
         options["require_no_mailbox_access"] = True
     if "mailbox_grant_basis" in params:
@@ -190,7 +212,7 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
     previous_config = await _channel_config_if_available(channel_service, channel_id)
 
     try:
-        if "agent_id" in updates or "email" in updates:
+        if {"agent_id", "email", "telegram_grants"} & updates.keys():
             async with _agent_reference_lock(state):
                 # Cron email admissions use this lock to read the Channel's
                 # owner and current receiving-server trust in one operation.
@@ -412,9 +434,14 @@ async def _channel_status(state: Any, params: JsonObject) -> JsonObject:
     try:
         channel_service = state.runtime.channel_service
         config = await channel_service.get_channel(channel_id)
-        facts = await _channel_status_facts(channel_service, config)
+        facts = {
+            **await _channel_status_facts(channel_service, config),
+            "platform": config.platform,
+        }
         if config.email is not None:
             facts["mailbox_access"] = config.email.mailbox_access
+        if config.platform == "telegram" and config.telegram_grants:
+            facts["has_telegram_grants"] = True
         return facts
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -550,6 +577,26 @@ def _channel_email(params: JsonObject) -> Any:
     if value is not None and not isinstance(value, dict):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.email must be an object")
     return value
+
+
+def _channel_telegram_grants(params: JsonObject) -> dict[str, list[str]]:
+    grants = params.get("telegram_grants", {})
+    if not isinstance(grants, dict):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.telegram_grants must be an object")
+    return cast(dict[str, list[str]], grants)
+
+
+def _require_telegram_grant_operator(handler: MutationHandler) -> MutationHandler:
+    """Check the caller while still in its request task, before mutation admission."""
+
+    async def run(state: Any, params: JsonObject) -> JsonObject:
+        if {"telegram_grants", "telegram_grants_basis"} & params.keys():
+            principal = current_principal()
+            if principal is None or principal.agent_cli:
+                raise RpcError(ACCESS_DENIED, "Only the user can change Telegram chat grants.")
+        return await handler(state, params)
+
+    return run
 
 
 def _channel_app_token_key(params: JsonObject, channel_id: str) -> str:
@@ -764,15 +811,17 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "channel.whatsapp.setup": _whatsapp_setup,
         "channel.whatsapp.pair": _whatsapp_pair,
         "channel.whatsapp.account": _whatsapp_account,
-        "channel.create": serialized_mutation(
-            _create_channel,
-            lock_attribute="_settings_mutation_lock",
-            admission_lock=_agent_reference_lock,
+        "channel.create": _require_telegram_grant_operator(
+            serialized_mutation(
+                _create_channel,
+                lock_attribute="_settings_mutation_lock",
+                admission_lock=_agent_reference_lock,
+            )
         ),
         # A token rotation must keep its original Channel and credential slot
         # until rollback or adapter restart finishes.
-        "channel.update": serialized_mutation(
-            _update_channel, lock_attribute="_settings_mutation_lock"
+        "channel.update": _require_telegram_grant_operator(
+            serialized_mutation(_update_channel, lock_attribute="_settings_mutation_lock")
         ),
         "channel.delete": serialized_mutation(
             _delete_channel, lock_attribute="_settings_mutation_lock"

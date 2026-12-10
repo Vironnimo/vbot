@@ -29,6 +29,7 @@ import {
   createChannelPanelState,
   getAgentItems,
   mergeChannelStatuses,
+  restrictTelegramGrants,
 } from '$lib/settingsView.js';
 
 // A grant applies to the Agent and mail connection the operator selected.
@@ -96,6 +97,8 @@ export function createChannelsSettings(context) {
 
   let channelBaseline = $state('');
   let mailboxGrantBasis = $state(null);
+  let telegramGrantsBasis = null;
+  let telegramGrantsEdit = null;
   // Capture the basis at opt-in. A list refresh may update the saved
   // configuration while the unsaved grant is still in the form.
   let pendingMailboxGrant = null;
@@ -249,6 +252,8 @@ export function createChannelsSettings(context) {
     channelFormValues = createChannelFormValues();
     mailboxGrantBasis = null;
     pendingMailboxGrant = null;
+    telegramGrantsBasis = null;
+    telegramGrantsEdit = null;
     channelFormVisible = true;
     clearChannelFeedback();
   }
@@ -264,6 +269,8 @@ export function createChannelsSettings(context) {
     channelBaseline = JSON.stringify(channelFormValues);
     mailboxGrantBasis = channel.mailbox_grant_basis;
     pendingMailboxGrant = null;
+    telegramGrantsBasis = channel.telegram_grants_basis;
+    telegramGrantsEdit = null;
     channelFormVisible = true;
     clearChannelFeedback();
     void loadChannelAccess(channel.id);
@@ -292,17 +299,36 @@ export function createChannelsSettings(context) {
         next[field] = value;
     }
     if (!next.mailbox_access) pendingMailboxGrant = null;
+    const sameTelegramBot =
+      next.platform === saved.platform && next.agent_id === saved.agent_id;
+    next.telegram_grants =
+      next.platform === 'telegram' && (sameTelegramBot || telegramGrantsEdit)
+        ? restrictTelegramGrants(
+            next.telegram_grants,
+            next.allowed_chat_ids,
+            next.agent_id,
+          )
+        : {};
     channelFormValues = next;
     channelBaseline = JSON.stringify(saved);
     mailboxGrantBasis = channel.mailbox_grant_basis;
+    telegramGrantsBasis = channel.telegram_grants_basis;
+    if (
+      sameTelegramBot &&
+      JSON.stringify(next.telegram_grants) ===
+        JSON.stringify(saved.telegram_grants)
+    ) {
+      telegramGrantsEdit = null;
+    }
   }
 
   function setChannelFormField(fieldName, value) {
     const bindingChanged =
       MAILBOX_GRANT_BINDING_FIELDS.includes(fieldName) &&
       channelFormValues[fieldName] !== value;
+    const previous = channelFormValues;
     channelFormValues = {
-      ...channelFormValues,
+      ...previous,
       [fieldName]: value,
     };
     if (fieldName === 'mailbox_access') {
@@ -321,6 +347,45 @@ export function createChannelsSettings(context) {
     } else if (pendingMailboxGrant && bindingChanged) {
       pendingMailboxGrant = null;
       channelFormValues.mailbox_access = false;
+    }
+    if (
+      (fieldName === 'platform' || fieldName === 'agent_id') &&
+      previous[fieldName] !== value
+    ) {
+      const baseline =
+        channelFormMode === CHANNEL_FORM_MODE_EDIT
+          ? JSON.parse(channelBaseline)
+          : null;
+      channelFormValues.telegram_grants =
+        baseline?.platform === 'telegram' &&
+        channelFormValues.platform === baseline.platform &&
+        channelFormValues.agent_id === baseline.agent_id
+          ? restrictTelegramGrants(
+              baseline.telegram_grants,
+              channelFormValues.allowed_chat_ids,
+              channelFormValues.agent_id,
+            )
+          : {};
+      telegramGrantsEdit = null;
+    } else if (
+      channelFormValues.platform === 'telegram' &&
+      (fieldName === 'telegram_grants' || fieldName === 'allowed_chat_ids')
+    ) {
+      channelFormValues.telegram_grants = restrictTelegramGrants(
+        channelFormValues.telegram_grants,
+        channelFormValues.allowed_chat_ids,
+        channelFormValues.agent_id,
+      );
+      if (
+        JSON.stringify(previous.telegram_grants) !==
+        JSON.stringify(channelFormValues.telegram_grants)
+      ) {
+        telegramGrantsEdit = {
+          basis: telegramGrantsEdit
+            ? telegramGrantsEdit.basis
+            : telegramGrantsBasis,
+        };
+      }
     }
     if (fieldName === 'platform') {
       channelFormValues.settings = {};
@@ -571,6 +636,7 @@ export function createChannelsSettings(context) {
     const creating = channelFormMode === CHANNEL_FORM_MODE_CREATE;
     const submitted = JSON.stringify(channelFormValues);
     const submittedMailboxGrant = pendingMailboxGrant;
+    const submittedTelegramGrants = telegramGrantsEdit;
     if (!creating && submitted === channelBaseline) return true;
     channelBusy = true;
     clearChannelFeedback();
@@ -604,11 +670,31 @@ export function createChannelsSettings(context) {
             payload.email = { ...payload.email, mailbox_access: true };
             payload.mailbox_grant_basis = submittedMailboxGrant.basis;
           }
+          if (Object.hasOwn(payload, 'telegram_grants')) {
+            if (submittedTelegramGrants?.basis) {
+              payload.telegram_grants_basis = submittedTelegramGrants.basis;
+            } else {
+              return await reloadAfterTelegramGrantsConflict();
+            }
+          }
           revokingMailboxAccess = payload.email?.mailbox_access === false;
-          await updateChannel(payload);
+          const saved = await updateChannel(payload);
+          if (
+            Object.hasOwn(payload, 'telegram_grants') &&
+            telegramGrantsEdit &&
+            telegramGrantsEdit !== submittedTelegramGrants &&
+            telegramGrantsEdit.basis === submittedTelegramGrants?.basis &&
+            saved?.telegram_grants_basis
+          ) {
+            // A newer draft of the same edit follows this successful write.
+            telegramGrantsEdit = { basis: saved.telegram_grants_basis };
+          }
         }
       }
 
+      if (telegramGrantsEdit === submittedTelegramGrants) {
+        telegramGrantsEdit = null;
+      }
       if (pendingMailboxGrant === submittedMailboxGrant) {
         pendingMailboxGrant = null;
       }
@@ -622,6 +708,9 @@ export function createChannelsSettings(context) {
       await loadChannelsPanel();
       return true;
     } catch (error) {
+      if (error?.code === 'channel_telegram_grants_conflict') {
+        return await reloadAfterTelegramGrantsConflict();
+      }
       if (error?.code === 'channel_mailbox_grant_conflict') {
         // Drop only the rejected grant so the refresh reconciles it to the
         // saved value and autosave cannot retry it with the new basis.
@@ -638,6 +727,15 @@ export function createChannelsSettings(context) {
       revokingMailboxAccess = false;
       channelBusy = false;
     }
+  }
+
+  async function reloadAfterTelegramGrantsConflict() {
+    channelFormValues.telegram_grants =
+      JSON.parse(channelBaseline).telegram_grants;
+    telegramGrantsEdit = null;
+    context.onError(t('settings.channels.telegram.grants.conflict'));
+    await loadChannelsPanel();
+    return false;
   }
 
   async function toggleChannelEnabled(channel) {

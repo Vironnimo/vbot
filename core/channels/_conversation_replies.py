@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -21,7 +22,7 @@ from core.channels.adapter import (
     RunButtonBindingRegistry,
     owed_reply_attempt,
 )
-from core.channels.config import ChannelError
+from core.channels.config import ChannelError, telegram_chats_for
 from core.channels.platforms import call_transport
 from core.chat.content_blocks import ContentBlock
 from core.chat.messages import MessageSender, ReplySurface
@@ -31,6 +32,7 @@ from core.runs import (
     ASSISTANT_OUTPUT_EVENT,
     COMPACTION_COMPLETED_EVENT,
     USER_MESSAGE_EVENT,
+    RunAdmissionBlockedError,
     RunCancelledError,
     RunKind,
     WaitingWorkAdmission,
@@ -97,6 +99,7 @@ class ChannelReplies:
         run_button_binding_registry: RunButtonBindingRegistry | None,
         access: ChannelAccessPolicy,
         owner: str,
+        telegram_origin_agent_matches: Callable[[RouteFacts], Awaitable[bool]],
     ) -> None:
         self._config = config
         self._trigger_service = trigger_service
@@ -106,6 +109,7 @@ class ChannelReplies:
         self._run_button_binding_registry = run_button_binding_registry
         self._access = access
         self._owner = owner
+        self._telegram_origin_agent_matches = telegram_origin_agent_matches
         self._transport: ConversationTransport | None = None
         self._connected = False
         self._connection_changed = asyncio.Event()
@@ -153,6 +157,9 @@ class ChannelReplies:
         internal: bool = False,
         waiting_work_admission: WaitingWorkAdmission | None,
         pending: _PendingItem | None = None,
+        origin_bot_id: int | None = None,
+        start_guard: Callable[[], None] | None = None,
+        after_admitted: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         tool_restriction, tool_denial_resolver = self._access._tool_access_for(conversation)
         tool_access_kwargs: dict[str, Any] = {}
@@ -160,7 +167,15 @@ class ChannelReplies:
             tool_access_kwargs["tool_restriction"] = tool_restriction
         if tool_denial_resolver is not None:
             tool_access_kwargs["tool_denial_resolver"] = tool_denial_resolver
-        reply_surface = self.reply_surface(conversation.kind, reply_plan)
+        if route.generation_id is not None:
+            tool_access_kwargs["expected_session_generation_id"] = route.generation_id
+        if start_guard is not None:
+            tool_access_kwargs["start_guard"] = start_guard
+        if route.agent_identity is not None:
+            tool_access_kwargs["prepare_guard"] = partial(self._verify_telegram_origin_agent, route)
+        reply_surface = self.reply_surface(
+            conversation.kind, reply_plan, message_id=conversation.message_id
+        )
         try:
             # An internal run persists the content as a kernel note instead of a
             # visible user message; it never carries a sender.
@@ -186,6 +201,11 @@ class ChannelReplies:
                     **tool_access_kwargs,
                     waiting_work_admission=waiting_work_admission,
                 )
+            if after_admitted is not None:
+                await run.wait_admitted()
+        except RunAdmissionBlockedError:
+            await self.answer_admitted(pending, reply_plan, _FAILED_REPLY)
+            return
         except RunCancelledError:
             # The queued turn was removed (for example from the WebUI Queue) or
             # its Run was cancelled before it started.
@@ -202,7 +222,18 @@ class ChannelReplies:
             await self.answer_admitted(pending, reply_plan, _FAILED_REPLY)
             return
 
-        await self.relay(run, reply_plan, pending)
+        await self.relay(
+            run,
+            reply_plan,
+            pending,
+            reply_origin=route if origin_bot_id is not None else None,
+            origin_bot_id=origin_bot_id,
+            after_admitted=after_admitted,
+        )
+
+    async def _verify_telegram_origin_agent(self, route: RouteFacts) -> None:
+        if not await self._telegram_origin_agent_matches(route):
+            raise RunAdmissionBlockedError("The Channel's origin Agent is no longer available")
 
     async def answer_admitted(
         self, pending: _PendingItem | None, reply_plan: ReplyPlanFacts, text: str
@@ -221,12 +252,37 @@ class ChannelReplies:
         )
 
     async def relay(
-        self, run: Run, reply_plan: ReplyPlanFacts, pending: _PendingItem | None = None
+        self,
+        run: Run,
+        reply_plan: ReplyPlanFacts,
+        pending: _PendingItem | None = None,
+        *,
+        reply_origin: RouteFacts | None = None,
+        origin_bot_id: int | None = None,
+        after_admitted: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Owe the Run's answer durably, wait for it, and send it once."""
-        reply_id = await self._owe_run_reply(run, reply_plan, pending)
+        reply_id = await self._owe_run_reply(
+            run, reply_plan, pending, reply_origin=reply_origin, origin_bot_id=origin_bot_id
+        )
+        if after_admitted is not None:
+            try:
+                await after_admitted()
+            except Exception:
+                _LOGGER.error(
+                    "Channel continuation could not be recorded (channel=%s)",
+                    self._config.id,
+                    exc_info=True,
+                )
         reply = await self._await_run_reply(run, reply_plan, reply_id=reply_id)
-        await self._deliver((reply_id,), reply_plan, reply, run_answer=True)
+        await self._deliver(
+            (reply_id,),
+            reply_plan,
+            reply,
+            run_answer=True,
+            recovery_bot_id=origin_bot_id,
+            reply_origin=reply_origin,
+        )
 
     async def relay_background(self, run: Run, reply_plan: ReplyPlanFacts) -> None:
         """Relay an admitted background Run with the normal Channel reply semantics.
@@ -317,6 +373,8 @@ class ChannelReplies:
                 session = await self._chat_sessions.get_async(
                     _session_address(route.agent_id, route.session_id)
                 )
+                if route.generation_id not in (None, session.generation_id):
+                    return fallback
                 messages = await session.load_run_messages_async(run_id)
         except Exception as error:
             if retry_unavailable and isinstance(error, (DatabaseUnavailableError, OSError)):
@@ -377,7 +435,13 @@ class ChannelReplies:
         )
 
     async def _owe_run_reply(
-        self, run: Run, reply_plan: ReplyPlanFacts, pending: _PendingItem | None
+        self,
+        run: Run,
+        reply_plan: ReplyPlanFacts,
+        pending: _PendingItem | None,
+        *,
+        reply_origin: RouteFacts | None = None,
+        origin_bot_id: int | None = None,
     ) -> str | None:
         """Record the Run's answer as owed; an admitted item's notice becomes that answer."""
         reply_id = uuid4().hex
@@ -390,8 +454,9 @@ class ChannelReplies:
             reply_plan=reply_plan,
             owner=self._owner,
             created_at=created_at,
-            route=RouteFacts(agent_id=run.agent_id, session_id=run.session_id),
+            route=reply_origin or RouteFacts(agent_id=run.agent_id, session_id=run.session_id),
             run_id=run.id,
+            recovery_bot_id=origin_bot_id,
         )
         recorded = self._record_reply(
             reply,
@@ -443,7 +508,11 @@ class ChannelReplies:
                     return False
                 reply = replace(
                     reply,
-                    route=RouteFacts(agent_id=address.agent_id, session_id=address.session_id),
+                    route=replace(
+                        reply.route or RouteFacts(address.agent_id, address.session_id),
+                        agent_id=address.agent_id,
+                        session_id=address.session_id,
+                    ),
                 )
             await self._pending_replies.run_async(
                 self._pending_replies.owe_reply, self._config.id, reply
@@ -533,6 +602,8 @@ class ChannelReplies:
             text,
             run_answer=True,
             attempt=MAX_RETRIES if reply.retry_at else 0,
+            recovery_bot_id=reply.recovery_bot_id,
+            reply_origin=reply.route if reply.recovery_bot_id is not None else None,
         )
 
     async def _resume_unanswered(self, replies: list[PendingReply]) -> None:
@@ -634,6 +705,24 @@ class ChannelReplies:
                 return tuple(claimed) if claimed else None
         raise AssertionError("claim retry did not settle")
 
+    async def _refresh_telegram_reply_origin(
+        self, origin: RouteFacts, reply_id: str | None
+    ) -> RouteFacts | None:
+        """Recheck the recorded Agent and follow a verified rename before relaying."""
+        async with self._owed_reply_route_lock:
+            if reply_id is not None:
+                recorded = await self._pending_replies.owed_run_reply_route(
+                    self._config.id, reply_id
+                )
+                if (
+                    recorded is None
+                    or recorded.agent_identity != origin.agent_identity
+                    or recorded.generation_id != origin.generation_id
+                ):
+                    return None
+                origin = recorded
+            return origin if await self._telegram_origin_agent_matches(origin) else None
+
     async def _deliver(
         self,
         reply_ids: tuple[str | None, ...],
@@ -644,6 +733,7 @@ class ChannelReplies:
         run_answer: bool = False,
         attempt: int = 0,
         recovery_bot_id: int | None = None,
+        reply_origin: RouteFacts | None = None,
     ) -> None:
         """Send one reply at most once over the connected transport, then forget it.
 
@@ -660,6 +750,17 @@ class ChannelReplies:
         while True:
             await self.ready_transport(reply_plan.platform_target)
             try:
+                if reply_origin is not None and reply_origin.agent_identity is not None:
+                    reply_origin = await self._refresh_telegram_reply_origin(
+                        reply_origin, reply_ids[0]
+                    )
+                    if reply_origin is None:
+                        for reply_id in reply_ids:
+                            if reply_id is not None:
+                                await self._update_pending(
+                                    self._pending_replies.settle_reply, reply_id
+                                )
+                        return
                 claimed = await self._claim(reply_ids)
             except Exception:
                 # Sending without a durable claim would leave an owed row that
@@ -682,11 +783,17 @@ class ChannelReplies:
             if recovery_bot_id is not None and (
                 getattr(transport, "bot_id", None) != recovery_bot_id
                 or reply_plan.platform_target not in self._config.allowed_chat_ids
+                or (
+                    reply_origin is not None
+                    and reply_origin.agent_id != self._config.agent_id
+                    and reply_plan.platform_target
+                    not in telegram_chats_for(self._config, reply_origin.agent_id)
+                )
             ):
                 for reply_id in claimed:
                     await self._update_pending(self._pending_replies.settle_reply, reply_id)
                 _LOGGER.info(
-                    "Channel interruption notice retired after destination changed (channel=%s)",
+                    "Channel reply retired after destination changed (channel=%s)",
                     self._config.id,
                 )
                 return
@@ -697,6 +804,11 @@ class ChannelReplies:
                 }
                 if buttons is not None:
                     send_kwargs["buttons"] = buttons
+                origin_recorder = getattr(transport, "record_reply_origin", None)
+                if origin_recorder is not None and reply_origin is not None:
+                    send_kwargs["record_message"] = partial(
+                        origin_recorder, origin=reply_origin, bot_id=recovery_bot_id
+                    )
                 if claimed and run_answer:
                     with owed_reply_attempt():
                         await call_transport(
@@ -750,7 +862,15 @@ class ChannelReplies:
                                 self._config.id,
                             )
                         self.spawn(
-                            self._retry_answer(claimed, reply_plan, text, delay, attempt + 1)
+                            self._retry_answer(
+                                claimed,
+                                reply_plan,
+                                text,
+                                delay,
+                                attempt + 1,
+                                recovery_bot_id=recovery_bot_id,
+                                reply_origin=reply_origin,
+                            )
                         )
                         return
                     attempt += 1
@@ -776,10 +896,26 @@ class ChannelReplies:
             await self._update_pending(self._pending_replies.release_reply, reply_id)
 
     async def _retry_answer(
-        self, claimed: tuple[str, ...], plan: ReplyPlanFacts, text: str, delay: float, attempt: int
+        self,
+        claimed: tuple[str, ...],
+        plan: ReplyPlanFacts,
+        text: str,
+        delay: float,
+        attempt: int,
+        *,
+        recovery_bot_id: int | None,
+        reply_origin: RouteFacts | None,
     ) -> None:
         await _retry_sleep(delay)
-        await self._deliver(claimed, plan, text, run_answer=True, attempt=attempt)
+        await self._deliver(
+            claimed,
+            plan,
+            text,
+            run_answer=True,
+            attempt=attempt,
+            recovery_bot_id=recovery_bot_id,
+            reply_origin=reply_origin,
+        )
 
     async def send(self, reply_plan: ReplyPlanFacts, text: str) -> None:
         """Send a reply that is not owed durably, waiting while the Channel is disconnected."""
@@ -838,6 +974,11 @@ class ChannelReplies:
         if transport is None:
             raise ChannelError(f"Channel has no running adapter: {self._config.id}")
         return transport
+
+    @property
+    def telegram_bot_id(self) -> int | None:
+        bot_id = getattr(self._transport, "bot_id", None)
+        return bot_id if isinstance(bot_id, int) else None
 
     async def ready_transport(self, platform_target: str) -> ConversationTransport:
         """Wait until the conversation's own transport is connected."""
@@ -929,6 +1070,8 @@ class ChannelReplies:
         self,
         conversation_kind: Literal["direct", "group"],
         reply_plan: ReplyPlanFacts | None = None,
+        *,
+        message_id: str | None = None,
     ) -> ReplySurface:
         return ReplySurface.channel(
             platform=self._config.platform,
@@ -937,6 +1080,9 @@ class ChannelReplies:
             conversation_kind=conversation_kind,
             platform_target=reply_plan.platform_target if reply_plan is not None else None,
             thread_id=reply_plan.thread_id if reply_plan is not None else None,
+            message_id=message_id
+            if self._config.platform == "telegram" and reply_plan is not None
+            else None,
         )
 
     def platform_display_name(self) -> str:

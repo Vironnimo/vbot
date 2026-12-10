@@ -265,6 +265,8 @@
                 channelDmScopeOptions={channels.channelDmScopeOptions}
                 channelSmtpSecurityOptions={channels.channelSmtpSecurityOptions}
                 mailboxGrantAvailable={channels.mailboxGrantAvailable}
+                telegramGrantsAvailable={channel.platform === 'telegram'}
+                telegramGrantsBasis={channel.telegram_grants_basis}
                 setChannelFormField={channels.setChannelFormField}
               />
             </form>
@@ -317,6 +319,13 @@
       data-search-label={t('settings.channels.allowed_chat_ids')}
       data-search-terms={t('settings.channels.allowed_chat_ids.help')}
     ></span>
+    {#if channels.channelPanelState.channels.some((channel) => channel.platform === 'telegram')}
+      <span
+        hidden
+        data-search-label={t('settings.channels.telegram.grants')}
+        data-search-terms={t('settings.channels.telegram.grants.description')}
+      ></span>
+    {/if}
     {#if channels.channelPanelState.channels.some((channel) => channel.platform === 'email')}
       <span
         hidden

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from core.channels.adapter import (
@@ -25,7 +27,7 @@ from core.channels.adapter import (
     RouteFacts,
     main_conversation_id,
 )
-from core.sessions import SessionAddress, new_session_id
+from core.sessions import SessionAddress, SessionNotFoundError, new_session_id
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -94,10 +96,13 @@ class ChannelSessionRouting:
         config: ChannelConfig,
         chat_sessions: ChatSessionManager,
         pointers: ConversationPointerStore,
+        *,
+        telegram_agent_identity: Callable[[str], str | None] | None = None,
     ) -> None:
         self._config = config
         self._chat_sessions = chat_sessions
         self._pointers = pointers
+        self._telegram_agent_identity = telegram_agent_identity
 
     async def _prepare_inbound_route_async(
         self,
@@ -138,6 +143,33 @@ class ChannelSessionRouting:
                 thread_id=conversation.thread_id,
             ),
         )
+
+    async def live_origin(self, route: RouteFacts) -> RouteFacts | None:
+        """Resolve only the existing incarnation at the exact stored address."""
+        if not await self.origin_agent_matches(route):
+            return None
+        try:
+            session = await self._chat_sessions.get_async(
+                _session_address(route.agent_id, route.session_id)
+            )
+        except SessionNotFoundError:
+            return None
+        if route.generation_id not in (None, session.generation_id):
+            return None
+        return replace(route, generation_id=session.generation_id)
+
+    async def origin_agent_matches(self, route: RouteFacts) -> bool:
+        """Check a captured Agent incarnation without stamping an existing origin."""
+        if route.agent_identity is None:
+            return True
+        return await self._pointers.run_async(self.origin_agent_matches_now, route)
+
+    def origin_agent_matches_now(self, route: RouteFacts) -> bool:
+        """Read the current Agent on the calling worker before writing a route."""
+        if route.agent_identity is None:
+            return True
+        read_identity = self._telegram_agent_identity
+        return read_identity is not None and read_identity(route.agent_id) == route.agent_identity
 
     async def _route_async(
         self, conversation: ConversationFacts, reply_plan: ReplyPlanFacts
@@ -338,7 +370,12 @@ class ChannelSessionRouting:
                 }
             )
 
-        self._chat_sessions.ensure_metadata(address, update, create_missing=create_missing)
+        if route.generation_id is not None:
+            self._chat_sessions.mutate_metadata(
+                address, update, expected_generation_id=route.generation_id
+            )
+        else:
+            self._chat_sessions.ensure_metadata(address, update, create_missing=create_missing)
 
     async def _apply_continuation_navigation_async(
         self,

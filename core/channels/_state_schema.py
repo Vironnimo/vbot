@@ -97,6 +97,10 @@ CREATE TABLE channel_run_buttons (
   created_at TEXT NOT NULL,
   consumed_at TEXT,
   consumed_by_delivery TEXT,
+  origin_agent_id TEXT,
+  origin_generation_id TEXT,
+  bot_id INTEGER CHECK (bot_id IS NULL OR bot_id > 0),
+  origin_agent_identity TEXT,
   PRIMARY KEY (channel_id, binding_id),
   FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
@@ -160,6 +164,8 @@ CREATE TABLE channel_pending_replies (
   recovery_notice TEXT,
   recovery_bot_id INTEGER,
   retry_at TEXT,
+  origin_generation_id TEXT,
+  origin_agent_identity TEXT,
   PRIMARY KEY (channel_id, reply_id),
   FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
@@ -224,6 +230,26 @@ CREATE TABLE channel_telegram_inbox (
 CREATE INDEX channel_telegram_inbox_by_replacement
   ON channel_telegram_inbox (replaced_at) WHERE replaced_at IS NOT NULL;
 
+-- Confirmed outbound messages scoped to the bot and exact chat that posted them.
+CREATE TABLE channel_telegram_outbound (
+  channel_id TEXT NOT NULL,
+  bot_id INTEGER NOT NULL CHECK (bot_id > 0),
+  chat_id TEXT NOT NULL,
+  message_id INTEGER NOT NULL CHECK (message_id > 0),
+  thread_id TEXT,
+  agent_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  generation_id TEXT,
+  agent_identity TEXT,
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY (channel_id, bot_id, chat_id, message_id),
+  FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+-- Reader: the per-Channel window in ChannelStateStore.record_telegram_messages.
+CREATE INDEX channel_telegram_outbound_by_time
+  ON channel_telegram_outbound (channel_id, recorded_at, bot_id, chat_id, message_id);
+
 -- An email Channel's processed-mail watermark per folder: the last UID it
 -- handled within the folder's UIDVALIDITY, for the mail account it names
 -- (account: IMAP host and user name).
@@ -263,6 +289,7 @@ _SNAPSHOT_FACTS = SnapshotFacts(
         "channel_count": "SELECT COUNT(*) FROM channels",
         "participant_count": "SELECT COUNT(*) FROM channel_participants",
         "run_button_count": "SELECT COUNT(*) FROM channel_run_buttons",
+        "telegram_outbound_count": "SELECT COUNT(*) FROM channel_telegram_outbound",
     }
 )
 
@@ -297,6 +324,9 @@ def channel_database_spec(path: Path) -> DatabaseSpec:
                 breaks_older=True,
                 apply=_reserve_existing_whatsapp_routes,
             ),
+            # Old readers would send a shared Channel's Run button to the owner
+            # even when the binding captures another Agent or Session incarnation.
+            Migration("channels.0003_telegram_outbound_routes", breaks_older=True),
         ),
         snapshot_facts=_SNAPSHOT_FACTS,
     )

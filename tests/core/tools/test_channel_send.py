@@ -24,9 +24,6 @@ ALL_FIELDS = {
     "platform_target",
     "thread_id",
     "file_paths",
-    "buttons",
-    "checklist",
-    "done_label",
 }
 
 
@@ -37,21 +34,22 @@ def test_profile_offers_the_fields_of_the_agents_platforms_without_naming_channe
     # while they change on the same platforms.
     tool = channel_send(
         tmp_path,
-        make_channel_config(channel_id="tg-main"),
+        make_channel_config(channel_id="sl-main"),
         make_channel_config(channel_id="dc-team", platform="discord"),
-        make_channel_config(channel_id="tg-disabled", enabled=False),
-        make_channel_config(channel_id="tg-other", agent_id="agent-2"),
+        make_channel_config(channel_id="sl-disabled", enabled=False),
+        make_channel_config(channel_id="sl-other", agent_id="agent-2"),
     )
 
     definition = tool.definition()
     tool.service.list_channels.return_value += [
-        make_channel_config(channel_id="mail-main", platform="email")
+        make_channel_config(channel_id="mail-main", platform="email"),
+        make_channel_config(channel_id="tg-main", platform="telegram"),
     ]
 
     assert definition is not None
     assert definition == tool.definition()
     assert definition["description"] == CHANNEL_SEND_TOOL_DESCRIPTION
-    assert "tg-main" not in str(definition) and "dc-team" not in str(definition)
+    assert "sl-main" not in str(definition) and "dc-team" not in str(definition)
     parameters = definition["parameters"]
     # One Channel is enough to know where to send; the Tool asks when there are several.
     assert set(parameters) == {"type", "properties"}
@@ -90,9 +88,10 @@ def test_each_platform_offers_the_fields_it_delivers(
 def test_profile_hides_the_tool_without_an_enabled_owned_messenger_channel(tmp_path: Path) -> None:
     tool = channel_send(
         tmp_path,
-        make_channel_config(channel_id="tg-disabled", enabled=False),
-        make_channel_config(channel_id="tg-other", agent_id="agent-2"),
+        make_channel_config(channel_id="sl-disabled", enabled=False),
+        make_channel_config(channel_id="sl-other", agent_id="agent-2"),
         make_channel_config(channel_id="mail-main", platform="email"),
+        make_channel_config(channel_id="tg-main", platform="telegram"),
     )
     profile_context = ToolDefinitionProfileContext(agent_id="agent-1")
 
@@ -109,15 +108,15 @@ def test_profile_hides_the_tool_without_an_enabled_owned_messenger_channel(tmp_p
     assert delivered(tool.call({"action": "list"})) == {"channels": 0}
 
 
-@pytest.mark.parametrize("requested", ["TG-TEAM-A", "tg_team_a", "telegrm"])
+@pytest.mark.parametrize("requested", ["SL-TEAM-A", "sl_team_a", "slak"])
 def test_channel_ids_are_never_matched_loosely(tmp_path: Path, requested: str) -> None:
-    tool = channel_send(tmp_path, make_channel_config(channel_id="tg-team-a"))
+    tool = channel_send(tmp_path, make_channel_config(channel_id="sl-team-a"))
 
     envelope = tool.call({"channel_id": requested, "message": "Hi", "platform_target": "123"})
 
     assert refused(envelope) == (
         f'channel_send was not run: you have no Channel "{requested}"; your Channels are '
-        'tg-team-a (Telegram): {"channel_id":"tg-team-a","platform_target":"123","message":"Hi"}'
+        'sl-team-a (Slack): {"channel_id":"sl-team-a","platform_target":"123","message":"Hi"}'
     )
     assert tool.sent() == []
 
@@ -125,12 +124,12 @@ def test_channel_ids_are_never_matched_loosely(tmp_path: Path, requested: str) -
 @pytest.mark.parametrize(
     ("arguments", "labels"),
     [
-        ({"channel": "telegram", "text": "Hello there"}, ["telegram", "Hello there"]),
+        ({"channel": "slack", "text": "Hello there"}, ["slack", "Hello there"]),
         # A call the Tool refuses is labeled as the Model wrote it.
         ({"action": "delete", "message": "Hi"}, ["Hi"]),
         (
-            {"channel_id": "tg-main", "file_paths": ["docs/a.pdf", "C:/my docs/b.png"]},
-            ["tg-main", "a.pdf", "b.png"],
+            {"channel_id": "sl-main", "file_paths": ["docs/a.pdf", "C:/my docs/b.png"]},
+            ["sl-main", "a.pdf", "b.png"],
         ),
         ({"message": "MEDIA:docs/a.pdf"}, ["a.pdf"]),
     ],

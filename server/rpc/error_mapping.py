@@ -21,7 +21,12 @@ from core.archive import (
     ArchiveRestoreConflictError,
     RestoreProblem,
 )
-from core.channels import ChannelConfigError, ChannelMailboxGrantConflictError, ChannelNotFoundError
+from core.channels import (
+    ChannelConfigError,
+    ChannelMailboxGrantConflictError,
+    ChannelNotFoundError,
+    ChannelTelegramGrantsConflictError,
+)
 from core.chat import ChatError, ChatSessionError
 from core.chat.errors import QueueItemSteeringError
 from core.computers import ComputerError
@@ -75,6 +80,7 @@ from server.rpc.errors import (
     RPC_ERROR_CHANNEL_CONFIG,
     RPC_ERROR_CHANNEL_MAILBOX_GRANT_CONFLICT,
     RPC_ERROR_CHANNEL_NOT_FOUND,
+    RPC_ERROR_CHANNEL_TELEGRAM_GRANTS_CONFLICT,
     RPC_ERROR_DOMAIN,
     RPC_ERROR_INPUT_CONFLICT,
     RPC_ERROR_INVALID_REQUEST,
@@ -169,6 +175,8 @@ def _map_expected_error(error: Exception) -> RpcError:
         return RpcError(RPC_ERROR_CHANNEL_NOT_FOUND, str(error))
     if isinstance(error, ChannelMailboxGrantConflictError):
         return RpcError(RPC_ERROR_CHANNEL_MAILBOX_GRANT_CONFLICT, str(error))
+    if isinstance(error, ChannelTelegramGrantsConflictError):
+        return RpcError(RPC_ERROR_CHANNEL_TELEGRAM_GRANTS_CONFLICT, str(error))
     if isinstance(error, ChannelConfigError):
         message = str(error)
         if message.startswith("Channel already exists"):

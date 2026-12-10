@@ -107,14 +107,15 @@ async def identity_agent_references(
     """Name references outside the Agent store that would follow an id's rename.
 
     This is the selection a rename retargets, sorted: Channels that answer as
-    the Identity Agent (``channel:<id>``), its non-terminal identity Automations
-    (``automation:<id>``), Secret grants and stored Skill Policy entries. Runs on
-    the Event Loop that owns the jobs; Channel configs and Skill Policy are read off it.
+    or grant Telegram chat access to the Identity Agent (``channel:<id>``), its
+    non-terminal identity Automations (``automation:<id>``), Secret grants and
+    stored Skill Policy entries. The Event Loop owns the jobs; Channel configs
+    and Skill Policy are read off it.
     """
     references = [
         f"channel:{channel.id}"
         for channel in await services.channels.list_channels_async()
-        if channel.agent_id == agent_id
+        if channel.references_agent(agent_id)
     ]
     references.extend(
         f"automation:{job_id}"
@@ -190,7 +191,7 @@ async def _rename_and_retarget(
             channel_reply_keys=reply_keys,
         )
         try:
-            await _retarget_owed_replies(services, result.rename)
+            await _retarget_channel_routes(services, result.rename)
         except Exception as error:
             reverse = await _revert_session_scope(services, result.rename, error)
             if reverse is not None:
@@ -245,10 +246,10 @@ async def _revert(services: AgentRenameServices, rename: AgentRename, error: Exc
 async def _revert_session_scope(
     services: AgentRenameServices, rename: AgentRename, error: Exception
 ) -> AgentRename | None:
-    """Move the Sessions and their owed reply routes back under the same lease."""
+    """Move Sessions and their captured Channel routes back under the same lease."""
     try:
         reverse = await services.sessions.run_async(services.agents.revert_rename, rename)
-        await _retarget_owed_replies(services, reverse)
+        await _retarget_channel_routes(services, reverse)
     except Exception as revert_error:
         _log_rollback_failure(rename, error, revert_error)
         return None
@@ -266,8 +267,8 @@ def _log_rollback_failure(rename: AgentRename, error: Exception, revert_error: E
     )
 
 
-async def _retarget_owed_replies(services: AgentRenameServices, rename: AgentRename) -> None:
-    await services.channels.retarget_owed_run_replies_async(
+async def _retarget_channel_routes(services: AgentRenameServices, rename: AgentRename) -> None:
+    await services.channels.retarget_agent_routes_async(
         rename.source_id, rename.target_id, rename.channel_reply_keys
     )
 
@@ -299,7 +300,7 @@ def _retarget_references(services: AgentRenameServices, rename: AgentRename) -> 
     stored references directly. Blocking.
     """
     source, target = rename.source_id, rename.target_id
-    services.channels.retarget_owed_run_replies(source, target, rename.channel_reply_keys)
+    services.channels.retarget_agent_routes(source, target, rename.channel_reply_keys)
     channel_ids = services.channels.retarget_agent(source, target)
     automation_ids = _identity_job_ids(services.cron, source, TERMINAL_CRON_JOB_STATUSES)
     for job_id in automation_ids:

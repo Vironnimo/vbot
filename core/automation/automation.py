@@ -275,6 +275,8 @@ class TriggerService:
         expected_session_generation_id: str | None = None,
         notification_policy: Callable[[], str] | None = None,
         permission_ceiling: PermissionCeiling | None = None,
+        start_guard: Callable[[], None] | None = None,
+        prepare_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> Run:
         """Start a run immediately, or queue it until the target session is idle.
 
@@ -353,6 +355,10 @@ class TriggerService:
         target_session_id = session_id
         if expected_session_generation_id is not None:
             run_kwargs["expected_session_generation_id"] = expected_session_generation_id
+        if start_guard is not None:
+            run_kwargs["start_guard"] = start_guard
+        if prepare_guard is not None:
+            run_kwargs["prepare_guard"] = prepare_guard
         try:
             if internal:
                 run = await self._chat_loop.start_run(

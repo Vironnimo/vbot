@@ -213,7 +213,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--channel-send-case",
         choices=CHANNEL_SEND_CASES,
-        default="telegram_message",
+        default="slack_message",
         help="Exact channel_send profile and argument shape requested by the scenario.",
     )
     parser.add_argument(

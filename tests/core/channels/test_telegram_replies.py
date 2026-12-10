@@ -17,16 +17,18 @@ from telegram.error import BadRequest, ChatMigrated, NetworkError, RetryAfter, T
 
 from core.channels import ChannelError
 from core.channels._telegram_transport import TelegramTransport
-from core.channels.adapter import FileData, ReplyPlanFacts
+from core.channels.adapter import FileData, ReplyPlanFacts, RouteFacts
 from core.channels.telegram import (
     TELEGRAM_CAPTION_LIMIT,
     TELEGRAM_MESSAGE_LIMIT,
     split_telegram_message,
 )
+from core.sessions import SessionAddress
 
 from .engine_test_support import (
     QUEUE_DRAIN_TIMEOUT_SECONDS,
     HeldRuns,
+    channel_state,
     make_completed_run,
     settle_replies,
 )
@@ -47,6 +49,95 @@ def _unsent_failure() -> NetworkError:
     error = NetworkError("httpx.ConnectError: connection refused")
     error.__cause__ = httpx.ConnectError("connection refused")
     return error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chat_id", "topic", "replace_agent"),
+    [(12345, None, False), (-10001, 42, False), (12345, None, True)],
+    ids=["direct", "forum-topic", "replaced-before-relay"],
+)
+async def test_replies_follow_the_origin_across_tool_posts_and_automatic_answers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chat_id: int,
+    topic: int | None,
+    replace_agent: bool,
+) -> None:
+    session_id = "research-webui"
+    identity = "original"
+
+    async def start(*_args: Any, **kwargs: Any) -> Any:
+        nonlocal identity
+        await kwargs["prepare_guard"]()
+        if replace_agent:
+            identity = "replacement"
+        return make_completed_run(output_text="answer", session_id=session_id)
+
+    trigger = AsyncMock(side_effect=start)
+    adapter, sessions, _, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[chat_id],
+        admin_user_ids=["50"],
+        bot_id=42,
+        trigger_run=trigger,
+        telegram_agent_identity=lambda _agent_id: identity,
+    )
+    adapter._engine.config.telegram_grants["research"] = [str(chat_id)]
+    origin_session = sessions.create("research", session_id=session_id)
+    origin = RouteFacts("research", session_id, origin_session.generation_id, identity)
+    state = channel_state(tmp_path)
+    state.bind_platform("tg-assistant", "telegram")
+    thread_id = str(topic) if topic is not None else None
+    state.record_telegram_messages("tg-assistant", 42, str(chat_id), thread_id, (9,), origin)
+    bot.send_message.return_value = SimpleNamespace(
+        message_id=20,
+        chat=SimpleNamespace(id=chat_id),
+        message_thread_id=topic,
+        is_topic_message=topic is not None,
+    )
+
+    try:
+        for index, replied_to in enumerate((9, 20), start=10):
+            update = make_update(
+                chat_id=chat_id,
+                text=f"question {index}",
+                message_id=index,
+                message_thread_id=topic,
+                is_topic_message=topic is not None,
+                reply_to_message=SimpleNamespace(
+                    message_id=replied_to, from_user=SimpleNamespace(id=42)
+                ),
+            )
+            await adapter._handle_inbound_message(update, None)
+            await drain_chat_queue(adapter, chat_id)
+            if replace_agent:
+                trigger.assert_awaited_once()
+                bot.send_message.assert_not_awaited()
+                assert (
+                    state.telegram_message_origin(
+                        "tg-assistant", 42, str(chat_id), 20, thread_id=thread_id
+                    )
+                    is None
+                )
+                return
+
+        assert [call.args for call in trigger.await_args_list] == [
+            ("research", "question 10", session_id),
+            ("research", "question 11", session_id),
+        ]
+        for call in trigger.await_args_list:
+            assert call.kwargs["expected_session_generation_id"] == origin_session.generation_id
+            assert call.kwargs["reply_surface"].platform_target == str(chat_id)
+            assert call.kwargs["reply_surface"].thread_id == thread_id
+        assert (
+            state.telegram_message_origin("tg-assistant", 42, str(chat_id), 20, thread_id=thread_id)
+            == origin
+        )
+        assert not sessions.exists(SessionAddress(None, "assistant", f"ch-tg-assistant-{chat_id}"))
+    finally:
+        await adapter.stop()
 
 
 @pytest.mark.asyncio

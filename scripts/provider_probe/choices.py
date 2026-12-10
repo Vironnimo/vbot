@@ -134,19 +134,17 @@ BASH_CASES = (
 
 
 CHANNEL_SEND_CASES = (
-    "telegram_message",
-    "telegram_target",
-    "telegram_file",
-    "telegram_files",
-    "telegram_message_file",
-    "telegram_thread",
-    "telegram_button",
-    "telegram_button_rows",
+    "slack_message",
+    "slack_target",
+    "slack_file",
+    "slack_files",
+    "slack_message_file",
+    "slack_thread",
     "discord_message",
     "discord_target",
     "discord_file",
     "discord_message_file",
-    "mixed_telegram_button",
+    "mixed_slack_thread",
     "mixed_discord_file",
 )
 

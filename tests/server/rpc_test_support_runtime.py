@@ -460,7 +460,7 @@ class StubChannelService:
     ) -> tuple[tuple[str, str], ...]:
         return ()
 
-    async def retarget_owed_run_replies_async(
+    async def retarget_agent_routes_async(
         self, _agent_id: str, _new_agent_id: str, keys: Sequence[tuple[str, str]]
     ) -> None:
         assert not keys
@@ -719,7 +719,7 @@ class StubRuntime:
         references = [
             f"channel:{channel.id}"
             for channel in await self.channel_service.list_channels_async()
-            if channel.agent_id == agent_id
+            if channel.references_agent(agent_id)
         ]
         references.extend(
             reference.label for reference in self.automation_references.agent_references(agent_id)

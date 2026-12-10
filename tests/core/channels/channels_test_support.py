@@ -36,6 +36,12 @@ class AgentStoreStub:
     def capture_creation_identity(self, agent_id: str) -> str:
         return str(self.get(agent_id).id)
 
+    def find(self, agent_id: str) -> SimpleNamespace | None:
+        try:
+            return SimpleNamespace(incarnation=self.capture_creation_identity(agent_id))
+        except KeyError:
+            return None
+
     def get(self, agent_id: str) -> SimpleNamespace:
         if agent_id == "librarian":
             return SimpleNamespace(id=agent_id, name="Librarian", builtin="librarian")

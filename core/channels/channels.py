@@ -31,8 +31,10 @@ from core.channels.config import (
     ChannelMailboxGrantConflictError,
     ChannelNotFoundError,
     ChannelPlatformUnavailableError,
+    ChannelTelegramGrantsConflictError,
     EmailSettings,
     _normalize_channel_id,
+    with_migrated_telegram_chat,
 )
 from core.channels.engine import ChannelConversationEngine
 from core.channels.mail import InboundMailSink
@@ -57,6 +59,7 @@ from core.utils.workers import settle_before_cancelling
 if TYPE_CHECKING:
     from core.agents.agents import AgentStore
     from core.automation.automation import TriggerService
+    from core.channels._telegram_actions import TelegramAction, TelegramReceipt
     from core.chat.commands import CommandDispatcher
     from core.database import Database
     from core.runs import Run
@@ -152,7 +155,7 @@ class ChannelService:
             recover_observations=self._recover_observations,
         )
         self._tool_registration_lock = asyncio.Lock()
-        self._notify_tool_registration_changed_hook: Callable[[bool], None] | None = None
+        self._notify_tool_registration_changed_hook: Callable[[frozenset[str]], None] | None = None
         self._mail_sink: InboundMailSink | None = None
 
     def register_platform(
@@ -349,6 +352,25 @@ class ChannelService:
             self._connections.start_validated_channel(config)
             return True
 
+    async def telegram_action(
+        self,
+        channel_id: str,
+        action: TelegramAction,
+        *,
+        agent_id: str,
+        origin: RouteFacts | None,
+        expected_basis: str | None = None,
+    ) -> TelegramReceipt:
+        """Perform a Telegram Tool action under the sending Agent's live grant."""
+        return await _delivery.telegram_action(
+            self,
+            channel_id,
+            action,
+            agent_id=agent_id,
+            origin=origin,
+            expected_basis=expected_basis,
+        )
+
     async def send(
         self,
         channel_id: str,
@@ -423,6 +445,8 @@ class ChannelService:
         skip_session_id: str | None = None,
         expected_agent_id: str | None = None,
         expected_platform: str | None = None,
+        telegram_bot_id: int | None = None,
+        telegram_basis: str | None = None,
     ) -> bool:
         """Add a Note about a message sent to one chat to the Session mirroring that chat.
 
@@ -437,6 +461,8 @@ class ChannelService:
             note,
             thread_id=thread_id,
             skip_session_id=skip_session_id,
+            telegram_bot_id=telegram_bot_id,
+            telegram_basis=telegram_basis,
             expected_agent_id=expected_agent_id,
             expected_platform=expected_platform,
         )
@@ -553,7 +579,7 @@ class ChannelService:
         self._require_idle(config.id)
 
         async with self._config_change(config.id):
-            await self._state.database.run_async(self._validate_agent_exists, config.agent_id)
+            await self._state.database.run_async(self._validate_config_agents, config)
             try:
                 await self.get_channel(config.id)
             except ChannelNotFoundError:
@@ -588,6 +614,7 @@ class ChannelService:
         *,
         mailbox_grant_basis: str | None = None,
         require_no_mailbox_access: bool = False,
+        telegram_grants_basis: str | None = None,
         **fields: Any,
     ) -> None:
         """Update mutable fields, persist them, and rebuild the adapter to match.
@@ -605,6 +632,12 @@ class ChannelService:
             if unknown_fields:
                 joined = ", ".join(unknown_fields)
                 raise ChannelConfigError(f"Unsupported channel fields: {joined}")
+            if telegram_grants_basis is not None and telegram_grants_basis != (
+                config.telegram_grants_basis or ""
+            ):
+                raise ChannelTelegramGrantsConflictError(
+                    "The Telegram Channel changed. Reload the Channel and review its chat grants."
+                )
             email_patch = fields.get("email")
             grant_requested = (
                 email_patch.mailbox_access is True
@@ -628,7 +661,17 @@ class ChannelService:
                 # An email update changes only the account fields it names.
                 fields = {**fields, "email": config.email.updated(fields["email"])}
             updated = replace(config, **fields)
+            if "telegram_grants" not in fields and config.telegram_grants:
+                updated.telegram_grants = _retained_telegram_grants(config, updated)
             updated.validate()
+            if (
+                updated.telegram_grants
+                and updated.platform != config.platform
+                and "allowed_chat_ids" not in fields
+            ):
+                raise ChannelConfigError(
+                    "Set allowed_chat_ids for Telegram before granting access on a platform change"
+                )
             if (
                 updated.email is not None
                 and updated.email.mailbox_access
@@ -636,12 +679,22 @@ class ChannelService:
                 and config.mailbox_grant_basis != updated.mailbox_grant_basis
             ):
                 updated.email = replace(updated.email, mailbox_access=False)
-            if require_no_mailbox_access and updated.enabled:
-                _refuse_mailbox_activation(updated)
+            if require_no_mailbox_access:
+                if updated.enabled and fields.get("enabled") is True:
+                    _refuse_unreviewed_activation(updated)
+                if updated.platform == "telegram" and (
+                    updated.platform != config.platform
+                    or updated.agent_id != config.agent_id
+                    or updated.token_env_var != config.token_env_var
+                ):
+                    raise ChannelTelegramGrantsConflictError(
+                        "This change now affects Telegram access. "
+                        "Run the command again to request approval."
+                    )
             self._platforms.validate(
                 updated, available=updated.enabled or updated.platform != config.platform
             )
-            await self._state.database.run_async(self._validate_agent_exists, updated.agent_id)
+            await self._state.database.run_async(self._validate_config_agents, updated)
             self._preflight_adapter_start(updated)
             await self._change_config(config, updated)
 
@@ -659,36 +712,37 @@ class ChannelService:
             if (session_id, run_id) in owned_runs
         )
 
-    def retarget_owed_run_replies(
+    def retarget_agent_routes(
         self, agent_id: str, new_agent_id: str, keys: Sequence[tuple[str, str]]
     ) -> None:
-        """Rewrite only history routes recorded in the Agent rename journal."""
-        self._state.retarget_owed_run_replies(agent_id, new_agent_id, keys)
-
-    async def retarget_owed_run_replies_async(
-        self, agent_id: str, new_agent_id: str, keys: Sequence[tuple[str, str]]
-    ) -> None:
+        """Move journaled replies and the renamed Agent's own Telegram origins."""
         if keys:
-            await self._state.run_async(
-                self.retarget_owed_run_replies, agent_id, new_agent_id, keys
-            )
+            self._state.retarget_owed_run_replies(agent_id, new_agent_id, keys)
+        identity, _, _ = self._agent_store.current_session_selection(new_agent_id)
+        if identity is not None:
+            self._state.retarget_telegram_origins(agent_id, new_agent_id, identity)
+
+    async def retarget_agent_routes_async(
+        self, agent_id: str, new_agent_id: str, keys: Sequence[tuple[str, str]]
+    ) -> None:
+        await self._state.run_async(self.retarget_agent_routes, agent_id, new_agent_id, keys)
 
     def retarget_agent(self, agent_id: str, new_agent_id: str) -> tuple[str, ...]:
-        """Point every Channel that answers as ``agent_id`` at ``new_agent_id``.
+        """Move every primary Channel binding or Telegram grant to the new Agent id.
 
         One step of an Identity Agent rename while this service is not started,
         such as one that completes during startup: only ``channel.json`` changes
         and no adapter starts. Blocking. Once the service runs, adapters hold
-        their config; :meth:`retarget_agent_async` then changes each Channel
-        through :meth:`update_channel`. Returns the ids of the changed Channels.
+        their config, so :meth:`retarget_agent_async` uses the live config
+        transaction. Returns the ids of the changed Channels.
         """
         if self._connections.started:
             raise ChannelError("Retarget running Channels through update_channel")
         changed: list[str] = []
         for config in self._storage.load_all():
-            if config.agent_id != agent_id:
+            if not config.references_agent(agent_id):
                 continue
-            self._storage.save(replace(config, agent_id=new_agent_id))
+            self._storage.save(_with_retargeted_agent(config, agent_id, new_agent_id))
             changed.append(config.id)
             _LOGGER.debug(
                 "Channel retargeted (channel=%s agent=%s new_agent=%s)",
@@ -699,25 +753,25 @@ class ChannelService:
         return tuple(changed)
 
     async def retarget_agent_async(self, agent_id: str, new_agent_id: str) -> tuple[str, ...]:
-        """Point every Channel that answers as ``agent_id`` at ``new_agent_id`` from the Event Loop.
+        """Move every primary binding or Telegram grant to the new Agent id from the Event Loop.
 
         While this service is not started, only ``channel.json`` changes, on the
         state database's worker pool, and no adapter starts (:meth:`retarget_agent`).
-        A started service changes each Channel through :meth:`update_channel`,
-        which rebuilds a running adapter for its new Agent. Returns the ids of the
-        changed Channels.
+        A started service applies each change through the live config transaction,
+        including a rebuild of the running adapter. Returns the ids of the changed
+        Channels.
         """
         if not self._connections.started:
             return await self._state.database.run_async(self.retarget_agent, agent_id, new_agent_id)
         changed: list[str] = []
         for config in await self.list_channels_async():
-            if config.agent_id == agent_id:
+            if config.references_agent(agent_id):
                 self._require_idle(config.id)
                 async with self._config_change(config.id):
                     current = await self.get_channel(config.id)
-                    if current.agent_id != agent_id:
+                    if not current.references_agent(agent_id):
                         continue
-                    updated = replace(current, agent_id=new_agent_id)
+                    updated = _with_retargeted_agent(current, agent_id, new_agent_id)
                     await self._state.database.run_async(self._validate_agent_exists, new_agent_id)
                     await self._change_config(current, updated, agent_renamed=True)
                 changed.append(config.id)
@@ -790,8 +844,8 @@ class ChannelService:
         async with self._config_change(channel_id):
             config = await self.get_channel(channel_id)
             if require_no_mailbox_access:
-                _refuse_mailbox_activation(config)
-            await self._state.database.run_async(self._validate_agent_exists, config.agent_id)
+                _refuse_unreviewed_activation(config)
+            await self._state.database.run_async(self._validate_config_agents, config)
             if config.enabled:
                 # Nothing to persist; (re)start a stopped or failed adapter.
                 self._connections.start_validated_channel(config)
@@ -824,15 +878,14 @@ class ChannelService:
         new_chat_id: str,
         *,
         expected_token: str | None = None,
-    ) -> None:
+    ) -> bool:
         """Persist a platform-side chat-id migration into allowlist and group access.
 
         Moves the group's admins and participants to the new chat id, swaps the old
         chat id for the new one in ``allowed_chat_ids`` and saves the config without
-        restarting the adapter — the running adapter already swapped its in-memory
-        allowlist and a restart would drop queued conversation work. Idempotent: a
-        config that no longer lists the old id is left untouched. Blocking; the
-        adapter calls it from a worker thread.
+        restarting the adapter. Returns whether the saved config of this bot
+        reflects the migration so the adapter can publish the id change to its
+        running configuration. Blocking; the adapter calls it from a worker thread.
         """
         normalized_id = _normalize_channel_id(channel_id)
         with self._config_lease(normalized_id):
@@ -843,41 +896,46 @@ class ChannelService:
                 rollback = self._rollback_chat_migrations.get(normalized_id)
                 if rollback is not None:
                     rollback.append((old_chat_id, new_chat_id, expected_token))
-                return
+                return False
             if (
                 expected_token is not None
                 and self._credential_resolver(config.token_env_var) != expected_token
             ):
-                return
+                return False
             self._state.migrate_group_access(normalized_id, old_chat_id, new_chat_id)
             if old_chat_id not in config.allowed_chat_ids:
-                return
-            self._storage.save(_with_migrated_chat_id(config, old_chat_id, new_chat_id))
+                return new_chat_id in config.allowed_chat_ids
+            self._storage.save(with_migrated_telegram_chat(config, old_chat_id, new_chat_id))
         # Both chat ids are Telegram-owned; the allowlist itself shows them.
         _LOGGER.info("Channel allowlist migrated (channel=%s)", normalized_id)
+        return True
 
     def has_enabled_channels(self, *, include_email: bool = True) -> bool:
         """Return whether a valid Agent owns an enabled Channel, optionally excluding email."""
+        platforms = self.enabled_channel_platforms()
+        return bool(platforms if include_email else platforms - {"email"})
+
+    def enabled_channel_platforms(self) -> frozenset[str]:
+        """Return the enabled platforms whose Channels have valid Identity Agents."""
+        platforms: set[str] = set()
         for config in self._storage.snapshot():
-            if not config.enabled or (not include_email and config.platform == "email"):
+            if not config.enabled or config.platform in platforms:
                 continue
             try:
                 self._validate_agent_exists(config.agent_id)
             except ChannelConfigError:
                 continue
-            return True
-        return False
+            platforms.add(config.platform)
+        return frozenset(platforms)
 
     async def refresh_tool_registration(self) -> None:
-        """Publish whether agent-sendable Channels are configured, in scan order."""
+        """Publish the enabled Channel platforms in scan order."""
         hook = self._notify_tool_registration_changed_hook
         if hook is not None:
             async with self._tool_registration_lock:
                 try:
-                    enabled = await self._state.database.run_async(
-                        self.has_enabled_channels, include_email=False
-                    )
-                    hook(enabled)
+                    platforms = await self._state.database.run_async(self.enabled_channel_platforms)
+                    hook(platforms)
                 except Exception:
                     _LOGGER.exception("Channel tool-registration hook failed")
 
@@ -896,7 +954,14 @@ class ChannelService:
             run_button_binding_registry=self._state if config.platform == "telegram" else None,
             access_registry=self._state,
             tool_catalog=self._tool_catalog,
+            telegram_agent_identity=(
+                self._telegram_agent_identity if config.platform == "telegram" else None
+            ),
         )
+
+    def _telegram_agent_identity(self, agent_id: str) -> str | None:
+        agent = self._agent_store.find(agent_id)
+        return agent.incarnation if agent is not None else None
 
     def _create_adapter(self, config: ChannelConfig, *, validation: bool = False) -> ChannelAdapter:
         return self._platforms.create(
@@ -1213,6 +1278,11 @@ class ChannelService:
                 f"agent_id {agent_id} is vBot's built-in {agent.name}; choose one of your Agents"
             )
 
+    def _validate_config_agents(self, config: ChannelConfig) -> None:
+        self._validate_agent_exists(config.agent_id)
+        for agent_id in config.telegram_grants:
+            self._validate_agent_exists(agent_id)
+
     def _persist_created_channel(self, config: ChannelConfig) -> None:
         """Write ``channel.json``, then register the Channel with empty state; all or nothing.
 
@@ -1292,7 +1362,7 @@ class ChannelService:
                     # platform reset, so its existing group access still needs
                     # the migration. After a reset this is an empty-state no-op.
                     self._state.migrate_group_access(channel_id, old_chat_id, new_chat_id)
-                    restored = _with_migrated_chat_id(restored, old_chat_id, new_chat_id)
+                    restored = with_migrated_telegram_chat(restored, old_chat_id, new_chat_id)
                 self._storage.save(restored)
 
         try:
@@ -1332,23 +1402,43 @@ class ChannelService:
         task.add_done_callback(self._observation_tasks.discard)
 
 
-def _refuse_mailbox_activation(config: ChannelConfig) -> None:
+def _refuse_unreviewed_activation(config: ChannelConfig) -> None:
     if config.email is not None and config.email.mailbox_access:
         raise ChannelMailboxGrantConflictError(
             "The Channel now has a mailbox access grant. Run the command again to request approval."
         )
-
-
-def _with_migrated_chat_id(
-    config: ChannelConfig, old_chat_id: str, new_chat_id: str
-) -> ChannelConfig:
-    allowed_chat_ids = list(
-        dict.fromkeys(
-            new_chat_id if chat_id == old_chat_id else chat_id
-            for chat_id in config.allowed_chat_ids
+    if config.telegram_grants:
+        raise ChannelTelegramGrantsConflictError(
+            "The Channel now has Telegram chat grants. Run the command again to request approval."
         )
-    )
-    return replace(config, allowed_chat_ids=allowed_chat_ids)
+
+
+def _retained_telegram_grants(
+    previous: ChannelConfig, updated: ChannelConfig
+) -> dict[str, list[str]]:
+    if updated.platform != "telegram" or str(updated.agent_id).strip() != previous.agent_id:
+        return {}
+    if not isinstance(updated.allowed_chat_ids, list):
+        return previous.telegram_grants  # Validation reports the malformed allowlist.
+    allowed_chat_ids = {str(chat_id).strip() for chat_id in updated.allowed_chat_ids}
+    grants = {}
+    for agent_id, chat_ids in previous.telegram_grants.items():
+        remaining = [chat_id for chat_id in chat_ids if chat_id in allowed_chat_ids]
+        if remaining:
+            grants[agent_id] = remaining
+    return grants
+
+
+def _with_retargeted_agent(config: ChannelConfig, source: str, target: str) -> ChannelConfig:
+    if config.agent_id == source:
+        return replace(config, agent_id=target)
+    if target in config.telegram_grants or target == config.agent_id:
+        raise ChannelConfigError("The rename target already has access to this Telegram Channel")
+    grants = {
+        target if agent_id == source else agent_id: chat_ids
+        for agent_id, chat_ids in config.telegram_grants.items()
+    }
+    return replace(config, telegram_grants=grants)
 
 
 async def _settle(work: Awaitable[object], failure_message: str) -> None:

@@ -75,7 +75,36 @@ def test_app_agent_binds_only_instance_selectors(tmp_path: Path) -> None:
         (["channel", "update", "mail", "--mailbox-access"], True),
         (["channel", "update", "mail", "--no-mailbox-access"], True),
         (["channel", "update", "mail", "--enabled", "false"], False),
-        (["channel", "update", "mail", "--agent", "other"], False),
+        (
+            [
+                "channel",
+                "add",
+                "bot",
+                "--platform",
+                "telegram",
+                "--agent",
+                "me",
+                "--token-env",
+                "BOT",
+            ],
+            True,
+        ),
+        (
+            [
+                "channel",
+                "add",
+                "bot",
+                "--platform",
+                "discord",
+                "--agent",
+                "me",
+                "--token-env",
+                "BOT",
+            ],
+            False,
+        ),
+        (["channel", "update", "bot", "--platform", "telegram"], True),
+        (["channel", "update", "mail", "--agent", "other", "--platform", "email"], False),
         (["channel", "disable", "mail"], False),
         (
             [
@@ -481,31 +510,33 @@ def test_shell_cli_reviews_and_writes_the_same_profile_input(
         (["update", "main", "--enabled", "true"], "channel.update", {"enabled": True}),
     ],
 )
-@pytest.mark.parametrize("mailbox_access", [None, True], ids=["no-mailbox-grant", "mailbox-grant"])
-def test_shell_cli_reviews_only_channel_activation_with_a_mailbox_grant(
+@pytest.mark.parametrize(
+    "grant_field",
+    [None, "mailbox_access", "has_telegram_grants"],
+    ids=["no-grant", "mailbox-grant", "telegram-grants"],
+)
+def test_shell_cli_reviews_only_channel_activation_with_an_access_grant(
     restricted_cli,
     rpc: FakeRpc,
     argv: list[str],
     method: str,
     details: dict[str, bool],
-    mailbox_access: bool | None,
+    grant_field: str | None,
 ) -> None:
     rpc.reply("permissions.review_cli", {"files": {}})
-    rpc.reply(
-        "channel.status", {} if mailbox_access is None else {"mailbox_access": mailbox_access}
-    )
-    if mailbox_access:
+    rpc.reply("channel.status", {} if grant_field is None else {grant_field: True})
+    if grant_field:
         rpc.fail("permissions.review_cli", "permission_denied", "The change was declined.")
     else:
         rpc.reply(method, {"id": "main"})
 
-    assert (restricted_cli("channel", *argv) != 0) is bool(mailbox_access)
+    assert (restricted_cli("channel", *argv) != 0) is bool(grant_field)
     assert rpc.methods == [
         "permissions.review_cli",
         "channel.status",
-        "permissions.review_cli" if mailbox_access else method,
+        "permissions.review_cli" if grant_field else method,
     ]
-    if mailbox_access:
+    if grant_field:
         assert rpc.calls[-1][1]["rights"] is True
     else:
         assert rpc.params(method) == {"id": "main", "require_no_mailbox_access": True, **details}
@@ -534,6 +565,35 @@ def test_shell_cli_reviews_the_actual_stdin_before_a_shared_permissions_change(
         }
     else:
         assert "settings.patch" not in rpc.methods
+
+
+@pytest.mark.parametrize(
+    ("flag", "field"), [("--agent", "agent_id"), ("--token-env", "token_env_var")]
+)
+@pytest.mark.parametrize("platform", ["telegram", "discord"])
+def test_shell_cli_reviews_telegram_role_changes(
+    restricted_cli, rpc: FakeRpc, flag: str, field: str, platform: str
+) -> None:
+    rpc.reply("permissions.review_cli", {"files": {}})
+    rpc.reply("channel.status", {"platform": platform})
+    needs_review = platform == "telegram"
+    if needs_review:
+        rpc.fail("permissions.review_cli", "permission_denied", "The change was declined.")
+    else:
+        rpc.reply("channel.update", {"id": "bot"})
+
+    assert (restricted_cli("channel", "update", "bot", flag, "other") != 0) is needs_review
+    assert rpc.methods == [
+        "permissions.review_cli",
+        "channel.status",
+        "permissions.review_cli" if needs_review else "channel.update",
+    ]
+    if not needs_review:
+        assert rpc.params("channel.update") == {
+            "id": "bot",
+            field: "other",
+            "require_no_mailbox_access": True,
+        }
 
 
 @pytest.mark.parametrize(

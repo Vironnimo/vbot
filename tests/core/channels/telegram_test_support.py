@@ -325,13 +325,14 @@ def make_adapter(
     credential_resolver: Callable[[str], str] | None = None,
     attachment_store: AttachmentStore | None = None,
     command_dispatcher: object | None = None,
-    chat_migration_persister: Callable[[str, str], None] | None = None,
+    chat_migration_persister: Callable[[str, str], bool] | None = None,
     interaction_dispatcher: (
         Callable[[InteractionEvent, InteractionResponder], Awaitable[bool]] | None
     ) = None,
     run_button_binding_registry: RunButtonBindingRegistry | None = None,
     access_registry: ChannelAccessRegistry | None = None,
     update_offset_store: Any | None = None,
+    telegram_agent_identity: Callable[[str], str | None] | None = None,
     set_process_token: bool = True,
     clock: ManualClock | None = None,
     running: bool = True,
@@ -372,6 +373,7 @@ def make_adapter(
         command_dispatcher=command_dispatcher,
         run_button_binding_registry=run_button_binding_registry,
         access_registry=access_registry or MemoryChannelAccessRegistry(admin_user_ids),
+        telegram_agent_identity=telegram_agent_identity,
     )
     adapter = ending_engine_on_stop(TelegramChannelAdapter)(
         config,

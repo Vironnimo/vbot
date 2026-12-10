@@ -184,28 +184,30 @@ async def test_tool_registration_follows_enabled_configs_not_adapter_liveness(
     storage = ChannelStorage(tmp_path)
     service = make_service(tmp_path)
     adapter = BlockingAdapter()
-    published: list[bool] = []
+    published: list[frozenset[str]] = []
     loop = asyncio.get_running_loop()
 
-    def hook(enabled: bool) -> None:
+    def hook(platforms: frozenset[str]) -> None:
         assert asyncio.get_running_loop() is loop
-        published.append(enabled)
+        published.append(platforms)
 
     service._notify_tool_registration_changed_hook = hook
     monkeypatch.setattr(service, "_create_adapter", lambda _config, **_kwargs: adapter)
     try:
         await service.create_channel(make_config(enabled=False))
-        assert published == [False]
+        assert published == [frozenset()]
 
         await service.enable_channel("tg-assistant")
         await asyncio.wait_for(adapter.started.wait(), timeout=1)
-        assert storage.get("tg-assistant").enabled is published[-1] is True
+        assert storage.get("tg-assistant").enabled
+        assert published[-1] == {"telegram"}
 
         await service.disable_channel("tg-assistant")
         await asyncio.wait_for(adapter.stopped.wait(), timeout=1)
-        assert storage.get("tg-assistant").enabled is published[-1] is False
+        assert not storage.get("tg-assistant").enabled
+        assert published[-1] == set()
         await service.delete_channel("tg-assistant")
-        assert published[-1] is False
+        assert published[-1] == set()
 
         # With no adapter running, registration follows the persisted config alone.
         monkeypatch.setattr(
@@ -214,11 +216,11 @@ async def test_tool_registration_follows_enabled_configs_not_adapter_liveness(
         await service.create_channel(make_config(enabled=True))
         assert service.has_enabled_channels() is True
         assert service.has_active_channels() is False
-        assert published[-1] is True
+        assert published[-1] == {"telegram"}
 
         await service.delete_channel("tg-assistant")
         assert service.has_enabled_channels() is False
-        assert published[-1] is False
+        assert published[-1] == set()
     finally:
         await service.aclose()
         service.close()

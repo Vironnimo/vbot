@@ -815,11 +815,13 @@ class Runtime(RuntimeServiceGraph):
     ) -> SkillWriteResult:
         return self._skill_operations().publish_agent_skill(agent_id, name, writer=writer)
 
-    def _reload_channel_tool_if_started(self, service: ChannelService, enabled: bool) -> None:
+    def _reload_channel_tool_if_started(
+        self, service: ChannelService, platforms: frozenset[str]
+    ) -> None:
         if self._started and service is self._channel_service:
-            self._sync_channel_tool_registration(enabled)
+            self._sync_channel_tool_registration(platforms)
 
-    def _sync_channel_tool_registration(self, enabled: bool | None = None) -> None:
+    def _sync_channel_tool_registration(self, platforms: frozenset[str] | None = None) -> None:
         if self._tools is None:
             raise RuntimeError("Tool service not available")
         if self._chat_sessions is None:
@@ -827,35 +829,36 @@ class Runtime(RuntimeServiceGraph):
         if self._attachment_store is None:
             raise RuntimeError("Attachment store not available")
 
-        if enabled is None:
-            enabled = (
-                self._channel_service is not None
-                and self._channel_service.has_enabled_channels(include_email=False)
-            )
-        if self._channel_service is None or not enabled:
-            self._tools.unregister("channel_send")
-            return
-
-        from core.tools import ToolNotFoundError
-
-        try:
-            self._tools.get("channel_send")
-        except ToolNotFoundError:
-            pass
-        else:
-            return
-
-        try:
-            from core.tools.channel import register_channel_send_tool
-        except ModuleNotFoundError as error:
-            raise RuntimeError("Channel tool registration is unavailable") from error
-
-        register_channel_send_tool(
-            self._tools,
-            self._channel_service,
-            self._chat_sessions,
-            max_attachment_size_bytes=self._attachment_store.max_size_bytes,
+        service = self._channel_service
+        if platforms is None:
+            platforms = service.enabled_channel_platforms() if service is not None else frozenset()
+        registered = {tool.name: tool for tool in self._tools.list_tools(include_internal=True)}
+        needed = (
+            ("channel_send", bool(platforms - {"email", "telegram"})),
+            ("telegram", "telegram" in platforms),
         )
+        for name, enabled in needed:
+            current = registered.get(name)
+            if not enabled or service is None:
+                if current is not None and current.extension is None:
+                    self._tools.unregister(name)
+                continue
+            if current is not None:
+                continue
+            if name == "telegram":
+                from core.tools.telegram import register_telegram_tool
+
+                register = register_telegram_tool
+            else:
+                from core.tools.channel import register_channel_send_tool
+
+                register = register_channel_send_tool
+            register(
+                self._tools,
+                service,
+                self._chat_sessions,
+                max_attachment_size_bytes=self._attachment_store.max_size_bytes,
+            )
 
     def _recall_operations(self) -> RecallIntegration:
         self._ensure_started()
@@ -864,7 +867,7 @@ class Runtime(RuntimeServiceGraph):
         return self._recall
 
     def reload_channel_tool(self) -> None:
-        """Re-register channel_send based on persisted enabled messenger Channel configs."""
+        """Reconcile messenger Tools with the persisted enabled Channel platforms."""
         self._ensure_started()
         self._sync_channel_tool_registration()
 
@@ -987,7 +990,7 @@ class Runtime(RuntimeServiceGraph):
         references = [
             f"channel:{channel.id}"
             for channel in await self.channel_service.list_channels_async()
-            if channel.agent_id == agent_id
+            if channel.references_agent(agent_id)
         ]
         references.extend(
             reference.label for reference in self.automation_references.agent_references(agent_id)

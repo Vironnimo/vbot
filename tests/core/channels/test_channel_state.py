@@ -14,7 +14,13 @@ import pytest
 import core.channels._state_schema as schema_module
 import core.channels.state as state_module
 from core.channels import ChannelConfigError, ChannelError, ChannelNotFoundError
-from core.channels.adapter import PendingReply, ReplyPlanFacts, RouteFacts, RunButtonBinding
+from core.channels.adapter import (
+    PendingReply,
+    ReplyPlanFacts,
+    RouteFacts,
+    RunButtonBinding,
+    RunButtonClaim,
+)
 from core.channels.state import ChannelStateStore
 from core.database import (
     APPLICATION_IDS,
@@ -36,6 +42,7 @@ _STATE_TABLES = (
     "channel_received",
     "channel_pending_replies",
     "channel_polling",
+    "channel_telegram_outbound",
 )
 
 _BOT = 7001
@@ -104,7 +111,7 @@ def _row_counts(state: ChannelStateStore, channel_id: str) -> dict[str, int]:
         }
 
 
-async def _fill(state: ChannelStateStore, channel_id: str) -> None:
+async def _fill(state: ChannelStateStore, channel_id: str, *, telegram: bool = True) -> None:
     await state.snapshot_participant_role(channel_id, "-100", "50", "Alice")
     await state.grant_group_admin(channel_id, "-100", "50")
     await state.set_member_tools(channel_id, {"mode": "selected", "allowed": ["read"]}, "-100")
@@ -112,6 +119,10 @@ async def _fill(state: ChannelStateStore, channel_id: str) -> None:
     state.point_conversation(channel_id, f"ch-{channel_id}--100", "group", "ses_next")
     state.save_run_button_binding(channel_id, _binding())
     state.save_update_offset(channel_id, _BOT, 42)
+    if telegram:
+        state.record_telegram_messages(
+            channel_id, _BOT, "-100", "7", (18,), RouteFacts("agent", "ses", "gen")
+        )
     state.owe_reply(channel_id, _owed("owed", "engine", channel_id=channel_id))
 
 
@@ -145,6 +156,8 @@ async def test_state_writes_for_an_unregistered_channel_are_refused(
         store.save_update_offset("gone", _BOT, 7)
     with pytest.raises(ChannelNotFoundError):
         store.owe_reply("gone", _owed("owed", "engine", channel_id="gone"))
+    with pytest.raises(ChannelNotFoundError):
+        store.record_telegram_messages("gone", _BOT, "-100", None, (1,), RouteFacts("agent", "s"))
 
     assert _row_counts(store, "gone") == dict.fromkeys(_STATE_TABLES, 0)
 
@@ -235,7 +248,7 @@ async def test_adopt_records_platforms_and_resets_state_recorded_for_another(
         state.reset("tg", "telegram")
         state.adopt({"legacy": None})
         for channel_id in ("tg", "legacy"):
-            await _fill(state, channel_id)
+            await _fill(state, channel_id, telegram=(channel_id == "tg"))
             state.point_conversation(channel_id, f"ch-{channel_id}-main", "direct", "ses_main")
 
         # Configured Channels on their recorded platform keep their state; a new
@@ -274,6 +287,7 @@ async def test_adopt_records_platforms_and_resets_state_recorded_for_another(
         assert _row_counts(state, "legacy") == {
             **dict.fromkeys(_STATE_TABLES, 1),
             "channel_conversations": 2,
+            "channel_telegram_outbound": 0,
         }
         assert state.role_for("legacy", "-100", "50") == "admin"
     finally:
@@ -425,6 +439,10 @@ async def test_group_access_migration_merges_groups_and_removes_old_scope(
     )
     store.reset("other", "telegram")
     store.save_run_button_binding("other", _binding("old-button", thread_id="7"))
+    origin = RouteFacts("agent", "ses_from", "gen_from")
+    destination = RouteFacts("agent", "ses_to", "gen_to")
+    store.record_telegram_messages("tg", _BOT, "-100", "7", (22, 23), origin)
+    store.record_telegram_messages("tg", _BOT, "-200", "7", (22,), destination)
     store.migrate_group_access("tg", "-100", "-200")
 
     claim = store.claim_run_button_binding
@@ -438,6 +456,10 @@ async def test_group_access_migration_merges_groups_and_removes_old_scope(
     assert claim("other", "old-button", platform_target="-100", thread_id="7").status == "claimed"
     store.finish_run_button_claim("tg", "old-button")
     store.finish_run_button_claim("other", "old-button")
+    lookup = store.telegram_message_origin
+    assert lookup("tg", _BOT, "-100", 22, thread_id="7") == origin
+    assert lookup("tg", _BOT, "-200", 22, thread_id="7") == destination
+    assert lookup("tg", _BOT, "-200", 23, thread_id="7") is None
 
     access = await store.access_state("tg")
     assert [group["access_scope_id"] for group in access["groups"]] == ["-200"]
@@ -516,6 +538,72 @@ def test_run_button_claims_are_atomic_and_consumed_rows_block_replays(
         assert replay.binding.original_button_data == ("run:yes", "run:no")
     finally:
         reopened.close()
+
+
+def test_run_button_origin_uses_the_verified_bot_and_survives_an_additive_upgrade(
+    tmp_path: Path,
+) -> None:
+    write_bootstrap_marker(tmp_path)
+    spec = schema_module.channel_database_spec(tmp_path / "channels.db")
+    old_spec = replace(
+        spec,
+        schema_sql=spec.schema_sql.replace("  origin_agent_id TEXT,\n", "")
+        .replace("  origin_generation_id TEXT,\n", "")
+        .replace("  origin_agent_identity TEXT,\n", "")
+        .replace("  bot_id INTEGER CHECK (bot_id IS NULL OR bot_id > 0),\n", "", 1),
+        migrations=tuple(
+            migration
+            for migration in spec.migrations
+            if migration.name != "channels.0003_telegram_outbound_routes"
+        ),
+    )
+    legacy = _binding("legacy")
+    old = ChannelStateStore(open_database(old_spec))
+    try:
+        old.reset("tg", "telegram")
+        old.database.write(
+            lambda connection: connection.execute(
+                "INSERT INTO channel_run_buttons "
+                "(channel_id, binding_id, platform_target, origin_session_id, button_data_json, "
+                "created_at) VALUES ('tg', 'legacy', '-100', 'origin', ?, ?)",
+                ('["run:yes", "run:no"]', legacy.created_at),
+            )
+        )
+    finally:
+        old.close()
+
+    current = _open(tmp_path)
+    binding = replace(
+        _binding("shared"),
+        origin_agent_id="reporter",
+        origin_generation_id="gen_original",
+        bot_id=_BOT,
+        origin_agent_identity="reporter-created",
+    )
+    try:
+        legacy_claim = current.claim_run_button_binding(
+            "tg", "legacy", platform_target="-100", thread_id=None
+        )
+        assert legacy_claim.binding == replace(legacy, consumed=True)
+        current.save_run_button_binding("tg", binding)
+    finally:
+        current.close()
+
+    reopened = _open(tmp_path)
+    try:
+
+        def claim(bot_id: int | None) -> RunButtonClaim:
+            return reopened.claim_run_button_binding(
+                "tg", "shared", platform_target="-100", thread_id=None, bot_id=bot_id
+            )
+
+        assert claim(None).status == "target_mismatch"
+        assert claim(_OTHER_BOT).status == "target_mismatch"
+        assert claim(_BOT).binding == replace(binding, consumed=True)
+    finally:
+        reopened.close()
+    with pytest.raises(DatabaseFormatError, match="telegram_outbound_routes"):
+        open_database(old_spec)
 
 
 def test_run_button_claims_check_target_and_thread_and_can_be_restored(
@@ -734,6 +822,15 @@ def test_owed_replies_open_additively_from_a_database_without_retry_keyboards(
 
 
 @pytest.mark.asyncio
+async def test_owed_run_reply_recovers_origin_generation_and_bot(store: ChannelStateStore) -> None:
+    origin = RouteFacts("reporter", "ses", "gen", "reporter-created")
+    reply = replace(_owed("answer", "previous", run_id="run"), route=origin, recovery_bot_id=_BOT)
+    assert store.owe_reply("tg", reply)
+    assert store.take_pending_replies("tg", "current") == ([reply], 0)
+    assert await store.owed_run_reply_route("tg", reply.id) == origin
+
+
+@pytest.mark.asyncio
 async def test_receipts_keep_a_fifo_window_per_channel(
     store: ChannelStateStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -763,6 +860,63 @@ async def test_receipts_keep_a_fifo_window_per_channel(
     assert await store.has_received("wa", "self:0")
     assert not await store.has_received("wa", "wa_second:0")
     assert await store.has_received("wa", "wa_second:4")
+
+
+def test_telegram_message_origins_survive_restart_in_their_exact_scope(tmp_path: Path) -> None:
+    original = RouteFacts("reporter", "same-session-id", "gen_original", "reporter-created")
+    other = RouteFacts("assistant", "same-session-id", "gen_other")
+    state = _open(tmp_path)
+    try:
+        state.reset("tg", "telegram")
+        state.reset("other", "telegram")
+        record = state.record_telegram_messages
+        record("tg", _BOT, "-0100", "07", (42, 43), original)
+        record("tg", _BOT, "-100", "7", (42,), other)
+        record("tg", _OTHER_BOT, "-100", "7", (42,), other)
+        record("tg", _BOT, "-200", None, (42,), other)
+        record("other", _BOT, "-100", "7", (42,), other)
+        with pytest.raises(ChannelError):
+            record("tg", _BOT, "-100", None, (90, 0), original)
+    finally:
+        state.close()
+
+    state = _open(tmp_path)
+    try:
+        lookup = state.telegram_message_origin
+        assert lookup("tg", _BOT, "-100", 42, thread_id="7") == original
+        assert lookup("tg", _BOT, "-0100", 43) == original
+        assert lookup("tg", _BOT, "-100", 42, thread_id=None) is None
+        assert lookup("tg", _BOT, "-100", 42, thread_id="8") is None
+        assert lookup("tg", _OTHER_BOT, "-100", 42, thread_id="7") == other
+        assert lookup("tg", _BOT, "-200", 42, thread_id=None) == other
+        assert lookup("tg", _BOT, "-200", 42, thread_id="7") is None
+        assert lookup("other", _BOT, "-100", 42) == other
+        assert lookup("other", _BOT, "-100", 43) is None
+        assert lookup("tg", _BOT, "-100", 90) is None
+    finally:
+        state.close()
+
+
+def test_telegram_outbound_retention_spans_bots_without_evicting_other_channels(
+    store: ChannelStateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert state_module.TELEGRAM_OUTBOUND_WINDOW == 4096
+    monkeypatch.setattr(state_module, "TELEGRAM_OUTBOUND_WINDOW", 2)
+    start = datetime(2026, 11, 1, tzinfo=UTC)
+    times = iter(start + timedelta(seconds=offset) for offset in range(3))
+    monkeypatch.setattr(
+        state_module, "utc_now_timestamp", lambda: format_canonical_timestamp(next(times))
+    )
+    store.reset("other", "telegram")
+    origin = RouteFacts("reporter", "ses", "gen")
+    store.record_telegram_messages("other", _BOT, "-100", None, (41,), origin)
+    store.record_telegram_messages("tg", _BOT, "-100", None, (41,), origin)
+    store.record_telegram_messages("tg", _OTHER_BOT, "-100", None, (42, 43), origin)
+
+    assert store.telegram_message_origin("tg", _BOT, "-100", 41) is None
+    assert store.telegram_message_origin("tg", _OTHER_BOT, "-100", 42) == origin
+    assert store.telegram_message_origin("tg", _OTHER_BOT, "-100", 43) == origin
+    assert store.telegram_message_origin("other", _BOT, "-100", 41) == origin
 
 
 def test_whatsapp_accounts_resume_separate_routes_and_transfer_only_the_confirmed_source(
@@ -818,7 +972,7 @@ def test_earlier_whatsapp_route_survives_a_separate_start_until_an_account_adopt
     first, second = "a" * 64, "b" * 64
     write_bootstrap_marker(tmp_path)
     spec = schema_module.channel_database_spec(tmp_path / "channels.db")
-    old_spec = replace(spec, migrations=spec.migrations[:-1])
+    old_spec = replace(spec, migrations=spec.migrations[:1])
     if evidence == "registered_before_upgrade":
         # Even an old Channel with no pointer can have a canonical Session.
         old = ChannelStateStore(open_database(old_spec))

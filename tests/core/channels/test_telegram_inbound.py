@@ -556,11 +556,14 @@ async def test_a_migration_moves_the_allowance_and_conversation_to_the_new_chat(
     old_anchor = "ch-tg-assistant--500"
     state = channel_state(tmp_path)
     bridged_before_persisting: list[str | None] = []
-    persister = Mock(
-        side_effect=lambda *_ids: bridged_before_persisting.append(
+
+    def persist(*_ids: str) -> bool:
+        bridged_before_persisting.append(
             state.active_session_id("tg-assistant", "ch-tg-assistant--100500")
         )
-    )
+        return True
+
+    persister = Mock(side_effect=persist)
     trigger = AsyncMock(return_value=make_completed_run(output_text="ok", session_id=old_anchor))
     adapter, sessions, _trigger, bot = make_adapter(
         tmp_path,

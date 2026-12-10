@@ -8,7 +8,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, override
 
 from core.attachments import AttachmentStore
 from core.channels.adapter import (
@@ -21,7 +21,12 @@ from core.channels.adapter import (
     UpdateOffsetStore,
 )
 from core.channels.checklist import toggled_checklist_buttons
-from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
+from core.channels.config import (
+    ChannelConfig,
+    ChannelConfigError,
+    ChannelError,
+    with_migrated_telegram_chat,
+)
 from core.channels.engine import ChannelConversationEngine
 from core.extensions import (
     CHECKLIST_PREFIX,
@@ -31,7 +36,10 @@ from core.extensions import (
     InteractionResponder,
 )
 from core.utils.logging import get_logger
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
+
+if TYPE_CHECKING:
+    from ._telegram_actions import TelegramAction, TelegramReceipt
 
 from ._telegram_api import (
     _bot_request,
@@ -58,6 +66,7 @@ from ._telegram_messages import (
     _telegram_message_id,
     _user_display_name,
     split_telegram_message,
+    telegram_binding_target,
 )
 from ._telegram_polling import TelegramPoller
 from ._telegram_transport import TELEGRAM_CAPTION_LIMIT, TelegramTransport
@@ -105,7 +114,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         credential_resolver: Callable[[str], str],
         attachment_store: AttachmentStore | None = None,
         *,
-        chat_migration_persister: Callable[[str, str], None] | None = None,
+        chat_migration_persister: Callable[[str, str], bool] | None = None,
         migration_account_is_current: Callable[[], bool] | None = None,
         retarget_keyboard: Callable[[str, str, str | None, set[str]], Awaitable[None]]
         | None = None,
@@ -135,6 +144,8 @@ class TelegramChannelAdapter(ChannelAdapter):
         # registry. None means taps are always acknowledged but never dispatched.
         self._interaction_dispatcher = interaction_dispatcher
         self._update_offset_store = update_offset_store
+        if update_offset_store is not None:
+            self._transport.record_reply_origin = self._record_relay_reply
         self._capture_agent_identity = capture_agent_identity
         self._polling_task: asyncio.Task[None] | None = None
         self._buffer_failure: BaseException | None = None
@@ -403,6 +414,15 @@ class TelegramChannelAdapter(ChannelAdapter):
             await self._run_lifecycle_step(application.shutdown, "application.shutdown")
             await self._run_lifecycle_step(application.bot.shutdown, "bot.shutdown")
 
+    @property
+    def bot_id(self) -> int | None:
+        return self._bot_id
+
+    async def perform(
+        self, action: TelegramAction, *, on_confirmed: Callable[[TelegramReceipt], Awaitable[None]]
+    ) -> TelegramReceipt:
+        return await self._transport.perform(action, on_confirmed=on_confirmed)
+
     @override
     async def send(
         self,
@@ -467,6 +487,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             await self._engine.handle_inbound_text(conversation, message_text, inbox_claim=claim)
             return False
 
+        conversation = await self._with_reply_origin(conversation, message)
         await self._inbound._buffer_possible_forward_comment(
             conversation, message_text, message, claim
         )
@@ -500,6 +521,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         if message is None:
             return False
 
+        conversation = await self._with_reply_origin(conversation, message)
         comment, conversation = await self._inbound._take_forward_comment_for_media(
             conversation, message
         )
@@ -540,6 +562,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         if rendered_text is None:
             return
 
+        conversation = await self._with_reply_origin(conversation, message)
         await self._inbound._flush_pending_forward_comment(conversation.chat_id)
         await self._engine.handle_inbound_text(conversation, rendered_text, inbox_claim=claim)
 
@@ -642,18 +665,31 @@ class TelegramChannelAdapter(ChannelAdapter):
             )
 
         persister = self._chat_migration_persister
-        if persister is not None:
-            try:
-                await _STATE_IO_POOL.run(persister, old_chat_id, new_chat_id)
-            except Exception as error:
-                if require_persistence:
-                    raise
-                _LOGGER.error(
-                    "Cannot persist migrated chat id (channel=%s): %s",
-                    self._config.id,
-                    error,
-                    exc_info=(type(error), error, error.__traceback__),
+
+        async def persist_and_publish() -> None:
+            if persister is not None and not await _STATE_IO_POOL.run(
+                persister, old_chat_id, new_chat_id
+            ):
+                return
+            # A draining adapter applies only the verified id change to its own
+            # config. It cannot adopt a replacement adapter's Agent or grants.
+            if self._transport_config is not None:
+                self._transport_config = with_migrated_telegram_chat(
+                    self._transport_config, old_chat_id, new_chat_id
                 )
+            self._engine.adopt_migrated_telegram_chat(old_chat_id, new_chat_id)
+
+        try:
+            await settle_before_cancelling(persist_and_publish())
+        except Exception as error:
+            if require_persistence:
+                raise
+            _LOGGER.error(
+                "Cannot persist migrated chat id (channel=%s): %s",
+                self._config.id,
+                error,
+                exc_info=(type(error), error, error.__traceback__),
+            )
 
         return True
 
@@ -858,6 +894,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         thread_id_raw = getattr(message, "message_thread_id", None)
         is_topic_message = bool(getattr(message, "is_topic_message", False))
         thread_id = str(thread_id_raw) if is_topic_message and _is_integer(thread_id_raw) else None
+        _, thread_id = telegram_binding_target(str(chat_id), thread_id)
 
         return ConversationFacts(
             platform=self.platform,
@@ -872,7 +909,60 @@ class TelegramChannelAdapter(ChannelAdapter):
             message_id=_telegram_message_id(message),
             mentioned_bot=self._mentions_bot(message),
             is_reply_to_bot=self._is_reply_to_bot(message),
+            telegram_bot_id=self._bot_id,
         )
+
+    async def _with_reply_origin(
+        self, conversation: ConversationFacts, message: Any
+    ) -> ConversationFacts:
+        state = self._update_offset_store
+        bot_id = conversation.telegram_bot_id
+        if state is None or bot_id is None or not conversation.is_reply_to_bot:
+            return conversation
+        replied_message = getattr(message, "reply_to_message", None)
+        message_id = _parse_message_id(_telegram_message_id(replied_message))
+        if not message_id:
+            return conversation
+        origin = await state.run_async(
+            state.telegram_message_origin,
+            self._config.id,
+            bot_id,
+            conversation.chat_id,
+            message_id,
+            thread_id=conversation.thread_id,
+        )
+        return replace(conversation, reply_origin=origin) if origin is not None else conversation
+
+    async def _record_relay_reply(self, message: Any, *, origin: RouteFacts, bot_id: int) -> None:
+        state = self._update_offset_store
+        if state is None:
+            return
+        chat_id = getattr(getattr(message, "chat", None), "id", None)
+        message_id = _parse_message_id(_telegram_message_id(message))
+        if not _is_integer(chat_id) or not message_id:
+            return
+        raw_thread_id = getattr(message, "message_thread_id", None)
+        thread_id = (
+            str(raw_thread_id)
+            if getattr(message, "is_topic_message", False) and _is_integer(raw_thread_id)
+            else None
+        )
+        try:
+            await state.run_async(
+                state.record_telegram_messages,
+                self._config.id,
+                bot_id,
+                str(chat_id),
+                thread_id,
+                (message_id,),
+                origin,
+            )
+        except Exception as error:
+            _LOGGER.warning(
+                "Telegram replied without recording its origin (channel=%s error=%s)",
+                self._config.id,
+                type(error).__name__,
+            )
 
     def _set_bot_identity(self, bot_user: Any) -> None:
         bot_id = getattr(bot_user, "id", None)
