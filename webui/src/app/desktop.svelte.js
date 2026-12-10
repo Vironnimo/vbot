@@ -13,12 +13,17 @@ import {
   onDesktopUpdate,
   onDesktopVoicePush,
   restartDesktop,
+  setDesktopPageRecording,
   stopVoiceRecording,
   supportsDesktopVoice,
   waitForDesktopBridge,
 } from '$lib/desktopBridge.js';
 import { t } from '$lib/i18n.js';
-import { claimMicrophone } from '$lib/microphoneUse.js';
+import {
+  claimMicrophone,
+  microphoneInUse,
+  onMicrophoneUse,
+} from '$lib/microphoneUse.js';
 import { onMount } from 'svelte';
 import {
   bridgeErrorMessage,
@@ -65,6 +70,32 @@ function followDesktopDictation() {
       stopPushes();
       applyRecording(false);
     },
+  };
+}
+
+/**
+ * While this page records (the Chat microphone, Terminal dictation), the
+ * Desktop lowers other apps. Bridge calls run on their own threads, so each
+ * report waits for the previous one: a quick start and stop cannot arrive in
+ * the wrong order and leave other apps quiet. A Desktop dictation's claim
+ * counts too; the Desktop holds once more for that moment. Returns the stop
+ * function, which reports the end of a running recording.
+ */
+function followPageRecordings() {
+  let reported = false;
+  let reports = Promise.resolve();
+  function report(recording) {
+    if (recording === reported) return;
+    reported = recording;
+    reports = reports
+      .then(() => setDesktopPageRecording(recording))
+      .catch(() => {});
+  }
+  const stopListening = onMicrophoneUse(report);
+  report(microphoneInUse());
+  return () => {
+    stopListening();
+    report(false);
   };
 }
 
@@ -500,6 +531,7 @@ export function createAppDesktop(context) {
   onMount(() => {
     let cancelled = false;
     const dictation = isDesktopAccessor() ? followDesktopDictation() : null;
+    let stopPageRecordings = null;
     let desktopCapabilityRetryTimer = null;
     const scheduleDesktopCapabilityRetry = () => {
       if (cancelled || desktopCapabilityRetryTimer !== null) return;
@@ -525,6 +557,7 @@ export function createAppDesktop(context) {
         if (supportsDesktopVoice(caps)) voice.start();
         if (caps.restart) updateSync.start();
         if (caps.zoom) zoom.start();
+        if (caps.audioDucking) stopPageRecordings ??= followPageRecordings();
         if (caps.dictation) await dictation?.refresh();
       } catch {
         scheduleDesktopCapabilityRetry();
@@ -542,6 +575,7 @@ export function createAppDesktop(context) {
     return () => {
       cancelled = true;
       dictation?.stop();
+      stopPageRecordings?.();
       clearToastDismissTimers();
       if (desktopCapabilityRetryTimer !== null) {
         clearTimeout(desktopCapabilityRetryTimer);

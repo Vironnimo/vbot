@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from desktop.page_events import PageEventDispatcher
     from desktop.probe import DesktopProbeResult, DesktopTarget
     from desktop.speech.cues import CuePlayer
+    from desktop.speech.ducking import AudioDucking
     from desktop.speech.microphone import MicrophoneService
     from desktop.wakeword.controller import VoiceController
 
@@ -272,6 +273,7 @@ def _run_desktop(
     from desktop.page_permissions import PagePermissions
     from desktop.settings import read_section
     from desktop.speech.cues import CuePlayer
+    from desktop.speech.ducking import AudioDucking
     from desktop.speech.microphone import MicrophoneService
     from desktop.system_actions import DesktopSystemActions, guard_page_windows
     from desktop.taskbar_badge import TaskbarBadge, bind_window_badge
@@ -300,6 +302,8 @@ def _run_desktop(
     # Built first: it moves an older microphone choice out of the Voice
     # settings before Voice reads them.
     microphone = MicrophoneService(settings_path=settings_file)
+    # Other apps play quieter while a Voice command, a dictation or the page records.
+    ducking = AudioDucking(settings_path=settings_file)
     live_hotkey = HotkeyController(
         preference=LIVE_VOICE_HOTKEY,
         settings_path=settings_file,
@@ -312,7 +316,14 @@ def _run_desktop(
     # One player for every Voice and dictation cue, so they play in order.
     cues = CuePlayer()
     voice = _create_voice(
-        args, settings_file, microphone, page_events, cues, access, contract=contract
+        args,
+        settings_file,
+        microphone,
+        page_events,
+        cues,
+        access,
+        contract=contract,
+        ducking=None if args.mock_wakeword else ducking,
     )
     dictation = DictationController(
         settings_path=settings_file,
@@ -322,6 +333,7 @@ def _run_desktop(
         wake_phrases=voice,
         own_server=access.is_installation_server,
         cues=cues,
+        ducking=ducking,
         authorization=access,
     )
     window_holder: list[Any] = []
@@ -397,6 +409,7 @@ def _run_desktop(
     bridge = DesktopBridge(
         voice=voice,
         microphone=microphone,
+        ducking=ducking,
         connection=controller,
         system_actions=system_actions,
         live_hotkey=live_hotkey,
@@ -477,6 +490,8 @@ def _run_desktop(
     window.events.loaded += permissions.page_loaded
     # Clear the old page's count before pywebview exposes the bridge to the new page.
     window.events.before_load += taskbar_badge.clear
+    # A new document cannot end the old one's recording.
+    window.events.before_load += lambda: ducking.set_page_recording(False)
     page_events.attach_window(window)
     instance.listen(
         desktop_window.activation_handler(
@@ -525,6 +540,7 @@ def _run_desktop(
         # optional ML/audio initialization. Connect first so Voice follows the
         # window's resolved target; Voice starts listening only when enabled.
         connection_entry()
+        ducking.start()
         _http.prewarm_outbound_http()
         computer_sharing.start()
         voice.start()
@@ -571,6 +587,7 @@ def _run_desktop(
         live_hotkey.stop()
         dictation.stop()
         voice.close()
+        ducking.close()
         cues.close()
         page_events.close()
 
@@ -663,6 +680,7 @@ def _create_voice(
     access: ServerAccess | None = None,
     *,
     contract: restart.RelaunchContract | None = None,
+    ducking: AudioDucking | None = None,
 ) -> VoiceController:
     """Create Voice without a recording destination until the window connects."""
 
@@ -679,6 +697,7 @@ def _create_voice(
         mock=bool(args.mock_wakeword),
         stack_available=_real_wakeword_available,
         cues=cues,
+        ducking=ducking,
         authorization=access,
         catalog=WakewordModelCatalog(
             settings_file,

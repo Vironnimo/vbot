@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, mount } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 
 import { t } from '../lib/i18n.js';
-import { microphoneInUse } from '../lib/microphoneUse.js';
+import { claimMicrophone, microphoneInUse } from '../lib/microphoneUse.js';
 import { App, cleanupAppHarness, resetAppHarness } from './App.support.js';
 
 vi.mock('svelte', async () => {
@@ -388,6 +388,42 @@ describe('App Desktop Voice feedback', () => {
     pushDictation(true);
     mountedComponent = await cleanupAppHarness(mountedComponent);
     expect(microphoneInUse()).toBe(false);
+  });
+
+  it('tells a Desktop that lowers other apps while the page records', async () => {
+    installDesktop({
+      capabilities: { ...VOICE_CAPABILITIES, audioDucking: true },
+    });
+    let answerFirst;
+    api.setPageRecording = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+      )
+      .mockResolvedValue({});
+    await mountApp();
+    expect(api.setPageRecording).not.toHaveBeenCalled();
+
+    const release = claimMicrophone();
+    release();
+    await settle();
+    // The end waits for the start's answer, so it cannot overtake it.
+    expect(api.setPageRecording.mock.calls).toEqual([[true]]);
+    answerFirst({});
+    await settle();
+    expect(api.setPageRecording.mock.calls).toEqual([[true], [false]]);
+
+    // Leaving the page ends a recording that is still running.
+    const running = claimMicrophone();
+    await settle();
+    expect(api.setPageRecording.mock.calls.at(-1)).toEqual([true]);
+    await unmount(mountedComponent);
+    mountedComponent = null;
+    await settle();
+    expect(api.setPageRecording.mock.calls.at(-1)).toEqual([false]);
+    running();
   });
 
   it('reads an ongoing Desktop dictation when the page mounts', async () => {

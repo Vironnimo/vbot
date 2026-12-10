@@ -88,7 +88,7 @@ Read these only when your task matches - not by default.
 - Launch target and wait, probing and its outcomes, the Connection screen, `ConnectionController`, remembered servers, server switches -> `desktop/connection.md`
 - Window startup order, single instance and launch request handoff, size, zoom, taskbar badge, DPI, native clipboard/browser actions, icons, settings store mechanics, the Desktop's log files -> `desktop/window.md`
 - Adding or changing a bridge method, capability, page-policy gate or confirmation, bridge error, or page push -> `desktop/bridge.md`
-- Desktop Voice or the speech core (file ownership, pipeline, threads and locks, stored `wakeword` settings, status and events, commands, server client, microphones and capture, echo cancellation, models, calibration, mock mode, audio and ML dependencies) -> `desktop/voice.md`
+- Desktop Voice or the speech core (file ownership, pipeline, threads and locks, stored `wakeword` settings, status and events, commands, server client, microphones and capture, echo cancellation, audio ducking, models, calibration, mock mode, audio and ML dependencies) -> `desktop/voice.md`
 - Live voice from the Desktop (phrase action, global shortcut, Live requests, the Live hold, WebView2 secure origins, autoplay, microphone permission) -> `desktop/live-voice.md`
 - Desktop dictation (settings, shortcut, take flow, cues, paste and fallbacks, status and failure codes, Live hold) -> `desktop/dictation.md`
 - Packaged update restart (pending detection, triggers and delays, handoff protocol, restored server, location and placement) -> `desktop/update-restart.md`

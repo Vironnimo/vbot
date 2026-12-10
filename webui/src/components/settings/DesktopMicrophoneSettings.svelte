@@ -1,7 +1,8 @@
 <script>
-  // The microphone Wakeword listening and Desktop dictation record from, and
-  // whether echo cancellation cleans its signal, as rows of the Microphone
-  // and recording group. Each change applies at once:
+  // The microphone Wakeword listening and Desktop dictation record from,
+  // whether echo cancellation cleans its signal, and whether recordings lower
+  // other apps (where the Desktop can), as rows of the Microphone and
+  // recording group. Each change applies at once:
   // the Desktop saves it and answers with the resulting settings, which stay
   // authoritative here. What the running capture does with them (the
   // microphone in use, the echo cancellation state) shows under Wakeword.
@@ -14,8 +15,12 @@
   import Toggle from '../ui/Toggle.svelte';
   import { bridgeErrorMessage } from '../voice/voiceLabels.js';
   import {
+    AUDIO_DUCKING_LEVEL_MAX,
+    AUDIO_DUCKING_LEVEL_MIN,
+    getDesktopAudioDucking,
     getDesktopMicrophone,
     listMicrophones,
+    setDesktopAudioDucking,
     setDesktopMicrophone,
   } from '$lib/desktopBridge.js';
   import { t } from '$lib/i18n.js';
@@ -32,6 +37,11 @@
   } = $props();
 
   let settings = $state(null);
+  // `{supported, enabled, level}`, or null while unknown or from a Desktop
+  // without audio ducking; the rows show only for a supported one.
+  let ducking = $state(null);
+  // The level the slider shows while it is dragged, before it is saved.
+  let draftLevel = $state(null);
   let devices = $state([]);
   let loadError = $state(false);
   let busy = $state(false);
@@ -39,6 +49,9 @@
   let listing = null;
 
   let calibrating = $derived(Boolean(desktopVoice?.status?.calibration));
+  let duckingLevelPercent = $derived(
+    Math.round((draftLevel ?? ducking?.level ?? 0) * 100),
+  );
   let controlsDisabled = $derived(!settings || busy || calibrating);
   let chosenDevice = $derived(connectedDevice(devices, settings?.device));
   let notConnected = $derived(Boolean(settings?.device) && !chosenDevice);
@@ -100,6 +113,13 @@
     } catch {
       if (!destroyed) loadError = true;
     }
+    try {
+      const current = await getDesktopAudioDucking();
+      if (!destroyed) ducking = current.supported ? current : null;
+    } catch {
+      // A Desktop without audio ducking shows no ducking rows.
+      if (!destroyed) ducking = null;
+    }
   }
 
   // Devices come and go; the list is read again whenever it opens.
@@ -129,6 +149,37 @@
     } finally {
       busy = false;
     }
+  }
+
+  async function updateDucking(changes) {
+    busy = true;
+    try {
+      const next = await setDesktopAudioDucking(changes);
+      if (!destroyed) ducking = next.supported ? next : null;
+    } catch (error) {
+      if (!destroyed)
+        onToast({
+          title: t('errors.generic'),
+          message: bridgeErrorMessage(error),
+          variant: 'error',
+        });
+    } finally {
+      busy = false;
+      draftLevel = null;
+    }
+  }
+
+  function handleDuckingLevelInput(event) {
+    draftLevel = Number(event.currentTarget.value) / 100;
+  }
+
+  function handleDuckingLevelCommit(event) {
+    const level = Number(event.currentTarget.value) / 100;
+    if (level === ducking?.level) {
+      draftLevel = null;
+      return;
+    }
+    void updateDucking({ level });
   }
 
   function handleDeviceChange(value) {
@@ -220,4 +271,78 @@
       />
     </div>
   </div>
+
+  {#if ducking}
+    <div class="s-row s-row--compact">
+      <div class="s-row-info">
+        <div class="s-row-label">
+          {t('settings.microphone.ducking')}
+          <InfoHint
+            text={t('settings.microphone.duckingHelp')}
+            ariaLabel={t('settings.microphone.duckingHelpAria')}
+          />
+        </div>
+      </div>
+      <div class="s-row-control">
+        <Toggle
+          checked={ducking.enabled}
+          onChange={(checked) => updateDucking({ enabled: checked })}
+          disabled={busy}
+          ariaLabel={t('settings.microphone.duckingAria')}
+        />
+      </div>
+    </div>
+
+    {#if ducking.enabled}
+      <div class="s-row">
+        <div class="s-row-info">
+          <div class="s-row-label">
+            <label for="desktop-ducking-level">
+              {t('settings.microphone.duckingLevel')}
+            </label>
+          </div>
+          <div class="s-row-desc">
+            {t('settings.microphone.duckingLevelDescription')}
+          </div>
+        </div>
+        <div class="s-row-control ducking-level">
+          <input
+            id="desktop-ducking-level"
+            type="range"
+            min={Math.round(AUDIO_DUCKING_LEVEL_MIN * 100)}
+            max={Math.round(AUDIO_DUCKING_LEVEL_MAX * 100)}
+            step="5"
+            value={duckingLevelPercent}
+            oninput={handleDuckingLevelInput}
+            onchange={handleDuckingLevelCommit}
+            disabled={busy}
+          />
+          <span class="ducking-level__value">
+            {t('settings.microphone.duckingLevelValue', {
+              percent: duckingLevelPercent,
+            })}
+          </span>
+        </div>
+      </div>
+    {/if}
+  {/if}
 {/if}
+
+<style>
+  .ducking-level {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+  }
+
+  .ducking-level input {
+    width: 160px;
+    max-width: 100%;
+  }
+
+  .ducking-level__value {
+    min-width: 3.5ch;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+</style>

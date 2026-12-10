@@ -205,6 +205,8 @@ export default Object.freeze({
     'The Desktop app rejected this dictation setting. Reload the settings and try again.',
   'settings.general.versionRelease': 'Release',
   'settings.language.en': 'English',
+  'settings.microphone.error.duckingConfigInvalid':
+    'The Desktop app rejected this audio ducking setting. Reload the settings and try again.',
   'settings.microphone.error.configInvalid':
     'The Desktop app rejected this microphone setting. Reload the settings and try again.',
   'settings.providers.accounts.defaultLabel': 'Default',

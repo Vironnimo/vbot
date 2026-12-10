@@ -128,8 +128,8 @@ class PagePermissions:
     def configure_microphone(self) -> None:
         self._ask(
             "Change Desktop microphone",
-            "{page} asks to change the microphone or "
-            "echo settings used by Voice and dictation. Allow this change?",
+            "{page} asks to change the microphone, echo or "
+            "audio ducking settings used by Voice and dictation. Allow this change?",
         )
 
     def configure_hotkey(self) -> None:

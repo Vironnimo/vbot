@@ -138,6 +138,17 @@ class RecordingCues:
         self.played.append(cue)
 
 
+@dataclass
+class RecordingDucking:
+    """Records when Voice asks other apps to play quieter, and when it lets go."""
+
+    calls: list[str] = field(default_factory=list)
+
+    def hold(self) -> Callable[[], None]:
+        self.calls.append("hold")
+        return lambda: self.calls.append("release")
+
+
 class FedSoundDevice(FakeSoundDevice):
     """A microphone that delivers only the audio a test feeds.
 
@@ -233,6 +244,7 @@ class Rig:
     now: list[float] = field(default_factory=lambda: [1000.0])
     fail_engine_start: bool = False
     cues: RecordingCues = field(default_factory=RecordingCues)
+    ducking: RecordingDucking = field(default_factory=RecordingDucking)
     _heard_feeds: int = field(default=0, init=False)
     _markers: int = field(default=0, init=False)
 
@@ -408,6 +420,7 @@ def voice_rig(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> Iterator[Call
             mock_stage_seconds=0.02,
         )
         cues = RecordingCues()
+        ducking = RecordingDucking()
         voice = VoiceController(
             settings_path=path,
             microphone=microphone,
@@ -417,6 +430,7 @@ def voice_rig(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> Iterator[Call
             mock=mock,
             stack_available=stack_available or (lambda: True),
             cues=cues,  # type: ignore[arg-type]
+            ducking=ducking,  # type: ignore[arg-type]
             runtime=runtime,
             own_server=lambda origin: origin == SERVER,
             clock=(lambda: now[0]) if frozen_clock else time.monotonic,
@@ -434,6 +448,7 @@ def voice_rig(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> Iterator[Call
             caplog=caplog,
             now=now,
             cues=cues,
+            ducking=ducking,
         )
         rig_ref.append(rig)
         rigs.append(rig)
@@ -460,8 +475,10 @@ def test_a_spoken_command_is_recorded_transcribed_and_sent(
     rig.wait_ready()
 
     started = rig.say_command()
+    assert rig.ducking.calls[:1] == ["hold"]  # other apps play quieter while it records
     wait_until(rig.server.transcribing.is_set)
     assert rig.voice.status()["recording"] is None
+    assert rig.ducking.calls == ["hold", "release"]
     assert rig.cues.played == ["listen", "done"]
     assert rig.server.sent == []
     gate.set()

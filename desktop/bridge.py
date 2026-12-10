@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from desktop.hotkey import HotkeyController
     from desktop.restart import DesktopRestart
     from desktop.servers import ServerEntry
+    from desktop.speech.ducking import AudioDucking
     from desktop.speech.microphone import MicrophoneService
     from desktop.taskbar_badge import TaskbarBadge
     from desktop.wakeword.controller import VoiceController
@@ -176,6 +177,7 @@ class DesktopBridge:
         *,
         voice: VoiceController,
         microphone: MicrophoneService,
+        ducking: AudioDucking | None = None,
         connection: ConnectionDelegate | None = None,
         system_actions: DesktopSystemActions | None = None,
         live_hotkey: HotkeyController | None = None,
@@ -195,6 +197,7 @@ class DesktopBridge:
             page_url=lambda: None, own_server=lambda _origin: False, confirm=lambda *_: False
         )
         self._microphone = microphone
+        self._ducking = ducking
         self._connection = connection
         self._system_actions = system_actions or DesktopSystemActions()
         self._live_hotkey = live_hotkey
@@ -225,6 +228,7 @@ class DesktopBridge:
             "serverSelection": True,
             "contextMenu": True,
             "microphone": True,
+            "audioDucking": self._ducking is not None and self._ducking.supported,
             "liveHotkey": self._live_hotkey is not None and self._live_hotkey.supported,
             "dictation": self._dictation is not None and self._dictation.supported,
             "zoom": self._zoom is not None and self._zoom.supported,
@@ -320,6 +324,34 @@ class DesktopBridge:
     def listMicrophones(self) -> list[dict[str, Any]]:  # noqa: N802
         """Return the input devices and whether speech input can use them."""
         return self._microphone.list_devices()
+
+    # -- Audio ducking ---------------------------------------------------------
+
+    def getAudioDucking(self) -> dict[str, Any]:  # noqa: N802
+        """Return whether recordings lower other apps: ``{supported, enabled, level}``."""
+        return self._require_ducking().status()
+
+    def setAudioDucking(self, changes: Any) -> dict[str, Any]:  # noqa: N802
+        """Apply one partial ducking change (``enabled``, ``level``); returns the status."""
+        ducking = self._require_ducking()
+        self._permissions.configure_microphone()
+        return ducking.update(changes)
+
+    def setPageRecording(self, recording: Any) -> dict[str, bool]:  # noqa: N802
+        """Note whether the page records from the microphone, so other apps play quieter.
+
+        The hold ends with ``false`` or when a new document loads.
+        """
+        if not isinstance(recording, bool):
+            raise BridgeError("page_recording_invalid")
+        if self._ducking is not None:
+            self._ducking.set_page_recording(recording)
+        return {"recording": recording}
+
+    def _require_ducking(self) -> AudioDucking:
+        if self._ducking is None:
+            raise BridgeError("audio_ducking_unavailable")
+        return self._ducking
 
     # -- Voice -----------------------------------------------------------------
 

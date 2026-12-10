@@ -82,6 +82,11 @@ describe('DesktopMicrophoneSettings', () => {
       `button[role="switch"][aria-label="${t('settings.microphone.echoCancellationAria')}"]`,
     );
   const warning = () => document.querySelector('.banner--warn');
+  const duckingSwitch = () =>
+    document.querySelector(
+      `button[role="switch"][aria-label="${t('settings.microphone.duckingAria')}"]`,
+    );
+  const levelSlider = () => document.querySelector('#desktop-ducking-level');
 
   function openDevices() {
     deviceDropdown().click();
@@ -162,6 +167,48 @@ describe('DesktopMicrophoneSettings', () => {
       variant: 'error',
     });
     expect(echoSwitch().getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('lowers other apps while recording, at the level the slider chose', async () => {
+    api.getAudioDucking = vi
+      .fn()
+      .mockResolvedValue({ supported: true, enabled: true, level: 0.25 });
+    api.setAudioDucking = vi.fn(async (changes) => ({
+      supported: true,
+      enabled: true,
+      level: 0.25,
+      ...changes,
+    }));
+    await render();
+    await waitFor(() => duckingSwitch() !== null);
+    expect(duckingSwitch().getAttribute('aria-checked')).toBe('true');
+    expect(levelSlider().value).toBe('25');
+
+    levelSlider().value = '40';
+    levelSlider().dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(document.body.textContent).toContain('40%');
+    expect(api.setAudioDucking).not.toHaveBeenCalled();
+    levelSlider().dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => api.setAudioDucking.mock.calls.length === 1);
+    expect(api.setAudioDucking).toHaveBeenCalledWith({ level: 0.4 });
+    await waitFor(() => !duckingSwitch().disabled);
+    expect(levelSlider().value).toBe('40');
+
+    duckingSwitch().click();
+    await waitFor(() => levelSlider() === null);
+    expect(api.setAudioDucking).toHaveBeenLastCalledWith({ enabled: false });
+  });
+
+  it('shows no ducking rows where the Desktop cannot lower other apps', async () => {
+    api.getAudioDucking = vi
+      .fn()
+      .mockResolvedValue({ supported: false, enabled: true, level: 0.25 });
+    await render();
+    await waitFor(() => api.getAudioDucking.mock.calls.length === 1);
+
+    expect(duckingSwitch()).toBeNull();
+    expect(levelSlider()).toBeNull();
   });
 
   it('keeps the microphone while a wake phrase calibration runs', async () => {

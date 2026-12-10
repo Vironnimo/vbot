@@ -55,7 +55,14 @@ VOICE_METHODS = {
 }
 
 
-MICROPHONE_METHODS = {"getMicrophone", "setMicrophone", "listMicrophones"}
+MICROPHONE_METHODS = {
+    "getMicrophone",
+    "setMicrophone",
+    "listMicrophones",
+    "getAudioDucking",
+    "setAudioDucking",
+    "setPageRecording",
+}
 OWN_SERVER = "https://own.example.com"
 
 
@@ -373,6 +380,7 @@ def test_capabilities_announce_the_voice_bridge_version_and_optional_services(
         "serverSelection": True,
         "contextMenu": True,
         "microphone": True,
+        "audioDucking": False,
         "liveHotkey": available,
         "dictation": available,
         "zoom": available,
@@ -492,6 +500,7 @@ def test_remote_page_needs_current_native_consent_for_clipboard_write_or_listeni
         ("setDictation", {"enabled": True}),
         ("setLiveHotkey", {"enabled": True}),
         ("setMicrophone", {"device": "default"}),
+        ("setAudioDucking", {"enabled": False}),
         ("deleteWakewordModel", "custom/old"),
         ("updateVoiceConfig", {"active_model_ids": []}),
         ("listServers", None),
@@ -501,7 +510,12 @@ def test_a_remote_page_cannot_silently_change_native_settings(method: str, value
     remote = _page_permissions(lambda: "https://remote.example")
     owner = FakeVoice()
     bridge, voice = _bridge(
-        permissions=remote, microphone=owner, live_hotkey=owner, dictation=owner, connection=owner
+        permissions=remote,
+        microphone=owner,
+        ducking=owner,
+        live_hotkey=owner,
+        dictation=owner,
+        connection=owner,
     )
     with pytest.raises(BridgeError, match="^declined$"):
         getattr(bridge, method)(*(() if value is None else (value,)))
@@ -529,6 +543,42 @@ def test_microphone_methods_delegate_to_the_service(
 
     assert result == {"from": service_method}
     assert microphone.calls == [(service_method, args)]
+
+
+class FakeDucking:
+    def __init__(self, *, supported: bool = True) -> None:
+        self.supported = supported
+        self.calls: list[tuple[str, Any]] = []
+
+    def status(self) -> dict[str, Any]:
+        return {"supported": self.supported, "enabled": True, "level": 0.25}
+
+    def update(self, changes: Any) -> dict[str, Any]:
+        self.calls.append(("update", changes))
+        return {**self.status(), "level": 0.4}
+
+    def set_page_recording(self, recording: bool) -> None:
+        self.calls.append(("page", recording))
+
+
+def test_audio_ducking_is_offered_where_the_desktop_can_lower_other_apps() -> None:
+    ducking = FakeDucking()
+    bridge, _ = _bridge(ducking=ducking)
+
+    assert bridge.getDesktopCapabilities()["audioDucking"] is True
+    assert bridge.getAudioDucking() == {"supported": True, "enabled": True, "level": 0.25}
+    assert bridge.setAudioDucking({"level": 0.4})["level"] == 0.4
+    assert bridge.setPageRecording(True) == {"recording": True}
+    with pytest.raises(BridgeError, match="^page_recording_invalid$"):
+        bridge.setPageRecording("yes")
+    assert ducking.calls == [("update", {"level": 0.4}), ("page", True)]
+
+    unsupported, _ = _bridge(ducking=FakeDucking(supported=False))
+    assert unsupported.getDesktopCapabilities()["audioDucking"] is False
+    absent, _ = _bridge()
+    assert absent.setPageRecording(False) == {"recording": False}
+    with pytest.raises(BridgeError, match="^audio_ducking_unavailable$"):
+        absent.getAudioDucking()
 
 
 # -- Voice -------------------------------------------------------------------------

@@ -1420,10 +1420,18 @@ def test_page_pushes_reach_the_window_page_until_it_closes(
         access: Any,
         *,
         contract: Any = None,
+        ducking: Any = None,
     ) -> Any:
         voice_sinks.append(page_events)
         return original_create_voice(
-            args, settings, microphone, page_events, cues, access, contract=contract
+            args,
+            settings,
+            microphone,
+            page_events,
+            cues,
+            access,
+            contract=contract,
+            ducking=ducking,
         )
 
     monkeypatch.setattr(desktop_main, "_create_voice", create_voice)
