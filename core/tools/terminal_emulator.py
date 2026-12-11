@@ -465,20 +465,25 @@ class TerminalEmulator:
             parts.append(f"\x1b[?{mode}h")
         if screen.bracketed_paste_enabled and _BRACKETED_PASTE_MODE not in screen.private_modes:
             parts.append(f"\x1b[?{_BRACKETED_PASTE_MODE}h")
-        active_style: tuple[Any, ...] | None = None
         for row_index in range(self.rows):
             if row_index:
                 parts.append("\r\n")
-            # A wide glyph already advances the viewer by two columns; its
-            # second cell is skipped, or the snapshot would wrap and scroll.
-            for _column, cell, text in _visible_cells(
-                screen.buffer[row_index], self.columns, conceal=False
-            ):
+            # Padding a row to the old width makes xterm wrap even blank
+            # rows when the viewer narrows. Keep only the painted cells.
+            cells = _visible_cells(
+                screen.buffer[row_index], self.columns, conceal=False, strip=True
+            )
+            active_style: tuple[Any, ...] | None = None
+            for _column, cell, text in cells:
                 style = _cell_style(cell)
                 if style != active_style:
                     parts.append(_style_sequence(cell))
                     active_style = style
                 parts.append(text)
+            if cells and cells[-1][1].bg != "default":
+                # With history, each CRLF can scroll a fresh line into view.
+                # Its unwritten cells must start with the default background.
+                parts.append("\x1b[m")
         parts.append(self._cursor_snapshot())
         parts.append(self._stream.pending_ansi)
         return "".join(parts)

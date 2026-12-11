@@ -764,6 +764,8 @@ def test_ansi_snapshot_preserves_styles_cursor_and_visibility() -> None:
 
     assert "\x1b[0;31;1mred" in snapshot
     assert "tail" in snapshot
+    # xterm reflows printed spaces on a later resize, even on empty rows.
+    assert "red " not in snapshot and "tail " not in snapshot
     assert snapshot.endswith("\x1b[2;8H\x1b[?25l")
 
 
