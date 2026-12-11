@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Generator, Mapping
 from typing import Any, override
 
@@ -28,6 +29,8 @@ from ._terminal_vt_types import (
     _STRING_ESCAPES,
     QueryResponder,
 )
+
+_COLOR_CODES = frozenset({"4", "10", "11", "12", "104", "110", "111", "112"})
 
 
 class SignalScanner:
@@ -245,6 +248,7 @@ class _EmulatorStream(pyte.Stream):
     ) -> None:
         self._respond = respond
         self._on_error = on_error
+        self.pending_ansi = ""
         super().__init__(screen)
 
     @override
@@ -261,6 +265,7 @@ class _EmulatorStream(pyte.Stream):
         state: Any = self._taking_plain_text
         length = len(data)
         offset = 0
+        sequence_start = None
         while offset < length:
             if state is True:
                 match = match_text(data, offset)
@@ -281,6 +286,12 @@ class _EmulatorStream(pyte.Stream):
                     end += 1
                 part = data[offset:end]
                 offset = end
+            if (
+                state is True
+                or part == "\x1b"
+                or (state is not _STRING_END and len(part) == 1 and "\x80" <= part <= "\x9f")
+            ):
+                sequence_start = offset - 1
             try:
                 state = parser.send(part)
             except Exception as error:
@@ -290,9 +301,32 @@ class _EmulatorStream(pyte.Stream):
                 assert parser is not None
                 state = self._taking_plain_text
         self._taking_plain_text = state
+        # A late viewer receives only bytes *after* this chunk. Leave its
+        # parser in the same state without replaying already executed C0s.
+        if state is True:
+            self.pending_ansi = ""
+        elif state is _STRING_END:
+            # The payload is private. An empty APC consumes the same trailer.
+            self.pending_ansi = "\x1b_"
+        else:
+            if sequence_start is None:
+                prefix, tail = self.pending_ansi, data
+            else:
+                prefix, tail = data[sequence_start], data[sequence_start + 1 :]
+            prefix += re.sub(r"[\x00-\x1f\x7f]", "", tail)
+            if state is _OSC_END:
+                # Only a palette change needs its payload to resume drawing.
+                body = prefix[2:] if prefix.startswith("\x1b") else prefix[1:]
+                code, separator, _ = body.partition(";")
+                if (separator and code not in _COLOR_CODES) or (
+                    not separator and not any(value.startswith(code) for value in _COLOR_CODES)
+                ):
+                    prefix = "\x1b]9999;"
+            self.pending_ansi = prefix[:_OSC_PAYLOAD_MAX_CHARS]
 
     def reset_parser(self) -> None:
         """Start reading again as if at the start of plain text."""
+        self.pending_ansi = ""
         self._initialize_parser()
 
     @override
@@ -502,6 +536,10 @@ class _EmulatorStream(pyte.Stream):
         if prefix == "?":
             handler = private_dispatch.get(final)
             if handler is not None:
+                if final in "hl" and 3 in params:
+                    # xterm's window resizing is disabled. DECCOLM must not
+                    # resize or clear just the server's copy of the PTY grid.
+                    params = tuple(mode for mode in params if mode != 3)
                 handler(*params, private=True)
             return
         if prefix:
@@ -518,7 +556,7 @@ class _EmulatorStream(pyte.Stream):
     @staticmethod
     def _dispatch_osc(payload: str, listener: Any) -> None:
         code, _, text = payload.partition(";")
-        if code in {"4", "10", "11", "12", "104", "110", "111", "112"}:
+        if code in _COLOR_CODES:
             listener.set_colors(code, text)
             return
         if code in ("0", "1"):
