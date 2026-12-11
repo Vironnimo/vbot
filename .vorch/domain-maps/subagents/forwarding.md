@@ -30,7 +30,7 @@ Continuation provenance is independent of the child Run used for cancellation. E
 
 The coordinator retains active watchers. A process-local key gives each Session generation a repeatable filename in its Parent's artifact folder. Listing transcripts checks which files remain on disk off the Event Loop. A later Run can append to the same file after the watcher leaves memory.
 
-The writer remembers up to 512 transcripts with a failed append, so resuming a retained file marks the gap. Recreating an expired file starts a fresh transcript.
+The writer skips appends when it cannot reopen the lease. It remembers up to 512 transcripts with a failed reopen or append, so resuming a retained file marks the gap. Recreating an expired file starts a fresh transcript.
 
 An allocation failure leaves the next use free to try again. Allocation waits at most one second. While a timed-out allocation is still on the shared writer, other callers proceed without allocating a file. If every waiter has gone, the completed file starts retention immediately.
 

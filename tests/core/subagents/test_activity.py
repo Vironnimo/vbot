@@ -301,11 +301,14 @@ async def test_activity_records_the_outcome_after_the_run_evicted_its_watcher(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("expired", [False, True])
+@pytest.mark.parametrize(
+    ("failure", "expired"), [("append", False), ("append", True), ("reopen", False)]
+)
 async def test_activity_write_failure_keeps_the_run_result_and_marks_the_retained_transcript(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    failure: str,
     expired: bool,
 ) -> None:
     files = TemporaryFileManager(tmp_path)
@@ -316,7 +319,11 @@ async def test_activity_write_failure_keeps_the_run_result_and_marks_the_retaine
     activity = await activities.ensure(child, "generation", parent=parent)
     assert activity is not None
     transcript = activity.path
+    before = transcript.read_bytes()
     original_open = Path.open
+
+    def fail_reopen(path: Path) -> None:
+        raise PermissionError("Lease unavailable")
 
     def fail_activity_append(path: Path, *args: Any, **kwargs: Any) -> Any:
         if path == transcript and args and args[0] == "a":
@@ -328,13 +335,17 @@ async def test_activity_write_failure_keeps_the_run_result_and_marks_the_retaine
         monkeypatch.context() as patch,
         caplog.at_level(logging.ERROR, logger="vbot.subagents.activity"),
     ):
-        patch.setattr(Path, "open", fail_activity_append)
+        if failure == "reopen":
+            patch.setattr(files, "reopen", fail_reopen)
+        else:
+            patch.setattr(Path, "open", fail_activity_append)
         run = _child_run()
         activities.follow(activity, run)
         expected = ChatMessage.assistant(model="test", content="canonical result")
         run.mark_completed(expected)
         assert await run.wait() is expected
         await activities.drain()
+    assert transcript.read_bytes() == before
 
     old = weakref.ref(activity)
     del activity
