@@ -72,15 +72,24 @@ def _detached_error(error: BaseException) -> BaseException:
                 result = copy.copy(source)
                 if result is source or type(result) is not type(source):
                     raise TypeError("Exception copy did not preserve independent state") from None
-            result.args = source.args
-        result.__dict__.update(source.__dict__)
+        return result
+
+    def field(value: object) -> object:
+        # A wrapper may keep the underlying error both as __cause__ and
+        # as an argument or attribute. Reuse its detached copy everywhere.
+        return clone(value) if isinstance(value, BaseException) else value
+
+    def copy_fields(source: BaseException, result: BaseException) -> None:
+        if not isinstance(source, BaseExceptionGroup):
+            result.args = tuple(field(arg) for arg in source.args)
+        result.__dict__.update((key, field(value)) for key, value in source.__dict__.items())
         for base in type(source).__mro__:
             for name, attribute in vars(base).items():
                 if name in {"message", "exceptions"} and base is BaseExceptionGroup:
                     continue
                 if isinstance(attribute, MemberDescriptorType):
                     try:
-                        value = attribute.__get__(source)
+                        value = field(attribute.__get__(source))
                     except AttributeError:
                         continue
                     if not hasattr(result, name) or value is not getattr(result, name):
@@ -88,11 +97,14 @@ def _detached_error(error: BaseException) -> BaseException:
         if hasattr(source, "__notes__"):
             result.__notes__ = list(source.__notes__)
         result.__traceback__ = None
-        return result
 
     snapshot = clone(error)
     while pending:
         source, result = pending.pop()
+        # Follow references only after allocation so cycles can point back
+        # to this copy. A fallback RuntimeError already has its own fields.
+        if type(result) is type(source):
+            copy_fields(source, result)
         result.__cause__ = clone(source.__cause__) if source.__cause__ is not None else None
         result.__context__ = clone(source.__context__) if source.__context__ is not None else None
         result.__suppress_context__ = source.__suppress_context__
