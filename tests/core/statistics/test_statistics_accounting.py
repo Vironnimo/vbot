@@ -513,6 +513,7 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
         kind="chat",
         agent_id="before",
         session_id=session.id,
+        session_title="Original title",
         run_id="owned",
         owner_name=owner.extension,
         group_id=owner.group_id,
@@ -630,6 +631,9 @@ async def test_takeover_keeps_all_run_usage_without_reassigning_durable_calls(
         ("Moved title", 15),
         ("Replacement title", 7),
     }
+    manager.set_title(moved_address, "")
+    calls = _usage(service)["recent_calls"]
+    assert next(row["session_title"] for row in calls if row["model"] == "chat/m") is None
     manager.delete(moved_address)
     index.discard()
     calls = _usage(service)["recent_calls"]

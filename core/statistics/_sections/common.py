@@ -353,7 +353,7 @@ class ReportContext:
             address: int | None = None
             live = self._live_generations.get(generation)
             if live is not None:
-                title = live.title or title
+                title = live.title
             if live is not None and _address_key(live.address) == (project, agent, session_id):
                 actor = live.display_key
             elif owner:
