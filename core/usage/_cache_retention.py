@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import threading
 from typing import NamedTuple
 
@@ -72,7 +73,7 @@ def _bucket(pause_seconds: float) -> int | None:
 def _stored_buckets(raw: str) -> _Buckets | None:
     try:
         value = json.loads(raw)
-    except ValueError:
+    except ValueError, RecursionError:
         return None
     if not isinstance(value, dict) or value.get("starts") != list(BUCKET_STARTS):
         # Sums learned against other buckets describe other pauses.
@@ -82,8 +83,13 @@ def _stored_buckets(raw: str) -> _Buckets | None:
         isinstance(hits, list)
         and isinstance(probes, list)
         and len(hits) == len(probes) == len(BUCKET_STARTS)
-        and all(isinstance(item, int | float) and item >= 0 for item in (*hits, *probes))
-        and isinstance(samples, int)
+        and all(
+            type(hit) in (int, float)
+            and type(probe) in (int, float)
+            and 0 <= hit <= probe <= sys.float_info.max
+            for hit, probe in zip(hits, probes, strict=True)
+        )
+        and type(samples) is int
         and samples > 0
     ):
         return None

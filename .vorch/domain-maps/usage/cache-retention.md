@@ -11,8 +11,8 @@ How the recorder learns per Provider how long its prompt cache lives. Read befor
 
 ## Storage
 
-Table `prompt_cache_retention(provider, buckets_json, updated_at)` in `model-usage.db`; `buckets_json` holds `{starts, hits, probes, samples}`. A row whose `starts` differ from the current buckets is ignored and relearned.
+Table `prompt_cache_retention(provider, buckets_json, updated_at)` in `model-usage.db`. `buckets_json` holds `{starts, hits, probes, samples}`. The recorder ignores and relearns a Provider's derived sums when the stored bucket starts differ or the weights are unusable. Hits and probes must be finite nonnegative numbers, with hits at most equal to probes in each bucket.
 
 ## Tests
 
-`tests/core/usage/test_usage.py::test_prompt_cache_retention_learns_from_cache_probes_and_survives_restart`.
+`tests/core/usage/test_usage.py` covers learning, settlement retries, restart and relearning from unusable stored weights.

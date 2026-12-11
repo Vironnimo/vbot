@@ -1146,6 +1146,33 @@ async def test_prompt_cache_retention_learns_from_cache_probes_and_survives_rest
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("weight", ["1" + "0" * 500, "1e500"], ids=["oversized", "infinite"])
+async def test_unusable_prompt_cache_weights_are_relearned(recorder, weight):
+    async def probe(owner: UsageRecorder) -> None:
+        call = await owner.start(model="p/m", kind="chat")
+        await owner.finish(call, {"cache_read_tokens": 0}, cache_probe=CacheProbe("p", 400, 50_000))
+
+    await probe(recorder)
+    path = recorder.database.path
+    recorder.database.write(
+        lambda connection: connection.execute(
+            "UPDATE prompt_cache_retention SET buckets_json="
+            "json_set(buckets_json, '$.probes[0]', json(?))",
+            (weight,),
+        )
+    )
+    recorder.close()
+    reopened = UsageRecorder(path)
+    try:
+        assert reopened.prompt_cache_retention_seconds("p") is None
+        for _ in range(4):
+            await probe(reopened)
+        assert reopened.prompt_cache_retention_seconds("p") == 300
+    finally:
+        reopened.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("final", [{"input_tokens": 125_000}, {}, {"output_tokens": 2}])
 async def test_retry_usage_calibrates_from_only_the_final_attempt(recorder, final):
     model = "openai/retry-calibration"
