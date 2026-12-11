@@ -723,6 +723,10 @@ def test_memory_without_an_agent_directory_works_without_history(tmp_path: Path)
             b'{"v":1,"id":2,"at":"x","scope":["agent"],"kind":"edit","actor":"tool","state":"s"}\n',
             id="mistyped-field",
         ),
+        pytest.param(
+            b'{"v":true,"id":1,"at":"x","scope":"agent","kind":"edit","actor":"tool","state":"s"}\n',
+            id="boolean-version-would-duplicate-a-revision",
+        ),
     ],
 )
 def test_unreadable_history_lines_are_skipped(

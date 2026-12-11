@@ -923,7 +923,7 @@ def _parse_revision(line: bytes, position: int) -> MemoryRevision | None:
     """
     try:
         data = json.loads(line.decode("utf-8"))
-        if not isinstance(data, dict) or data.get("v") != _FORMAT_VERSION:
+        if not isinstance(data, dict) or _integer(data.get("v")) != _FORMAT_VERSION:
             return None
         entries = data.get("entries")
         return MemoryRevision(
