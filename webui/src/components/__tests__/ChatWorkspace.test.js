@@ -240,13 +240,15 @@ describe('ChatWorkspace', () => {
         '.session-drawer__filter-menu [role="switch"]',
       ),
     ];
-    const openFilters = (index) => {
+    const openFilters = async (index) => {
       action(index, 'Session list');
+      await vi.dynamicImportSettled();
+      flushSync();
       pane(index).querySelector('.session-drawer__filter-trigger').click();
       flushSync();
     };
     await start(false);
-    openFilters(0);
+    await openFilters(0);
     button(pane(0), 'All agents').click();
     flushSync();
     for (const toggle of switches()) {
@@ -257,7 +259,7 @@ describe('ChatWorkspace', () => {
     action(0, 'Split view');
     await waitForCondition(() => button(pane(1), 'Session list'));
     action(1, 'Open session info');
-    openFilters(1);
+    await openFilters(1);
     button(pane(1), 'All agents').click();
     flushSync();
     for (const toggle of switches()) {
@@ -268,7 +270,7 @@ describe('ChatWorkspace', () => {
     await harness.unmount();
     await start(false);
     listSessionsMock.mockClear();
-    openFilters(0);
+    await openFilters(0);
     expect(switches()).toHaveLength(5);
     expect(
       switches().map((toggle) => toggle.getAttribute('aria-checked')),
