@@ -31,6 +31,7 @@ from core.sessions import (
     SessionAddress,
     recall_visibilities,
 )
+from core.tools._named_zones import local_readings
 from core.tools._session_recall_results import (
     SESSION_SEARCH_RESULT_MAX_BYTES as SESSION_SEARCH_RESULT_MAX_BYTES,
 )
@@ -588,7 +589,9 @@ def _searchable_session(
         alternatives = [
             address
             for address in sessions.addresses_by_id(session_id)
-            if address.project_id == target.project_id and address.agent_id != agent_id
+            if address.project_id == target.project_id
+            and address.agent_id != agent_id
+            and (address.agent_id, session_id) != (context.agent_id, context.session_id)
         ]
         owners = sorted(
             address.agent_id
@@ -613,7 +616,7 @@ async def _resolve_agent_id(
 ) -> tuple[str, str | None]:
     """Return the Agent id *requested* names, with a note when a display name was read.
 
-    An exact or case-folded id of an Agent or Session owner wins; otherwise one
+    An exact or uniquely case-folded id of an Agent or Session owner wins; otherwise one
     scoped Agent whose display name matches, ignoring case. A value nothing
     matches is returned unchanged under restrictive permission rules, whose
     refusal follows, and refused otherwise with the Agents it could name.
@@ -625,16 +628,26 @@ async def _resolve_agent_id(
         owners = await sessions.run_async(
             sessions.list_agent_ids, context.project_id, exclude_owner_managed=True
         )
-    ids = {owner.casefold(): owner for owner in owners}
-    ids.setdefault(context.agent_id.casefold(), context.agent_id)
-    if requested.casefold() in ids:
-        return ids[requested.casefold()], None
+    if requested in owners:
+        return requested, None
     roster: Sequence[tuple[str, str]] = ()
     if agent_roster is not None:
         roster = await run_tool_worker(agent_roster, context.project_id)
-    ids.update((agent.casefold(), agent) for agent, _ in roster)
-    if requested.casefold() in ids:
-        return ids[requested.casefold()], None
+    ids = {context.agent_id, *owners}
+    ids.update(agent for agent, _ in roster)
+    if requested in ids:
+        return requested, None
+    matches = sorted(agent for agent in ids if agent.casefold() == requested.casefold())
+    if len(matches) == 1:
+        return matches[0], None
+    if matches:
+        if context.permissions.restricted:
+            return requested, None
+        raise _SessionSearchError(
+            "unknown_agent",
+            f'Nothing was searched. Several Agent ids match "{requested}": '
+            f"{', '.join(matches)}. Set agent_id to one of these exact ids.",
+        )
     named = [
         (agent_id, name) for agent_id, name in roster if name.casefold() == requested.casefold()
     ]
@@ -651,7 +664,7 @@ async def _resolve_agent_id(
             f'Nothing was searched. Several Agents have the name "{requested}": '
             f"{', '.join(agent_id for agent_id, _ in named)}. Set agent_id to one of these ids.",
         )
-    choices = _agent_choices(ids.values(), dict(roster))
+    choices = _agent_choices(ids, dict(roster))
     if context.project_id is None:
         raise _SessionSearchError(
             "unknown_agent",
@@ -810,7 +823,7 @@ def _local_zone(timezone_name_loader: Callable[[], str] | None) -> _Zone:
 
 
 _MONTH = re.compile(r"\d{4}-\d{2}")
-_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_DAY = re.compile(r"\d{4}(?:-\d{2}-\d{2}|\d{4}|-W\d{2}-\d|W\d{3})")
 
 
 def _parse_datetime(
@@ -821,28 +834,63 @@ def _parse_datetime(
     A date or month covers all of it; a value without an offset is local time.
     """
     raw = value.strip()
+    day: date | None = None
     try:
-        if _MONTH.fullmatch(raw) or _DAY.fullmatch(raw):
-            year, month = int(raw[:4]), int(raw[5:7])
-            if len(raw) == 10:
-                first = last = date.fromisoformat(raw)
+        if _DAY.fullmatch(raw) or _MONTH.fullmatch(raw):
+            if _MONTH.fullmatch(raw):
+                year, month = int(raw[:4]), int(raw[5:7])
+                day = date(year, month, calendar.monthrange(year, month)[1] if end_of_range else 1)
             else:
-                first = date(year, month, 1)
-                last = date(year, month, calendar.monthrange(year, month)[1])
-            day, boundary = (
-                (last, datetime_time.max) if end_of_range else (first, datetime_time.min)
-            )
-            return datetime.combine(day, boundary, tzinfo=zone.tz), True
-        parsed = datetime.fromisoformat(raw[:-1] + "Z" if raw.endswith("z") else raw)
+                day = date.fromisoformat(raw)
+            # Cover both readings of a repeated hour at either edge of a day.
+            parsed = datetime.combine(
+                day, datetime_time.max if end_of_range else datetime_time.min, tzinfo=zone.tz
+            ).replace(fold=int(end_of_range))
+            local = True
+        else:
+            parsed = datetime.fromisoformat(raw[:-1] + "Z" if raw.endswith("z") else raw)
+            local = parsed.tzinfo is None
     except ValueError as error:
         raise _SessionSearchError(
             "invalid_arguments",
             f"{name} '{raw}' is not an ISO-8601 date or time, such as 2026-07-01 or "
             "2026-07-01T09:00.",
         ) from error
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=zone.tz), True
-    return parsed, False
+    try:
+        if day is not None:
+            # A zone can skip midnight or even a whole calendar day. Show the
+            # real boundary, but never search a neighbouring date in its place.
+            parsed = parsed.astimezone(UTC).astimezone(zone.tz)
+            if parsed.date() != day:
+                raise _SessionSearchError(
+                    "invalid_arguments",
+                    f"{name} '{raw}' does not exist in {zone.name}. "
+                    "Use a valid local date or include a UTC offset.",
+                )
+        elif parsed.tzinfo is None:
+            readings = local_readings(parsed, zone.tz)
+            if not readings:
+                raise _SessionSearchError(
+                    "invalid_arguments",
+                    f"{name} '{raw}' does not exist in {zone.name}. "
+                    "Use a valid local time or include a UTC offset.",
+                )
+            if len(readings) > 1:
+                choices = " or ".join(t.astimezone(zone.tz).isoformat() for t in readings)
+                raise _SessionSearchError(
+                    "invalid_arguments",
+                    f"{name} '{raw}' occurs twice in {zone.name}. Use {choices}.",
+                )
+            parsed = readings[0].astimezone(zone.tz)
+        # A local date or explicit offset near the year bounds can overflow in UTC.
+        parsed.astimezone(UTC)
+    except OverflowError as error:
+        raise _SessionSearchError(
+            "invalid_arguments",
+            f"{name} '{raw}' falls outside years 1-9999 in UTC. "
+            "Choose another date or omit this endpoint.",
+        ) from error
+    return parsed, local
 
 
 def _parse_period(value: Any, zone: _Zone = _UTC_ZONE) -> _Period | None:
@@ -884,10 +932,7 @@ def _parse_period(value: Any, zone: _Zone = _UTC_ZONE) -> _Period | None:
         start = _endpoint(end_raw, "period start", end_of_range=False, zone=zone)
         end = _endpoint(start_raw, "period end", end_of_range=True, zone=zone)
     local = any(bound is not None and bound[1] for bound in (start, end))
-    text = "/".join(
-        bound[0].isoformat(timespec="seconds") if bound is not None else ""
-        for bound in (start, end)
-    )
+    text = "/".join(bound[0].isoformat() if bound is not None else "" for bound in (start, end))
     return _Period(
         since=start[0].astimezone(UTC) if start is not None else None,
         until=end[0].astimezone(UTC) if end is not None else None,
