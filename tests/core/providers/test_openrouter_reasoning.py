@@ -173,6 +173,9 @@ async def test_zero_reasoning_token_warning_follows_rendered_and_returned_reason
         pytest.param(
             "responses", ["word\n", "\n\n\nnext"], ["word\n", "\nnext"], id="responses-stream"
         ),
+        pytest.param(
+            "terminal", ["word\n\n\nnext"], ["word\n\nnext"], id="responses-terminal-snapshot"
+        ),
     ],
 )
 @respx.mock
@@ -190,7 +193,7 @@ async def test_streamed_reasoning_collapses_newline_runs_and_leaves_content(
         )
     else:
         model_id = RESPONSES_MODEL
-        completed = {
+        completed: dict[str, Any] = {
             "id": "resp_reasoning",
             "output": [
                 {
@@ -200,6 +203,14 @@ async def test_streamed_reasoning_collapses_newline_runs_and_leaves_content(
                 }
             ],
         }
+        if wire == "terminal":
+            completed["output"].extend(
+                [
+                    {"type": "reasoning", "text": fragments[0]},
+                    {"type": "function_call", "call_id": "c", "name": "lookup", "arguments": "{}"},
+                ]
+            )
+            fragments = []
         respx.post(RESPONSES_URL).mock(
             return_value=responses_sse(
                 *(("response.reasoning.delta", {"delta": fragment}) for fragment in fragments),
@@ -212,6 +223,10 @@ async def test_streamed_reasoning_collapses_newline_runs_and_leaves_content(
 
     assert [d["text"] for d in deltas if d["type"] == "reasoning_delta"] == expected
     assert [d["text"] for d in deltas if d["type"] == "content_delta"] == ["answer"]
+    if wire == "terminal":
+        [reasoning] = [d for d in deltas if d["type"] == "reasoning_delta"]
+        assert reasoning["streamed"] is False
+        assert reasoning["defer_tool_calls"] is True
 
 
 def test_completed_response_collapses_reasoning_newline_runs() -> None:

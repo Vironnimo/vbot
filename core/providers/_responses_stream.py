@@ -564,7 +564,12 @@ def _completed_event_deltas(
     response = event_data.get("response")
     if not isinstance(response, Mapping):
         response = event_data
-    if implied_status is not None and not isinstance(response.get("status"), str):
+    # A completion event may supply an omitted status, but never upgrade an
+    # invalid one. An incomplete event cannot authorize even a valid Tool Call.
+    if implied_status is not None and (
+        "status" not in response
+        or (implied_status == "incomplete" and response.get("status") == "completed")
+    ):
         response = {**response, "status": implied_status}
     state.completed_response = dict(response)
     deltas: list[dict[str, Any]] = []
@@ -602,6 +607,12 @@ def _completed_event_deltas(
                     backfill=True,
                 )
             )
+    if _stream_has_tool_calls(state):
+        # These fragments and the finish arrived together. Moving from one
+        # fragment to the next cannot confirm an earlier call's completion.
+        for delta in deltas:
+            if delta["type"] in {"tool_call_delta", "content_delta", "reasoning_delta"}:
+                delta["defer_tool_calls"] = True
     deltas.append({"type": "finish", "reason": _responses_finish_reason(response, state)})
     return deltas
 

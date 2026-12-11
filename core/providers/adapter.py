@@ -406,6 +406,10 @@ class ProviderAdapter(ABC):
     - ``{"type": "finish", "reason": "stop" | "tool_calls" |
       "output_truncated" | "content_filtered" | "error" | "unknown"}``
 
+    Set ``defer_tool_calls: True`` on content, reasoning and Tool fragments
+    supplied by a terminal snapshot. Chat holds pending Calls until the
+    finish outcome, even when that snapshot expands into multiple deltas.
+
     ``reasoning_meta`` is internal to the adapter/chat boundary and must
     remain opaque to callers outside the chat core.
 

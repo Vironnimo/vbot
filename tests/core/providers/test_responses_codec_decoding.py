@@ -319,15 +319,28 @@ def test_normalize_response_extracts_tool_calls(
 def test_normalize_response_terminal_outcome_guards_incomplete_calls(
     status: str | None, reason: str | list[str], outcome: str
 ) -> None:
-    response = normalize_responses_response(
-        {
-            "status": status,
-            "incomplete_details": {"reason": reason},
-            "output": [_function_call("call", "write", "{}")],
-        }
-    )
+    response = {
+        "status": status,
+        "incomplete_details": {"reason": reason},
+        "output": [_function_call("first", "write", "{}"), _function_call("second", "read", "{}")],
+    }
+    normalized = normalize_responses_response(response)
+    assert normalized["terminal_outcome"] == outcome
 
-    assert response["terminal_outcome"] == outcome
+    # Both Calls arrive with the terminal event. Even a complete first Call
+    # must wait for the outcome while Chat consumes the second Call's delta.
+    state = ResponsesStreamState()
+    accumulator = StreamingAccumulator()
+    for delta in decode_responses_sse([_completed(response)], state):
+        accumulator.add_delta(delta)
+        if accumulator.finish_reason is None:
+            assert accumulator.take_completed_tool_calls() == []
+    assert state.normalized_response()["terminal_outcome"] == accumulator.finish_reason == outcome
+    calls = normalized["tool_calls"]
+    assert accumulator.finalize_assistant_fields().tool_calls == calls
+    assert accumulator.take_completed_tool_calls() == (
+        calls if outcome == TERMINAL_OUTCOME_TOOL_CALLS else []
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -788,6 +801,7 @@ def _arguments(delta: str, **fields: Any) -> str:
                 {
                     **_tool_delta("call_1", name="search", arguments='{"q":"docs"}'),
                     "streamed": False,
+                    "defer_tool_calls": True,
                 },
                 _FINISH_TOOL_CALLS,
             ],
@@ -815,10 +829,31 @@ def _arguments(delta: str, **fields: Any) -> str:
                 {
                     **_tool_delta("call_incomplete", name="write", arguments='{"path":"partial'),
                     "streamed": False,
+                    "defer_tool_calls": True,
                 },
                 {"type": "finish", "reason": TERMINAL_OUTCOME_OUTPUT_TRUNCATED},
             ],
             id="incomplete-response-finishes-as-truncated",
+        ),
+        pytest.param(
+            [
+                _added(_DOCS_SEARCH),
+                sse_event(
+                    "response.incomplete",
+                    {
+                        "response": {
+                            "status": "completed",
+                            "incomplete_details": {"reason": "content_filter"},
+                        }
+                    },
+                ),
+            ],
+            [
+                _tool_delta("call_1", name="search", arguments='{"q":"docs"}'),
+                {"type": "reasoning_meta", "reasoning_meta": {"response_output": [_DOCS_SEARCH]}},
+                {"type": "finish", "reason": TERMINAL_OUTCOME_CONTENT_FILTERED},
+            ],
+            id="incomplete-event-never-authorizes-calls-despite-conflicting-status",
         ),
         pytest.param(
             [

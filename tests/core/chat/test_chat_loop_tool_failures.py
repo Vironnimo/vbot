@@ -40,6 +40,7 @@ from tests.core.chat.chat_loop_tools_test_support import (
     tool_runtime,
     tool_turn,
 )
+from tests.core.providers.adapter_test_support import response_deltas
 
 _VALUE_SCHEMA = {
     "type": "object",
@@ -168,37 +169,44 @@ async def test_failed_tool_call_persists_its_failure_and_the_run_continues(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_snapshot", [False, True])
 async def test_output_truncated_turn_fails_its_unstarted_tool_calls_without_running_them(
     tmp_path: Path,
+    terminal_snapshot: bool,
 ) -> None:
     invocations: list[JsonObject] = []
-    runtime = tool_runtime(
-        tmp_path,
-        _counting_tool(invocations),
-        [
-            tool_turn(
-                ("call_first", "probe", {"value": "first"}),
-                ("call_second", "probe", {"value": "second"}),
-                content="I started preparing both calls.",
-                terminal_outcome="output_truncated",
-            ),
-            final("I will reissue complete calls if needed."),
-        ],
+    deltas = response_deltas(
+        tool_turn(
+            ("call_first", "probe", {"value": "first"}),
+            ("call_second", "probe", {"value": "second"}),
+            content="I started preparing both calls.",
+            terminal_outcome="output_truncated",
+        )
     )
+    if terminal_snapshot:
+        for delta in deltas[:-1]:
+            delta["defer_tool_calls"] = True
+    adapter = StubAdapter(
+        [], stream_responses=[deltas, answer("I will reissue complete calls if needed.")]
+    )
+    runtime = tool_runtime(tmp_path, _counting_tool(invocations), [], adapter=adapter)
 
     assistant = await build_chat_loop(runtime).send("coder", "Run both", session_id="session-one")
 
     messages = history(runtime)
     assert assistant.content == "I will reissue complete calls if needed."
-    # The stream moved past the first call, so it started and keeps its real
-    # Result; the call that arrived only with the truncated finish never runs.
-    assert invocations == [{"value": "first"}]
+    # Only a stream that moved past the first Call before the terminal
+    # snapshot started it. Calls supplied by that snapshot never run.
+    assert invocations == ([] if terminal_snapshot else [{"value": "first"}])
     assert messages[1].content == "I started preparing both calls."
     assert persisted_roles(messages) == ["user", "assistant", "tool", "tool", "assistant"]
     first, second = tool_results(messages)
-    assert first == tool_success({"value": "first"})
+    if terminal_snapshot:
+        assert first["error"]["code"] == "tool_call_truncated"
+    else:
+        assert first == tool_success({"value": "first"})
     assert second["error"]["code"] == "tool_call_truncated"
-    assert [m["tool_call_id"] for m in runtime.adapter.requests[1]["messages"][-2:]] == [
+    assert [m["tool_call_id"] for m in adapter.stream_requests[1]["messages"][-2:]] == [
         "call_first",
         "call_second",
     ]
