@@ -421,7 +421,7 @@ class ProgramTasks:
             async with self._owner._edits:
                 for job_id in tuple(self._open_budgets):
                     job = self._owner._jobs.get(job_id)
-                    if not job or job.remaining_runs != 0 or job.status != "active":
+                    if not job or job.remaining_runs != 0 or job.status not in {"active", "paused"}:
                         self._open_budgets.discard(job_id)
                         continue
                     try:

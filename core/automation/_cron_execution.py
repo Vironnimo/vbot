@@ -670,12 +670,13 @@ class CronExecution:
         job = self._owner._jobs.get(job_id)
         if job is None or job.remaining_runs != 0:
             return
+        # A pause prevents new admissions. It cannot undo the last one.
         if job.schedule_type == "task":
             # Concurrent observers may reach us after all the Runs already ended.
             # Chat's last committed finish wins even if an earlier observer was late.
-            if job.status == "paused" or not await self._owner.tasks.budget_settled(job):
+            if not await self._owner.tasks.budget_settled(job):
                 return
-        elif job.status != "active":
+        elif job.status not in {"active", "paused"}:
             return
         job.status = "completed" if job.last_outcome == "success" else "failed"
         self._owner._jobs[job_id] = job

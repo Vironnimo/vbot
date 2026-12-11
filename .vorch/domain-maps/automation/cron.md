@@ -87,6 +87,8 @@ The rule follows anacron, systemd `Persistent=` and Quartz fire-once misfire han
 
 ## Once claims, failures and edits
 
+Pausing an Automation prevents future starts. An already admitted final Run still completes the Automation on success and marks it failed on failure or cancellation, including when a restart recovers its saved outcome. If the user grants more Runs before it finishes, the pause remains in effect. Program tasks first wait for all accepted requests to settle.
+
 A failed first save of an admitted Run's ongoing Session binding does not end the fire or count as a Run failure. Cron and Bootstrap keep the binding in memory, retain their execution slot while waiting for the Run, and include the binding in subsequent checkpoints. Bootstrap also keeps waiting if the first write of its Run references fails, and retries its terminal write once with those references and the Run's actual outcome.
 
 Terminal jobs accept notification-policy changes but refuse effective edits to execution fields, including the schedule, count and delivery, before reference checks or persistence; identical values are a no-op. Deletion and the separate retained-notification retry/acknowledgement operations remain available. Internal Agent retargeting keeps its rename-specific path. Coverage: `test_terminal_jobs_cannot_be_changed_through_update`, `test_finished_job_cannot_resume_or_change`, `test_cron_notifications.py`.
