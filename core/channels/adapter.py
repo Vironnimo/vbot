@@ -225,6 +225,8 @@ class PendingReply:
     retry_at: str | None = None
     recovery_notice: str | None = None
     recovery_bot_id: int | None = None
+    # Credential reference only, for a Telegram relay owed before getMe.
+    recovery_token_env_var: str | None = None
 
 
 class InboundClaim(Protocol):

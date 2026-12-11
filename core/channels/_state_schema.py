@@ -163,6 +163,7 @@ CREATE TABLE channel_pending_replies (
   retry_keyboard_json TEXT,
   recovery_notice TEXT,
   recovery_bot_id INTEGER,
+  recovery_token_env_var TEXT,
   retry_at TEXT,
   origin_generation_id TEXT,
   origin_agent_identity TEXT,
@@ -330,6 +331,8 @@ def channel_database_spec(path: Path) -> DatabaseSpec:
             # Keep the migration id readable for early builds. A channel_send
             # selection cannot authorize the wider Telegram actions.
             Migration("channels.0004_telegram_member_tools"),
+            # Older readers cannot enforce the destination of a queued shared relay.
+            Migration("channels.0005_telegram_relay_binding", breaks_older=True),
         ),
         snapshot_facts=_SNAPSHOT_FACTS,
     )
