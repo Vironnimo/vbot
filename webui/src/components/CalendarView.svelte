@@ -83,7 +83,10 @@
   let heading = $derived(
     monthLabel(anchorDate.getUTCFullYear(), anchorDate.getUTCMonth(), locale),
   );
-  let cronCount = $derived(viewState.cron.length);
+  let windowVisible = $derived(
+    !viewState.loading && !viewState.loadError && !serverUnavailable,
+  );
+  let cronCount = $derived(windowVisible ? String(viewState.cron.length) : '');
   let showIncompleteRuns = $derived(
     viewState.showCronLayer && viewState.cronIncomplete,
   );
@@ -348,7 +351,7 @@
       title: t('calendar.layer.cron'),
       text: t('calendar.layer.cronHint'),
       rows: [
-        { label: t('calendar.layer.inView'), value: String(cronCount) },
+        { label: t('calendar.layer.inView'), value: cronCount },
         {
           value: viewState.showCronLayer
             ? t('calendar.layer.shown')
@@ -550,7 +553,9 @@
             use:tooltip={layerDetails}
           >
             {t('calendar.layer.cron')}
-            <span class="calendar-chip-count">{cronCount}</span>
+            {#if cronCount}
+              <span class="calendar-chip-count">{cronCount}</span>
+            {/if}
           </button>
         </div>
         <Button variant="primary" onClick={() => editor.openCreate()}>
@@ -570,13 +575,13 @@
     />
   </div>
 
-  {#if showIncompleteRuns && !viewState.loading && !viewState.loadError && !serverUnavailable}
+  {#if showIncompleteRuns && windowVisible}
     <Banner variant="warn" class="calendar-preview-notice" role="status">
       {t('calendar.cronIncomplete')}
     </Banner>
   {/if}
 
-  {#if viewState.eventsIncomplete && !viewState.loading && !viewState.loadError && !serverUnavailable}
+  {#if viewState.eventsIncomplete && windowVisible}
     <Banner variant="warn" class="calendar-preview-notice" role="status">
       {t('calendar.eventsIncomplete')}
     </Banner>
