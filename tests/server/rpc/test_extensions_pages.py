@@ -9,8 +9,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from core.extensions import ExtensionRegistry, _callbacks
-from core.extensions.operations import ExtensionHost
+from core.extensions.operations import ExtensionHost, ExtensionOperationError
 from core.extensions.services import ExtensionServiceError
+from server.access import Principal, bound_principal
+from server.extension_services import extension_service_context
 from server.file_delivery import FileDelivery
 from server.rpc.errors import RpcError
 from server.rpc.extension_presentation import (
@@ -20,11 +22,175 @@ from server.rpc.extension_presentation import (
     _page_service,
 )
 from server.rpc.extensions_methods import (
+    _extension_operation,
     _extension_page_open_specialist,
+    _extension_page_session,
+    _extension_page_session_draft,
     _extension_pages,
+    _extension_requests,
     _extensions_payload,
 )
 from tests.core.extensions.extension_test_support import write_package
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+async def test_page_checks_owned_chat_on_each_resolution_without_private_tools(tmp_path):
+    from core.agents.temporary import TemporaryAgentConfig, TemporaryAgentRegistry
+    from core.agents.temporary_execution import TemporaryExecutionGroups
+    from core.runs import ChatRunManager
+    from core.sessions import ChatSessionManager
+    from core.tools import ToolRegistry
+    from core.tools.availability import ToolAccess
+
+    root = tmp_path / "extensions"
+    package = write_package(
+        root,
+        "participant_owner",
+        """
+def register(api):
+    api.register_page("board", "Board", "index.html")
+    noop = lambda *a, **k: None
+    api.register_session_runtime(before_request=noop, run_finished=noop, quiesce=noop,
+        input_policy=api.get_config()["policy"], resolve_draft=api.get_config()["resolve"])
+""",
+        manifest={"api_version": 47, "required_features": ["ui.writable-session-chats"]},
+    )
+    (package / "index.html").write_text("fixture", encoding="utf-8")
+    selected = None
+    calls = []
+
+    async def policy(binding, owner, action, input_id, run_id):
+        assert (owner.epoch, action, input_id, run_id) == (handle.epoch, "check", "", None)
+        return "allow" if binding == selected else "revoke"
+
+    async def resolve(*args):
+        calls.append(args)
+        return {
+            "group_id": "work",
+            "participant_id": "one",
+            "generation_id": first.generation_id,
+            "topic_id": "topic",
+        }
+
+    registry = ExtensionRegistry.load(
+        root, config={"participant_owner": {"resolve": resolve, "policy": policy}}
+    )
+    identity = registry.registration_identity("participant_owner")
+    sessions = ChatSessionManager(tmp_path)
+    tools = ToolRegistry()
+    groups = TemporaryExecutionGroups(
+        TemporaryAgentRegistry(sessions),
+        None,
+        registry.is_registration_current,
+        identity,
+        run_manager=ChatRunManager(),
+        input_policy=registry.session_input_policy(identity, tools),
+    )
+    registry.bind_host(SimpleNamespace(for_owner=None, temporary_agents=groups))
+    state = SimpleNamespace(runtime=SimpleNamespace(extensions=registry, chat_sessions=sessions))
+    config = TemporaryAgentConfig("fixture/model", tmp_path, ToolAccess(), [], {}, "Test")
+    params = {"name": identity.name, "page": {"id": "board", "epoch": identity.epoch}}
+    view = {**params, "group_id": "work", "participant_id": "one", "interaction": True}
+    draft = {**params, "target": "inbox", "draft_key": "one", "request_id": "send"}
+    try:
+        selected = first = await groups.create("work", "one", config)
+        await groups.create("work", "two", config)
+        handle = await groups.open_group("work")
+        assert not (await _extension_page_session(state, view))["writable"]
+        with pytest.raises(RpcError) as denied:
+            await _extension_page_session_draft(state, draft)
+        assert denied.value.code == "access_denied"
+        with bound_principal(Principal("open")):
+            session = await _extension_page_session(state, view)
+            assert session["writable"] and session["generation_id"] == first.generation_id
+            peer = await _extension_page_session(state, {**view, "participant_id": "two"})
+            assert not peer["writable"]
+            with pytest.raises(RpcError):
+                await _extension_page_session(state, {**view, "generation_id": "replacement"})
+            with pytest.raises(RpcError):
+                await _extension_page_session_draft(state, {**draft, "content": "injected"})
+            assert not calls
+            for _ in range(2):
+                assert await _extension_page_session_draft(state, draft) == {
+                    **session,
+                    "topic_id": "topic",
+                }
+            assert calls == [("board", "inbox", "one", "send")] * 2
+            selected = None
+            assert not (await _extension_page_session(state, view))["writable"]
+            registry.retire_registration()
+            with pytest.raises(RpcError):
+                await _extension_page_session_draft(state, draft)
+            assert len(calls) == 2
+    finally:
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_operator_only_projections_and_actions_check_the_rpc_task_before_callbacks(tmp_path):
+    package = write_package(
+        tmp_path,
+        "fixture",
+        """
+def register(api):
+    api.register_page("board", "Board", "index.html")
+    api.operations.register("private", "Private", {"type": "object"},
+        api.get_config()["private"], operator_only=True)
+    api.register_contribution("row", surface="shell.status", kind="status",
+        title="Row", source={"operation": "private"})
+""",
+    )
+    (package / "index.html").write_text("fixture", encoding="utf-8")
+    calls = []
+
+    async def private(params):
+        calls.append(params)
+        return {"ok": True}
+
+    registry = ExtensionRegistry.load(tmp_path, config={"fixture": {"private": private}})
+    requests = Mock(return_value=[{"id": "request"}])
+    management = registry.management("fixture")
+    management.pending_inputs = requests
+    management.input_response_operation = "private"
+    state = SimpleNamespace(runtime=SimpleNamespace(extensions=registry))
+    epoch = registry.registration_identity("fixture").epoch
+    operation = {
+        "name": "fixture",
+        "page": {"id": "board", "epoch": epoch},
+        "operation": "private",
+        "arguments": {"operator": True},
+    }
+    source = {"extension": "fixture", "id": "row", "epoch": epoch, "operation": "private"}
+    batch = {"requests": [source]}
+
+    async def refused():
+        assert await _extension_requests(state, {}) == {"requests": []}
+        requests.assert_not_called()
+        for request, params in (
+            (_extension_operation, operation),
+            (_contribution_operation, source),
+        ):
+            with pytest.raises(RpcError) as denied:
+                await request(state, params)
+            assert denied.value.code == "access_denied"
+        result = await _contribution_sources(state, batch)
+        assert result["results"][0]["error"]["code"] == "access_denied"
+
+    await refused()
+    with bound_principal(Principal("host"), agent_cli=True):
+        await refused()
+    with extension_service_context(), bound_principal(Principal("host")):
+        await refused()
+    with bound_principal(Principal("host")):
+        with pytest.raises(ExtensionOperationError):
+            await registry.management("fixture").invoke("private", {})
+        assert (await _extension_requests(state, {}))["requests"][0]["id"] == "request"
+        assert not calls
+        assert await _extension_operation(state, operation) == {"ok": True}
+        assert await _contribution_operation(state, source) == {"ok": True}
+        assert (await _contribution_sources(state, batch))["results"][0]["ok"]
+    assert calls == [{"operator": True}, {}, {}]
 
 
 @pytest.mark.asyncio

@@ -126,6 +126,8 @@ def _temporary_config_from_binding(binding: Any) -> TemporaryAgentConfig:
             instructions=raw.get("instructions", ""),
             prompt_blocks=raw.get("prompt_blocks"),
             project_memory_enabled=raw.get("project_memory_enabled", True),
+            personal_memory_enabled=raw.get("personal_memory_enabled", True),
+            private_tools=raw.get("private_tools"),
             permission_rules=raw.get("permission_rules"),
             permission_ceiling=raw.get("permission_ceiling"),
             permission_ceiling_profile=raw.get("permission_ceiling_profile"),
@@ -335,6 +337,7 @@ class ExtensionHostFactory:
                 run_manager=self.chat_run_manager,
                 resources=self._resources,
                 validate_binding=self._validate_extension_session_binding,
+                input_policy=self._extensions.session_input_policy(identity, self.tools),
                 usage=lambda group_id, query: self._extension_group_usage(
                     identity.name, group_id, query
                 ),
@@ -1097,15 +1100,19 @@ class ExtensionHostFactory:
             replace(config, repository_profile=None, identity_profile=None),
             project_id,
         )
-        record = next(item for item in self._extensions.records() if item.name == identity.name)
-        grants = tuple(
-            tool.name
-            for tool in record.declarations.tools
-            if tool.session_scoped and tool.name not in config.tool_access.denied
+        registry = self._extensions
+        if registry is None:
+            raise ValueError("Extension registration is no longer current")
+        grants = registry.preview_session_tools(
+            identity, self.tools, config.tool_access, tuple(config.private_tools or ())
         )
         definitions, model_direct_inputs = await self.chat_loop.preview_prompt_inputs(
             agent, session_tool_grants=grants
         )
+        if config.private_tools and set(config.private_tools).difference(
+            tool["name"] for tool in definitions
+        ):
+            raise ValueError("The participant cannot access all required private Tools")
         result = await _RUNTIME_WORKERS.run(
             self._extension_prompt_projection,
             config,

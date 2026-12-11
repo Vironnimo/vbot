@@ -346,6 +346,7 @@ class RequestRules:
     tool_call_ids: ToolCallIdProfile = "none"
     fast_mode: bool = False
     prompt_cache: PromptCacheStyle = "none"
+    prompt_cache_retention_seconds: int | None = None
     options: Mapping[str, Any] = ...
 
     def apply_body(self, payload: dict[str, Any]) -> None: ...
@@ -475,7 +476,12 @@ class ProviderAuthError(ProviderError):
 
 class ProviderRequestTooLargeError(ProviderError):
     def __init__(
-        self, size_bytes: int | None = None, max_bytes: int | None = None, *, detail: str = ""
+        self,
+        size_bytes: int | None = None,
+        max_bytes: int | None = None,
+        *,
+        detail: str = "",
+        image_digest: str | None = None,
     ) -> None: ...
 
 class ProviderImageLimitError(ProviderError):

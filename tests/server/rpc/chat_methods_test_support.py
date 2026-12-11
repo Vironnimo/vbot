@@ -71,7 +71,9 @@ class _RecordingLoop:
         self.submission_calls: list[JsonObject] = []
         self.manager: Any = None
 
-    async def lookup_accessor_input(self, input_id: str, *, request_hash: str) -> Any:
+    async def lookup_accessor_input(
+        self, input_id: str, *, request_hash: str, owned_operator: bool = False
+    ) -> Any:
         previous = self.submissions.get(input_id)
         if previous is not None and previous.record.request_hash != request_hash:
             raise AccessorInputConflictError("input id already names different input")
@@ -85,6 +87,7 @@ class _RecordingLoop:
         input_id: str,
         request_hash: str,
         fresh_input_id: bool = False,
+        owned_operator: bool = False,
         **kwargs: Any,
     ) -> Any:
         self.submission_calls.append(
@@ -113,6 +116,7 @@ class _RecordingLoop:
             state="run" if run is not None else "queued",
             run_id=run.id if run is not None else None,
             live=True,
+            owned_chat=None,
         )
         result = SimpleNamespace(record=record, run=run, queued_item=item if run is None else None)
         self.submissions[input_id] = result
@@ -227,6 +231,9 @@ class _InlineSessionPool:
 
     def __init__(self) -> None:
         self.metadata: JsonObject = {}
+
+    def temporary_binding(self, address: SessionAddress) -> None:
+        return None
 
     def working_project(self, address: SessionAddress) -> SessionWorkingProject:
         return SessionWorkingProject(address.project_id)

@@ -15,7 +15,7 @@ from core.chat.commands import CommandDispatcher
 from core.database import write_bootstrap_marker
 from core.extensions import ExtensionRegistrationIdentity
 from core.extensions.services import ExtensionServiceCatalog, ExtensionServiceError
-from core.runs import ChatRunManager, Run
+from core.runs import ChatRunManager, Run, RunExecutionOwner
 from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 from core.subagents.links import link_session
 from core.tools import ToolContext, tool_success
@@ -247,11 +247,11 @@ async def test_stop_all_stops_the_session_tree_and_reports_how_much_it_stopped(
 
     pause_goal = AsyncMock(return_value=waiting_goal)
     goals: Any = SimpleNamespace(pause_for_stop=pause_goal)
+    manager = ChatRunManager()
     state = SimpleNamespace(
+        chat_runs=manager,
         runtime=SimpleNamespace(subagents=SimpleNamespace(stop_tree=stop_tree)),
-        command_dispatcher=CommandDispatcher(
-            ChatRunManager(), stop_all=stop_from_command, goals=goals
-        ),
+        command_dispatcher=CommandDispatcher(manager, stop_all=stop_from_command, goals=goals),
     )
 
     response = await (_service_call if extension else call)(
@@ -268,6 +268,26 @@ async def test_stop_all_stops_the_session_tree_and_reports_how_much_it_stopped(
         pause_goal.assert_not_awaited()
     else:
         pause_goal.assert_awaited_once_with(address)
+
+
+@pytest.mark.asyncio
+async def test_extension_cannot_cancel_an_owned_user_run_through_stop_all() -> None:
+    state, run = await _held_run()
+    run.execution_owner = RunExecutionOwner("fixture", "group", "one", "generation", "epoch")
+    run.accessor_input_id = "user-input"
+    stop_tree = AsyncMock(return_value=1)
+    state.runtime = SimpleNamespace(subagents=SimpleNamespace(stop_tree=stop_tree))
+    try:
+        for method, params in (
+            ("chat.cancel", {"run_id": run.id}),
+            ("chat.stop_all", {"agent_id": run.agent_id, "session_id": run.session_id}),
+        ):
+            response = await _service_call(state, method, **params)
+            assert response == {"ok": False, "error": {"code": "access_denied"}}
+        assert not run.cancel_requested
+        stop_tree.assert_not_awaited()
+    finally:
+        await state.chat_runs.aclose()
 
 
 @pytest.mark.asyncio

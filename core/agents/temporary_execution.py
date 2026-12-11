@@ -31,6 +31,20 @@ from core.sessions import (
 )
 from core.sessions.errors import SessionNotFoundError
 from core.utils.ids import new_id
+from core.utils.logging import get_logger
+
+_LOGGER = get_logger("agents")
+
+type InputPolicy = Callable[
+    [
+        TemporarySessionBinding,
+        RunExecutionOwner,
+        Literal["check", "reserve", "release", "admitted"],
+        str,
+        str | None,
+    ],
+    Awaitable[str],
+]
 
 if TYPE_CHECKING:
     from core.tools.scratch_areas import ScratchAreas
@@ -111,6 +125,8 @@ async def release_temporary_group(
         if len(page) < 1000:
             break
         after = page[-1].participant_id
+    if addresses:
+        await run_manager.clear_queued_many(addresses, parked_group=(owner_name, group_id))
     async with AsyncExitStack() as boundary:
         if addresses:
             await boundary.enter_async_context(run_manager.session_admission_guard(*addresses))
@@ -141,9 +157,14 @@ class _Group:
     pending: set[asyncio.Future[None]] = field(default_factory=set)
     close_task: asyncio.Task[dict[str, Any]] | None = None
     close_reason: str | None = None
+    withdraw_inputs: bool = False
     closing_runs: dict[str, None] = field(default_factory=dict)
     locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     inputs: dict[str, TemporaryRunAdmission] = field(default_factory=dict)
+    unpublished: dict[str, tuple[RunExecutionOwner, str, str]] = field(default_factory=dict)
+    unadmitted: dict[str, list[str]] = field(default_factory=dict)
+    wake: asyncio.Task[None] | None = None
+    wake_again: bool = False
 
 
 class TemporaryExecutionGroups:
@@ -160,6 +181,7 @@ class TemporaryExecutionGroups:
         resources: Sequence[ExecutionResources] = (),
         usage: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
         validate_binding: Callable[[TemporarySessionBinding], Awaitable[None]] | None = None,
+        input_policy: InputPolicy | None = None,
         title: Callable[[str, str], Awaitable[str | None]] | None = None,
         close_session_work: SessionWorkCloser | None = None,
         scratch_areas: ScratchAreas | None = None,
@@ -174,6 +196,7 @@ class TemporaryExecutionGroups:
         self._usage = usage
         self._title = title
         self._validate_binding = validate_binding
+        self._input_policy = input_policy
         self._close_session_work = close_session_work
         self._scratch_areas = scratch_areas
         self._groups: dict[str, _Group] = {}
@@ -212,6 +235,164 @@ class TemporaryExecutionGroups:
             raise RunAdmissionBlockedError(
                 "This Session is no longer available. Check its state through its Extension."
             )
+
+    def _chat_owner(self, binding: TemporarySessionBinding) -> RunExecutionOwner:
+        state = self._groups.get(binding.group_id)
+        if (
+            self._input_policy is None
+            or binding.owner_name != self._identity.name
+            or state is None
+            or state.bindings.get(binding.participant_id) != binding
+            or binding.config.get("app_chat_profile")
+        ):
+            raise RunAdmissionBlockedError("This Session does not accept Chat input.")
+        owner = RunExecutionOwner(
+            binding.owner_name,
+            binding.group_id,
+            binding.participant_id,
+            binding.generation_id,
+            state.epoch,
+        )
+        self.validate(binding.address, RunAdmission(owner=owner))
+        return owner
+
+    async def _preflight_input(self, binding: TemporarySessionBinding) -> None:
+        if self._validate_binding is not None:
+            try:
+                await self._validate_binding(binding)
+            except RuntimeError as error:
+                raise RunAdmissionBlockedError("This Session is unavailable for Chat.") from error
+
+    async def chat_owner(self, binding: TemporarySessionBinding) -> RunExecutionOwner:
+        """Check the live participant, its preflight and its owner's current consent."""
+        owner = self._chat_owner(binding)
+        assert self._input_policy is not None
+        await self._preflight_input(binding)
+        try:
+            decision = await self._input_policy(binding, owner, "check", "", None)
+        except Exception as error:
+            raise RunAdmissionBlockedError("Chat input is temporarily unavailable.") from error
+        if decision != "allow":
+            raise RunAdmissionBlockedError("This Session does not accept Chat input.")
+        self.validate(binding.address, RunAdmission(owner=owner))
+        return owner
+
+    async def _publish_input(
+        self, binding: TemporarySessionBinding, owner: RunExecutionOwner
+    ) -> None:
+        state = self._groups[owner.group_id]
+        pending = state.unpublished.get(owner.participant_id)
+        if pending is None:
+            return
+        assert self._input_policy is not None
+        original, input_id, run_id = pending
+        if original != owner:
+            raise RunAdmissionBlockedError("The Session owner has changed.")
+        if await self._input_policy(binding, owner, "admitted", input_id, run_id) != "allow":
+            raise RunAdmissionBlockedError("The Extension could not confirm the admitted Run.")
+        if state.unpublished.get(owner.participant_id) == pending:
+            del state.unpublished[owner.participant_id]
+
+    async def reserve_input(
+        self, binding: TemporarySessionBinding, owner: RunExecutionOwner, input_id: str
+    ) -> Callable[[Run | None], Awaitable[None]] | None:
+        """Reserve one start, then transfer it to a committed Run or release it."""
+        try:
+            if self._chat_owner(binding) != owner:
+                return None
+        except RunAdmissionBlockedError:
+            return None
+        assert self._input_policy is not None
+        policy = self._input_policy
+        state = self._groups[owner.group_id]
+        if state.unadmitted.get(owner.participant_id):
+            return None
+        await self._preflight_input(binding)
+        if owner.participant_id in state.unpublished:
+            try:
+                await self._publish_input(binding, owner)
+            except Exception:
+                _LOGGER.warning(
+                    "Owned Chat admission still pending (session=%s)", binding.address.session_id
+                )
+                return None
+        if not state.open or state.epoch != owner.epoch:
+            return None
+
+        async def release() -> None:
+            try:
+                await policy(binding, owner, "release", input_id, None)
+            except Exception:
+                _LOGGER.exception(
+                    "Owned Chat reservation release failed (session=%s)", binding.address.session_id
+                )
+
+        try:
+            decision = await policy(binding, owner, "reserve", input_id, None)
+        except Exception, asyncio.CancelledError:
+            # The owner may have reserved the slot before losing the response.
+            await release()
+            raise
+        if decision in {"defer", "suspend"}:
+            return None
+        if decision != "allow":
+            raise RunAdmissionBlockedError("Chat input has been revoked for this Session.")
+        if not state.open or state.epoch != owner.epoch or not self._is_current(self._identity):
+            await release()
+            return None
+
+        async def settle(run: Run | None) -> None:
+            if run is None:
+                await release()
+                return
+            state.unpublished[owner.participant_id] = (owner, input_id, run.id)
+            try:
+                await self._publish_input(binding, owner)
+            except Exception:
+                # The receipt is already committed. Retry publication of the
+                # same Run; never free its reservation or execute unpublished.
+                await self._publish_input(binding, owner)
+            self.validate(binding.address, RunAdmission(owner=owner))
+
+        return settle
+
+    async def wake_inputs(self, group_id: str | None = None) -> None:
+        """Schedule revalidation without invoking the owner under its own scheduling lock."""
+        self._require_current()
+        queued = {
+            owner.group_id
+            for _, item in self._manager.all_queued()
+            if item.admission.reserve_start is not None
+            and (owner := item.admission.owner) is not None
+            and owner.extension == self._identity.name
+            and group_id in (None, owner.group_id)
+        }
+        for key in queued:
+            state = self._groups.get(key)
+            if state is None or not state.open:
+                continue
+            if state.wake is not None and not state.wake.done():
+                state.wake_again = True
+                continue
+            state.wake = asyncio.create_task(self._wake_inputs(state), name="owned-chat-wake")
+
+    async def _wake_inputs(self, state: _Group) -> None:
+        try:
+            while state.open:
+                state.wake_again = False
+                for binding in tuple(state.bindings.values()):
+                    if not state.open:
+                        return
+                    await self._manager.bind_owned_inputs(
+                        binding.address, self._chat_owner(binding)
+                    )
+                if not state.wake_again:
+                    break
+        except RunAdmissionBlockedError:
+            # Closed or retired while the wake was scheduled.
+            return
+        except Exception:
+            _LOGGER.exception("Owned Chat wake failed")
 
     async def create(
         self,
@@ -268,6 +449,7 @@ class TemporaryExecutionGroups:
                 await self.close_group(group_id)
                 state.close_task = None
                 state.close_reason = None
+                state.withdraw_inputs = False
                 state.closing_runs.clear()
             if not state.open:
                 after = ""
@@ -288,9 +470,17 @@ class TemporaryExecutionGroups:
                 if self._validate_binding is not None:
                     for binding in state.bindings.values():
                         await self._validate_binding(binding)
+                if self._input_policy is not None:
+                    state.unadmitted = await self._sessions.unadmitted_carriers(
+                        self._identity.name, group_id
+                    )
                 self._require_current()
+                if state.close_task is not None:
+                    raise RunAdmissionBlockedError("This Session closed while reopening.")
                 state.epoch = new_id("grp")
                 state.open = True
+                if self._input_policy is not None:
+                    await self.wake_inputs(group_id)
             return TemporaryGroupHandle(
                 self._identity.name, group_id, self._identity.epoch, state.epoch
             )
@@ -353,6 +543,9 @@ class TemporaryExecutionGroups:
                 if self._validate_binding is not None:
                     await self._validate_binding(binding)
                     self._checked_binding(handle, participant_id)
+                if participant_id in state.unpublished:
+                    await self._publish_input(binding, self._chat_owner(binding))
+                    self._checked_binding(handle, participant_id)
                 input_id = (
                     f"initial:{binding.generation_id}"
                     if input.kind == "initial"
@@ -386,13 +579,24 @@ class TemporaryExecutionGroups:
                             previous_record.terminal_status or "interrupted",
                             True,
                         )
+                earlier = state.unadmitted.get(participant_id)
                 if previous is not None:
+                    if receipt is not None and earlier and earlier[0] == input_id:
+                        # A cancelled waiter can miss the commit. This exact
+                        # delivery and Run still resolve the legacy carrier.
+                        earlier.pop(0)
+                        if state.open:
+                            await self.wake_inputs(handle.group_id)
                     try:
                         status = self._manager.get(previous.run_id).status.value
                     except RunNotFoundError:
                         status = previous.status
                     return TemporaryRunAdmission(previous.run_id, status, True)
                 self._checked_binding(handle, participant_id)
+                if earlier and (earlier[0] != input_id or receipt is None):
+                    raise RunAdmissionBlockedError(
+                        "An earlier Session input still needs reconciliation."
+                    )
                 if (
                     self._manager.active_run(
                         agent_id=binding.address.agent_id,
@@ -411,14 +615,6 @@ class TemporaryExecutionGroups:
                     if input.kind == "initial"
                     else ChatMessage.note(content)
                 )
-                await self._sessions.append_messages_with_receipts_async(
-                    binding.address,
-                    generation_id=binding.generation_id,
-                    owner_name=handle.owner_name,
-                    messages=[replace(message, completion_receipts=completion_receipts)],
-                    receipts=[(0, input_id, digest, input.kind, message.role)],
-                    deduplicate_carrier=True,
-                )
                 self._checked_binding(handle, participant_id)
                 owner = RunExecutionOwner(
                     handle.owner_name,
@@ -431,7 +627,12 @@ class TemporaryExecutionGroups:
                     binding,
                     input.content,
                     owner=owner,
-                    input_already_persisted=True,
+                    resume_carrier=bool(earlier),
+                    owner_carrier=(
+                        replace(message, completion_receipts=completion_receipts),
+                        digest,
+                        input.kind,
+                    ),
                     input_id=input_id,
                 )
                 try:
@@ -445,6 +646,10 @@ class TemporaryExecutionGroups:
                     raise
                 result = TemporaryRunAdmission(run.id, run.status.value, False)
                 state.inputs[input_id] = result
+                if earlier:
+                    earlier.pop(0)
+                    if state.open:
+                        await self.wake_inputs(handle.group_id)
                 return result
         finally:
             completion.set_result(None)
@@ -505,10 +710,16 @@ class TemporaryExecutionGroups:
         self._require_current()
         return group_ids
 
-    async def close_group(self, group_id: str, reason: str = "extension") -> dict[str, Any]:
+    async def close_group(
+        self, group_id: str, reason: str = "extension", *, withdraw_inputs: bool = False
+    ) -> dict[str, Any]:
+        if withdraw_inputs:
+            self._require_current()
         state = self._groups.setdefault(group_id, _Group())
         state.open = False
         pending = state.close_task
+        upgrade = withdraw_inputs and not state.withdraw_inputs
+        state.withdraw_inputs |= withdraw_inputs
         if pending is None or (
             pending.done() and (pending.cancelled() or pending.exception() is not None)
         ):
@@ -518,9 +729,36 @@ class TemporaryExecutionGroups:
                 self._drain(group_id, state, state.close_reason),
                 name=f"extension-group-close:{self._identity.name}",
             )
-        return await asyncio.shield(pending)
+        elif pending.done() and upgrade:
+            # The reversible drain finished before this permanent close.
+            pending = state.close_task = asyncio.create_task(
+                self._finish_close(group_id, state),
+                name=f"extension-group-withdraw:{self._identity.name}",
+            )
+        while True:
+            result = await asyncio.shield(pending)
+            # A concurrent permanent close can upgrade a completed pause
+            # while open_group is waiting to resume the same generation.
+            if state.close_task is None or state.close_task is pending:
+                return result
+            pending = state.close_task
+
+    async def _withdraw_inputs(self, group_id: str) -> None:
+        addresses = {
+            address
+            for address, item in self._manager.all_queued()
+            if item.admission.reserve_start is not None
+            and (owner := item.admission.owner) is not None
+            and (owner.extension, owner.group_id) == (self._identity.name, group_id)
+        }
+        if addresses:
+            await self._manager.clear_queued_many(
+                tuple(addresses), parked_group=(self._identity.name, group_id)
+            )
 
     async def _drain(self, group_id: str, state: _Group, reason: str) -> dict[str, Any]:
+        if state.wake is not None:
+            await state.wake
         if state.pending:
             await asyncio.gather(*state.pending)
         key = (self._identity.name, group_id, state.epoch)
@@ -528,8 +766,20 @@ class TemporaryExecutionGroups:
         def matches(owner: RunExecutionOwner | None) -> bool:
             return owner is not None and (owner.extension, owner.group_id, owner.epoch) == key
 
+        if self._input_policy is not None:
+            for binding in state.bindings.values():
+                await self._manager.bind_owned_inputs(
+                    binding.address,
+                    RunExecutionOwner(
+                        binding.owner_name,
+                        binding.group_id,
+                        binding.participant_id,
+                        binding.generation_id,
+                        "",
+                    ),
+                )
         for address, item in self._manager.all_queued():
-            if matches(item.admission.owner):
+            if matches(item.admission.owner) and item.admission.reserve_start is None:
                 self._manager.remove_queued(
                     address.agent_id,
                     address.session_id,
@@ -546,6 +796,14 @@ class TemporaryExecutionGroups:
         await self._settle_drains(
             *(resource.close_execution_group(*key) for resource in self._resources)
         )
+        # No Run of this epoch can start or execute again. The durable owner
+        # record remains available for reconciliation by the original input id.
+        state.unpublished.clear()
+        return await self._finish_close(group_id, state)
+
+    async def _finish_close(self, group_id: str, state: _Group) -> dict[str, Any]:
+        if state.withdraw_inputs:
+            await self._withdraw_inputs(group_id)
         return {"closed": True, "run_ids": list(state.closing_runs)}
 
     @staticmethod
@@ -622,9 +880,29 @@ class TemporaryExecutionGroups:
                 run.id != run_id and run.execution_owner == owner
                 for run in self._manager.active_runs()
             )
-            or any(item.admission.owner == owner for _, item in self._manager.all_queued())
+            or any(
+                item.admission.owner == owner and item.admission.reserve_start is None
+                for _, item in self._manager.all_queued()
+            )
             or any(resource.has_execution_work(owner) for resource in self._resources)
         )
+
+    async def owned_run_by_accessor_input(
+        self, group_id: str, input_id: str
+    ) -> OwnedRunInspection | None:
+        """Recover the exact human start even if its admission callback was lost."""
+        self._require_current()
+        receipt = await self._sessions.lookup_accessor_input_async(input_id)
+        self._require_current()
+        if (
+            receipt is None
+            or receipt.state != "started"
+            or receipt.run_id is None
+            or receipt.owned_chat is None
+            or receipt.owned_chat[:2] != (self._identity.name, group_id)
+        ):
+            return None
+        return (await self.owned_runs(group_id, (receipt.run_id,))).get(receipt.run_id)
 
     async def owned_run(self, group_id: str, run_id: str) -> OwnedRunInspection:
         inspection = (await self.owned_runs(group_id, (run_id,))).get(run_id)

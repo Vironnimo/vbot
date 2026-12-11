@@ -34,6 +34,17 @@ def is_ssh_operator() -> bool:
     return principal is not None and not principal.agent_cli and not is_extension_service_call()
 
 
+async def require_user_managed_session(state: Any, address: SessionAddress) -> None:
+    """A writable Extension conversation grants messages only, never reconfiguration."""
+    sessions = state.runtime.chat_sessions
+    try:
+        binding = await sessions.run_async(sessions.temporary_binding, address)
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
+    if binding is not None and not binding.config.get("app_chat_profile"):
+        raise RpcError("access_denied", "This Session is managed by its Extension.")
+
+
 def require_ssh_operator() -> None:
     if not is_ssh_operator():
         raise RpcError("access_denied", "Only the user can select an SSH working directory.")
@@ -225,6 +236,7 @@ async def set_session_execution(state: Any, params: dict[str, Any]) -> dict[str,
             sessions.write_lock(address),
             state.runtime.chat_run_manager.session_admission_guard(address),
         ):
+            await require_user_managed_session(state, address)
             return await settle_before_cancelling(apply_and_publish())
     except RunAdmissionBlockedError as error:
         raise RpcError(

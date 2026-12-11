@@ -16,6 +16,7 @@ from core.sessions import (
     _store_lineage,
     _store_mutations,
     _store_notifications,
+    _store_owned,
     _store_values,
 )
 from core.sessions._io import _encode_chat_history_cursor
@@ -84,7 +85,14 @@ def _validate_admission(admission: SessionRunAdmission) -> None:
     if admission.run_kind not in _RUN_KIND_VALUES:
         raise ChatSessionError(f"unknown run kind: {admission.run_kind}")
     if admission.accessor_input_id is not None and (
-        admission.owner is not None or admission.input_id is not None
+        admission.input_id is not None
+        or (
+            admission.owner is not None
+            and (
+                admission.run_kind != "user"
+                or admission.owner.generation_id != admission.expected_generation_id
+            )
+        )
     ):
         raise ChatSessionError("An ordinary Accessor input cannot claim Extension-owned execution")
     if admission.work_id is not None and (
@@ -137,12 +145,21 @@ def admit_run(
                 str(existing["epoch"]),
             )
         )
-        if owner is not None and (recorded != owner or existing["input_id"] != admission.input_id):
+        if (owner is not None or admission.accessor_input_id is not None) and (
+            recorded != owner or existing["input_id"] != admission.input_id
+        ):
             raise ChatSessionError(_OWNER_MISMATCH_ERROR)
         if admission.accessor_input_id is not None:
-            _store_accessor_inputs.claim(
-                connection, session_key, admission.accessor_input_id, int(existing["run_key"])
-            )
+            # Lost admission acknowledgements replay the exact claim. An
+            # already running Run can never adopt a new input at admission.
+            receipt = _store_accessor_inputs.lookup(connection, admission.accessor_input_id)
+            if (
+                receipt is None
+                or receipt["input_state"] != "started"
+                or receipt["run_key"] != existing["run_key"]
+                or receipt["session_key"] != session_key
+            ):
+                raise ChatSessionError("This Run did not start with the supplied Accessor input")
         return []
     if _store_lineage.inherited_run_key(connection, session_key, admission.run_id) is not None:
         raise ChatSessionError("A settled or inherited Run cannot be admitted again")
@@ -159,6 +176,20 @@ def admit_run(
         ).fetchone()
         if binding is None:
             raise ChatSessionError(_OWNER_MISMATCH_ERROR)
+    if admission.owner_carrier is not None:
+        if owner is None or not admission.input_id or owner[3] != state["generation_id"]:
+            raise ChatSessionError(_OWNER_MISMATCH_ERROR)
+        message, digest, kind = admission.owner_carrier
+        _store_owned.append_messages_with_receipts(
+            connection,
+            address,
+            generation_id=owner[3],
+            owner_name=owner[0],
+            messages=[message],
+            receipts=[(0, admission.input_id, digest, kind, message.role)],
+            deduplicate_carrier=True,
+        )
+        state = _store_values._require_live(connection, address)
     cursor = connection.execute(
         "INSERT INTO runs (session_key, run_id, work_id, run_kind, contributes_to_activity, "
         "status, started_at, start_seq, history_edit, auto_resume_of) "
@@ -210,8 +241,6 @@ def admit_run(
                 int(admission.notification_eligible),
             ),
         )
-    if admission.accessor_input_id is not None:
-        _store_accessor_inputs.claim(connection, session_key, admission.accessor_input_id, run_key)
     if owner is not None:
         try:
             connection.execute(
@@ -222,6 +251,8 @@ def admit_run(
             )
         except sqlite3.IntegrityError as exc:
             raise ChatSessionError(_OWNER_MISMATCH_ERROR) from exc
+    if admission.accessor_input_id is not None:
+        _store_accessor_inputs.claim(connection, session_key, admission.accessor_input_id, run_key)
     _store_mutations.record_run_kind_by_key(connection, session_key, admission.run_kind)
     read = (
         _store_notifications.mark_through_sequence(

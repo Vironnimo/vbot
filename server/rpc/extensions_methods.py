@@ -9,7 +9,7 @@ from typing import Any
 from core.chat import latest_session_context_usage
 from core.extensions import ExtensionRecord, ExtensionRegistrationIdentity, SettingsFieldDeclaration
 from core.extensions.operations import ExtensionOperationError
-from core.runs import Run
+from core.runs import Run, RunAdmissionBlockedError
 from core.tools._tool_readiness import tool_is_ready_async
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
@@ -20,6 +20,7 @@ from server.events import (
     RESOURCE_KIND_SKILLS,
 )
 from server.rpc._mutations import mutation_revision, serialized_mutation, state_read_lock
+from server.rpc._session_execution import is_ssh_operator as is_operator
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
@@ -349,7 +350,9 @@ async def _extension_operation(state: Any, params: JsonObject) -> JsonObject:
         management = registry.management(name)
         if operation == "describe":
             return {"operations": management.describe()}
-        result = dict(await management.invoke(operation, arguments))
+        result = dict(
+            await management.invoke_from_rpc(operation, arguments, operator=is_operator())
+        )
         # A reload or disable during the call retired the page: it must refresh
         # instead of receiving a result from the replaced registration.
         if page is not None:
@@ -482,14 +485,50 @@ async def _extension_page_cancel_tool(state: Any, params: JsonObject) -> JsonObj
 async def _extension_page_session(state: Any, params: JsonObject) -> JsonObject:
     """Resolve the Session to display in a host-rendered participant view."""
     _reject_unsupported(
-        params, {"name", "page", "group_id", "participant_id"}, "extensions.page_session"
+        params,
+        {"name", "page", "group_id", "participant_id", "generation_id", "interaction"},
+        "extensions.page_session",
     )
+    if "interaction" in params and not isinstance(params["interaction"], bool):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "interaction must be a boolean")
+    if "generation_id" in params:
+        _required_string(params, "generation_id")
+    return await _resolve_page_session(state, params, draft=False)
+
+
+async def _extension_page_session_draft(state: Any, params: JsonObject) -> JsonObject:
+    """Resolve an opaque host-composer draft on first send. Chat owns the message."""
+    _reject_unsupported(
+        params,
+        {"name", "page", "target", "draft_key", "request_id"},
+        "extensions.page_session_draft",
+    )
+    if not is_operator():
+        raise RpcError("access_denied", "Only the user can start an Extension chat.")
+    for key, limit in (("target", 1024), ("draft_key", 256), ("request_id", 128)):
+        value = _required_string(params, key)
+        if not value.strip() or len(value) > limit or not value.isprintable():
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, f"{key} must be a bounded printable id")
+    return await _resolve_page_session(state, params, draft=True)
+
+
+async def _resolve_page_session(state: Any, params: JsonObject, *, draft: bool) -> JsonObject:
     name = _required_string(params, "name")
-    group_id = _required_string(params, "group_id")
-    participant_id = _required_string(params, "participant_id")
     registry = state.runtime.extensions
+    requested = draft or params.get("interaction", False)
+    operator = is_operator()
     try:
         _validate_page_context(state.runtime, registry, name, params.get("page"))
+        page = params["page"]
+        identity = ExtensionRegistrationIdentity(name, page["epoch"])
+        target = params
+        if draft:
+            target = await registry.resolve_session_draft(
+                identity, page["id"], params["target"], params["draft_key"], params["request_id"]
+            )
+            _validate_page_context(state.runtime, registry, name, page)
+        group_id = _required_string(target, "group_id")
+        participant_id = _required_string(target, "participant_id")
         sessions = state.runtime.chat_sessions
         binding = await sessions.run_async(
             sessions.temporary_binding_by_participant,
@@ -497,15 +536,40 @@ async def _extension_page_session(state: Any, params: JsonObject) -> JsonObject:
             group_id=group_id,
             participant_id=participant_id,
         )
-        _validate_page_context(state.runtime, registry, name, params["page"])
+        _validate_page_context(state.runtime, registry, name, page)
         if binding is None:
             raise ValueError("This participant has no Session in this Extension.")
+        if "generation_id" in target and target["generation_id"] != binding.generation_id:
+            raise ValueError("This Session has been replaced. Refresh the page.")
         address = binding.address
-        return {
+        result = {
             "agent_id": address.agent_id,
             "project_id": address.project_id,
             "session_id": address.session_id,
         }
+        if not draft and "interaction" not in params and "generation_id" not in params:
+            return result
+        writable = False
+        if requested and operator:
+            groups = registry.host_for(identity).temporary_agents
+            if groups is not None:
+                try:
+                    await groups.chat_owner(binding)
+                except RunAdmissionBlockedError:
+                    pass  # The old conversation is still readable.
+                else:
+                    writable = True
+                _validate_page_context(state.runtime, registry, name, page)
+        return {
+            **(target if draft else {}),
+            **result,
+            "group_id": group_id,
+            "participant_id": participant_id,
+            "generation_id": binding.generation_id,
+            "writable": writable,
+        }
+    except ExtensionOperationError as error:
+        raise RpcError(error.code, str(error)) from error
     except ValueError as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
     except Exception as error:
@@ -884,7 +948,10 @@ async def _extension_requests(state: Any, params: JsonObject) -> JsonObject:
         and (operations := record.declarations.operations) is not None
         and operations.pending_inputs is not None
     ]
-    batches = await asyncio.gather(*(operations.list_pending_inputs() for _, operations in owners))
+    operator = is_operator()
+    batches = await asyncio.gather(
+        *(operations.list_pending_inputs(operator=operator) for _, operations in owners)
+    )
     if state.runtime.extensions is not registry:
         return {"requests": []}
     return {
@@ -909,6 +976,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "extensions.operation": _extension_operation,
         "extensions.page_history": _extension_page_history,
         "extensions.page_session": _extension_page_session,
+        "extensions.page_session_draft": _extension_page_session_draft,
         "extensions.page_open_specialist": serialized_mutation(
             _extension_page_open_specialist, lock_attribute="_settings_mutation_lock"
         ),

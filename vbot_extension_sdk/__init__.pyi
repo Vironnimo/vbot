@@ -24,8 +24,8 @@ from typing import (
 from ._exports import HostUnavailableError as HostUnavailableError
 from .tools import ToolContext
 
-API_VERSION: Final[int] = 46
-SDK_VERSION: Final[str] = "46.0.0"
+API_VERSION: Final[int] = 47
+SDK_VERSION: Final[str] = "47.0.0"
 
 def require_api(minimum: int = API_VERSION, *, maximum: int | None = None) -> int: ...
 
@@ -56,6 +56,8 @@ class TemporaryAgentConfig:
     permission_ceiling_profile: str | None = None
     inherit_permission_defaults: bool = False
     permission_profile: str | None = None
+    private_tools: list[str] | None = None
+    personal_memory_enabled: bool = True
     @property
     def has_profile(self) -> bool: ...
 
@@ -89,10 +91,11 @@ class ExtensionAPI:
         name: str,
         kind: str,
         parameters: dict[str, Any],
-        handler: Callable[[dict[str, Any]], Any],
+        handler: Callable[[dict[str, Any]], Any] | Callable[[dict[str, Any], str], Any],
         *,
         resources: Sequence[str] = (),
         description: str = "",
+        with_caller: bool = False,
     ) -> None: ...
     def get_config(self) -> dict[str, Any]: ...
     def on_config_change(
@@ -157,6 +160,8 @@ class ExtensionAPI:
         description: str,
         parameters: dict[str, Any],
         handler: Callable[..., Any],
+        *,
+        explicit_grant: bool = False,
         **kwargs: Any,
     ) -> None: ...
     def register_session_prompt_block(self, slug: str, *, render: Callable[..., str]) -> None: ...
@@ -170,6 +175,8 @@ class ExtensionAPI:
         reconcile_tool_batch: Callable[..., Any] | None = None,
         before_tool_call: Callable[..., Any] | None = None,
         before_model_request: Callable[..., Any] | None = None,
+        input_policy: Callable[..., Any] | None = None,
+        resolve_draft: Callable[..., Any] | None = None,
     ) -> None: ...
     def register_tool_family(self, family_id: str, label: str) -> None: ...
     def register_command(
@@ -283,6 +290,7 @@ class ExtensionOperations:
         handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
         *,
         secret: bool = False,
+        operator_only: bool = False,
     ) -> None: ...
     def describe(self) -> list[dict[str, Any]]: ...
     async def invoke(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]: ...
@@ -303,6 +311,7 @@ class ManagementOperation:
     parameters: dict[str, Any]
     handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
     secret: bool = False
+    operator_only: bool = False
 
 class ExtensionOperationError(ValueError):
     code: str

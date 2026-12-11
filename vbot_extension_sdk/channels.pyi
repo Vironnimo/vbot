@@ -61,6 +61,8 @@ class ConversationFacts:
     message_id: str | None = None
     mentioned_bot: bool = False
     is_reply_to_bot: bool = False
+    reply_origin: RouteFacts | None = None
+    telegram_bot_id: int | None = None
 
 @dataclass(frozen=True)
 class MessageFacts:
@@ -77,6 +79,8 @@ class QuotedMessageFacts:
 class RouteFacts:
     agent_id: str
     session_id: str
+    generation_id: str | None = None
+    agent_identity: str | None = None
 
 @dataclass(frozen=True)
 class ReplyPlanFacts:
@@ -132,6 +136,7 @@ class ChannelConfig:
     server_url: str = ""
     email: EmailSettings | None = None
     settings: dict[str, Any] = ...
+    telegram_grants: dict[str, list[str]] = ...
 
     def to_dict(self) -> dict[str, Any]: ...
     @classmethod
@@ -150,6 +155,7 @@ class EmailSettings:
     folders: tuple[str, ...] = ("INBOX",)
     require_sender_authentication: bool = True
     trusted_authserv_ids: tuple[str, ...] = ()
+    mailbox_access: bool = False
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> EmailSettings: ...
@@ -202,6 +208,9 @@ class ChannelConversationEngine:
         run_button_binding_registry: Any | None = None,
         access_registry: Any | None = None,
         tool_catalog: Callable[[], Sequence[Any]] = ...,
+        telegram_agent_identity: Callable[[str], str | None] | None = None,
+        current_engine: Callable[[], ChannelConversationEngine | None] | None = None,
+        current_config: Callable[[], ChannelConfig] | None = None,
     ) -> None: ...
     @property
     def config(self) -> ChannelConfig: ...
@@ -250,7 +259,9 @@ class ChannelConversationEngine:
         *,
         inbox_claim: Any | None = None,
     ) -> Any: ...
-    async def relay_run(self, run: Any, reply_plan: ReplyPlanFacts) -> None: ...
+    async def relay_run(
+        self, run: Any, reply_plan: ReplyPlanFacts, *, reply_origin: RouteFacts | None = None
+    ) -> None: ...
     async def stop(self) -> None: ...
     async def recover_observations(self) -> None: ...
 

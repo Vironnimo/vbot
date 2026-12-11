@@ -26,7 +26,12 @@ from core.sessions import (
 )
 from core.settings import is_valid_agent_id
 from core.settings.normalizers import normalize_compaction_policy
-from core.tools.availability import ToolAccess, normalize_tool_access, subagent_allowed_agents
+from core.tools.availability import (
+    ToolAccess,
+    normalize_tool_access,
+    normalize_tool_name_list,
+    subagent_allowed_agents,
+)
 from core.utils.errors import StorageError
 from core.utils.ids import new_id
 
@@ -78,6 +83,9 @@ class TemporaryAgentConfig:
     permission_ceiling_profile: str | None = None
     inherit_permission_defaults: bool = False
     permission_profile: str | None = None
+    # Explicit, required private grants. A normal Tool selection cannot issue one.
+    private_tools: list[str] | None = None
+    personal_memory_enabled: bool = True
 
     def __post_init__(self) -> None:
         """Validate and snapshot caller-owned mutable configuration at the boundary."""
@@ -93,6 +101,11 @@ class TemporaryAgentConfig:
             raise ValueError("temporary instructions must be a string")
         if not isinstance(self.project_memory_enabled, bool):
             raise ValueError("temporary project_memory_enabled must be a boolean")
+        if not isinstance(self.personal_memory_enabled, bool):
+            raise ValueError("temporary personal_memory_enabled must be a boolean")
+        if self.private_tools is not None:
+            names = normalize_tool_name_list(self.private_tools, "private_tools")
+            object.__setattr__(self, "private_tools", list(names))
         if self.prompt_blocks is not None:
             if (
                 not isinstance(self.prompt_blocks, list)
@@ -444,6 +457,10 @@ class TemporaryAgentRegistry:
             result["compaction_policy"] = deepcopy(config.compaction_policy)
         if not config.project_memory_enabled:
             result["project_memory_enabled"] = False
+        if not config.personal_memory_enabled:
+            result["personal_memory_enabled"] = False
+        if config.private_tools:
+            result["private_tools"] = list(config.private_tools)
         if config.top_p is not None:
             result["top_p"] = config.top_p
         if config.tool_access.fixed:
@@ -533,6 +550,23 @@ class TemporaryAgentRegistry:
             fixed=config.get("fixed_tool_access", False),
             exact=config.get("exact_tool_access", False),
         )
+        identity_access = agent.tool_access
+        if (
+            owner_access.fixed
+            and identity_access.mode == "selected"
+            and not identity_access.fixed
+            and not identity_access.exact
+        ):
+            # A normal selection governs configurable Tools. It need not repeat
+            # a private name the owner has both selected and explicitly granted.
+            private = normalize_tool_name_list(config.get("private_tools", ()), "private_tools")
+            identity_access = replace(
+                identity_access,
+                allowed=tuple(dict.fromkeys((*identity_access.allowed, *private))),
+            )
+        personal_memory = config.get("personal_memory_enabled", True)
+        if not isinstance(personal_memory, bool):
+            raise ValueError("Identity Session Memory selection is invalid")
         owner_skills = config["allowed_skills"]
         skills = (
             list(agent.allowed_skills)
@@ -568,6 +602,7 @@ class TemporaryAgentRegistry:
                     "allowed_skills",
                     "tools",
                     "project_memory_enabled",
+                    "memory_prompt_mode",
                 }
             },
             scoped_delegation_bindings=scoped_bindings,
@@ -577,12 +612,15 @@ class TemporaryAgentRegistry:
                 if config.get("thinking_effort_override") is not None
                 else agent.thinking_effort
             ),
-            tool_access=intersect_tool_access(owner_access, agent.tool_access),
+            tool_access=intersect_tool_access(owner_access, identity_access),
             allowed_skills=skills,
             tools=tool_settings,
             cwd=Path(config["cwd"]),
             instructions=config.get("instructions", ""),
             prompt_blocks=deepcopy(config.get("prompt_blocks")),
+            memory_prompt_mode=agent.memory_prompt_mode
+            if personal_memory
+            else MEMORY_PROMPT_MODE_OFF,
             project_memory_enabled=(
                 agent.project_memory_enabled and config.get("project_memory_enabled", True)
             ),

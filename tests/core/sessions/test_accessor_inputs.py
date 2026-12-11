@@ -87,6 +87,42 @@ async def test_acceptance_edits_and_removed_receipts_survive_restart(manager):
 
 
 @pytest.mark.asyncio
+async def test_owned_human_receipt_requires_its_exact_root_and_cannot_relabel_an_existing_run(
+    manager,
+):
+    from core.runs import RunExecutionOwner
+
+    address = SessionAddress(None, "temporary", "participant")
+    binding = manager.create_bound_temporary_session(
+        address, owner_name="fixture", group_id="group", participant_id="leader", config={}
+    )
+    reference = ["fixture", "group", "leader", binding.generation_id]
+    owner = RunExecutionOwner("fixture", "group", "leader", binding.generation_id, "epoch")
+    with pytest.raises(ChatSessionError):
+        await _accept(manager, address, "unbound")
+    assert await manager.lookup_accessor_input_async("unbound") is None
+    await _accept(manager, address, "human", payload={"owned_chat": reference})
+    with pytest.raises(ChatSessionError):
+        await manager.update_accessor_input_async(
+            address, "human", payload_patch={"owned_chat": None}
+        )
+    with pytest.raises(ChatSessionError):
+        await manager.start_run(_run(address, "ordinary", "human"))
+    run = _run(address, "owned", "human")
+    run.execution_owner = owner
+    run.expected_session_generation_id = binding.generation_id
+    run.execution_input_id = "continuation"
+    with pytest.raises(ChatSessionError):
+        await manager.start_run(run)
+    run.accessor_input_id = None
+    await manager.start_run(run)
+    with pytest.raises(ChatSessionError):
+        await manager.start_run(_run(address, run.id, "human"))
+    assert (await manager.lookup_accessor_input_async("human")).state == "queued"
+    assert [entry.run_id for entry in manager.get(address).run_records()] == ["owned"]
+
+
+@pytest.mark.asyncio
 async def test_run_admission_consumes_input_once_and_restart_never_requeues_it(manager):
     session = manager.create("coder")
     await _accept(manager, session.address, "started")

@@ -134,6 +134,7 @@ class SessionRunAdmission:
     contributes_to_activity: bool = True
     owner: RunExecutionOwner | None = None
     input_id: str | None = None
+    owner_carrier: tuple[ChatMessage, str, str] | None = None
     expected_generation_id: str | None = None
     # The working Project a Session this admission creates starts in.
     working_project_id: str | None = None
@@ -308,6 +309,7 @@ class AccessorInputRecord:
     attachment_ids: tuple[str, ...] = ()
     fallback_notes: tuple[ChatMessage, ...] = ()
     task_input: bool = False
+    owned_chat: tuple[str, str, str, str] | None = None
     ephemeral: bool = False
 
 

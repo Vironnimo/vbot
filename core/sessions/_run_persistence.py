@@ -113,6 +113,7 @@ class SessionRunPersistence:
             contributes_to_activity=run.contributes_to_agent_activity,
             owner=run.execution_owner,
             input_id=run.execution_input_id,
+            owner_carrier=run.owner_carrier,
             expected_generation_id=run.expected_session_generation_id,
             working_project_id=None if run.project_id is not None else run.working_project_id,
             accessor_input_id=run.accessor_input_id,

@@ -109,6 +109,47 @@ async def test_export_declarations_resolve_late_resources_and_detach_schema_and_
 
 
 @pytest.mark.asyncio
+async def test_caller_bound_exports_receive_only_the_current_calling_extension(
+    tmp_path: Path,
+) -> None:
+    write_extension(
+        tmp_path,
+        "provider",
+        "items = {}\n"
+        "def put(params, caller):\n"
+        "    items[caller] = params['value']\n"
+        "    return {'owner': caller}\n"
+        "async def get(params, caller): return {'value': items.get(caller)}\n"
+        "def register(api):\n"
+        "    schema = {'type': 'object'}\n"
+        "    api.register_service('put', 'execute', schema, put, with_caller=True)\n"
+        "    api.register_service('get', 'query', schema, get, with_caller=True)\n",
+    )
+    for name in ("one", "two"):
+        write_extension(tmp_path, name, "def register(api): pass\n")
+    registry = await ExtensionRegistry.aload(tmp_path)
+    catalog = ExtensionServiceCatalog()
+    catalog.install_exports(registry)
+    one, two = (_owner(catalog, registry, name) for name in ("one", "two"))
+    put, get = "extension:provider:put", "extension:provider:get"
+    try:
+        assert await one.execute(put, {"caller": "two", "value": 7}) == {"owner": "one"}
+        assert await one.query(get) == {"value": 7}
+        assert await two.query(get, {"caller": "one"}) == {"value": None}
+        with pytest.raises(ExtensionServiceError) as unbound:
+            await catalog.invoke("query", get, {"caller": "one"})
+        assert unbound.value.code == "service_unavailable"
+        # A stale caller handle cannot reach a replacement provider even before
+        # the previous registry retires its own caller handles.
+        catalog.install_exports(await ExtensionRegistry.aload(tmp_path))
+        with pytest.raises(ExtensionServiceError) as stale:
+            await one.execute(put, {"value": 8})
+        assert stale.value.code == "service_unavailable"
+    finally:
+        catalog.close()
+
+
+@pytest.mark.asyncio
 async def test_custom_resources_are_owner_scoped_validated_and_detached(tmp_path: Path) -> None:
     for name in ("one", "two"):
         write_extension(tmp_path, name, _EXPORT_SOURCE)
@@ -343,21 +384,24 @@ async def test_shutdown_refuses_new_exports_but_keeps_owner_cleanup_capabilities
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retired_owner", ["provider", "consumer"])
 async def test_waiting_export_rechecks_retirement_after_worker_admission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retired_owner: str
 ) -> None:
     write_extension(
         tmp_path,
         "provider",
         "write = None\n"
-        "def invoke(params): return write(params)\n"
+        "def invoke(params, caller): return write(params)\n"
         "def register(api):\n"
-        "    api.register_service('write', 'execute', {'type': 'object'}, invoke)\n",
+        "    api.register_service('write', 'execute', {'type': 'object'},\n"
+        "                         invoke, with_caller=True)\n",
     )
+    write_extension(tmp_path, "consumer", "def register(api): pass\n")
     registry = await ExtensionRegistry.aload(tmp_path)
     catalog = ExtensionServiceCatalog()
     catalog.install_exports(registry)
-    owner = _owner(catalog, registry, "provider")
+    owner = _owner(catalog, registry, "consumer")
     entered, queued = asyncio.Event(), asyncio.Event()
     finish = threading.Event()
     loop = asyncio.get_running_loop()
@@ -391,7 +435,7 @@ async def test_waiting_export_rechecks_retirement_after_worker_admission(
         await entered.wait()
         waiting = asyncio.create_task(owner.execute("extension:provider:write", {"id": "queued"}))
         await queued.wait()
-        assert await registry.deactivate("provider", ToolRegistry()) is True
+        assert await registry.deactivate(retired_owner, ToolRegistry()) is True
         finish.set()
         assert await running == {"written": True}
         with pytest.raises(ExtensionServiceError) as retired:

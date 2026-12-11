@@ -7,11 +7,11 @@ managed dependency environment. Python 3.14 is the supported interpreter.
 
 ## Author outside the application
 
-Copy `resources/sdk/vbot_extension_sdk-46.0.0-py3-none-any.whl` from any installed
+Copy `resources/sdk/vbot_extension_sdk-47.0.0-py3-none-any.whl` from any installed
 vBot package into your authoring environment:
 
 ```bash
-python -m pip install --no-deps ./vbot_extension_sdk-46.0.0-py3-none-any.whl
+python -m pip install --no-deps ./vbot_extension_sdk-47.0.0-py3-none-any.whl
 ```
 
 The wheel contains no application Runtime and requires no third-party packages.
@@ -51,12 +51,16 @@ yield while waiting for I/O.
 
 ## Version contract and migration from API 31
 
-The SDK version is `46.0.0`, and `API_VERSION` describes the SDK's server contract.
-Declare `"api_version": 46` in `extension.json` for Extensions using the new
+The SDK version is `47.0.0`, and `API_VERSION` describes the SDK's server contract.
+Declare `"api_version": 47` in `extension.json` for Extensions using the new
 contract; the host refuses newer requirements before registration. Existing API
 31 manifests and `core.extensions` imports remain supported. Change imports to
 the SDK without copying classes or adding adapter wrappers. The host and SDK
 must provide the same API generation when running separately installed SDK code.
+
+API 47 adds [operator input in owned Sessions](#operator-input-in-owned-sessions),
+explicit private Tool grants, operator-only management operations and
+caller identity for exported Services.
 
 API 46 distinguishes personal reminders from appointments in Calendar results.
 Extensions can check an Automation's eligibility and convert it in place with
@@ -178,6 +182,58 @@ sanitized failure diagnostics. A callback error or timeout marks it degraded,
 and later invalidations can recover it. Invalidation is a signal to read current
 state, not an event log or an instruction to repeat a mutation.
 
+## Operator input in owned Sessions
+
+Require `"required_features": ["ui.writable-session-chats"]` for a page that
+needs the [host composer](../../webui/extension-sdk/README.md). A normal embed
+remains read-only. App chat profiles retain their own lifecycle.
+
+Add a policy to your existing Session runtime. For example, an owner that keeps
+one open participant in `self.current`, with no capacity limit, can use this
+method and register it with `api.register_session_runtime(..., input_policy=self.input_policy)`.
+
+```python
+async def input_policy(self, binding, owner, action, input_id, run_id):
+    if binding != self.current or owner.epoch != self.handle.epoch:
+        return "revoke"
+    if action == "admitted":
+        self.active_run_id = run_id
+    return "allow"
+```
+
+The host resolves the exact live root and registration. Check your own current
+state on every call. `check` is read-only. For `reserve`, atomically reserve a
+place for the input or return `defer` to leave it in the Queue. Return
+`suspend` for a reversible pause and `revoke` when the binding is permanently
+ineligible. `release` frees an unused reservation. `admitted` identifies the
+committed Run before its first request. Make both operations idempotent and
+return `"allow"` or `None`. Use `await host.temporary_agents.wake_inputs()`
+when capacity returns. A group can also be woken by id.
+
+Keep owner locks out of calls that start or drain work. Closing a group parks
+pending inputs for reopening. For a permanent stop use
+`await host.temporary_agents.close_group(group_id, withdraw_inputs=True)`.
+Recover the Run for an accepted human input with
+`await host.temporary_agents.owned_run_by_accessor_input(group_id, input_id)`.
+
+For a draft, add `resolve_draft(page_id, target, draft_key, request_id)` to the
+same registration. Validate the requesting page and owner-local target. On
+the first send, create or reopen the participant and persist the exact mapping
+before returning a dict with `group_id`, `participant_id`, `generation_id` and
+optional owner-local navigation ids such as `topic_id`. Exact retries must return that generation. Reject reuse
+for another target. No draft callback receives the user's text or Attachments.
+
+Use `api.register_session_tool(..., explicit_grant=True)` when existing
+participants must never inherit a new Tool. Include its name in
+`TemporaryAgentConfig(..., private_tools=[...])` for every binding requiring
+it. Fixed selections must also name it. Missing grants or denials block
+admission. To omit both sources of Memory for an Identity Session set
+`personal_memory_enabled=False` and `project_memory_enabled=False`.
+
+Use `api.operations.register(..., operator_only=True)` for a private projection
+or a user choice. The server requires a current operator request, including
+manual CLI. Agent CLI, Service calls and in-process callers cannot invoke it.
+
 ## Services owned by an Extension
 
 This complete entry registers a query and an observable resource. Install it in
@@ -218,6 +274,15 @@ the canonical service/resource ids through `describe()` and use `query`,
 `execute` and `subscribe` on their owner-bound host. Pages additionally declare
 their service allowlist. A disabled or reloaded owner retires its services,
 subscriptions and old host; retain no old registration handles.
+
+To keep each calling Extension's records separate, register each read and
+write Service with `with_caller=True`. The host calls `handler(params, caller_name)`
+with the registered name of the Extension whose host issued the call. Use that
+name as the owner key. Fields in `params` cannot override it. The host rejects
+calls without a current Extension registration. A page calling an allowed
+Service uses its owning Extension's registration. The name identifies the
+Extension only and conveys no human or operator authority. By default, handlers
+continue to receive just `params`.
 
 ## Provider and Channel adapters
 

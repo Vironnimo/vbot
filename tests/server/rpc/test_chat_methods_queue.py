@@ -332,3 +332,34 @@ async def test_a_steered_item_can_neither_be_edited_nor_removed(steering: _Steer
     assert delivered
     assert [removal["error"]["code"] for removal in removals] == ["queue_item_steering"]
     assert steering.item.future.result() is steering.run
+
+
+@pytest.mark.asyncio
+async def test_parked_queue_removal_requires_the_operator_and_invalidates_other_windows() -> None:
+    from core.runs import RunAdmission, RunExecutionOwner
+    from server._app_lifecycle import _register_run_event_bridge
+    from server.access import bound_principal
+    from server.access._principal import HOST
+
+    manager = ChatRunManager()
+    state = _queue_state(manager)
+    unbind = _register_run_event_bridge(state)
+    address = SessionAddress(None, "builder", "s1")
+    item = _item("input")
+    item.admission = RunAdmission(
+        owner=RunExecutionOwner("fixture", "group", "one", "generation", ""),
+        accessor_input_id="input",
+        reserve_start=AsyncMock(),
+    )
+    try:
+        manager.restore_queued_inputs([(address, item)])
+        params = {"agent_id": "builder", "session_id": "s1", "item_id": "input"}
+        with bound_principal(HOST, agent_cli=True):
+            denied = await call(state, "chat.queue_remove", **params)
+        assert denied["error"]["code"] == "access_denied"
+        with bound_principal(HOST):
+            assert (await call(state, "chat.queue_remove", **params))["ok"]
+        assert resource_changes(state, "queue") == _queue_signal("s1")
+    finally:
+        unbind()
+        await manager.aclose()

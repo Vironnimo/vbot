@@ -12,6 +12,7 @@ from core.sessions import (
 )
 from server.events import RESOURCE_KIND_QUEUE
 from server.rpc._chat_input import _expand_content_file_mentions
+from server.rpc._session_execution import is_ssh_operator
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import (
     RPC_ERROR_INVALID_REQUEST,
@@ -41,10 +42,8 @@ def _publish_queue_changed(state: Any, address: SessionAddress) -> None:
     """Signal that one session's queue changed so other windows reload it live.
 
     Scoped to the complete Session address so windows on a different Session
-    or Project ignore it. Only the browser/RPC send surface
-    emits this — core enqueues (automation, channels, sub-agents) deliberately
-    do not, keeping the chat core untouched; those windows still catch up on the
-    next terminal event.
+    or Project ignore it. Owner changes outside RPCs use the same event via
+    the Run bridge. Core enqueues still catch up on the next terminal event.
     """
     publish_resource_changed(
         state,
@@ -107,7 +106,8 @@ async def _chat_queue_remove(state: Any, params: JsonObject) -> JsonObject:
 
     if not removed:
         raise RpcError(RPC_ERROR_QUEUE_ITEM_NOT_FOUND, f"queued item not found: {item_id}")
-    _publish_queue_changed(state, address)
+    if not queued_item.parked:
+        _publish_queue_changed(state, address)
     return {"ok": True}
 
 
@@ -189,5 +189,7 @@ def _public_queue_item(
         address.agent_id, address.session_id, project_id=address.project_id
     ):
         if item.item_id == item_id:
+            if item.admission.reserve_start is not None and not is_ssh_operator():
+                raise RpcError("access_denied", "Only the user can change this queued input.")
             return item if not item.internal else None
     return None

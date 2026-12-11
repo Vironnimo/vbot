@@ -36,7 +36,7 @@ from core.tools import ToolContext
 from core.tools.availability import ToolAccess
 from core.tools.terminal_manager import TerminalOwner
 from core.utils.config import Config
-from tests.core.extensions.extension_test_support import tool_context
+from tests.core.extensions.extension_test_support import tool_context, write_extension
 from tests.core.runtime.runtime_test_support import write_project_skill, write_skill
 from tests.core.sessions.history_fixtures import complete_run
 
@@ -303,6 +303,84 @@ def _participant(
 
 def _accept_every_model(runtime: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runtime.agent_resolver, "require_model_configured", lambda _model: None)
+
+
+@pytest.mark.asyncio
+async def test_explicit_private_grants_match_preflight_preview_and_identity_selection(
+    initialized_runtime_config: Config,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = initialized_runtime_config
+    write_extension(
+        config.data_dir / "extensions",
+        "explicit_grants",
+        """
+def register(api):
+    async def handler(*args): pass
+    api.register_session_tool("private_note", "Test", {"type":"object"}, handler,
+                              explicit_grant=True)
+""",
+    )
+    runtime = Runtime(config)
+    runtime.start()
+    try:
+        _accept_every_model(runtime, monkeypatch)
+        monkeypatch.setattr(runtime.agent_resolver, "require_chat_model_configured", lambda _: None)
+        host = _owner_host(runtime, "explicit_grants")
+        groups = host.temporary_agents
+        assert host.inspect_prompt is not None and groups is not None
+        registry = runtime.extensions
+        assert registry is not None
+
+        # A broad old selection may include a new name but cannot issue a grant.
+        access = ToolAccess(mode="selected", allowed=("private_note",), fixed=True, exact=True)
+        old = replace(_participant(tmp_path), tool_access=access)
+        binding = await groups.create("old", "reader", old)
+        await groups.open_group("old")
+        capability = registry.session_capability(binding, runtime.tools)
+        assert capability is not None and not capability.tool_names
+        assert not (await host.inspect_prompt(old, None))["tools"]
+
+        agent = runtime.agents.create(
+            "grantee",
+            model="fixture/model",
+            tool_access={"mode": "selected", "allowed": ["read"]},
+            librarian_enabled=False,
+        )
+        current = replace(
+            old,
+            identity_agent=agent.id,
+            identity_incarnation=agent.incarnation,
+            private_tools=["private_note"],
+            project_memory_enabled=False,
+            personal_memory_enabled=False,
+        )
+        binding = await groups.create("new", "writer", current)
+        await groups.open_group("new")
+        capability = registry.session_capability(binding, runtime.tools)
+        assert capability is not None and capability.tool_names == ("private_note",)
+        preview = await host.inspect_prompt(current, None)
+        assert [tool["name"] for tool in preview["tools"]] == ["private_note"]
+        resolved = runtime.agent_resolver.resolve_temporary_agent(
+            binding.address,
+            generation_id=binding.generation_id,
+        )
+        assert resolved.memory_prompt_mode == "off" and not resolved.project_memory_enabled
+        assert runtime.agents.get(agent.id).memory_prompt_mode == agent.memory_prompt_mode
+
+        for key, invalid in (
+            ("missing", replace(current, private_tools=["removed"])),
+            ("denied", replace(current, tool_access=ToolAccess(denied=("private_note",)))),
+            ("fixed", replace(current, tool_access=replace(access, allowed=("read",)))),
+        ):
+            await groups.create(key, "writer", invalid)
+            with pytest.raises(RuntimeError):
+                await groups.open_group(key)
+            with pytest.raises(ValueError):
+                await host.inspect_prompt(invalid, None)
+    finally:
+        await runtime.aclose()
 
 
 @pytest.mark.asyncio

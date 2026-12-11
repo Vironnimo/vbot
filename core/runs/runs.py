@@ -42,7 +42,7 @@ from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
-    from core.runs.run import RunKind
+    from core.runs.run import RunExecutionOwner, RunKind
     from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 
 
@@ -278,6 +278,7 @@ class ChatRunManager:
         self._run_finished_callbacks: list[Callable[[Run], None]] = []
         self._input_queued_callbacks: list[Callable[[SessionAddress], None]] = []
         self._queue_changed_callbacks: list[Callable[[SessionAddress], None]] = []
+        self._owner_queue_callbacks: list[Callable[[SessionAddress], None]] = []
         self._completed_run_retention_limit = completed_run_retention_limit
         self._run_event_retention_limit = run_event_retention_limit
         self._waiting_work_limit = waiting_work_limit
@@ -423,13 +424,18 @@ class ChatRunManager:
         return _subscribe(self._input_queued_callbacks, callback)
 
     def add_queue_changed_callback(
-        self, callback: Callable[[SessionAddress], None]
+        self, callback: Callable[[SessionAddress], None], *, owner_changes_only: bool = False
     ) -> Callable[[], None]:
-        """Observe Queue membership changes after their live projection changes."""
-        return _subscribe(self._queue_changed_callbacks, callback)
+        """Observe live changes, optionally only those the owner makes outside Chat RPCs."""
+        return _subscribe(
+            self._owner_queue_callbacks if owner_changes_only else self._queue_changed_callbacks,
+            callback,
+        )
 
-    def _notify_queue_changed(self, address: SessionAddress) -> None:
+    def _notify_queue_changed(self, address: SessionAddress, *, by_owner: bool = False) -> None:
         _notify(self._queue_changed_callbacks, address, "Queue change callback failed")
+        if by_owner:
+            _notify(self._owner_queue_callbacks, address, "Owner Queue change callback failed")
 
     @asynccontextmanager
     async def prepare_admission(
@@ -589,9 +595,25 @@ class ChatRunManager:
             if address in self._paused_queues:
                 raise RunAdmissionBlockedError("session is stopping work")
             active_run = self._active_by_session.get(address)
-            if (
-                active_run is not None and active_run.status == RunStatus.RUNNING
-            ) or self._queues.get(address):
+            waiting = self._queues.get(address)
+            # Only a previously committed root carrier can precede waiting
+            # human inputs. It cannot displace an active Run or another owner.
+            resumes_first = (
+                admission.resume_carrier
+                and admission.owner is not None
+                and admission.owner_carrier is not None
+                and waiting
+                and all(
+                    item.admission.reserve_start is not None
+                    and item.admission.owner is not None
+                    and replace(item.admission.owner, epoch=admission.owner.epoch)
+                    == admission.owner
+                    for item in waiting
+                )
+            )
+            if (active_run is not None and active_run.status == RunStatus.RUNNING) or (
+                waiting and not resumes_first
+            ):
                 raise ActiveRunError(f"session already has an active run: {address.session_id}")
             return self._start_run_locked(
                 address=address,
@@ -656,7 +678,8 @@ class ChatRunManager:
                 raise
             active_run = self._active_by_session.get(address)
             if (
-                (active_run is None or active_run.status != RunStatus.RUNNING)
+                admission.reserve_start is None
+                and (active_run is None or active_run.status != RunStatus.RUNNING)
                 and not self._queues.get(address)
                 and address not in self._paused_queues
             ):
@@ -699,6 +722,12 @@ class ChatRunManager:
                 queue.append(item)
             finally:
                 self._pending_waiting_scopes.remove(waiting_scope)
+            if admission.reserve_start is not None and len(queue) == 1:
+                # The durable item must be visible before asking for capacity.
+                # A concurrent wake now either sees it or precedes the reservation.
+                await self._drain_next_locked(address)
+                if item.future.done():
+                    return item
             _notify(self._input_queued_callbacks, address, "Queued input callback failed")
             self._notify_queue_changed(address)
             _LOGGER.debug(
@@ -776,7 +805,8 @@ class ChatRunManager:
         for address, item in inputs:
             active = self._active_by_session.get(address)
             if (
-                (active is None or active.status != RunStatus.RUNNING)
+                item.admission.reserve_start is None
+                and (active is None or active.status != RunStatus.RUNNING)
                 and not self._queues.get(address)
                 and address not in self._paused_queues
             ):
@@ -790,6 +820,28 @@ class ChatRunManager:
             else:
                 self._queues.setdefault(address, deque()).append(item)
                 self._notify_queue_changed(address)
+
+    async def bind_owned_inputs(self, address: SessionAddress, owner: RunExecutionOwner) -> None:
+        """Attach staged receipts only to their exact root, or park them on group close."""
+        async with self._queue_lock(address):
+            if self._closed:
+                return
+            changed = False
+            for item in tuple(self._queues.get(address, ())):
+                previous = item.admission.owner
+                if (
+                    item.admission.reserve_start is not None
+                    and previous is not None
+                    and previous != owner
+                    and replace(previous, epoch=owner.epoch) == owner
+                ):
+                    async with item.steering_commit:
+                        item.admission = replace(item.admission, owner=owner)
+                        changed = True
+            if changed:
+                self._notify_queue_changed(address, by_owner=True)
+            if owner.epoch:
+                await self._drain_next_locked(address)
 
     @asynccontextmanager
     async def pause_queue(self, address: SessionAddress) -> AsyncIterator[None]:
@@ -827,7 +879,9 @@ class ChatRunManager:
         address = _session_address(project_id, agent_id, session_id)
         return await self.clear_queued_many((address,))
 
-    async def clear_queued_many(self, addresses: Sequence[SessionAddress]) -> int:
+    async def clear_queued_many(
+        self, addresses: Sequence[SessionAddress], *, parked_group: tuple[str, str] | None = None
+    ) -> int:
         """Withdraw several Queues before a tree's cancellation cleanup can run."""
         if self._closed:
             await self._queues_cleared.wait()
@@ -842,6 +896,15 @@ class ChatRunManager:
                 withdrawn = 0
                 for address in addresses:
                     for item in list(self._queues.get(address, ())):
+                        if parked_group is not None:
+                            owner = item.admission.owner
+                            if (
+                                item.admission.reserve_start is None
+                                or owner is None
+                                or owner.epoch
+                                or (owner.extension, owner.group_id) != parked_group
+                            ):
+                                continue
                         async with item.steering_commit:
                             # The append may have finished while clear waited for it.
                             if item.withdrawn or item not in self._queues.get(address, ()):
@@ -885,7 +948,7 @@ class ChatRunManager:
                 item.future.cancel()
             if not queue:
                 self._queues.pop(address, None)
-            self._notify_queue_changed(address)
+            self._notify_queue_changed(address, by_owner=item.parked)
             return True
         return False
 
@@ -951,8 +1014,11 @@ class ChatRunManager:
         for item in self.list_queued(agent_id, session_id, project_id=project_id):
             if item.item_id != item_id:
                 continue
-            if not item.steerable or item.internal or item.admission.owner is not None:
-                raise ActiveRunError("this queued input cannot steer a Run")
+            if not self.can_steer(
+                item,
+                self.active_run(agent_id=agent_id, session_id=session_id, project_id=project_id),
+            ):
+                raise ActiveRunError("this queued input cannot steer this Run")
             if not item.steering:
                 item.steering = True
                 _LOGGER.debug(
@@ -964,23 +1030,36 @@ class ChatRunManager:
             return item
         raise RunNotFoundError(f"queued item not found: {item_id}")
 
+    @staticmethod
+    def can_steer(item: QueuedRunItem, run: Run | None) -> bool:
+        if not item.steerable or item.internal:
+            return False
+        owner = item.admission.owner
+        if owner is None:
+            return True
+        return (
+            item.admission.reserve_start is not None
+            and item.admission.accessor_input_id is not None
+            and run is not None
+            and owner == run.execution_owner
+            and owner.generation_id == run.expected_session_generation_id
+            and item.admission.working_project_id == run.working_project_id
+        )
+
     def pending_steering(self, run: Run) -> list[QueuedRunItem]:
         """Snapshot selected input this Run can take, in Queue order.
 
-        An Extension-owned Run keeps its input to its owner, and input admitted
-        for another working Project needs its own cwd; both start next instead.
+        An owned Run takes only human input for its exact root and live epoch.
         """
         address = _session_address(run.project_id, run.agent_id, run.session_id)
-        if (
-            run.cancel_requested
-            or run.execution_owner is not None
-            or address in self._paused_queues
-        ):
+        if run.cancel_requested or address in self._paused_queues:
             return []
         return [
             item
             for item in self._queues.get(address, ())
             if item.steering
+            and self.can_steer(item, run)
+            and item.admission.owner == run.execution_owner
             and not item.withdrawn
             and not item.abandoned
             and item.admission.working_project_id == run.working_project_id
@@ -1007,7 +1086,9 @@ class ChatRunManager:
             try:
                 if await persist(item) is False:
                     if not item.steering and item in self._queues.get(address, ()):
-                        self._notify_queue_changed(address)
+                        self._notify_queue_changed(
+                            address, by_owner=item.admission.reserve_start is not None
+                        )
                     continue
                 # A new Parent input replaces its predecessor's continuation
                 # source only once Chat has durably accepted the steering.
@@ -1035,7 +1116,7 @@ class ChatRunManager:
             queue.remove(item)
             if not queue:
                 self._queues.pop(address, None)
-            self._notify_queue_changed(address)
+            self._notify_queue_changed(address, by_owner=item.parked)
         if not item.future.done():
             item.future.cancel()
 
@@ -1163,6 +1244,12 @@ class ChatRunManager:
             raise RunAdmissionBlockedError(
                 "run admission is blocked while its Session, Agent, or Project is transitioning"
             )
+        if (
+            admission.owner is not None
+            and admission.accessor_input_id is not None
+            and admission.reserve_start is None
+        ):
+            raise RunAdmissionBlockedError("An owned Chat input needs its owner reservation.")
         if self._admission_validator is not None:
             self._admission_validator(address, admission)
 
@@ -1243,6 +1330,7 @@ class ChatRunManager:
         run: Run,
         address: SessionAddress,
         executor: RunExecutor,
+        settlement: Callable[[Run | None], Awaitable[None]] | None,
     ) -> None:
         # This synchronous first step closes the create-task/immediate-cancel
         # race. A cancellation requested before entry deliberately did not cancel
@@ -1281,17 +1369,22 @@ class ChatRunManager:
         status = RunStatus.COMPLETED
         abort: BaseException | None = None
 
-        async def admit(persistence: RunPersistence) -> None:
-            await persistence.start_run(run)
-            run._mark_admitted()  # noqa: SLF001 - manager owns run lifecycle internals.
+        async def admit() -> None:
+            try:
+                if self._persistence is not None:
+                    await self._persistence.start_run(run)
+                run._mark_admitted()  # noqa: SLF001 - manager owns run lifecycle internals.
+            finally:
+                run.owner_carrier = None
+                if settlement is not None:
+                    await settlement(run if run._admitted.is_set() else None)  # noqa: SLF001
 
         try:
-            if self._persistence is not None:
-                # Record the commit inside the protected work so an interrupted
-                # waiter still knows whether the Run needs terminal persistence.
-                await settle_before_cancelling(admit(self._persistence))
+            if self._persistence is not None or settlement is not None:
+                # Commit and publish the exact Run before any executor work.
+                await settle_before_cancelling(admit())
             else:
-                run._mark_admitted()  # noqa: SLF001 - manager owns run lifecycle internals.
+                await admit()
             run.raise_if_cancelled()
             started_payload: JsonObject = {"status": RunStatus.RUNNING.value}
             if run._started_from_queue_item_id is not None:  # noqa: SLF001
@@ -1411,8 +1504,26 @@ class ChatRunManager:
             queue = deque(sorted(queue, key=lambda pending: not pending.steering))
             self._queues[address] = queue
         while queue:
-            item = queue.popleft()
-            self._notify_queue_changed(address)
+            item = queue[0]
+            settlement = None
+            reservation_error: BaseException | None = None
+            if item.admission.reserve_start is not None:
+                owner = item.admission.owner
+                if owner is None or not owner.epoch:
+                    return
+                try:
+                    settlement = await item.admission.reserve_start(owner)
+                except (Exception, asyncio.CancelledError) as error:
+                    reservation_error = error
+                else:
+                    if settlement is None:
+                        return
+                    if self._closed:
+                        # Shutdown took ownership of the Queue during reservation.
+                        await settlement(None)
+                        return
+            queue.popleft()
+            self._notify_queue_changed(address, by_owner=reservation_error is not None)
             # The cancellation callback normally removes an abandoned item
             # immediately. This guard closes the same-tick race where the
             # active Run drains before that callback gets its event-loop turn.
@@ -1422,14 +1533,19 @@ class ChatRunManager:
                 self._queues.pop(address, None)
 
             try:
+                if reservation_error is not None:
+                    raise reservation_error
                 self._ensure_run_admission_allowed_locked(address, item.admission)
                 run = self._start_run_locked(
                     address=address,
                     executor=item.executor,
                     queue_item_id=item.item_id,
                     admission=item.admission,
+                    settlement=settlement,
                 )
             except (Exception, asyncio.CancelledError) as error:
+                if settlement is not None:
+                    await settlement(None)
                 if not isinstance(error, RunAdmissionBlockedError):
                     _LOGGER.exception(
                         "Queued Run could not start (agent=%s session=%s item=%s)",
@@ -1464,10 +1580,13 @@ class ChatRunManager:
         executor: RunExecutor,
         queue_item_id: str | None = None,
         admission: RunAdmission = DEFAULT_RUN_ADMISSION,
+        settlement: Callable[[Run | None], Awaitable[None]] | None = None,
     ) -> Run:
         # The address is the single source of the run's identity: the project
         # anchor, agent, and session all come from it, so a drained queue item
         # can never start under a different anchor than it was enqueued for.
+        if admission.reserve_start is not None and settlement is None:
+            raise RunAdmissionBlockedError("An owned Chat input needs its owner reservation.")
         if admission.prepare_executor is not None:
             executor = admission.prepare_executor(executor)
         run = Run(
@@ -1481,6 +1600,7 @@ class ChatRunManager:
             work_id=admission.work_id,
             execution_owner=admission.owner,
             execution_input_id=admission.input_id,
+            owner_carrier=admission.owner_carrier,
             accessor_input_id=admission.accessor_input_id,
             source_session_id=admission.source_session_id,
             parent_source=admission.parent_source,
@@ -1495,7 +1615,9 @@ class ChatRunManager:
         run._started_from_queue_item_id = queue_item_id  # noqa: SLF001 - run carries its own start origin.
         # Create the task before registering the Run: a failure here leaves no
         # active Session entry behind. The task cannot run before this returns.
-        task = asyncio.create_task(self._execute(run, address, executor), name=f"run:{run.id}")
+        task = asyncio.create_task(
+            self._execute(run, address, executor, settlement), name=f"run:{run.id}"
+        )
         task.add_done_callback(lambda finished: self._execution_done(run, finished))
         self._active_by_session[address] = run
         self._runs[run.id] = run
