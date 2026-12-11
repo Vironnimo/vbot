@@ -428,21 +428,51 @@ async def test_an_external_workspace_stays_in_place_and_returns_with_the_agent(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "in_use", ["nothing", "its-folder", "its-folder-and-the-default", "missing-payload"]
+    "in_use",
+    [
+        "nothing",
+        "its-folder",
+        "its-folder-and-the-default",
+        "missing-payload",
+        "folder-unavailable",
+        "default-unavailable",
+    ],
 )
 async def test_a_moved_legacy_workspace_returns_to_its_folder_or_the_default_one(
-    world: ArchiveWorld, tmp_path: Path, in_use: str
+    world: ArchiveWorld,
+    tmp_path: Path,
+    in_use: str,
+    deny_access: Callable[[Path], None],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    folder = (tmp_path / "repo").resolve()
+    folder = (tmp_path / "shared" / "repo").resolve()
     entry_id = legacy_agent_entry(world, folder)
     moved = world.data_dir / "archive" / "coder" / "workspace"
     # The moved folder is the user's own, which the entry names.
     assert (await world.service.show(entry_id)).user_folders == (
         ArchiveTree("archive/coder/workspace", "workspace", str(folder)),
     )
-    if in_use != "nothing":
+    if in_use not in {"nothing", "folder-unavailable"}:
         folder.mkdir()
         (folder / "other.txt").write_text("other", encoding="utf-8")
+    if in_use in {"folder-unavailable", "default-unavailable"}:
+        default = moved.parent / "agent" / "workspace"
+        if in_use == "folder-unavailable":
+            deny_access(folder.parent)
+            expected = "external_workspace_unavailable"
+        else:
+            default.touch()
+            deny_access(default)
+            expected = "payload_unavailable"
+        detail = await world.service.show(entry_id)
+        assert [issue.code for issue in detail.restore.blockers] == [expected]
+        with pytest.raises(ArchiveNotRestorableError):
+            await world.service.restore(entry_id)
+        assert world.entry(entry_id).state == "archived"
+        assert (moved / "notes.md").is_file()
+        monkeypatch.undo()
+        if in_use == "default-unavailable":
+            default.unlink()
     if in_use == "missing-payload":
         moved.rename(tmp_path / "elsewhere")
         detail = await world.service.show(entry_id)
@@ -468,7 +498,7 @@ async def test_a_moved_legacy_workspace_returns_to_its_folder_or_the_default_one
     restored = await world.service.restore(entry_id)
 
     workspace = Path(world.agents.get("coder").workspace)
-    if in_use == "nothing":
+    if in_use in {"nothing", "folder-unavailable"}:
         assert (workspace, restored.warnings) == (folder, ())
     else:  # the user's folder stays as it is; the archived Workspace becomes the default one
         assert [warning.code for warning in restored.warnings] == ["workspace_path_taken"]
