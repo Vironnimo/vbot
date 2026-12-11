@@ -103,6 +103,7 @@ class TerminalEmulator:
         self._row_keys = [0] * rows
         # Keys of the view shown now and of the one shown before it.
         self._shown_view: tuple[int | None, int | None] = (None, None)
+        self._resized_view: int | None = None
 
     def feed(self, text: str) -> EmulatorUpdate:
         """Render program output and report what it changed.
@@ -128,11 +129,14 @@ class TerminalEmulator:
         self._responses.clear()
         view = self._view_key()
         shown, before = self._shown_view
-        view_change: ViewChange = (
-            "same" if view == shown else "returned" if view == before else "new"
-        )
+        view_change: ViewChange = "same"
         if view != shown:
+            if view == self._resized_view:
+                view_change = "resized"
+            else:
+                view_change = "returned" if view == before else "new"
             self._shown_view = (view, shown)
+        self._resized_view = None
         return EmulatorUpdate(
             responses=responses,
             title=self.title,
@@ -184,6 +188,9 @@ class TerminalEmulator:
         self._screen.resize(lines=rows, columns=columns)
         self.columns = columns
         self.rows = rows
+        # Compare the first redraw with what was visible at the new size
+        # before the program wrote anything.
+        self._resized_view = self._view_key()
 
     @property
     def title(self) -> str:

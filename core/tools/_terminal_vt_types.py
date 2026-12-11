@@ -126,7 +126,7 @@ class _Cell(NamedTuple):
         )
 
 
-ViewChange = Literal["same", "returned", "new"]
+ViewChange = Literal["same", "resized", "returned", "new"]
 
 
 class EmulatorUpdate(NamedTuple):
@@ -154,8 +154,8 @@ class EmulatorUpdate(NamedTuple):
     # Cursor keys send their application form (DECCKM, CSI ? 1 h).
     application_cursor: bool = False
     # How the chunk changed what the terminal shows (its cells, cursor,
-    # scrolled lines and title): not at all, back to the view shown right
-    # before the current one (as a blinking cursor does), or to a new view.
+    # scrolled lines and title): unchanged, geometry alone, back to the view
+    # before the current one (as a blinking cursor does), or a new view.
     view_change: ViewChange = "new"
 
 

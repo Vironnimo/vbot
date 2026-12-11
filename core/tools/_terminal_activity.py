@@ -224,7 +224,11 @@ class TerminalActivity:
             return OutputEffect(view != "same", None, False)
         if not signals and self._repaint_deadline is not None and now < self._repaint_deadline:
             self._phase = "repainting"
-            return OutputEffect(False, self._restart(notify=False, supersede=False), False)
+            # Keep redraws quiet, but a different prompt must invalidate a
+            # guarded answer even if it arrived right after a resize.
+            return OutputEffect(
+                view != "resized", self._restart(notify=False, supersede=False), False
+            )
         self._repaint_deadline = None
         changed = self._phase != "working"
         self._phase = "working"

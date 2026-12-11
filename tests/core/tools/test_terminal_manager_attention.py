@@ -649,7 +649,7 @@ async def test_repaint_after_resizing_a_quiet_terminal_does_not_wake_agent(
 ) -> None:
     """A quiet program redraws its known content for each new size. The redraw
     wakes nobody and becomes the baseline; only new content wakes the Agent."""
-    manager, _factory, trigger, _clock = clocked_manager
+    manager, factory, trigger, clock = clocked_manager
     delivered = await _baseline(clocked_manager, tmp_path)
     terminal_id = delivered.terminal_id
 
@@ -661,6 +661,20 @@ async def test_repaint_after_resizing_a_quiet_terminal_does_not_wake_agent(
     assert repainted.state == "ready"
     # The same screen again, long after the resize, is still known content.
     await _unchanged(clocked_manager, terminal_id, "\x1b[2J\x1b[HMENU> ")
+    # A *different* prompt inside the same window stays quiet, but must
+    # never accept an answer guarded by the previous menu's revision.
+    await manager.resize_for_operator(terminal_id, columns=80, rows=24)
+    factory.adapters[0].emit("\x1b[2J\x1b[HReplace file? [y/n]")
+    await eventually(
+        lambda: terminal_info(manager, terminal_id).screen_revision > delivered.screen_revision
+    )
+    with pytest.raises(TerminalStaleScreenError):
+        await manager.send_operator_input(
+            terminal_id, "y\r", expected_screen_revision=delivered.screen_revision
+        )
+    assert "y\r" not in factory.adapters[0].writes
+    await clock.advance(TEST_ACTIVITY_QUIET_SECONDS)
+    await _turns()
     assert len(trigger.submissions) == 1
 
     await _idle(clocked_manager, terminal_id, "\r\nTask completed.")
