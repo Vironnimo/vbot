@@ -46,6 +46,8 @@ A single-Provider refresh that refreshes no Connection reports why: the first di
 
 ## Per-Connection Context windows
 
+Refresh rebuilds a malformed local Provider catalog from the fetched data. A file access failure aborts the merge to protect other Connections. A missing, null or empty Connection list marks an unscoped Model during the merge. Malformed lists cannot supply memberships. A malformed canonical pointer or capability filter prevents reuse of that Model's earlier facts while preserving valid sibling memberships.
+
 Connection-aware refresh preserves each surviving Connection's effective window before replacing the current Connection, removes departed memberships' exceptions, and stores in `connection_context_windows` (a frozen positive-int map on `Model`) only values differing from the Model-wide fallback. The generated fallback is the smallest known Connection limit, or null if a serving Connection has no known limit; no private limit is copied from another Connection to that new membership.
 
 ## Reload concurrency

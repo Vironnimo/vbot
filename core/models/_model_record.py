@@ -200,13 +200,11 @@ def _settle_task_types(
     ):
         return
     capabilities = record.get("capabilities")
-    if not isinstance(capabilities, dict):
+    if not isinstance(capabilities, dict) or "task_types" not in capabilities:
         return
-    stored = capabilities.get("task_types")
+    stored = _string_tuple(capabilities, "task_types")
     final_modalities = _record_modalities(capabilities)
-    if not isinstance(stored, list) or final_modalities is None:
-        return
-    tasks = ({task for task in stored if isinstance(task, str)} - INPUT_TASK_TYPES) | (
+    tasks = (set(stored) - INPUT_TASK_TYPES) | (
         set(derive_model_task_types(*final_modalities)) & INPUT_TASK_TYPES
     )
     record["capabilities"] = {
@@ -217,24 +215,14 @@ def _settle_task_types(
 
 def _record_modalities(
     capabilities: Mapping[str, Any],
-) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return a record's input and output modalities with the Capabilities defaults."""
 
-    inputs = capabilities.get("input_modalities")
-    outputs = capabilities.get("output_modalities")
-    if not _is_string_list(inputs, allow_none=True) or not _is_string_list(
-        outputs, allow_none=True
-    ):
-        return None
+    inputs = _string_tuple(capabilities, "input_modalities")
+    outputs = _string_tuple(capabilities, "output_modalities")
     if not inputs:
-        inputs = ["text", "image"] if capabilities.get("vision") is True else ["text"]
-    return tuple(inputs), tuple(outputs or ["text"])
-
-
-def _is_string_list(value: Any, *, allow_none: bool = False) -> bool:
-    if value is None:
-        return allow_none
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+        inputs = ("text", "image") if capabilities.get("vision") is True else ("text",)
+    return inputs, outputs or ("text",)
 
 
 def derive_model_task_types(
@@ -429,6 +417,7 @@ def _model_from_record(
     caps = _required_field(record, "capabilities")
     reasoning_data = _required_field(record, "capabilities", "reasoning")
     supported = _required_field(record, "capabilities", "reasoning", "supported")
+    _validate_capability_types(caps)
     reasoning = ReasoningCapabilities(
         supported=supported,
         control=reasoning_data.get("control"),
@@ -458,7 +447,7 @@ def _model_from_record(
         max_output_tokens=_token_limit(record, "max_output_tokens", report),
         family=record.get("family", ""),
         metadata=record.get("metadata", {}),
-        connections=tuple(record.get("connections", ())),
+        connections=_string_tuple(record, "connections"),
         connection_context_windows=record.get("connection_context_windows", {}),
         recommended_temperature=_coerce_recommended_temperature(
             record.get("recommended_temperature"),
@@ -480,6 +469,48 @@ def _required_field(record: Mapping[str, Any], *keys: str) -> Any:
             raise KeyError(".".join(keys[: depth + 1]))
         value = value[key]
     return value
+
+
+def _validate_capability_types(caps: Any) -> None:
+    """Check present flags and lists in assembled Models and sparse Provider facts."""
+
+    if not isinstance(caps, Mapping):
+        raise ValueError("field 'capabilities' must be an object")
+    for name in ("vision", "tools", "json_mode"):
+        if name in caps and not isinstance(caps[name], bool):
+            raise ValueError(f"field 'capabilities.{name}' must be a boolean")
+    reasoning = caps.get("reasoning", {})
+    if not isinstance(reasoning, Mapping):
+        raise ValueError("field 'capabilities.reasoning' must be an object")
+    supported = reasoning.get("supported")
+    if supported is not None and not isinstance(supported, bool):
+        raise ValueError("field 'capabilities.reasoning.supported' must be a boolean or null")
+    for name in (
+        "input_modalities",
+        "output_modalities",
+        "supported_parameters",
+        "supported_voices",
+        "task_types",
+    ):
+        if name in caps and not _is_string_list(caps[name]):
+            raise ValueError(f"field '{name}' must be a list of strings")
+    if "levels" in reasoning and not _is_string_list(reasoning["levels"]):
+        raise ValueError("field 'levels' must be a list of strings")
+
+
+def _is_string_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _string_tuple(record: Mapping[str, Any], name: str) -> tuple[str, ...]:
+    """Keep scalar strings and object keys out of list-valued Model facts."""
+
+    if name not in record:
+        return ()
+    value = record[name]
+    if not _is_string_list(value):
+        raise ValueError(f"field '{name}' must be a list of strings")
+    return tuple(value)
 
 
 def _token_limit(

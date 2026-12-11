@@ -109,6 +109,17 @@ _RETAINED_USER = user("u1", "Previously retained turn " * 100)
 _FIRST_STEP = tool_step("1", "result one")
 _LARGE_HISTORY = [user("u1", "old request " * 2_000), assistant("a1", "old answer " * 2_000)]
 _EMPTY_CHECKPOINT = checkpoint([])
+_LATE_NOTE = ChatMessage.note("background result " * 3_000)
+_FINISHED_RUN = ChatMessage.run_summary(
+    run_id="previous",
+    status="completed",
+    timing={
+        "started_at": _TURN_USER.timestamp,
+        "completed_at": _TURN_USER.timestamp,
+        "duration_ms": 0,
+    },
+    iteration_count=1,
+)
 
 
 @pytest.mark.parametrize(
@@ -126,6 +137,24 @@ _EMPTY_CHECKPOINT = checkpoint([])
             True,
         ),
         ("summary_tail", [_RETAINED_USER, checkpoint([_RETAINED_USER])], 0, False),
+        (
+            "summary_tail",
+            [
+                _TURN_USER,
+                assistant("a1", "visible turn"),
+                ChatMessage.assistant(model="test/model", content="", reasoning="thinking"),
+            ],
+            0,
+            True,
+        ),
+        ("summary_tail", [_EMPTY_CHECKPOINT, _FINISHED_RUN, _TURN_USER], 0, False),
+        ("summary_tail", [_EMPTY_CHECKPOINT, _LATE_NOTE, _TURN_USER], 0, False),
+        (
+            "continuation",
+            [_EMPTY_CHECKPOINT, _TURN_USER, _LATE_NOTE],
+            MIN_AUTO_COMPACTION_RECLAIM_TOKENS,
+            False,
+        ),
         ("continuation", _LARGE_HISTORY, 0, True),
         (
             "continuation",
@@ -169,6 +198,10 @@ _EMPTY_CHECKPOINT = checkpoint([])
     ids=[
         "summary-tail-advances-inside-a-retained-user-turn",
         "summary-tail-waits-with-only-the-prior-summary-in-head",
+        "summary-tail-skips-empty-assistant-omitted-from-request",
+        "summary-tail-ignores-completed-run-metadata",
+        "summary-tail-carries-undelivered-note",
+        "continuation-cannot-reclaim-undelivered-note",
         "continuation-without-checkpoint",
         "continuation-must-keep-the-unconsumed-tool-result",
         "continuation-nothing-after-checkpoint",
@@ -182,10 +215,14 @@ _EMPTY_CHECKPOINT = checkpoint([])
 def test_new_compactable_context_decides_whether_a_model_call_is_worth_it(
     strategy: str, messages: list[ChatMessage], minimum_reclaim: int, expected: bool
 ) -> None:
+    request = _embed_notes_into_request(
+        [item for item in effective_compaction_messages(messages) if item is not _LATE_NOTE]
+    )
     assert (
         CompactionService().has_new_compactable_context(
             messages,
             CompactionSettings(strategy=strategy, tail_tokens=1),
+            request_messages=request,
             minimum_reclaim_tokens=minimum_reclaim,
         )
         is expected

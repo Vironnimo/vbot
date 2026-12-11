@@ -151,7 +151,8 @@ def _historical_steps(steps: tuple[str, ...]) -> list[ChatMessage]:
     [
         (("call:a,b", "result:b", "note", "run_summary", "agent_takeover", "error", "result:a"), 0),
         (("silent-call:a", "result:a"), 0),
-        (("call:a,a", "result:a"), 0),
+        (("user", "call:a,a", "result:a", "result:a"), 0),
+        (("user", "call:a,a", "result:a"), None),
         (("call:a", "result:a", "call:a", "result:a"), 0),
         (("result:orphan", "user", "assistant"), 1),
         (("call:a", "user", "assistant"), 1),
@@ -169,7 +170,8 @@ def _historical_steps(steps: tuple[str, ...]) -> list[ChatMessage]:
     ids=[
         "parallel-results-in-reverse-order-ignore-metadata-carriers",
         "assistant-without-content-can-start-complete-cycle",
-        "duplicate-call-ids-still-form-one-pending-id",
+        "each-occurrence-of-a-reused-call-id-has-a-result",
+        "one-result-cannot-complete-two-calls-with-the-same-id",
         "call-ids-may-repeat-in-later-cycles",
         "orphan-before-valid-tail",
         "unresolved-cycle-before-valid-tail",

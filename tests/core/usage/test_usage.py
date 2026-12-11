@@ -174,7 +174,13 @@ async def test_execution_totals_use_settled_owner_usage_and_historical_prices(re
         )
 
     first = await start()
-    await recorder.finish(first, {"input_tokens": 10, "output_tokens": 2, "reported_cost_usd": 0.1})
+    estimate = {"source": "provider", "amount_usd": 0.3, "estimated": True}
+    charged = await recorder.finish(
+        first,
+        {"input_tokens": 10, "output_tokens": 2, "reported_cost_usd": 0.1, "cost": estimate},
+    )
+    assert charged["cost"] == {"source": "provider", "amount_usd": 0.1}
+    await recorder.update(first, {"cost": estimate})
     second = await start(run="rework")
     await recorder.finish(
         second, {"input_tokens": 20, "output_tokens": 3, "reported_cost_usd": 0.2}
@@ -1105,6 +1111,15 @@ async def test_prompt_cache_retention_learns_from_cache_probes_and_survives_rest
     tiny = await recorder.start(model="p/m", kind="chat")
     await recorder.finish(tiny, {"cache_read_tokens": 0}, cache_probe=CacheProbe("p", 3_000, 900))
     assert recorder.prompt_cache_retention_seconds("p") is None
+    # Three observations fall just below the evidence threshold. Repeating
+    # the last settlement must not count as a fourth, even across a restart.
+    cold = CacheProbe("other", 400, 50_000)
+    for _ in range(2):
+        call = await recorder.start(model="other/m", kind="chat")
+        await recorder.finish(call, {"cache_read_tokens": 0}, cache_probe=cold)
+    repeated = await recorder.start(model="other/m", kind="chat")
+    await recorder.finish(repeated, {"cache_read_tokens": 0})
+    await recorder.finish(repeated, cache_probe=cold)
     for _ in range(4):
         await probe(400, 49_000)
         await probe(1_500, 10_000)
@@ -1121,6 +1136,38 @@ async def test_prompt_cache_retention_learns_from_cache_probes_and_survives_rest
     reopened = UsageRecorder(path)
     try:
         assert reopened.prompt_cache_retention_seconds("p") == 2_400
+        await reopened.finish(repeated, cache_probe=cold)
+        assert reopened.prompt_cache_retention_seconds("other") is None
+        fourth = await reopened.start(model="other/m", kind="chat")
+        await reopened.finish(fourth, {"cache_read_tokens": 0}, cache_probe=cold)
+        assert reopened.prompt_cache_retention_seconds("other") == 300
+    finally:
+        reopened.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("weight", ["1" + "0" * 500, "1e500"], ids=["oversized", "infinite"])
+async def test_unusable_prompt_cache_weights_are_relearned(recorder, weight):
+    async def probe(owner: UsageRecorder) -> None:
+        call = await owner.start(model="p/m", kind="chat")
+        await owner.finish(call, {"cache_read_tokens": 0}, cache_probe=CacheProbe("p", 400, 50_000))
+
+    await probe(recorder)
+    path = recorder.database.path
+    recorder.database.write(
+        lambda connection: connection.execute(
+            "UPDATE prompt_cache_retention SET buckets_json="
+            "json_set(buckets_json, '$.probes[0]', json(?))",
+            (weight,),
+        )
+    )
+    recorder.close()
+    reopened = UsageRecorder(path)
+    try:
+        assert reopened.prompt_cache_retention_seconds("p") is None
+        for _ in range(4):
+            await probe(reopened)
+        assert reopened.prompt_cache_retention_seconds("p") == 300
     finally:
         reopened.close()
 

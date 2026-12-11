@@ -296,4 +296,4 @@ def _can_start_tail(message: ChatMessage) -> bool:
 
     if message.role == "user":
         return True
-    return message.role == "assistant" and (message.content is not None or bool(message.tool_calls))
+    return message.role == "assistant" and bool(message.content or message.tool_calls)

@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from core.models._model_record import _is_string_list, _validate_capability_types
 from core.models.assembly import REASONING_CONTROL_FIELDS
 from core.models.models import (
     Model,
@@ -56,6 +57,8 @@ def _project_provider_models(
     for wire_id, model in normalized_models.items():
         data = _model_to_data(model)
         previous = previous_models.get(wire_id)
+        if previous is not None and not _can_reuse_facts(previous):
+            previous = None
         facts = catalog.model(models_dev_id, wire_id) if catalog is not None else None
         sparse = wire_id in identity_only
         if sparse and previous and model.name == wire_id and previous.get("name"):
@@ -497,6 +500,19 @@ def _enrich_provider_model(
         capabilities["reasoning"] = {**adapter_facts, "supported": md_reasoning}
 
 
+def _can_reuse_facts(record: Mapping[str, Any]) -> bool:
+    """Keep malformed prior facts out of enrichment without losing sibling memberships."""
+
+    pointer = record.get("canonical")
+    if pointer is not None and not isinstance(pointer, str):
+        return False
+    try:
+        _validate_capability_types(record.get("capabilities", {}))
+    except ValueError:
+        return False
+    return True
+
+
 def _read_existing_provider_models(output_path: Path) -> dict[str, dict[str, Any]]:
     """Return the existing ``<provider>.json`` ``models`` mapping, or empty.
 
@@ -508,7 +524,7 @@ def _read_existing_provider_models(output_path: Path) -> dict[str, dict[str, Any
         payload = json.loads(output_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except json.JSONDecodeError as exc:
+    except (RecursionError, ValueError) as exc:
         _LOGGER.warning(
             "Could not read existing provider catalog %s for merge: %s",
             output_path,
@@ -522,6 +538,7 @@ def _read_existing_provider_models(output_path: Path) -> dict[str, dict[str, Any
         model_id: dict(model_data)
         for model_id, model_data in models.items()
         if isinstance(model_data, Mapping)
+        and (model_data.get("connections") is None or _is_string_list(model_data["connections"]))
     }
 
 

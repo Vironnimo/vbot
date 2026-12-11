@@ -478,6 +478,41 @@ async def test_slow_child_discovery_does_not_end_the_parents_span(
     assert world.states(PARENT) == ["working", "waiting", "idle"]
 
 
+@pytest.mark.parametrize("lookup", ["parent_link", "parent_answer_pending"])
+async def test_redirect_during_idle_recheck_keeps_the_parent_waiting(
+    world: _World, monkeypatch: pytest.MonkeyPatch, lookup: str
+) -> None:
+    world.subagents.link(CHILD, PARENT, "user")
+    await world.start(CHILD)
+    parent_run = await world.start(PARENT)
+    await world.finish(parent_run)
+    entered, release = asyncio.Event(), asyncio.Event()
+    read = (
+        world.subagents.parent_link
+        if lookup == "parent_link"
+        else world.subagents.parent_answer_pending
+    )
+
+    async def hold_first_read(address: SessionAddress) -> SubAgentLink | None | bool:
+        result = await read(address)
+        if address == CHILD and not entered.is_set():
+            entered.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(world.subagents, lookup, hold_first_read)
+    await world.clock.settle()
+    assert entered.is_set()
+    # A new wake changes the child's recipient without interrupting its Run.
+    world.subagents.link(CHILD, PARENT, "parent")
+    world.completions.set(CHILD, 1)
+    await _turns()
+    release.set()
+    await _turns()
+    assert world.states(PARENT) == ["working", "waiting"]
+    assert world.activity.state(PARENT).waiting_for == WaitingFor(subagents=1)
+
+
 @pytest.mark.parametrize("failed_read", ["parent_answer_pending", "parent_link"])
 async def test_parent_waits_when_a_redirected_subagents_answers_cannot_be_read(
     world: _World, monkeypatch: pytest.MonkeyPatch, failed_read: str

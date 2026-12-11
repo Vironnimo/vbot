@@ -262,6 +262,12 @@ def test_history_reads_a_replacement_file_with_preserved_metadata(
         pytest.param(
             [("add", "A"), ("replace", "A", "A2")], [2], ["A"], id="replaced-entry-text-returns"
         ),
+        pytest.param(
+            [("add", "A"), ("replace", "A", "A2"), ("revert", "2")],
+            [2, 3],
+            ["A"],
+            id="undoing-a-revert-reactivates-its-selected-parent",
+        ),
         pytest.param([("add", "A"), ("add", "B")], [1], ["B"], id="added-entry-is-removed"),
         pytest.param(
             [("add", "A"), ("replace", "A", "A2"), ("remove", "A2")],
@@ -609,7 +615,8 @@ def test_a_revert_whose_write_fails_changes_nothing(
 def test_a_revert_that_cannot_be_undone_names_and_records_the_scopes_it_changed(
     service: MemoryService, workspace: Path, monkeypatch: pytest.MonkeyPatch, outside_edit: bool
 ) -> None:
-    service.add_entry(workspace, "user", "Prefers German.", writer=_TOOL)
+    service.add_entry(workspace, "user", "Prefers English.", writer=_TOOL)
+    service.replace_entry(workspace, "user", 1, "Prefers German.", writer=_TOOL)
     service.add_entry(workspace, "agent", "Uses pytest.", writer=_TOOL)
     writes: list[Path] = []
 
@@ -627,29 +634,31 @@ def test_a_revert_that_cannot_be_undone_names_and_records_the_scopes_it_changed(
     with monkeypatch.context() as patch:
         _fail_writes(patch, fails)
         with pytest.raises(MemoryRevertIncompleteError) as incomplete:
-            service.revert(workspace, [1, 2], writer=_RPC)
+            service.revert(workspace, [2, 3], writer=_RPC)
 
     assert incomplete.value.changed == ("user",)
     if outside_edit:
         assert [path.name for path in writes] == ["USER.md", "MEMORY.md"]
     assert service.entries_at(workspace, "coder", None) == {
-        "user": ["Later user edit."] if outside_edit else [],
+        "user": ["Later user edit."] if outside_edit else ["Prefers English."],
         "agent": ["Uses pytest."],
     }
     # The scope left reverted is recorded, so reverting again takes back only the rest.
     [recorded] = incomplete.value.revisions
-    later = service.history(workspace, "coder")[2:]
+    later = service.history(workspace, "coder")[3:]
     assert later[:1] == [recorded]
     assert [revision.kind for revision in later[1:]] == (["external"] if outside_edit else [])
     assert (recorded.id, recorded.scope, recorded.kind, recorded.reverts) == (
-        3,
+        4,
         "user",
         "revert",
-        (1,),
+        (2,),
     )
-    assert service.revert(workspace, [2], writer=_RPC).changed == ("agent",)
+    assert service.check_revert(workspace, [2, 3], writer=_RPC) == ("agent",)
+    assert service.revert(workspace, [2, 3], writer=_RPC).changed == ("agent",)
+    assert not service.revert(workspace, [2, 3], writer=_RPC).changed
     assert service.entries_at(workspace, "coder", None) == {
-        "user": ["Later user edit."] if outside_edit else [],
+        "user": ["Later user edit."] if outside_edit else ["Prefers English."],
         "agent": [],
     }
 
@@ -713,6 +722,10 @@ def test_memory_without_an_agent_directory_works_without_history(tmp_path: Path)
         pytest.param(
             b'{"v":1,"id":2,"at":"x","scope":["agent"],"kind":"edit","actor":"tool","state":"s"}\n',
             id="mistyped-field",
+        ),
+        pytest.param(
+            b'{"v":true,"id":1,"at":"x","scope":"agent","kind":"edit","actor":"tool","state":"s"}\n',
+            id="boolean-version-would-duplicate-a-revision",
         ),
     ],
 )

@@ -650,6 +650,9 @@ class FilePinnedMemoryBackend:
             touched = later_touches(targets, revisions, exempt_positions=exempt)
             if touched:
                 raise MemoryRevertError(touched)
+        targets = links.pending_targets(targets)
+        if not targets:
+            return None
         reverted, conflicts = revert_revisions(current, targets, links)
         if conflicts:
             raise MemoryRevertError(conflicts)

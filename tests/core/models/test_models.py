@@ -521,6 +521,31 @@ def test_invalid_optional_facts_are_ignored_without_hiding_the_model(
             id="provider-entry-not-an-object",
         ),
         pytest.param(
+            {
+                "healthy.json": {
+                    "provider_id": "healthy",
+                    "models": {
+                        "model-a": _record("Generated"),
+                        "bad-tools": _record(capabilities=_capabilities(tools="false")),
+                        "bad-reasoning": _record(
+                            capabilities=_capabilities(reasoning={"supported": "false"})
+                        ),
+                        "bad-connection": _record(connections="default"),
+                        "bad-input": _record(capabilities=_capabilities(input_modalities="text")),
+                        "bad-tasks": _record(capabilities=_capabilities(task_types=["chat", 1])),
+                    },
+                },
+            },
+            [
+                "'capabilities.tools' must be a boolean",
+                "'capabilities.reasoning.supported' must be a boolean or null",
+                "'connections' must be a list of strings",
+                "'input_modalities' must be a list of strings",
+                "'task_types' must be a list of strings",
+            ],
+            id="malformed-model-filters",
+        ),
+        pytest.param(
             {"healthy.overrides.json": '{"models": {"model-a":'},
             ["healthy.overrides.json"],
             id="corrupt-override-file",
