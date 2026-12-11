@@ -649,7 +649,7 @@ async def test_repaint_after_resizing_a_quiet_terminal_does_not_wake_agent(
 ) -> None:
     """A quiet program redraws its known content for each new size. The redraw
     wakes nobody and becomes the baseline; only new content wakes the Agent."""
-    manager, _factory, trigger, _clock = clocked_manager
+    manager, factory, trigger, clock = clocked_manager
     delivered = await _baseline(clocked_manager, tmp_path)
     terminal_id = delivered.terminal_id
 
@@ -661,6 +661,20 @@ async def test_repaint_after_resizing_a_quiet_terminal_does_not_wake_agent(
     assert repainted.state == "ready"
     # The same screen again, long after the resize, is still known content.
     await _unchanged(clocked_manager, terminal_id, "\x1b[2J\x1b[HMENU> ")
+    # A *different* prompt inside the same window stays quiet, but must
+    # never accept an answer guarded by the previous menu's revision.
+    await manager.resize_for_operator(terminal_id, columns=80, rows=24)
+    factory.adapters[0].emit("\x1b[2J\x1b[HReplace file? [y/n]")
+    await eventually(
+        lambda: terminal_info(manager, terminal_id).screen_revision > delivered.screen_revision
+    )
+    with pytest.raises(TerminalStaleScreenError):
+        await manager.send_operator_input(
+            terminal_id, "y\r", expected_screen_revision=delivered.screen_revision
+        )
+    assert "y\r" not in factory.adapters[0].writes
+    await clock.advance(TEST_ACTIVITY_QUIET_SECONDS)
+    await _turns()
     assert len(trigger.submissions) == 1
 
     await _idle(clocked_manager, terminal_id, "\r\nTask completed.")
@@ -845,6 +859,61 @@ async def test_a_blinking_view_is_no_work_while_it_toggles(
     await clock.advance(TEST_ACTIVITY_QUIET_SECONDS * 2)
     await show(cursor_off)
     assert terminal_info(manager, terminal_id).state == "working"
+
+
+@pytest.mark.asyncio
+async def test_process_sample_at_quiet_deadline_does_not_skip_the_reply(tmp_path: Path) -> None:
+    clock = FakeClock()
+    release_timer = asyncio.Event()
+
+    async def sleep(delay: float) -> None:
+        if delay == TEST_ACTIVITY_QUIET_SECONDS:
+            await release_timer.wait()
+        else:
+            await clock.sleep(delay)
+
+    factory = AdapterFactory()
+    tree = FakeTree()
+    manager = TerminalManager(
+        None,
+        adapter_factory=factory,
+        render_host=TerminalRenderHost.in_process(),
+        activity_quiet_seconds=TEST_ACTIVITY_QUIET_SECONDS,
+        monotonic=clock.monotonic,
+        sleep=sleep,
+        process_observer=lambda _pid: tree,
+    )
+    manager.start()
+    try:
+        terminal = await spawn(manager, tmp_path)
+        sent = await _agent_input(manager, terminal, data="go\r")
+        factory.adapters[0].emit("ready")
+        await eventually(
+            lambda: (
+                terminal_info(manager, terminal.terminal_id).screen_revision
+                > sent["screen_revision"]
+                and clock.sleeping_for(PROCESS_SAMPLE_SECONDS)
+            )
+        )
+        # Give the sampler the lock first, at the exact same virtual time.
+        await clock.advance(TEST_ACTIVITY_QUIET_SECONDS)
+        await eventually(
+            lambda: (
+                clock.sleeping_for(PROCESS_SAMPLE_SECONDS)
+                or terminal_info(manager, terminal.terminal_id).state == "ready"
+            )
+        )
+        release_timer.set()
+        async with asyncio.timeout(2):
+            await manager.wait_for_startup(terminal.terminal_id)
+            assert (
+                await manager.wait_for_reply(
+                    terminal.terminal_id, owner(), seconds=1, after_quiet=sent["quiet_boundaries"]
+                )
+                == "quiet"
+            )
+    finally:
+        await manager.aclose()
 
 
 @pytest.mark.asyncio

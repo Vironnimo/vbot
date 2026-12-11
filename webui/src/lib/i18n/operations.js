@@ -315,14 +315,18 @@ export default Object.freeze({
   'terminals.voice.transcriptionFailed': 'Speech transcription failed.',
   'terminals.closedTitle': 'Terminal closed',
   'terminals.closedMessage':
-    'The Terminal Session was removed from the list and is being stopped.',
+    'The Terminal Session has stopped and was removed from the list.',
   'terminals.closedMessageHistory':
     'The Terminal Session was removed from the list.',
   'terminals.streamGap':
     'Terminal output continuity was lost; rebuilding the live screen.',
   'terminals.unknownError': 'Unknown terminal error',
+  'terminals.inputDiscarded':
+    'The computer went offline before this terminal received your last buffered input. Check the screen before entering it again.',
+  'terminals.inputUnconfirmed':
+    'Only part of your last input may have reached the terminal. Check the screen before typing again.',
   'terminals.inputBacklogFull':
-    'This input was not sent: the terminal is reconnecting and its input buffer is full. Try again after it reconnects.',
+    'The terminal input buffer is full. This input was not sent. Wait for the terminal to catch up and try again.',
   'terminals.rendererError':
     'The browser terminal renderer could not be loaded.',
   'terminals.maximize': 'Maximize',

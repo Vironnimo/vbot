@@ -42,6 +42,7 @@ export function createTerminalsController({
   onOutput = () => {},
   onGeometry = () => {},
   onClear = () => {},
+  onInputInterrupted = () => {},
   onTranscript = () => {},
   onSpeechError = () => {},
   createRecorder = createAudioRecorder,
@@ -232,11 +233,27 @@ export function createTerminalsController({
       return;
     }
     for (const terminal of visibleTerminals(state)) {
-      if (terminalIsFinished(terminal)) cancelSpeech(terminal.terminal_id);
+      cancelInputIfUnavailable(terminal);
       if (!connections.has(terminal.terminal_id)) {
         connectStream(terminal.terminal_id);
       }
     }
+  }
+
+  // A Computer can go offline independently of the browser's socket.
+  // Stop input even if the catalog learns about it before the live stream.
+  function cancelInputIfUnavailable(terminal) {
+    if (terminalIsFinished(terminal) || terminal?.computer_online === false) {
+      const id = terminal.terminal_id;
+      cancelSpeech(id);
+      connections.get(id)?.discardRequests();
+    }
+  }
+
+  function applyStreamSummary(summary) {
+    const terminal = mergeTerminalSummary(state, summary);
+    cancelInputIfUnavailable(terminal);
+    return terminal;
   }
 
   function connectStream(terminalId) {
@@ -256,7 +273,7 @@ export function createTerminalsController({
           errorCode,
         }),
       onReady: (ansi, summary) => {
-        const terminal = mergeTerminalSummary(state, summary);
+        const terminal = applyStreamSummary(summary);
         const finished = terminalIsFinished(terminal);
         setStreamView(terminalId, {
           status: finished
@@ -273,9 +290,9 @@ export function createTerminalsController({
       },
       onOutput: (data) => onOutput(terminalId, data),
       onSnapshot: (ansi, summary) =>
-        onSnapshot(terminalId, ansi, mergeTerminalSummary(state, summary)),
+        onSnapshot(terminalId, ansi, applyStreamSummary(summary)),
       onState: (summary) => {
-        const terminal = mergeTerminalSummary(state, summary);
+        const terminal = applyStreamSummary(summary);
         if (terminalIsFinished(terminal)) {
           markStreamFinished(connection);
           void loadTerminals({ silent: true });
@@ -284,6 +301,9 @@ export function createTerminalsController({
         }
       },
       onInputFailed: (message) => reportError(terminalId, message),
+      // Keep the warning on its tile across reconnects and focus changes.
+      onInputWarning: (inputWarning) =>
+        setStreamView(terminalId, { inputWarning }),
       onResized: (summary) => {
         // The reply carries the authoritative summary of the resized PTY.
         const index = state.terminals.findIndex(
@@ -346,7 +366,12 @@ export function createTerminalsController({
     ) {
       return;
     }
-    connections.get(terminalId)?.queueInput(data, { immediate });
+    const connection = connections.get(terminalId);
+    if (!connection) return;
+    if (streamView(terminalId).inputWarning && data) {
+      setStreamView(terminalId, { inputWarning: '' });
+    }
+    connection.queueInput(data, { immediate });
   }
 
   function resize(
@@ -486,6 +511,8 @@ export function createTerminalsController({
     state.actionError = '';
     closingIds.add(terminalId);
     removeTerminalFromState(terminalId);
+    // Leaving history or an emptied view exposes new tiles immediately.
+    reconcileStreams();
     try {
       if (!terminalIsFinished(item)) {
         await api.killTerminal(terminalId);
@@ -527,7 +554,11 @@ export function createTerminalsController({
     cancelSpeech(connection.terminalId);
     connections.delete(connection.terminalId);
     removeStreamView(connection.terminalId);
-    connection.close();
+    // A tile being removed cannot show its own warning. Leaving a view
+    // can interrupt a paste while its PTY continues running elsewhere.
+    if (connection.close() && !closingIds.has(connection.terminalId)) {
+      onInputInterrupted(connection.terminalId);
+    }
     onClear(connection.terminalId);
   }
 

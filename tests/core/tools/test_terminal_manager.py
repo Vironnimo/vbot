@@ -618,7 +618,19 @@ async def test_manual_command_launch_files_are_removed_when_the_terminal_ends_or
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """zsh reads the launch from private start files named by ``ZDOTDIR``."""
-    monkeypatch.setattr(terminal_module, "default_terminal_argv", lambda _env: ["/bin/zsh"])
+    owner_thread = threading.get_ident()
+    make_directory = terminal_launch.tempfile.mkdtemp
+
+    def select_shell(_env: object) -> list[str]:
+        assert threading.get_ident() != owner_thread
+        return ["/bin/zsh"]
+
+    def make_scratch(*, prefix: str) -> str:
+        assert threading.get_ident() != owner_thread
+        return make_directory(prefix=prefix)
+
+    monkeypatch.setattr(terminal_module, "default_terminal_argv", select_shell)
+    monkeypatch.setattr(terminal_launch, "tempfile", SimpleNamespace(mkdtemp=make_scratch))
     monkeypatch.setattr(terminal_launch, "os", SimpleNamespace(name="posix"))
     manager, factory = terminal_manager
 

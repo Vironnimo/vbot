@@ -676,6 +676,7 @@ def _shell(terminal_manager: TerminalManager, terminal_id: str) -> ShellState:
         pytest.param(
             ["\x1b]7;file://elsewhere.example/srv\x07\x1b]133;A\x07"], None, id="other-host"
         ),
+        pytest.param(["\x1b]7;file://[bad/path\x07\x1b]133;A\x07"], None, id="malformed-file-url"),
         pytest.param(
             ["out\x1b]633;P;Cw", "d=/srv\x07\x1b", "]133;A\x07"], "/srv", id="split-reads"
         ),

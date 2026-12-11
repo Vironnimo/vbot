@@ -116,6 +116,7 @@ class TerminalSession:
         self._services = services
         self._lock = asyncio.Lock()
         self._termination_lock = asyncio.Lock()
+        self._remote_stop: asyncio.Event | None = None
         self._observer = observer
         self._activity = TerminalActivity(
             repaint_window=TERMINAL_REPAINT_WINDOW_SECONDS,
@@ -126,6 +127,7 @@ class TerminalSession:
         self._alternate_screen = False
         self._output_count = 0
         self._settles = 0
+        self._quiet_pending = False
         self._shown_outputs = 0
         self._snapshot_on_settle = False
         self._suppress_exit_attention = False
@@ -252,20 +254,31 @@ class TerminalSession:
 
     async def terminate(self, *, suppress_attention: bool) -> None:
         """Stop the process tree; a failure leaves the Session unfinished for a retry."""
+        async with self._termination_lock:
+            if self._termination_pending or not self.finished:
+                await settle_before_cancelling(self._terminate(suppress_attention))
+            elif suppress_attention:
+                self._notices.cancel()
+
+    def _record_stop(self, suppress_attention: bool) -> None:
         if suppress_attention:
             self._suppress_exit_attention = True
             self._notices.cancel()
-        async with self._termination_lock:
-            if self._termination_pending or not self.finished:
-                await settle_before_cancelling(self._terminate())
-
-    async def _terminate(self) -> None:
         if not self.finished:
             self._stopped = True
         self._cancel_task(self._settle_task)
         self._cancel_task(self._sample_task)
+
+    async def _terminate(self, suppress_attention: bool) -> None:
         if self._termination_pending or not self.finished:
-            self._termination_pending = True
+            remote = isinstance(self._adapter, RemoteTerminalAdapter)
+            if remote:
+                # The Desktop can refuse a stop before it reaches the process.
+                # Preserve natural exit delivery until it confirms the stop.
+                self._remote_stop = asyncio.Event()
+            else:
+                self._record_stop(suppress_attention)
+                self._termination_pending = True
             try:
                 await lifecycle_workers.for_owner(self).run(self._kill_tree)
             except RemoteStopError as error:
@@ -277,6 +290,13 @@ class TerminalSession:
                     f"Could not stop terminal {self.terminal_id}: the operating system did not "
                     "end its processes, so they can still be running"
                 ) from error
+            else:
+                if remote:
+                    self._record_stop(suppress_attention)
+            finally:
+                if self._remote_stop is not None:
+                    self._remote_stop.set()
+                    self._remote_stop = None
             self._termination_pending = False
             self._tree_killed.set()
         await lifecycle_workers.for_owner(self).run(self._adapter.close)
@@ -819,6 +839,7 @@ class TerminalSession:
             self._notices.cancel()
         self._cancel_task(self._settle_task)
         generation = restart.generation
+        self._quiet_pending = True
         self._settle_task = self._background(
             self._settle_after_quiet(generation), f"settle:{generation}"
         )
@@ -844,6 +865,7 @@ class TerminalSession:
                 settled = self._activity.settle(generation, observation.signature)
                 if settled is None:
                     return
+                self._quiet_pending = False
                 self._settles += 1
                 self._waits.signal_change()
                 if (observation.screen or observation.ansi_prefix) and not self._waits.screen_shown:
@@ -884,7 +906,10 @@ class TerminalSession:
                     now = services.monotonic()
                     if sample is not None:
                         activity.sample(now, sample)
-                    if not activity.quiet(now):
+                    # Only the quiet timer records the first visible screen
+                    # and wakes reply/resize waiters. A sample at the same
+                    # deadline must not retire that cycle before the timer.
+                    if self._quiet_pending or not activity.quiet(now):
                         continue
                     generation = activity.generation
                     observation = await self._observe_unchanged(generation)
@@ -1012,13 +1037,13 @@ class TerminalSession:
         that missed output is drawn anew from the log first; one that still
         misses output says so.
         """
-        # A root process EOF cannot confirm that captured descendants exited,
-        # unless the Desktop that owned a remote terminal confirmed its end.
+        # A remote EOF can race the kill reply. Wait just for that reply,
+        # never for the rest of termination, which itself awaits this reader.
+        if self._remote_stop is not None:
+            await self._remote_stop.wait()
+        # A root process EOF cannot confirm that captured descendants exited.
         if self._termination_pending:
-            if not (isinstance(self._adapter, RemoteTerminalAdapter) and self._adapter.ended):
-                return
-            self._termination_pending = False
-            self._tree_killed.set()
+            return
         if self.finished_at is not None:
             return
         self.finished_at = _utc_now()
@@ -1066,13 +1091,14 @@ class TerminalSession:
             if update is None or self._suppress_exit_attention:
                 self._publish_state()
             else:
+                summary = "The program exited."
+                if error is not None:
+                    summary = "The terminal failed."
+                elif self.exit_code is not None:
+                    summary = f"The program exited with code {self.exit_code}."
                 self._notices.set(
                     kind="exited" if error is None else "error",
-                    summary=(
-                        f"The program exited with code {self.exit_code}."
-                        if error is None
-                        else "The terminal failed."
-                    ),
+                    summary=summary,
                     details={"exit_code": self.exit_code}
                     if error is None
                     else {"error": str(error)},

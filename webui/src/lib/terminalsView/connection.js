@@ -14,6 +14,10 @@ const INPUT_FLUSH_DELAY_MS = 24;
 
 const INPUT_CHUNK_CHARS = 32_768;
 
+// Pipeline ordinary typing, but never start the next part of a paste until
+// the server confirms the previous part reached the PTY.
+const MAX_INPUTS_IN_FLIGHT = 4;
+
 // Input typed while the socket reconnects waits for it, up to the server's
 // per-message limit; reject a larger insertion whole, with visible feedback.
 const INPUT_BACKLOG_CHARS = 65_536;
@@ -30,7 +34,7 @@ const CONNECT_TIMEOUT_MS = 8_000;
  * Server events: `terminal_ready` (a full snapshot that restarts the
  * sequence), then `terminal_output`, `terminal_snapshot` and `terminal_state`
  * with consecutive sequences. A gap reconnects for a fresh snapshot. Replies
- * to requests carry no sequence: `input_failed`, `resize_done` and
+ * to requests carry no sequence: `input_done`, `input_failed`, `resize_done` and
  * `resize_failed`.
  */
 export function createTerminalConnection({
@@ -43,6 +47,7 @@ export function createTerminalConnection({
   onSnapshot,
   onState,
   onInputFailed,
+  onInputWarning,
   onResized,
   onResizeFailed,
   onResizeSettled,
@@ -59,7 +64,12 @@ export function createTerminalConnection({
   let connectTimer = null;
   let sanitizer = createPtyFrameSanitizer();
   let inputTimer = null;
-  let inputBuffer = '';
+  let inputAck = false;
+  let inputRequest = 0;
+  const inputsInFlight = new Set();
+  let pasteInFlight = null;
+  const inputs = [];
+  let bufferedChars = 0;
   let resizeTimer = null;
   let pendingResize = null;
   let resizeInFlight = null;
@@ -96,8 +106,9 @@ export function createTerminalConnection({
       return;
     }
     switch (event.type) {
+      case 'input_done':
       case 'input_failed':
-        if (!ended) onInputFailed(String(event.message ?? ''));
+        settleInput(event);
         return;
       case 'resize_done':
       case 'resize_failed':
@@ -118,12 +129,11 @@ export function createTerminalConnection({
       clearConnectTimer();
       lastSequence = sequence;
       reconnectAttempt = 0;
+      inputAck = event.input_ack === true;
       ready = true;
       onReady(event.ansi, event.terminal);
-      if (!ended) {
-        flushInput();
-        if (pendingResize && !resizeInFlight) flushResize();
-      }
+      clearResizeTimer();
+      flushRequests();
       return;
     }
     if (sequence === null || sequence <= lastSequence) {
@@ -141,6 +151,9 @@ export function createTerminalConnection({
       event.type === 'terminal_snapshot' &&
       typeof event.ansi === 'string'
     ) {
+      // The snapshot includes the current escape prefix. Replaying a held
+      // tail on top of it would feed xterm that prefix twice.
+      sanitizer = createPtyFrameSanitizer();
       onSnapshot(event.ansi, event.terminal);
     } else if (event.type === 'terminal_state') {
       onState(event.terminal);
@@ -154,6 +167,7 @@ export function createTerminalConnection({
     connection = null;
     ready = false;
     clearConnectTimer();
+    interruptWrites(event?.code === 1013);
     requeueResizeInFlight();
     if (accessLossFromClose(event)) {
       // The server refused this page's access; the access gate takes over.
@@ -179,6 +193,7 @@ export function createTerminalConnection({
     connection = null;
     ready = false;
     clearConnectTimer();
+    interruptWrites();
     requeueResizeInFlight();
     if (reason) current?.close(1000, reason);
     else current?.close();
@@ -215,41 +230,111 @@ export function createTerminalConnection({
     if (ended || closed || typeof data !== 'string' || !data) {
       return;
     }
-    if (inputBuffer.length + data.length > INPUT_BACKLOG_CHARS) flushInput();
+    if (bufferedChars + data.length > INPUT_BACKLOG_CHARS) flushRequests();
+    // The active paste already passed admission. The bounded backlog after
+    // it still accepts ordinary keystrokes while its chunks drain.
+    const active = ready && inputs[0]?.multipart ? inputs[0].data.length : 0;
     if (
-      (!ready || inputBuffer) &&
-      inputBuffer.length + data.length > INPUT_BACKLOG_CHARS
+      (!ready || bufferedChars) &&
+      bufferedChars - active + data.length > INPUT_BACKLOG_CHARS
     ) {
       onInputFailed(t('terminals.inputBacklogFull'));
       return;
     }
-    inputBuffer += data;
-    if (immediate || inputBuffer.length >= INPUT_CHUNK_CHARS) {
-      flushInput();
+    // Keep each multipart paste separate from subsequent keys, including
+    // Enter. Do not batch across the position of a pending resize.
+    const tail = inputs.at(-1);
+    if (
+      tail &&
+      !tail.multipart &&
+      pendingResize?.inputsBefore !== inputs.length &&
+      tail.data.length + data.length <= INPUT_CHUNK_CHARS
+    ) {
+      tail.data += data;
+    } else {
+      inputs.push({
+        data,
+        multipart: data.length > INPUT_CHUNK_CHARS,
+        started: false,
+      });
+    }
+    bufferedChars += data.length;
+    if (immediate || bufferedChars >= INPUT_CHUNK_CHARS) {
+      flushRequests();
       return;
     }
     if (inputTimer === null) {
-      inputTimer = setTimeoutFn(flushInput, INPUT_FLUSH_DELAY_MS);
+      inputTimer = setTimeoutFn(flushRequests, INPUT_FLUSH_DELAY_MS);
     }
   }
 
-  function flushInput() {
+  function flushRequests() {
     clearInputTimer();
-    while (inputBuffer && !ended) {
-      let end = Math.min(inputBuffer.length, INPUT_CHUNK_CHARS);
+    while (ready && !ended && pasteInFlight === null) {
+      if (pendingResize?.inputsBefore === 0) {
+        if (resizeInFlight || (resizeTimer !== null && !inputs.length)) return;
+        if (!sendResize()) return;
+      }
+      const input = inputs[0];
+      if (
+        !input ||
+        inputsInFlight.size >= MAX_INPUTS_IN_FLIGHT ||
+        (input.multipart && inputsInFlight.size)
+      )
+        return;
+      let end = Math.min(input.data.length, INPUT_CHUNK_CHARS);
       // Keep a UTF-16 surrogate pair in one JSON message.
       if (
-        end < inputBuffer.length &&
-        /[\uD800-\uDBFF]/.test(inputBuffer[end - 1])
+        end < input.data.length &&
+        /[\uD800-\uDBFF]/.test(input.data[end - 1])
       )
         end -= 1;
-      const data = inputBuffer.slice(0, end);
-      if (!send({ type: 'input', data })) {
-        // Not connected: the backlog goes out once the stream is ready.
-        return;
+      const data = input.data.slice(0, end);
+      const message = { type: 'input', data };
+      if (inputAck) message.request = ++inputRequest;
+      if (!send(message)) return;
+      if (inputAck) {
+        inputsInFlight.add(message.request);
+        if (input.multipart) pasteInFlight = message.request;
       }
-      inputBuffer = inputBuffer.slice(data.length);
+      bufferedChars -= end;
+      input.started = true;
+      input.data = input.data.slice(end);
+      if (!input.data) {
+        inputs.shift();
+        if (pendingResize) pendingResize.inputsBefore -= 1;
+      }
     }
+  }
+
+  function settleInput(event) {
+    if (ended) return;
+    if (inputAck && !inputsInFlight.delete(event.request)) return;
+    if (event.type === 'input_failed') {
+      if (inputAck) interruptWrites(true);
+      onInputFailed(String(event.message ?? ''));
+    } else if (pasteInFlight === event.request) {
+      pasteInFlight = null;
+    }
+    if (inputTimer === null) flushRequests();
+  }
+
+  function interruptWrites(uncertain = false) {
+    if (ended || (!uncertain && !inputsInFlight.size && !inputs[0]?.started))
+      return;
+    // The program may have consumed part of an insertion. Never replay it
+    // or feed it a suffix (or Enter) without the preceding text.
+    discardInput();
+    onInputWarning(t('terminals.inputUnconfirmed'));
+  }
+
+  function discardInput() {
+    clearInputTimer();
+    inputs.length = 0;
+    bufferedChars = 0;
+    inputsInFlight.clear();
+    pasteInFlight = null;
+    if (pendingResize) pendingResize.inputsBefore = 0;
   }
 
   // -- resize -------------------------------------------------------------
@@ -267,33 +352,23 @@ export function createTerminalConnection({
     // The server bounds are enforced here, at the single place every fitted
     // grid passes through; the viewer can never emit a rejected size.
     const fitted = clampTerminalGrid(columns, rows);
-    // Skip resizes that only repeat the terminal's authoritative dimensions.
-    // Without this, every tab revisit re-sends the same size on its fresh
-    // stream and makes the foreground program repaint for nothing.
-    if (
-      !resizeInFlight &&
-      current?.columns === fitted.columns &&
-      current?.rows === fitted.rows
-    ) {
+    // Drop a size already in effect or on the way, and any intermediate
+    // intent it superseded. Do not leave keystrokes waiting behind it.
+    const target = resizeInFlight ?? current;
+    if (target?.columns === fitted.columns && target.rows === fitted.rows) {
       clearPendingResize();
+      if (bufferedChars && inputTimer === null) flushRequests();
       return;
     }
-    pendingResize = fitted;
-    if (
-      resizeInFlight?.columns === fitted.columns &&
-      resizeInFlight.rows === fitted.rows
-    ) {
-      // The latest intent now matches the active request, replacing any
-      // intermediate size that was waiting behind it.
-      clearPendingResize();
-      return;
-    }
+    // Earlier inputs must finish sending before this resize. Later ones
+    // wait behind it, even when the previous resize has not answered yet.
+    pendingResize = { ...fitted, inputsBefore: inputs.length };
     clearResizeTimer();
     if (resizeInFlight) {
       return;
     }
     if (immediate) {
-      flushResize();
+      flushRequests();
       return;
     }
     // The debounce absorbs remount transients: a tab revisit measures its
@@ -301,18 +376,14 @@ export function createTerminalConnection({
     // size reaches the PTY.
     resizeTimer = setTimeoutFn(() => {
       resizeTimer = null;
-      flushResize();
+      flushRequests();
     }, RESIZE_DEBOUNCE_MS);
   }
 
-  function flushResize() {
+  function sendResize() {
     clearResizeTimer();
-    const request = pendingResize;
-    if (!request || ended || resizeInFlight) {
-      return;
-    }
     resizeRequest += 1;
-    const inFlight = { ...request, request: resizeRequest };
+    const inFlight = { ...pendingResize, request: resizeRequest };
     if (
       !send({
         type: 'resize',
@@ -322,10 +393,11 @@ export function createTerminalConnection({
       })
     ) {
       // Not connected: the size is requested once the stream is ready.
-      return;
+      return false;
     }
     pendingResize = null;
     resizeInFlight = inFlight;
+    return true;
   }
 
   function settleResize(event) {
@@ -342,7 +414,7 @@ export function createTerminalConnection({
       onResizeFailed(String(event.message ?? ''));
     }
     if (pendingResize) {
-      flushResize();
+      flushRequests();
     } else {
       // Report the settled grid: a rejected request leaves the PTY at its
       // old size, which the viewer must mirror again.
@@ -357,6 +429,7 @@ export function createTerminalConnection({
       pendingResize = {
         columns: resizeInFlight.columns,
         rows: resizeInFlight.rows,
+        inputsBefore: 0,
       };
     }
     resizeInFlight = null;
@@ -371,24 +444,38 @@ export function createTerminalConnection({
 
   // -- lifecycle ----------------------------------------------------------
 
+  // An offline Computer can return on the same socket. Do not send stale
+  // input or sizes when it does.
+  function discardRequests() {
+    if (!ended && (inputsInFlight.size || bufferedChars)) {
+      onInputWarning(
+        inputsInFlight.size
+          ? t('terminals.inputUnconfirmed')
+          : t('terminals.inputDiscarded'),
+      );
+    }
+    discardInput();
+    clearPendingResize();
+    resizeInFlight = null;
+  }
+
   // The process ended: keep the socket's last snapshot, drop what was not
   // sent, and never reconnect.
   function finish() {
     ended = true;
-    clearInputTimer();
-    inputBuffer = '';
-    clearPendingResize();
-    resizeInFlight = null;
+    discardRequests();
     clearReconnectTimer();
   }
 
   function close() {
+    const interrupted = inputsInFlight.size > 0 || bufferedChars > 0;
     closed = true;
     finish();
     const current = connection;
     connection = null;
     ready = false;
     current?.close(1000, 'terminals-view-close');
+    return interrupted;
   }
 
   function clearPendingResize() {
@@ -430,6 +517,7 @@ export function createTerminalConnection({
     connect,
     close,
     finish,
+    discardRequests,
     queueInput,
     resize,
     resizeSettling,

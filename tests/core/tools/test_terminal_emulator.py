@@ -158,6 +158,7 @@ XTERM_SCREENS = [
     pytest.param("a\x1b[Ib\x1b[2Ic", 40, "a       b               c", id="tab-forward"),
     pytest.param("\x1b[30Ga\x1b[Zb\x1b[2Zc", 40, " " * 16 + "c       b    a", id="tab-back"),
     pytest.param("abc\x1b[10`X", 20, "abc      X", id="column-position"),
+    pytest.param("abc\x1b[?3hX\x1b[?3lY", 20, "abcXY", id="fixed-pty-width"),
     # DEC Special Graphics in G0 or, shifted out, G1.
     pytest.param("\x1b(0lqqk\x1b(B x", 20, "\u250c\u2500\u2500\u2510 x", id="graphics-g0"),
     pytest.param("\x1b)0a\x0elqqk\x0fb", 20, "a\u250c\u2500\u2500\u2510b", id="graphics-g1"),
@@ -728,6 +729,33 @@ def test_ansi_snapshot_reemits_alternate_screen_and_terminal_modes() -> None:
     assert viewer.screen_text() == source.screen_text() == "\u250c\u2500\u2510\u2502"
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("12345678\x1b[31m\u4e2d\x1b[m", "B"),
+        ("\x1b[?7l1234567890", "ab"),
+        ("top\x1b[2;3r\x1b[?6h\x1b[2;1Habc", "\r\nok"),
+        ("abc\x1b[31m\x1b7xxxx\x1b[2;2H\x1b[m", "\x1b8!"),
+        ("abcdef\r\x1b[4h\x1b[20h", "x\nY"),
+        ("a\x1b[3g\x1b[4G\x1bH\r", "\tX"),
+        ("prefix\x1b[31", "mRED"),
+        ("x\x1b]0;private", "title\x07ok"),
+        ("x\x1bPprivate", "data\x1b\\ok"),
+    ],
+)
+def test_snapshot_continues_live_output_at_the_same_position(before: str, after: str) -> None:
+    source = TerminalEmulator(10, 4, scrollback_lines=20)
+    viewer = TerminalEmulator(10, 4, scrollback_lines=20)
+    for char in before:
+        source.feed(char)
+    snapshot = source.ansi_snapshot()
+    assert "private" not in snapshot
+    viewer.feed(snapshot)
+    viewer.feed(after)
+    source.feed(after)
+    assert viewer.observe() == source.observe()
+
+
 def test_ansi_snapshot_preserves_styles_cursor_and_visibility() -> None:
     emulator = TerminalEmulator(10, 2, scrollback_lines=20)
     emulator.feed("\x1b[31;1mred\x1b[0m\x1b[2;4Htail\x1b[?25l")
@@ -736,6 +764,8 @@ def test_ansi_snapshot_preserves_styles_cursor_and_visibility() -> None:
 
     assert "\x1b[0;31;1mred" in snapshot
     assert "tail" in snapshot
+    # xterm reflows printed spaces on a later resize, even on empty rows.
+    assert "red " not in snapshot and "tail " not in snapshot
     assert snapshot.endswith("\x1b[2;8H\x1b[?25l")
 
 

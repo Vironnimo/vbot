@@ -219,6 +219,8 @@ describe('terminal catalog', () => {
       ],
     });
 
+    controller.openHistory('term-1');
+    expect(Object.keys(state.streams)).toEqual(['term-1']);
     await expect(controller.closeTerminal('term-1')).resolves.toBe(true);
 
     expect(api.killTerminal).not.toHaveBeenCalled();
@@ -226,6 +228,7 @@ describe('terminal catalog', () => {
     expect(state.groups[0].terminal_count).toBe(1);
     expect(terminalIds(state)).toEqual(['term-2']);
     expect(state.selectedTerminalId).toBe('term-2');
+    expect(Object.keys(state.streams)).toEqual(['term-2']);
   });
 
   it('restores a running terminal when the stop fails', async () => {
@@ -278,7 +281,9 @@ describe('terminal catalog', () => {
   });
 
   it('switches groups, reconnects only the visible terminals, and keeps selection valid', async () => {
+    const onInputInterrupted = vi.fn();
     const { state, streams, api, controller } = await startTerminals({
+      controller: { onInputInterrupted },
       groups: [userGroup('g1', 'Work', 1), userGroup('g2', 'Play', 1)],
       terminals: [
         terminal('term-1', { group_id: 'g1' }),
@@ -288,7 +293,13 @@ describe('terminal catalog', () => {
     expect(state.selectedGroupId).toBe('g1');
     expect(Object.keys(state.streams)).toEqual(['term-1']);
 
+    streams[0].emit({
+      ...readyEvent('term-1', 1, '', { group_id: 'g1' }),
+      input_ack: true,
+    });
+    controller.queueInput('x'.repeat(70000));
     controller.selectGroup('g2');
+    expect(onInputInterrupted).toHaveBeenCalledWith('term-1');
     expect(state.selectedGroupId).toBe('g2');
     expect(state.selectedTerminalId).toBe('term-2');
     expect(Object.keys(state.streams)).toEqual(['term-2']);
@@ -506,26 +517,108 @@ describe('terminal streams', () => {
     streams[0].emit(readyEvent('term-1', 20));
     streams[0].emit({ type: 'terminal_output', sequence: 21, data: '31mY' });
     expect(output).toEqual(['x ', '31mY']);
+
+    // An in-stream snapshot already restored the unfinished sequence.
+    output.length = 0;
+    streams[0].emit({
+      type: 'terminal_output',
+      sequence: 22,
+      data: '\u001b[31',
+    });
+    streams[0].emit({
+      type: 'terminal_snapshot',
+      sequence: 23,
+      ansi: 'snapshot \u001b[31',
+      terminal: terminal('term-1'),
+    });
+    streams[0].emit({ type: 'terminal_output', sequence: 24, data: 'mRED' });
+    expect(output).toEqual(['mRED']);
   });
 });
 
 describe('terminal input', () => {
-  it('sends a large Unicode paste whole in bounded messages, including its closing sequence', async () => {
+  it.each([false, true])(
+    'sends a large Unicode paste whole in bounded messages (acknowledgements %s)',
+    async (inputAck) => {
+      const { streams, controller } = await startTerminals();
+      const stream = streams[0];
+      stream.emit({ ...readyEvent('term-1', 1), input_ack: inputAck });
+      const paste =
+        '\u001b[200~' +
+        'x'.repeat(32761) +
+        '😀' +
+        'y'.repeat(70000) +
+        '\u001b[201~';
+      controller.queueInput(paste, { immediate: true });
+      controller.resize(90, 24, 'term-1', true);
+      controller.queueInput('\r', { immediate: true });
+      if (inputAck) {
+        // One part at a time. Neither the resize nor Enter can overtake it.
+        let accepted = 0;
+        for (let count = 1; accepted < paste.length; count += 1) {
+          expect(stream.sent).toHaveLength(count);
+          const { type, request, data } = stream.sent.at(-1);
+          expect(type).toBe('input');
+          expect(Number.isInteger(request)).toBe(true);
+          accepted += data.length;
+          stream.emit({ type: 'input_done', request });
+        }
+      }
+      expect(stream.sent.slice(-2)).toMatchObject([
+        { type: 'resize', columns: 90, rows: 24 },
+        { type: 'input', data: '\r' },
+      ]);
+      const parts = stream.sent.slice(0, -2);
+      expect(parts.map((message) => message.data).join('')).toBe(paste);
+      expect(
+        parts.every(({ data }) => data.length <= 32768 && data.isWellFormed()),
+      ).toBe(true);
+    },
+  );
+
+  it.each(['failure', 'disconnect', 'closing socket'])(
+    'discards the rest of a partial paste after %s',
+    async (cause) => {
+      vi.useFakeTimers();
+      const { state, streams, controller } = await startTerminals();
+      const stream = streams[0];
+      stream.emit({ ...readyEvent('term-1', 1), input_ack: true });
+      controller.queueInput('x'.repeat(100000));
+      controller.queueInput('\r', { immediate: true });
+      expect(stream.sent).toHaveLength(1);
+      const { request } = stream.sent[0];
+      if (cause === 'failure') {
+        stream.emit({ type: 'input_failed', request, message: 'refused' });
+      } else {
+        if (cause === 'closing socket') {
+          stream.connection.socket.readyState = 2;
+          stream.emit({ type: 'input_done', request });
+        }
+        stream.close();
+        await vi.advanceTimersByTimeAsync(1_000);
+        streams[1].emit({ ...readyEvent('term-1', 2), input_ack: true });
+        expect(streams[1].sent).toEqual([]);
+      }
+      expect(state.streams['term-1'].inputWarning).toBeTruthy();
+      expect(stream.sent).toHaveLength(1);
+      controller.queueInput('new', { immediate: true });
+      expect(streams.at(-1).sent.at(-1)).toMatchObject({
+        type: 'input',
+        data: 'new',
+      });
+    },
+  );
+
+  it('bounds unconfirmed typing and releases buffered keys on the matching reply', async () => {
     const { streams, controller } = await startTerminals();
-    streams[0].emit(readyEvent('term-1', 1));
-    const paste =
-      '\u001b[200~' +
-      'x'.repeat(32761) +
-      '😀' +
-      'y'.repeat(70000) +
-      '\u001b[201~';
-    controller.queueInput(paste, { immediate: true });
-    expect(streams[0].sent.map((message) => message.data).join('')).toBe(paste);
-    expect(
-      streams[0].sent.every(
-        ({ data }) => data.length <= 32768 && data.isWellFormed(),
-      ),
-    ).toBe(true);
+    const stream = streams[0];
+    stream.emit({ ...readyEvent('term-1', 1), input_ack: true });
+    for (const key of 'abcdef') controller.queueInput(key, { immediate: true });
+    expect(stream.sent.map(({ data }) => data)).toEqual(['a', 'b', 'c', 'd']);
+    stream.emit({ type: 'input_done', request: -1 });
+    expect(stream.sent).toHaveLength(4);
+    stream.emit({ type: 'input_done', request: stream.sent[0].request });
+    expect(stream.sent.at(-1).data).toBe('ef');
   });
 
   it('refuses an oversized disconnected paste whole and reports it', async () => {
@@ -573,13 +666,18 @@ describe('terminal input', () => {
   });
 
   it('refuses input on an offline computer without replaying it when the computer returns', async () => {
-    const { streams, controller } = await startTerminals();
+    const { state, streams, controller } = await startTerminals();
+    controller.queueInput('queued before the snapshot');
+    controller.resize(90, 24);
     streams[0].emit(readyEvent('term-1', 1, '', { computer_online: false }));
     controller.queueInput('do not replay', { immediate: true });
     expect(streams[0].sent).toEqual([]);
+    expect(controller.resizeSettling('term-1')).toBe(false);
 
     streams[0].emit(readyEvent('term-1', 2, '', { computer_online: true }));
+    expect(state.streams['term-1'].inputWarning).toBeTruthy();
     controller.queueInput('new input', { immediate: true });
+    expect(state.streams['term-1'].inputWarning).toBeFalsy();
     expect(streams[0].sent).toEqual([{ type: 'input', data: 'new input' }]);
   });
 
@@ -687,7 +785,14 @@ describe('terminal resize', () => {
 
     // Maximize sends its measurement without the debounce; a tiny tile fits
     // below the 40x10 minimum and requests the legal grid.
+    controller.queueInput('before');
     controller.resize(22, 6, 'term-1', true);
+    controller.queueInput('after', { immediate: true });
+    expect(streams[0].sent).toEqual([
+      { type: 'input', data: 'before' },
+      expect.objectContaining({ type: 'resize' }),
+      { type: 'input', data: 'after' },
+    ]);
     expect(resizes(streams[0])).toEqual([[40, 10]]);
     answer(streams[0]);
     expect(state.terminals[0]).toMatchObject({ columns: 40, rows: 10 });

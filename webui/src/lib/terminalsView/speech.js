@@ -43,7 +43,10 @@ export function createTerminalSpeech({
       !isDestroyed() &&
       !isUnavailable() &&
       visibleTerminals(state).some(
-        (item) => item.terminal_id === terminalId && !terminalIsFinished(item),
+        (item) =>
+          item.terminal_id === terminalId &&
+          !terminalIsFinished(item) &&
+          item.computer_online !== false,
       ) &&
       streamView(terminalId).status === TERMINAL_STREAM_CONNECTED
     );

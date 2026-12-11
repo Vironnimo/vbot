@@ -322,12 +322,14 @@ export function createTerminalRenderer({
     }
     if (tile.writeInFlight) return;
     try {
-      if (tile.claimed) {
+      // Finished and offline PTYs cannot follow a fit. Preserve the screen
+      // geometry of their snapshot, even when the tile itself changes size.
+      if (tile.claimed && !tile.xterm.options.disableStdin) {
         fitToTile(terminalId, tile);
-        tile.claimPending = false;
       } else {
         adoptServerGrid(terminalId, tile);
       }
+      tile.claimPending = false;
     } catch {
       // The host may be between layout states while the view is mounting.
     }
@@ -520,7 +522,10 @@ export function createTerminalRenderer({
         !terminalIsFinished(item) &&
         item.computer_online !== false &&
         !isUnavailable();
-      tile.xterm.options.disableStdin = !interactive;
+      if (tile.xterm.options.disableStdin !== !interactive) {
+        tile.xterm.options.disableStdin = !interactive;
+        scheduleFit(item.terminal_id);
+      }
       tile.xterm.options.cursorBlink = interactive;
     }
   }

@@ -252,23 +252,15 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
             # Only a scalar empty string stands for no arguments. [""] is one argument.
             "args": lambda value: [] if value == "" else value,
         },
-        empty_as_omitted=(
-            "terminal_id",
-            "command",
-            "computer_id",
-            "workdir",
-            "name",
-            "group",
-            "key",
-        ),
     )
     if not isinstance(normalized, dict):
         return normalized
     _read_background_ids(normalized)
     enter_flag = normalized.pop("enter", None)
-    if enter_flag not in (None, "") and not isinstance(enter_flag, bool):
+    if enter_flag == "":
+        enter_flag = None
+    elif enter_flag is not None and not isinstance(enter_flag, bool):
         raise ValueError(_not_run("enter must be true or false."))
-    press_enter = enter_flag is True
     if enter_flag is False and normalized.get("key") == "enter":
         raise ValueError(
             _not_run(
@@ -285,10 +277,10 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
                 )
             )
         normalized["action"] = "input"
-        press_enter = True
+        enter_flag = True
     _drop_placeholders(normalized)
     if "action" not in normalized:
-        _infer_action(normalized, press_enter)
+        _infer_action(normalized, enter_flag is True)
     action = normalized.get("action")
     if isinstance(action, str) and spelling(action) in _AMBIGUOUS_STOPS:
         raise ValueError(_not_run(_ambiguous_stop_problem(action, normalized)))
@@ -299,12 +291,12 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
             normalized.pop("terminal_id", None)
         _normalize_start(normalized)
     elif action == "input":
-        _normalize_input(normalized, press_enter)
+        _normalize_input(normalized, enter_flag)
         for key in ("timeout_ms", "timeout"):
             # Zero selects input's ordinary reply wait (the pattern wait when supplied).
             if normalized.get(key) == 0:
                 del normalized[key]
-    elif press_enter:
+    elif enter_flag:
         raise ValueError(_not_run(f"{action} sends no input; press Enter with the input action."))
     accepted = _ACCEPTED_FIELDS[action]
     for key in list(normalized):
@@ -313,7 +305,7 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
         if (
             key in _OBSERVATION_FIELDS
             or key in _START_LABELS
-            or key == "terminal_id"
+            or (key == "terminal_id" and not _is_background_id(normalized[key]))
             or (action == "list" and key in {"command", "args"})
         ):
             del normalized[key]
@@ -435,7 +427,9 @@ def _drop_placeholders(arguments: dict[str, Any]) -> None:
         value = arguments[key]
         if (
             value is None
-            or (value == [] and key not in {"text", "data"})
+            # Only args accepts an empty list. A malformed target or guard must not
+            # silently turn into the default target or an unguarded write.
+            or (value == [] and key == "args")
             or (key in {"text", "data"} and value == "")
             or (
                 key in {"command", "terminal_id", "computer_id", "workdir", "name", "group"}
@@ -454,7 +448,12 @@ def _drop_placeholders(arguments: dict[str, Any]) -> None:
 
 def _normalize_start(arguments: dict[str, Any]) -> None:
     command = arguments.get("command")
-    if isinstance(command, list) and command and all(isinstance(word, str) for word in command):
+    if (
+        isinstance(command, list)
+        and command
+        and all(isinstance(word, str) for word in command)
+        and command[0].strip()
+    ):
         # A Codex-style argv array: the program, then its arguments.
         if "args" in arguments:
             raise ValueError(
@@ -470,8 +469,15 @@ def _normalize_start(arguments: dict[str, Any]) -> None:
     # result says how to send them once the program is ready.
 
 
-def _normalize_input(arguments: dict[str, Any], press_enter: bool) -> None:
-    if press_enter:
+def _normalize_input(arguments: dict[str, Any], enter_flag: bool | None) -> None:
+    # The advertised schema drops empty containers in unadvertised fields.
+    # Validate a structured guard before it can become an unguarded write.
+    revision = arguments.get("expected_screen_revision")
+    if isinstance(revision, (list, dict)):
+        _repair_contract().validate_arguments(
+            {"action": "input", "expected_screen_revision": revision}
+        )
+    if enter_flag:
         key = arguments.get("key")
         if "data" in arguments and "text" not in arguments and key is None:
             # data is exact; Enter is the carriage return the enter key sends.
@@ -490,6 +496,13 @@ def _normalize_input(arguments: dict[str, Any], press_enter: bool) -> None:
             )
         arguments["key"] = "enter"
     if arguments.get("key") in (None, "enter") and _submit_line_break(arguments):
+        if enter_flag is False:
+            raise ValueError(
+                _not_run(
+                    "text ends in a line break but enter is false. Remove the final line break "
+                    "to type without submitting, or omit enter to submit."
+                )
+            )
         # Text that ends in a line break is meant to be submitted: that break
         # is the Enter key, also after a pasted block. Every other line break
         # is an Enter of its own.

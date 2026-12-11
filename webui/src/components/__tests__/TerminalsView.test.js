@@ -475,12 +475,13 @@ describe('TerminalsView launch and close', () => {
   const view = setupTerminalsViewSuite();
 
   async function openLauncher() {
-    view.mount();
+    const component = view.mount();
     await waitFor(() =>
       document.querySelector('.terminals-view__detail > .empty-state'),
     );
     findButton('Customize…').click();
     await waitFor(() => document.activeElement === launcherInput());
+    return component;
   }
 
   it('starts a typed command line in the chosen folder and view and focuses it', async () => {
@@ -560,8 +561,30 @@ describe('TerminalsView launch and close', () => {
     expect(startTerminalMock).toHaveBeenLastCalledWith({});
   });
 
-  it('filters the recent setups as you type and starts the chosen one', async () => {
+  it('shows and replays default shell options without copying them as an executable', async () => {
+    const args = ['-NoLogo', '-File', 'start here.ps1'];
     listTerminalsMock.mockResolvedValue({
+      groups: [],
+      terminals: [],
+      launch_history: [launchHistory({ args })],
+    });
+    startTerminalMock.mockResolvedValue({ terminal: terminal() });
+    await openLauncher();
+    expect(setupLabels()).toEqual([
+      'Default shell -NoLogo -File "start here.ps1"',
+    ]);
+    setField('.terminal-launcher__input', 'NoLogo');
+    keydown(launcherInput(), 'ArrowDown');
+    keydown(launcherInput(), 'Tab');
+    flushSync();
+    expect(launcherInput().value).toBe('NoLogo');
+    keydown(launcherInput(), 'Enter');
+    await waitFor(() => startTerminalMock.mock.calls.length === 1);
+    expect(startTerminalMock).toHaveBeenCalledWith({ args });
+  });
+
+  it('filters the recent setups as you type and starts the chosen one', async () => {
+    const catalog = {
       groups: [],
       terminals: [],
       launch_history: [
@@ -580,9 +603,10 @@ describe('TerminalsView launch and close', () => {
           workdir: 'C:\\Sites\\docs',
         }),
       ],
-    });
+    };
+    listTerminalsMock.mockResolvedValue(catalog);
     startTerminalMock.mockResolvedValue({ terminal: terminal() });
-    await openLauncher();
+    const component = await openLauncher();
 
     // The last used folder is the default; the empty command line already
     // starts the default shell there, and only other folders are named.
@@ -611,6 +635,17 @@ describe('TerminalsView launch and close', () => {
       setupRows()[0].id,
     );
     expect(setupRows()[0].getAttribute('aria-selected')).toBe('true');
+    // A launch in a second window promotes a different matching setup.
+    listTerminalsMock.mockResolvedValue({
+      ...catalog,
+      launch_history: [
+        launchHistory({ id: 'other', command: 'code' }),
+        ...catalog.launch_history,
+      ],
+    });
+    await component.applyVoiceAction('refresh');
+    flushSync();
+    expect(setupRows()[1].getAttribute('aria-selected')).toBe('true');
     keydown(launcherInput(), 'Enter');
     await waitFor(() => startTerminalMock.mock.calls.length === 1);
     expect(startTerminalMock).toHaveBeenCalledWith({
@@ -646,13 +681,40 @@ describe('TerminalsView launch and close', () => {
     },
   );
 
+  it('reports a failed history removal even when no tile remains visible', async () => {
+    const failed = terminal({ state: 'error' });
+    const onToast = vi.fn();
+    listTerminalsMock.mockResolvedValue(
+      terminalListResponse([failed], [manualGroup({ terminal_count: 1 })]),
+    );
+    forgetTerminalMock.mockRejectedValueOnce(new Error('forget failed'));
+    view.mount({ onToast });
+    await waitFor(() =>
+      document.querySelector('.terminals-view__history-count'),
+    );
+    findButtonByAriaLabel('Finished terminals').click();
+    await waitFor(() => document.querySelector('.context-menu__item'));
+    document.querySelector('.context-menu__item').click();
+    await waitFor(() => document.querySelector('.terminals-view__tile-bar'));
+    expect(
+      document.querySelector('.terminals-view__tile-bar').textContent,
+    ).toContain(t('terminals.state.error'));
+    findButtonByAriaLabel('Close terminal').click();
+    await waitFor(() => document.querySelector('.terminals-view__feedback'));
+    expect(
+      document.querySelector('.terminals-view__feedback').textContent,
+    ).toContain('forget failed');
+    expect(document.querySelector('.terminals-view__tile')).toBeNull();
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
   it('keeps a finished Terminal Session available as read-only history', async () => {
     const finished = terminal({
       state: 'exited',
       exit_code: 1,
       finished_at: '2026-08-03T12:05:00+00:00',
       launch_command: 'npm',
-      launch_args: ['run', 'build'],
+      launch_args: ['run', 'build app'],
     });
     listTerminalsMock.mockResolvedValue(
       terminalListResponse([finished], [manualGroup({ terminal_count: 1 })]),
@@ -671,7 +733,7 @@ describe('TerminalsView launch and close', () => {
     await waitFor(() => document.querySelector('.context-menu__item'));
     const entry = document.querySelector('.context-menu__item');
     expect(entry.querySelector('.context-menu__label').textContent).toBe(
-      'Anna · npm run build',
+      'Anna · npm run "build app"',
     );
     expect(entry.querySelector('.context-menu__hint').textContent).toBe(
       'Your terminals',
@@ -682,9 +744,15 @@ describe('TerminalsView launch and close', () => {
 
     expect(
       document.querySelector('.terminals-view__history-bar').textContent,
-    ).toContain('Anna · npm run build');
+    ).toContain('Anna · npm run "build app"');
     expect(findButtonByAriaLabel('Close terminal')).toBeTruthy();
     expect(terminalInstances[0].options.disableStdin).toBe(true);
+    await flushAnimationFrames();
+    expect(terminalInstances[0]).toMatchObject({
+      cols: finished.columns,
+      rows: finished.rows,
+    });
+    expect(terminalResizeMock).not.toHaveBeenCalled();
 
     // The keyboard-focusable title bar exposes the details card.
     document.querySelector('.terminals-view__tile-bar').focus();
@@ -701,7 +769,7 @@ describe('TerminalsView launch and close', () => {
       ]),
     );
     expect(rows[t('terminals.details.command')].textContent).toBe(
-      'npm run build',
+      'npm run "build app"',
     );
     expect(rows[t('terminals.details.directory')].textContent).toBe(
       'C:\\Development\\vBot',
@@ -1080,11 +1148,24 @@ describe('TerminalsView voice and dictation', () => {
     ]);
     const context = () => component.getVoiceContext();
 
+    // A live target in the same group leaves a history-only canvas.
+    listTerminalsMock.mockResolvedValue(
+      terminalListResponse(
+        [...twoTerminals(), terminal({ terminal_id: 'old', state: 'exited' })],
+        [
+          manualGroup({ terminal_count: 3, live_count: 2 }),
+          userGroup('review', 'Review'),
+        ],
+      ),
+    );
+    await component.applyVoiceAction('show', { terminal_id: 'old' });
+    expect(context().visible_order).toEqual(['old']);
     await component.applyVoiceAction('maximize', { terminal_id: 'term-2' });
     flushSync();
     expect(context()).toMatchObject({
       maximized_terminal_id: 'term-2',
       selected_terminal_id: 'term-2',
+      visible_order: ['term-1', 'term-2'],
     });
     await component.applyVoiceAction('restore');
     flushSync();

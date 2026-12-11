@@ -546,12 +546,24 @@ async def test_finished_operator_history_expires_with_a_catalog_change(tmp_path:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("default_shell")
-async def test_manual_launch_history_is_persistent_mru_and_deduplicated(tmp_path: Path) -> None:
+async def test_manual_launch_history_is_persistent_mru_and_deduplicated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner_thread = get_ident()
+    write = terminal_store.write_json_document
+
+    def write_history(*args: Any, **kwargs: Any) -> str:
+        assert get_ident() != owner_thread
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(terminal_store, "write_json_document", write_history)
     history_path = tmp_path / "terminals" / "launch-history.json"
     manager = _manager(launch_history_path=history_path, data_dir=tmp_path)
     manager.start()
     try:
         for command, arguments, workdir in [
+            (None, ["-NoLogo"], "~/sites/docs"),
+            (None, [], "~/sites/docs"),
             ("python", ["-m", "http.server", "8080"], "~/sites/docs"),
             ("codex", ["--profile", "work space"], "C:\\Development\\vBot"),
             ("python", ["-m", "http.server", "8080"], "~/sites/docs"),
@@ -561,7 +573,8 @@ async def test_manual_launch_history_is_persistent_mru_and_deduplicated(tmp_path
             )
 
         history = manager.list_operator_launch_history()
-        assert [entry["command"] for entry in history] == ["python", "codex"]
+        assert [entry["command"] for entry in history] == ["python", "codex", None, None]
+        assert [entry["args"] for entry in history[2:]] == [[], ["-NoLogo"]]
         assert history[0]["args"] == ["-m", "http.server", "8080"]
         assert history[0]["workdir"] == "~/sites/docs"
         assert len(history[0]["id"]) == 64

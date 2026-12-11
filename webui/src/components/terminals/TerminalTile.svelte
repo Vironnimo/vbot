@@ -6,6 +6,7 @@
     terminalDetails,
     terminalError,
     terminalLabel,
+    terminalStateText,
     terminalTitle,
   } from './terminalLabels.js';
   import {
@@ -154,13 +155,7 @@
       </span>
     {/if}
     {#if isFinished}
-      <span class="terminals-view__tile-state">
-        {Number.isInteger(item.exit_code)
-          ? t('terminals.state.exitedWithCode', {
-              code: item.exit_code,
-            })
-          : t('terminals.state.exited')}
-      </span>
+      <span class="terminals-view__tile-state">{terminalStateText(item)}</span>
     {/if}
     {#if renderer.scrolledBack(item.terminal_id)}
       <button
@@ -268,6 +263,11 @@
         {t('computers.selectedOffline', {
           name: item.computer_name || item.computer_id,
         })}
+      </Banner>
+    {/if}
+    {#if stream.inputWarning && !isFinished && !serverUnavailable}
+      <Banner variant="warn" class="terminals-view__tile-feedback">
+        {stream.inputWarning}
       </Banner>
     {/if}
     {#if stream.errorCode === 'gap' && !serverUnavailable}

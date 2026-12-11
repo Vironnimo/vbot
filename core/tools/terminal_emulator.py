@@ -103,6 +103,7 @@ class TerminalEmulator:
         self._row_keys = [0] * rows
         # Keys of the view shown now and of the one shown before it.
         self._shown_view: tuple[int | None, int | None] = (None, None)
+        self._resized_view: int | None = None
 
     def feed(self, text: str) -> EmulatorUpdate:
         """Render program output and report what it changed.
@@ -128,11 +129,14 @@ class TerminalEmulator:
         self._responses.clear()
         view = self._view_key()
         shown, before = self._shown_view
-        view_change: ViewChange = (
-            "same" if view == shown else "returned" if view == before else "new"
-        )
+        view_change: ViewChange = "same"
         if view != shown:
+            if view == self._resized_view:
+                view_change = "resized"
+            else:
+                view_change = "returned" if view == before else "new"
             self._shown_view = (view, shown)
+        self._resized_view = None
         return EmulatorUpdate(
             responses=responses,
             title=self.title,
@@ -184,6 +188,9 @@ class TerminalEmulator:
         self._screen.resize(lines=rows, columns=columns)
         self.columns = columns
         self.rows = rows
+        # Compare the first redraw with what was visible at the new size
+        # before the program wrote anything.
+        self._resized_view = self._view_key()
 
     @property
     def title(self) -> str:
@@ -453,35 +460,75 @@ class TerminalEmulator:
                 parts.append("\r\n" * (self.rows - 1))
             parts.append("\x1b[?1049h\x1b[2J\x1b[H")
         for mode in sorted(screen.private_modes):
-            if mode in _ALTERNATE_SCREEN_MODES:
+            if mode in _ALTERNATE_SCREEN_MODES or mode == 6:
                 continue
             parts.append(f"\x1b[?{mode}h")
         if screen.bracketed_paste_enabled and _BRACKETED_PASTE_MODE not in screen.private_modes:
             parts.append(f"\x1b[?{_BRACKETED_PASTE_MODE}h")
-        active_style: tuple[Any, ...] | None = None
         for row_index in range(self.rows):
             if row_index:
                 parts.append("\r\n")
-            # A wide glyph already advances the viewer by two columns; its
-            # second cell is skipped, or the snapshot would wrap and scroll.
-            for _column, cell, text in _visible_cells(
-                screen.buffer[row_index], self.columns, conceal=False
-            ):
+            # Padding a row to the old width makes xterm wrap even blank
+            # rows when the viewer narrows. Keep only the painted cells.
+            cells = _visible_cells(
+                screen.buffer[row_index], self.columns, conceal=False, strip=True
+            )
+            active_style: tuple[Any, ...] | None = None
+            for _column, cell, text in cells:
                 style = _cell_style(cell)
                 if style != active_style:
                     parts.append(_style_sequence(cell))
                     active_style = style
                 parts.append(text)
+            if cells and cells[-1][1].bg != "default":
+                # With history, each CRLF can scroll a fresh line into view.
+                # Its unwritten cells must start with the default background.
+                parts.append("\x1b[m")
+        parts.append(self._cursor_snapshot())
+        parts.append(self._stream.pending_ansi)
+        return "".join(parts)
+
+    def _cursor_snapshot(self) -> str:
+        """Restore the state needed to continue live output after painting the cells."""
+        screen = self._screen
         cursor = screen.cursor
+        parts: list[str] = []
+        stops = {x for x in screen.tabstops if x < self.columns}
+        if stops != set(range(8, self.columns, 8)):
+            parts.append("\x1b[3g")
+            parts.extend(f"\x1b[{x + 1}G\x1bH" for x in sorted(stops))
+        if screen.savepoints:
+            saved = screen.savepoints[-1].cursor
+            if saved.x or saved.y > 0 or saved.attrs != screen.default_char:
+                parts.append(_style_sequence(saved.attrs))
+                parts.append(f"\x1b[{max(0, saved.y) + 1};{saved.x + 1}H\x1b7")
+        # Set the scroll region only after drawing all rows. With DECOM,
+        # subsequent cursor positions are relative to its top.
+        top = 0
+        if screen.margins is not None:
+            parts.append(f"\x1b[{screen.margins.top + 1};{screen.margins.bottom + 1}r")
+        if pyte.modes.DECOM in screen.mode:
+            parts.append("\x1b[?6h")
+            if screen.margins is not None:
+                top = screen.margins.top
+        if pyte.modes.DECAWM not in screen.mode:
+            parts.append("\x1b[?7l")
+        if pyte.modes.LNM in screen.mode:
+            parts.append("\x1b[20h")
         if screen.cursor_style:
             parts.append(f"\x1b[{screen.cursor_style} q")
-        parts.extend(
-            (
-                _style_sequence(cursor.attrs) if cursor.attrs != screen.default_char else "\x1b[0m",
-                f"\x1b[{cursor.y + 1};{cursor.x + 1}H",
-                "\x1b[?25l" if cursor.hidden else "\x1b[?25h",
-            )
-        )
+        pen = _style_sequence(cursor.attrs) if cursor.attrs != screen.default_char else "\x1b[0m"
+        row = cursor.y - top + 1
+        if cursor.x >= self.columns:
+            # CUP clamps to the last column. Only writing the final glyph
+            # puts xterm back in its pending-wrap position past that column.
+            x, cell, text = _visible_cells(screen.buffer[cursor.y], self.columns, conceal=False)[-1]
+            parts.extend((f"\x1b[{row};{x + 1}H", _style_sequence(cell), text, pen))
+        else:
+            parts.extend((pen, f"\x1b[{row};{cursor.x + 1}H"))
+        if pyte.modes.IRM in screen.mode:
+            parts.append("\x1b[4h")
+        parts.append("\x1b[?25l" if cursor.hidden else "\x1b[?25h")
         # The cells hold their characters already translated, so the character
         # sets in use are designated only after them, for the output to come.
         if screen.g0_charset == charsets.VT100_MAP:

@@ -3,10 +3,12 @@ import { formatTerminalCommandLine } from '$lib/terminalsView.js';
 import { formatMoment } from '$lib/timeText.js';
 
 export function launchHistoryLabel(entry) {
-  return (
-    formatTerminalCommandLine(entry?.command, entry?.args) ||
-    t('terminals.commandPlaceholder')
-  );
+  const command = formatTerminalCommandLine(entry?.command, entry?.args);
+  if (command) return command;
+  const shell = t('terminals.commandPlaceholder');
+  if (!entry?.args?.length) return shell;
+  const [first, ...rest] = entry.args;
+  return shell + ' ' + formatTerminalCommandLine(first, rest);
 }
 
 function launchHistoryWorkdir(entry) {
@@ -97,7 +99,7 @@ export function launchedCommand(item) {
     return '';
   }
   const args = Array.isArray(item?.launch_args) ? item.launch_args : [];
-  return [launchCommand, ...args].join(' ');
+  return formatTerminalCommandLine(launchCommand, args);
 }
 
 export function terminalError(message) {
@@ -106,7 +108,7 @@ export function terminalError(message) {
 
 const FINISHED_STATES = new Set(['exited', 'error']);
 
-function stateText(item) {
+export function terminalStateText(item) {
   switch (item?.state) {
     case 'starting':
       return t('terminals.state.starting');
@@ -179,7 +181,7 @@ export function terminalDetails(item, { nowMs = Date.now() } = {}) {
       },
       {
         label: t('terminals.details.state'),
-        value: stateText(item),
+        value: terminalStateText(item),
         tone: stateTone(item),
       },
       {
@@ -254,13 +256,13 @@ function terminalCountText(count, finished) {
 
 /** Beside a recent setup: its full command line, directory and last use. */
 export function launchHistoryDetails(entry, { nowMs = Date.now() } = {}) {
-  const command = formatTerminalCommandLine(entry?.command, entry?.args);
+  const command = launchHistoryLabel(entry);
   return {
     rows: [
       {
         label: t('terminals.details.command'),
-        value: command || t('terminals.commandPlaceholder'),
-        mono: Boolean(command),
+        value: command,
+        mono: Boolean(entry.command || entry.args.length),
       },
       {
         label: t('terminals.details.directory'),

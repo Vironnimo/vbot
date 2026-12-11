@@ -212,10 +212,11 @@ async def _handle_terminal(
     scratch_areas: ScratchAreas | None,
     command_checker: CommandChecker | None,
 ) -> JsonObject:
-    if context.ssh_directory is not None:
-        await context.revalidate_permissions(force_refresh=True)
-        context.permissions.require_ssh_access()
     action = arguments["action"]
+    if context.ssh_directory is not None or action == "attach":
+        await context.revalidate_permissions(force_refresh=True)
+    if context.ssh_directory is not None:
+        context.permissions.require_ssh_access()
     # Target checks, permission rechecks and the action must use one identifier.
     terminal_id = optional_string(arguments.get("terminal_id"), field_name="terminal_id") or None
     if terminal_id != arguments.get("terminal_id"):
@@ -326,7 +327,18 @@ async def _handle_terminal(
             retryable=False,
         )
     except TerminalCapacityError as error:
-        return tool_failure("terminal_capacity", _capacity_message(error), retryable=True)
+        allowed = allowed_computers(context)
+        stoppable = [
+            info
+            for info in error.terminals
+            if info.attachment == owner
+            and info.computer_id in allowed
+            and info.computer_online
+            and may_attach(context.permissions, info)
+        ]
+        return tool_failure(
+            "terminal_capacity", _capacity_message(error, stoppable), retryable=True
+        )
     except TerminalStaleScreenError:
         return tool_failure(
             "stale_screen",
@@ -827,7 +839,7 @@ async def _handle_wait(
     seconds, notes, capped = _wait_seconds(
         arguments, default=TERMINAL_WAIT_DEFAULT_SECONDS, zero=TERMINAL_WAIT_MAX_SECONDS
     )
-    pattern, pattern_notes = _wait_pattern(arguments)
+    pattern, pattern_notes = await _wait_pattern(arguments)
     notes.extend(pattern_notes)
     after_revision = optional_int(
         arguments.get("after_revision"),
@@ -942,7 +954,7 @@ async def _handle_input(
             )
     # A pattern or a longer wait after input is accepted for other harnesses'
     # habits, not advertised; a pattern makes input wait as wait does.
-    pattern, pattern_notes = _wait_pattern(arguments)
+    pattern, pattern_notes = await _wait_pattern(arguments)
     seconds, notes, capped = _wait_seconds(
         arguments,
         default=TERMINAL_WAIT_DEFAULT_SECONDS if pattern is not None else TERMINAL_REPLY_SECONDS,

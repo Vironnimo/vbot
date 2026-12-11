@@ -64,6 +64,7 @@ describe('terminal speech input', () => {
     'close',
     'exit',
     'disconnect',
+    'computer offline',
     'server',
   ])('releases recording and discards results on %s', async (action) => {
     let finish;
@@ -89,6 +90,15 @@ describe('terminal speech input', () => {
         terminal: terminal('term-1', { state: 'exited' }),
       });
     if (action === 'disconnect') h.streams[0].close();
+    if (action === 'computer offline') {
+      h.api.listTerminals.mockResolvedValueOnce({
+        groups: [manual()],
+        terminals: [terminal('term-1', { computer_online: false })],
+      });
+      await controller.loadTerminals();
+      await controller.toggleSpeech('term-1');
+      expect(h.record).toHaveBeenCalledOnce();
+    }
     if (action === 'server') controller.setServerUnavailable(true);
     expect(h.recognize.mock.calls[0][1].signal.aborted).toBe(true);
     finish({ text: 'late result sentinel' });

@@ -204,6 +204,8 @@ class _EmulatorScreen(pyte.Screen):
         # pyte always clamps a restored row to the scroll region, even when
         # origin mode is off and the saved cursor is outside that region.
         self.cursor.y = saved.cursor.y
+        # Visibility is a terminal mode. ESC 8 restores position and pen only.
+        self.cursor.hidden = screen_modes.DECTCEM not in self.mode
         self.ensure_vbounds()
         self.savepoints = [saved]
 

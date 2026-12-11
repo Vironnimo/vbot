@@ -17,7 +17,6 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +42,7 @@ from core.utils.logging import get_logger
 from core.utils.workers import OrderedWorker
 
 _LOGGER = get_logger("tools.terminal_store")
-_GROUP_WRITER = OrderedWorker(name="terminal_groups")
+_OPERATOR_WRITER = OrderedWorker(name="terminal_operator")
 
 TERMINAL_LAUNCH_HISTORY_FORMAT_VERSION = 1
 TERMINAL_LAUNCH_HISTORY_MAX_ENTRIES = 50
@@ -410,7 +409,7 @@ class TerminalOperatorStore:
     ) -> None:
         self._launch_history_path = launch_history_path
         self._groups_path = groups_path
-        self._group_writes_pending = 0
+        self._writes_pending = 0
         self._data_dir = data_dir
         self.launch_history: list[TerminalLaunchHistoryEntry] = []
         self.groups: dict[str, TerminalGroup] = {}
@@ -419,7 +418,7 @@ class TerminalOperatorStore:
         self._load_launch_history()
         self._load_groups()
 
-    def remember_launch(
+    async def remember_launch(
         self,
         *,
         command: str | None,
@@ -440,9 +439,6 @@ class TerminalOperatorStore:
             entry,
             *(item for item in self.launch_history if item.id != entry.id),
         ][:TERMINAL_LAUNCH_HISTORY_MAX_ENTRIES]
-        self.persist_launch_history()
-
-    def persist_launch_history(self) -> None:
         path = self._launch_history_path
         if path is None:
             return
@@ -452,10 +448,7 @@ class TerminalOperatorStore:
                 *self._invalid_launch_entries,
             ]
         }
-        try:
-            write_json_document(path, document, LAUNCH_HISTORY_FORMAT, data_dir=self._data_dir)
-        except (JsonDocumentWriteError, OSError) as error:
-            _LOGGER.warning("Could not persist Terminal launch history to '%s': %s", path, error)
+        await self._save(path, document, LAUNCH_HISTORY_FORMAT, "launch history")
 
     async def persist_groups(self) -> None:
         """Snapshot on the Event Loop and settle the write in mutation order."""
@@ -474,22 +467,27 @@ class TerminalOperatorStore:
             ]
             + self._invalid_groups,
         }
-        self._group_writes_pending += 1
+        await self._save(path, document, GROUPS_FORMAT, "groups")
+
+    async def _save(
+        self, path: Path, document: dict[str, Any], document_format: JsonDocumentFormat, kind: str
+    ) -> None:
+        def write() -> None:
+            try:
+                write_json_document(path, document, document_format, data_dir=self._data_dir)
+            except (JsonDocumentWriteError, OSError) as error:
+                _LOGGER.warning("Could not persist Terminal %s to '%s': %s", kind, path, error)
+
+        self._writes_pending += 1
         try:
-            await _GROUP_WRITER.call_async(partial(self._write_groups, path, document))
+            await _OPERATOR_WRITER.call_async(write)
         finally:
-            self._group_writes_pending -= 1
+            self._writes_pending -= 1
 
-    async def drain_group_writes(self) -> None:
-        """Finish admitted group saves before the manager shuts down."""
-        if self._group_writes_pending:
-            await _GROUP_WRITER.drain()
-
-    def _write_groups(self, path: Path, document: dict[str, Any]) -> None:
-        try:
-            write_json_document(path, document, GROUPS_FORMAT, data_dir=self._data_dir)
-        except (JsonDocumentWriteError, OSError) as error:
-            _LOGGER.warning("Could not persist Terminal groups to '%s': %s", path, error)
+    async def drain_writes(self) -> None:
+        """Finish admitted group and history saves before the manager shuts down."""
+        while self._writes_pending:
+            await _OPERATOR_WRITER.drain()
 
     def group_id_available(self, candidate: str) -> bool:
         """Whether no live group and no kept invalid group entry uses this id."""

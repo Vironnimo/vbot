@@ -42,16 +42,21 @@ def _is_wide(data: str) -> bool:
     return bool(data) and not data.isascii() and wcwidth(data[0]) == 2
 
 
-def _visible_cells(line: Any, columns: int, *, conceal: bool) -> list[tuple[int, Any, str]]:
+def _visible_cells(
+    line: Any, columns: int, *, conceal: bool, strip: bool = False
+) -> list[tuple[int, Any, str]]:
     """Each cell of a row a viewer sees, with its column and the text it shows.
 
     pyte keeps a wide character's second cell as an empty one, skipped here.
     Like a real terminal, a wide character a narrow one half overwrote is
     gone: both of its cells show a space instead of pyte's broken pair.
     With *conceal*, concealed cells (SGR 8) show blanks, as on a screen.
+    With *strip*, omit trailing unstyled blanks while preserving painted spaces.
     """
     from wcwidth import wcwidth
 
+    if strip:
+        columns = min(columns, max(line.keys(), default=-1) + 1)
     cells: list[tuple[int, Any, str]] = []
     wide = False
     for column in range(columns):
@@ -73,6 +78,9 @@ def _visible_cells(line: Any, columns: int, *, conceal: bool) -> list[tuple[int,
         elif conceal and getattr(cell, "conceal", False):
             data = "  " if wide else " "
         cells.append((column, cell, data))
+    if strip:
+        while cells and cells[-1][2] == " " and not cells[-1][1].has_visible_style():
+            cells.pop()
     return cells
 
 
@@ -86,12 +94,7 @@ def _render_buffer_line(line: Any, columns: int, *, strip: bool = True) -> str:
 
 def _ansi_row(line: Any, columns: int, palette: dict[int, str], *, strip: bool = True) -> str:
     """Render visible glyphs and styled spaces. Every row starts and ends in default SGR."""
-    if strip:
-        columns = min(columns, max(line.keys(), default=-1) + 1)
-    cells = _visible_cells(line, columns, conceal=True)
-    if strip:
-        while cells and cells[-1][2] == " " and not cells[-1][1].has_visible_style():
-            cells.pop()
+    cells = _visible_cells(line, columns, conceal=True, strip=strip)
     parts: list[str] = []
     previous: dict[int, str] = {}
     previous_style: tuple[Any, ...] | None = None

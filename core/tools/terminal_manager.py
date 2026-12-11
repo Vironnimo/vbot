@@ -55,7 +55,6 @@ from ._terminal_catalog import (
     resolve_root_view,
     session_group_id,
 )
-from ._terminal_launch import integrated_shell_kind, shell_launch
 from ._terminal_notices import screen_behind_note, unseen_lines_note
 from ._terminal_render_host import TerminalRenderHost
 from ._terminal_scopes import TerminalScopes
@@ -467,7 +466,7 @@ class TerminalManager:
                 await asyncio.gather(
                     *tuple(self._checkpoint_tasks.values()), return_exceptions=True
                 )
-            await self._operator_store.drain_group_writes()
+            await self._operator_store.drain_writes()
             if self._owns_render_host:
                 await renderer_workers.for_owner(self._render_host).run(self._render_host.close)
 
@@ -617,6 +616,8 @@ class TerminalManager:
         shell's own start options: the shell loads its profile, runs the
         program, and keeps its prompt after the program ends or is interrupted.
         """
+        if launch_workdir is None and cwd is not None:
+            launch_workdir = str(cwd)
         if computer_id not in (None, "", "server"):
             if self.computers is None:
                 raise ValueError("No Desktop computers are available")
@@ -626,75 +627,37 @@ class TerminalManager:
                 computer,
                 command=command,
                 arguments=arguments,
-                workdir=launch_workdir if launch_workdir is not None else str(cwd) if cwd else None,
+                workdir=launch_workdir,
                 columns=columns,
                 rows=rows,
                 origin_run_id=None,
                 group_id=group_id,
                 operator=True,
             )
-            self._operator_store.remember_launch(
-                command=command,
-                arguments=tuple(arguments),
-                workdir=launch_workdir,
-                computer_id=computer.id,
-            )
             return self._catalog.summary(session.info())
         launch_pool = launch_workers.for_owner(object())
         environment = await launch_pool.run(self.local_environment)
-        shell_argv = default_terminal_argv(environment)
-        workdir = cwd or Path.home()
+        shell_argv = await launch_pool.run(default_terminal_argv, environment)
         if command is None:
-            argv = [*shell_argv, *arguments]
-            launch = TerminalLaunch(command=argv[0], arguments=tuple(argv[1:]), cwd=workdir)
-            session = await self._spawn(
-                None,
-                argv,
-                launch=launch,
-                env=None,
-                columns=columns,
-                rows=rows,
-                origin_run_id=None,
-                group_id=group_id,
-                integrate_shell=True,
-                launch_pool=launch_pool,
-            )
-        else:
-            start = shell_launch(
-                shell_argv, command, arguments, environment=environment, cwd=workdir
-            )
-            launch = TerminalLaunch(
+            shell_argv = [*shell_argv, *arguments]
+        session = await self._spawn(
+            None,
+            shell_argv,
+            launch=TerminalLaunch(
                 command=shell_argv[0],
                 arguments=tuple(shell_argv[1:]),
-                cwd=workdir,
-                shell=integrated_shell_kind(shell_argv),
+                cwd=cwd or Path.home(),
                 launch_command=command,
                 launch_arguments=tuple(arguments),
-            )
-            try:
-                session = await self._spawn(
-                    None,
-                    start.argv,
-                    launch=launch,
-                    env=start.environment or None,
-                    columns=columns,
-                    rows=rows,
-                    origin_run_id=None,
-                    group_id=group_id,
-                    command_line=start.command_line,
-                    cleanup=start.remove_scratch if start.scratch is not None else None,
-                    launch_pool=launch_pool,
-                )
-            except BaseException:
-                start.remove_scratch()
-                raise
-        remembered_workdir = launch_workdir
-        if remembered_workdir is None and cwd is not None:
-            remembered_workdir = str(cwd)
-        self._operator_store.remember_launch(
-            command=launch.launch_command,
-            arguments=launch.launch_arguments,
-            workdir=remembered_workdir,
+            ),
+            launch_workdir=launch_workdir,
+            env=None,
+            columns=columns,
+            rows=rows,
+            origin_run_id=None,
+            group_id=group_id,
+            integrate_shell=True,
+            launch_pool=launch_pool,
         )
         return self._catalog.summary(session.info())
 
@@ -766,6 +729,7 @@ class TerminalManager:
             origin_run_id=origin_run_id,
             execution_owner=execution_owner,
             group_id=group_id,
+            launch_workdir=workdir,
             remote={
                 "command": command,
                 "args": list(arguments),
@@ -823,6 +787,7 @@ class TerminalManager:
         argv: Sequence[str],
         *,
         group_id: str | None = None,
+        launch_workdir: str | None = None,
         **options: Any,
     ) -> TerminalSession:
         session = await self._factory.start(
@@ -851,13 +816,20 @@ class TerminalManager:
         durable_order = self._catalog.pinned(group_id, session.terminal_id)
         self._sessions[session.terminal_id] = session
         # The published Session now owns its capacity and lifecycle scope.
-        # Its group write can still be pending when another start or stop arrives.
+        # Operator saves can still be pending when another start or stop arrives.
         launch = asyncio.current_task()
         assert launch is not None
         self._pending_spawns.pop(launch, None)
         self._pending_execution_spawns.pop(launch, None)
         session.start()
         self._sync_open_terminal(session.terminal_id)
+        if owner is None:
+            await self._operator_store.remember_launch(
+                command=session.launch.launch_command,
+                arguments=session.launch.launch_arguments,
+                workdir=launch_workdir,
+                computer_id=session.launch.computer_id,
+            )
         if durable_order:
             await self._operator_store.persist_groups()
         return session

@@ -105,6 +105,16 @@ async def test_start_ignores_placeholders_that_request_nothing(
         {"action": "start", "command": "fake-tui", "computer_id": "none"}
     )
     assert _error(invalid_target)["code"] == "computer_not_found"
+    # Malformed targets must not select the default program, workdir or Computer.
+    invalid_targets: list[JsonObject] = [
+        {"computer_id": []},
+        {"workdir": []},
+        {"command": []},
+        {"command": [""]},
+    ]
+    for fields in invalid_targets:
+        invalid = await terminal({"action": "start", "command": "fake-tui", **fields})
+        assert _error(invalid)["code"] == "invalid_arguments"
     assert len(manager[1].calls) == 1
 
 
@@ -161,7 +171,9 @@ async def test_start_splits_a_command_line_whose_first_word_is_a_program(
 async def test_start_takes_an_argument_list_as_command(
     terminal: Terminal, manager: tuple[TerminalManager, AdapterFactory]
 ) -> None:
-    result = await terminal({"action": "start", "command": ["fake-tui", "--flag", "a b"]})
+    result = await terminal(
+        {"action": "start", "command": ["fake-tui", "--flag", "a b"], "args": []}
+    )
 
     assert result["ok"] is True
     assert manager[1].calls[0][0] == ["fake-tui", "--flag", "a b"]
@@ -303,6 +315,8 @@ async def test_input_types_text_keys_and_exact_data_against_the_current_screen(
         return await terminal({"action": "input", "terminal_id": terminal_id, **fields})
 
     await render("QUESTION> ")
+    invalid = await send(text="answer", expected_screen_revision=[])
+    assert _error(invalid)["code"] == "invalid_arguments"
     stale = await send(text="answer", expected_screen_revision=0)
     assert stale == tool_failure(
         "stale_screen",
@@ -575,6 +589,8 @@ async def test_enter_flag_and_another_key_conflict(
         {"text": "42", "enter": True, "submit": False},
         {"action": "submit", "text": "42", "enter": "false"},
         {"text": "42", "key": "Return", "enter": "false"},
+        {"text": "42\n", "enter": False},
+        {"text": "\r\n", "submit": "false"},
         {"text": "42", "key": [], "enter": True},
         {"data": {"answer": 42}, "enter": True},
         {"data": [], "enter": True},
@@ -869,7 +885,9 @@ async def test_pattern_waits_through_quiet_output_and_reads_invalid_syntax_as_te
     adapter = manager[1].adapters[0]
     await terminal({"action": "input", "terminal_id": terminal_id, "text": "make", "key": "enter"})
     # The program echoes the input line, then prints.
-    adapter.emit("make\r\n[error] disk full\r\n")
+    overflow = "x{9999999999999999999}"
+    braces = r"aa{e} a{d=1} \{e}"
+    adapter.emit(f"make\r\n[error] disk full\r\n{overflow}\r\n{braces}\r\n")
 
     # The program goes idle during the wait, which waits on for its pattern; the echo of
     # the input does not match it.
@@ -887,11 +905,17 @@ async def test_pattern_waits_through_quiet_output_and_reads_invalid_syntax_as_te
         "text": "The program was still running when the wait ended.",
     }
 
-    literal = await terminal({"action": "wait", "terminal_id": terminal_id, "pattern": "[ERROR"})
-    assert literal["data"]["wait_ended"] == "matched"
-    note = literal["data"]["note"]
-    assert note.startswith("pattern is not a valid regular expression (")
-    assert note.endswith("), so it was matched as literal text.")
+    for pattern in ("[ERROR", overflow):
+        literal = await terminal({**arguments, "pattern": pattern})
+        assert literal["data"]["wait_ended"] == "matched"
+        assert literal["data"]["matched"].casefold().startswith(pattern.casefold())
+        assert literal["data"]["note"]
+    # Python treats these braces literally. A fuzzy search would match the
+    # first unrelated line or reject the expression entirely.
+    for pattern in (r"\N{LATIN SMALL LETTER A}{2}{e}", r"a{d=1}", r"(?#test)[{]e[}]", r"\\{e}"):
+        result = await terminal({**arguments, "pattern": pattern})
+        assert result["data"]["matched"] == braces
+        assert "note" not in result["data"]
 
 
 @pytest.mark.asyncio
@@ -1066,6 +1090,15 @@ async def test_expensive_pattern_ends_the_wait_and_leaves_the_terminal_usable(
     assert result["ok"], result
     assert result["data"]["wait_ended"] == "pattern_timeout"
     assert result["data"]["state"] == "running" and result["data"].get("note")
+    if action == "input":
+        # A pattern accepted by Python can exceed the matcher's nesting limit.
+        def too_deep(_pattern: re.Pattern[str]) -> None:
+            raise RecursionError
+
+        monkeypatch.setattr(terminal_waits, "_matcher", too_deep)
+        refused = await terminal(fields)
+        assert _error(refused)["code"] == "invalid_arguments"
+        assert adapter.writes == ["\r"]
     status = await terminal({"action": "status", "terminal_id": terminal_id})
     assert status["ok"] and "!" in status["data"]["screen"]
     assert (await terminal({"action": "kill", "terminal_id": terminal_id}))["data"][

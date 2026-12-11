@@ -417,6 +417,7 @@ def test_terminal_websocket_sends_snapshot_then_live_output_and_terminal_state(
     assert events == [
         {
             "type": "terminal_ready",
+            "input_ack": True,
             "sequence": 2,
             "terminal": {"terminal_id": "term-1", "state": "working"},
             "ansi": "\x1b[2Jready",
@@ -476,10 +477,12 @@ def test_terminal_websocket_applies_operator_requests_in_order_and_answers_them(
         assert websocket.receive_json()["type"] == "terminal_ready"
         websocket.send_json({"type": "input", "data": "ls"})
         websocket.send_json({"type": "resize", "request": 1, "columns": 100, "rows": 30})
-        websocket.send_json({"type": "input", "data": "closed"})
-        websocket.send_json({"type": "input", "data": "\r"})
+        websocket.send_json({"type": "input", "request": 3, "data": "closed"})
+        websocket.send_json({"type": "input", "request": 4, "data": "\r"})
+        # A numbered write can pace the next chunk without waiting for any PTY output.
+        replies = [websocket.receive_json() for _ in range(3)]
         websocket.send_json({"type": "resize", "request": 2, "columns": 1, "rows": 30})
-        replies = [websocket.receive_json() for _ in range(4)]
+        replies.extend(websocket.receive_json() for _ in range(2))
 
     assert terminal_manager.applied == [("input", "ls"), ("resize", (100, 30)), ("input", "\r")]
     assert replies == [
@@ -488,7 +491,8 @@ def test_terminal_websocket_applies_operator_requests_in_order_and_answers_them(
             "request": 1,
             "terminal": {"terminal_id": "term-1", "columns": 100, "rows": 30},
         },
-        {"type": "input_failed", "message": "Terminal Session is no longer running"},
+        {"type": "input_failed", "request": 3, "message": "Terminal Session is no longer running"},
+        {"type": "input_done", "request": 4},
         {
             "type": "resize_failed",
             "request": 2,
@@ -581,7 +585,7 @@ async def test_terminal_socket_recovers_or_releases_a_failed_request_worker(
         else "The Terminal could not confirm the requested size"
     )
     assert frames == [
-        {"type": "terminal_ready"},
+        {"type": "terminal_ready", "input_ack": True},
         {"type": "input_failed", "message": "Desktop offline"},
         {"type": "resize_failed", "request": 1, "message": resize_message},
         {"type": "resize_done", "request": 2, "terminal": {"columns": 100, "rows": 30}},

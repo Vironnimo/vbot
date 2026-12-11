@@ -12,6 +12,7 @@ import logging
 import tempfile
 import threading
 from collections.abc import Callable
+from functools import cached_property
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 
@@ -77,6 +78,8 @@ class _Process:
         self._error: str | None = None
         self._closed = False
         self._lifecycle = threading.RLock()
+        self._end_lock = threading.Lock()
+        self._stop_pending = False
         self._targets: list[Any] = []
         self._reader = threading.Thread(
             target=self._pump, name="vbot-desktop-terminal", daemon=True
@@ -118,9 +121,8 @@ class _Process:
             # Output can close before the program. Keep its live slot until
             # native exit, and keep native polling outside the broker loop.
             try:
-                while not self.ended.is_set() and self.adapter.is_alive():
+                while self.alive():
                     self.ended.wait(0.25)
-                self.ended.set()
             except OSError:
                 pass
 
@@ -153,14 +155,35 @@ class _Process:
                 "error": self._error,
             }
 
-    def status(self) -> dict[str, Any]:
-        alive = self.adapter.is_alive()
-        if not alive:
+    def alive(self) -> bool:
+        if self.ended.is_set():
+            return False
+        if self.adapter.is_alive():
+            return True
+        # A failed tree kill can leave descendants behind after the root
+        # exits. Only another explicit stop can confirm the whole tree ended.
+        with self._end_lock:
+            if self._stop_pending:
+                return True
             self.ended.set()
-        result: dict[str, Any] = {
-            "alive": alive,
-            "exit_code": None if alive else self.adapter.exit_code(),
-        }
+            return False
+
+    @cached_property
+    def _exit_code(self) -> int | None:
+        try:
+            return self.adapter.exit_code()
+        except Exception as error:
+            _LOGGER.warning(
+                "Desktop terminal exit code was unavailable (error_type=%s)", type(error).__name__
+            )
+            return None
+
+    def _outcome(self) -> dict[str, Any]:
+        alive = self.alive()
+        return {"alive": alive, "exit_code": None if alive else self._exit_code}
+
+    def status(self) -> dict[str, Any]:
+        result = self._outcome()
         if self.observer is not None:
             try:
                 facts = self.observer.facts()
@@ -175,12 +198,13 @@ class _Process:
 
     def kill(self) -> dict[str, Any]:
         with self._lifecycle:
-            if not self._closed:
+            if not self._closed and not self.ended.is_set():
+                with self._end_lock:
+                    self._stop_pending = True
                 terminate_process_tree(self.adapter, targets=self._targets)
-            alive = self.adapter.is_alive()
-            if not alive:
-                self.ended.set()
-            return {"alive": alive, "exit_code": None if alive else self.adapter.exit_code()}
+                with self._end_lock:
+                    self._stop_pending = False
+            return self._outcome()
 
     def close(self) -> None:
         with self._lifecycle:
@@ -213,7 +237,12 @@ class TerminalCapability:
 
     @property
     def active_count(self) -> int:
-        return sum(not process.ended.is_set() for process in tuple(self._processes.values()))
+        # The close dialog can read this on another thread during publication.
+        active = set(self._starting)
+        active.update(
+            key for key, process in tuple(self._processes.items()) if not process.ended.is_set()
+        )
+        return len(active)
 
     async def execute(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -247,7 +276,7 @@ class TerminalCapability:
                     return {"process_id": process_id, **existing.metadata}
                 starting = self._starting.get(process_id)
                 if starting is None:
-                    if self.active_count + len(self._starting) >= _MAX_PROCESSES:
+                    if self.active_count >= _MAX_PROCESSES:
                         raise ValueError("This Desktop already runs 32 terminals; close one first")
                     if len(self._processes) + len(self._starting) >= _MAX_RETAINED_PROCESSES:
                         raise ValueError(
@@ -308,7 +337,7 @@ class TerminalCapability:
         if operation == "release":
 
             def release() -> None:
-                if process.adapter.is_alive():
+                if process.alive():
                     raise ValueError("A running terminal cannot be released")
                 process.close()
 
