@@ -52,6 +52,35 @@ async def test_provider_retry_notice_shows_the_announced_delay_while_running() -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("key", "expected"), [("up", "before"), ("down", "after")])
+async def test_step_navigation_starts_near_the_displayed_text(key: str, expected: str) -> None:
+    server = Server()
+    server.items = [
+        {
+            "id": "run",
+            "type": "assistant_run",
+            "status": "completed",
+            "items": [
+                {"id": "before", "type": "reasoning", "content": "First"},
+                {"id": "excerpt", "type": "assistant_output", "content": "Long passage.\n\n" * 30},
+                {"id": "after", "type": "tool_call", "name": "read", "status": "success"},
+                {"id": "last", "type": "reasoning", "content": "Last"},
+            ],
+        }
+    ]
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        # A search result in prose leaves the previously selected step off-screen.
+        app.transcript.reveal("last")
+        app.transcript.reveal("excerpt")
+        app.transcript.focus()
+        await pilot.press(key, "enter")
+        assert app.conversation is not None
+        assert app.conversation.expanded_rows == {expected}
+
+
+@pytest.mark.asyncio
 async def test_long_run_viewport_keeps_disclosures_and_reading_position(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

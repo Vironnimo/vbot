@@ -295,7 +295,7 @@ class Transcript(ScrollView, can_focus=True):
         if index is None or self.view is None:
             return
         self.view.follow_tail = False
-        self._cursor = key if self._rows[index].kind in _DISCLOSURES else self._cursor
+        self._cursor = key if self._rows[index].kind in _DISCLOSURES else None
         self._place(index, 0)
         self.refresh()
 
@@ -916,25 +916,27 @@ class Transcript(ScrollView, can_focus=True):
         if not keys:
             self.scroll_relative(y=step, animate=False)
             return
+
+        def header_top(key: str) -> int:
+            index = self._index[key]
+            return self._offsets[index] + self._rows[index].gap
+
+        height = self.scrollable_content_region.height or self.size.height
         if self._cursor not in keys:
-            # Start from the step nearest the bottom of the screen.
-            height = self.scrollable_content_region.height or self.size.height
-            visible = [
-                key
-                for key in keys
-                if self.scroll_y <= self._offsets[self._index[key]] < self.scroll_y + height
-            ]
-            target = (visible[-1] if step < 0 else visible[0]) if visible else keys[-1]
+            # Start with a visible step or the nearest one in the requested direction.
+            if step < 0:
+                bottom = self.scroll_y + height
+                target = next((key for key in reversed(keys) if header_top(key) < bottom), keys[0])
+            else:
+                target = next((key for key in keys if header_top(key) >= self.scroll_y), keys[-1])
         else:
             position = keys.index(self._cursor) + step
             target = keys[max(0, min(len(keys) - 1, position))]
         previous, self._cursor = self._cursor, target
         self._refresh_header(previous)
-        index = self._index[target]
-        top = self._offsets[index] + self._rows[index].gap
-        height = self.scrollable_content_region.height or self.size.height
+        top = header_top(target)
         if not self.scroll_y <= top < self.scroll_y + height - 1:
-            self._place(index, -max(0, height // 3))
+            self._place(self._index[target], -max(0, height // 3))
             if self.view is not None:
                 self.view.follow_tail = self._at_end()
                 self.view.reading_anchor = self.reading_anchor()
