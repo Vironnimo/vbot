@@ -4,8 +4,9 @@ The socket carries the Terminal's event stream (``terminal_ready`` snapshot,
 then sequenced ``terminal_output``/``terminal_snapshot``/``terminal_state``)
 to the viewer, and the viewer's requests to the Terminal:
 
-- ``{"type": "input", "data": str}`` writes operator input; a failure answers
-  ``{"type": "input_failed", "message": str}``.
+- ``{"type": "input", "data": str, "request"?: int}`` writes operator input.
+  When numbered, it answers input_done or input_failed with the same request
+  after the write. Unnumbered input still gets only failure replies.
 - ``{"type": "resize", "request": int, "columns": int, "rows": int}`` resizes
   the PTY and answers ``resize_done`` (with the operator ``terminal`` summary)
   or ``resize_failed`` (with ``message``), naming the same ``request``.
@@ -55,7 +56,7 @@ async def serve_terminal_socket(
     def receive(text: str) -> None:
         try:
             message = json.loads(text)
-        except ValueError:
+        except ValueError, RecursionError:
             message = None
         if isinstance(message, dict):
             requests.put_nowait(message)
@@ -101,6 +102,9 @@ async def _apply(
     kind = message.get("type")
     if kind == "input":
         data = message.get("data")
+        request = message.get("request")
+        if "request" in message and (isinstance(request, bool) or not isinstance(request, int)):
+            return {"type": "protocol_error", "message": "Input request must be an integer"}
         try:
             if not isinstance(data, str) or not data:
                 raise ValueError("Terminal input must be a non-empty string")
@@ -110,7 +114,12 @@ async def _apply(
                 )
             await manager.send_operator_input(terminal_id, data)
         except (ComputerError, TerminalManagerError, ValueError) as error:
-            return {"type": "input_failed", "message": str(error)}
+            failure: JsonObject = {"type": "input_failed", "message": str(error)}
+            if request is not None:
+                failure["request"] = request
+            return failure
+        if request is not None:
+            return {"type": "input_done", "request": request}
         return None
     if kind == "resize":
         request = message.get("request")
@@ -162,6 +171,10 @@ async def _merge(
                         event = finished_event.result()
                     except StopAsyncIteration:
                         return
+                    if event.get("type") == "terminal_ready":
+                        # The socket owns request acknowledgements. An older
+                        # viewer still sends unnumbered, fire-and-forget input.
+                        event = {**event, "input_ack": True}
                     yield event
         finally:
             for task in (pending_event, pending_reply):
