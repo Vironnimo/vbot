@@ -145,6 +145,10 @@ def test_push_sends_the_checked_commit_only_when_every_check_passes(
 ) -> None:
     main = _git(repo, "rev-parse", "main")
     before = _git(origin, "rev-parse", "main")
+    # Git prefers a tag over an unqualified branch. Neither tag may be published.
+    _git(repo, "tag", "main", before)
+    _git(repo, "tag", "-a", "local", "-m", "private tag", main)
+    _git(repo, "config", "push.followTags", "true")
     (repo / "uncommitted.txt").write_text("work in progress\n", encoding="utf-8")
     checked = _fake_checks(monkeypatch, passed)
 
@@ -154,6 +158,7 @@ def test_push_sends_the_checked_commit_only_when_every_check_passes(
     assert checked == [main]
     assert result == (0 if passed else 1)
     assert _git(origin, "rev-parse", "main") == (main if pushes else before)
+    assert not _git(origin, "tag", "--list")
     # The private checkout is gone; its log stays.
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert not list((repo / ".worktrees").glob(f"{push.PUSH_DIR_PREFIX}*"))
@@ -169,6 +174,9 @@ def test_hotfix_push_sends_main_without_checking_it(
 ) -> None:
     checked = _fake_checks(monkeypatch, False)
 
+    with pytest.raises(SystemExit) as refused:
+        push.parse_args(["--hot"])
+    assert refused.value.code == 2
     assert push.main(["--hotfix"]) == 0
 
     assert checked == []
@@ -274,12 +282,18 @@ def test_backend_gate_keeps_the_original_failure_after_a_diagnostic_retry(
         [{"tests/test_a.py::test_a"}, set() if retry == 0 else {"tests/test_a.py::test_a"}]
     )
 
-    def run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    monkeypatch.setenv("VBOT_TEST_SHARD", "1/4")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--collect-only")
+
+    def run(
+        command: list[str], *, env: dict[str, str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        assert "VBOT_TEST_SHARD" not in env and "PYTEST_ADDOPTS" not in env
         commands.append(command)
         code = next(outcomes)
         return subprocess.CompletedProcess(command, code, FAILURE if code else "1 passed")
 
-    monkeypatch.setattr(push, "_run", run)
+    monkeypatch.setattr(push.subprocess, "run", run)
     monkeypatch.setattr(push, "_last_failed", lambda _root: next(failed))
     log = io.StringIO()
 

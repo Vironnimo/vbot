@@ -20,7 +20,7 @@ Exit code 0 means the commit is pushed, or origin's `main` already had it. Conti
 
 ### 2. Find the cause of every failure
 
-The report marks each step PASS or FAIL, then shows each failure's details (failing tests, errors) and the path of the log with the complete output. Fix every failure, whatever commit caused it, not only those of your own work.
+The command prints the log path before setup. Completed steps write their output there. The report marks each step PASS or FAIL, then shows each failure's details (failing tests, errors) and the log path. Fix every failure, whatever commit caused it, not only those of your own work.
 
 For each one, reproduce it directly (`python -m pytest <node id>`, `python -m mypy`, `cd webui && npx vitest run <file>`), then find the commit that caused it: `git log -- <path>` and `git blame` for the code and the test involved, `git bisect run` when the breaking commit is not obvious.
 
