@@ -16,6 +16,7 @@ from core.providers._responses_output import (
     _extract_reasoning_meta,
     _extract_reasoning_parts,
     _extract_responses_usage,
+    _message_output_text_parts,
     responses_terminal_outcome,
 )
 from core.providers._responses_values import (
@@ -76,7 +77,8 @@ class ResponsesStreamState:
     pending_replay_arguments: set[str] = field(default_factory=set)
     started_tool_argument_deltas: set[str] = field(default_factory=set)
     emitted_output_text: StringIO = field(default_factory=StringIO)
-    refusal_sections: dict[tuple[Any, Any], str] = field(default_factory=dict)
+    output_sections: dict[tuple[int | None, int], StringIO] = field(default_factory=dict)
+    open_output_section: tuple[int | None, int] | None = None
     emitted_reasoning_text: StringIO = field(default_factory=StringIO)
     summary_sections: dict[tuple[int, int], tuple[int, StringIO]] = field(default_factory=dict)
     reasoning_meta: dict[str, Any] | None = None
@@ -225,10 +227,14 @@ def normalize_responses_stream_event(
         )
     if event_type in RESPONSES_INCOMPLETE_EVENTS:
         return _completed_event_deltas(event_data, state, implied_status="incomplete")
-    if event_type == "response.output_text.delta":
-        return _output_text_delta(event_data, state)
-    if event_type in {"response.refusal.delta", "response.refusal.done"}:
-        return _refusal_delta(event_data, state, snapshot=event_type.endswith(".done"))
+    if event_type in {"response.output_text.delta", "response.refusal.delta"}:
+        return _output_text_delta(event_data, state, event_data.get("delta"))
+    if event_type in {"response.output_text.done", "response.refusal.done"}:
+        field_name = "refusal" if event_type == "response.refusal.done" else "text"
+        return _output_text_delta(event_data, state, event_data.get(field_name), snapshot=True)
+    if event_type == "response.content_part.done":
+        text = _joined_or_none(_message_output_text_parts([event_data.get("part")]))
+        return _output_text_delta(event_data, state, text, snapshot=True)
     if event_type in REASONING_SUMMARY_DELTA_EVENTS:
         if "summary_text" in event_type:
             return _summary_delta(event_data, state)
@@ -296,52 +302,60 @@ def _event_type(event_name: str, event_data: Mapping[str, Any]) -> str:
     return event_name
 
 
-def _text_delta(event_data: Mapping[str, Any], delta_type: str) -> list[dict[str, Any]]:
-    delta = event_data.get("delta")
-    if not isinstance(delta, str) or not delta:
-        return []
-    return [{"type": delta_type, "text": delta}]
-
-
 def _output_text_delta(
-    event_data: Mapping[str, Any], state: ResponsesStreamState
+    event_data: Mapping[str, Any], state: ResponsesStreamState, text: Any, *, snapshot: bool = False
 ) -> list[dict[str, Any]]:
-    deltas = _text_delta(event_data, "content_delta")
-    if deltas:
-        state.emitted_output_text.write(deltas[0]["text"])
-    return deltas
-
-
-def _refusal_delta(
-    event_data: Mapping[str, Any], state: ResponsesStreamState, *, snapshot: bool
-) -> list[dict[str, Any]]:
-    text = event_data.get("refusal" if snapshot else "delta")
     if not isinstance(text, str) or not text:
         return []
-    key = (event_data.get("output_index"), event_data.get("content_index"))
-    previous = state.refusal_sections.get(key, "")
+    output_index = _output_index(event_data, state)
+    content_index = event_data.get("content_index", 0)
+    if not _is_integer(content_index) or content_index < 0:
+        content_index = 0
+    key = (output_index, content_index)
+    unknown = (None, content_index)
+    if output_index is None:
+        # A gateway can omit the output index on either side. An unindexed
+        # delta can continue an open part, but never a finished one.
+        if state.open_output_section and state.open_output_section[1] == content_index:
+            key = state.open_output_section
+        elif snapshot and unknown not in state.output_sections:
+            candidates = [k for k in state.output_sections if k[1] == content_index]
+            if len(candidates) > 1:
+                return []
+            if candidates:
+                key = candidates[0]
+    elif key not in state.output_sections and unknown in state.output_sections:
+        state.output_sections[key] = state.output_sections.pop(unknown)
+    state.open_output_section = None if snapshot else key
+    parts = state.output_sections.get(key)
+    if parts is None:
+        parts = state.output_sections[key] = StringIO()
     if snapshot:
-        if not text.startswith(previous):
+        if not text.startswith(parts.getvalue()):
             return []
-        text = text[len(previous) :]
+        text = text[parts.tell() :]
     if not text:
         return []
-    state.refusal_sections[key] = previous + text
+    parts.write(text)
     state.emitted_output_text.write(text)
-    return [{"type": "content_delta", "text": text}]
+    delta: dict[str, Any] = {"type": "content_delta", "text": text}
+    if snapshot:
+        delta["streamed"] = False
+    return [delta]
 
 
 def _reasoning_delta(
     event_data: Mapping[str, Any],
     state: ResponsesStreamState,
 ) -> list[dict[str, Any]]:
-    deltas = _text_delta(event_data, "reasoning_delta")
-    if deltas:
-        state.emitted_reasoning_text.write(deltas[0]["text"])
-    return deltas
+    text = event_data.get("delta")
+    if not isinstance(text, str) or not text:
+        return []
+    state.emitted_reasoning_text.write(text)
+    return [{"type": "reasoning_delta", "text": text}]
 
 
-def _summary_output_index(event_data: Mapping[str, Any], state: ResponsesStreamState) -> int:
+def _output_index(event_data: Mapping[str, Any], state: ResponsesStreamState) -> int | None:
     index = event_data.get("output_index")
     if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
         return index
@@ -351,7 +365,7 @@ def _summary_output_index(event_data: Mapping[str, Any], state: ResponsesStreamS
         for index, retained in state.output_items_by_index.items():
             if retained.get("id") == item_id:
                 return index
-    return 0
+    return None
 
 
 def _summary_delta(
@@ -363,7 +377,7 @@ def _summary_delta(
     text = event_data.get("text" if snapshot else "delta")
     if not isinstance(text, str) or not text:
         return []
-    output_index = _summary_output_index(event_data, state)
+    output_index = _output_index(event_data, state) or 0
     summary_index = event_data.get("summary_index", 0)
     if not isinstance(summary_index, int) or isinstance(summary_index, bool) or summary_index < 0:
         return []
@@ -460,10 +474,23 @@ def _output_item_event_deltas(
     if not isinstance(item, Mapping):
         return []
     _record_stream_output_item(event_data, item, state)
+    if item_done and item.get("type") == "message":
+        # A later item can start streaming before the response's final
+        # snapshot. Fill this item's missing text while it is still in order.
+        content = item.get("content")
+        if not isinstance(content, list):
+            return _output_text_delta(event_data, state, content, snapshot=True)
+        text_deltas: list[dict[str, Any]] = []
+        for index, part in enumerate(content):
+            text = _joined_or_none(_message_output_text_parts([part]))
+            text_deltas.extend(
+                _output_text_delta(
+                    {**event_data, "content_index": index}, state, text, snapshot=True
+                )
+            )
+        return text_deltas
     if item.get("type") == "reasoning":
-        reasoning_deltas = _item_summary_deltas(
-            item, _summary_output_index(event_data, state), state
-        )
+        reasoning_deltas = _item_summary_deltas(item, _output_index(event_data, state) or 0, state)
         reasoning = _joined_or_none(_extract_reasoning_parts([item]))
         reasoning_delta = _reasoning_backfill_delta(reasoning, state)
         if reasoning_delta is not None:
@@ -586,8 +613,14 @@ def _completed_event_deltas(
     if reasoning_backfill is not None:
         deltas.append({"type": "reasoning_delta", "text": reasoning_backfill, "streamed": False})
     content = _joined_or_none(_extract_output_text_parts(output_items))
-    content_backfill = _text_backfill_delta(content, state.emitted_output_text.getvalue())
-    if content_backfill is not None:
+    emitted = state.emitted_output_text.getvalue()
+    # With empty terminal output, retained items can cover just a prefix
+    # followed by delta-only text. A repeated prefix is already accounted for.
+    if (
+        content
+        and not emitted.startswith(content)
+        and (content_backfill := _text_backfill_delta(content, emitted))
+    ):
         state.emitted_output_text.write(content_backfill)
         deltas.append({"type": "content_delta", "text": content_backfill, "streamed": False})
     reasoning_meta = _extract_reasoning_meta(response, output_items)

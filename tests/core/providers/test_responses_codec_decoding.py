@@ -123,6 +123,45 @@ def test_refusal_is_visible_once_with_or_without_streamed_fragments(mode: str) -
     assert accumulator.finalize_assistant_fields().content == "Cannot help."
 
 
+@pytest.mark.parametrize(
+    "completion", ["output_text.done", "content_part.done", "output_item.done"]
+)
+def test_completed_text_parts_precede_later_deltas_even_when_their_text_repeats(
+    completion: str,
+) -> None:
+    first = {"type": "output_text", "text": "Alpha"}
+    repeated = {"type": "output_text", "text": "Beta"}
+    item = {"type": "message", "content": [first, repeated]}
+    part = {"output_index": 0, "content_index": 0}
+    lines = [sse_event("response.output_text.delta", {**part, "delta": "Al"})]
+    if completion == "output_item.done":
+        lines.append(sse_event("response.output_item.done", {"output_index": 0, "item": item}))
+    else:
+        snapshot = {"text": "Alpha"} if completion == "output_text.done" else {"part": first}
+        lines.extend(
+            [
+                sse_event(f"response.{completion}", {**part, **snapshot}),
+                sse_event(
+                    "response.output_text.delta", {**part, "content_index": 1, "delta": "Beta"}
+                ),
+                sse_event("response.output_item.done", {"output_index": 0, "item": item}),
+            ]
+        )
+    lines.extend(
+        [
+            sse_event("response.output_text.delta", {**part, "output_index": 1, "delta": "Beta"}),
+            sse_event("response.output_text.done", {**part, "output_index": 1, "text": "Beta"}),
+            _completed({"output": []}),
+        ]
+    )
+    state = ResponsesStreamState()
+    accumulator = StreamingAccumulator()
+    for delta in decode_responses_sse(lines, state):
+        accumulator.add_delta(delta)
+    assert accumulator.finalize_assistant_fields().content == "AlphaBetaBeta"
+    assert state.normalized_response()["content"] == "AlphaBetaBeta"
+
+
 def test_refusal_blocks_are_not_reasoning() -> None:
     response = {
         "output": [
@@ -873,6 +912,22 @@ def _arguments(delta: str, **fields: Any) -> str:
                 _FINISH_STOP,
             ],
             id="same-item-without-output-index-is-replaced",
+        ),
+        pytest.param(
+            [
+                sse_event("response.output_text.delta", {"output_index": 0, "delta": "Do"}),
+                sse_event("response.output_text.delta", {"delta": "ne"}),
+                sse_event("response.output_text.done", {"text": "Done"}),
+                sse_event("response.output_item.done", {"output_index": 0, "item": _FINAL_MESSAGE}),
+                _completed({"output": []}),
+            ],
+            [
+                {"type": "content_delta", "text": "Do"},
+                {"type": "content_delta", "text": "ne"},
+                {"type": "reasoning_meta", "reasoning_meta": {"response_output": [_FINAL_MESSAGE]}},
+                _FINISH_STOP,
+            ],
+            id="a-missing-output-index-in-the-middle-never-repeats-the-suffix",
         ),
     ],
 )
