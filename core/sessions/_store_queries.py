@@ -525,16 +525,18 @@ def list_summaries_page(
     )
     if scopes is not None and not normalized_scopes:
         return lambda: SessionListPage(sessions=(), next_cursor=None, total_count=0)
-    scope_sql = (
-        (
-            "("
-            + " OR ".join("(s.project_id = ? AND s.agent_id = ?)" for _ in normalized_scopes)
-            + ")"
+    scope_sql = "1"
+    scope_params: list[Any] = []
+    if len(normalized_scopes) == 1:
+        scope_sql = "s.project_id = ? AND s.agent_id = ?"
+        scope_params.extend(normalized_scopes[0])
+    elif normalized_scopes:
+        # Bind one set instead of an OR per Agent (SQLite's expression depth is
+        # bounded). Unary + keeps the page on the global activity or pin index.
+        scope_sql = (
+            "(+s.project_id, +s.agent_id) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))"
         )
-        if scopes is not None
-        else "1"
-    )
-    scope_params: list[Any] = [value for scope in normalized_scopes for value in scope]
+        scope_params.append(json.dumps(normalized_scopes))
     visibility_sql, visibility_params = _store_values._session_list_visibility_sql(
         include_subagents=filters.include_subagents,
         include_memory_reflections=filters.include_memory_reflections,
@@ -572,19 +574,19 @@ def list_summaries_page(
     if required_address is not None:
         required_scope = _store_values._scope(required_address)
         if scopes is None or (required_scope[0], required_scope[1]) in normalized_scopes:
+            # Count a selected Session once even if it is hidden from both lists.
+            counted_sql = visibility_sql
+            if filters.split_pinned:
+                counted_sql = f"({visibility_sql}) OR ({_pinned_sql()})"
             required_row = connection.execute(
                 f"SELECT {_store_values._SESSION_LIST_COLUMNS}, "
-                f"CASE WHEN {visibility_sql} THEN 1 ELSE 0 END AS list_visible "
+                f"CASE WHEN {live_scope_sql} AND ({counted_sql}) THEN 1 ELSE 0 END AS counted "
                 f"{_LIST_FROM} WHERE s.state = 'live' AND s.project_id = ? "
                 "AND s.agent_id = ? AND s.session_id = ?",
-                (*visibility_params, *required_scope),
+                (*scope_params, *visibility_params, *required_scope),
             ).fetchone()
-    if (
-        required_row is not None
-        and not bool(required_row["list_visible"])
-        and not (filters.split_pinned and required_row["pinned_at"] is not None)
-    ):
-        total += 1
+            if required_row is not None and not required_row["counted"]:
+                total += 1
     listed_rows = [*rows, *pinned_rows, *([] if required_row is None else [required_row])]
     changes = change_totals(connection, [int(row["session_key"]) for row in listed_rows])
     return lambda: _summaries_page(
@@ -595,6 +597,10 @@ def list_summaries_page(
 def _unpinned_sql(filters: SessionListFilters) -> str:
     """Return the predicate suffix that leaves a split list's pinned Sessions out of its pages."""
     return " AND s.pinned_at IS NULL" if filters.split_pinned else ""
+
+
+def _pinned_sql() -> str:
+    return f"s.pinned_at IS NOT NULL AND {_store_values._session_list_listable_sql()}"
 
 
 def _pinned_rows(
@@ -609,9 +615,7 @@ def _pinned_rows(
     The list's filters do not apply: a pin keeps a Session in view whatever kind
     it is. Only the first page carries the rows.
     """
-    where = (
-        f"{base_where} AND s.pinned_at IS NOT NULL AND {_store_values._session_list_listable_sql()}"
-    )
+    where = f"{base_where} AND {_pinned_sql()}"
     total = int(
         connection.execute(
             f"SELECT COUNT(*) FROM sessions AS s WHERE {where}", base_params
@@ -756,8 +760,7 @@ def list_project_groups(
         pinned_rows = _grouped_page_rows(
             connection,
             group_sql,
-            f"{listed_sql} AND s.pinned_at IS NOT NULL "
-            f"AND {_store_values._session_list_listable_sql()}",
+            f"{listed_sql} AND {_pinned_sql()}",
             (projects_param, excluded_param),
             order_column="pinned_at",
             limit=_PINNED_READ_LIMIT,
