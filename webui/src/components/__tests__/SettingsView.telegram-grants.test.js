@@ -45,8 +45,9 @@ function grantUpdates() {
     .map(([, params]) => params);
 }
 
-function makeTelegramBackend() {
+function makeTelegramBackend(channelStatuses = {}) {
   const backend = createSettingsRpcMock({
+    channelStatuses,
     channels: [
       channelConfig('test-bot', {
         allowed_chat_ids: [FIRST_CHAT, SECOND_CHAT],
@@ -255,6 +256,94 @@ describe('SettingsView Telegram grants', () => {
     });
     expect(createCall[1]).not.toHaveProperty('telegram_grants_basis');
   });
+
+  it.each([
+    { when: 'before', concurrent: null },
+    { when: 'after', concurrent: null },
+    { when: 'before', concurrent: { token_env_var: 'OTHER_BOT' } },
+    { when: 'before', concurrent: { allowed_chat_ids: [SECOND_CHAT] } },
+  ])(
+    'checks a grant drafted $when allowing a blocked chat (concurrent edit: $concurrent)',
+    async ({ when, concurrent }) => {
+      const backend = makeTelegramBackend({
+        'test-bot': {
+          denied_chats: [
+            {
+              chat_id: NEW_CHAT,
+              kind: 'direct',
+              display_name: 'Guest',
+              count: 1,
+            },
+          ],
+        },
+      });
+      const refresh = Promise.withResolvers();
+      let reads = 0;
+      const onToast = vi.fn();
+      await openSettings(
+        async (method, params) => {
+          if (method === 'channel.list' && ++reads === 2) await refresh.promise;
+          return backend(method, params);
+        },
+        { onToast },
+      );
+      openBot();
+      chooseAgent();
+      if (when !== 'after') confirmAgent();
+      if (concurrent) {
+        await backend('channel.update', { id: 'test-bot', ...concurrent });
+      }
+      buttonByAriaLabel(`Allow chat ${NEW_CHAT}`).click();
+      if (concurrent) {
+        refresh.resolve();
+        await waitForCondition(
+          () =>
+            reads === 2 && !buttonByAriaLabel('Edit channel test-bot').disabled,
+        );
+        expect(onToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: t('settings.channels.telegram.grants.conflict'),
+            variant: 'error',
+          }),
+        );
+        expect(grantCheckbox(FIRST_CHAT)).toBeUndefined();
+        expect(buttonByText('Save')).toBeUndefined();
+        const { channels } = await backend('channel.list');
+        expect(channels.find(({ id }) => id === 'test-bot')).toMatchObject({
+          allowed_chat_ids: concurrent.allowed_chat_ids ?? [
+            FIRST_CHAT,
+            SECOND_CHAT,
+          ],
+          telegram_grants: {},
+        });
+        return;
+      }
+      try {
+        await waitForCondition(() => reads === 2);
+        if (when === 'after') {
+          // A pending selection used the old list. Re-select against the saved one.
+          expect(grantCheckbox(FIRST_CHAT)).toBeUndefined();
+          addAgent();
+        }
+        expect(grantCheckbox(NEW_CHAT).getAttribute('aria-checked')).toBe(
+          when === 'after' ? 'true' : 'false',
+        );
+      } finally {
+        refresh.resolve();
+      }
+      await saveEdit(2);
+      expect(grantUpdates()[1]).toEqual({
+        id: 'test-bot',
+        telegram_grants: {
+          'assistant-work':
+            when === 'after'
+              ? [FIRST_CHAT, SECOND_CHAT, NEW_CHAT]
+              : [FIRST_CHAT, SECOND_CHAT],
+        },
+        telegram_grants_basis: 'b'.repeat(64),
+      });
+    },
+  );
 
   it('rejects a stale grant using the basis the operator saw and reloads without replaying it', async () => {
     const backend = makeTelegramBackend();

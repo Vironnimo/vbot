@@ -197,6 +197,7 @@ def test_an_old_telegram_send_never_falls_back_to_another_channel(
             channel_id="tg-granted",
             platform="telegram",
             agent_id="agent-2",
+            allowed_chat_ids=["-1001"],
             telegram_grants={"agent-1": ["-1001"]},
         ),
     )
@@ -206,6 +207,14 @@ def test_an_old_telegram_send_never_falls_back_to_another_channel(
     assert "telegram Tool" in message
     assert "sl-main" not in message
     assert tool.sent() == []
+
+    if not destination:
+        # A grant alone still makes an implicit Slack send ambiguous.
+        tool.service.list_channels.return_value[1].enabled = False
+        refused(tool.call({"message": "Hi"}))
+        assert tool.sent() == []
+        delivered(tool.call({"channel_id": "sl-main", "message": "Hi"}))
+        assert tool.sent() == [("sl-main", "Hi", "111", options())]
 
 
 @pytest.mark.parametrize("platform", ["email", "telegram"])

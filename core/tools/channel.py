@@ -80,8 +80,8 @@ CHANNEL_SEND_TOOL_PARAMETERS: JsonObject = {
             "minLength": 1,
             "description": (
                 "Channel id. Omit if you have one enabled Channel for this Tool, no enabled "
-                "Telegram Channel assigned to you, and this conversation is outside Telegram "
-                "and email."
+                "Telegram Channel (including shared ones), and this conversation is outside "
+                "Telegram and email."
             ),
         },
         "message": {

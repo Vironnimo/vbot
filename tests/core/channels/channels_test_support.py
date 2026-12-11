@@ -202,6 +202,15 @@ class DelayedStopAdapter(ChannelAdapter):
         raise NotImplementedError
 
 
+def saved_run_button_ids(service: ChannelService, channel_id: str) -> list[str]:
+    with service.database.read() as connection:
+        rows = connection.execute(
+            "SELECT binding_id FROM channel_run_buttons WHERE channel_id = ?",
+            (channel_id,),
+        ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
 async def wait_until(predicate: Callable[[], bool], timeout: float = 1.0) -> None:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout

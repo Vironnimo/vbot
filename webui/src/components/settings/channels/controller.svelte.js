@@ -97,7 +97,7 @@ export function createChannelsSettings(context) {
 
   let channelBaseline = $state('');
   let mailboxGrantBasis = $state(null);
-  let telegramGrantsBasis = null;
+  let telegramGrantsBasis = $state(null);
   let telegramGrantsEdit = null;
   // Capture the basis at opt-in. A list refresh may update the saved
   // configuration while the unsaved grant is still in the form.
@@ -729,10 +729,14 @@ export function createChannelsSettings(context) {
     }
   }
 
-  async function reloadAfterTelegramGrantsConflict() {
-    channelFormValues.telegram_grants =
-      JSON.parse(channelBaseline).telegram_grants;
-    telegramGrantsEdit = null;
+  async function reloadAfterTelegramGrantsConflict(
+    channelId = channelFormValues.id,
+  ) {
+    if (isEditingChannel({ id: channelId })) {
+      channelFormValues.telegram_grants =
+        JSON.parse(channelBaseline).telegram_grants;
+      telegramGrantsEdit = null;
+    }
     context.onError(t('settings.channels.telegram.grants.conflict'));
     await loadChannelsPanel();
     return false;
@@ -766,12 +770,35 @@ export function createChannelsSettings(context) {
         allowedChatIds.push(chatId);
       }
 
-      await updateChannel({
+      const payload = {
         id: channel.id,
         allowed_chat_ids: allowedChatIds,
-      });
+      };
+      if (channel.platform === 'telegram') {
+        // Check the whole displayed allowlist under the server's write lock.
+        // Send only the saved grants, never the open form's draft.
+        payload.telegram_grants = channel.telegram_grants ?? {};
+        payload.telegram_grants_basis = channel.telegram_grants_basis;
+      }
+      const saved = await updateChannel(payload);
+      // Carry a draft across our own allowlist addition only. Another
+      // change to the bot or its grants still requires a fresh review.
+      if (
+        isEditingChannel(channel) &&
+        channel.telegram_grants_basis &&
+        telegramGrantsEdit?.basis === channel.telegram_grants_basis &&
+        saved.telegram_grants_basis &&
+        saved.agent_id === channel.agent_id &&
+        saved.token_env_var === channel.token_env_var &&
+        JSON.stringify(saved.allowed_chat_ids) ===
+          JSON.stringify(allowedChatIds) &&
+        JSON.stringify(saved.telegram_grants ?? {}) ===
+          JSON.stringify(channel.telegram_grants ?? {})
+      ) {
+        telegramGrantsEdit = { basis: saved.telegram_grants_basis };
+      }
       const draftIds = channelFormValues.allowed_chat_ids;
-      rebaseChannelForm({ ...channel, allowed_chat_ids: allowedChatIds });
+      rebaseChannelForm(saved);
       // A list the user is still editing keeps their text and gains the chat.
       if (
         isEditingChannel(channel) &&
@@ -871,6 +898,10 @@ export function createChannelsSettings(context) {
       await action();
       await loadChannelsPanel();
     } catch (error) {
+      if (error?.code === 'channel_telegram_grants_conflict') {
+        await reloadAfterTelegramGrantsConflict(channelId);
+        return;
+      }
       context.onError(`${t('settings.saveError')} ${error.message}`);
     } finally {
       channelActionChannelId = '';
@@ -901,6 +932,9 @@ export function createChannelsSettings(context) {
     },
     get mailboxGrantAvailable() {
       return mailboxGrantBasis !== null;
+    },
+    get telegramGrantsBasis() {
+      return telegramGrantsBasis;
     },
     get channelActionChannelId() {
       return channelActionChannelId;

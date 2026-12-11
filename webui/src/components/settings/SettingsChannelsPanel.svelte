@@ -266,7 +266,7 @@
                 channelSmtpSecurityOptions={channels.channelSmtpSecurityOptions}
                 mailboxGrantAvailable={channels.mailboxGrantAvailable}
                 telegramGrantsAvailable={channel.platform === 'telegram'}
-                telegramGrantsBasis={channel.telegram_grants_basis}
+                telegramGrantsBasis={channels.telegramGrantsBasis}
                 setChannelFormField={channels.setChannelFormField}
               />
             </form>

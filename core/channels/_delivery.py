@@ -259,6 +259,10 @@ async def telegram_action(
             raise ChannelConfigError("The Telegram connection changed. Check the Channel first.")
         started = True
         receipt = await adapter.perform(replace(action, buttons=buttons), on_confirmed=record)
+        if saved and receipt.buttons_unsent:
+            await _discard_unsent_binding(service, channel_id, saved[0])
+        if receipt.error is not None and not receipt.message_ids:
+            raise receipt.error
         return replace(receipt, bot_id=bot_id)
     except BaseException as error:
         if saved and (
@@ -528,14 +532,14 @@ async def record_outbound_note(
     telegram_bot_id: int | None = None,
     telegram_basis: str | None = None,
 ) -> bool:
-    """Add *note* to the Session that mirrors one chat, creating that Session.
+    """Add *note* to the Session that mirrors one chat.
 
-    Returns False without writing when that Session is *skip_session_id*, the
-    Session the sent message came from.
+    Only the main Agent's sends establish a conversation and its reply target.
     """
     normalized_id = _normalize_channel_id(channel_id)
     _check_chat_target(platform_target, thread_id)
     adapter: ChannelAdapter
+    route: RouteFacts | None = None
     if expected_platform == "telegram" and telegram_bot_id is not None and expected_agent_id:
         bot = _telegram_adapter(
             service,
@@ -547,9 +551,17 @@ async def record_outbound_note(
         if bot.bot_id != telegram_bot_id:
             return False
         adapter = bot
+        engine = service._connections.active_engine(normalized_id)
+        if expected_agent_id != engine.config.agent_id:
+            route = await engine.existing_channel_route(
+                bot._conversation_facts_for_target(platform_target)
+            )
+            if route is None:
+                return False
     else:
         adapter = _delivery_adapter(service, normalized_id, expected_agent_id, expected_platform)
-    route = await outbound_route(adapter, platform_target, thread_id=thread_id)
+    if route is None:
+        route = await outbound_route(adapter, platform_target, thread_id=thread_id)
     if route.session_id == skip_session_id and expected_agent_id in (None, route.agent_id):
         return False
     chat_sessions = service._chat_sessions
@@ -557,12 +569,20 @@ async def record_outbound_note(
     # The lock serializes the note against an open Tool cycle of that Session.
     # It is task-reentrant, so a Run may write a note into its own Session.
     async with chat_sessions.write_lock(target):
+        session = None
+        if route.generation_id is not None:
+            session, _ = await chat_sessions.get_input_target_async(
+                target, expected_generation_id=route.generation_id
+            )
         if (
             telegram_bot_id is not None
             and service._connections.active_adapter(normalized_id) is not adapter
         ):
             return False
-        await chat_sessions.run_async(_append_note, chat_sessions, target, note)
+        if session is not None:
+            await session.add_note_async(note)
+        else:
+            await chat_sessions.run_async(_append_note, chat_sessions, target, note)
     return True
 
 

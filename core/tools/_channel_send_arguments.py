@@ -313,13 +313,24 @@ def stand_in_message_refusal(
 ) -> str | None:
     """The refusal for a message that is a stand-in such as ``<text to send>``, else None.
 
-    ``call`` is the canonical call with its Channel and chat resolved, so the
-    files-only alternative reaches the same chat. A stand-in is never sent.
+    Keep the destination and delivery options when suggesting a files-only send.
     """
     field = "text" if tool_name == "telegram" else "message"
     message = call.get(field)
     if not isinstance(message, str) or not _TEMPLATE.match(message):
         return None
+    if tool_name == "telegram":
+        reason = f'text "{message.strip()}" is a stand-in. Replace it with the actual text.'
+        if call.get("file_paths") and not call.get("buttons"):
+            # The channel_send renderer omits Telegram-only options such as
+            # silent and reply_to_message_id. Keep the whole normalized call.
+            files_only = dict(call)
+            del files_only["text"]
+            if "caption" not in files_only:
+                files_only.pop("parse_mode", None)
+            payload = json.dumps(files_only, ensure_ascii=False, separators=(",", ":"))
+            reason += f" To send without text, call telegram with {payload}"
+        return reason
     prefix = f"{tool_name} was not run: "
     text = f'{field} "{message.strip()}" is a stand-in, so nothing was sent.'
     if call.get("file_paths"):

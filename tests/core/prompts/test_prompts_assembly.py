@@ -337,6 +337,12 @@ def test_channels_block_renders_only_with_an_enabled_channel_of_this_agent(
     enabled = _channel("enabled-fixture-channel")
     with_channel = prompt(StubChannels([enabled]))
     assert "- enabled-fixture-channel: telegram" in with_channel.splitlines()
+    shared = replace(enabled, agent_id="owner", telegram_grants={agent.id: ["111"]})
+    assert prompt(StubChannels([shared])) == with_channel
+    assert prompt(StubChannels([replace(shared, enabled=False)])) == empty
+    # A same-named Project Agent has no Identity Agent grants.
+    manager = _manager(tmp_path, channels=StubChannels([shared]))
+    assert "enabled-fixture-channel" not in manager.build_system_prompt(_agent(""))
     # The catalog identifies Channels, not this Session's possible reply targets.
     for chat_ids in ([], ["222"], ["111", "222"]):
         assert prompt(StubChannels([replace(enabled, allowed_chat_ids=chat_ids)])) == with_channel

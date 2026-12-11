@@ -103,6 +103,7 @@ from core.tools.update_handoff import UpdateHandoffGrant, UpdateHandoffs, issue_
 from core.utils import himalaya_binary
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
+from core.utils.workers import settle_before_cancelling
 
 from ._shell_definition import (
     SHELL_DEFAULT_WAIT_SECONDS,
@@ -386,7 +387,15 @@ class ShellTool:
         if secret_uses or uses_cli or not confined:
             await _revalidate_preparation(context, confined)
         cli_grant = None
-        with contextlib.ExitStack() as grants:
+        async with contextlib.AsyncExitStack() as grants:
+            mailbox_files = contextlib.ExitStack()
+            if mailboxes:
+                # CLI grants cancel Tasks on the Event Loop. Release those
+                # first, then remove the files on the Tool pool, even if startup failed.
+                async def remove_mailbox_files() -> None:
+                    await settle_before_cancelling(run_tool_worker(mailbox_files.close))
+
+                grants.push_async_callback(remove_mailbox_files)
             handoff = None
             if target is None and (not confined or uses_cli):
                 handoff = issue_for_tool_context(self._update_handoffs, context)
@@ -411,7 +420,7 @@ class ShellTool:
                     cli_grant,
                     checked_environment,
                     ssh_output=ssh_output,
-                    grants=grants,
+                    mailbox_files=mailbox_files,
                     mailboxes=mailboxes,
                     binary_directory=binary_directory,
                     refresh_environment=context.approval_requested
@@ -421,7 +430,7 @@ class ShellTool:
             except _NotStartedError as failure:
                 return failure.result
             if handoff is not None or cli_grant is not None or mailboxes:
-                self._keep(self._release_when_finished(command_id, grants.pop_all().close))
+                self._keep(self._release_when_finished(command_id, grants.pop_all().aclose))
         if call.background:
             report = self._commands.to_background(command_id, deliver=True)
             result = await background_result(
@@ -613,7 +622,7 @@ class ShellTool:
         checked: _ShellPermissionEnvironment | None,
         *,
         ssh_output: _SshOutputAccess | None,
-        grants: contextlib.ExitStack,
+        mailbox_files: contextlib.ExitStack,
         mailboxes: tuple[ChannelConfig, ...],
         binary_directory: Path | None,
         refresh_environment: bool,
@@ -648,7 +657,7 @@ class ShellTool:
             if mailboxes:
                 try:
                     credentials.update(
-                        grants.enter_context(
+                        mailbox_files.enter_context(
                             himalaya.command_accounts(mailboxes, self._resolve_credential)
                         )
                     )
@@ -921,14 +930,16 @@ class ShellTool:
         if not task.cancelled() and task.exception() is not None:
             _LOGGER.warning("Shell background work failed", exc_info=task.exception())
 
-    async def _release_when_finished(self, command_id: str, release: Callable[[], None]) -> None:
+    async def _release_when_finished(
+        self, command_id: str, release: Callable[[], Awaitable[None]]
+    ) -> None:
         """Keep the grants live exactly while the command's processes run."""
         try:
             await self._commands.wait_finished(command_id)
         except CommandNotFoundError:
             pass
         finally:
-            release()
+            await release()
 
 
 def register_shell_tool(

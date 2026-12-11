@@ -339,7 +339,7 @@ def test_telegram_followup_keeps_the_topic_in_another_channels_session(
     tool = _TelegramDelivery(tmp_path / "workspace", sessions=sessions)
     tool.service.list_channels.return_value[0].allowed_chat_ids = ["-123"]
     listed = delivered(tool.call({"action": "list"}))["channels"][0]
-    assert (listed["chat_id"], listed["topic_id"]) == ("-123", "73")
+    assert (listed["chat_id"], listed["topic_id"]) == (-123, 73)
     sent = delivered(tool.call({"action": "send", "text": "Follow-up"}))
     assert (sent["chat_id"], sent["topic_id"]) == (-123, 73)
 
@@ -352,7 +352,8 @@ def test_current_message_is_scoped_to_its_bot_and_chat(tmp_path: Path) -> None:
     surface = _incoming()
     listed = delivered(tool.call({"action": "list"}, reply_surface=surface))
     first, other = listed["channels"]
-    assert (first["chat_id"], first["topic_id"], first["message_id"]) == ("-123", "73", 89)
+    assert first["chat_ids"] == [-123, 111]
+    assert (first["chat_id"], first["topic_id"], first["message_id"]) == (-123, 73, 89)
     assert "message_id" not in other
     # list shows every chat anyway, so a chat_id changes nothing.
     assert delivered(tool.call({"action": "list", "chat_id": -123}, reply_surface=surface)) == (
@@ -382,6 +383,15 @@ def test_current_message_is_scoped_to_its_bot_and_chat(tmp_path: Path) -> None:
     )
 
 
+def test_opaque_channel_ids_never_become_telegram_chat_numbers(tmp_path: Path) -> None:
+    tool = _TelegramDelivery(tmp_path / "workspace")
+    tool.service.list_channels.return_value[0].allowed_chat_ids = ["2_3"]
+    row = delivered(tool.call({"action": "list"}))["channels"][0]
+    assert row["chat_ids"] == [] and row["note"]
+    refused(tool.call({"action": "send", "text": "Hi"}))
+    tool.service.telegram_action.assert_not_awaited()
+
+
 def test_profile_and_execution_use_the_same_identity_and_chat_grants(tmp_path: Path) -> None:
     tool = _TelegramDelivery(tmp_path / "workspace")
     config = tool.service.list_channels.return_value[0]
@@ -403,7 +413,7 @@ def test_profile_and_execution_use_the_same_identity_and_chat_grants(tmp_path: P
     assert "topic_name" not in json.dumps(offered("guest"))
     assert delivered(
         tool.call({"action": "list"}, agent_id="guest", reply_surface=_incoming())
-    ) == {"channels": [{"channel_id": "tg-main", "role": "shared", "chat_ids": ["111"]}]}
+    ) == {"channels": [{"channel_id": "tg-main", "role": "shared", "chat_ids": [111]}]}
     for args in (
         {"action": "forward", "message_id": 4, "from_chat_id": -123},
         {"action": "pin", "message_id": 4},
@@ -443,6 +453,25 @@ def test_ambiguous_actions_have_no_effect(tmp_path: Path, args: dict[str, Any]) 
     refused(tool.call(args, reply_surface=_incoming()))
     tool.service.telegram_action.assert_not_awaited()
     tool.service.record_outbound_note.assert_not_awaited()
+
+
+def test_stand_in_text_suggests_only_the_same_telegram_delivery(tmp_path: Path) -> None:
+    tool = _TelegramDelivery(tmp_path / "workspace")
+    (tool.workspace / "report.pdf").write_bytes(b"%PDF-1.7\n")
+    send = {
+        "action": "send",
+        "chat_id": -123,
+        "topic_id": 73,
+        "file_paths": ["report.pdf"],
+        "silent": True,
+        "reply_to_message_id": 89,
+    }
+    reason = refused(tool.call({**send, "text": "<text to send>"}))
+    tool.service.telegram_action.assert_not_awaited()
+    suggestion, _ = json.JSONDecoder().raw_decode(reason[reason.index("{") :])
+    assert suggestion == send
+    delivered(tool.call(suggestion))
+    tool.service.telegram_action.assert_awaited_once()
 
 
 def test_quiz_and_partial_delivery_preserve_effects(tmp_path: Path) -> None:
