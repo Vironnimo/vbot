@@ -293,6 +293,7 @@ def test_project_from_dict_defaults_optional_fields() -> None:
         "updated_at": _TIMESTAMP,
     }
 
+    assert project_from_dict({**stored, "display_name": "   "}).display_name == "vbot"
     assert project_from_dict(stored).to_dict() == {
         **stored,
         "default_agent": "",
