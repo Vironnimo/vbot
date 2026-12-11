@@ -3,7 +3,6 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-from core.usage._cache_retention import CacheProbe
 from core.usage._request_usage import (
     MAX_REQUEST_TOKENS,
     bounded_usage_count,
@@ -15,6 +14,7 @@ from core.usage._request_usage import (
 )
 
 if TYPE_CHECKING:
+    from core.usage._cache_retention import CacheProbe
     from core.usage._chat_origin import (
         OWN_CHAT_ORIGINS,
         ChatOrigin,
@@ -28,6 +28,8 @@ def __getattr__(name: str) -> Any:
     """Request normalization also serves Providers while their accounting owner loads."""
     if name in {"UsagePage", "UsageRecord", "UsageRecorder", "usage_database_spec"}:
         module = "core.usage.usage"
+    elif name == "CacheProbe":
+        module = "core.usage._cache_retention"
     elif name in {
         "OWN_CHAT_ORIGINS",
         "ChatOrigin",
