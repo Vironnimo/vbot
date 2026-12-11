@@ -200,30 +200,33 @@ async def test_ssh_command_uses_only_the_bound_host_and_remote_directory(
     context = replace(shell.context(), ssh_directory=target)
     monkeypatch.setattr(shell, "context", lambda: context)
     monkeypatch.setenv("SERVER_ONLY", "do-not-export")
-    for ssh in (target, SshDirectory("devbox", "C:/remote", "windows")):
-        invalid = await dispatch_as_executor(
-            shell.registry,
-            dataclasses.replace(context, ssh_directory=ssh),
+    windows = replace(context, ssh_directory=SshDirectory("devbox", "C:/remote", "windows"))
+    for remote in (context, windows):
+        for malformed in (
             {"command": "build", "workdir": "project:local"},
-            [SHELL_TOOL_NAME],
-        )
-        assert invalid["error"]["message"].startswith(f"{ssh.shell_name} was not run:")
-        invalid = await dispatch_as_executor(
-            shell.registry,
-            dataclasses.replace(context, ssh_directory=ssh),
             {"command": "build", "workdir": "ssh://other/directory"},
-            [SHELL_TOOL_NAME],
+            {"command": "echo 'a\0b'"},
+        ):
+            invalid = await dispatch_as_executor(
+                shell.registry, remote, malformed, [SHELL_TOOL_NAME]
+            )
+            assert invalid["error"]["code"] == "invalid_arguments"
+            assert invalid["error"]["message"].startswith(
+                f"{remote.model_tool_name()} was not run:"
+            )
+    for workdir in ("subdir.", "subdir ", "subdir./child"):
+        invalid = await dispatch_as_executor(
+            shell.registry, windows, {"command": "build", "workdir": workdir}, [SHELL_TOOL_NAME]
         )
-        assert invalid["error"]["message"].startswith(f"{ssh.shell_name} was not run:")
-
+        assert invalid["error"]["code"] == "invalid_arguments"
     command = ["printf", "%s", "remote result!"]
     result = await shell.call(
-        {"command": command, "workdir": "subdir", "run_in_background": True}, tools=()
+        {"command": command, "workdir": " subdir ", "run_in_background": True}, tools=()
     )
     assert result["ok"], result
     assert "background_tasks" not in result["data"]["next"]
     assert shell.launcher.argv == [
-        target.shell_argv("printf %s 'remote result!'", cwd="/srv/remote/subdir")
+        target.shell_argv("printf %s 'remote result!'", cwd="/srv/remote/ subdir ")
     ]
     assert shell.launcher.cwds == [ssh_client_cwd()]
     assert "SERVER_ONLY" not in shell.launcher.envs[0]
@@ -625,7 +628,7 @@ async def test_agent_secrets_reach_only_the_command_environment(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["permissions", "workdir", "shell", "launch", "unicode"])
+@pytest.mark.parametrize("failure", ["permissions", "workdir", "shell", "launch", "unicode", "nul"])
 async def test_one_time_secrets_are_spent_only_after_shell_preparation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -675,17 +678,18 @@ async def test_one_time_secrets_are_spent_only_after_shell_preparation(
             raise shell_module.HostShellMissingError("test shell unavailable")
 
         monkeypatch.setattr(shell_module, "host_shell_start", missing)
-    async with started_shell(tmp_path, secrets=secrets) as shell:
+    async with started_shell(
+        tmp_path, secrets=secrets, credential_resolver=lambda _name: "prefix\0suffix"
+    ) as shell:
         if failure == "launch":
             shell.launcher.error = OSError(errno.EAGAIN, "test launch unavailable")
-        result = await shell.call(
-            {"command": "login", "env_keys": ["ONE_TIME"], "workdir": str(directory)}
-        )
+        keys = ["ONE_TIME", "API_TOKEN"] if failure == "nul" else ["ONE_TIME"]
+        result = await shell.call({"command": "login", "env_keys": keys, "workdir": str(directory)})
         assert resolved
         assert not shell.launcher.processes
         assert result["error"]["code"] == (
             "invalid_arguments"
-            if failure in ("permissions", "workdir", "unicode")
+            if failure in ("permissions", "workdir", "unicode", "nul")
             else "command_not_started"
         )
         if failure == "launch":
@@ -696,6 +700,8 @@ async def test_one_time_secrets_are_spent_only_after_shell_preparation(
         else:
             assert secrets.get(secret.id) == secret
         assert "one-time-test-value" not in str(result)
+        if failure == "nul":
+            assert "prefix" not in str(result) and "suffix" not in str(result)
 
 
 @windows_only
@@ -865,6 +871,7 @@ async def test_calls_refused_before_the_start_run_nothing(
     for malformed in (
         {"command": "ls", "is_background": 0.5},
         {"command": "echo '\ud800'"},
+        {"command": ["program", "a\0b", "last"]},
         {"command": "ls", "env": {"DATA": "\udfff", "EMPTY": ""}},
         {"command": "ls", "env": {"\ud800": "value"}},
     ):
@@ -1109,20 +1116,27 @@ async def test_command_over_the_running_command_limit_says_how_to_make_room(
 
 
 @pytest.mark.asyncio
-async def test_project_workdir_runs_in_the_project_directory(tmp_path: Path) -> None:
+async def test_workdir_runs_in_the_named_directory_or_project(tmp_path: Path) -> None:
     directory = tmp_path / "repository"
     directory.mkdir()
+    literal = tmp_path / " repository"
+    literal.mkdir()
     gone = tmp_path / "gone"
     async with started_shell(
         tmp_path, projects=FakeProjects({"vbot": directory, "moved": gone})
     ) as shell:
-        call = shell.call({"command": "ls", "workdir": "project:vbot"})
-        (await shell.started()).exit(0)
-        assert data(await shell.returned(call))["status"] == "exited"
+        for count, workdir in enumerate(("project:vbot", literal.name), start=1):
+            call = shell.call({"command": "ls", "workdir": workdir})
+            (await shell.started(count)).exit(0)
+            assert data(await shell.returned(call))["status"] == "exited"
         unknown = await shell.call({"command": "ls", "workdir": "project:other"})
         missing = await shell.call({"command": "ls", "workdir": "project:moved"})
+        if sys.platform == "win32":
+            for name in ("repository.", "repository "):
+                refused = await shell.call({"command": "ls", "workdir": name})
+                assert refused["error"]["code"] == "invalid_arguments"
 
-    assert shell.launcher.cwds == [directory.resolve()]
+    assert shell.launcher.cwds == [directory.resolve(), literal.resolve()]
     assert unknown["error"]["code"] == "invalid_arguments"
     assert "project:other" in unknown["error"]["message"]
     assert missing["error"]["code"] == "invalid_arguments"

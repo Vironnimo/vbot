@@ -286,7 +286,7 @@ def _render_matches(
     shown_numbers: list[int] = []
     shown_bytes = 0
     last_shown = 0
-    resume_at: int | None = None
+    resume_at: int | str | None = None
     matches = 0
     before: deque[tuple[int, str]] = deque(maxlen=context)
     after = 0
@@ -297,6 +297,7 @@ def _render_matches(
             return
         character = position.character if number == position.line else 1
         text = text[character - 1 :]
+        continuation = None
         if len(text) > _MATCH_LINE_CHARACTERS:
             continuation = f"{number}:{character + _MATCH_LINE_CHARACTERS}"
             text = (
@@ -318,6 +319,9 @@ def _render_matches(
         shown_numbers.append(number)
         shown_bytes += size
         last_shown = number
+        # Keep counting matches, but stop displaying them at the first missing
+        # character so following next_offset cannot skip or repeat text.
+        resume_at = continuation
 
     context_start = position.line - context
     deadline = time.monotonic() + _SEARCH_SECONDS
@@ -379,7 +383,7 @@ def _render_matches(
             + header
             + "".join(shown)
         )
-        if resume_at is not None:
+        if isinstance(resume_at, int):
             output += (
                 f"[Output stopped before line {resume_at}. Use offset={resume_at} to continue.]"
             )

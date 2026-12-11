@@ -447,10 +447,9 @@ def make_read_handler(
 
         media_type = sniff_media_type(probe, resolved.name)
         kind = detect_extractable_document(resolved.name, media_type)
-        if (
-            filtering
-            and kind is None
-            and (media_type.startswith(("image/", "audio/", "video/")) or _looks_binary(probe))
+        if filtering and (
+            media_type.startswith(("image/", "audio/", "video/"))
+            or (kind is None and _looks_binary(probe))
         ):
             return tool_failure(
                 "invalid_arguments",

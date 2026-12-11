@@ -635,13 +635,11 @@ class ShellTool:
                 except OSError as error:
                     raise _ssh_preparation_failure(target, error) from error
                 except ValueError as error:
-                    problem = (
-                        "SSH commands cannot contain a NUL character. Remove it from command."
-                        if "\0" in call.command
-                        else f"vBot could not prepare the command for {target.host}. "
-                        "Check the command and pass a valid remote workdir."
-                    )
-                    raise _cannot_start(problem, tool_name=target.shell_name) from error
+                    raise _cannot_start(
+                        f"vBot could not prepare the command for {target.host}. "
+                        "Check the command and pass a valid remote workdir.",
+                        tool_name=target.shell_name,
+                    ) from error
             credentials = {
                 name: self._resolve_credential(name)
                 for name in call.credential_names
@@ -660,6 +658,11 @@ class ShellTool:
                         tool_name=shell_name,
                     ) from error
             for name, value in (credentials | secret_environment).items():
+                if "\0" in value:
+                    raise ToolContractError(
+                        f"{shell_name} was not run: the value supplied for {name} contains "
+                        "a NUL character. Ask the user to correct its source."
+                    )
                 if replace_lone_surrogates(value) is not value:
                     raise ToolContractError(
                         f"{shell_name} was not run: the value supplied for {name} contains "

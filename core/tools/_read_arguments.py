@@ -18,6 +18,7 @@ from collections.abc import Callable
 from functools import cache
 from typing import Any, TypeGuard
 
+from core.tools._argument_repair import same_json_value
 from core.tools._swarm_references import board_post_call
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments, spelling
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
@@ -108,6 +109,10 @@ _FIELD_ALIASES = SpellingAliases(
         "ignore_case": ("i", "case_insensitive", "ignorecase", "insensitive", "nocase"),
         "context": ("context_lines", "surrounding_lines"),
     }
+)
+
+_RANGE_ALIASES = SpellingAliases(
+    {"offset": ("start", "from", "first"), "end_line": ("end", "to", "last")}
 )
 
 # Fields for multi-file searches cannot be applied to a read.
@@ -305,7 +310,7 @@ def _translate_line_window(arguments: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("should_read_entire_file must be true or false.")
     if entire:
         # A whole-file read ignores line bounds, as in the harness that sends it.
-        for field in ("offset", "limit", "lines", "end_line", "tail"):
+        for field in ("offset", "character", "limit", "lines", "end_line", "tail"):
             result.pop(field, None)
 
     offset = result.get("offset")
@@ -318,7 +323,7 @@ def _translate_line_window(arguments: dict[str, Any]) -> dict[str, Any]:
                     "characters count from 1."
                 )
             result["offset"] = int(position[1])
-            if int(position[2]) > 1:
+            if int(position[2]) > 1 or "character" in result:
                 _set(result, "character", int(position[2]), ("offset", offset))
         elif _RANGE.fullmatch(offset):
             _set(result, "lines", offset, ("offset", offset))
@@ -334,6 +339,10 @@ def _translate_line_window(arguments: dict[str, Any]) -> dict[str, Any]:
     tail = _line_number(result.pop("tail", None), "tail")
     offset = result.get("offset")
     limit = result.get("limit")
+    if any(key in result and not _is_int(result[key]) for key in ("offset", "limit")):
+        # Leave invalid values for contract validation. Deriving a window from
+        # a range, end or tail must not overwrite an explicit bad instruction.
+        return result
     given_offset = offset if _is_int(offset) and offset != 0 else None
 
     if window is not None:
@@ -397,10 +406,12 @@ def _line_range(value: Any) -> tuple[int, int | None]:
         )
     bounds: list[Any]
     if isinstance(value, dict):
-        bounds = [
-            _first_value(value, ("start", "from", "first")),
-            _first_value(value, ("end", "to", "last")),
-        ]
+        fields = normalize_call_arguments(_repair_contract(), value, field_aliases=_RANGE_ALIASES)
+        bounds = (
+            [fields.get("offset"), fields.get("end_line")]
+            if fields and fields.keys() <= {"offset", "end_line"}
+            else []
+        )
     elif isinstance(value, list):
         bounds = list(value)
     elif isinstance(value, str) and (match := _RANGE.fullmatch(value)):
@@ -434,13 +445,6 @@ def _is_range(value: Any) -> bool:
     )
 
 
-def _first_value(value: dict[str, Any], keys: tuple[str, ...]) -> Any:
-    for key in keys:
-        if key in value:
-            return value[key]
-    return None
-
-
 def _line_number(value: Any, field: str, *, required: bool = True) -> int | None:
     if value is None:
         return None
@@ -458,7 +462,7 @@ def _is_int(value: Any) -> TypeGuard[int]:
 
 
 def _set(result: dict[str, Any], field: str, value: Any, source: tuple[str, Any]) -> None:
-    if field in result and result[field] != value:
+    if field in result and not same_json_value(result[field], value):
         raise ToolContractError.conflicting_values(
             field, (field, result[field]), source, tool_name=READ_TOOL_NAME
         )

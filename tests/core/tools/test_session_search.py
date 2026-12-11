@@ -94,6 +94,15 @@ async def test_other_agent_same_session_id_remains_searchable(tmp_path: Path) ->
     sessions.create("reviewer", session_id="other-past").append(ChatMessage.user("needle"))
     other_target = await search(tmp_path, {"query": "needle", "session_id": "other-past"}, backend)
     assert "reviewer" in failure(other_target, "session_unavailable")["message"]
+    # A corrected call can select the other Agent's Session with this id, never our own.
+    wrong_agent = await search(
+        tmp_path,
+        {"query": "needle", "agent_id": "third", "session_id": "current-session"},
+        backend,
+        agents={**agents, "third": "Third"},
+    )
+    correction = failure(wrong_agent, "session_unavailable")["message"]
+    assert "reviewer" in correction and "coder" not in correction
     # A searchable exact id of another Agent takes precedence over an omission placeholder.
     delegated = sessions.create("reviewer", session_id="none")
     delegated.append(ChatMessage.user("needle"))
@@ -159,6 +168,27 @@ async def test_agent_id_takes_an_agent_name_and_refuses_one_nothing_matches(
             )
         )
         assert [item["session_id"] for item in scoped["items"]] == ["project-past"]
+
+
+async def test_exact_agent_ids_win_over_case_variants_in_both_sources(tmp_path: Path) -> None:
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
+    sessions.create("Other", session_id="past").append(ChatMessage.user("needle"))
+    backend = CanonicalSessionRecallBackend(sessions)
+    agents = {"other": "Reviewer"}
+
+    async def lookup(agent_id: str) -> JsonObject:
+        return await search(
+            tmp_path, {"query": "needle", "agent_id": agent_id}, backend, agents=agents
+        )
+
+    # The roster's exact id has no Session yet. A similar owner cannot supply its history.
+    empty = success(await lookup("other"))
+    assert empty["agent_id"] == "other" and empty["items"] == []
+    sessions.create("other", session_id="second").append(ChatMessage.user("needle"))
+    assert [item["session_id"] for item in success(await lookup("Other"))["items"]] == ["past"]
+    assert [item["session_id"] for item in success(await lookup("other"))["items"]] == ["second"]
+    choices = failure(await lookup("OTHER"), "unknown_agent")["message"]
+    assert "Other" in choices and "other" in choices
 
 
 async def test_a_restricted_session_searches_only_its_own_agent(tmp_path: Path) -> None:
@@ -324,6 +354,7 @@ async def test_explicit_session_removed_during_search_is_unavailable(tmp_path: P
         {"query": "needle", "period": "2026-07-01", "since": "2026-07-02"},
         {"query": "needle", "period": "2026-07-unknown/2026-07-01"},
         {"query": "needle", "period": "2026-07-01Z/2026-07-02"},
+        {"query": "needle", "period": "0001-01-01T00:00+02:00/"},
         {"query": "needle", "roles": ["user"]},
         {"query": "needle", "source": "user"},
         {"query": "needle", "include_tool_results": True},

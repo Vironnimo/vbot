@@ -492,19 +492,31 @@ async def test_limit_above_ten_is_capped_with_a_note(tmp_path: Path) -> None:
             "2026-07-01T09:00/2026-07-02",
             datetime(2026, 7, 1, 7, 0, tzinfo=UTC),
             datetime(2026, 7, 2, 21, 59, 59, 999999, tzinfo=UTC),
-            "2026-07-01T09:00:00+02:00/2026-07-02T23:59:59+02:00 (Europe/Berlin)",
+            "2026-07-01T09:00:00+02:00/2026-07-02T23:59:59.999999+02:00 (Europe/Berlin)",
         ),
         (
             "2026-01-15",
             datetime(2026, 1, 14, 23, 0, tzinfo=UTC),
             datetime(2026, 1, 15, 22, 59, 59, 999999, tzinfo=UTC),
-            "2026-01-15T00:00:00+01:00/2026-01-15T23:59:59+01:00 (Europe/Berlin)",
+            "2026-01-15T00:00:00+01:00/2026-01-15T23:59:59.999999+01:00 (Europe/Berlin)",
         ),
         (
             "2026-02",
             datetime(2026, 1, 31, 23, 0, tzinfo=UTC),
             datetime(2026, 2, 28, 22, 59, 59, 999999, tzinfo=UTC),
-            "2026-02-01T00:00:00+01:00/2026-02-28T23:59:59+01:00 (Europe/Berlin)",
+            "2026-02-01T00:00:00+01:00/2026-02-28T23:59:59.999999+01:00 (Europe/Berlin)",
+        ),
+        (
+            "20260329",
+            datetime(2026, 3, 28, 23, 0, tzinfo=UTC),
+            datetime(2026, 3, 29, 21, 59, 59, 999999, tzinfo=UTC),
+            "2026-03-29T00:00:00+01:00/2026-03-29T23:59:59.999999+02:00 (Europe/Berlin)",
+        ),
+        (
+            "2026-10-25T02:25:00.001+02:00/2026-10-25T02:25+01:00",
+            datetime(2026, 10, 25, 0, 25, 0, 1000, tzinfo=UTC),
+            datetime(2026, 10, 25, 1, 25, tzinfo=UTC),
+            "2026-10-25T02:25:00.001000+02:00/2026-10-25T02:25:00+01:00",
         ),
         (
             "2026-07-05/",
@@ -535,7 +547,7 @@ async def test_period_without_a_timezone_setting_reads_utc(tmp_path: Path) -> No
     data, request = await _search_recorded(tmp_path, {"query": "needle", "period": "2026-07-01"})
 
     assert request.since == datetime(2026, 7, 1, tzinfo=UTC)
-    assert data["period"] == "2026-07-01T00:00:00+00:00/2026-07-01T23:59:59+00:00 (UTC)"
+    assert data["period"] == "2026-07-01T00:00:00+00:00/2026-07-01T23:59:59.999999+00:00 (UTC)"
 
     # A start expressed both in UTC and in local time is one range.
     _, local = await _search_recorded(
@@ -544,6 +556,30 @@ async def test_period_without_a_timezone_setting_reads_utc(tmp_path: Path) -> No
         timezone="Europe/Berlin",
     )
     assert local.since == request.since
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "zone"),
+    [
+        ("2026-03-29T02:25", "Europe/Berlin"),
+        ("2026-10-25T02:25", "Europe/Berlin"),
+        ("2011-12-30", "Pacific/Apia"),
+    ],
+)
+async def test_period_refuses_skipped_or_repeated_local_times_before_search(
+    tmp_path: Path, endpoint: str, zone: str
+) -> None:
+    backend = _RecordingBackend()
+    result = await search(
+        tmp_path,
+        {"query": "needle", "period": f"{endpoint}/"},
+        backend,
+        sessions=ChatSessionManager(tmp_path),
+        timezone=zone,
+    )
+    assert result["error"]["code"] == "invalid_arguments"
+    assert endpoint in result["error"]["message"]
+    assert not backend.requests
 
 
 async def test_search_without_period_states_none(tmp_path: Path) -> None:

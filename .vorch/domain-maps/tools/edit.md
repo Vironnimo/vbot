@@ -116,10 +116,10 @@ Every explicit edit target is preflighted together before any file change.
   edit, the later ones match precisely only (no `copy_match`): the text they
   expect can be text the failed edit would have written, so an edit that
   depends on a failed one fails to match instead of a guess. When no edit
-  applies, or the applied ones leave the file as it was, nothing is written and
-  the call fails. Problems of the whole call still write nothing: a missing or
-  unreadable file, not a regular file, binary or not UTF-8 text, a creation with a NUL
-  character, the write guard, a file changed during the call. Replay of the 432
+  applies, or the applied ones leave the file as it was, nothing is written.
+  Such a call fails only if an edit failed. The write also requires a regular,
+  readable UTF-8 text file for replacements, no NUL in a creation, a satisfied
+  write guard and an unchanged target until the write. Replay of the 432
   live `edit` calls since 2026-10-04 (2026-10-12): 9 of the 11 replayable
   multi-edit calls refused for `text_not_found` now apply in part (the other 2
   had every edit fail), and so do 5 recorded successes that the later
@@ -286,10 +286,11 @@ Every explicit edit target is preflighted together before any file change.
   error opens with `Neither edit was applied; no file was changed.` (`None of the
   N edits were applied; ...`), lists every failed edit's report in input order
   (its code is the first one's) and closes with `Send both edits again, each
-  corrected or left out.` (`all N edits`) when every edit failed, or `Send all N
-  edits again with edit K corrected or left out.` when the edits that did not
-  fail left the file as it was. A
-  whole-call failure in a call with refused items lists them after its own
+  corrected or left out.` (`all N edits`) when every edit failed. If the rest
+  were no-ops, only the failed ones need another call. If other edits changed
+  text and then reversed each other, the closing asks for the whole batch with
+  the failed edits corrected or left out. A whole-call failure in a call
+  with refused items lists them after its own
   message. A `text_not_found` after an earlier failed edit of the call adds
   `After an earlier edit of this call failed, old_string must match the file
   exactly (up to whitespace).` (`_PRECISE_AFTER_FAILURE`). A match report for an
@@ -357,6 +358,8 @@ where every form a Model sends is accepted (relative and absolute paths).
 | `edits item K has no path, but the call names several files. Give each edit its own path.` | No first-item default can tell which file a pathless edit means in a multi-file batch. Refuse before effects instead of silently choosing the first file. |
 | `edits item K needs path as text, relative to the working directory or absolute.`; `edits item K gives path twice with different values; send one.` | An invalid or conflicting explicit target refuses the whole call, even if other items are complete. Target repairs cannot select one of several intended files. |
 | `Edit K of N (X): applied.` (`not applied`, `nothing to change`, `written but not confirmed`) | Multi-file items need their own indices and targets: net file reports alone cannot distinguish a failed item, a no-op and two applied edits whose effects cancel. An unconfirmed write is never reported as unapplied. |
+| `Edit 1 was written but not confirmed.` | When the single write completes but its readback fails, a refused item must not turn it into a claim that nothing changed. The readback error says what to check before retrying. |
+| `Edits 2 and 4 were not applied.` | Names items excluded from that write by argument or matching failures. They stay separate from the edits whose write could not be confirmed. |
 | `edits[].old_string`: `Text to replace. Without replace_all, it must match exactly one place.` | A repeated match is a common failed edit. "Match" includes accepted copies with whitespace differences. The `replace_all` condition lets the Agent use repeated text when it means to replace every match. |
 | `edits[].replace_all`: `Replace every occurrence. Omit to replace one.` | Weak Models fill every field; a filled `replace_all: true` changes text the Agent did not mean (F3). |
 | `path`, `edits[].new_string`: no text | The names say the role, both path forms are accepted, and `""` deleting is trained behavior (review 2026-10-10). |
@@ -368,7 +371,7 @@ where every form a Model sends is accepted (relative and absolute paths).
 | `Edit J of this call already replaced this old_string; merge the two edits into one.` | An item that reused the `old_string` of the item before it, which that item had replaced, got only `No similar text is in the file after edit 1` (Swarm, 2026-10-12), which does not say that the text was there before the call. Merging is the fix for both readings: the second change builds on the first, or the first was a draft of it. Now only when nothing was written. |
 | `Edit J of this call already replaced this old_string; to change that text again, use what edit J wrote as old_string.` | In a partial result edit J stays written, so merging would resend an edit whose `old_string` is gone; the next call can only build on what edit J wrote. |
 | Partial lead: `Edits 1, 2 and 4 were applied; edit 3 was not. Send only edit 3 again, corrected or left out.` (`edits 2 and 3 were not. Send only edits 2 and 3 again, each corrected or left out.`) | User decision 2026-10-12: a call applies every edit it can; results name the items by their numbers in input order (`vbot-agent-tools` -> Results). `Send only` keeps the Agent from resending the applied edits, whose `old_string` is gone or whose insertion would repeat; `left out` covers a failed edit whose change is already in the file. Replay 2026-10-12: 14 live calls refused as a whole apply in part this way. |
-| No-op item in a written call: `X, edit K of N: the new text equals the current text; nothing to change.`; the lead names only the edits that changed text (`Edit 1 was applied; edit 3 was not. ...`) | The `vbot-agent-tools` Skill requires every item without effect to be named. The sentence is the one a call of only such edits already gets, with the item's label. Before, 12 written calls counted such an item as applied (Swarm runs 2026-10-11/12). |
+| No-op item: `X, edit K of N: the new text equals the current text; nothing to change.` | The lead names only edits that changed text. When the remaining edits fail, naming the no-op separately keeps it out of the retry request and the account of earlier changes. |
 | Change already made: `X, edit K of N: new_string already stands at lines A-B and old_string is not in the file; nothing to change.` | An effect that already holds is a success with nothing to do (`vbot-agent-tools`). 2 calls of the Swarm of 2026-10-13 resent a change already made and got `old_string was not found`; each Agent spent a call to confirm the change. The lines are the evidence, so the Agent need not reread; naming both texts says why nothing was changed. |
 | Escape note: `old_string has ... where the file has .... Only ... in new_string were written as characters.`; `new_string was kept as sent.` | Names the character interpretation used for the old text and exactly which escape spellings affected the replacement. Matching literal escapes and new escape types stay literal. A mixed-spelling edit previously failed after the whole old/new text was decoded (Swarm 2026-10-14); the deviation note also shows the changed lines. |
 | Other file: `old_string occurs in X, which this Session read or changed; this call is for Y.` | 7 failed edits of 3 Agents in the Swarm of 2026-10-13 sent `old_string` from one file the Agent worked on with the `path` of another and got only the closest text or `No similar text is in the file`; each Agent found the slip itself and resent the edit to the other file. Naming the file states the likely slip without applying the edit there: which file is meant stays the Agent's call. Not for short texts, which occur in unrelated files. |

@@ -121,7 +121,7 @@ def test_add_and_append_use_lf_when_a_file_has_only_unicode_separators(tmp_path)
     ],
 )
 async def test_full_replacement_needs_a_current_read_by_this_session(
-    tmp_path, read_session, arguments, ending
+    tmp_path, read_session, arguments, ending, monkeypatch
 ):
     path = tmp_path / "file.txt"
     path.write_bytes(b"one" + ending + b"two" + ending)
@@ -132,6 +132,8 @@ async def test_full_replacement_needs_a_current_read_by_this_session(
         state.record_read(read_session, path)
     if read_session == "session-test":
         path.write_bytes(b"one\ntwo\nthree\n")
+        # A failed follow-up stat cannot override the planning snapshot.
+        monkeypatch.setattr(file_state_module, "_stamp", lambda _: None)
         code = "file_modified_since_read"
     before = path.read_bytes()
 
@@ -894,6 +896,11 @@ async def test_cancelled_call_finishes_its_write_before_cancelling(tmp_path, mon
         "*** Update File: file.txt\n@@\n-missing\n+new",
         "*** Delete File: missing.txt",
         "*** Add File: file.txt\n+overwrite",
+        "*** Delete File: file.txt/",
+        "*** Delete File: file.txt/.",
+        "*** Update File: file.txt/\n@@\n-original\n+changed",
+        "*** Move File: file.txt -> destination/",
+        "*** Update File: file.txt\n*** Move to: destination/\n@@\n-original\n+changed",
     ],
 )
 def test_invalid_operation_keeps_successful_siblings(tmp_path, suffix):
@@ -904,15 +911,25 @@ def test_invalid_operation_keeps_successful_siblings(tmp_path, suffix):
     assert text(result).startswith("1 of 2 changes applied; 1 did not.")
     assert "\nFailed: " in text(result)
     assert path.read_bytes() == b"original\n"
+    assert not (tmp_path / "destination").exists()
     assert (tmp_path / "new/created.txt").read_bytes() == b"would be new\n"
 
 
-def test_overlapping_paths_do_not_block_independent_file(tmp_path):
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "*** Add File: parent\n+file",
+        "*** Update File: file.txt\n*** Move to: parent\n@@\n-old\n+new",
+    ],
+)
+def test_overlapping_paths_do_not_block_independent_file(tmp_path, operation):
+    source = tmp_path / "file.txt"
+    source.write_bytes(b"old\n")
     result = apply(
         tmp_path,
-        "*** Add File: parent\n+file\n*** Add File: parent/child\n+child\n"
-        "*** Add File: valid.txt\n+done",
+        operation + "\n*** Add File: parent/child\n+child\n*** Add File: valid.txt\n+done",
     )
+    assert source.read_bytes() == b"old\n"
     assert text(result).startswith("1 of 3 changes applied; 2 did not.")
     assert (
         "Failed: parent is used both as a file and as a folder of another path in this patch."
@@ -957,17 +974,18 @@ def test_failed_move_keeps_source(tmp_path, monkeypatch):
     assert not (tmp_path / "new.txt").exists()
 
 
-def test_failed_add_blocks_dependent_update_but_not_other_file(tmp_path):
+@pytest.mark.parametrize("target", ["file.txt", "file.txt/"])
+def test_failed_add_blocks_dependent_update_but_not_other_file(tmp_path, target):
     path = tmp_path / "file.txt"
     path.write_bytes(b"unrelated existing content\n")
     result = apply(
         tmp_path,
-        "*** Add File: file.txt\n+new file\n"
+        f"*** Add File: {target}\n+new file\n"
         "*** Update File: file.txt\n@@\n-unrelated existing content\n+clobbered\n"
         "*** Add File: independent.txt\n+done",
     )
     assert text(result).startswith("1 of 3 changes applied; 2 did not.")
-    assert "\nFailed: file.txt " in text(result)
+    assert target in text(result)
     assert text(result).endswith(
         "Skipped: file.txt was not tried because an earlier change to file.txt in this patch "
         "did not complete. Resend it together with that change."
@@ -1275,8 +1293,8 @@ def test_replacement_rechecks_bytes_after_guard(tmp_path, monkeypatch):
     state.record_read("session-test", path)
     original = state.check_stale
 
-    def drift(session_id, resolved):
-        result = original(session_id, resolved)
+    def drift(session_id, resolved, **kwargs):
+        result = original(session_id, resolved, **kwargs)
         path.write_bytes(b"external change\n")
         return result
 

@@ -1175,17 +1175,21 @@ async def test_an_edit_whose_result_already_stands_has_nothing_to_do(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fails", [False, True], ids=["all-matched", "one-failed"])
+@pytest.mark.parametrize(
+    ("fails", "written"),
+    [(False, True), (True, True), (True, False)],
+    ids=["all-matched", "one-failed", "none-written"],
+)
 @pytest.mark.parametrize("made", [False, True], ids=["same-text", "made-earlier"])
 async def test_an_edit_that_changes_nothing_is_named_apart_from_the_applied_ones(
-    tmp_path, fails, made
+    tmp_path, fails, written, made
 ) -> None:
     # Swarm runs 2026-10-11/12: 12 written calls held an edit whose new_string was its
     # old_string; the results counted it as applied and never named it. Swarm run
     # 2026-10-13: an edit whose new text already stood there failed as not found.
     (tmp_path / "a.py").write_bytes(b"x = 1\ny = 2\nw = 4\nz = 3\n")
     edits = [
-        {"old_string": "x = 1", "new_string": "x = 9"},
+        {"old_string": "x = 1" if written else "xxx", "new_string": "x = 9"},
         {"old_string": "y = 2\nw = 5" if made else "y = 2", "new_string": "y = 2\nw = 4"},
         {"old_string": "zzz" if fails else "z = 3", "new_string": "z = 9"},
     ]
@@ -1201,16 +1205,54 @@ async def test_an_edit_that_changes_nothing_is_named_apart_from_the_applied_ones
     # The row counts only the edits that changed the file.
     display = tools.display_for_call("edit", arguments, context=ctx, result=result)
     counts = {f["unit"]: f["value"] for f in display["facts"] if f["kind"] == "count"}
+    # Edit 2 is named once, in its own sentence: not as applied, not as failed.
+    lines = [line for line in message.split("\n") if "edit 2" in line.lower()]
+    assert len(lines) == 1 and lines[0].startswith("a.py, edit 2 of 3:")
+    if not written:
+        assert not result["ok"] and not counts
+        assert (tmp_path / "a.py").read_bytes() == b"x = 1\ny = 2\nw = 4\nz = 3\n"
+        return
     assert counts == {"edits": 1 if fails else 2}
     after = b"x = 9\ny = 2\nw = 4\nz = 3\n" if fails else b"x = 9\ny = 2\nw = 4\nz = 9\n"
     assert (tmp_path / "a.py").read_bytes() == after
     assert edit_outcome(message) == ("partial" if fails else "applied")
-    # Edit 2 is named once, in its own sentence: not as applied, not as failed.
-    lines = [line for line in message.split("\n") if "edit 2" in line.lower()]
-    assert len(lines) == 1 and not lines[0].startswith("Failed:")
     if fails:
         applied = re.match(r"Edits? ([\d, and-]+?) (?:was|were) applied", message)
         assert applied and applied[1] == "1"
+
+
+@pytest.mark.asyncio
+async def test_edit_reports_unconfirmed_write_and_each_skipped_item(tmp_path, monkeypatch) -> None:
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"one\ntwo\n")
+    snapshot = file_changes_module._snapshot
+
+    def fail_readback(path):
+        if path == target and target.read_bytes() == b"1\ntwo\n":
+            raise PermissionError(13, "readback unavailable")
+        return snapshot(path)
+
+    monkeypatch.setattr(file_changes_module, "_snapshot", fail_readback)
+    tools = registry()
+    ctx = replace(context(tmp_path), tool_name="edit")
+    arguments = {
+        "path": "a.txt",
+        "edits": [
+            {"old_string": "one", "new_string": "1"},
+            {"old_string": "absent", "new_string": "2"},
+            {"new_string": "3"},
+        ],
+    }
+
+    result = await tools.dispatch(ctx, arguments)
+
+    assert target.read_bytes() == b"1\ntwo\n"
+    assert result["ok"] and edit_outcome(text(result)) == "partial"
+    display = tools.display_for_call("edit", arguments, context=ctx, result=result)
+    assert sum(part.get("level") == "error" for part in display["details"]) == 3
+    assert {
+        fact["unit"]: fact["value"] for fact in display["facts"] if fact["kind"] == "count"
+    } == {"edits": 1}
 
 
 @pytest.mark.asyncio
@@ -1774,6 +1816,18 @@ async def test_a_failed_edit_names_the_lines_and_edits_its_text_came_from(
             "write replaces the whole file and has no old_string. To replace text inside a file, "
             "call edit with path and edits.",
             id="write-with-old-string",
+        ),
+        pytest.param(
+            "write",
+            {"path": "b.txt", "content": "new", "search": "old"},
+            None,
+            id="write-with-replacement-condition",
+        ),
+        pytest.param(
+            "write",
+            {"path": "b.txt", "content": "new", "edits": '[{"old":"old","new":"new"}]'},
+            None,
+            id="write-with-stringified-edits",
         ),
         pytest.param(
             "write",

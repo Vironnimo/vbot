@@ -8,6 +8,7 @@ files; matching happens in ``_edit_engine.py``.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -351,6 +352,7 @@ _HEADER = re.compile(
 )
 _BEGIN = re.compile(r"\*{3}\s*begin\s+patch\s*", re.IGNORECASE)
 _END = re.compile(r"\*{3}\s*end\s+patch\s*", re.IGNORECASE)
+_QUOTED_MOVE = re.compile(r"""(["'`])(.*?)\1 +-> +(.*)""")
 _MOVE_TO = re.compile(r"\*{3}\s*move\s+to\s*:\s*(.*)", re.IGNORECASE)
 _END_OF_FILE = re.compile(r"\*{3}\s*end\s+of\s+file\s*", re.IGNORECASE)
 _NO_NEWLINE = "\\ No newline at end of file"
@@ -362,19 +364,37 @@ def _clip(text: str) -> str:
 
 
 def _clean_path(text: str) -> str:
-    """Strip whitespace and one pair of quotes or backticks around a header path."""
+    """Strip padding outside a header path, keeping quoted whitespace literal."""
     text = text.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "`'\"":
-        text = text[1:-1].strip()
+        text = text[1:-1]
     return text
 
 
-def _same_path(left: str, right: str) -> bool:
+def _move_paths(text: str, line: int) -> tuple[str, str]:
+    """Split separately quoted paths before unquoting the entire move expression."""
+    if match := _QUOTED_MOVE.fullmatch(text):
+        source, destination = match[2], _clean_path(match[3])
+    else:
+        source, _, destination = _clean_path(text).partition(" -> ")
+        source, destination = _clean_path(source), _clean_path(destination)
+    if not destination:
+        raise _PatchError("invalid_patch", template="move_syntax", line=line)
+    return source, destination
+
+
+def _same_path(left: str, right: str, *, windows: bool) -> bool:
+    """Compare explicit targets without changing what the host will resolve."""
+
     def key(value: str) -> str:
-        value = value.replace("\\", "/")
-        while value.startswith("./"):
-            value = value[2:]
-        return value
+        if windows:
+            value = value.replace("\\", "/")
+        # A leading ./ can make an absolute path, home expansion, quoted
+        # path, drive or file URL literal. Never turn one into the other.
+        relative = re.sub(r"^(?:\./)+", "", value)
+        if relative.startswith(("/", "~", '"')) or ":" in relative.partition("/")[0]:
+            return value
+        return relative
 
     return key(left) == key(right)
 
@@ -394,7 +414,9 @@ def _patch_lines(patch: str) -> list[str]:
     return lines
 
 
-def _parse(patch: str, default_path: str | None = None) -> list[_Operation]:
+def _parse(
+    patch: str, default_path: str | None = None, *, windows: bool = os.name == "nt"
+) -> list[_Operation]:
     """Parse V4A patch text into ordered operations.
 
     ``default_path`` is the file a call names outside the patch text; a patch
@@ -415,7 +437,7 @@ def _parse(patch: str, default_path: str | None = None) -> list[_Operation]:
     operations = _parse_v4a(lines, None if headers else default_path)
     if default_path is not None:
         for operation in operations:
-            if not _same_path(operation.path, default_path):
+            if not _same_path(operation.path, default_path, windows=windows):
                 raise _PatchError(
                     "invalid_arguments",
                     template="path_mismatch",
@@ -490,13 +512,11 @@ def _parse_v4a(lines: list[str], default_path: str | None) -> list[_Operation]:
         if header:
             ended = False
             action = _ACTIONS[header[1].lower()]
-            path = _clean_path(header[2])
             destination = None
             if action == "move":
-                path, separator, destination = path.partition(" -> ")
-                path, destination = _clean_path(path), _clean_path(destination)
-                if not separator or not destination:
-                    raise _PatchError("invalid_patch", template="move_syntax", line=number)
+                path, destination = _move_paths(header[2], number)
+            else:
+                path = _clean_path(header[2])
             if not path or "\x00" in path or (destination and "\x00" in destination):
                 raise _PatchError(
                     "invalid_patch", template="empty_path", line=number, text=_clip(line)

@@ -204,6 +204,7 @@ async def test_patch_spellings_and_wrappers_apply_the_patch_as_sent(tmp_path, ar
         {"path": "a.py", "old_str": "x = 1", "new_str": "x = 3"},  # text-editor fields
         {"file_path": "a.py", "old_string": "x = 1", "new_string": "x = 3", "explanation": "fix"},
         {"file_path": "a.py", "edits": [{"old_string": "x = 1", "new_string": "x = 3"}]},
+        {"path": "a.py", "edits": [{"filePath": "./a.py", "old": "x = 1", "new": "x = 3"}]},
         {"patch": "*** Begin Patch\n*** Edit File: a.py\n@@\n-x = 1\n+x = 3\n*** End Patch"},
         {"path": "a.py", "patch": "@@\n-x = 1\n+x = 3"},
         {"path": "a.py", "search": "x = 1", "replace": "x = 3"},
@@ -276,6 +277,26 @@ async def test_multi_edit_keeps_applied_edits_and_names_the_failed_one(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_multiple_edit_targets_require_unambiguous_paths(tmp_path):
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_bytes(b"one\n")
+    b.write_bytes(b"two\n")
+    edits = [
+        {"path": "a.txt", "old": "one", "new": "1"},
+        {"filePath": "b.txt", "old": "two", "new": "2"},
+    ]
+
+    conflict = await call(tmp_path, {"path": "a.txt", "edits": edits})
+    assert conflict["error"]["code"] == "invalid_arguments"
+    assert all(name in text(conflict) for name in ("a.txt", "b.txt"))
+    assert (a.read_bytes(), b.read_bytes()) == (b"one\n", b"two\n")
+
+    explicit = await call(tmp_path, {"edits": edits})
+    assert explicit["ok"]
+    assert (a.read_bytes(), b.read_bytes()) == (b"1\n", b"2\n")
+
+
+@pytest.mark.asyncio
 async def test_write_shapes_create_replace_and_empty_files(tmp_path):
     created = await call(tmp_path, {"file_path": "new.txt", "content": "one\r\ntwo\r\n"})
     assert text(created) == "Created new.txt (2 lines)."
@@ -320,6 +341,11 @@ async def test_write_shapes_create_replace_and_empty_files(tmp_path):
             {"file_path": "a.txt", "old_string": "one", "new_string": "two", "content": "x"},
             "invalid_arguments",
             "The call gives both content and old_string/new_string.",
+        ),
+        (
+            {"path": "a.txt", "patch": "@@\n-one\n+two", "content": "x", "old": "one", "new": "2"},
+            "invalid_arguments",
+            "content, old_string/new_string, patch",
         ),
         (
             {"patch": "*** Add File: a.txt\n+x", "path": "a.txt", "content": "x"},

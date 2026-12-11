@@ -228,6 +228,9 @@ def _letters(count: int) -> str:
     [
         # 29,999 characters stay whole.
         (["x" * 99] * 300, 300, 0, None),
+        # All content fits when the only extra character is the newline at the split.
+        (["x" * 2_000, "y" * 28_000], 2, 0, None),
+        (["x" * 2_000, "y" * 28_001], 1, 1, "1 character"),
         # Whole lines: the first within 2,000 characters, the last within the rest.
         (_numbered(5_000), 200, 2_800, "2,000 lines"),
         # A last line longer than the tail's room keeps its end.
@@ -236,7 +239,15 @@ def _letters(count: int) -> str:
         ([_letters(100_000)], 1, 1, "70,000 characters"),
         (["s" * 5_000, *_numbered(4_000)], 1, 2_800, "1,200 lines and 3,000 characters"),
     ],
-    ids=["whole", "lines", "long-last-line", "one-line", "long-first-line"],
+    ids=[
+        "whole",
+        "join-newline",
+        "one-cut",
+        "lines",
+        "long-last-line",
+        "one-line",
+        "long-first-line",
+    ],
 )
 @pytest.mark.asyncio
 async def test_long_output_keeps_its_first_and_last_characters_and_names_the_log_file(

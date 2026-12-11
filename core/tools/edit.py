@@ -27,6 +27,7 @@ from typing import Any, Literal
 from core.tools._edit_arguments import (
     _PAGE_ID,
     _REFUSED,
+    _edit_for_target,
     _page_id_refusal,
     _refusing,
     normalize_edit_arguments,
@@ -277,8 +278,8 @@ def _edit_failure(
 ) -> JsonObject:
     """Say that no edit was applied, why each failed edit failed, and which to correct.
 
-    ``in_place`` says, by edit number, which other edits found their new text
-    already in the file: they need no other call.
+    ``in_place`` says, by edit number, which other edits changed nothing:
+    they need no other call.
     """
     in_place = in_place or {}
     numbers = [n for n in (_edit_number(error, total) for error in errors) if n is not None]
@@ -313,15 +314,25 @@ def _edit_failure(
     )
 
 
-def _partial_lead(failed: Sequence[int], total: int, unchanged: Collection[int] = ()) -> str:
-    """Name the applied edits and the failed ones, which alone need another call.
+def _partial_lead(
+    failed: Sequence[int], total: int, unchanged: Collection[int], *, confirmed: bool = True
+) -> str:
+    """Name the written edits and the failed ones, requesting retries only after confirmation.
 
     Edits in ``unchanged`` matched but changed nothing; their own notes say so.
     """
     applied = [n for n in range(1, total + 1) if n not in failed and n not in unchanged]
-    done, missed = _edit_numbers(applied), _edit_numbers(failed)
+    done = _edit_numbers(applied).capitalize()
+    verb = "was" if len(applied) == 1 else "were"
+    if not confirmed:
+        lead = f"{done} {verb} written but not confirmed."
+        if failed:
+            missed = _edit_numbers(failed).capitalize()
+            lead += f" {missed} {'was' if len(failed) == 1 else 'were'} not applied."
+        return lead
+    missed = _edit_numbers(failed)
     return (
-        f"{done[:1].upper()}{done[1:]} {'was' if len(applied) == 1 else 'were'} applied; "
+        f"{done} {verb} applied; "
         f"{missed} {'was' if len(failed) == 1 else 'were'} not. Send only {missed} again, "
         f"{'each ' if len(failed) > 1 else ''}corrected or left out."
     )
@@ -366,30 +377,28 @@ def _execute_edit(
     def where(n: int) -> str:
         return str(outcome["where"]) if total == 1 else f"{outcome['where']}, edit {n} of {total}"
 
-    in_place = {n: f"{where(n)}: {reason}" for n, reason in sorted(unchanged.items()) if reason}
-    if outcome["status"] == "already_applied" and in_place and len(unchanged) == total:
+    in_place = {n: f"{where(n)}: {reason or EQUAL_TEXT}" for n, reason in sorted(unchanged.items())}
+    if outcome["status"] == "already_applied" and len(unchanged) == total:
         # Nothing to write: say why for each edit, naming where new text already stood.
-        outcome["note"] = " ".join(
-            in_place.get(n, f"{where(n)}: {EQUAL_TEXT}") for n in sorted(unchanged)
-        )
+        outcome["note"] = " ".join(in_place.values())
     no_ops: list[JsonObject] = [
         {
             "status": "unchanged",
             "action": "update",
             "path": outcome["path"],
             "where": where(n),
-            **({"note": in_place[n]} if n in in_place else {}),
+            "note": in_place[n],
         }
         for n in sorted(unchanged)
-        if outcome["status"] == "applied"
+        if outcome["status"] in {"applied", "partial"}
     ]
     for error in errors[1:]:
         # Matched precisely only, so that no other text stands in for a failed edit's.
         if error["code"] == "text_not_found":
             error["message"] = f"{error['message']} {_PRECISE_AFTER_FAILURE}"
-    if not errors:
+    if not errors and outcome["status"] != "partial":
         return patch_result(context, files, [*batch.results, *no_ops], cancelled_paths(batch))
-    if outcome["status"] != "applied":
+    if outcome["status"] not in {"applied", "partial"}:
         # The edits that did not fail left the file as it was.
         return _edit_failure(context, errors, total, in_place)
     failed = [n for n in (_edit_number(error, total) for error in errors) if n is not None]
@@ -404,7 +413,7 @@ def _execute_edit(
             for error in errors
         ),
     ]
-    lead = _partial_lead(failed, total, unchanged)
+    lead = _partial_lead(failed, total, unchanged, confirmed=outcome["status"] == "applied")
     return patch_result(context, files, entries, cancelled_paths(batch), lead=lead)
 
 
@@ -639,6 +648,7 @@ def register_edit_tools(registry: ToolRegistry, *, file_state: FileReadState) ->
             activation_source=APPLY_PATCH_TOOL_NAME,
             open_input_schema=True,
             argument_normalizer=_refusing(normalizer),
+            contextual_argument_normalizer=_edit_for_target if name == EDIT_TOOL_NAME else None,
             preflight=_preflight_change,
             unadvertised_parameters={_PAGE_ID: {}},
             secret_sinks=sinks,

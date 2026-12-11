@@ -186,12 +186,14 @@ def test_context_only_patch_changes_nothing_and_shows_where_it_matches(tmp_path,
         assert text(result).endswith(tail.removesuffix("\n"))
 
 
-def test_context_only_patch_shows_the_lines_around_each_occurrence(tmp_path):
+@pytest.mark.asyncio
+async def test_context_only_patch_shows_the_lines_around_each_occurrence(tmp_path):
     lines = [f"line {number}" for number in range(1, 13)]
     lines[2] = lines[9] = "    return total"
     (tmp_path / "file.txt").write_text("\n".join(lines) + "\n")
 
-    result = apply(tmp_path, "*** Update File: file.txt\n@@\n     return total\n*** End Patch")
+    arguments = {"patch": update("@@\n     return total")}
+    result = await call(tmp_path, arguments)
 
     assert result["error"]["code"] == "no_changes"
     assert (
@@ -201,6 +203,14 @@ def test_context_only_patch_shows_the_lines_around_each_occurrence(tmp_path):
         "8| line 8\n9| line 9\n10|     return total\n11| line 11\n12| line 12\n"
     ) in text(result)
     assert text(result).startswith("No file was changed.\n")
+
+    # Show the first three excerpts but still count every occurrence.
+    (tmp_path / "file.txt").write_text("\n".join(lines * 2) + "\n")
+    repeated = await call(tmp_path, arguments)
+    assert repeated["error"]["code"] == "no_changes"
+    assert "4" in text(repeated).split("1|", 1)[0]
+    assert "15|     return total" in text(repeated)
+    assert "22|     return total" not in text(repeated)
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from collections.abc import Sequence
 from functools import cache, partial
 from typing import Any
@@ -118,7 +119,7 @@ def _write_repair_contract() -> ToolContract:
     )
 
 
-def normalize_edit_arguments(arguments: Any) -> Any:
+def normalize_edit_arguments(arguments: Any, *, windows: bool = os.name == "nt") -> Any:
     """Return edit arguments as ``path`` plus ``edits``, other spellings translated.
 
     A flat ``old_string``/``new_string`` call is one edit. Without a root path,
@@ -178,7 +179,7 @@ def normalize_edit_arguments(arguments: Any) -> Any:
                 if target is not None:
                     edit["path"] = target
             items.append(edit)
-        _take_item_paths(normalized, items)
+        _take_item_paths(normalized, items, windows=windows)
         if refusals and len(refusals) == len(items):
             raise ValueError("\n".join(refusals))
         normalized["edits"] = items
@@ -372,7 +373,9 @@ def _edit_item_path(item: Any, number: int) -> str | None:
     return str(paths[0])
 
 
-def _take_item_paths(arguments: dict[str, Any], edits: Sequence[JsonObject]) -> None:
+def _take_item_paths(
+    arguments: dict[str, Any], edits: Sequence[JsonObject], *, windows: bool
+) -> None:
     """Read every target before inferring a missing root path.
 
     One unambiguous file supplies a missing root. Several files keep explicit
@@ -384,12 +387,12 @@ def _take_item_paths(arguments: dict[str, Any], edits: Sequence[JsonObject]) -> 
         named = edit.get("path")
         if named is None:
             continue
-        if isinstance(root, str) and not _same_path(named, root):
+        if isinstance(root, str) and not _same_path(named, root, windows=windows):
             raise ValueError(
                 f"edits item {number} changes {named}, but this call changes {root}. "
                 "Remove the root path to use each edit's own path, or make the paths agree."
             )
-        if not any(_same_path(named, path) for path in paths):
+        if not any(_same_path(named, path, windows=windows) for path in paths):
             paths.append(named)
     if root is None and paths:
         if len(paths) > 1:
@@ -415,11 +418,16 @@ def normalize_write_arguments(arguments: Any) -> Any:
     )
     if not isinstance(normalized, dict):
         return normalized
-    replacing = [field for field in (*_EDIT_FIELDS, "edits") if field in normalized]
-    if replacing and "content" not in normalized:
+    # Even a short search string or stringified edits array can constrain the
+    # intended replacement. Never drop it as an inert label beside content.
+    replacing = next(
+        (key for key in normalized if _edit_field(key) in _EDIT_FIELDS or spelling(key) == "edits"),
+        None,
+    )
+    if replacing is not None:
         edit = model_tool_name(EDIT_TOOL_NAME)
         raise ValueError(
-            f"write replaces the whole file and has no {replacing[0]}. To replace text inside "
+            f"write replaces the whole file and has no {replacing}. To replace text inside "
             f"a file, call {edit} with path and edits."
         )
     if "path" not in normalized:
@@ -459,10 +467,17 @@ def _page_id_refusal(context: ToolContext, tool: str, page: Any) -> JsonObject:
 def _refusing(normalizer: Any) -> Any:
     """Turn a normalizer's refusal into a contract error that says no file changed."""
 
-    def normalize(arguments: object) -> object:
+    def normalize(*args: object) -> object:
         try:
-            return normalizer(arguments)
+            return normalizer(*args)
         except ValueError as error:
             raise ToolContractError(f"No file was changed.\n{error}") from error
 
     return normalize
+
+
+@_refusing
+def _edit_for_target(context: ToolContext, arguments: object) -> object:
+    directory = context.ssh_directory
+    windows = directory.platform == "windows" if directory else os.name == "nt"
+    return normalize_edit_arguments(arguments, windows=windows)
