@@ -112,7 +112,7 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 |---|---|
 | Archive purge pending result: `deletion of N archive entries is pending; vBot retries them automatically, or run ... to continue them now` | The concrete retries name only IDs returned as pending, even after `--all`. A fresh bulk selection could permanently delete entries created after the initial operation. Each CLI command fits the server limit of 100 IDs. |
 | Email `--trusted-authserv-id` help, saved-state output and `references/channels.md` example | Makes the receiving trust boundary explicit instead of trusting an arbitrary Authentication-Results header; shows the saved trust list and how to clear it. |
-| `Reload the Email Channel and request mailbox access again.` | A restricted grant without the saved account binding needs a fresh review (F4). |
+| `Channel access changed. Run the command again to request approval.` | An approved Channel write with a missing or stale binding must be reviewed again (F4). |
 | Email `--mailbox-access` and `--no-mailbox-access` help and `mailbox_access` output | Gives the exact grant and revoke flags, scopes them to the owning Agent and enabled Channel, and shows the saved setting in a single call. |
 | `references/channels.md`: `The listener opens folders read-only and starts with mail received after the Channel first connects.` | Scopes the read-only behavior to automatic ingress so it does not imply the Agent cannot work with existing mail. |
 | `references/channels.md`: separate sends with the local `himalaya` Skill and trust required for mailbox credentials | Distinguishes automatic replies from explicit sends and identifies the authority the user is approving. |

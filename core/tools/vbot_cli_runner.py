@@ -42,13 +42,13 @@ class VBotAccessReviewRequiredError(Exception):
         reads: Sequence[tuple[str, bool]] = (),
         *,
         profile: dict[str, Any] | None = None,
-        mailbox_grant_basis: str | None = None,
+        access_review_basis: str | None = None,
     ) -> None:
         super().__init__()
         self.rights = rights or profile is not None
         self.reads = tuple((path, subtree) for path, subtree in reads)
         self.profile = profile
-        self.mailbox_grant_basis = mailbox_grant_basis
+        self.access_review_basis = access_review_basis
 
 
 async def _capture(reader: asyncio.StreamReader, output: OutputCapture) -> None:
@@ -168,7 +168,7 @@ async def run_vbot_cli(
             review["rights"],
             review["reads"],
             profile=profile,
-            mailbox_grant_basis=review.get("mailbox_grant_basis"),
+            access_review_basis=review.get("access_review_basis"),
         )
     if timeout:
         error_output += "\nCommand timed out. Inspect the result before repeating a change."

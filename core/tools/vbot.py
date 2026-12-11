@@ -108,12 +108,12 @@ def register_vbot_tool(
                         arguments=public,
                     )
                 reviewed_inputs: JsonObject = {"profile": review.profile, "rights": review.rights}
-                if review.mailbox_grant_basis is not None:
-                    reviewed_inputs["mailbox_grant_basis"] = review.mailbox_grant_basis
+                if review.access_review_basis is not None:
+                    reviewed_inputs["access_review_basis"] = review.access_review_basis
                 if review.rights:
                     target = json.dumps(public, ensure_ascii=False, sort_keys=True)
-                    if review.mailbox_grant_basis is not None:
-                        target += "\n" + review.mailbox_grant_basis
+                    if review.access_review_basis is not None:
+                        target += "\n" + review.access_review_basis
                     shown = public["argv"]
                     command = shown if shown[:1] == ["vbot"] else ["vbot", *shown]
                     requirement = ApprovalRequirement.review(

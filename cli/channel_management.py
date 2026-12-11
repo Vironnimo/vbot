@@ -333,13 +333,18 @@ def channel_update(
 
 
 def channel_enable(
-    instance: ServerInstance, channel_id: str, require_no_mailbox_access: bool = False
+    instance: ServerInstance,
+    channel_id: str,
+    require_no_mailbox_access: bool = False,
+    access_review_basis: str | None = None,
 ) -> CommandResult:
     """Enable a channel listener via `channel.enable` RPC."""
 
     params: dict[str, Any] = {"id": channel_id}
     if require_no_mailbox_access:
         params["require_no_mailbox_access"] = True
+    if access_review_basis is not None:
+        params["access_review_basis"] = access_review_basis
     payload = _rpc_call(instance, "channel.enable", params)
     if not payload.ok:
         return payload.to_command_result()

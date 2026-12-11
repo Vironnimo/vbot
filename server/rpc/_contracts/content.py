@@ -298,9 +298,14 @@ _CHANNEL_CREATE["allOf"] = [
 _CHANNEL_ACCESS_PRECONDITION = boolean(
     "Apply only if the change requires no Channel access review."
 )
+_CHANNEL_REVIEW_BASIS = {
+    **string("Access binding from channel.status at CLI review."),
+    "pattern": "^[0-9a-f]{64}$",
+}
 _CHANNEL_UPDATE = params(
     {
         **_CHANNEL_FIELDS,
+        "access_review_basis": _CHANNEL_REVIEW_BASIS,
         "mailbox_grant_basis": {
             **string("Opaque basis from channel.list for an explicit mailbox grant."),
             "pattern": "^[0-9a-f]{64}$",
@@ -629,7 +634,14 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "channel.enable",
         "execute",
-        params({"id": _ID, "require_no_mailbox_access": _CHANNEL_ACCESS_PRECONDITION}, ("id",)),
+        params(
+            {
+                "id": _ID,
+                "require_no_mailbox_access": _CHANNEL_ACCESS_PRECONDITION,
+                "access_review_basis": _CHANNEL_REVIEW_BASIS,
+            },
+            ("id",),
+        ),
         ("channels",),
         "Enable and start a Channel through canonical adapter supervision.",
     ),
