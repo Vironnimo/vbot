@@ -18,6 +18,7 @@ from core.extensions import InteractionButton
 from core.permissions import PermissionBoundary
 from core.tools._channel_send_arguments import (
     ACTION_FIELD,
+    REFUSAL_PREFIX,
 )
 from core.tools._path_suggestions import similar_entries
 from core.tools._permission_preflight import authorize_paths
@@ -71,7 +72,8 @@ def _build_file_data(
     if value is None:
         return []
 
-    prefix = f"{context.tool_name} was not run: "
+    # Telegram reports the outcome once for all its actions in its handler.
+    prefix = "" if context.tool_name == "telegram" else f"{REFUSAL_PREFIX}Nothing was sent. "
     text_field = "text" if context.tool_name == "telegram" else "message"
     files: list[FileData] = []
     for raw_path in value:
@@ -93,18 +95,18 @@ def _build_file_data(
             status = resolved_path.stat()
             if stat.S_ISDIR(status.st_mode):
                 raise ChannelSendRefusedError(
-                    f'{prefix}Nothing was sent. file_paths "{path_text}" is a folder. '
+                    f'{prefix}file_paths "{path_text}" is a folder. '
                     "List its files individually in file_paths."
                 )
             if not stat.S_ISREG(status.st_mode):
                 raise ChannelSendRefusedError(
-                    f'{prefix}Nothing was sent. file_paths "{path_text}" is not a '
+                    f'{prefix}file_paths "{path_text}" is not a '
                     "regular file. Supply the path of a readable local file."
                 )
             # Check the size before reading, without loading oversized files into memory.
             if status.st_size > max_size_bytes:
                 raise ChannelSendRefusedError(
-                    f'{prefix}Nothing was sent. file_paths "{path_text}" is '
+                    f'{prefix}file_paths "{path_text}" is '
                     f"{_size_text(status.st_size)}; the limit is {_size_text(max_size_bytes)}. "
                     f"Send a smaller file or put a download link in {text_field}."
                 )
@@ -122,7 +124,7 @@ def _build_file_data(
                 else "the operating system could not read the file"
             )
             raise ChannelSendRefusedError(
-                f'{prefix}Nothing was sent. Cannot read file_paths "{path_text}": '
+                f'{prefix}Cannot read file_paths "{path_text}": '
                 f"{cause}. Check that the file is accessible, or supply a readable local copy."
             ) from error
 
@@ -140,7 +142,7 @@ def _build_file_data(
 def _missing_file(
     path_text: str, resolved_path: Path, permissions: PermissionBoundary, prefix: str
 ) -> str:
-    text = f'{prefix}Nothing was sent. file_paths "{path_text}" does not exist.'
+    text = f'{prefix}file_paths "{path_text}" does not exist.'
     similar = similar_entries(resolved_path, permissions=permissions, kind="files", limit=3)
     if similar:
         base = Path(path_text).parent
@@ -158,7 +160,7 @@ def _size_text(size_bytes: int) -> str:
 
 
 def _build_buttons(
-    value: list[list[dict[str, str]]] | None, *, tool_name: str = "channel_send"
+    value: list[list[dict[str, str]]] | None,
 ) -> list[list[InteractionButton]] | None:
     """Parse the tool's ``buttons`` payload into neutral inline-keyboard rows.
 
@@ -171,7 +173,6 @@ def _build_buttons(
     if value is None:
         return None
 
-    prefix = f"{tool_name} was not run: "
     rows: list[list[InteractionButton]] = []
     for row_index, row in enumerate(value):
         buttons: list[InteractionButton] = []
@@ -180,7 +181,7 @@ def _build_buttons(
             if unknown_fields:
                 names = ", ".join(unknown_fields)
                 raise ChannelSendRefusedError(
-                    f"{prefix}Nothing was sent. buttons[{row_index}][{button_index}] "
+                    f"buttons[{row_index}][{button_index}] "
                     f"has unknown field(s): {names}. Each button takes label and data; "
                     "remove the other fields only if their effect is not needed."
                 )
@@ -189,7 +190,7 @@ def _build_buttons(
     return rows
 
 
-def _build_checklist(value: Any, *, tool_name: str = "channel_send") -> list[ChecklistItem] | None:
+def _build_checklist(value: Any) -> list[ChecklistItem] | None:
     """Parse the tool's ``checklist`` items; None when omitted.
 
     The input schema guarantees objects with non-empty ``id`` and ``label``; the
@@ -198,27 +199,26 @@ def _build_checklist(value: Any, *, tool_name: str = "channel_send") -> list[Che
     """
     if value is None:
         return None
-    prefix = f"{tool_name} was not run: "
     items: list[ChecklistItem] = []
     seen: set[str] = set()
     for index, raw in enumerate(value, start=1):
         unknown_fields = sorted(set(raw) - _CHECKLIST_ITEM_ARGUMENTS)
         if unknown_fields:
             raise ChannelSendRefusedError(
-                f"{prefix}checklist item {index} has unknown field(s): "
+                f"Checklist item {index} has unknown field(s): "
                 f"{', '.join(unknown_fields)}. An item takes id, label and checked."
             )
         item_id = raw["id"]
         size = len(item_id.encode("utf-8"))
         if size > CHECKLIST_ITEM_ID_MAX_BYTES:
             raise ChannelSendRefusedError(
-                f'{prefix}checklist item {index} has the id "{item_id}" of {size} bytes; '
-                f"an id can have at most {CHECKLIST_ITEM_ID_MAX_BYTES}. Use shorter ids, such as "
+                f'Checklist item {index} has the id "{item_id}" of {size} bytes. '
+                f"An id can have at most {CHECKLIST_ITEM_ID_MAX_BYTES}. Use shorter ids, such as "
                 "item numbers you map back to the items."
             )
         if item_id in seen:
             raise ChannelSendRefusedError(
-                f'{prefix}the id "{item_id}" appears on more than one checklist item. '
+                f'The id "{item_id}" appears on more than one checklist item. '
                 "Give each item its own id."
             )
         seen.add(item_id)

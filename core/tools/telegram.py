@@ -194,15 +194,21 @@ def _select(configs: list[ChannelConfig], call: JsonObject, context: ToolContext
 def _current_message_id(context: ToolContext, channel_id: str, chat_id: str) -> int | None:
     current = _send_target_from_run(context, channel_id, platform="telegram")
     surface = context.reply_surface
-    if (
-        current
-        and current[0] == chat_id
-        and surface
-        and surface.message_id
-        and surface.message_id.isdecimal()
-    ):
-        return int(surface.message_id)
+    if current and current[0] == chat_id and surface and surface.message_id:
+        return _telegram_id(surface.message_id, positive=True)
     return None
+
+
+def _telegram_id(raw: str, *, positive: bool = False) -> int | None:
+    # Channel configuration also accepts opaque platform IDs. Never turn
+    # a malformed value into a different, apparently usable destination.
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    if str(value) != raw or value == 0 or (positive and value < 0):
+        return None
+    return value
 
 
 async def _list(
@@ -212,21 +218,32 @@ async def _list(
     rows = []
     for config in configs:
         chats = _chats(config, context.agent_id)
+        ids = [value for chat in chats if (value := _telegram_id(chat)) is not None]
         main = config.agent_id == context.agent_id
         row: JsonObject = {
             "channel_id": config.id,
             "role": "main" if main else "shared",
-            "chat_ids": list(chats),
+            "chat_ids": ids,
         }
+        invalid = len(ids) != len(chats)
         current = _send_target_from_run(
             context, config.id, platform="telegram"
         ) or _send_target_from_session_metadata(metadata, config.id, platform="telegram")
         if current and (main or current[0] in chats):
-            row["chat_id"] = current[0]
-            if current[1] is not None:
-                row["topic_id"] = current[1]
-            if incoming := _current_message_id(context, config.id, current[0]):
-                row["message_id"] = incoming
+            chat_id = _telegram_id(current[0])
+            topic_id = _telegram_id(current[1], positive=True) if current[1] is not None else None
+            if chat_id is None or (current[1] is not None and topic_id is None):
+                invalid = True
+            else:
+                row["chat_id"] = chat_id
+                if topic_id is not None:
+                    row["topic_id"] = topic_id
+                if incoming := _current_message_id(context, config.id, current[0]):
+                    row["message_id"] = incoming
+        if invalid:
+            row["note"] = (
+                "Invalid Telegram IDs were omitted. Check the Channel's chat and topic IDs."
+            )
         rows.append(row)
     return tool_success({"channels": rows})
 
@@ -262,12 +279,13 @@ async def _target(
                 "This chat is outside your Telegram access. Use action=list to see the "
                 "shared chats."
             )
-    try:
-        return int(chat), int(topic) if topic is not None else None
-    except ValueError as error:
+    chat_id = _telegram_id(str(chat))
+    topic_id = _telegram_id(str(topic), positive=True) if topic is not None else None
+    if chat_id is None or (topic is not None and topic_id is None):
         raise ToolContractError(
             "No valid Telegram destination. Check chat_id and topic_id with action=list."
-        ) from error
+        )
+    return chat_id, topic_id
 
 
 async def _perform(
@@ -304,8 +322,8 @@ async def _perform(
     for key in ("options", "correct_option_ids"):
         if key in payload:
             payload[key] = tuple(payload[key])
-    buttons = _build_buttons(call.get("buttons"), tool_name="telegram")
-    checklist = _build_checklist(call.get("checklist"), tool_name="telegram")
+    buttons = _build_buttons(call.get("buttons"))
+    checklist = _build_checklist(call.get("checklist"))
     keyboard = (
         checklist_keyboard(
             checklist, done_label=call.get("done_label", "Done"), extra_rows=buttons or ()

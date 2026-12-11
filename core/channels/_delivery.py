@@ -259,6 +259,10 @@ async def telegram_action(
             raise ChannelConfigError("The Telegram connection changed. Check the Channel first.")
         started = True
         receipt = await adapter.perform(replace(action, buttons=buttons), on_confirmed=record)
+        if saved and receipt.buttons_unsent:
+            await _discard_unsent_binding(service, channel_id, saved[0])
+        if receipt.error is not None and not receipt.message_ids:
+            raise receipt.error
         return replace(receipt, bot_id=bot_id)
     except BaseException as error:
         if saved and (

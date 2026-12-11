@@ -15,14 +15,14 @@ import pytest_asyncio
 import telegram
 from telegram.error import TimedOut
 
-from core.channels import ChannelConfigError, ChannelService
+from core.channels import ChannelConfigError, ChannelError, ChannelService
 from core.channels._telegram_actions import TelegramAction, TelegramActionName
 from core.channels.adapter import FileData, RouteFacts, parse_bound_run_callback_data
 from core.channels.telegram import TelegramChannelAdapter
 from core.extensions import InteractionButton
 from core.sessions import ChatSessionManager, SessionAddress
 
-from .channels_test_support import make_config, make_service, wait_until
+from .channels_test_support import make_config, make_service, saved_run_button_ids, wait_until
 from .telegram_test_support import make_migration_update
 
 pytestmark = pytest.mark.usefixtures("current_format_data_directory")
@@ -247,20 +247,57 @@ async def test_only_the_main_agent_can_manage_pins(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_upload", [True, False])
+async def test_failed_upload_before_keyboard_discards_its_binding(
+    delivery: _Delivery, first_upload: bool
+) -> None:
+    if first_upload:
+        delivery.bot.send_media_group.side_effect = TimedOut()
+    else:
+        delivery.bot.send_media_group.return_value = tuple(
+            SimpleNamespace(message_id=i) for i in (42, 43)
+        )
+        delivery.bot.send_document.side_effect = TimedOut()
+    action = TelegramAction(
+        action="send",
+        chat_id=_CHAT,
+        text="Review",
+        buttons=((InteractionButton("Continue", "run:continue"),),),
+        files=(
+            FileData("first.png", "image/png", b"first"),
+            FileData("second.png", "image/png", b"second"),
+            FileData("appendix.pdf", "application/pdf", b"appendix"),
+        ),
+    )
+    send = delivery.service.telegram_action(
+        _CHANNEL, action, agent_id=_GUEST, origin=delivery.guest
+    )
+    if first_upload:
+        with pytest.raises(ChannelError) as failure:
+            await send
+        assert failure.value.possibly_delivered
+    else:
+        receipt = await send
+        assert receipt.message_ids == (42, 43) and receipt.error
+    delivery.bot.send_message.assert_not_awaited()
+    assert not saved_run_button_ids(delivery.service, _CHANNEL)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("requested", "topic"), [(17, "17"), (1, None)], ids=["topic", "general"])
 async def test_partial_delivery_keeps_message_and_run_button_origins(
     delivery: _Delivery, requested: int, topic: str | None
 ) -> None:
-    delivery.bot.send_message.return_value = SimpleNamespace(
-        message_id=42, is_topic_message=topic is not None, message_thread_id=requested
+    delivery.bot.send_message.side_effect = TimedOut()
+    delivery.bot.send_document.return_value = SimpleNamespace(
+        message_id=44, is_topic_message=topic is not None, message_thread_id=requested
     )
     delivery.bot.send_media_group.return_value = tuple(
         SimpleNamespace(
             message_id=id_, is_topic_message=topic is not None, message_thread_id=requested
         )
-        for id_ in (43, 44)
+        for id_ in (42, 43)
     )
-    delivery.bot.send_document.side_effect = TimedOut()
     receipt = await delivery.service.telegram_action(
         _CHANNEL,
         TelegramAction(

@@ -37,21 +37,15 @@ from tests.core.channels.channels_test_support import (
     make_service,
     start_with_adapter,
 )
+from tests.core.channels.channels_test_support import (
+    saved_run_button_ids as _saved_run_button_ids,
+)
 from tests.core.channels.engine_test_support import connect, settle_replies
 from tests.core.channels.telegram_test_support import make_bot
 
 pytestmark = pytest.mark.usefixtures("current_format_data_directory")
 
 _ORIGIN = RouteFacts(agent_id="assistant", session_id="origin-session")
-
-
-def _saved_run_button_ids(service: ChannelService, channel_id: str) -> list[str]:
-    with service.database.read() as connection:
-        rows = connection.execute(
-            "SELECT binding_id FROM channel_run_buttons WHERE channel_id = ?",
-            (channel_id,),
-        ).fetchall()
-    return [str(row[0]) for row in rows]
 
 
 def _origin_sessions(tmp_path: Path) -> ChatSessionManager:

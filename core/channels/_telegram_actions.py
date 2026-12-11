@@ -77,6 +77,7 @@ class TelegramReceipt:
     topic_id: int | None = None
     error: ChannelError | None = None
     bot_id: int | None = None
+    buttons_unsent: bool = False
 
 
 def _require_message_id(action: TelegramAction) -> int:
@@ -198,7 +199,7 @@ def _send_requests(bot: Any, action: TelegramAction) -> list[_Request]:
 
     telegram = _load_telegram()
     delivery = _delivery(action)
-    requests: list[_Request] = []
+    text_requests: list[_Request] = []
     reply = _reply_parameters(action)
     if text is not None:
         chunks = split_telegram_message(text)
@@ -209,7 +210,7 @@ def _send_requests(bot: Any, action: TelegramAction) -> list[_Request]:
             payload = {**delivery, "text": chunk, "parse_mode": action.parse_mode}
             if index == len(chunks) - 1 and (has_album or not batches):
                 payload["reply_markup"] = markup
-            requests.append((bot.send_message, payload))
+            text_requests.append((bot.send_message, payload))
 
     album_media = {
         "photo": telegram.InputMediaPhoto,
@@ -217,6 +218,7 @@ def _send_requests(bot: Any, action: TelegramAction) -> list[_Request]:
         "audio": telegram.InputMediaAudio,
         "document": telegram.InputMediaDocument,
     }
+    requests: list[_Request] = []
     for batch_index, batch in enumerate(batches):
         payload = delivery.copy()
         if len(batch) == 1:
@@ -240,6 +242,12 @@ def _send_requests(bot: Any, action: TelegramAction) -> list[_Request]:
                 for index, (file, kind) in enumerate(batch)
             ]
             requests.append((bot.send_media_group, payload))
+    # Albums cannot carry a keyboard. Keep its separate text together
+    # below all uploads, with the reply reference on the first visible part.
+    if markup is not None and has_album:
+        requests.extend(text_requests)
+    else:
+        requests = text_requests + requests
     if reply is not None:
         requests[0][1]["reply_parameters"] = reply
     return requests
@@ -296,7 +304,11 @@ def _poll_request(bot: Any, action: TelegramAction) -> _Request:
     if action.parse_mode is not None and action.poll_explanation is None:
         raise ChannelConfigError("Telegram poll parse mode requires a quiz explanation")
     if action.poll_explanation is not None:
-        if not correct or action.poll_explanation.count("\n") > 2:
+        if not correct:
+            raise ChannelConfigError(
+                "For a regular poll, omit poll_explanation. For a quiz, supply correct_option_ids"
+            )
+        if action.poll_explanation.count("\n") > 2:
             raise ChannelConfigError("A quiz explanation must have at most two line breaks")
         _check_text_length(action.poll_explanation, 200, "Quiz explanation")
         payload.update(
@@ -428,6 +440,7 @@ async def perform_telegram_action(
     confirmed: list[int] = []
     actual_topic_id = action.topic_id
     failure: ChannelError | None = None
+    buttons_unsent = bool(action.buttons)
 
     async def invoke(method: Callable[..., Awaitable[Any]], payload: dict[str, Any]) -> Any:
         with _telegram_error_boundary(channel_id, write=True):
@@ -435,7 +448,14 @@ async def perform_telegram_action(
 
     try:
         for method, payload in requests:
-            result = await retry_send_part(invoke, method, payload)
+            try:
+                result = await retry_send_part(invoke, method, payload)
+            except ChannelError as error:
+                if payload.get("reply_markup") is not None and error.possibly_delivered:
+                    buttons_unsent = False
+                raise
+            if payload.get("reply_markup") is not None:
+                buttons_unsent = False
             part = _confirmed_receipt(action, result, payload)
             if part.error is not None and not part.message_ids:
                 raise part.error
@@ -453,7 +473,7 @@ async def perform_telegram_action(
             if part.error is not None:
                 raise part.error
     except ChannelError as error:
-        if not confirmed:
+        if not confirmed and not (error.possibly_delivered and buttons_unsent):
             raise
         error.possibly_delivered = True
         failure = error
@@ -462,4 +482,5 @@ async def perform_telegram_action(
         message_ids=tuple(confirmed),
         topic_id=actual_topic_id,
         error=failure,
+        buttons_unsent=buttons_unsent,
     )

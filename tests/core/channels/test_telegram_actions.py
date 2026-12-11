@@ -23,16 +23,22 @@ from core.extensions import InteractionButton
 
 
 @pytest.mark.asyncio
-async def test_album_commits_confirmed_ids_before_later_timeout() -> None:
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_album_commits_uploads_before_sending_its_keyboard(timeout: bool) -> None:
     bot = create_autospec(telegram.Bot, instance=True)
     bot.send_message.return_value = SimpleNamespace(
-        message_id=210, is_topic_message=True, message_thread_id=42
+        message_id=214, is_topic_message=True, message_thread_id=42
     )
     bot.send_media_group.return_value = tuple(
         SimpleNamespace(message_id=id_, is_topic_message=True, message_thread_id=42)
         for id_ in (211, 212)
     )
-    bot.send_document.side_effect = TimedOut()
+    if timeout:
+        bot.send_document.side_effect = TimedOut()
+    else:
+        bot.send_document.return_value = SimpleNamespace(
+            message_id=213, is_topic_message=True, message_thread_id=42
+        )
     transport = TelegramTransport("telegram", lambda: bot, None)
     on_confirmed = AsyncMock()
 
@@ -57,16 +63,23 @@ async def test_album_commits_confirmed_ids_before_later_timeout() -> None:
         on_confirmed=on_confirmed,
     )
 
-    assert (receipt.chat_id, receipt.topic_id, receipt.message_ids) == (-123, 42, (210, 211, 212))
+    assert (receipt.chat_id, receipt.topic_id) == (-123, 42)
+    parts = [(211, 212)] if timeout else [(211, 212), (213,), (214,)]
+    assert receipt.message_ids == tuple(item for part in parts for item in part)
     assert [call.args[0] for call in on_confirmed.await_args_list] == [
-        TelegramReceipt(chat_id=-123, topic_id=42, message_ids=(210,)),
-        TelegramReceipt(chat_id=-123, topic_id=42, message_ids=(211, 212)),
+        TelegramReceipt(chat_id=-123, topic_id=42, message_ids=ids) for ids in parts
     ]
-    assert receipt.error is not None and receipt.error.possibly_delivered
-    assert not receipt.error.retryable
-    bot.send_message.assert_awaited_once()
     bot.send_media_group.assert_awaited_once()
     bot.send_document.assert_awaited_once()
+    if timeout:
+        assert receipt.error is not None and receipt.error.possibly_delivered
+        assert receipt.buttons_unsent
+        assert not receipt.error.retryable
+        bot.send_message.assert_not_awaited()
+        return
+    assert receipt.error is None
+    assert not receipt.buttons_unsent
+    bot.send_message.assert_awaited_once()
     text = bot.send_message.await_args.kwargs
     album = bot.send_media_group.await_args.kwargs
     document = bot.send_document.await_args.kwargs
@@ -74,10 +87,10 @@ async def test_album_commits_confirmed_ids_before_later_timeout() -> None:
     assert [part["message_thread_id"] for part in (text, album, document)] == [42, 42, 42]
     assert text["parse_mode"] == "HTML"
     assert text["reply_markup"].inline_keyboard[0][0].callback_data == "review:item"
-    assert text["reply_parameters"].message_id == 7
-    assert text["reply_parameters"].quote == "Line to quote"
-    assert text["reply_parameters"].allow_sending_without_reply is False
-    assert "reply_parameters" not in album and "reply_parameters" not in document
+    assert album["reply_parameters"].message_id == 7
+    assert album["reply_parameters"].quote == "Line to quote"
+    assert album["reply_parameters"].allow_sending_without_reply is False
+    assert "reply_parameters" not in text and "reply_parameters" not in document
     photo, video = album["media"]
     assert isinstance(photo, telegram.InputMediaPhoto) and photo.caption == "<i>Summary</i>"
     assert photo.parse_mode == "HTML"
@@ -139,9 +152,13 @@ async def test_single_upload_uses_the_requested_media_delivery(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("options", [(), ("Yes", "No", "Sometimes")])
+@pytest.mark.parametrize(
+    ("options", "correct"),
+    [((), (2, 0)), (("Yes", "No"), ()), (("Yes", "No", "Sometimes"), (2, 0))],
+)
 async def test_poll_validates_before_dispatch_and_uses_quiz_answer_indices(
     options: tuple[str, ...],
+    correct: tuple[int, ...],
 ) -> None:
     bot = create_autospec(telegram.Bot, instance=True)
     bot.send_poll.return_value = SimpleNamespace(message_id=71)
@@ -151,11 +168,11 @@ async def test_poll_validates_before_dispatch_and_uses_quiz_answer_indices(
         chat_id=-123,
         question="Pick two",
         options=options,
-        correct_option_ids=(2, 0),
+        correct_option_ids=correct,
         multiple_answers=True,
         poll_explanation="Pick the first and last.",
     )
-    if not options:
+    if not options or not correct:
         with pytest.raises(ChannelConfigError):
             await transport.perform(action)
         bot.send_poll.assert_not_awaited()
