@@ -18,7 +18,7 @@ from cli.tui.completion import (
     model_suggestions,
     trigger_for,
 )
-from cli.tui.mentions import format_mention
+from cli.tui.mentions import can_start_mention, format_mention
 from cli.tui.state import Conversation
 from cli.tui.transport import ClientError
 
@@ -184,6 +184,8 @@ class ComposerSuggestions:
         """Keep surrounding prose and place the cursor after the completed token."""
         end = trigger.end
         line = editor.document.lines[row]
+        if trigger.kind == "files" and not can_start_mention(line, trigger.start):
+            value = " " + value
         if separate:
             if end == len(line) or (end == trigger.start and not line[end].isspace()):
                 value += " "

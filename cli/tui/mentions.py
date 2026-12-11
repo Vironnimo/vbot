@@ -41,8 +41,9 @@ def _closing_quote(text: str, start: int) -> int:
     return min(index, len(text))
 
 
-def _mention_start(text: str, index: int) -> bool:
-    return text[index] == "@" and not (index and (_bare(text[index - 1]) or text[index - 1] == "@"))
+def can_start_mention(text: str, index: int) -> bool:
+    """Whether an @ at this position starts a token, including when inserting one."""
+    return index == 0 or not (_bare(text[index - 1]) or text[index - 1] == "@")
 
 
 def mention_at_cursor(line: str, column: int) -> tuple[int, int, str] | None:
@@ -50,7 +51,7 @@ def mention_at_cursor(line: str, column: int) -> tuple[int, int, str] | None:
     index = 0
     while (start := line.find("@", index, column)) >= 0:
         index = start + 1
-        if not _mention_start(line, start):
+        if not can_start_mention(line, start):
             continue
         if line.startswith('"', index):
             closing = _closing_quote(line, index + 1)
@@ -68,7 +69,7 @@ def extract_mentions(text: str) -> list[str]:
     result = []
     index = 0
     while index < len(text):
-        if not _mention_start(text, index):
+        if text[index] != "@" or not can_start_mention(text, index):
             index += 1
             continue
         start = index + 1
