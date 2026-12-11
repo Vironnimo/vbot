@@ -35,12 +35,13 @@ class TerminalScreen:
         update: EmulatorUpdate = await self._emulator.call("feed", text)
         return update
 
-    async def resize(self, columns: int, rows: int) -> None:
+    async def resize(self, columns: int, rows: int) -> tuple[int, int]:
         if rows > TERMINAL_MAX_ROWS:
             raise ValueError(f"rows must not exceed {TERMINAL_MAX_ROWS}")
-        await self._emulator.call("resize", columns, rows)
+        contents: tuple[int, int] = await self._emulator.call("resize", columns, rows)
         self.columns = columns
         self.rows = rows
+        return contents
 
     async def observe(
         self,

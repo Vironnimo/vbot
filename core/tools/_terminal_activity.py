@@ -41,7 +41,8 @@ Phases (``state`` shows ``repainting`` as ``ready``)::
       |
     resize or focus loss, then output inside the repaint window
       v
-    repainting --quiet--> ready
+    repainting --quiet, known content--> ready
+               --quiet, new content after resize--> working --idle--> ready
 
 ``exited`` and ``error`` are final.
 """
@@ -54,7 +55,7 @@ from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
 from ._terminal_state import TerminalState
-from ._terminal_vt_types import ViewChange
+from ._terminal_vt_types import ScreenObservation, ViewChange
 from .process_tree import IDLE_CPU_SECONDS
 
 _Phase = Literal["ready", "repainting", "working", "exited", "error"]
@@ -156,9 +157,10 @@ class TerminalActivity:
         self._quiet_seconds = quiet_seconds
         self._idle_seconds = idle_seconds
         self._continuity_gap = quiet_seconds * _CONTINUITY_SHARE
-        # Set when a quiet terminal is resized or loses the focus: output
-        # before this monotonic time redraws known content and is not activity.
+        # A quiet program can redraw after a resize or focus change. Only
+        # a resize compares the settled content with the prior screen.
         self._repaint_deadline: float | None = None
+        self._resize_contents: tuple[int, int] | None = None
         # When output last changed what the terminal shows.
         self._view_changed_at: float | None = None
         self._cycle: _Cycle | None = None
@@ -211,6 +213,11 @@ class TerminalActivity:
         signals = tuple(signals)
         if self.finished:
             return OutputEffect(False, None, False)
+        repainting = self._repaint_deadline is not None and now < self._repaint_deadline
+        if not signals and view == "resized" and not repainting:
+            # The first frame can arrive well after the resize. Geometry
+            # alone still cannot invalidate a freshly delivered prompt.
+            return OutputEffect(False, None, False)
         toggled = False
         if view != "same":
             toggled = (
@@ -222,14 +229,24 @@ class TerminalActivity:
         if not signals and (view == "same" or toggled):
             # It can still show another screen than the one last seen.
             return OutputEffect(view != "same", None, False)
-        if not signals and self._repaint_deadline is not None and now < self._repaint_deadline:
+        if not signals and repainting:
             self._phase = "repainting"
+            if self._resize_contents is not None:
+                # Sample the processes from the first frame. At quiet we
+                # discard this tentative cycle if it was only a redraw.
+                if self._cycle is None:
+                    self._cycle = _Cycle("output", now, now, now)
+                self._cycle.last_output_at = now
             # Keep redraws quiet, but a different prompt must invalidate a
             # guarded answer even if it arrived right after a resize.
             return OutputEffect(
                 view != "resized", self._restart(notify=False, supersede=False), False
             )
         self._repaint_deadline = None
+        self._resize_contents = None
+        if self._phase == "repainting":
+            # A signal or ordinary output now decides how work resumes.
+            self._cycle = None
         changed = self._phase != "working"
         self._phase = "working"
         cycle = self._cycle
@@ -264,15 +281,27 @@ class TerminalActivity:
         """Agent or operator input was written, which starts a cycle; *running* are
         the processes that ran before it. Returns the restart and a state change."""
         self._repaint_deadline = None
+        self._resize_contents = None
         changed = self._phase != "working"
         self._phase = "working"
         self._open("input", now).baseline = running
         return self._restart(notify=notify, supersede=delivery_pending), changed
 
-    def expect_redraw(self, now: float) -> None:
-        """The PTY changed size, or the program lost the focus. A quiet program
-        answers by redrawing what it showed."""
+    def expect_redraw(self, now: float, *, resize: tuple[int, int] | None = None) -> None:
+        """A focus change can redraw a view. A resize can also hide new output."""
         if self._phase in {"ready", "repainting"}:
+            if self._phase == "ready" and (
+                self._repaint_deadline is None or now >= self._repaint_deadline
+            ):
+                self._resize_contents = None
+            if resize is not None:
+                # A drag can resize again while the new prompt is settling.
+                # Never adopt that prompt as the old screen.
+                previous = self._resize_contents
+                if previous is None:
+                    self._resize_contents = resize
+                elif resize[0] in previous:
+                    self._resize_contents = (previous[0], resize[1])
             self._repaint_deadline = now + self._repaint_window
 
     def attach(self, *, delivery_pending: bool) -> QuietRestart | None:
@@ -301,8 +330,10 @@ class TerminalActivity:
             cycle.work_observed = True
             self._evidence(cycle, now)
 
-    def settle(self, generation: int, signature: str) -> SettleKind | None:
-        """The quiet period of ``generation`` passed showing ``signature``.
+    def settle(
+        self, generation: int, view: ScreenObservation, *, attached: bool, seen: bool
+    ) -> SettleKind | None:
+        """The quiet period of ``generation`` passed showing ``view``.
 
         Returns None for a stale timer or a phase without a quiet boundary.
         A program whose work comes in cycles stays ``working`` until its idle
@@ -311,12 +342,28 @@ class TerminalActivity:
         if generation != self.generation or self._phase not in {"working", "repainting"}:
             return None
         if self._phase == "repainting":
-            self._phase = "ready"
+            contents = self._resize_contents
+            self._resize_contents = None
             self._repaint_deadline = None
-            if not self._wake_at_idle:
-                # Only a redraw for a new size happened: its screen shows the
-                # known content.
-                self._baseline = signature
+            if (
+                self._cycle is not None
+                and contents is not None
+                and view.content_key not in contents
+                and (view.screen or view.ansi_prefix)
+                and not seen
+                and view.signature != self._baseline
+            ):
+                # A stable change is spontaneous output. It still has to
+                # reach the normal idle boundary before waking the Agent.
+                self._phase = "working"
+                self._resumable = None
+                self._next_origin = "output"
+                self.idle_reason = None
+                self._wake_at_idle = attached
+                return "activity"
+            self._cycle = None
+            self._phase = "ready"
+            self._baseline = view.signature
             return "repaint"
         return "activity"
 

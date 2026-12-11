@@ -418,6 +418,10 @@ def test_pattern_text_holds_the_logical_lines_printed_after_the_last_input() -> 
     # even when the echo wraps.
     emulator.mark_input()
     assert emulator.pattern_text(start_line=None)["text"] == ""
+    # Even a replacement of the input line is for status, not a match.
+    emulator.feed("\r\x1b[2KDone")
+    assert emulator.screen_text().endswith("Done")
+    assert emulator.pattern_text(start_line=None)["text"] == ""
     emulator.feed("make all the things\r\nbuilt\r\n")
     assert emulator.pattern_text(start_line=None)["text"] == "built"
 

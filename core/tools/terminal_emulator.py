@@ -182,15 +182,31 @@ class TerminalEmulator:
             )
         )
 
-    def resize(self, columns: int, rows: int) -> None:
+    def _content_key(self) -> int:
+        """Ignore wrapping and padding, but keep a changed selection or prompt."""
+        screen = self._screen
+        glyphs = tuple(
+            cell
+            for row in range(self.rows)
+            for _, cell in sorted(screen.buffer[row].items())
+            if cell.data.strip()
+        )
+        return hash(
+            (screen.alternate_active, screen.colors, pyte.modes.DECSCNM in screen.mode, glyphs)
+        )
+
+    def resize(self, columns: int, rows: int) -> tuple[int, int]:
+        """Return the old content and what geometry alone leaves visible."""
         if self._max_rows is not None and rows > self._max_rows:
             raise ValueError(f"rows must not exceed max_rows ({self._max_rows})")
+        before = self._content_key()
         self._screen.resize(lines=rows, columns=columns)
         self.columns = columns
         self.rows = rows
         # Compare the first redraw with what was visible at the new size
         # before the program wrote anything.
         self._resized_view = self._view_key()
+        return before, self._content_key()
 
     @property
     def title(self) -> str:
@@ -225,6 +241,7 @@ class TerminalEmulator:
             has_styles,
             self._screen_prefix(),
             cursor_ansi,
+            self._content_key(),
         )
 
     def _screen_prefix(self) -> str:

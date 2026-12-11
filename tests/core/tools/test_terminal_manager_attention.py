@@ -661,8 +661,27 @@ async def test_repaint_after_resizing_a_quiet_terminal_does_not_wake_agent(
     assert repainted.state == "ready"
     # The same screen again, long after the resize, is still known content.
     await _unchanged(clocked_manager, terminal_id, "\x1b[2J\x1b[HMENU> ")
-    # A *different* prompt inside the same window stays quiet, but must
-    # never accept an answer guarded by the previous menu's revision.
+    # A temporary clearing and different line breaks leave the same content.
+    await manager.resize_for_operator(terminal_id, columns=70, rows=24)
+    factory.adapters[0].emit("\x1b[2J\x1b[H")
+    await eventually(
+        lambda: terminal_info(manager, terminal_id).screen_revision > delivered.screen_revision
+    )
+    await _idle(clocked_manager, terminal_id, "ME\r\nNU> ")
+    await clock.advance(TEST_IDLE_SECONDS)
+    await _turns()
+    assert len(trigger.submissions) == 1
+    assert terminal_info(manager, terminal_id).attention_revision == delivered.attention_revision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seen", [False, True])
+async def test_new_prompt_during_resize_wakes_once_unless_already_seen(
+    clocked_manager: Clocked, tmp_path: Path, seen: bool
+) -> None:
+    manager, factory, trigger, clock = clocked_manager
+    delivered = await _baseline(clocked_manager, tmp_path)
+    terminal_id = delivered.terminal_id
     await manager.resize_for_operator(terminal_id, columns=80, rows=24)
     factory.adapters[0].emit("\x1b[2J\x1b[HReplace file? [y/n]")
     await eventually(
@@ -673,13 +692,30 @@ async def test_repaint_after_resizing_a_quiet_terminal_does_not_wake_agent(
             terminal_id, "y\r", expected_screen_revision=delivered.screen_revision
         )
     assert "y\r" not in factory.adapters[0].writes
+    # The operator keeps dragging while the new prompt is settling.
+    await manager.resize_for_operator(terminal_id, columns=90, rows=26)
+    if seen:
+        persisted: list[Callable[[], None]] = []
+        context = make_context(tmp_path, result_persisted_hook=persisted.append)
+        status = await call(manager, context, {"action": "status", "terminal_id": terminal_id})
+        assert "Replace file?" in status["data"]["screen"]
+        for acknowledge in persisted:
+            acknowledge()
     await clock.advance(TEST_ACTIVITY_QUIET_SECONDS)
     await _turns()
     assert len(trigger.submissions) == 1
-
-    await _idle(clocked_manager, terminal_id, "\r\nTask completed.")
+    await clock.advance(TEST_IDLE_SECONDS - TEST_ACTIVITY_QUIET_SECONDS)
+    if seen:
+        await _turns()
+        assert len(trigger.submissions) == 1
+        assert (
+            terminal_info(manager, terminal_id).attention_revision == delivered.attention_revision
+        )
+        return
     await eventually(lambda: len(trigger.submissions) == 2)
-    assert "Task completed." in trigger.submissions[1][1]["body"]
+    assert "Replace file?" in trigger.submissions[1][1]["body"]
+    await _unchanged(clocked_manager, terminal_id, "\x1b[2J\x1b[HReplace file? [y/n]")
+    assert len(trigger.submissions) == 2
 
 
 @pytest.mark.asyncio

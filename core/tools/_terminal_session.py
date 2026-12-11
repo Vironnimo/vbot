@@ -594,13 +594,14 @@ class TerminalSession:
         async with self._lock:
             self._writing.require_live()
             self._output.resizes.append((self._output.log.size, columns, rows))
+            contents = None
             try:
-                await self._output.screen.resize(columns, rows)
+                contents = await self._output.screen.resize(columns, rows)
             except Exception as error:
                 self._output.render_failed(error, self._output.log.size)
             self._output.last_view = None
             self._output.resize_count += 1
-            self._activity.expect_redraw(self._services.monotonic())
+            self._activity.expect_redraw(self._services.monotonic(), resize=contents)
             self._publish_state()
             if restart_quiet and self._activity.state == "working":
                 # Work in progress settles after its redraw.
@@ -862,15 +863,22 @@ class TerminalSession:
                 observation = await self._observe_unchanged(generation)
                 if observation is None:
                     return
-                settled = self._activity.settle(generation, observation.signature)
+                previous = self.state
+                settled = self._activity.settle(
+                    generation,
+                    observation,
+                    attached=self.attachment is not None,
+                    seen=self._screen_seen(),
+                )
                 if settled is None:
                     return
+                if self.state != previous:
+                    self._publish_state()
                 self._quiet_pending = False
                 self._settles += 1
                 self._waits.signal_change()
                 if (observation.screen or observation.ansi_prefix) and not self._waits.screen_shown:
-                    # The first screen also shows when the program's first
-                    # output came right after a resize and counts as a redraw.
+                    # The first visible output can arrive during a resize.
                     self._waits.screen_shown = True
                     self._waits.signal_change()
                 if settled == "activity":
@@ -918,6 +926,10 @@ class TerminalSession:
         except asyncio.CancelledError:
             return
 
+    def _screen_seen(self) -> bool:
+        observed = self._output.observed
+        return observed is not None and observed.screen_revision == self._output.revision
+
     async def _settle_idle(self, generation: int, observation: ScreenObservation) -> bool:
         """End the cycle of *generation* if its program is idle; the lock is held.
 
@@ -927,12 +939,11 @@ class TerminalSession:
         if reason is None:
             return False
         update = await self._notice_update(running=True)
-        observed = self._output.observed
         effect = self._activity.idle(
             generation,
             reason,
             observation.signature,
-            seen=observed is not None and observed.screen_revision == self._output.revision,
+            seen=self._screen_seen(),
             blank=not (observation.screen or observation.ansi_prefix),
         )
         if effect is None:
