@@ -85,7 +85,11 @@ _DOCX_CONTENT_TYPES = (
         ("notes.md", b"fLaC is the FLAC magic.\n", "text/plain"),
         ("notes.md", b"GIF8 is how a GIF starts.\n", "text/plain"),
         ("notes.md", b"GIF89a version notes\n", "text/plain"),
+        ("notes.md", b"the ftype command in Windows\n", "text/plain"),
+        ("notes.md", b"RIFF vs WAVE and AAC\n", "text/plain"),
+        ("notes.md", b"%PDF is a signature.\n", "text/plain"),
         # The same magic words with plausible headers keep their media type.
+        ("file.bin", b"\0\0\0\1ftyp" + (24).to_bytes(8, "big") + b"avif" + bytes(4), "image/avif"),
         ("file.bin", b"ID3\x03\x00\x00\x00\x00\x02\x01rest", "audio/mpeg"),
         ("file.bin", b"OggS\x00\x02" + b"\x00" * 21, "audio/ogg"),
         ("file.bin", b"fLaC\x80\x00\x00\x22" + b"\x00" * 34, "audio/flac"),
@@ -136,6 +140,7 @@ def test_text_sniffing_validates_utf8_across_chunks(tail: bytes, media_type: str
         "encrypted",
         "unsupported_compression",
         "invalid_deflate",
+        "invalid_entry_name",
         "bzip2",
         "lzma",
         "zstandard",
@@ -186,6 +191,10 @@ def test_store_rejects_unreadable_ooxml_as_unsupported_type(
     if damage == "encrypted":
         payload[6] |= 1
         payload[central_header + 8] |= 1
+    elif damage == "invalid_entry_name":
+        # A ZIP directory entry marked UTF-8 but containing an undecodable byte.
+        payload[central_header + 9] |= 0x08
+        payload[central_header + 46] = 0xFF
     elif compression != zipfile.ZIP_DEFLATED:
         # These methods must be rejected from their headers, without needing
         # the optional codec module to be present on the host.
@@ -346,6 +355,8 @@ def test_failed_sidecar_publication_releases_the_new_blob_and_reservation(
         ("voice-message", _EMPTY_ID3_TAG, "voice-message.mp3", ".mp3"),
         ("document", b"%PDF-1.7\n1 0 obj\n", "document.pdf", ".pdf"),
         ("notes", b"line one\nline two\n", "notes.txt", ".txt"),
+        ("notes.", b"line one", "notes.txt", ".txt"),
+        ("notes.md.  ", b"line one", "notes.md", ".txt"),
         ("...", b"\xff\xd8\xff\x00\x10", "attachment.jpg", ".jpg"),
         ("field-\udcff.txt", b"notes", "field-\ufffd.txt", ".txt"),
         # An existing extension is kept; the blob still uses the canonical one.
