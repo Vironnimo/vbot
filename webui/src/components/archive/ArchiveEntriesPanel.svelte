@@ -172,7 +172,8 @@
     untrack(() => {
       if (days === listedRetentionDays) return;
       listedRetentionDays = days;
-      if (listLoaded) reloadChanged();
+      // Even the first list request may still carry the old period.
+      if (listRequest) reloadChanged();
     });
   });
 
@@ -224,7 +225,11 @@
   // shown again) and the shown entry.
   function reloadChanged() {
     if (active) void loadList({ keepCount: true });
-    else listStale = true;
+    else {
+      listStale = true;
+      listRequest += 1;
+      resetPagination();
+    }
     if (detailEntryId) void loadDetail(detailEntryId, { quiet: true });
   }
 
@@ -368,11 +373,13 @@
   }
 
   function toggleSelected(entryId, selected) {
+    retirePurgePreview();
     if (selected) selectedIds.add(entryId);
     else selectedIds.delete(entryId);
   }
 
   function toggleAll(selected) {
+    retirePurgePreview();
     if (!selected) {
       selectedIds.clear();
       return;

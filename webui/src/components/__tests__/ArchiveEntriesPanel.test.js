@@ -363,7 +363,12 @@ describe('ArchiveEntriesPanel', () => {
   });
 
   it('loads when first shown and reloads after archive changes and a new retention period, once shown again when hidden', async () => {
-    listMock.mockResolvedValue(page([CODER]));
+    const first = Promise.withResolvers();
+    const second = Promise.withResolvers();
+    listMock
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValue(page([CODER], { retention_days: 7 }));
     const props = reactiveProps({ active: false, archiveRefreshToken: 0 });
     mountView(props);
     await Promise.resolve();
@@ -372,34 +377,43 @@ describe('ArchiveEntriesPanel', () => {
 
     props.active = true;
     flushSync();
-    await waitForCondition(() => rowIds().length === 1);
     expect(listMock).toHaveBeenCalledTimes(1);
 
-    // A period saved in Settings moves the deletion dates; the answer's own
-    // period changes nothing further.
-    listMock.mockResolvedValue(page([CODER], { retention_days: 14 }));
+    // Saving a period supersedes even a first page still in flight.
     applyArchiveSettings({ retention_days: 14 });
     flushSync();
     await waitForCondition(() => listMock.mock.calls.length === 2);
-    await Promise.resolve();
-    flushSync();
+    first.resolve(page([NOTES]));
+    second.resolve(page([CODER], { retention_days: 14 }));
+    await waitForCondition(() => row(CODER.entry_id));
+    expect(archiveRetention.days).toBe(14);
     expect(listMock).toHaveBeenCalledTimes(2);
 
-    // Hidden, a change only marks the list; showing it again reloads once.
-    props.active = false;
-    flushSync();
+    // A refresh already under way when the panel hides must not undo the
+    // new period in delete dialogs elsewhere.
+    const refresh = Promise.withResolvers();
+    listMock.mockReturnValueOnce(refresh.promise);
     props.archiveRefreshToken += 1;
-    applyArchiveSettings({ retention_days: 7 });
-    flushSync();
-    expect(listMock).toHaveBeenCalledTimes(2);
-    props.active = true;
-    flushSync();
-    await waitForCondition(() => listMock.mock.calls.length === 3);
-    props.active = false;
-    flushSync();
-    props.active = true;
     flushSync();
     expect(listMock).toHaveBeenCalledTimes(3);
+    props.active = false;
+    flushSync();
+    applyArchiveSettings({ retention_days: 7 });
+    flushSync();
+    refresh.resolve(page([NOTES], { retention_days: 14 }));
+    await refresh.promise;
+    await Promise.resolve();
+    flushSync();
+    expect(archiveRetention.days).toBe(7);
+    expect(listMock).toHaveBeenCalledTimes(3);
+    props.active = true;
+    flushSync();
+    await waitForCondition(() => listMock.mock.calls.length === 4);
+    props.active = false;
+    flushSync();
+    props.active = true;
+    flushSync();
+    expect(listMock).toHaveBeenCalledTimes(4);
   });
 
   it.each([0, 2])(
@@ -662,7 +676,7 @@ describe('ArchiveEntriesPanel', () => {
     });
   });
 
-  it.each(['open an entry', 'hide and return'])(
+  it.each(['open an entry', 'hide and return', 'select and deselect a row'])(
     'retires a bulk-delete preview when users %s',
     async (leave) => {
       const pending = Promise.withResolvers();
@@ -680,6 +694,9 @@ describe('ArchiveEntriesPanel', () => {
       if (leave === 'open an entry') {
         row(CODER.entry_id).querySelector('.archive-row__main').click();
         await waitForCondition(() => showMock.mock.calls.length === 1);
+      } else if (leave === 'select and deselect a row') {
+        select('Coder');
+        select('Coder');
       } else {
         props.active = false;
         flushSync();
