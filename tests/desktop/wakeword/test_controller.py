@@ -37,7 +37,7 @@ from desktop.wakeword.contracts import VoiceControlError
 from desktop.wakeword.controller import VoiceController
 from desktop.wakeword.detection import DETECTION_CHUNK_SAMPLES
 from desktop.wakeword.engine import WakewordModelCatalog, WakewordModelError
-from desktop.wakeword.listener import VoiceRuntime
+from desktop.wakeword.listener import ListenerSession, VoiceRuntime
 from desktop.wakeword.server_client import VoiceServerClient
 from desktop.wakeword.sharing import WakewordRouting
 from tests.desktop.speech.speech_test_support import (
@@ -583,42 +583,59 @@ def test_no_speech_after_the_wake_phrase_sends_nothing(voice_rig: Callable[..., 
     assert rig.cues.played == ["listen", "no_speech"]
 
 
-@pytest.mark.parametrize("before_start", [False, True])
+@pytest.mark.parametrize("stop_when", ["recording", "opening", "buffered", "gap"])
 def test_the_user_stop_ends_the_recording_and_sends_what_was_said(
     voice_rig: Callable[..., Rig],
     monkeypatch: pytest.MonkeyPatch,
-    before_start: bool,
+    stop_when: str,
 ) -> None:
     gate = threading.Event()
     rig = voice_rig(server=FakeVoiceServer(transcribe_gate=gate))
     rig.wait_ready()
-    if before_start:
-        start = CommandRecorder.start
+    if stop_when != "recording":
+        prepare = ListenerSession.prepare_transcription
 
-        def stop_then_start(recorder: CommandRecorder, *args: Any, **kwargs: Any) -> bool:
+        def stop_then_prepare(session: ListenerSession) -> None:
+            if stop_when != "opening":
+                rig.sd.feed(tone(0.4, 16000))
+                if stop_when == "gap":
+                    rig.sd.feed(Overflow())
+                # Reading the trailing silence means the preceding blocks have
+                # reached the subscription, but the recorder has read none.
+                rig.sd.feed(silence(0.08, 16000))
+                wait_until(lambda: rig.sd.drained)
             assert rig.voice.stop_recording()["recording"] is not None
-            return start(recorder, *args, **kwargs)
+            # A gap after the button press must not invalidate earlier audio.
+            rig.sd.feed(Overflow(), silence(0.08, 16000))
+            wait_until(lambda: rig.sd.drained)
+            prepare(session)
 
-        monkeypatch.setattr(CommandRecorder, "start", stop_then_start)
+        monkeypatch.setattr(ListenerSession, "prepare_transcription", stop_then_prepare)
     rig.say_wake_phrase()
-    if before_start:
-        rig.sink.wait_for_event("no_speech")
+    if stop_when in {"opening", "gap"}:
+        if stop_when == "gap":
+            failed = rig.sink.wait_for_event("command_failed")
+            assert failed["error_code"] == "recording_interrupted"
+        else:
+            rig.sink.wait_for_event("no_speech")
         assert rig.voice.status()["recording"] is None
         assert not rig.server.uploads
         return
 
-    rig.sd.feed(tone(0.4, 16000))  # no silence follows, so only the stop can end the recording
-    wait_until(rig.heard_speech)
-    status = rig.voice.stop_recording()
+    if stop_when == "recording":
+        rig.sd.feed(tone(0.4, 16000))  # no silence follows, so only the stop can end the recording
+        wait_until(rig.heard_speech)
+        assert rig.voice.stop_recording()["state"] == "listening"
     wait_until(rig.server.transcribing.is_set)
     assert rig.voice.status()["recording"] is None
     assert rig.cues.played == ["listen", "done"]
     gate.set()
     rig.sink.wait_for_event("sent")
 
-    assert status["state"] == "listening"
     _, samples = uploaded_pcm(rig.server.uploads[0])
     assert int(np.abs(samples.astype(np.int32)).max()) >= 1500
+    if stop_when == "buffered":
+        assert tone(0.4, 16000).tobytes() in samples.tobytes()
 
 
 def test_the_upload_budget_ends_a_long_recording(voice_rig: Callable[..., Rig]) -> None:
@@ -822,7 +839,7 @@ def test_a_failed_recording_start_releases_the_recording_and_keeps_listening(
         "recording_ended",
         "command_failed",
     ]
-    assert len(subscriptions) == (1 if failure in {"recorder", "busy"} else 0)
+    assert len(subscriptions) == (0 if failure == "subscribe" else 1)
     assert all(subscription.closed for subscription in subscriptions)
     assert rig.server.uploads == []
     assert rig.state() == ("listening", None)

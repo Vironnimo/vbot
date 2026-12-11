@@ -149,6 +149,8 @@ class CommandRecorder:
     ) -> bool:
         """Record from ``subscription`` seeded with ``pre_roll``; ``False`` while busy.
 
+        Pass the subscription's ``until`` event as ``finish_requested`` to keep
+        exactly the blocks and gaps delivered before a manual stop.
         ``on_done`` receives the result on the recorder thread, also when the
         recording is cancelled or fails. The recorder closes the subscription
         and is ready for the next recording before ``on_done`` runs, so the
@@ -228,18 +230,21 @@ class CommandRecorder:
         while True:
             if self._stop.is_set():
                 return RecordingResult(OUTCOME_CANCELLED)
-            if user_stop.is_set():
-                logger.info("Voice recording stopped by the user")
-                break
+            # The subscription stops accepting new audio at the button press.
+            # Process everything already delivered, even if scoring fell behind.
+            finishing = user_stop.is_set()
             from_pre_roll = bool(remaining_pre_roll)
             item = (
                 remaining_pre_roll.popleft()
                 if from_pre_roll
-                else subscription.read(_READ_TIMEOUT_SECONDS)
+                else subscription.read(0.0 if finishing else _READ_TIMEOUT_SECONDS)
             )
             if item is None:
                 if subscription.closed:
                     return RecordingResult(OUTCOME_CANCELLED)
+                if finishing:
+                    logger.info("Voice recording stopped by the user")
+                    break
                 continue
             if isinstance(item, CaptureGap):
                 logger.warning("Voice recording lost audio (%s); discarding it", item.reason)

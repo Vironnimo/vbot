@@ -334,6 +334,8 @@ class CaptureSubscription:
         self,
         max_seconds: float,
         on_close: Callable[[CaptureSubscription], None] | None = None,
+        *,
+        until: threading.Event | None = None,
     ) -> None:
         self._condition = threading.Condition()
         self._items: deque[AudioBlock | CaptureGap] = deque()
@@ -342,6 +344,7 @@ class CaptureSubscription:
         self._overrun = False
         self._closed = False
         self._on_close = on_close
+        self._until = until
 
     @property
     def closed(self) -> bool:
@@ -398,7 +401,7 @@ class CaptureSubscription:
 
     def _push(self, item: AudioBlock | CaptureGap) -> None:
         with self._condition:
-            if self._closed:
+            if self._closed or (self._until is not None and self._until.is_set()):
                 return
             self._items.append(item)
             if isinstance(item, AudioBlock):
@@ -505,16 +508,21 @@ class AudioCapture:
         return not thread.is_alive()
 
     def subscribe(
-        self, *, max_seconds: float, after_index: int | None = None
+        self,
+        *,
+        max_seconds: float,
+        after_index: int | None = None,
+        until: threading.Event | None = None,
     ) -> CaptureSubscription:
         """Open a subscription for blocks after ``after_index`` (``None``: from now on).
 
         Blocks after ``after_index`` still in the history are delivered first.
         When the history cannot supply every block after it (trimmed, or a gap
         occurred since), a :class:`CaptureGap` (``history``) comes first. A
-        subscription opened after the capture ended is closed at once.
+        subscription opened after the capture ended is closed at once. Setting
+        ``until`` stops delivery but keeps queued blocks and gaps readable.
         """
-        subscription = CaptureSubscription(max_seconds, on_close=self._unsubscribe)
+        subscription = CaptureSubscription(max_seconds, on_close=self._unsubscribe, until=until)
         with self._lock:
             if self._finished:
                 subscription._end()
