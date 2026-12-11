@@ -47,7 +47,7 @@ from cli.application.state import (
 from core.utils.file_status import exists_strict, is_link_status
 from core.utils.processes import foreign_job
 from core.utils.tree_move import remove_tree
-from scripts.package_build import version_id
+from scripts.package_build import BuildError, version_id
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 PLATFORM = "windows-x86_64"
@@ -99,8 +99,13 @@ def _export_revision(revision: str, destination: Path) -> None:
         ["git", "-C", str(CHECKOUT), "archive", "--format=tar", revision], stdout=subprocess.PIPE
     ) as process:
         assert process.stdout is not None
-        with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
-            archive.extractall(destination, filter="data")
+        try:
+            with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+                archive.extractall(destination, filter="data")
+        except tarfile.TarError as error:
+            raise DeployError(
+                f"cannot extract git archive {revision} into {destination}: {error}"
+            ) from error
         # tarfile stops at the end-of-archive marker; git still writes the record padding
         # after it and fails on a closed pipe unless the rest is read.
         process.stdout.read()
@@ -114,9 +119,12 @@ def _export_revision(revision: str, destination: Path) -> None:
 
 
 def _run(command: Sequence[str | Path], *, cwd: Path) -> None:
-    result = subprocess.run([str(part) for part in command], cwd=cwd, check=False)
+    args = [str(part) for part in command]
+    result = subprocess.run(args, cwd=cwd, check=False)
     if result.returncode != 0:
-        raise DeployError(f"{Path(str(command[0])).name} exited with {result.returncode}")
+        raise DeployError(
+            f"{subprocess.list2cmdline(args)} exited with {result.returncode} in {cwd}"
+        )
 
 
 def _build_webui(source: Path) -> None:
@@ -151,8 +159,17 @@ def confinement_warning() -> str | None:
     )
 
 
-def _check_activation(install: Installation, target: str) -> None:
-    """Check the latest switch to this version, including an interrupted normal start."""
+def _check_activation(install: Installation, target: str, revision: str) -> None:
+    """Verify the active release identity and the last switch to this version."""
+    manifest_path = contained(install.version(target), "release.json")
+    try:
+        manifest = read_json(manifest_path, limit=32 * 1024**2)
+    except ApplicationError as error:
+        raise DeployError(
+            f"cannot confirm the active release at {manifest_path}: {error}"
+        ) from error
+    if manifest.get("version_id") != target or manifest.get("revision") != revision:
+        raise DeployError(f"{manifest_path} does not identify {target} at commit {revision}")
     for update in operations(install):
         if (
             update.candidate_version == target
@@ -241,7 +258,7 @@ def _prune_builds() -> None:
             _discard(work, within=builds)
         except ApplicationLockBusyError, FileNotFoundError:
             continue
-        except (ApplicationError, DeployError, OSError) as error:
+        except (ValueError, DeployError, OSError) as error:
             _warn(f"could not check cached build {work}: {error}")
 
 
@@ -301,22 +318,29 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
         raise DeployError(f"no vBot installation at {install_root}: {error}") from error
     revision = _committed_revision()
 
-    project = tomllib.loads(_git("show", f"{revision}:pyproject.toml"))
-    version = str(project["project"]["version"])
-    target = version_id(version, revision)
-    active = install.version()
+    try:
+        project = tomllib.loads(_git("show", f"{revision}:pyproject.toml"))
+        version = project["project"]["version"]
+        if not isinstance(version, str):
+            raise ValueError("project.version must be a string")
+        target = version_id(version, revision)
+        declarations = project.get("tool", {}).get("vbot", {}).get("package", {})
+        target_protocol = declarations.get("split-package-protocol")
+    except (AttributeError, KeyError, TypeError, ValueError, BuildError) as error:
+        raise DeployError(
+            f"invalid package metadata in {revision}:pyproject.toml: {error}"
+        ) from error
     _prune_builds()
+    active = install.version()
     if target == active.name:
-        _check_activation(install, target)
+        _check_activation(install, target, revision)
         step(f"{target} is already the active version of {install.root}")
         return 0
 
-    declarations = project.get("tool", {}).get("vbot", {}).get("package", {})
-    target_protocol = declarations.get("split-package-protocol")
     split = False
     if type(target_protocol) is int and target_protocol == SPLIT_PACKAGE_PROTOCOL:
         try:
-            manifest = read_json(active / "release.json", limit=32 * 1024**2)
+            manifest = read_json(contained(active, "release.json"), limit=32 * 1024**2)
         except ApplicationError as error:
             raise DeployError(str(error)) from error
         active_protocol = manifest.get("split_package_protocol")
@@ -370,6 +394,14 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
             _discard(source, within=work)
             _discard(output / PLATFORM, within=work)
 
+        # A long build must not overwrite an intervening update with an older
+        # local package, or use a package selected for a different installation.
+        current = load_installation(install.root)
+        if current != install or current.version() != active:
+            raise DeployError(
+                f"the installation at {install.root} changed during the build. "
+                f"No update started. Check the active version before retrying. Build kept in {work}"
+            )
         step(f"Installing into {install.root}")
         warning = confinement_warning()
         if warning:
@@ -382,7 +414,7 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
             raise DeployError(
                 f"The update returned success but {target} is not active; build kept in {work}"
             )
-        _check_activation(install, target)
+        _check_activation(install, target, revision)
     if keep_build or packages_needed:
         step(f"Build kept in {work}")
     else:
@@ -417,6 +449,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (DeployError, ApplicationError, OSError) as error:
         print(f"deploy_local: {error}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print(
+            "deploy_local: interrupted. If the updater started, check vbot update status.",
+            file=sys.stderr,
+        )
+        return 130
 
 
 if __name__ == "__main__":
