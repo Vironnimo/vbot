@@ -336,6 +336,7 @@ class SubAgentTreeControl:
                     reply_target=link.reply_target,
                     last_run_status=link.last_run_status,
                     last_run_reason=link.last_run_reason,
+                    generation_id=link.generation_id,
                 )
             )
         return states
@@ -358,15 +359,29 @@ class SubAgentTreeControl:
         Sub-Agent's stopped turn is not forwarded to it; a deeper one's is
         forwarded to its own Parent when its answer is addressed there.
         """
-        stopped = await settle_before_cancelling(
-            self._stop_subtree(
-                subagent.session,
-                reason=PARENT_AGENT_CANCEL_REASON,
-                initiator=f"parent_run:{context.run_id}",
-                silence_root=subagent.parent_id is None,
-                clear_root_queue=True,
+        # A Session can be archived and its address reused between listing
+        # and stopping. Keep the checked generation stable through cleanup.
+        address = subagent.session
+        sessions = self._runtime.chat_sessions
+        async with self._runtime.chat_run_manager.prepare_admission(
+            address.agent_id, project_id=address.project_id, session_id=address.session_id
+        ):
+            link = await sessions.run_async(read_link, sessions, address, strict=True)
+            if (
+                link is None
+                or link.id != subagent.id
+                or link.generation_id != subagent.generation_id
+            ):
+                return "idle"
+            stopped = await settle_before_cancelling(
+                self._stop_subtree(
+                    address,
+                    reason=PARENT_AGENT_CANCEL_REASON,
+                    initiator=f"parent_run:{context.run_id}",
+                    silence_root=subagent.parent_id is None,
+                    clear_root_queue=True,
+                )
             )
-        )
         if not stopped:
             return "idle"
         await _emit(

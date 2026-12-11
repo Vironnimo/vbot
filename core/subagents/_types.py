@@ -42,6 +42,7 @@ class SubAgentState:
     reply_target: str = "parent"
     last_run_status: str | None = None
     last_run_reason: str | None = None
+    generation_id: str | None = None
 
     @property
     def answer_pending(self) -> bool:
