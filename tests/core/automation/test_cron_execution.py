@@ -1038,9 +1038,9 @@ async def test_start_holds_only_the_once_job_with_an_unreadable_fire_claim(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("settled", [True, False])
+@pytest.mark.parametrize(("settled", "paused"), [(True, False), (False, False), (True, True)])
 async def test_restart_reports_only_the_exhausted_jobs_final_run(
-    tmp_path: Path, settled: bool
+    tmp_path: Path, settled: bool, paused: bool
 ) -> None:
     service, _ = make_service(tmp_path)
     job = await service.create_job(
@@ -1053,6 +1053,7 @@ async def test_restart_reports_only_the_exhausted_jobs_final_run(
     path = tmp_path / "cron" / "jobs.json"
     catalog = json.loads(path.read_text(encoding="utf-8"))
     catalog["jobs"][0].update(
+        status="paused" if paused else "active",
         remaining_runs=0,
         last_fired_at="2030-01-10T10:00:00+00:00",
         last_completed_at=("2030-01-10T10:01:00+00:00" if settled else "2030-01-10T09:59:00+00:00"),

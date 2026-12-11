@@ -479,9 +479,9 @@ async def test_same_program_session_cannot_cross_an_ssh_project_rebinding(tmp_pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("rule", ["new", "same"])
+@pytest.mark.parametrize(("rule", "pause"), [("new", False), ("same", False), ("same", True)])
 async def test_finite_tasks_wait_for_every_accepted_run_before_finishing(
-    tmp_path, monkeypatch, rule
+    tmp_path, monkeypatch, rule, pause
 ):
     first_gate, second_gate = asyncio.Event(), asyncio.Event()
 
@@ -512,16 +512,19 @@ async def test_finite_tasks_wait_for_every_accepted_run_before_finishing(
         await service.tasks.submit(
             job.id, {"prompt": "Second program request"}, request_id="second"
         )
+        if pause:
+            await service.disable_job(job.id)
+        pending_status = "paused" if pause else "active"
         first_gate.set()
         assert (await service.tasks.wait(job.id, "first", 2))["status"] == "completed"
         assert (
             service.get_job(job.id).remaining_runs == 0
-            and service.get_job(job.id).status == "active"
+            and service.get_job(job.id).status == pending_status
         )
         # Restart after admission of the final request still sees Chat's pending work.
         reopened = make_service(tmp_path, runtime, loop, store)
         await reopened.start()
-        assert reopened.get_job(job.id).status == "active"
+        assert reopened.get_job(job.id).status == pending_status
         await reopened.aclose()
 
         # The Session commits its terminal receipt, but the catalog write is lost.

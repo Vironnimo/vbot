@@ -99,7 +99,8 @@ class CronScheduler:
             self._owner._jobs_loaded = True
             for job in jobs.values():
                 if job.schedule_type == "task" and (
-                    job.pending_task_id or (job.status == "active" and job.remaining_runs == 0)
+                    job.pending_task_id
+                    or (job.status in {"active", "paused"} and job.remaining_runs == 0)
                 ):
                     try:
                         await self._owner.tasks.reconcile(job, recovering=True)
@@ -131,7 +132,11 @@ class CronScheduler:
         held_job_ids: set[str] = set()
 
         for job in jobs.values():
-            if job.status != "active":
+            # A pause can land between the last admission and the terminal
+            # checkpoint. Recover that outcome without scheduling new work.
+            if job.status != "active" and not (
+                job.status == "paused" and job.remaining_runs == 0 and job.last_fired_at
+            ):
                 continue
             if job.schedule_type == "once":
                 assert job.run_at is not None

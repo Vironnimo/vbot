@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -39,6 +39,7 @@ from core.projects import (
     ResolutionAgentNotFoundError,
     ResolutionProjectNotFoundError,
 )
+from core.runs import RunCancelledError
 from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress
 from tests.core.automation.cron_test_support import (
     FakeChats,
@@ -1429,10 +1430,20 @@ async def test_old_interval_anchor_keeps_microsecond_boundaries(tmp_path, monkey
 
 
 @pytest.mark.asyncio
-async def test_repeat_is_consumed_when_run_is_admitted_even_if_run_fails(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("outcome", "pause", "extra_runs", "expected_status"),
+    [
+        ("failed", False, 0, "failed"),
+        ("success", True, 0, "completed"),
+        ("failed", True, 0, "failed"),
+        ("cancelled", True, 0, "failed"),
+        ("success", True, 2, "paused"),
+    ],
+)
+async def test_final_run_settles_even_when_paused_after_admission(
+    tmp_path: Path, outcome: str, pause: bool, extra_runs: int, expected_status: str
+) -> None:
     service, trigger_service = make_service(tmp_path)
-    run = SimpleNamespace(id="run-one", wait=AsyncMock(side_effect=RuntimeError("run failed")))
-    trigger_service.trigger_run.return_value = run
     job = await service.create_job(
         agent_id="agent-one",
         prompt="Finite check",
@@ -1441,12 +1452,31 @@ async def test_repeat_is_consumed_when_run_is_admitted_even_if_run_fails(tmp_pat
         remaining_runs=1,
     )
 
-    assert (await service._execution._trigger_job_run(job)).succeeded is False
+    async def finish() -> str:
+        assert service.get_job(job.id).remaining_runs == 0
+        if pause:
+            await service.disable_job(job.id)
+        if extra_runs:
+            await service.update_job(job.id, remaining_runs=extra_runs)
+        if outcome == "failed":
+            raise RuntimeError("run failed")
+        if outcome == "cancelled":
+            raise RunCancelledError("Run cancelled")
+        return "Done"
+
+    trigger_service.trigger_run.return_value = SimpleNamespace(id="run-one", wait=finish)
+    result = await service._execution._trigger_job_run(job)
+    assert result.succeeded is (outcome == "success")
 
     updated = service.get_job(job.id)
-    assert updated.remaining_runs == 0
-    assert updated.status == "failed"
+    assert updated.remaining_runs == extra_runs
+    assert (updated.status, updated.last_outcome) == (expected_status, outcome)
     assert updated.last_run_id == "run-one"
+    if expected_status == "failed":
+        assert (await service.enable_job(job.id)).remaining_runs == 1
+    elif expected_status == "completed":
+        with pytest.raises(CronJobValidationError):
+            await service.enable_job(job.id)
 
 
 @pytest.mark.asyncio
