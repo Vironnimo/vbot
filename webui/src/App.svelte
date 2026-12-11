@@ -663,9 +663,8 @@
 
   const navigateToProjects = () => openView('projects');
 
-  // The expanded Main menu's Recent Sessions read from Chat's first area; an
-  // open Session list in Chat folds the menu, and expanding it by hand there
-  // closes the lists again.
+  // Recent Sessions read from the Chat area App follows. An open Session
+  // list in Chat folds the menu. Expanding it by hand closes the lists again.
   let menuSessions = $state.raw(null);
   let chatSessionListShown = $state(false);
   let sessionListRelease = $state.raw(null);
@@ -749,8 +748,8 @@
       appChats.renameAgent(oldAgentId, newAgentId);
       renameWidgetStatesAgent(oldAgentId, newAgentId);
       speechAudio.renameAgent(oldAgentId, newAgentId);
-      // Chat areas re-key their Sessions here; the place Chat's first area
-      // reported follows, so the remapped place reads as already shown.
+      // Re-key the place Chat reported along with the areas' Sessions so
+      // the remapped place reads as already shown.
       selection.remapIdentityAgentId(oldAgentId, newAgentId);
       chatNavigation.remapIdentityAgentId(oldAgentId, newAgentId);
     },

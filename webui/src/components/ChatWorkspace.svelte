@@ -36,7 +36,7 @@
     sessionListRelease = null,
     // Whether a shown Chat area has its Session list open, while Chat shows.
     onSessionListShownChange = () => {},
-    // What the Main menu's Recent Sessions need from the first area.
+    // What the Main menu's Recent Sessions need from the area App follows.
     onMenuSessionsSource = null,
     ...chatProps
   } = $props();
@@ -85,18 +85,81 @@
     if (!split) return singlePane;
     return kinds[0] === 'chat' ? 0 : 1;
   });
-  let secondAgent = $state('');
-  let secondProject = $state('');
-  let secondProjectAgent = $state(null);
-  let secondNavigation = $state(null);
+  // App normally follows the first area. A draft belongs to its mounted
+  // ChatView, so when only the second draft is shown, App follows it there.
+  let appPane = $state(0);
+  let localSelection = $state(null);
+  const localProps = $derived(
+    localSelection && {
+      sharedSelectedAgentId: localSelection.agentId,
+      selectedProjectId: localSelection.projectId,
+      sharedSelectedProjectAgentId: localSelection.projectAgentId,
+      onAgentSelected: (value) => (localSelection.agentId = value),
+      onProjectSelected: (value) => (localSelection.projectId = value),
+      onProjectAgentSelected: (value) =>
+        (localSelection.projectAgentId = value),
+      preloadSession: null,
+      navigateToSubAgent: navigateLocal,
+    },
+  );
+  const places = [null, null];
+  let navigations = $state.raw([null, null]);
   let navigationSequence = 0;
-  // The first area is Chat's place in App navigation. It applies App's
-  // restores and, when it closes beside a second Chat, that area's place,
-  // so the area left shown is again the first; the second area's place is
-  // `{agentId, sessionId, subAgent}` as it would report it in the first.
-  let firstNavigation = $state.raw(null);
-  let secondPlace = null;
-  let closeSequence = 0;
+
+  function setNavigation(index, request) {
+    navigations = navigations.with(index, request);
+  }
+
+  function reportPlace(index, place, options) {
+    places[index] = place;
+    if (appPane === index) chatProps.onSessionNavigation?.(place, options);
+  }
+
+  // A retained area may have already reported its current menu or badge.
+  // Publish that value immediately when App starts following it.
+  function appReport(send) {
+    const values = [];
+    const receive = paneIds.map((index) => (value) => {
+      values[index] = value;
+      // Changing the followed area must not tear down the menu subscription.
+      untrack(() => {
+        if (appPane === index) send(value);
+      });
+    });
+    return { receive, publish: () => send(values[appPane]) };
+  }
+  const menus = appReport((source) => onMenuSessionsSource?.(source));
+  const indicators = appReport((value) =>
+    chatProps.onNavigationIndicator?.(value),
+  );
+  const unread = appReport((count) => chatProps.onUnattendedResults?.(count));
+
+  function appSelection() {
+    return {
+      agentId: chatProps.sharedSelectedAgentId || '',
+      projectId: chatProps.selectedProjectId || '',
+      projectAgentId: chatProps.sharedSelectedProjectAgentId ?? null,
+    };
+  }
+
+  function followPane(index) {
+    if (index === appPane) return;
+    const incoming = localSelection;
+    const outgoing = appSelection();
+    localSelection = outgoing;
+    appPane = index;
+    if (incoming.agentId !== outgoing.agentId)
+      chatProps.onAgentSelected?.(incoming.agentId);
+    if (incoming.projectId !== outgoing.projectId)
+      chatProps.onProjectSelected?.(incoming.projectId);
+    if (incoming.projectAgentId !== outgoing.projectAgentId)
+      chatProps.onProjectAgentSelected?.(incoming.projectAgentId ?? '');
+    chatProps.onSessionNavigation?.(places[index], { replace: true });
+    menus.publish();
+    indicators.publish();
+    unread.publish();
+  }
+
   // A Session deleted in one Chat area is forwarded to the other so it also
   // releases its retained pointer to that Session.
   let siblingDeletions = $state([null, null]);
@@ -112,13 +175,17 @@
     })),
   );
 
-  // An Identity Agent rename keeps the second area on its Agent and both
+  // An Identity Agent rename keeps the local area on its Agent and both
   // areas' shown Sessions under the new id; each ChatView re-keys its own
   // state through the same subscription.
   $effect(() =>
     chatProps.subscribeAgentRenames?.((oldAgentId, newAgentId) => {
-      if (secondAgent === oldAgentId) {
-        secondAgent = newAgentId;
+      if (localSelection?.agentId === oldAgentId) {
+        localSelection.agentId = newAgentId;
+      }
+      for (const index of paneIds) {
+        if (places[index]?.agentId === oldAgentId)
+          places[index] = { ...places[index], agentId: newAgentId };
       }
       sessions = sessions.map((session) =>
         session?.agentId === oldAgentId
@@ -280,12 +347,15 @@
   // Agent it is opened for.
   function createSecond(agentId = '') {
     if (secondCreated) return;
-    secondAgent = agentId || chatProps.sharedSelectedAgentId || '';
-    secondProject = agentId ? '' : chatProps.selectedProjectId || '';
-    secondProjectAgent = agentId
-      ? ''
-      : (chatProps.sharedSelectedProjectAgentId ?? null);
+    localSelection = agentId
+      ? { agentId, projectId: '', projectAgentId: '' }
+      : appSelection();
     secondCreated = true;
+  }
+
+  function showBoth() {
+    split = true;
+    followPane(0);
   }
 
   // Shows `target` (`{ agentAddress, sessionId?, subAgent? }`: a Session, or
@@ -302,7 +372,7 @@
       secondChatCreated = true;
     }
     kinds[index] = 'chat';
-    split = true;
+    showBoth();
     focusedPane = index;
     openSequence += 1;
     openRequests[index] = { target, requestId: openSequence };
@@ -322,7 +392,7 @@
     closeMenu();
     createSecond();
     if (kinds[1] === 'chat') secondChatCreated = true;
-    split = true;
+    showBoth();
     focusedPane = 1 - singlePane;
     focusArea(focusedPane);
   }
@@ -331,10 +401,10 @@
     closeMenu();
     split = false;
     dragging = false;
-    if (index === 0 && kinds[1] === 'chat' && secondPlace) {
-      continueSecondInFirst();
-    } else {
-      singlePane = 1 - index;
+    singlePane = 1 - index;
+    if (index === 0 && kinds[1] === 'chat' && places[1]) {
+      if (places[1].sessionId) continueSecondInFirst();
+      else followPane(1);
     }
     focusedPane = singlePane;
     focusArea(singlePane);
@@ -344,19 +414,14 @@
   // The first area takes over the second area's Session and selection like a
   // restore, so its report corrects the current entry instead of adding one.
   function continueSecondInFirst() {
-    const { agentId, sessionId, subAgent } = secondPlace;
-    closeSequence += 1;
-    firstNavigation = {
-      ...(sessionId
-        ? { agentId, sessionId, subAgent: subAgent === true }
-        : { agentId, draft: true }),
+    setNavigation(0, {
+      ...places[1],
       selection: {
-        agentId: secondAgent,
-        projectId: secondProject,
-        projectAgentId: secondProjectAgent ?? '',
+        ...localSelection,
+        projectAgentId: localSelection.projectAgentId ?? '',
       },
-      requestId: `close-${closeSequence}`,
-    };
+      requestId: `close-${++navigationSequence}`,
+    });
     kinds[0] = 'chat';
     singlePane = 0;
   }
@@ -375,7 +440,7 @@
     closeMenu();
     const target = 1 - index;
     createSecond();
-    split = true;
+    showBoth();
     previewCreated[target] = true;
     kinds[target] = 'preview';
     previews[target] = { source };
@@ -521,31 +586,31 @@
   }
 
   $effect(() => {
-    const navigation = chatProps.pendingSessionNavigation;
+    const navigation = chatProps.pendingSessionNavigation ?? null;
     if (navigation === lastNavigation) return;
-    if (!navigation) {
-      if (untrack(() => firstNavigation) === lastNavigation)
-        firstNavigation = null;
-      lastNavigation = null;
-      return;
-    }
-    lastNavigation = navigation;
     untrack(() => {
-      firstNavigation = navigation;
-      singlePane = 0;
-      kinds[0] = 'chat';
-      focusedPane = 0;
+      if (!navigation) {
+        const index = navigations.indexOf(lastNavigation);
+        if (index !== -1) setNavigation(index, null);
+        lastNavigation = null;
+        return;
+      }
+      lastNavigation = navigation;
+      setNavigation(appPane, navigation);
+      singlePane = appPane;
+      kinds[appPane] = 'chat';
+      focusedPane = appPane;
     });
   });
 
-  function navigateSecond({ agentId, sessionId }) {
-    secondNavigation = {
+  function navigateLocal({ agentId, sessionId }) {
+    setNavigation(1 - appPane, {
       agentId,
       sessionId,
       subAgent: true,
       followSession: true,
-      requestId: ++navigationSequence,
-    };
+      requestId: `local-${++navigationSequence}`,
+    });
   }
 
   // A Chat area on screen, as opposed to a retained or preview one.
@@ -779,14 +844,18 @@
         use:interceptFiles={index}
       >
         <div class="chat-workspace__body" hidden={kinds[index] !== 'chat'}>
-          {#if index === 0}
+          {#if index === 0 || secondChatCreated}
             <ChatView
               {...chatProps}
-              pendingSessionNavigation={firstNavigation}
+              {...index === appPane ? {} : localProps}
+              pendingSessionNavigation={navigations[index]}
+              onSessionNavigation={(place, options) =>
+                reportPlace(index, place, options)}
+              onMenuSessionsSource={menus.receive[index]}
+              onNavigationIndicator={indicators.receive[index]}
+              onUnattendedResults={unread.receive[index]}
               workspaceActions={chatActions}
-              active={active &&
-                kinds[index] === 'chat' &&
-                (split || singlePane === index)}
+              active={active && chatAreaShown(index)}
               interactive={focusedPane === index}
               composerAvailable={!sameSession || editorPane === index}
               preserveSessionSelection
@@ -796,10 +865,12 @@
               siblingSessionDeletion={siblingDeletions[index]}
               onSessionDeleted={(deletion) =>
                 forwardSessionDeletion(index, deletion)}
-              initialSessionFilters={firstSessionFilters}
+              initialSessionFilters={index === 0
+                ? firstSessionFilters
+                : (secondSessionFilters ?? firstSessionFilters)}
               onSessionFiltersChange={(filters) => {
-                firstSessionFilters = filters;
-                saveSessionListFilters(0, filters);
+                if (index === 0) firstSessionFilters = filters;
+                saveSessionListFilters(index, filters);
               }}
               initialSessionListOpen={sessionListsOpen[index]}
               onSessionListOpenChange={(open) =>
@@ -807,47 +878,6 @@
               initialInfoPanelOpen={infoPanelsOpen[index]}
               onInfoPanelOpenChange={(open) => saveInfoPanelOpen(index, open)}
               sessionListCloseRequest={sessionListCloseRequests[index]}
-              {onMenuSessionsSource}
-              onDisplayedSession={(session) => (sessions[index] = session)}
-            />
-          {:else if secondChatCreated}
-            <ChatView
-              {...chatProps}
-              workspaceActions={chatActions}
-              active={active &&
-                kinds[index] === 'chat' &&
-                (split || singlePane === index)}
-              interactive={focusedPane === index}
-              composerAvailable={!sameSession || editorPane === index}
-              preserveSessionSelection
-              draftScope={index}
-              otherArea={otherAreas[index]}
-              openRequest={openRequests[index]}
-              siblingSessionDeletion={siblingDeletions[index]}
-              onSessionDeleted={(deletion) =>
-                forwardSessionDeletion(index, deletion)}
-              initialSessionFilters={secondSessionFilters ??
-                firstSessionFilters}
-              onSessionFiltersChange={(filters) =>
-                saveSessionListFilters(1, filters)}
-              initialSessionListOpen={sessionListsOpen[index]}
-              onSessionListOpenChange={(open) =>
-                changeSessionListOpen(index, open)}
-              initialInfoPanelOpen={infoPanelsOpen[index]}
-              onInfoPanelOpenChange={(open) => saveInfoPanelOpen(index, open)}
-              sessionListCloseRequest={sessionListCloseRequests[index]}
-              sharedSelectedAgentId={secondAgent}
-              selectedProjectId={secondProject}
-              sharedSelectedProjectAgentId={secondProjectAgent}
-              onAgentSelected={(value) => (secondAgent = value)}
-              onProjectSelected={(value) => (secondProject = value)}
-              onProjectAgentSelected={(value) => (secondProjectAgent = value)}
-              pendingSessionNavigation={secondNavigation}
-              preloadSession={null}
-              navigateToSubAgent={navigateSecond}
-              onSessionNavigation={(session) => (secondPlace = session)}
-              onNavigationIndicator={() => {}}
-              onUnattendedResults={() => {}}
               onDisplayedSession={(session) => (sessions[index] = session)}
             />
           {/if}

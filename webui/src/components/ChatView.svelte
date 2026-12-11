@@ -104,7 +104,7 @@
     // was expanded by hand.
     sessionListCloseRequest = null,
     // Receives what the Main menu's Recent Sessions need from this area, or
-    // null when it unmounts (the first area only).
+    // null when it unmounts. ChatWorkspace forwards the area App follows.
     onMenuSessionsSource = null,
     onDisplayedSession = () => {},
     // Reports this Chat's Main menu indicator: `{count, tone, label}` while

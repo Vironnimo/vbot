@@ -2,12 +2,12 @@ import { untrack } from 'svelte';
 import { parseAgentAddress } from '$lib/agentAddress.js';
 import { sameLocation } from '$lib/navigation.svelte.js';
 
-// Synchronizes the first retained Chat area with shell locations and external
+// Synchronizes ChatWorkspace's chosen area with shell locations and external
 // Session links, including drafts, hidden reports, split requests and renames.
 export function createAppChatNavigation({ navigator, selection, openChat }) {
-  // Chat's first area reports every place it moves to; App turns places it
+  // Chat reports every place it moves to. App turns places it
   // did not choose itself (Back/Forward, deep links, the main navigation)
-  // into a restore request for that area.
+  // into a restore request for Chat.
   const chatNavigation = navigator.view('chat');
   const activeViewId = $derived(navigator.location.view);
   let chatShownSession = $state(null);
@@ -105,10 +105,10 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
     subAgent: subAgent === true,
   });
 
-  // `session` is the Session Chat's first area shows now (`{agentId,
-  // sessionId, subAgent}`; no `sessionId` for a draft, whose place names only
-  // the Agent). A report while Chat is hidden corrects the place Chat returns
-  // to and never pulls the app back to Chat.
+  // Chat reports its current place as `{agentId, sessionId, subAgent}`.
+  // A draft has an empty `sessionId` and its place names only the Agent.
+  // A report while Chat is hidden corrects the place Chat returns to
+  // and never pulls the app back to Chat.
   const handleChatSessionNavigation = (session, { replace = false } = {}) => {
     chatShownSession = session ?? null;
     if (!session) return false;
