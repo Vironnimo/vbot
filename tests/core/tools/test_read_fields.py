@@ -92,6 +92,7 @@ async def test_path_spellings_from_other_harnesses_read_the_file(
         {"view_range": [4, 6]},
         {"view_range": ["4", "6"]},
         {"lines": {"start": 4, "end": 6}},
+        {"lines": {"start": "4", "from": 4, "last": 6}},
         {"offset": "4-6"},
         {"offset": "4", "limit": "3"},
         {"offset": " 4 ", "limit": "3.0"},
@@ -137,6 +138,7 @@ async def test_end_line_alone_reads_from_the_first_line(project: Path) -> None:
         {"limit": -1},
         {"should_read_entire_file": True},
         {"should_read_entire_file": True, "start_line_one_indexed": 4, "end_line": 6},
+        {"should_read_entire_file": True, "character": 4},
         {"pages": ""},
     ],
 )
@@ -221,6 +223,8 @@ async def test_line_pair_past_the_line_end_reads_as_a_line_range(
     result = await dispatch(project, {"path": "src/app.txt", **arguments})
 
     assert content(result) == expected
+    (project / "src/app.txt").write_bytes(APP.replace("\n", "\r\n").encode())
+    assert await dispatch(project, {"path": "src/app.txt", **arguments}) == result
 
 
 @pytest.mark.asyncio
@@ -419,18 +423,21 @@ async def test_pattern_on_a_file_shows_the_matching_lines(project: Path) -> None
     # Filtering selects the complete line even when its matching word precedes
     # the character continuation. Each suggested offset advances within it.
     long_line = "greet " + "\u00e4" * 4000 + " END"
-    (project / "long.txt").write_text(long_line + "\n", encoding="utf-8")
+    (project / "long.txt").write_text(long_line + "\ngreet again\n", encoding="utf-8")
+    offset = "1:1"
     for character in (1, 2001, 4001):
-        offset = f"1:{character}"
-        page = content(
-            await dispatch(project, {"path": "long.txt", "pattern": "greet", "offset": offset})
-        )
+        result = await dispatch(project, {"path": "long.txt", "pattern": "greet", "offset": offset})
+        page = content(result)
         gutter = "1| " if character == 1 else f"{offset}| "
         assert gutter + long_line[character - 1 : character + 1999] in page
         if character < 4001:
-            assert f'offset="1:{character + 2000}"' in page
+            offset = result["data"]["next_offset"]
+            assert offset == f"1:{character + 2000}"
+            assert f'offset="{offset}"' in page
+            assert "greet again" not in page
         else:
-            assert page.endswith(" END\n")
+            assert page.endswith(" END\n2| greet again\n")
+            assert "next_offset" not in result["data"]
 
 
 @pytest.mark.asyncio
@@ -562,9 +569,20 @@ async def test_a_pattern_the_read_cannot_apply_names_the_fix(
 
 
 @pytest.mark.asyncio
-async def test_failed_translation_never_marks_the_file_as_read(project: Path) -> None:
+@pytest.mark.parametrize(
+    "window",
+    [
+        {"lines": 5},
+        {"offset": True, "tail": 5},
+        {"limit": "invalid", "lines": "1-3"},
+        {"lines": {"start": 2, "from": 4, "end": 6}},
+        {"lines": {"start": 2, "end": 3, "limit": 8}},
+        {"offset": "2:1", "character": 4},
+    ],
+)
+async def test_failed_translation_never_marks_the_file_as_read(project: Path, window: dict) -> None:
     file_state = FileReadState()
 
-    await rejected(project, {"path": "src/app.txt", "lines": 5}, file_state=file_state)
+    await rejected(project, {"path": "src/app.txt", **window}, file_state=file_state)
     stale = file_state.check_stale("session-1", (project / "src/app.txt").resolve())
     assert stale is StaleReason.NEVER_READ

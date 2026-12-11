@@ -1132,6 +1132,13 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
     [
         ("voice.mp3", _AUDIO, {"speech_max_size_bytes": 8}, "audio_too_large", "8 B"),
         (
+            "voice.pdf",
+            _AUDIO,
+            {"arguments": {"pattern": "words"}},
+            "invalid_arguments",
+            "audio/mpeg",
+        ),
+        (
             "voice.mp3",
             _AUDIO,
             {"speech": FakeSpeech(error=SpeechError("speech-to-text is not configured"))},
@@ -1155,6 +1162,7 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
     ],
     ids=[
         "audio_too_large",
+        "audio_with_document_extension_and_pattern",
         "speech_error",
         "image_too_large",
         "missing_bom",
@@ -1173,7 +1181,7 @@ async def test_failed_read_does_not_stamp_the_file(
 
     assert name in failure(result, code) and message in failure(result, code)
     assert file_state.check_stale("session-1", target.resolve()) is StaleReason.NEVER_READ
-    if code == "audio_too_large":
+    if code == "audio_too_large" or "pattern" in arguments:
         assert services["speech"].calls == []
 
 

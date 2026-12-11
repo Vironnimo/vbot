@@ -454,8 +454,10 @@ def render_text_page(
             f"[Offset {start_line} is beyond end of file "
             f"({total_lines} {'line' if total_lines == 1 else 'lines'}). Nothing to show.]"
         )
-    source_line = all_lines[start_index]
-    if start_character > len(source_line):
+    selected_lines = [
+        plain_line_end(line) for line in all_lines[start_index : start_index + max_lines]
+    ]
+    if start_character > len(selected_lines[0]):
         fallback = _past_line_end(ReadPosition(start_line, start_character), limit)
         if isinstance(fallback, str):
             return ReadPage(fallback)
@@ -471,9 +473,6 @@ def render_text_page(
         )
         return page.prefixed(note)
 
-    selected_lines = [
-        plain_line_end(line) for line in all_lines[start_index : start_index + max_lines]
-    ]
     selected_lines[0] = selected_lines[0][start_character - 1 :]
     line_limited = start_index + len(selected_lines) < total_lines
 
@@ -707,12 +706,12 @@ def _render_path(
 
         selected_fragment = ""
         if source_line >= position.line:
+            if ends_line:
+                fragment = plain_line_end(fragment)
             required_character = position.character if source_line == position.line else 1
             skip_characters = max(required_character - source_character, 0)
             if skip_characters < len(fragment):
                 selected_fragment = fragment[skip_characters:]
-                if ends_line:
-                    selected_fragment = plain_line_end(selected_fragment)
                 if source_line == position.line:
                     target_character_reached = True
                 if not current_selected_line_started:
