@@ -72,7 +72,11 @@ def highlight_literal_hits(
     for hit in hits:
         if "literal" in hit.sources:
             start, end = first_match_span(
-                hit.text, request.query, request.match_mode, whole_short_terms=True
+                hit.text,
+                request.query,
+                request.match_mode,
+                whole_short_terms=True,
+                word_cuts=hit.word_cuts,
             )
             hit = replace(hit, match_start=start, match_end=end)
         result.append(hit)
@@ -96,4 +100,5 @@ def _literal_hit(passage: StoredPassage, session_id: str, rank: float) -> Recall
         source_start=passage.start_offset,
         source_length=passage.source_length,
         message_index=passage.message_index,
+        word_cuts=passage.word_cuts,
     )

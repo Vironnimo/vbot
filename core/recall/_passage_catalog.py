@@ -65,7 +65,7 @@ GLOBAL_SCOPE = ""
 # A Recall write waits this long for the database before failing as busy.
 WRITE_PATIENCE_S = 5.0
 # Refresh derived metadata once without discarding already-paid vectors.
-_CATALOG_POLICY_VERSION = 4
+_CATALOG_POLICY_VERSION = 5
 
 CATALOG_SCHEMA = """
 CREATE TABLE indexed_sessions (
@@ -98,6 +98,8 @@ CREATE TABLE passages (
   start_offset INTEGER,
   source_length INTEGER,
   message_index INTEGER,
+  starts_inside_word INTEGER NOT NULL DEFAULT 0,
+  ends_inside_word INTEGER NOT NULL DEFAULT 0,
   UNIQUE (project_id, agent_id, passage_key)
 ) STRICT;
 
@@ -128,7 +130,7 @@ VIEWED_BY_SESSIONS = (
 _PASSAGE_COLUMNS = (
     "passage_ref, passage_id, text, start_message_id, end_message_id, "
     "start_timestamp, end_timestamp, start_role, end_role, start_offset, source_length, "
-    "message_index, passage_key"
+    "message_index, passage_key, starts_inside_word, ends_inside_word"
 )
 
 
@@ -156,7 +158,7 @@ def passage_key(passage: Passage) -> str:
 
     The id alone is insufficient because a growing tail window keeps its id.
     """
-    fields = (
+    fields: tuple[str, ...] = (
         passage.passage_id,
         text_hash(passage.text),
         passage.start_message_id,
@@ -169,6 +171,10 @@ def passage_key(passage: Passage) -> str:
         str(passage.source_length),
         str(passage.message_index),
     )
+    # Keep keys from older catalogs when both edges are genuine boundaries.
+    # Otherwise identical windows may differ in the adjacent source characters.
+    if any(passage.word_cuts):
+        fields += tuple(str(int(cut)) for cut in passage.word_cuts)
     return hashlib.sha256("\0".join(fields).encode("utf-8")).hexdigest()
 
 
@@ -188,6 +194,7 @@ class StoredPassage:
     start_offset: int
     source_length: int
     message_index: int | None
+    word_cuts: tuple[bool, bool]
 
 
 def stored_passage(row: sqlite3.Row) -> StoredPassage:
@@ -205,6 +212,7 @@ def stored_passage(row: sqlite3.Row) -> StoredPassage:
         start_offset=int(row["start_offset"]),
         source_length=int(row["source_length"]),
         message_index=row["message_index"],
+        word_cuts=(bool(row["starts_inside_word"]), bool(row["ends_inside_word"])),
     )
 
 
@@ -581,8 +589,9 @@ def _insert_passage(
         INSERT INTO passages (
           project_id, agent_id, passage_key, passage_id, text_hash, text, fts_text,
           start_message_id, end_message_id, start_timestamp, end_timestamp,
-          start_role, end_role, start_offset, source_length, message_index
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          start_role, end_role, start_offset, source_length, message_index,
+          starts_inside_word, ends_inside_word
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (project_id, agent_id, passage_key) DO NOTHING
         RETURNING passage_ref
         """,
@@ -603,6 +612,7 @@ def _insert_passage(
             passage.start_offset,
             passage.source_length,
             passage.message_index,
+            *passage.word_cuts,
         ),
     ).fetchall()
     if inserted:

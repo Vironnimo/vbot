@@ -237,8 +237,9 @@ async def test_time_ordered_pages_return_the_newest_or_oldest_matches(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("query", ["needle", "ee"])
 async def test_tool_inclusive_substring_search_uses_complete_bounded_fallback(
-    tmp_path: Path, sessions: ChatSessionManager
+    tmp_path: Path, sessions: ChatSessionManager, query: str
 ) -> None:
     target = ChatMessage.tool(
         tool_call_id="call-target",
@@ -249,9 +250,11 @@ async def test_tool_inclusive_substring_search_uses_complete_bounded_fallback(
     append_tool_fixture(sessions.create("coder", session_id="tool-substring"), target)
     await catch_up_keyword_index(sessions)
 
-    page = await backend(tmp_path, sessions).search_page(request("needle", roles=("tool",)))
+    page = await backend(tmp_path, sessions).search_page(request(query, roles=("tool",)))
 
     assert [hit.message_id for hit in page.hits] == [target.id]
+    hit = page.hits[0]
+    assert hit.text[hit.match_start : hit.match_end] == query
     assert page.ranking == "substring_scan_newest"
     assert page.degraded is False
     assert page.degradation_reason is None

@@ -287,7 +287,15 @@ def _purge_if_due(services: ArchiveServices, entry_id: str, stopping: threading.
         reason = REASON_RETENTION
         should_claim = still_due
     outcome = _purge.purge_entries(
-        services, [entry], reason=reason, actor=ACTOR, stopping=stopping, should_claim=should_claim
+        services,
+        [entry],
+        reason=reason,
+        actor=ACTOR,
+        stopping=stopping,
+        should_claim=should_claim,
+        # A sweep is a bulk deletion even when it claims one entry at a time.
+        # Check the current row for protected user folders inside the transaction.
+        bulk=True,
     )
     return bool(outcome.purged or outcome.pending)
 

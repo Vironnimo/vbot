@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -121,8 +121,9 @@ async def test_a_stored_max_delay_no_longer_skips_a_missed_fire(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("crosses_tick", [False, True])
 async def test_a_fire_up_to_a_minute_late_starts_without_a_notice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: _Clock, crosses_tick: bool
 ) -> None:
     service, trigger_service = make_service(tmp_path, tz=_ZONE)
     job = await service.create_job(
@@ -133,6 +134,10 @@ async def test_a_fire_up_to_a_minute_late_starts_without_a_notice(
     )
     # Thirty seconds after 08:00 Berlin counts as on time.
     clock.now = datetime(2026, 10, 5, 6, 0, 30, tzinfo=UTC)
+    if crosses_tick:
+        # The clock crosses the due instant while looking for an owed fire.
+        readings = iter([clock.now - timedelta(seconds=31)])
+        monkeypatch.setattr(cron_timing, "_utc_now", lambda: next(readings, clock.now))
     _stop_at_next_wait(service, job.id, clock, monkeypatch)
 
     await _run(service, job)

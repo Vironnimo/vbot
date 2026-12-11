@@ -26,7 +26,6 @@ const SUBAGENT_WORK_KINDS = new Set(['subagent', 'command', 'terminal']);
 // The WebUI's own state of a command the server no longer knows: it ended,
 // but how is unknown.
 const COMMAND_STATUS_ENDED = 'ended';
-const RPC_ERROR_RUN_NOT_FOUND = 'run_not_found';
 const RPC_ERROR_COMMAND_NOT_FOUND = 'command_not_found';
 
 // Internal child-task lifecycle: the bounded Sub-Agent status cache,
@@ -196,17 +195,12 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     return { run_id: runId || null, status: 'completed' };
   }
 
-  async function resolveSubAgentInspection(target) {
-    if (target.workId) {
-      try {
-        return await inspectExactSubAgentWork(target);
-      } catch (error) {
-        if (error?.code !== RPC_ERROR_RUN_NOT_FOUND) {
-          throw error;
-        }
-      }
-    }
-    return legacySubAgentInspection(target);
+  function resolveSubAgentInspection(target) {
+    // A missing public id can mean the Session address now belongs to
+    // different work. Only rows that never had an id may rely on History.
+    return target.workId
+      ? inspectExactSubAgentWork(target)
+      : legacySubAgentInspection(target);
   }
 
   async function verifySubAgentStatus({

@@ -254,6 +254,38 @@ describe('Subagent rows', () => {
     },
   );
 
+  it.each(['stale', 'legacy'])(
+    'limits cancellation by History to rows without a Sub-Agent id (%s)',
+    async (row) => {
+      const inspectSubAgentWork = vi
+        .fn()
+        .mockRejectedValue(new ApiClientError('run_not_found', 'Missing work'));
+      const loadChatHistory = vi.fn().mockResolvedValue({
+        active_run: { run_id: 'current' },
+      });
+      const cancelRun = vi.fn();
+      const { chatState, controller } = setupController({
+        operationOverrides: { inspectSubAgentWork, loadChatHistory, cancelRun },
+      });
+      const tool = reloadedRow('old-work');
+      const legacy = row === 'legacy';
+      if (legacy) delete tool.result.data.id;
+      const sessionState = ensureSessionState(
+        chatState,
+        'parent',
+        'parent-session',
+      );
+      await expect(
+        controller.cancelSubAgent({ tool, sessionState }),
+      ).resolves.toBe(legacy);
+      expect(inspectSubAgentWork).toHaveBeenCalledTimes(legacy ? 0 : 1);
+      expect(loadChatHistory).toHaveBeenCalledTimes(legacy ? 1 : 0);
+      expect(cancelRun.mock.calls).toEqual(
+        legacy ? [['current', { reason: 'user' }]] : [],
+      );
+    },
+  );
+
   it('restores precise Session-wide task state without History and preserves newer live events', async () => {
     const pending = deferred();
     const inspectSubAgentWork = vi

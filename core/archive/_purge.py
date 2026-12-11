@@ -130,7 +130,7 @@ def purge_entries(
     holds is skipped unchanged, and one that is no longer in the archive is
     reported gone. When ``stopping`` is set, the purge ends before the next
     Session or file it would delete. ``should_claim`` can recheck eligibility
-    just before the claim, after importing Usage. A bulk purge keeps entries
+    just before the claim, after importing Usage and finishing cleanup. A bulk purge keeps entries
     that may hold the user's own folders, checked inside the claim transaction.
     """
     ledger = services.sessions.archive_ledger
@@ -165,9 +165,9 @@ def purge_entries(
     kept: list[KeptEntry] = []
     for entry in entries:
         try:
+            cleanup_session_secrets(services, entry)
             if should_claim is not None and not should_claim(entry):
                 continue
-            cleanup_session_secrets(services, entry)
             if bulk:
                 claimed.append(ledger.begin_purge(entry.entry_id, check=_check_bulk_claim))
             else:
@@ -230,8 +230,10 @@ def _purge_claimed(
                 cleanup_agent(services, entry)
             else:
                 cleanup_currents(services, entry)
-        while ledger.purge_next_session(entry.entry_key):
+        while True:
             check_stop()
+            if not ledger.purge_next_session(entry.entry_key):
+                break
         for tree in entry.trees:
             check_stop()
             path = stored_path(services, tree.path)

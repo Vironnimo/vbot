@@ -156,6 +156,7 @@ class CronScheduler:
                         claimed_at,
                     )
                     job.status = "completed"
+                    job.remaining_runs = 0
                     job.last_fired_at = claimed_at
                     job.last_outcome = "unknown"
                     job.last_error = "vBot restarted after this once job was claimed"
@@ -305,9 +306,12 @@ class CronScheduler:
                 if retry_at > _timing._utc_now():
                     await _timing._sleep_until_utc(retry_at)
                     continue
-            owed = _schedule.owed_fire(self._owner._timezone, _timing._utc_now(), current)
+            # Use one instant for both sides of the boundary. A tick that
+            # passes during catch-up calculation is still the next wake-up.
+            now = _timing._utc_now()
+            owed = _schedule.owed_fire(self._owner._timezone, now, current)
             if owed is None:
-                next_fire_at = self._owner.next_fire_at(current)
+                next_fire_at = self._owner.next_fire_at(current, reference_time=now)
                 if next_fire_at is None:
                     return
                 due_at = _parse_iso_datetime(

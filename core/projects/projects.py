@@ -296,20 +296,10 @@ def validate_project_data(data: Any) -> list[JsonDiagnostic]:
         allow_none=True,
     )
     if "sources" in data:
+        shape = project_shape().nested["sources"]
+        warn_unknown_fields(diagnostics, "$.sources", data["sources"], shape, label="Source field")
         try:
-            entries = data["sources"]
-            if isinstance(entries, list):
-                entries = [
-                    {
-                        key: value
-                        for key, value in item.items()
-                        if key in {"id", "enabled", "agent_paths"}
-                    }
-                    if isinstance(item, dict)
-                    else item
-                    for item in entries
-                ]
-            normalize_sources(entries)
+            normalize_sources(strip_unknown_fields(data["sources"], shape))
         except ValueError as error:
             add_error(diagnostics, "$.sources", str(error))
     try:
@@ -366,6 +356,10 @@ def _validate_one_override_schema(
     override_shape = _override_shape()
     warn_unknown_fields(diagnostics, path, override, override_shape, label="override field")
     override = cast("Mapping[str, Any]", strip_unknown_fields(dict(override), override_shape))
+    if "project_memory_enabled" in override and not isinstance(
+        override["project_memory_enabled"], bool
+    ):
+        add_error(diagnostics, child_path(path, "project_memory_enabled"), "must be true or false")
     if "model" in override and (
         not isinstance(override["model"], str) or not override["model"].strip()
     ):
@@ -671,7 +665,7 @@ def project_from_dict(data: dict[str, Any]) -> Project:
     timestamp_default = utc_now_timestamp()
     return Project(
         project_id=project_id,
-        display_name=data.get("display_name") or project_id,
+        display_name=_normalize_project_display_name(project_id, data.get("display_name")),
         cwd=data["cwd"],
         ssh_directory=SshDirectory.from_dict(data["ssh_directory"])
         if "ssh_directory" in data

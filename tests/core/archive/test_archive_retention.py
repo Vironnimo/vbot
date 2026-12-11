@@ -185,7 +185,16 @@ async def test_a_sweep_purges_due_entries_oldest_first_and_keeps_every_other_ent
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["restore", "raised-period", "disabled-during-usage-import"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "restore",
+        "raised-period",
+        "disabled-during-usage-import",
+        "protected-during-usage-import",
+        "disabled-during-secret-cleanup",
+    ],
+)
 async def test_a_restore_or_retention_change_before_the_claim_wins(
     world: ArchiveWorld, timer: _Timer, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -203,20 +212,39 @@ async def test_a_restore_or_retention_change_before_the_claim_wins(
 
     monkeypatch.setattr(_retention, "_due_page", change_after_reading)
 
-    if change == "disabled-during-usage-import":
+    if change in {"disabled-during-usage-import", "protected-during-usage-import"}:
 
         def import_usage() -> None:
             world.usage_imports.append(None)
-            setting.days = None
+            if change == "disabled-during-usage-import":
+                setting.days = None
+            else:
+                entry = world.entry(entry_id)
+                world.sessions.archive_ledger.update_facts(
+                    entry.entry_key, {"user_folders": [entry.trees[0].path]}
+                )
 
         world.services = replace(world.services, import_usage=import_usage)
+    elif change == "disabled-during-secret-cleanup":
+        world.sessions.archive_ledger.update_facts(
+            world.entry(entry_id).entry_key, {"session_secrets_pending": True}
+        )
+
+        def finish_cleanup(*_args: Any) -> bool:
+            setting.days = None
+            return True
+
+        world.services = replace(world.services, remove_session_secrets=finish_cleanup)
 
     await _sweep_once(_service(world, setting), timer)
 
     assert world.entry(entry_id).state == ("restoring" if change == "restore" else "archived")
     assert len(world.session_rows("coder")) == 1
-    if change == "disabled-during-usage-import":
+    assert world.payload(entry_id, "agent").is_dir()
+    if change in {"disabled-during-usage-import", "protected-during-usage-import"}:
         assert world.usage_imports == [None]
+    if change == "disabled-during-secret-cleanup":
+        assert setting.days is None
 
 
 @pytest.mark.asyncio
@@ -330,7 +358,7 @@ async def test_without_a_retention_period_only_interrupted_purges_continue(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("during", ["sessions", "tree"])
+@pytest.mark.parametrize("during", ["cleanup", "sessions", "tree"])
 async def test_stopping_ends_a_purge_partway_and_the_next_start_finishes_it(
     world: ArchiveWorld, timer: _Timer, during: str
 ) -> None:
@@ -353,6 +381,13 @@ async def test_stopping_ends_a_purge_partway_and_the_next_start_finishes_it(
     def shut_down() -> None:
         asyncio.run_coroutine_threadsafe(stop(), loop).result(timeout=10)
 
+    cleanup_agent = _purge.cleanup_agent
+
+    def cleanup_then_stop(*args: Any) -> tuple[str, ...]:
+        cleaned = cleanup_agent(*args)
+        shut_down()
+        return cleaned
+
     def purge_one_then_stop(entry_key: int) -> bool:
         # Runtime shutdown arrives while the first Session is deleted.
         deleted = purge_next_session(entry_key)
@@ -372,7 +407,13 @@ async def test_stopping_ends_a_purge_partway_and_the_next_start_finishes_it(
         remove_tree(path, within=within, stop=check)
 
     with pytest.MonkeyPatch.context() as patch:
-        if during == "sessions":
+        if during == "cleanup":
+            with sqlite3.connect(world.data_dir / "sessions.db") as connection:
+                connection.execute(
+                    "UPDATE archive_entries SET cleanup_pending = 1 WHERE entry_id = ?", (entry_id,)
+                )
+            patch.setattr(_purge, "cleanup_agent", cleanup_then_stop)
+        elif during == "sessions":
             patch.setattr(ledger, "purge_next_session", purge_one_then_stop)
         else:
             patch.setattr(_purge, "remove_tree", remove_one_then_stop)
@@ -383,7 +424,7 @@ async def test_stopping_ends_a_purge_partway_and_the_next_start_finishes_it(
         await service.aclose()
 
     assert world.entry(entry_id).state == "purging"
-    assert len(world.session_rows("coder")) == (2 if during == "sessions" else 0)
+    assert len(world.session_rows("coder")) == {"cleanup": 3, "sessions": 2, "tree": 0}[during]
     assert world.payload(entry_id, "agent").is_dir()
 
     await _sweep_once(_service(world, _Setting(30)), timer)

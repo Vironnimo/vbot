@@ -304,6 +304,11 @@ async def test_subagent_results_keep_parent_automation_settings_after_origin_evi
             manager.get(parent.id)
         adapter.child_release.set()
         await child.wait()
+        inspection = await coordinator.inspect(
+            "coder", child_address.session_id, result["data"]["id"]
+        )
+        assert inspection is not None and inspection["status"] == "completed"
+        assert inspection["result"] == (None if background_completion else "Report")
         if background_completion:
             await service.submit_completion(
                 child_address,

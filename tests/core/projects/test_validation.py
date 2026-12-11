@@ -78,6 +78,7 @@ def _diagnostics(data: object) -> list[tuple[str, str, str]]:
                         "model": "openai/gpt-5",
                         "temperature": 0.4,
                         "thinking_effort": "high",
+                        "project_memory_enabled": False,
                     },
                     "planner": {"model": "anthropic/claude-sonnet-4"},
                     # 0.0 is a real sampling floor; "" (the retired Provider default
@@ -151,6 +152,11 @@ def test_validate_project_data_accepts_only_identity_and_cwd() -> None:
             id="sources",
         ),
         pytest.param(
+            {"sources": [{"id": "claude.agents", "future": True}]},
+            [("warning", "$.sources[0].future", "unknown Source field: future")],
+            id="unknown-source-field",
+        ),
+        pytest.param(
             {"auto_load": "AGENTS.md"},
             [("error", "$.auto_load", "must be a list of strings")],
             id="auto-load-not-a-list",
@@ -210,6 +216,11 @@ def test_validate_project_data_accepts_only_identity_and_cwd() -> None:
             {"overrides": {"builder": {"model": "  "}}},
             [("error", "$.overrides.builder.model", "must be a non-empty string")],
             id="override-model",
+        ),
+        pytest.param(
+            {"overrides": {"builder": {"project_memory_enabled": "false"}}},
+            [("error", "$.overrides.builder.project_memory_enabled", "must be true or false")],
+            id="override-project-memory",
         ),
         pytest.param(
             {"overrides": {"builder": {"temperature": 3.0}}},

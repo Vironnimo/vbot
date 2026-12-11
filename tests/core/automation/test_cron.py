@@ -1383,6 +1383,11 @@ async def test_interval_next_fire_uses_persisted_anchor_and_skips_missed_ticks(
     )
 
     reference = created.replace(hour=reference_hour)
+    monkeypatch.setattr(cron_timing, "_utc_now", lambda: reference)
+    # A name edit can repeat the existing interval without rearming it.
+    job = await service.update_job(
+        job.id, name="Renamed", schedule_type="interval", interval_seconds=7200
+    )
     next_fire_at = service.next_fire_at(job, reference_time=reference)
 
     assert next_fire_at == created.replace(hour=expected_next_hour).isoformat()

@@ -103,6 +103,7 @@ class RecallSearchHit:
     source_start: int = 0
     source_length: int | None = None
     message_index: int | None = None
+    word_cuts: tuple[bool, bool] = (False, False)
 
 
 @dataclass(frozen=True)

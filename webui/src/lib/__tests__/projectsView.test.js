@@ -684,49 +684,50 @@ describe('Projects controller editing', () => {
     expect(state.editError).toBe('');
   });
 
-  it("keeps edits made while another Project's removal is in flight", async () => {
-    const removal = deferred();
-    const records = {
-      demo: {
-        project_id: 'demo',
-        display_name: 'Demo',
-        cwd: 'C:/repos/demo',
-        cwd_exists: true,
-      },
-      other: {
-        project_id: 'other',
-        display_name: 'Other',
-        cwd: 'C:/repos/other',
-        cwd_exists: true,
-      },
-    };
-    const { controller, state } = await loadedController(
-      {},
-      {
-        listProjects: vi.fn(async () => ({ projects: Object.values(records) })),
-        removeProject: vi.fn(async (projectId) => {
-          await removal.promise;
-          delete records[projectId];
-          return { project_id: projectId, archived: true };
-        }),
-      },
-    );
-    expect(state.selectedProjectId).toBe('demo');
+  it.each(['removal', 'list refresh'])(
+    'keeps edits to another Project during %s',
+    async (stage) => {
+      const removal = deferred();
+      const reading = deferred();
+      const refreshed = deferred();
+      const demo = { project_id: 'demo', display_name: 'Demo' };
+      const other = { project_id: 'other', display_name: 'Other' };
+      const { controller, state } = await loadedController(
+        {},
+        {
+          listProjects: vi
+            .fn()
+            .mockResolvedValueOnce({ projects: [demo, other] })
+            .mockImplementationOnce(() => {
+              reading.resolve();
+              return refreshed.promise;
+            }),
+          removeProject: vi.fn().mockReturnValueOnce(removal.promise),
+        },
+      );
+      if (stage === 'list refresh') controller.selectProject('other', {});
+      controller.openRemove(other);
+      const removing = controller.confirmRemove();
+      if (stage === 'removal')
+        controller.updateEditField('display_name', 'Draft');
+      removal.resolve({ project_id: 'other', archived: true });
+      await reading.promise;
+      expect(state.projects.map((project) => project.project_id)).toEqual([
+        'demo',
+      ]);
+      if (stage === 'list refresh') {
+        controller.selectProject('demo', {});
+        controller.updateEditField('display_name', 'Draft');
+      }
+      refreshed.resolve({ projects: [demo] });
+      await removing;
 
-    controller.openRemove(records.other);
-    const removing = controller.confirmRemove();
-    controller.updateEditField('display_name', 'Draft');
-    removal.resolve();
-    await removing;
-
-    expect(state.projects.map((project) => project.project_id)).toEqual([
-      'demo',
-    ]);
-    expect(state.selectedProjectId).toBe('demo');
-    expect(state.editForm.display_name).toBe('Draft');
-    expect(controller.pendingChanges()).toEqual({ display_name: 'Draft' });
-    controller.destroy();
-  });
+      expect(state.selectedProjectId).toBe('demo');
+      expect(state.editForm.display_name).toBe('Draft');
+      expect(controller.pendingChanges()).toEqual({ display_name: 'Draft' });
+      controller.destroy();
+    },
+  );
 
   it('preserves duplicate auto-load entries and rejects invalid or busy moves', () => {
     const state = createProjectsState();
@@ -988,6 +989,21 @@ describe('Projects controller Team overrides', () => {
       permission_rules: null,
       project_memory_enabled: true,
     });
+  });
+
+  it('only saves edited fields when a returning Team member inherits new defaults', async () => {
+    const { controller } = await loadedController();
+    controller.selectProject('demo', scan);
+    controller.updateOverrideDraft('planner', 'temperature', '0.5');
+    controller.applyScan({ team: [] });
+    const refreshed = structuredClone(scan);
+    refreshed.team[1].effective.model.value = 'test/new';
+    controller.applyScan(refreshed);
+
+    expect(controller.overrideDraft('planner').model).toBe('test/new');
+    expect(controller.pendingOverrideChanges()).toEqual([
+      { agentId: 'planner', field: 'temperature', value: 0.5 },
+    ]);
   });
 
   // null: the draft holds no number, so the override is refused unsent.

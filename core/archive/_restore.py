@@ -901,6 +901,15 @@ def _plan_root(services: ArchiveServices, agent: Agent, findings: _Findings) -> 
     return root
 
 
+def _workspace_unavailable(workspace: Path, findings: _Findings) -> None:
+    findings.block(
+        "external_workspace_unavailable",
+        f"the Workspace folder {workspace} cannot be accessed; "
+        "restore access to this folder, then restore the Agent again",
+        path=str(workspace),
+    )
+
+
 def _plan_workspace(
     services: ArchiveServices,
     entry: ArchiveEntry,
@@ -929,9 +938,19 @@ def _plan_workspace(
             if moved_tree.source_path is None
             else stored_path(services, moved_tree.source_path)
         )
-        if folder is not None and not exists_strict(folder, follow_symlinks=False):
-            return None, (moved, folder)
-        if not exists_strict(source / "workspace", follow_symlinks=False):
+        if folder is not None:
+            try:
+                if not exists_strict(folder, follow_symlinks=False):
+                    return None, (moved, folder)
+            except OSError:
+                _workspace_unavailable(folder, findings)
+                return None, None
+        try:
+            default_taken = exists_strict(source / "workspace", follow_symlinks=False)
+        except OSError:
+            _payload_problem("payload_unavailable", findings)
+            return None, None
+        if not default_taken:
             findings.warn(
                 "workspace_path_taken",
                 f"the Workspace folder {folder} is in use; the archived Workspace becomes "
@@ -957,12 +976,7 @@ def _plan_workspace(
                 with os.scandir(workspace):
                     pass
         except OSError:
-            findings.block(
-                "external_workspace_unavailable",
-                f"the Workspace folder {workspace} cannot be accessed; "
-                "restore access to this folder, then restore the Agent again",
-                path=str(workspace),
-            )
+            _workspace_unavailable(workspace, findings)
         else:
             if not available:
                 findings.block(

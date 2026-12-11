@@ -264,11 +264,10 @@ describe('ProjectsView list and selection', () => {
   it.each([false, true])(
     'adds a project from the modal and reviews its team and report (SSH: %s)',
     async (useSsh) => {
+      const refreshed = Promise.withResolvers();
       listProjectsMock
         .mockResolvedValueOnce({ projects: [] })
-        .mockResolvedValue({
-          projects: [project({ project_id: 'demo', display_name: 'My Repo' })],
-        });
+        .mockReturnValueOnce(refreshed.promise);
       addProjectMock.mockResolvedValue({
         project: project({ project_id: 'demo', display_name: 'My Repo' }),
         scan: {
@@ -346,9 +345,15 @@ describe('ProjectsView list and selection', () => {
         expect(addProjectMock).toHaveBeenNthCalledWith(2, payload);
       }
 
+      await waitForCondition(() => listProjectsMock.mock.calls.length === 2);
+      expect(inputById('projects-add-display-name')?.disabled).toBe(true);
+      refreshed.resolve({
+        projects: [project({ project_id: 'demo', display_name: 'My Repo' })],
+      });
       await waitForCondition(() =>
         document.body.textContent.includes('Builder'),
       );
+      expect(inputById('projects-add-display-name')).toBeNull();
       // Showing the added Project is a step to its place.
       expect(navigation.place).toEqual(['demo']);
       // A non-clean report surfaces a collapsed summary at the top of the Team
@@ -416,12 +421,22 @@ describe('ProjectsView list and selection', () => {
     flushSync();
     expect(inputById('projects-repoint-cwd').value).toBe('');
     setInputValue('projects-repoint-cwd', 'C:/repos/moved');
+    const refreshed = Promise.withResolvers();
+    listProjectsMock.mockReturnValueOnce(refreshed.promise);
     submitButtonInDialog('Re-point').click();
 
-    await waitForCondition(() => setProjectMock.mock.calls.length === 1);
+    await waitForCondition(() => listProjectsMock.mock.calls.length === 2);
     expect(setProjectMock).toHaveBeenCalledWith('demo', {
       cwd: 'C:/repos/moved',
     });
+    expect(inputById('projects-repoint-cwd')?.disabled).toBe(true);
+    refreshed.resolve({
+      projects: [project({ project_id: 'demo', cwd: 'C:/repos/moved' })],
+    });
+    await waitForCondition(() => !inputById('projects-repoint-cwd'));
+    expect(buttonByTestId('project-toggle-demo').textContent).toContain(
+      'C:/repos/moved',
+    );
   });
 
   it('keeps the chosen SSH target when re-point validation fails and retries with its corrected path', async () => {

@@ -827,7 +827,7 @@ async def test_every_answer_reaches_the_parent_with_what_is_still_running(
 @pytest.mark.parametrize(
     "before_history_read", [True, False], ids=["before-history", "after-history"]
 )
-async def test_child_replacement_does_not_forward_the_old_answer(
+async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
     harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch, before_history_read: bool
 ) -> None:
     entered, release = asyncio.Event(), asyncio.Event()
@@ -858,7 +858,8 @@ async def test_child_replacement_does_not_forward_the_old_answer(
             link_session(
                 harness.sessions,
                 child,
-                subagent_id="replacement",
+                # Even reusing the public id cannot transfer work across generations.
+                subagent_id=data["id"],
                 parent=other_parent,
                 run_id="replacement-start",
                 tool_call_id=None,
@@ -892,6 +893,15 @@ async def test_child_replacement_does_not_forward_the_old_answer(
     [replacement] = await harness.coordinator.subagents(other_parent)
     assert replacement.activity_file is not None
     assert replacement.activity_file != old_state.activity_file
+    gate = harness.loop.hold("replacement task")
+    current = await harness.start_turn(child, "replacement task", kind=RunKind.USER)
+    try:
+        await current.wait_admitted()
+        assert await harness.coordinator.stop_subagent(harness.context(), old_state) == "idle"
+        assert not current.cancel_requested
+    finally:
+        gate.set()
+        await current.wait_settled()
 
 
 @pytest.mark.parametrize(
@@ -1247,6 +1257,12 @@ async def test_inspect_reports_the_work_a_subagent_still_runs(
         outer_session.agent_id, outer_session.session_id, outer["id"]
     )
 
+    assert (
+        await harness.coordinator.inspect(
+            outer_session.agent_id, outer_session.session_id, inner["id"]
+        )
+        is None
+    )
     assert projection is not None
     assert projection["status"] == "completed"
     assert projection["running"] == [

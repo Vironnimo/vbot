@@ -312,7 +312,6 @@ function resetWindow(
     kept.length < entries.length ? win.entries[0].offset : nextBefore;
   state.generation += 1;
   invalidateOlderLoad(state);
-  state.olderError = '';
   // A level the new entries lack would hide them all.
   if (!preserveLevel && !win.levelCounts.has(state.levelFilter)) {
     state.levelFilter = ALL_LEVELS_FILTER;
@@ -351,6 +350,11 @@ function appendEntries(state, fromOffset, entries) {
 function trimWindow(state) {
   const win = state.entryWindow;
   const excess = win.entries.length - LOGS_WINDOW_MAX_ENTRIES;
+  // Once live arrivals fill the window there is no room for an older
+  // page or a retry, even before the next batch of rows is trimmed.
+  if (excess >= 0 && (state.loadingOlder || state.olderError)) {
+    invalidateOlderLoad(state);
+  }
   if (excess <= LOGS_RENDER_STEP) {
     return;
   }
@@ -361,7 +365,6 @@ function trimWindow(state) {
   const oldest = win.entries[0].offset;
   win.visible.splice(0, lowerBound(win.visible, oldest));
   state.nextBefore = oldest;
-  invalidateOlderLoad(state);
 }
 
 // Recomputes the visible entries and mounts the newest LOGS_RENDER_STEP.
@@ -374,13 +377,14 @@ function refilter(state) {
   state.renderFrom =
     count > 0
       ? win.visible[win.visible.length - count].offset
-      : (win.entries.at(-1)?.offset ?? 0);
+      : (win.entries.at(-1)?.offset ?? state.nextBefore ?? 0);
   state.revision += 1;
 }
 
 function invalidateOlderLoad(state) {
   state.olderRequest += 1;
   state.loadingOlder = false;
+  state.olderError = '';
 }
 
 function isCurrentOlderRequest(state, request) {

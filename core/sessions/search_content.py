@@ -51,6 +51,15 @@ def compact_text(text: str) -> str:
     return " ".join(text.split())
 
 
+def inside_word(text: str, offset: int) -> bool:
+    """Does the cut split a word under the folded short-term boundary rule?"""
+    return (
+        0 < offset < len(text)
+        and text[offset - 1].casefold()[-1].isalnum()
+        and text[offset].casefold()[0].isalnum()
+    )
+
+
 def folded_index_override(text: str | None) -> str | None:
     """SQLite already folds ASCII. Store an override only for changed non-ASCII text."""
     if text is None or text.isascii():
@@ -95,18 +104,36 @@ class LiteralSearchQuery:
             if len(folded) < 3 and self.match_mode != "phrase"
         }
 
-    def find(self, haystack: str, term: str, *, whole_short_terms: bool) -> int:
+    def find(
+        self,
+        haystack: str,
+        term: str,
+        *,
+        whole_short_terms: bool,
+        word_cuts: tuple[bool, bool] = (False, False),
+    ) -> int:
         if whole_short_terms and (pattern := self.short_patterns.get(term)) is not None:
-            found = pattern.search(haystack)
-            return found.start() if found else -1
+            # A Passage can start or end inside a word. Keep the full
+            # haystack for lookarounds even when its first position is invalid.
+            left, right = word_cuts
+            found = pattern.search(haystack, int(left))
+            if found is None or (right and found.end() == len(haystack)):
+                return -1
+            return found.start()
         return haystack.find(term)
 
-    def matches(self, text: str, *, whole_short_terms: bool = False) -> bool:
+    def matches(
+        self,
+        text: str,
+        *,
+        whole_short_terms: bool = False,
+        word_cuts: tuple[bool, bool] = (False, False),
+    ) -> bool:
         haystack = compact_text(text).casefold()
         if not haystack:
             return False
         matches = (
-            self.find(haystack, term, whole_short_terms=whole_short_terms) >= 0
+            self.find(haystack, term, whole_short_terms=whole_short_terms, word_cuts=word_cuts) >= 0
             for term in self.folded_values
         )
         return any(matches) if self.match_mode == "any_term" else all(matches)

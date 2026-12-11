@@ -9,6 +9,7 @@ from typing import Any
 
 from core.sessions.search_content import (
     SESSION_RECALL_DEFAULT_ROLES,
+    inside_word,
     message_is_searchable,
     message_search_text,
 )
@@ -34,6 +35,7 @@ class Passage:
     end_offset: int
     source_length: int
     message_index: int | None = None
+    word_cuts: tuple[bool, bool] = (False, False)
 
 
 def build_session_passages(
@@ -77,6 +79,7 @@ def build_session_passages(
                     start_offset=start,
                     end_offset=end,
                     source_length=len(text),
+                    word_cuts=(inside_word(text, start), inside_word(text, end)),
                 )
             )
             if end == len(text):
