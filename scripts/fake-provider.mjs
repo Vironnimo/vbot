@@ -820,7 +820,7 @@ const server = http.createServer((request, response) => {
   const url = new URL(request.url ?? "/", `http://${host}:${port}`);
 
   if (request.method === "GET" && url.pathname === "/health") {
-    writeJson(response, 200, { ok: true, service: SERVICE_NAME });
+    writeJson(response, 200, { ok: true, service: SERVICE_NAME, pid: process.pid });
     return;
   }
 

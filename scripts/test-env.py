@@ -5,14 +5,12 @@ Usage:
     python scripts/test-env.py start [--host HOST] [--port PORT] [--data-dir DIR]
     python scripts/test-env.py stop [--host HOST] [--port PORT] [--data-dir DIR]
 
-``start`` builds the frontend, starts the server in the background, and waits
-until the health check passes. Prints the resolved URL and exits.
+``start`` builds the frontend, starts the configured fake Provider and server
+in the background, and waits for readiness. Prints the resolved URL and exits.
 
-``stop`` stops a running server and confirms it is down.
+``stop`` stops the server, then its owned fake Provider.
 
-Both subcommands delegate to the existing CLI (``cli/main.py``) for server
-lifecycle management. This script adds the frontend-build step and structured
-output that is easy for the Tester agent to parse.
+Both subcommands delegate server lifecycle management to ``cli.server_management``.
 """
 
 from __future__ import annotations
@@ -20,13 +18,13 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import time
-from contextlib import chdir, suppress
+from contextlib import chdir
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -49,9 +47,12 @@ from cli.server_management import (  # noqa: E402
 )
 from cli.server_management import start_server as start_server_command  # noqa: E402
 from cli.server_management import stop_server as stop_server_command  # noqa: E402
+from core.utils.atomic import atomic_write_bytes, read_replaced_text  # noqa: E402
+from core.utils.errors import ConfigError  # noqa: E402
+from core.utils.file_status import exists_strict  # noqa: E402
+from scripts._worktree_ports import is_port_bound  # noqa: E402
 
 WEBUI_DIR = PROJECT_ROOT / "webui"
-WEBUI_DIST = WEBUI_DIR / "dist" / "index.html"
 WEBUI_NODE_MODULES = WEBUI_DIR / "node_modules"
 STARTUP_TIMEOUT_SECONDS = 15
 FAKE_PROVIDER_ID = "fake"
@@ -106,7 +107,7 @@ def _resolve_fake_provider(instance: ServerInstance) -> FakeProviderInstance | N
         custom = providers["custom"]
         provider = custom[FAKE_PROVIDER_ID]
         base_url = provider["base_url"]
-    except KeyError, OSError, TypeError, json.JSONDecodeError:
+    except KeyError, FileNotFoundError, TypeError, ValueError:
         return None
 
     if not isinstance(provider, dict) or provider.get("adapter") != "openai_compatible":
@@ -114,14 +115,14 @@ def _resolve_fake_provider(instance: ServerInstance) -> FakeProviderInstance | N
     if provider.get("auth") != "none" or not isinstance(base_url, str):
         return None
 
-    parsed = urlsplit(base_url)
-    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"}:
-        return None
     try:
+        parsed = urlsplit(base_url)
+        if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"}:
+            return None
         port = parsed.port
     except ValueError:
         return None
-    if port is None:
+    if not port:
         return None
 
     processes_dir = instance.data_dir / "processes"
@@ -133,121 +134,99 @@ def _resolve_fake_provider(instance: ServerInstance) -> FakeProviderInstance | N
     )
 
 
-def _fake_provider_is_ready(instance: FakeProviderInstance) -> bool:
+def _fake_provider_is_ready(instance: FakeProviderInstance, *, pid: int | None = None) -> bool:
     """Return whether the configured endpoint is the project fake Provider."""
 
-    connection = http.client.HTTPConnection(instance.host, instance.port, timeout=0.5)
+    connection = http.client.HTTPConnection(instance.host, instance.port, timeout=0.2)
     try:
+        connection.connect()
+        if connection.sock is not None:
+            connection.sock.settimeout(0.5)
         connection.request("GET", "/health")
         response = connection.getresponse()
-        payload = json.loads(response.read().decode("utf-8"))
-    except OSError, ValueError, json.JSONDecodeError:
+        if response.status != 200:
+            return False
+        payload = json.loads(response.read(4096).decode("utf-8"))
+    except OSError, ValueError, RecursionError, http.client.HTTPException:
         return False
     finally:
         connection.close()
 
-    return response.status == 200 and payload.get("service") == FAKE_PROVIDER_SERVICE
+    return (
+        isinstance(payload, dict)
+        and payload.get("service") == FAKE_PROVIDER_SERVICE
+        and (pid is None or (type(payload.get("pid")) is int and payload["pid"] == pid))
+    )
 
 
-def _fake_provider_port_is_bound(instance: FakeProviderInstance) -> bool:
+def _read_fake_provider_process(pid_path: Path) -> FakeProviderProcess | None:
     try:
-        with socket.create_connection((instance.host, instance.port), timeout=0.2):
-            return True
-    except OSError:
-        return False
-
-
-def _read_fake_provider_process(instance: FakeProviderInstance) -> FakeProviderProcess | None:
-    try:
-        payload = json.loads(instance.pid_path.read_text(encoding="utf-8"))
+        payload = json.loads(read_replaced_text(pid_path))
         pid = payload["pid"]
         create_time = payload["create_time"]
-    except KeyError, OSError, TypeError, ValueError, json.JSONDecodeError:
+        if isinstance(create_time, bool) or not isinstance(create_time, (int, float)):
+            return None
+        create_time = float(create_time)
+    except KeyError, FileNotFoundError, TypeError, ValueError, OverflowError:
         return None
-    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+    if isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid <= 0x7FFFFFFF:
         return None
-    if isinstance(create_time, bool) or not isinstance(create_time, (int, float)):
+    if not math.isfinite(create_time) or create_time <= 0:
         return None
-    return FakeProviderProcess(pid=pid, create_time=float(create_time))
+    return FakeProviderProcess(pid=pid, create_time=create_time)
 
 
-def _owned_fake_provider_process(identity: FakeProviderProcess) -> psutil.Process | None:
+def _owned_fake_provider_process(
+    identity: FakeProviderProcess, pid_path: Path
+) -> psutil.Process | None:
     """Resolve an exact still-live fake Provider process from persisted identity."""
     try:
         process = psutil.Process(identity.pid)
         if abs(process.create_time() - identity.create_time) > 0.001:
             return None
-        expected_entry = FAKE_PROVIDER_ENTRY.resolve()
-        command_paths = []
-        for argument in process.cmdline()[1:]:
-            try:
-                command_paths.append(Path(argument).resolve())
-            except OSError, ValueError:
-                continue
-        if expected_entry not in command_paths:
+        command = process.cmdline()
+        # Older launches passed only the script. New ones also bind the process to
+        # its data directory so a copied PID file cannot stop another instance.
+        if (
+            len(command) not in (2, 3)
+            or Path(command[0]).stem.casefold() not in {"node", "nodejs"}
+            or Path(command[1]) != FAKE_PROVIDER_ENTRY
+        ):
+            return None
+        if len(command) == 3 and Path(command[2]) != pid_path:
             return None
         return process
-    except psutil.Error, OSError:
+    except psutil.NoSuchProcess:
         return None
 
 
-def _write_fake_provider_process(instance: FakeProviderInstance, pid: int) -> bool:
-    try:
-        create_time = psutil.Process(pid).create_time()
-        instance.pid_path.write_text(
-            json.dumps({"pid": pid, "create_time": create_time}) + "\n",
-            encoding="utf-8",
+def start_fake_provider(instance: FakeProviderInstance) -> subprocess.Popen[bytes] | None:
+    """Return the new child, or None when reusing the existing Provider."""
+
+    identity = _read_fake_provider_process(instance.pid_path)
+    if identity is not None:
+        owned_process = _owned_fake_provider_process(identity, instance.pid_path)
+        if owned_process is not None:
+            # The older two-argument launch predates the PID in /health.
+            expected_pid = identity.pid if len(owned_process.cmdline()) == 3 else None
+            if _fake_provider_is_ready(instance, pid=expected_pid):
+                return None
+            if not _terminate_fake_provider_process(owned_process):
+                raise RuntimeError("the previous owned fake Provider process could not be stopped")
+        if _read_fake_provider_process(instance.pid_path) == identity:
+            instance.pid_path.unlink(missing_ok=True)
+    elif exists_strict(instance.pid_path, follow_symlinks=False):
+        raise RuntimeError(
+            f"invalid fake Provider record at {instance.pid_path}; "
+            "check for a running Provider before removing the file"
         )
-    except OSError, psutil.Error:
-        return False
-    return True
 
-
-def _wait_for_fake_provider(instance: FakeProviderInstance, *, ready: bool) -> bool:
-    deadline = time.monotonic() + FAKE_PROVIDER_STARTUP_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
-        if _fake_provider_is_ready(instance) is ready:
-            return True
-        time.sleep(FAKE_PROVIDER_POLL_SECONDS)
-    return False
-
-
-def start_fake_provider(instance: FakeProviderInstance | None) -> bool:
-    """Start the seeded fake Provider when the test instance configures it."""
-
-    if instance is None:
-        return True
-
-    identity = _read_fake_provider_process(instance)
-    owned_process = _owned_fake_provider_process(identity) if identity is not None else None
-    if _fake_provider_is_ready(instance):
-        if owned_process is None:
-            print("provider.... FAILED")
-            print(
-                "  result: fake Provider is running without a verified owned process "
-                f"at {instance.url}"
-            )
-            return False
-        print("provider.... yes")
-        print(f"provider-url {instance.url}")
-        print(f"provider-log {instance.log_path}")
-        return True
-
-    if owned_process is not None and not _terminate_fake_provider_process(owned_process):
-        print("provider.... FAILED")
-        print("  result: the previous owned fake Provider process could not be stopped")
-        return False
-    instance.pid_path.unlink(missing_ok=True)
-    if _fake_provider_port_is_bound(instance):
-        print("provider.... FAILED")
-        print(f"  result: port {instance.port} is occupied by another service")
-        return False
+    if is_port_bound(instance.port):
+        raise RuntimeError(f"port {instance.port} is occupied by another service")
 
     node = shutil.which("node")
     if node is None:
-        print("provider.... FAILED")
-        print("  result: Node.js is required for the seeded fake Provider")
-        return False
+        raise RuntimeError("Node.js is required for the seeded fake Provider")
 
     instance.pid_path.parent.mkdir(parents=True, exist_ok=True)
     environment = {
@@ -255,85 +234,84 @@ def start_fake_provider(instance: FakeProviderInstance | None) -> bool:
         "VBOT_FAKE_PROVIDER_HOST": instance.host,
         "VBOT_FAKE_PROVIDER_PORT": str(instance.port),
     }
+    command = [node, str(FAKE_PROVIDER_ENTRY), str(instance.pid_path)]
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
     with instance.log_path.open("w", encoding="utf-8") as log_file:
-        if sys.platform == "win32":
-            process = subprocess.Popen(
-                [node, str(FAKE_PROVIDER_ENTRY)],
-                cwd=PROJECT_ROOT,
-                env=environment,
-                stdin=subprocess.DEVNULL,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS),
-            )
-        else:
-            process = subprocess.Popen(
-                [node, str(FAKE_PROVIDER_ENTRY)],
-                cwd=PROJECT_ROOT,
-                env=environment,
-                stdin=subprocess.DEVNULL,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-    if not _write_fake_provider_process(instance, process.pid):
-        with suppress(psutil.Error, OSError):
-            _terminate_fake_provider_process(psutil.Process(process.pid))
-        print("provider.... FAILED")
-        print("  result: fake Provider process identity could not be persisted")
-        return False
+        process = subprocess.Popen(
+            command,
+            cwd=PROJECT_ROOT,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+            start_new_session=sys.platform != "win32",
+        )
 
-    if not _wait_for_fake_provider(instance, ready=True):
-        stop_fake_provider(instance)
-        print("provider.... FAILED")
-        print(f"  result: fake Provider did not become ready at {instance.url}")
-        print(f"  log: {instance.log_path}")
-        return False
-
-    print("provider.... yes")
-    print(f"provider-url {instance.url}")
-    print(f"provider-log {instance.log_path}")
-    return True
+    try:
+        create_time = psutil.Process(process.pid).create_time()
+        record = {"pid": process.pid, "create_time": create_time}
+        atomic_write_bytes(
+            instance.pid_path,
+            (json.dumps(record) + "\n").encode("utf-8"),
+            replace_existing=False,
+        )
+        deadline = time.monotonic() + FAKE_PROVIDER_STARTUP_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            ready = _fake_provider_is_ready(instance, pid=process.pid)
+            if process.poll() is not None:
+                raise RuntimeError(
+                    f"fake Provider exited before readiness (exit code {process.returncode})"
+                )
+            if ready:
+                return process
+            time.sleep(FAKE_PROVIDER_POLL_SECONDS)
+        raise RuntimeError(f"fake Provider did not become ready at {instance.url}")
+    except BaseException:
+        _rollback_fake_provider(instance, process)
+        raise
 
 
-def stop_fake_provider(instance: FakeProviderInstance | None) -> bool:
-    """Stop an owned fake Provider without touching unrelated local processes."""
-
-    if instance is None:
-        return True
-
-    identity = _read_fake_provider_process(instance)
-    owned_process = _owned_fake_provider_process(identity) if identity is not None else None
-    ready = _fake_provider_is_ready(instance)
-    if owned_process is None:
-        if ready:
-            print("provider-stop FAILED")
-            print(
-                "  result: stored process identity does not match the fake Provider "
-                f"running at {instance.url}; refusing to terminate PID "
-                f"{identity.pid if identity is not None else 'unknown'}"
-            )
-            return False
+def _rollback_fake_provider(
+    instance: FakeProviderInstance, process: subprocess.Popen[bytes]
+) -> None:
+    """Undo only this start, even if a concurrent command changed the PID file."""
+    if not _terminate_fake_provider_process(process):
+        print(f"provider-stop FAILED: could not stop child {process.pid}")
+        return
+    identity = _read_fake_provider_process(instance.pid_path)
+    if identity is not None and identity.pid == process.pid:
         instance.pid_path.unlink(missing_ok=True)
-        print("provider-stop confirmed")
-        return True
 
-    if not _terminate_fake_provider_process(owned_process):
+
+def stop_fake_provider(server: ServerInstance) -> bool:
+    """Stop the recorded process even when its entry was removed from Settings."""
+    pid_path = server.data_dir / "processes" / FAKE_PROVIDER_PID_FILE
+    identity = _read_fake_provider_process(pid_path)
+    owned_process = _owned_fake_provider_process(identity, pid_path) if identity else None
+    instance = _resolve_fake_provider(server)
+    if owned_process is not None and not _terminate_fake_provider_process(owned_process):
         print("provider-stop FAILED")
         print("  result: owned fake Provider process did not terminate")
         return False
-
-    if not _wait_for_fake_provider(instance, ready=False):
+    if instance is not None and is_port_bound(instance.port) and _fake_provider_is_ready(instance):
         print("provider-stop FAILED")
-        print(f"  result: fake Provider did not stop at {instance.url}")
+        print(
+            "  result: a fake Provider is running without a verified owned process "
+            f"at {instance.url}; refusing to terminate it"
+        )
         return False
 
-    instance.pid_path.unlink(missing_ok=True)
-    print("provider-stop confirmed")
+    if identity is not None and _read_fake_provider_process(pid_path) == identity:
+        pid_path.unlink(missing_ok=True)
+    if identity is not None or instance is not None:
+        print("provider-stop confirmed")
     return True
 
 
-def _terminate_fake_provider_process(process: psutil.Process) -> bool:
+def _terminate_fake_provider_process(process: psutil.Process | subprocess.Popen[bytes]) -> bool:
     """Terminate one already-validated process with a bounded kill fallback."""
     try:
         process.terminate()
@@ -341,12 +319,12 @@ def _terminate_fake_provider_process(process: psutil.Process) -> bool:
         return True
     except psutil.NoSuchProcess:
         return True
-    except psutil.TimeoutExpired:
+    except psutil.TimeoutExpired, subprocess.TimeoutExpired:
         try:
             process.kill()
             process.wait(timeout=FAKE_PROVIDER_STARTUP_TIMEOUT_SECONDS)
             return True
-        except psutil.Error, OSError:
+        except psutil.Error, subprocess.TimeoutExpired, OSError:
             return False
     except psutil.Error, OSError:
         return False
@@ -437,16 +415,15 @@ def _webui_text(result: CommandResult) -> str:
     return "unavailable"
 
 
-def start_server(host: str, port: int | None, data_dir: str | None) -> int:
+def start_server(instance: ServerInstance) -> int:
     """Start the vBot server and wait for health check. Returns 0 on success."""
-    instance = resolve_instance(host=host, port=port, data_dir=data_dir)
     print(f"target..... {instance.url}")
 
     try:
         # The server runs as `python -m server.main`, which imports from its
         # working directory first; starting it from this checkout's root makes
         # it run this checkout's code wherever test-env was launched from. The
-        # data dir is already resolved to an absolute path above.
+        # data dir is already resolved to an absolute path.
         with chdir(PROJECT_ROOT):
             result = start_server_command(instance, startup_timeout_seconds=STARTUP_TIMEOUT_SECONDS)
     except KeyboardInterrupt as exc:
@@ -479,8 +456,12 @@ def start_server(host: str, port: int | None, data_dir: str | None) -> int:
             webui_text=_webui_text(result),
             log_path=_result_log_path(result),
         )
+        if result.recovery_report is not None:
+            print(f"  recovery_report: {result.recovery_report}")
         return 1
 
+    for warning in result.attention:
+        print(f"warning: {warning}")
     print(f"server..... {_running_text(result)}")
     print(f"url........ {result.instance.url}")
     print(f"webui...... {_webui_text(result)}")
@@ -489,9 +470,8 @@ def start_server(host: str, port: int | None, data_dir: str | None) -> int:
     return 0
 
 
-def stop_server(host: str, port: int | None, data_dir: str | None) -> int:
+def stop_server(instance: ServerInstance) -> int:
     """Stop the vBot server. Returns 0 on success."""
-    instance = resolve_instance(host=host, port=port, data_dir=data_dir)
     try:
         result = stop_server_command(instance)
     except KeyboardInterrupt as exc:
@@ -531,7 +511,7 @@ def stop_server(host: str, port: int | None, data_dir: str | None) -> int:
         )
         return 1
 
-    print(f"stop....... {_running_text(result) or 'confirmed'}")
+    print("stop....... confirmed")
     return 0
 
 
@@ -550,41 +530,57 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     stop_parser.add_argument("--port", type=int)
     stop_parser.add_argument("--data-dir")
 
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.port is not None and not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    return args
 
 
 def main() -> int:
     args = parse_args()
+    try:
+        instance = resolve_instance(host=args.host, port=args.port, data_dir=args.data_dir)
+    except (ConfigError, OSError, ValueError) as exc:
+        print(f"target..... FAILED\n  result: {_describe_exception(exc)}")
+        return 1
 
-    if args.command == "start":
+    try:
+        if args.command == "stop":
+            server_rc = stop_server(instance)
+            if server_rc != 0:
+                return server_rc
+            return int(not stop_fake_provider(instance))
+
         print("Test Environment")
         print("=================")
 
+        fake_provider = _resolve_fake_provider(instance)
         frontend_rc = build_frontend()
         if frontend_rc != 0:
             return frontend_rc
 
-        instance = resolve_instance(host=args.host, port=args.port, data_dir=args.data_dir)
-        fake_provider = _resolve_fake_provider(instance)
-        if not start_fake_provider(fake_provider):
-            return 1
+        child = None
+        if fake_provider is not None:
+            print(f"provider-url {fake_provider.url}")
+            print(f"provider-log {fake_provider.log_path}")
+            child = start_fake_provider(fake_provider)
+            print("provider.... yes")
 
-        server_rc = start_server(args.host, args.port, args.data_dir)
+        server_rc = start_server(instance)
         if server_rc != 0:
-            stop_fake_provider(fake_provider)
+            if child is not None and fake_provider is not None:
+                _rollback_fake_provider(fake_provider, child)
             return server_rc
 
         print()
         print("Ready for live testing.")
         return 0
-
-    if args.command == "stop":
-        server_rc = stop_server(args.host, args.port, args.data_dir)
-        instance = resolve_instance(host=args.host, port=args.port, data_dir=args.data_dir)
-        provider_ok = stop_fake_provider(_resolve_fake_provider(instance))
-        return server_rc if server_rc != 0 else int(not provider_ok)
-
-    return 1
+    except KeyboardInterrupt:
+        print("provider.... INTERRUPTED")
+        return 130
+    except (OSError, ValueError, RuntimeError, psutil.Error) as exc:
+        print(f"provider.... FAILED\n  result: {_describe_exception(exc)}")
+        return 1
 
 
 if __name__ == "__main__":
