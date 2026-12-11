@@ -565,13 +565,22 @@ async def test_queue_drain_skips_future_cancelled_in_same_tick() -> None:
 
 
 @pytest.mark.parametrize(
-    "fault", ["validator", "preparer", "withdrawal", "preparer-cancelled", "withdrawal-cancelled"]
+    "fault",
+    [
+        "validator",
+        "preparer",
+        "withdrawal",
+        "preparer-cancelled",
+        "withdrawal-cancelled",
+        "withdrawal-shutdown",
+    ],
 )
-async def test_unexpected_drain_failure_resolves_item_and_keeps_draining(
+async def test_drain_failure_resolves_item_and_keeps_draining_unless_closed(
     caplog: pytest.LogCaptureFixture,
     fault: str,
 ) -> None:
     broken_work_id = "broken"
+    closing: asyncio.Task[None] | None = None
 
     def admission_validator(_address: SessionAddress, admission: RunAdmission) -> None:
         if admission.work_id == broken_work_id and active_release.is_set():
@@ -586,6 +595,12 @@ async def test_unexpected_drain_failure_resolves_item_and_keeps_draining(
         raise RuntimeError("admission failed")
 
     async def withdraw(_address: SessionAddress, _input_id: str) -> bool:
+        nonlocal closing
+        if fault == "withdrawal-shutdown":
+            closing = asyncio.create_task(manager.aclose())
+            while not manager._closed:
+                await asyncio.sleep(0)
+            return True
         if fault == "withdrawal-cancelled":
             raise asyncio.CancelledError("withdrawal failed")
         raise OSError("withdrawal failed")
@@ -611,20 +626,27 @@ async def test_unexpected_drain_failure_resolves_item_and_keeps_draining(
             accessor_input_id="input" if fault.startswith("withdrawal") else None,
         ),
     )
-    healthy_item = await manager.enqueue(address, queued_execute)
+    healthy_item = await manager.enqueue(
+        address, queued_execute, admission=RunAdmission(accessor_input_id="next")
+    )
 
     with caplog.at_level(logging.ERROR, logger="vbot.runs"):
         active_release.set()
         assert await active_run.wait() == "active"
-        await asyncio.sleep(0)
 
     expected = {
         "withdrawal": RunAdmissionBlockedError,
         "withdrawal-cancelled": RunAdmissionBlockedError,
+        "withdrawal-shutdown": RunAdmissionBlockedError,
         "preparer-cancelled": asyncio.CancelledError,
     }.get(fault, RuntimeError)
     with pytest.raises(expected, match="admission failed"):
-        broken_item.future.result()
+        await broken_item.future
+    if fault == "withdrawal-shutdown":
+        assert closing is not None
+        await closing
+        assert healthy_item.future.cancelled()
+        return
     healthy_run = await asyncio.wait_for(healthy_item.future, 1)
     assert await healthy_run.wait() == "queued"
     assert manager.list_queued("coder", "session-one", project_id=None) == []

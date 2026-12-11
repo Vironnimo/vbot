@@ -1450,6 +1450,10 @@ class ChatRunManager:
                         )
                 if not item.future.done():
                     item.future.set_exception(error)
+                # Shutdown may have begun while the failed receipt was being
+                # withdrawn. Leave the remaining inputs to _close_and_drain.
+                if self._closed:
+                    return
                 continue
             if not item.future.done():
                 item.future.set_result(run)
