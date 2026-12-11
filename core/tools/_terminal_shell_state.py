@@ -114,7 +114,12 @@ class ShellState:
 
 
 def _file_url_path(url: str) -> str | None:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        # A malformed OSC 7 cannot establish the shell's working directory.
+        # Keep consuming the rest of the output, including later prompt marks.
+        return None
     if parts.scheme != "file":
         return None
     host = parts.hostname or ""
