@@ -332,6 +332,20 @@ describe('logsView older entries', () => {
     expect(revealOlderLogEntries(state)).toBe(false);
     // The whole file is loaded.
     expect(olderLogEntriesState(state)).toBe(LOGS_OLDER_NONE);
+
+    // The byte cap can leave a page with only suppressed log entries.
+    // The first older page still mounts just one step.
+    replaceLogEntries(state, {
+      file: FILE,
+      entries: [],
+      next_before: total * 10,
+    });
+    prependOlderLogEntries(state, startOlderLogEntriesLoad(state), {
+      file: FILE,
+      entries: entries(0, total),
+    });
+    expect(renderedLogEntries(state)).toHaveLength(LOGS_RENDER_STEP);
+    expect(olderLogEntriesState(state)).toBe(LOGS_OLDER_REVEAL);
   });
 
   it('loads the page before the oldest entry and ignores stale results', () => {
@@ -413,6 +427,24 @@ describe('logsView older entries', () => {
     while (revealOlderLogEntries(state));
     expect(olderLogEntriesState(state)).toBe(LOGS_OLDER_FULL);
     expect(startOlderLogEntriesLoad(state)).toBeNull();
+
+    // A live append can also fill the window after a paging failure.
+    replaceLogEntries(state, {
+      file: FILE,
+      entries: entries(100, loaded),
+      next_before: 1000,
+    });
+    while (revealOlderLogEntries(state));
+    failOlderLogEntriesLoad(state, startOlderLogEntriesLoad(state), 'Offline');
+    expect(state.olderError).toBe('Offline');
+    mergeLogStreamEvent(state, {
+      type: 'append',
+      file: FILE,
+      from_offset: (100 + loaded) * 10,
+      entries: entries(100 + loaded, 5),
+    });
+    expect(olderLogEntriesState(state)).toBe(LOGS_OLDER_FULL);
+    expect(state.olderError).toBe('');
   });
 
   it('drops the oldest entries in batches when live appends overfill the window', () => {
