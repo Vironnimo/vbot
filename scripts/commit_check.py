@@ -361,6 +361,9 @@ def _mypy_results(
     if mypy.returncode != 1:
         return [StepResult(label, "FAIL", True, _output(mypy))]
     blocking, in_progress = split_mypy_output(mypy.stdout, staged, dirty)
+    if not blocking and not in_progress:
+        # Python itself also exits 1, for example when mypy could not be imported.
+        return [StepResult(label, "FAIL", True, _output(mypy) or "mypy exited 1 without output")]
     results = [
         StepResult(label, "FAIL", True, "\n".join(blocking))
         if blocking
