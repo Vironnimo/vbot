@@ -6,12 +6,12 @@ hold exact input intentions; the host alone owns Runs, receipts and draining.
 
 from __future__ import annotations
 
-from copy import deepcopy
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from core.chat import parse_bare_model
 from core.tools import ToolContext
-from core.utils.ids import new_id
+from core.utils.timestamps import parse_canonical_timestamp, utc_now_timestamp
 
 from ._native_sessions import NativeSessions
 from .store import FactoryError
@@ -19,7 +19,7 @@ from .store import FactoryError
 type Json = dict[str, Any]
 
 
-_TERMINAL = frozenset({"done", "cancelled"})
+_TERMINAL = frozenset({"closed", "failed", "cancelled"})
 
 
 class NativeFactoryExecution:
@@ -64,8 +64,10 @@ class NativeFactoryExecution:
                 return result
             after = page[-1]["id"]
 
-    async def all_executions(self, factory_id: str | None = None) -> list[Json]:
-        return await self._all("list_executions", factory_id)
+    async def all_executions(
+        self, factory_id: str | None = None, *, state: str | None = None
+    ) -> list[Json]:
+        return await self._all("list_executions", factory_id, state=state)
 
     async def group_ids(self) -> set[str]:
         return {item["group_id"] for item in await self.all_executions()}
@@ -83,27 +85,85 @@ class NativeFactoryExecution:
     async def _scope(self, execution: Json) -> tuple[Json, Json, Json]:
         factory = await self.store.get_factory(execution["factory_id"])
         member = await self.store.get_member(execution["member_id"])
-        scope = await self.store.get_topic(execution["scope_id"])
+        if execution["kind"] == "participant":
+            scope = await self.assignments.participant(execution["scope_id"])
+        else:
+            scope = await self.store.get_topic(execution["scope_id"])
         return factory, member, scope
 
     async def _valid(self, execution: Json) -> bool:
         return await self._current_scope(execution) is not None
 
-    async def _current_scope(self, execution: Json) -> tuple[Json, Json, Json] | None:
-        if self.quiescing or execution["state"] in {"closed", "cancelled", "failed", "draining"}:
+    @property
+    def assignments(self) -> Any:
+        return self.service.records().assignments
+
+    @staticmethod
+    def _boundary(factory: Json) -> Json:
+        # A pause, resume or rename does not change the Session's immutable grants.
+        return {key: factory.get(key) for key in ("leader_member_id", "config", "remit")}
+
+    async def _current_scope(
+        self, execution: Json, *, include_paused: bool = False
+    ) -> tuple[Json, Json, Json] | None:
+        if self.quiescing or execution["state"] in _TERMINAL | {"draining"}:
             return None
-        if execution["kind"] != "topic":
+        if execution["kind"] not in {"topic", "participant"}:
             return None
         factory, member, scope = await self._scope(execution)
-        if factory["state"] != "active" or member["state"] != "active":
+        runtime = execution["runtime"]
+        if (
+            factory["state"] not in ({"active", "paused"} if include_paused else {"active"})
+            or member["state"] != "active"
+            or member["factory_id"] != factory["id"]
+            or scope["factory_id"] != factory["id"]
+            or runtime.get("member_revision") != member["revision"]
+            or ("agent_proof" in runtime and runtime["agent_proof"] != member.get("agent_proof"))
+        ):
             return None
-        if execution["runtime"].get("member_revision") != member["revision"]:
+        if "boundary" in runtime:
+            if runtime["boundary"] != self._boundary(factory):
+                return None
+        elif runtime.get("factory_revision") != factory["revision"]:
             return None
-        if execution["runtime"].get("factory_revision") != factory["revision"]:
-            return None
-        if scope["state"] != "open":
+        if execution["kind"] == "participant":
+            assignment = await self.assignments.assignment(scope["assignment_id"])
+            allowed = {"active", "draft"}
+            if assignment["leader_participant_id"] == scope["id"]:
+                allowed.update(("done", "blocked"))
+            if include_paused:
+                allowed.add("paused")
+            if (
+                scope["state"] != "active"
+                or scope["epoch"] != execution["epoch"]
+                or execution["participant_id"] != scope["id"]
+                or scope["member_id"] != member["id"]
+                or scope["agent_proof"] != member["agent_proof"]
+                or assignment["factory_id"] != factory["id"]
+                or assignment["state"] not in allowed
+                or (assignment["leader_participant_id"] == scope["id"])
+                != (factory["leader_member_id"] == member["id"])
+            ):
+                return None
+        elif (
+            scope["state"] != "open"
+            or member["id"] not in scope["participants"]
+            or execution["participant_id"] != member["id"]
+            or (scope.get("native_chat") and not runtime.get("native_chat"))
+        ):
             return None
         return factory, member, scope
+
+    async def writable(self, execution: Json, *, include_paused: bool = False) -> bool:
+        current = await self._current_scope(execution, include_paused=include_paused)
+        if current is None:
+            return False
+        factory, member, scope = current
+        if member["id"] != factory["leader_member_id"]:
+            return False
+        if execution["kind"] == "topic":
+            return bool(scope.get("native_chat") and scope.get("direct_member_id") == member["id"])
+        return True
 
     async def actor(self, context: ToolContext) -> Json:
         owner = context.execution_owner
@@ -127,10 +187,19 @@ class NativeFactoryExecution:
         ):
             raise FactoryError("stale_run", "This Factory execution is no longer current.")
         factory, member, scope = current
+        participant = scope if execution["kind"] == "participant" else {}
+        if not await self.check_member_profile(execution, member):
+            raise FactoryError("member_profile_unavailable", "This Agent profile is unavailable.")
+        assignment = (
+            await self.assignments.assignment(participant["assignment_id"]) if participant else {}
+        )
         return {
             "factory": factory,
             "member": member,
-            "task": scope if execution["kind"] in {"task", "review"} else {},
+            "participant": participant,
+            "assignment": assignment,
+            "assignment_id": assignment.get("id", ""),
+            "task": {},
             "topic": scope if execution["kind"] == "topic" else {},
             "epoch": execution["epoch"],
             "execution": execution,
@@ -150,32 +219,22 @@ class NativeFactoryExecution:
         factory_id = record["id"] if resource == "factories" else record["factory_id"]
         if resource == "members" and record["state"] == "retired":
             self.sessions.invalidate_jobs(factory_id)
-        executions = await self.all_executions(factory_id)
+        executions = await self._all(
+            "list_executions",
+            factory_id,
+            scope_id=record["id"] if resource == "topics" else None,
+            member_id=record["id"] if resource == "members" else None,
+        )
         for execution in executions:
             archive = (resource == "factories" and record["state"] == "archived") or (
                 resource == "members"
                 and record["state"] == "retired"
                 and execution["member_id"] == record["id"]
             )
-            if archive or (
-                execution["state"]
-                not in {
-                    "closed",
-                    "cancelled",
-                    "failed",
-                    "draining",
-                }
-                and not await self._valid(execution)
-            ):
-                await self.store.change_execution(
-                    execution["id"], {"state": "draining"}, actor="factory"
-                )
-                self.service.spawn(
-                    self.sessions._close(
-                        execution,
-                        archive=archive,
-                    )
-                )
+            if archive:
+                await self.sessions.drain(execution, archive=True)
+            elif execution["state"] not in _TERMINAL | {"draining"}:
+                await self._fence(execution)
         if resource in {"factories", "members"}:
             await self.service.job_triggers.sync()
             job_execution = self.service.job_execution
@@ -190,24 +249,34 @@ class NativeFactoryExecution:
             await self.service._badge()
         self.service.request_schedule()
 
+    async def _fence(self, execution: Json) -> bool:
+        if await self._valid(execution):
+            return False
+        if await self._current_scope(execution, include_paused=True):
+            if execution["state"] != "suspended":
+                await self.sessions.drain(execution, final_state="suspended")
+        else:
+            await self.sessions.drain(execution)
+        return True
+
     async def block(self, execution: Json, reason: str, detail: Json | None = None) -> None:
         runtime = {**execution["runtime"], "failure": reason, "limit_hit": detail}
         if execution["kind"] == "topic":
-            topic = await self.store.get_topic(execution["scope_id"])
-            if topic.get("direct_member_id"):
-                posts = await self.store.recent_posts(topic["id"], limit=1)
-                runtime["failed_sequence"] = posts[-1]["sequence"] if posts else 0
-                await self._publish("topics", topic)
-        saved = await self.store.change_execution(
-            execution["id"],
-            {
-                "state": "draining",
-                "runtime": runtime,
-            },
-            actor="factory",
-        )
-        self.service.spawn(self.sessions._close(saved, final_state="failed"))
-        self.service.request_schedule()
+            posts = await self.store.recent_posts(execution["scope_id"], limit=1)
+            runtime["failed_sequence"] = posts[-1]["sequence"] if posts else 0
+        saved = await self.store.change_execution(execution["id"], {"runtime": runtime})
+        await self.service.native_settled(saved, "error")
+        await self.sessions.drain(saved, final_state="failed")
+        await self.publish_scope(saved)
+
+    async def publish_scope(self, execution: Json) -> None:
+        if execution["kind"] == "topic":
+            await self._publish("topics", await self.store.get_topic(execution["scope_id"]))
+        else:
+            participant = await self.assignments.participant(execution["scope_id"])
+            await self._publish(
+                "assignments", await self.assignments.assignment(participant["assignment_id"])
+            )
 
     async def check_member_profile(self, execution: Json, member: Json) -> bool:
         (profile,) = await self.service.native_management.identities.member_profiles([member])
@@ -216,70 +285,85 @@ class NativeFactoryExecution:
         await self.block(execution, "member_profile_unavailable")
         return False
 
-    async def _prepare(self, kind: str, scope: Json, member: Json, content: str) -> Json:
-        factory = await self.store.get_factory(scope["factory_id"])
-        epoch = scope["epoch"] if kind in {"task", "review"} else self.topic_epoch(factory, member)
-        existing = [
-            item
-            for item in await self.all_executions(scope["factory_id"])
-            if (item["kind"], item["scope_id"], item["member_id"], item["epoch"])
-            == (kind, scope["id"], member["id"], epoch)
-        ]
-        execution: Json
-        if existing:
-            execution = existing[0]
-            if execution["state"] in {"running", "admitting"}:
-                return execution
-            if execution["state"] == "failed" and scope.get("state") != "ready":
-                return execution
-            runtime = deepcopy(execution["runtime"])
-            runtime["pending"] = {"id": new_id("fin"), "kind": "continuation", "content": content}
-            return cast(
-                Json,
-                await self.store.change_execution(
-                    execution["id"], {"state": "admitting", "runtime": runtime}, actor="factory"
-                ),
+    async def prepare_participant(self, participant: Json) -> Json:
+        from ._followup import _bump_epoch
+
+        member = await self.store.get_member(participant["member_id"])
+        previous = await self.store.latest_execution("participant", participant["id"], member["id"])
+        if (
+            previous
+            and previous["epoch"] == participant["epoch"]
+            and previous["state"] in _TERMINAL
+        ):
+            if (
+                member["state"] != "active"
+                or member.get("agent_proof") != participant["agent_proof"]
+            ):
+                raise FactoryError(
+                    "member_retired", "The participant's original Agent is unavailable."
+                )
+            participant = await self.store.database.write_async(
+                lambda db: _bump_epoch(db, participant)
             )
-        # Claim the record id first; the persisted group address is derived from
-        # it in the same intention update before any canonical Session exists.
-        execution = await self.store.create_execution(
-            scope["factory_id"],
-            kind,
-            scope["id"],
-            member["id"],
-            epoch,
-            group_id="",
-            participant_id=member["id"],
-            runtime={
-                "member_revision": member["revision"],
-                "factory_revision": (await self.store.get_factory(scope["factory_id"]))["revision"],
-                "pending": {
-                    "id": (scope.get("runtime", {}).get("wakes") or [{}])[0].get(
-                        "id", new_id("fin")
-                    ),
-                    "kind": "initial",
-                    "content": content,
-                    "native_updates": [
-                        wake["content"] for wake in scope.get("runtime", {}).get("wakes", [])[:1]
-                    ],
+        return await self._prepare("participant", participant, member)
+
+    async def prepare_intake(self, factory: Json, *, topic_id: str = "", receipt: str = "") -> Json:
+        from ._conversations import prepare_topic
+
+        topic = await prepare_topic(self, factory, topic_id=topic_id, receipt=receipt)
+        member = await self.store.get_member(factory["leader_member_id"])
+        return await self._prepare("topic", topic, member)
+
+    async def _prepare(self, kind: str, scope: Json, member: Json) -> Json:
+        factory = await self.store.get_factory(scope["factory_id"])
+        participant = kind == "participant"
+        epoch = scope["epoch"] if participant else self.topic_epoch(factory, member)
+        previous = await self.store.latest_execution(kind, scope["id"], member["id"])
+        if previous:
+            if (not participant or previous["epoch"] == epoch) and await self._valid(previous):
+                return cast(Json, previous)
+            if participant and previous["epoch"] >= epoch:
+                raise FactoryError("stale_execution", "This participant needs a fresh Session.")
+            if not participant:
+                epoch = max(epoch, previous["epoch"] + 1)
+        return cast(
+            Json,
+            await self.store.create_execution(
+                scope["factory_id"],
+                kind,
+                scope["id"],
+                member["id"],
+                epoch,
+                group_id="",
+                participant_id=scope["id"] if participant else member["id"],
+                runtime={
+                    "member_revision": member["revision"],
+                    "agent_proof": member.get("agent_proof"),
+                    "factory_revision": factory["revision"],
+                    "boundary": self._boundary(factory),
+                    "native_chat": bool(scope.get("native_chat")) and not participant,
+                    "assignment_id": scope.get("assignment_id"),
+                    "writer": not (participant and scope.get("independent")),
+                    "predecessor": previous["id"] if previous else None,
                 },
-                "runs": [],
-                "tool_calls": 0,
-            },
-            actor="factory",
-            state="admitting",
+                state="idle",
+            ),
         )
-        return execution
+
+    async def next_deadline(self) -> float | None:
+        value = await self.store.next_execution_check()
+        return (
+            max(0.0, (parse_canonical_timestamp(value) - datetime.now(UTC)).total_seconds())
+            if value
+            else None
+        )
 
     async def schedule(self, limit: int | None) -> None:
-        """Called only by the single Factory scheduler, under its lock."""
+        """Reconcile due work and guard paused or retired scopes before new starts."""
         if self.quiescing:
             return
-        executions = await self.all_executions()
-        for execution in executions:
-            if execution["state"] == "admitting" and await self._valid(execution):
-                self.sessions._launch_later(execution)
-        await self._schedule_topics(limit)
+        await self._reconcile_executions(startup=False)
+        await self.discussions.schedule(limit)
 
     async def has_run_slot(self, limit: int | None) -> bool:
         if limit is None or limit <= 0:
@@ -296,53 +380,33 @@ class NativeFactoryExecution:
             from ._native_recovery import recover_archives
 
             await recover_archives(self)
-            for execution in await self.all_executions():
-                if execution["state"] == "draining":
-                    self.service.spawn(
-                        self.sessions._close(
-                            execution,
-                            final_state="failed"
-                            if execution["runtime"].get("failure")
-                            else "closed",
-                        )
-                    )
-                    continue
-                if execution["state"] not in {"running", "admitting"}:
-                    continue
-                if not await self._valid(execution):
-                    await self.store.change_execution(
-                        execution["id"], {"state": "draining"}, actor="factory"
-                    )
-                    self.service.spawn(self.sessions._close(execution))
-                    continue
-                member = await self.store.get_member(execution["member_id"])
-                if not await self.check_member_profile(execution, member):
-                    continue
-                await self.sessions._acknowledge(execution)
-                execution = await self.store.get_execution(execution["id"])
-                run_id = execution["runtime"].get("run_id")
-                if run_id:
-                    inspected = (await self.groups.owned_runs(execution["group_id"], [run_id])).get(
-                        run_id
-                    )
-                    if (
-                        inspected is not None
-                        and inspected.run is not None
-                        and inspected.run.status.value == "running"
-                    ):
-                        continue
-                    if execution["runtime"].get("pending"):
-                        self.sessions._launch_later(execution)
-                    else:
-                        await self.sessions._finished(
-                            execution,
-                            "success"
-                            if inspected is not None
-                            and inspected.record.terminal_status == "completed"
-                            else "error",
-                        )
-                elif execution["runtime"].get("pending"):
-                    self.sessions._launch_later(execution)
+            await self._reconcile_executions(startup=True)
 
-    async def _schedule_topics(self, limit: int | None) -> None:
-        await self.discussions.schedule(limit)
+    async def _reconcile_executions(self, *, startup: bool) -> None:
+        now = utc_now_timestamp()
+        executions = (
+            await self.all_executions() if startup else await self.store.due_executions(now)
+        )
+        for execution in executions:
+            state, runtime = execution["state"], execution["runtime"]
+            if state in _TERMINAL or state == "pending":
+                continue
+            if state == "draining":
+                if startup or (runtime.get("next_check") or "") <= now:
+                    await self.sessions.drain(
+                        execution,
+                        final_state=runtime.get("final_state")
+                        or ("failed" if runtime.get("failure") else "closed"),
+                        archive=bool(runtime.get("archive")),
+                    )
+                continue
+            if await self._fence(execution):
+                continue
+            if state == "suspended":
+                execution = await self.store.change_execution(execution["id"], {"state": "idle"})
+                self.service.request_schedule()
+                startup_check = True
+            else:
+                startup_check = startup
+            if startup_check or (runtime.get("next_check") and runtime["next_check"] <= now):
+                await self.sessions.reconcile(execution, reopen=startup_check)

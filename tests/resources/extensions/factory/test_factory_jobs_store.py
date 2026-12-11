@@ -254,6 +254,7 @@ async def test_atomic_trigger_receipt_deduplication(factory_store: FactoryStore)
     job = await jobs.create_job(
         factory["id"],
         name="Webhook Job",
+        activate_leader=True,
         prompt="Handle event",
         agent_member_id=worker["id"],
         triggers=[
@@ -279,6 +280,8 @@ async def test_atomic_trigger_receipt_deduplication(factory_store: FactoryStore)
     assert first["trigger_event"] == {"event": "push", "ref": "refs/heads/main"}
     assert first["state"] == "queued"
 
+    await jobs.update_job(job["id"], activate_leader=False, enabled=False)
+    assert (await jobs.get_run(first["id"]))["activate_leader"]
     duplicate = await jobs.create_triggered_run(
         factory["id"],
         job["id"],
@@ -325,7 +328,8 @@ async def test_jobs_schema_coexists_additively_with_legacy_tables(tmp_path: Path
         migrations=tuple(
             m
             for m in MIGRATIONS
-            if m.name not in {"trigger_receipt_progress", "retired_job_assignments"}
+            if m.name
+            not in {"trigger_receipt_progress", "retired_job_assignments", "factory.job_attempts"}
         ),
     )
     database = open_offline_database(before)
@@ -372,7 +376,13 @@ async def test_jobs_schema_coexists_additively_with_legacy_tables(tmp_path: Path
 
 
 async def test_upgrade_repairs_retired_jobs_and_retains_delivery_progress(tmp_path: Path) -> None:
-    old_schema = SCHEMA_SQL.replace(" source TEXT,\n position ANY,\n", "").replace(
+    old_jobs = JOBS_SCHEMA_SQL.replace(" assignment_id TEXT NOT NULL DEFAULT '',\n", "")
+    old_jobs = (
+        old_jobs[: old_jobs.index("CREATE INDEX factory_runs_assignment")]
+        + old_jobs[old_jobs.index("CREATE TABLE factory_job_trigger_receipts") :]
+    )
+    old_schema = SCHEMA_SQL.replace(JOBS_SCHEMA_SQL, old_jobs)
+    old_schema = old_schema.replace(" source TEXT,\n position ANY,\n", "").replace(
         "CREATE INDEX factory_receipts_progress ON "
         "factory_job_trigger_receipts(source, position DESC)"
         "\n WHERE source IS NOT NULL;",
@@ -386,7 +396,8 @@ async def test_upgrade_repairs_retired_jobs_and_retains_delivery_progress(tmp_pa
         migrations=tuple(
             m
             for m in MIGRATIONS
-            if m.name not in {"trigger_receipt_progress", "retired_job_assignments"}
+            if m.name
+            not in {"trigger_receipt_progress", "retired_job_assignments", "factory.job_attempts"}
         ),
     )
     database = open_offline_database(old_spec)
@@ -396,7 +407,20 @@ async def test_upgrade_repairs_retired_jobs_and_retains_delivery_progress(tmp_pa
         job = await old.jobs.create_job(
             factory["id"], name="Build", prompt="Build", agent_member_id=worker["id"]
         )
-        original = await old.jobs.create_run(factory["id"], job["id"], origin="manual")
+        await database.write_async(
+            lambda conn: conn.execute(
+                "UPDATE factory_jobs SET body_json=json_remove(body_json,'$.activate_leader')"
+            )
+        )
+        await database.write_async(
+            lambda conn: conn.execute(
+                "INSERT INTO factory_job_runs "
+                "(id,factory_id,job_id,member_id,state,origin,group_id,participant_id,"
+                "created_at,updated_at,body_json) "
+                "VALUES ('prior',?,?,?,'done','manual','fjob.prior','worker',?,?,'{}')",
+                (factory["id"], job["id"], worker["id"], job["created_at"], job["updated_at"]),
+            )
+        )
         await database.write_async(
             lambda conn: conn.execute(
                 "UPDATE native_members SET state='retired' WHERE id=?", (worker["id"],)
@@ -420,7 +444,14 @@ async def test_upgrade_repairs_retired_jobs_and_retains_delivery_progress(tmp_pa
         fixed = await store.jobs.get_job(job["id"])
         assert fixed["revision"] == job["revision"] + 1
         assert fixed["agent_member_id"] == ""
-        assert (await store.jobs.get_run(original["id"]))["member_id"] == worker["id"]
+        original = await store.jobs.get_run("prior")
+        assert original["member_id"] == worker["id"]
+        assert not fixed["activate_leader"] and not original["activate_leader"]
+        assert not original["assignment_id"] and original["state"] == "done"
+        assert not await store.jobs.attempts.due(startup=True)
+        assert not await database.read_async(
+            lambda conn: conn.execute("SELECT id FROM factory_returns WHERE review=1").fetchall()
+        )
         assert (await store.jobs.create_run(factory["id"], job["id"], origin="manual"))[
             "member_id"
         ] == leader["id"]

@@ -11,7 +11,7 @@ from core.tools.contracts import ToolContractError
 from core.utils.ids import new_id
 from core.utils.workers import settle_before_cancelling
 
-from ._job_agent_text import TRIGGER_SCHEMA
+from ._job_agent_text import ACTIVATE_LEADER_SCHEMA, TRIGGER_SCHEMA
 from ._jobs_store import compact_runs
 from .store import FactoryError
 
@@ -150,6 +150,7 @@ PUBLIC_PARAMETERS: Json = {
                 "a disabled Job."
             ),
         },
+        "activate_leader": ACTIVATE_LEADER_SCHEMA,
         "input_note": {
             "type": "string",
             "description": "For trigger_job: extra context passed to this run. Omit if none.",

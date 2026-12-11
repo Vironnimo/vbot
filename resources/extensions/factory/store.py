@@ -11,10 +11,15 @@ from core.extensions.databases import Database, Migration
 from core.extensions.operations import ExtensionOperationError
 from core.utils.timestamps import utc_now_timestamp
 
+from ._assignments import SCHEMA_SQL as ASSIGNMENTS_SCHEMA_SQL
+from ._assignments import AssignmentStore
+from ._board_schema import SCHEMA_SQL as BOARD_SCHEMA_SQL
+from ._jobs_schema import ATTEMPT_MIGRATION
 from ._jobs_schema import SCHEMA_SQL as JOBS_SCHEMA_SQL
 from ._jobs_store import MAX_WEBHOOK_RUNS, FactoryJobsStore, receipt_position
 from ._native_schema import SCHEMA_SQL as NATIVE_SCHEMA_SQL
 from ._native_store import NativeFactoryStore
+from ._returns import SCHEMA_SQL as RETURNS_SCHEMA_SQL
 
 type Json = dict[str, Any]
 
@@ -77,6 +82,7 @@ CREATE INDEX comments_card ON comments(card_id, id);
 """
 SCHEMA_SQL += NATIVE_SCHEMA_SQL
 SCHEMA_SQL += JOBS_SCHEMA_SQL
+SCHEMA_SQL += ASSIGNMENTS_SCHEMA_SQL + RETURNS_SCHEMA_SQL + BOARD_SCHEMA_SQL
 
 _OUTPUT_FIELDS = (
     "stage_id",
@@ -354,6 +360,8 @@ MIGRATIONS = (
     Migration("agent_profile_models", apply=_remove_model_overrides),
     Migration("trigger_receipt_progress", apply=_index_trigger_receipts),
     Migration("retired_job_assignments", apply=_clear_retired_job_assignments),
+    Migration("factory_assignments", breaks_older=True),
+    ATTEMPT_MIGRATION,
 )
 
 
@@ -371,3 +379,4 @@ class FactoryStore:
         self.database = database
         self.native = NativeFactoryStore(database)
         self.jobs = FactoryJobsStore(database)
+        self.assignments = AssignmentStore(database)

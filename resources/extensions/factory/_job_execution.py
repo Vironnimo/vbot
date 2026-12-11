@@ -1,29 +1,29 @@
-"""Simplified Software Factory Job Run execution engine."""
+"""Admit and settle durable Job attempts on their exact owned Session."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 from typing import Any
 
 from core.agents.temporary import TemporaryAgentConfig
 from core.agents.temporary_execution import TemporaryRunInput
-from core.runs import RunNotFoundError, is_silent_answer
-from core.tools.availability import ToolAccess
-from core.utils.ids import new_id
+from core.runs import (
+    ActiveRunError,
+    RunAdmissionBlockedError,
+    RunExecutionOwner,
+    RunNotFoundError,
+    is_silent_answer,
+)
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
 
 from . import _native_agent_text
-from ._job_agent_text import (
-    JOB_PRIVATE_TOOLS,
-    JOB_STATUS_TOOL_NAME,
-    build_job_run_instructions,
-    build_job_run_message,
-)
+from ._job_agent_text import JOB_STATUS_TOOL_NAME
+from ._job_attempts import fingerprint
 from ._jobs_store import FINAL_JOB_RUN_STATES, FactoryJobsStore
-from ._public_tool import PUBLIC_TOOL_NAME
+from ._native_binding import ASSIGNMENTS, BOARD, PRIVATE, PUBLIC_TOOL_NAME, session_config
 from .store import FactoryError
 
 type Json = dict[str, Any]
@@ -44,6 +44,7 @@ class FactoryJobExecution:
         self.service = service
         self._quiescing = False
         self._active_run_ids: dict[str, str] = {}
+        self._closing_groups: set[str] = set()
         self._launching: dict[str, asyncio.Event] = {}
 
     @property
@@ -83,83 +84,118 @@ class FactoryJobExecution:
         for run_id in await self.jobs.queued_run_ids():
             async with self.service.lock:
                 if self._quiescing or self.service._closing:
-                    return
+                    break
                 limit = self.service.wip_limit()
                 if limit and await self.jobs.working_count() >= limit:
-                    return
-                current = await self.jobs.get_run(run_id)
-                if current["state"] != "queued":
+                    break
+                run = await self.jobs.get_run(run_id)
+                if (
+                    run["group_id"] in self._launching
+                    or run["state"] != "queued"
+                    or not await self._runnable(run)
+                ):
                     continue
-                factory = await self.native_store.get_factory(current["factory_id"])
-                if factory["state"] != "active":
+                if await self.service.writers_busy(run["factory_id"]):
                     continue
-                try:
-                    binding, handle = await self._ensure_participant(current)
-                    updated = await self._mark_running(current, binding)
-                except Exception as exc:
-                    await self._admission_failed(current, exc)
-                    continue
-            await self._launch(
-                updated,
-                handle,
-                TemporaryRunInput("initial", build_job_run_message(updated), updated["id"]),
+                reserved, attempt = await self.jobs.attempts.reserve(run)
+                self._launching[run["group_id"]] = asyncio.Event()
+            await self._launch(reserved, attempt)
+
+    async def _runnable(self, run: Json) -> bool:
+        factory = await self.native_store.get_factory(run["factory_id"])
+        if factory["state"] != "active":
+            return False
+        if run["assignment_id"]:
+            assignment = await self.service.records().assignments.assignment(run["assignment_id"])
+            if assignment["factory_id"] != run["factory_id"] or assignment["state"] != "active":
+                return False
+        return True
+
+    async def _worker(self, run: Json) -> Json:
+        member: Json = await self.native_store.get_member(run["member_id"])
+        if member["factory_id"] != run["factory_id"] or member["state"] != "active":
+            raise FactoryError("member_unavailable", "Selected member is not active.")
+        (profile,) = await self.service.native_management.identities.member_profiles([member])
+        if not profile["profile_available"]:
+            raise FactoryError("member_unavailable", "The original Job worker is unavailable.")
+        return member
+
+    async def _binding(self, run: Json) -> Any:
+        bindings = await self.groups.list(run["group_id"], limit=10)
+        return next(
+            (item for item in bindings if item.participant_id == run["participant_id"]),
+            None,
+        )
+
+    @staticmethod
+    def _config(project: Json, factory: Json, member: Json, run: Json) -> TemporaryAgentConfig:
+        return session_config(
+            project,
+            factory,
+            member,
+            participant=None,
+            topic=None,
+            jobs_context="",
+            job_run=run,
+        )
+
+    @staticmethod
+    def _check_binding(
+        run: Json, binding: Any, requested: TemporaryAgentConfig, factory: Json
+    ) -> None:
+        if binding is None or (
+            run.get("generation_id") and binding.generation_id != run["generation_id"]
+        ):
+            raise FactoryError("stale_run", "The original Job Session is unavailable.")
+        saved = binding.config
+        if (
+            binding.address.agent_id != requested.identity_agent
+            or saved.get("identity_agent") != requested.identity_agent
+            or saved.get("identity_incarnation") != requested.identity_incarnation
+        ):
+            raise FactoryError("member_unavailable", "The original Job worker is unavailable.")
+        # The host snapshots these limits at Session creation. A live Tool check
+        # alone cannot narrow a saved Skill or Permission ceiling.
+        access = saved.get("tool_access")
+        grants = saved.get("private_tools")
+        if "private_tools" not in saved and isinstance(access, dict):
+            # Pre-47 bindings already narrowed the original private Tools to
+            # factory_job_status. The two newer Tools require an explicit grant,
+            # so their absence from that deny list is equivalent to denial.
+            grants = [JOB_STATUS_TOOL_NAME]
+            access = {
+                **access,
+                "denied": sorted(set(access.get("denied", ())) | {ASSIGNMENTS, BOARD}),
+            }
+        if (
+            saved.get("working_project_id") != factory["project_id"]
+            or saved.get("cwd") != str(requested.cwd)
+            or saved.get("permission_ceiling_profile") != requested.permission_ceiling_profile
+            or saved.get("permission_ceiling") != requested.permission_ceiling
+            or saved.get("allowed_skills") != requested.allowed_skills
+            or saved.get("tools") != requested.tools
+            or grants != requested.private_tools
+            or access != requested.tool_access.to_dict()
+            or saved.get("fixed_tool_access", False) != requested.tool_access.fixed
+            or saved.get("exact_tool_access", False) != requested.tool_access.exact
+        ):
+            raise FactoryError(
+                "job_access_changed",
+                "Access settings changed. This Job Session cannot continue. "
+                "Check the previous work before starting a new Job Run.",
             )
 
-    async def _admission_failed(self, run: Json, exc: Exception) -> Json:
-        _LOGGER.warning("Factory job admission failed (run=%s)", run["id"], exc_info=True)
-        failed = await self.jobs.transition_run(
-            run["id"], "failed", reason=_error_reason(exc), expected_revision=run["revision"]
-        )
-        await self.publish_run(failed, notify_attention=True)
-        self.service.request_schedule()
-        return failed
-
-    async def _build_config(self, factory: Json, member: Json, run: Json) -> TemporaryAgentConfig:
-        project = await self.service.project(factory["project_id"])
-        local = member.get("config", {})
-        boundary = factory.get("config", {})
-        grants = {JOB_STATUS_TOOL_NAME}
-        denied = (
-            set(JOB_PRIVATE_TOOLS) | set(_native_agent_text.PRIVATE_TOOLS) | {PUBLIC_TOOL_NAME}
-        ) - grants
-        for settings in (boundary, local):
-            denied.update(settings.get("denied_tools", []))
-        allowed: set[str] | None = None
-        for settings in (boundary, local):
-            if "allowed_tools" in settings:
-                selection = set(settings["allowed_tools"])
-                allowed = selection if allowed is None else allowed & selection
-        ceiling_skills = boundary.get("allowed_skills", ["*"])
-        local_skills = local.get("allowed_skills", ["*"])
-        skills = (
-            local_skills
-            if "*" in ceiling_skills
-            else ceiling_skills
-            if "*" in local_skills
-            else [name for name in local_skills if name in ceiling_skills]
-        )
-        return TemporaryAgentConfig(
-            model="",
-            cwd=Path(project["cwd"]),
-            tool_access=ToolAccess(
-                mode="all" if allowed is None else "selected",
-                allowed=(
-                    tuple(sorted(((allowed or set()) | grants) - denied))
-                    if allowed is not None
-                    else ()
-                ),
-                denied=tuple(sorted(denied)),
-                fixed=allowed is not None,
-            ),
-            allowed_skills=skills,
-            tools={**boundary.get("tools", {}), **local.get("tools", {})},
-            name=member.get("name") or member.get("role") or member["agent_id"],
-            instructions=build_job_run_instructions(factory, member, run),
-            identity_agent=member["agent_id"],
-            identity_incarnation=member.get("agent_proof") or None,
-            permission_ceiling=boundary.get("permission_ceiling"),
-            permission_ceiling_profile=boundary.get("permission_ceiling_profile"),
-        )
+    async def _check_access(self, run: Json, binding: Any = None) -> tuple[Json, Json]:
+        factory = await self.native_store.get_factory(run["factory_id"])
+        member = await self._worker(run)
+        if binding is None:
+            binding = await self._binding(run)
+        if binding is None:
+            raise FactoryError("stale_run", "The original Job Session is unavailable.")
+        # Check the immutable policy without rebuilding the host catalog on every Tool call.
+        project = {"cwd": binding.config["cwd"]}
+        self._check_binding(run, binding, self._config(project, factory, member, run), factory)
+        return factory, member
 
     async def _ensure_participant(self, run: Json) -> tuple[Any, Any]:
         factory = await self.native_store.get_factory(run["factory_id"])
@@ -167,27 +203,23 @@ class FactoryJobExecution:
             raise FactoryError("factory_archived", "This Factory is archived.")
         if factory.get("state") != "active":
             raise FactoryError("factory_paused", "This Factory is paused.")
-        member = await self.native_store.get_member(run["member_id"])
-        if member.get("factory_id") != factory["id"] or member.get("state") != "active":
-            raise FactoryError("member_unavailable", "Selected member is not active.")
-
-        bindings = await self.groups.list(run["group_id"], limit=10)
-        binding = next(
-            (item for item in bindings if item.participant_id == run["participant_id"]),
-            None,
-        )
+        member = await self._worker(run)
+        project = await self.service.project(factory["project_id"])
+        config = self._config(project, factory, member, run)
+        binding = await self._binding(run)
+        if binding is not None:
+            self._check_binding(run, binding, config, factory)
+        elif run.get("session_address"):
+            raise FactoryError("stale_run", "The original Job Session is unavailable.")
+        allowed_models = factory.get("config", {}).get("allowed_models")
+        if allowed_models is not None:
+            preview = await self.service.host.inspect_prompt(config, factory["project_id"])
+            if not self.service.native._model_allowed(preview["model"], allowed_models):
+                raise FactoryError(
+                    "model_unavailable",
+                    "This Model is outside the Factory configuration boundary.",
+                )
         if binding is None:
-            config = await self._build_config(factory, member, run)
-            allowed_models = factory.get("config", {}).get("allowed_models")
-            host = self.service.host
-            inspect_prompt = host.inspect_prompt if host is not None else None
-            if allowed_models is not None and inspect_prompt is not None:
-                preview = await inspect_prompt(config, factory["project_id"])
-                if not self.service.native._model_allowed(preview["model"], allowed_models):
-                    raise FactoryError(
-                        "model_unavailable",
-                        "This Model is outside the Factory configuration boundary.",
-                    )
             binding = await self.groups.create(
                 run["group_id"],
                 run["participant_id"],
@@ -197,159 +229,284 @@ class FactoryJobExecution:
         handle = await self.groups.open_group(run["group_id"])
         return binding, handle
 
-    async def _mark_running(self, run: Json, binding: Any) -> Json:
-        session_address = {
-            "project_id": binding.address.project_id,
-            "agent_id": binding.address.agent_id,
-            "session_id": binding.address.session_id,
-        }
-        updated = await self.jobs.transition_run(
-            run["id"],
-            "running",
-            session_address=session_address,
-            question="",
-            reason="",
-            expected_revision=run["revision"],
-        )
-        await self.publish_run(updated)
+    async def _current(self, run: Json) -> bool:
+        if self._quiescing or self.service._closing:
+            return False
+        current = await self.jobs.get_run(run["id"])
+        return bool(current["state"] == "running" and current["attempt"] == run["attempt"])
 
-        return updated
-
-    async def _launch(
-        self, run: Json, handle: Any, run_input: TemporaryRunInput, *, propagate: bool = False
-    ) -> Json:
+    async def _launch(self, run: Json, attempt: Json) -> None:
         group_id = run["group_id"]
-        launched = self._launching[group_id] = asyncio.Event()
+        admission = None
         try:
-            try:
-                admission = await self.groups.start(handle, run["participant_id"], run_input)
-            except Exception as exc:
-                async with self.service.lock:
-                    current = await self.jobs.get_run(run["id"])
-                    if current["revision"] == run["revision"]:
-                        current = await self._admission_failed(run, exc)
-                if propagate:
-                    raise
-                return current
+            if fingerprint(attempt["content"]) != attempt["fingerprint"]:
+                raise FactoryError("invalid_job", "The saved Job input could not be verified.")
+            binding, handle = await self._ensure_participant(run)
+            address = {
+                "project_id": binding.address.project_id,
+                "agent_id": binding.address.agent_id,
+                "session_id": binding.address.session_id,
+            }
+            if (
+                (run.get("session_address") and address != run["session_address"])
+                or (run.get("generation_id") and run["generation_id"] != binding.generation_id)
+                or (attempt["generation_id"] and attempt["generation_id"] != binding.generation_id)
+                or attempt["group_id"] != group_id
+                or attempt["participant_id"] != run["participant_id"]
+            ):
+                raise FactoryError("stale_run", "The original Job Session is unavailable.")
             async with self.service.lock:
-                current = await self.jobs.get_run(run["id"])
-                if current["state"] == "running" and current["revision"] == run["revision"]:
-                    self._active_run_ids[run["group_id"]] = admission.run_id
-                    if admission.existing and admission.status != "running":
-                        await self._settle_finished(
-                            current,
-                            "success" if admission.status == "completed" else admission.status,
-                            run_id=admission.run_id,
+                if not await self._current(run):
+                    return
+                if not await self._runnable(run):
+                    await self._park(run)
+                    return
+                run = await self.jobs.attempts.bind(
+                    run, address, binding.generation_id, handle.epoch
+                )
+            await self.publish_run(run)
+            async with self.service.lock:
+                if not await self._current(run):
+                    return
+                if not await self._runnable(run):
+                    await self._park(run)
+                    return
+                await self._check_access(run, binding)
+            request = TemporaryRunInput(
+                attempt["input_kind"], attempt["content"], attempt["request_id"]
+            )
+            try:
+                admission = await self.groups.start(handle, run["participant_id"], request)
+            except ActiveRunError:
+                # The previous callback can precede release of its Session.
+                self.service.spawn(self._after_release(run))
+                return
+            except RunAdmissionBlockedError, ValueError:
+                raise
+            except Exception:
+                # A lost response cannot distinguish rejection from an admitted Run.
+                # Only replay the frozen input against this binding, never a new attempt.
+                _LOGGER.debug("Factory job admission deferred (run=%s)", run["id"], exc_info=True)
+                return
+            async with self.service.lock:
+                if not await self._current(run):
+                    if not self._quiescing and not self.service._closing:
+                        await self.jobs.attempts.cancelled_admission(
+                            run, admission.run_id, binding.generation_id, handle.epoch
                         )
-                        return await self.jobs.get_run(run["id"])
-                return current
+                    return
+                await self.jobs.attempts.admitted(run, admission.run_id)
+                self._active_run_ids[group_id] = admission.run_id
+        except Exception as exc:
+            if admission is not None:
+                # A failed publication is reconciled from the persisted intent.
+                raise
+            async with self.service.lock:
+                if await self._current(run):
+                    _LOGGER.warning(
+                        "Factory job admission failed (run=%s)", run["id"], exc_info=True
+                    )
+                    await self._finish(run, "failed", reason=_error_reason(exc))
+            return
         finally:
-            self._launching.pop(group_id, None)
-            launched.set()
+            self._launching.pop(group_id).set()
+        if admission.existing and admission.status != "running":
+            await self._recheck(run["id"])
+
+    async def _after_release(self, run: Json) -> None:
+        previous = await self.jobs.attempts.get({**run, "attempt": run["attempt"] - 1})
+        if not previous or not (identifier := previous["current_run_id"]):
+            return
+        group = run["group_id"]
+        inspected = (await self.groups.owned_runs(group, [identifier])).get(identifier)
+        if inspected is None or inspected.run is None:
+            return
+        await inspected.run.wait_settled()
+        if not self._quiescing and not self.service._closing:
+            await self._recheck(run["id"])
+
+    @staticmethod
+    def _owner(attempt: Json) -> RunExecutionOwner:
+        return RunExecutionOwner(
+            "factory",
+            attempt["group_id"],
+            attempt["participant_id"],
+            attempt["generation_id"],
+            attempt["group_epoch"],
+        )
+
+    @staticmethod
+    def _root(context: Any, run: Json) -> bool:
+        address = run["session_address"] or {}
+        return (context.agent_id, context.session_id) == (
+            address.get("agent_id"),
+            address.get("session_id"),
+        )
+
+    async def _guard(
+        self, context: Any, *, allow_continuation: bool = False
+    ) -> tuple[Json, Json, Json]:
+        owner = context.execution_owner
+        if owner is None or self._quiescing:
+            raise FactoryError("stale_run", "This Job Run is no longer active.")
+        run = await self.jobs.get_run_by_group(owner.group_id)
+        attempt = await self.jobs.attempts.get(run)
+        if (
+            run["state"] != "running"
+            or run["finishing"]
+            or not attempt
+            or self._owner(attempt) != owner
+            or not await self._runnable(run)
+        ):
+            raise FactoryError("stale_run", "This Job Run is no longer active.")
+        factory, member = await self._check_access(run)
+        if self._root(context, run) and context.run_id != attempt["current_run_id"]:
+            # An owned descendant's completion can start a new Run in the root
+            # Session. Verify that Run, keeping the original admission for recovery.
+            if not allow_continuation or attempt["phase"] != "waiting":
+                raise FactoryError("stale_run", "This Job Run is no longer current.")
+            inspection = (await self.groups.owned_runs(owner.group_id, [context.run_id])).get(
+                context.run_id
+            )
+            if (
+                not inspection
+                or inspection.record.owner != owner
+                or inspection.record.terminal_status
+                or inspection.record.address != context.binding.address
+                or inspection.record.generation_id != owner.generation_id
+            ):
+                raise FactoryError("stale_run", "This Job Run is no longer current.")
+            await self.jobs.attempts.admitted(run, context.run_id, continuation=True)
+            self._active_run_ids[owner.group_id] = context.run_id
+        return run, factory, member
 
     async def before_request(self, context: Any) -> None:
-        group_id = context.binding.group_id
-        if launched := self._launching.get(group_id):
+        if launched := self._launching.get(context.binding.group_id):
             await launched.wait()
-        if self._active_run_ids.get(group_id) != context.run_id:
-            async with self.service.lock:
-                if (await self.jobs.get_run_by_group(group_id))["state"] == "running":
-                    self._active_run_ids[group_id] = context.run_id
+        async with self.service.lock:
+            await self._guard(context, allow_continuation=True)
 
     async def before_model_request(self, context: Any) -> None:
-        run = await self.jobs.get_run_by_group(context.binding.group_id)
-        if run["state"] != "running":
-            raise FactoryError("stale_run", "This Job Run is no longer running.")
-        factory = await self.native_store.get_factory(run["factory_id"])
-        if factory.get("state") == "archived":
-            raise FactoryError("factory_archived", "This Factory is archived.")
-        if factory.get("state") != "active":
-            raise FactoryError("factory_paused", "This Factory is paused.")
-        member = await self.native_store.get_member(run["member_id"])
-        if member.get("factory_id") != factory["id"] or member.get("state") != "active":
-            raise FactoryError("member_unavailable", "Selected member is not active.")
-        models = factory.get("config", {}).get("allowed_models")
-        physical_model = getattr(context, "model", None)
-        if (
-            models is not None
-            and physical_model is not None
-            and not self.service.native._model_allowed(physical_model, models)
-        ):
-            raise FactoryError(
-                "model_unavailable",
-                "This Model is outside the Factory configuration boundary.",
-            )
+        if launched := self._launching.get(context.binding.group_id):
+            await launched.wait()
+        async with self.service.lock:
+            _, factory, _ = await self._guard(context)
+            models = factory.get("config", {}).get("allowed_models")
+            physical_model = context.model
+            if models is not None and (
+                physical_model is None
+                or not self.service.native._model_allowed(physical_model, models)
+            ):
+                raise FactoryError(
+                    "model_unavailable", "This Model is outside the Factory configuration boundary."
+                )
 
     async def before_tool_call(
         self, context: Any, *, tool_name: str, tool_call_id: str
     ) -> str | None:
-        _ = tool_call_id
-        run = await self.jobs.get_run_by_group(context.binding.group_id)
-        factory = await self.native_store.get_factory(run["factory_id"])
-        member = await self.native_store.get_member(run["member_id"])
-        if run["state"] != "running" or factory["state"] != "active" or member["state"] != "active":
-            return "This Factory Job Run is no longer active."
         from ._native_policy import tool_permitted
 
-        if not await tool_permitted(
-            self.service,
-            [factory.get("config", {}), member.get("config", {})],
-            tool_name,
-            {JOB_STATUS_TOOL_NAME},
-        ):
-            return _native_agent_text.tool_refusal(tool_name)
+        async with self.service.lock:
+            try:
+                run, factory, member = await self._guard(context)
+            except FactoryError as exc:
+                return str(exc)
+            if tool_name == PUBLIC_TOOL_NAME or (
+                tool_name in PRIVATE
+                and (tool_name != JOB_STATUS_TOOL_NAME or not self._root(context, run))
+            ):
+                return _native_agent_text.tool_refusal(tool_name)
+            if not await tool_permitted(
+                self.service,
+                [factory.get("config", {}), member.get("config", {})],
+                tool_name,
+                {JOB_STATUS_TOOL_NAME},
+            ):
+                return _native_agent_text.tool_refusal(tool_name)
         return None
+
+    async def report(self, context: Any, report: Json) -> Json:
+        """A status call ends work. It cannot certify the outcome of a live Run."""
+        async with self.service.lock:
+            run = await self.jobs.get_run_by_group(context.execution_owner.group_id)
+            if run["state"] in FINAL_JOB_RUN_STATES:
+                raise FactoryError(
+                    "job_run_finished", f"Job Run {run['id']} is already {run['state']}."
+                )
+            if run["state"] != "running" or run["finishing"] or not self._root(context, run):
+                raise FactoryError(
+                    "job_run_inactive", "Only the worker of a running Job Run can report status."
+                )
+            await self._guard(context)
+            updated = await self.jobs.attempts.report(run, context.run_id, report)
+        context.request_turn_end()
+        self.service.request_schedule()
+        await self.publish_run(updated)
+        return updated
 
     async def acknowledge_delivery(self, context: Any, delivery: Any) -> None:
         return None
 
     async def run_finished(self, context: Any, outcome: str) -> None:
-        if launched := self._launching.get(context.binding.group_id):
+        group_id = context.binding.group_id
+        if launched := self._launching.get(group_id):
             await launched.wait()
         async with self.service.lock:
-            if self._quiescing:
+            if self._quiescing or self.service._closing:
                 return
-            group_id = context.binding.group_id
-            if context.run_id != self._active_run_ids.get(group_id):
+            run = await self.jobs.get_run_by_group(group_id)
+            if run["state"] != "running" or not self._root(context, run):
                 return
-            try:
-                run = await self.jobs.get_run_by_group(group_id)
-            except FactoryError as exc:
-                if exc.code == "not_found":
-                    return
-                raise
-            self._active_run_ids.pop(group_id, None)
-            await self._settle_finished(run, outcome, run_id=context.run_id)
+            attempt = await self.jobs.attempts.get(run)
+            if (
+                not attempt
+                or context.execution_owner != self._owner(attempt)
+                or context.run_id != attempt["current_run_id"]
+            ):
+                return
+            await self._settle_finished(run, attempt, outcome)
 
-    async def _settle_finished(self, run: Json, outcome: str, *, run_id: str) -> None:
-        if run["state"] in {"needs_attention", "failed", "done", "cancelled"}:
-            await self.publish_run(run, notify_attention=False)
-            self.service.request_schedule()
+    async def _settle_finished(self, run: Json, attempt: Json, outcome: str) -> None:
+        run_id = attempt["current_run_id"]
+        if self.groups.has_descendants(
+            run["group_id"], run["participant_id"], run_id, attempt["group_epoch"]
+        ):
+            await self.jobs.attempts.defer(run, descendants=True)
             return
-
         if outcome == "cancelled":
-            updated = await self.jobs.transition_run(
-                run["id"], "cancelled", expected_revision=run["revision"]
-            )
-        elif outcome != "success":
-            updated = await self.jobs.transition_run(
-                run["id"],
-                "failed",
-                reason=f"Job run ended with outcome: {outcome}.",
-                expected_revision=run["revision"],
-            )
+            await self._finish(run, "cancelled")
+        elif outcome not in {"success", "completed"}:
+            reason = f"Job Run ended with outcome {outcome}."
+            try:
+                await self._check_access(run)
+            except FactoryError as exc:
+                reason = _error_reason(exc)
+            await self._finish(run, "failed", reason=reason)
+        elif attempt["report_json"]:
+            report = json.loads(attempt["report_json"])
+            await self._finish(run, **report)
         else:
-            summary = await self._extract_summary(run, run_id=run_id)
-            updated = await self.jobs.transition_run(
-                run["id"], "done", summary=summary, expected_revision=run["revision"]
-            )
+            summary = (await self._extract_answer(run, run_id=run_id))[:_SUMMARY_LIMIT]
+            await self._finish(run, "done", summary=summary)
 
-        await self.publish_run(
-            updated, notify_attention=updated["state"] in {"needs_attention", "failed"}
-        )
+    async def _finish(self, run: Json, state: str, **fields: Any) -> Json:
+        updated = await self.jobs.attempts.settle(run, state, **fields)
+        self._active_run_ids.pop(run["group_id"], None)
         self.service.request_schedule()
+        await self.publish_run(updated, notify_attention=state in {"needs_attention", "failed"})
+        return updated
 
-    async def _extract_summary(self, run: Json, *, run_id: str) -> str:
+    async def answer(self, run: Json) -> str:
+        attempt = await self.jobs.attempts.get(run)
+        if attempt and attempt["settled_at"] and attempt["current_run_id"]:
+            answer = await self._extract_answer(
+                run, run_id=attempt["current_run_id"], include_report=True
+            )
+            if answer:
+                return answer
+        return str(run["question"] or run["reason"] or run["summary"])
+
+    async def _extract_answer(self, run: Json, *, run_id: str, include_report: bool = False) -> str:
         query: Json = {"limit": 12}
         try:
             while True:
@@ -358,13 +515,21 @@ class FactoryJobExecution:
                     if (
                         msg.run_id == run_id
                         and msg.role == "assistant"
-                        and not msg.tool_calls
+                        and (
+                            not msg.tool_calls
+                            or (
+                                include_report
+                                and any(
+                                    call.name == JOB_STATUS_TOOL_NAME for call in msg.tool_calls
+                                )
+                            )
+                        )
                         and isinstance(msg.content, str)
                         and msg.content.strip()
                     ):
                         if is_silent_answer(msg.content):
                             return ""
-                        return msg.content.strip()[:_SUMMARY_LIMIT]
+                        return msg.content.strip()
                 if not snapshot.page.before_cursor:
                     return ""
                 query["before"] = snapshot.page.before_cursor
@@ -405,69 +570,42 @@ class FactoryJobExecution:
             except Exception:
                 _LOGGER.warning("Failed to close job group %s during quiesce", group_id)
 
-    async def wait_for_turn_settle(self, run_id: str, *, timeout: float = 3.0) -> None:
-        """Wait outside service.lock for a finishing turn to clear _active_run_ids."""
-        try:
-            run = await self.jobs.get_run(run_id)
-        except FactoryError:
-            return
-        group_id = run["group_id"]
-        if group_id not in self._active_run_ids:
-            return
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + max(0.0, timeout)
-        while group_id in self._active_run_ids and loop.time() < deadline:
-            await asyncio.sleep(0.05)
-
-    async def close_group_safe(self, group_id: str, reason: str = "cancelled") -> None:
-        try:
-            await self.groups.close_group(group_id, reason=reason)
-        except Exception:
-            _LOGGER.warning("Failed to close job group %s (%s)", group_id, reason)
-
     async def reply_run(
-        self, run_id: str, text: str, *, authorize: Callable[[Json], Awaitable[None]] | None = None
+        self,
+        run_id: str,
+        text: str,
+        *,
+        attempt: int,
+        request_id: str,
+        authorize: Callable[[Json], Awaitable[None]] | None = None,
     ) -> Json:
-        await self.wait_for_turn_settle(run_id)
         async with self.service.lock:
             run = await self.jobs.get_run(run_id)
             if authorize is not None:
                 await authorize(run)
-            updated, handle, run_input = await self._prepare_reply(run, text)
-        resumed = await self._launch(updated, handle, run_input, propagate=True)
-        _LOGGER.info("Factory job run resumed (run=%s job=%s)", updated["id"], updated["job_id"])
-        return resumed
-
-    async def _prepare_reply(self, run: Json, text: str) -> tuple[Json, Any, TemporaryRunInput]:
-        if not isinstance(text, str) or not text.strip():
-            raise FactoryError("invalid_job", "Reply text must be a non-empty string.")
-        if run["state"] not in {"needs_attention", "failed"}:
-            raise FactoryError(
-                "wrong_state",
-                f"Job run in state {run['state']!r} cannot be resumed.",
+            if not await self._runnable(run):
+                raise FactoryError(
+                    "job_run_inactive", "Resume the Factory and assignment before replying."
+                )
+            if (
+                run["attempt"] == attempt
+                and run["state"] in {"needs_attention", "failed"}
+                and run.get("session_address")
+            ):
+                await self._check_access(run)
+            origin = "leader" if authorize else "operator"
+            updated, accepted = await self.jobs.attempts.reply(
+                run,
+                text,
+                attempt=attempt,
+                request_id=request_id,
+                origin=origin,
             )
-
-        limit = self.service.wip_limit()
-        if limit and await self.jobs.working_count() >= limit:
-            raise FactoryError(
-                "wip_limit", "All Factory Run slots are busy. Reply again when a slot opens."
-            )
-        had_session = run.get("session_address") is not None
-        binding, handle = await self._ensure_participant(run)
-        updated = await self._mark_running(run, binding)
-
-        reply = text.strip()
-        request_id = f"reply:{updated['revision']}:{new_id('jrp')}"
-        run_input = (
-            TemporaryRunInput("continuation", reply, request_id)
-            if had_session
-            else TemporaryRunInput(
-                "initial",
-                f"{build_job_run_message(updated)}\n\nOperator reply:\n{reply}",
-                request_id,
-            )
-        )
-        return updated, handle, run_input
+            if accepted:
+                self.service.request_schedule()
+                _LOGGER.info("Factory job reply queued (run=%s actor=%s)", run["id"], origin)
+                await self.publish_run(updated)
+            return updated
 
     async def cancel_requested_run(
         self,
@@ -476,74 +614,168 @@ class FactoryJobExecution:
         read_authorized: Callable[[str], Awaitable[Json]] | None = None,
     ) -> Json:
         async with self.service.lock:
-            read_run = read_authorized or self.jobs.get_run
-            run = await read_run(run_id)
-            updated, closing = await settle_before_cancelling(self._cancel_and_close_soon(run))
-        if closing is not None:
+            run = await (read_authorized or self.jobs.get_run)(run_id)
+            updated, closing = await settle_before_cancelling(self._cancel(run))
+        if closing:
             await asyncio.shield(closing)
         return updated
 
-    async def _cancel_and_close_soon(self, run: Json) -> tuple[Json, asyncio.Task[None] | None]:
-        updated = await self._cancel(run)
-        closing = None
-        if run["state"] in {"running", "needs_attention"}:
-            # Own the cleanup before the caller can stop waiting. The host may
-            # wait for a Run completion callback that needs the state lock.
-            closing = self.service.spawn(self.close_group_safe(run["group_id"], "cancelled"))
-        return updated, closing
+    async def _park(self, run: Json) -> None:
+        parked = await self.jobs.attempts.park(run)
+        self.service.request_schedule()
+        await self.publish_run(parked)
+
+    async def pause_assignment(self, assignment_id: str) -> None:
+        """Cancel admitted work but keep queued submissions on their original receipt."""
+        for run in await self.jobs.list_active_runs():
+            if run["assignment_id"] != assignment_id or run["state"] != "running":
+                continue
+            attempt = await self.jobs.attempts.get(run)
+            if attempt and attempt["phase"] == "admitting" and not attempt["group_epoch"]:
+                await self._park(run)
+            else:
+                await self._cancel(run)
+
+    async def cancel_assignment(self, assignment_id: str) -> None:
+        for run in await self.jobs.list_active_runs():
+            if run["assignment_id"] == assignment_id:
+                await self._cancel(run)
 
     async def cancel_run(self, run_id: str) -> Json:
+        """Factory or member retirement already holds the state lock."""
+        if not self.service.lock.locked():
+            return await self.cancel_requested_run(run_id)
         run = await self.jobs.get_run(run_id)
-        if self.service.lock.locked():
-            updated, _closing = await self._cancel_and_close_soon(run)
-        else:
-            updated = await self._cancel(run)
-            if run["state"] in {"running", "needs_attention"}:
-                await self.close_group_safe(run["group_id"], "cancelled")
+        updated, _ = await self._cancel(run)
         return updated
 
-    async def _cancel(self, run: Json) -> Json:
+    async def _cancel(self, run: Json) -> tuple[Json, asyncio.Task[None] | None]:
         if run["state"] in FINAL_JOB_RUN_STATES:
-            return run
+            return run, None
+        closing = run["state"] == "running"
+        updated = await self._finish(run, "cancelled", closing=closing)
+        _LOGGER.info("Factory job run cancelled (run=%s prev=%s)", updated["id"], run["state"])
+        if closing or run["session_address"]:
+            task = self.service.spawn(self._close(updated))
+            if run["group_id"] not in self._launching:
+                return updated, task
+        return updated, None
+
+    async def _close(self, run: Json) -> None:
         group_id = run["group_id"]
-        updated = await self.jobs.transition_run(run["id"], "cancelled")
-        self._active_run_ids.pop(group_id, None)
-        await self.publish_run(updated)
-        self.service.request_schedule()
-        _LOGGER.info("Factory job run cancelled (run=%s, prev=%s)", updated["id"], run["state"])
-        return updated
+        if group_id in self._closing_groups:
+            return
+        self._closing_groups.add(group_id)
+        try:
+            if launched := self._launching.get(group_id):
+                await launched.wait()
+            try:
+                await self.groups.close_group(group_id, reason="cancelled")
+            except Exception:
+                if not self.service._closing:
+                    await self.jobs.attempts.defer(run)
+                    self.service.request_schedule()
+                raise
+            async with self.service.lock:
+                if not self.service._closing:
+                    await self.jobs.attempts.closed(run)
+                    self.service.request_schedule()
+        finally:
+            self._closing_groups.discard(group_id)
 
     async def reconcile(self) -> None:
         self._quiescing = False
-        active_runs = await self.jobs.list_active_runs()
-        running_runs = [run for run in active_runs if run["state"] == "running"]
-        if not running_runs:
-            return
-        try:
-            live_groups = await self._all_group_ids(self.groups)
-        except Exception:
-            live_groups = set()
-        for run in running_runs:
+        async with self.service.lock:
+            for run_id in await self.jobs.attempts.fenced():
+                await self._cancel(await self.jobs.get_run(run_id))
+        for run_id in await self.jobs.attempts.due(startup=True):
+            await self._recheck(run_id)
+
+    async def recheck(self) -> None:
+        if not self._quiescing:
+            for run_id in await self.jobs.attempts.due():
+                await self._recheck(run_id)
+
+    def _matches_record(self, run: Json, attempt: Json, record: Any) -> bool:
+        address = run["session_address"]
+        if (
+            record.generation_id != attempt["generation_id"]
+            or record.run_id != attempt["current_run_id"]
+            or record.address.agent_id != address["agent_id"]
+            or record.address.session_id != address["session_id"]
+            or record.address.project_id != address["project_id"]
+        ):
+            return False
+        if record.owner == self._owner(attempt):
+            return True
+        # A replay can find an admission from an earlier process. Only accept
+        # terminal evidence on a previously issued epoch and this exact input.
+        if (
+            not record.terminal_status
+            or record.owner.epoch not in json.loads(attempt["prior_epochs"])
+            or record.owner != self._owner({**attempt, "group_epoch": record.owner.epoch})
+            or attempt["current_run_id"] != attempt["run_id"]
+        ):
+            return False
+        key = f"{attempt['input_kind']}:{attempt['generation_id']}"
+        if attempt["input_kind"] == "continuation":
+            key += ":" + attempt["request_id"]
+        return bool(record.input_id == key)
+
+    async def _recheck(self, run_id: str) -> None:
+        async with self.service.lock:
+            if self._quiescing or self.service._closing:
+                return
+            run = await self.jobs.get_run(run_id)
             group_id = run["group_id"]
-            is_live = False
-            if group_id in live_groups:
-                run_id = self._active_run_ids.get(group_id)
-                if run_id:
-                    try:
-                        inspected = (await self.groups.owned_runs(group_id, [run_id])).get(run_id)
-                        is_live = (
-                            inspected is not None
-                            and inspected.run is not None
-                            and inspected.run.status.value == "running"
-                        )
-                    except Exception:
-                        is_live = False
-            if not is_live:
-                self._active_run_ids.pop(group_id, None)
-                failed = await self.jobs.transition_run(
-                    run["id"], "failed", reason="Interrupted by server restart."
-                )
-                await self.publish_run(failed, notify_attention=True)
+            if group_id in self._launching or group_id in self._closing_groups:
+                return
+            attempt = await self.jobs.attempts.get(run)
+            if not attempt:
+                # The older format has no input receipt or exact owned Run id.
+                if run["state"] == "running":
+                    await self._finish(run, "failed", reason="Interrupted by server restart.")
+                return
+            if attempt["phase"] == "closing":
+                self.service.spawn(self._close(run))
+                return
+            if run["state"] != "running":
+                return
+            if not (identifier := attempt["current_run_id"]):
+                if not await self._runnable(run):
+                    if not attempt["group_epoch"]:
+                        await self._park(run)
+                    else:
+                        await self.jobs.attempts.defer(run)
+                    return
+                self._launching[group_id] = asyncio.Event()
+            else:
+                try:
+                    inspection = (await self.groups.owned_runs(group_id, [identifier])).get(
+                        identifier
+                    )
+                except OSError, RuntimeError:
+                    _LOGGER.debug(
+                        "Factory job reconciliation deferred (run=%s)", run_id, exc_info=True
+                    )
+                    await self.jobs.attempts.defer(run)
+                    return
+                if not inspection or not self._matches_record(run, attempt, inspection.record):
+                    await self._finish(
+                        run,
+                        "failed",
+                        reason="Cannot verify the Run. Inspect its Session before replying.",
+                    )
+                    return
+                if status := inspection.record.terminal_status:
+                    await self._settle_finished(run, attempt, status)
+                elif inspection.run is not None:
+                    self._active_run_ids[group_id] = identifier
+                    await self.jobs.attempts.defer(run, live=True)
+                else:
+                    await self._finish(run, "failed", reason="Interrupted by server restart.")
+                return
+        await self._launch(run, attempt)
 
     async def publish_run(self, run: Json, *, notify_attention: bool = False) -> None:
         host = self.service.host

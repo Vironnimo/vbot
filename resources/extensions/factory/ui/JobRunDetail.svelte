@@ -5,37 +5,39 @@
   import SessionEmbed from '@vbot/extension-sdk/ui/SessionEmbed.svelte';
   import TextArea from '@vbot/extension-sdk/ui/TextArea.svelte';
   import {
+    assignmentRoute,
+    evidenceLinks,
     memberLabel,
+    replyKey,
+    replyToJob,
     runOriginLabel,
     runStateLabel,
     timestamp,
+    workStateLabel,
   } from './presentation.js';
 
   let { model, onNavigate } = $props();
-  let replyText = $state('');
-
   const run = $derived(model.selectedRun);
+  const review = $derived(run?.review);
   const canReply = $derived(
-    Boolean(run && ['needs_attention', 'failed'].includes(run.state)),
+    Boolean(
+      run?.attempt &&
+      !run.finishing &&
+      ['needs_attention', 'failed'].includes(run.state),
+    ),
   );
   const canCancel = $derived(
     Boolean(
-      run && ['queued', 'running', 'needs_attention'].includes(run.state),
+      run &&
+      !run.finishing &&
+      ['queued', 'running', 'needs_attention'].includes(run.state),
     ),
   );
   const canDismiss = $derived(
-    Boolean(run && run.state === 'failed' && !run.acknowledged),
+    Boolean(
+      run && run.state === 'failed' && !run.acknowledged && !run.finishing,
+    ),
   );
-
-  async function sendReply() {
-    const text = replyText.trim();
-    if (!run || !text) return;
-    const result = await model.mutate('job_run.reply', {
-      run_id: run.id,
-      text,
-    });
-    if (result) replyText = '';
-  }
 
   async function cancelRun() {
     if (!run) return;
@@ -62,7 +64,9 @@
       <div class="factory-run-title">
         <h2>{run.job_name || run.job_id || run.id}</h2>
         <span class="factory-badge factory-badge--{run.state}"
-          >{runStateLabel(run.state)}</span
+          >{run.finishing
+            ? t('factory.run.finishing')
+            : runStateLabel(run.state)}</span
         >
         <span class="factory-subtle">{runOriginLabel(run.origin)}</span>
         <span class="factory-subtle"
@@ -80,10 +84,19 @@
         {/if}
       </div>
       <div class="factory-run-actions">
+        {#if run.assignment_id}
+          <Button
+            onClick={() => onNavigate(assignmentRoute(run.assignment_id))}
+          >
+            {t('factory.assignment.open')}
+          </Button>
+        {:else if run.activate_leader && !review}
+          <span class="factory-subtle">{t('factory.jobs.reviewEnabled')}</span>
+        {/if}
         {#if run.session_address}
           <Button
             variant="secondary"
-            onClick={() => model.client.openSession(run.session_address)}
+            onClick={() => model.openSession(run.session_address)}
             >{t('factory.run.openInChat')}</Button
           >
         {/if}
@@ -104,7 +117,53 @@
       </div>
     </header>
 
-    <div class="factory-run-body md-chat">
+    <div
+      class="factory-run-body md-chat"
+      use:evidenceLinks={model.openExternal}
+    >
+      {#if review}
+        <section class="factory-panel" aria-label={t('factory.review.title')}>
+          <div class="factory-run-actions">
+            <h3>{t('factory.review.title')}</h3>
+            <span class="factory-badge factory-badge--{review.state}"
+              >{workStateLabel(review.state)}</span
+            >
+          </div>
+          {#if review.disposition}
+            <MarkdownContent class="msg-markdown" source={review.disposition} />
+          {/if}
+          {#if review.reason}<p>{review.reason}</p>{/if}
+          {#if review.transferred_to}
+            <div class="factory-run-actions">
+              <span
+                >{t('factory.review.transferred', {
+                  name:
+                    model.assignments.find(
+                      (item) => item.id === review.transferred_to,
+                    )?.title || review.transferred_to,
+                })}</span
+              >
+              <Button
+                onClick={() =>
+                  onNavigate(assignmentRoute(review.transferred_to))}
+              >
+                {t('factory.assignment.open')}
+              </Button>
+            </div>
+          {:else if review.state === 'blocked'}
+            <div class="factory-run-actions">
+              <Button
+                disabled={Boolean(model.pending) ||
+                  model.factory?.state !== 'active'}
+                onClick={() =>
+                  model.mutate('review.resume', { job_run_id: run.id })}
+              >
+                {t('factory.review.resume')}
+              </Button>
+            </div>
+          {/if}
+        </section>
+      {/if}
       {#if run.question}
         <section class="factory-panel factory-panel--attention">
           <h3>{t('factory.run.question')}</h3>
@@ -127,11 +186,12 @@
       {/if}
 
       {#if canReply}
+        {@const key = replyKey(run)}
         <form
           class="factory-panel factory-form"
           onsubmit={(event) => {
             event.preventDefault();
-            void sendReply();
+            void replyToJob(model, run);
           }}
         >
           <label for="job-run-reply">{t('factory.run.reply')}</label>
@@ -139,14 +199,15 @@
             id="job-run-reply"
             rows={3}
             autoGrow
-            value={replyText}
-            onInput={(value) => (replyText = value)}
+            value={model.draft(key)}
+            onInput={(value) => model.editDraft(key, value)}
           />
           <div>
             <Button
               variant="primary"
-              disabled={!replyText.trim() || Boolean(model.pending)}
-              onClick={sendReply}>{t('factory.run.sendReply')}</Button
+              type="submit"
+              disabled={!model.draft(key).trim() || Boolean(model.pending)}
+              >{t('factory.run.sendReply')}</Button
             >
           </div>
         </form>
@@ -191,6 +252,8 @@
 <style>
   .factory-run-detail {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
     gap: 16px;
   }
   .factory-run-header {
@@ -212,13 +275,17 @@
   }
   .factory-run-actions {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
   }
   .factory-run-body {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 14px;
   }
   .factory-panel {
+    grid-template-columns: minmax(0, 1fr);
     border: 1px solid var(--border);
     border-radius: 12px;
     background: var(--surface);

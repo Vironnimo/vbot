@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Coroutine
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from core.database import DatabaseUnavailableError
@@ -12,7 +13,9 @@ from core.extensions import ExtensionAPI
 from core.extensions.operations import ExtensionHost
 from core.tools import ToolContext, tool_failure
 from core.utils.logging import get_logger
+from core.utils.timestamps import parse_canonical_timestamp
 
+from . import _followup, _returns
 from ._job_agent_text import JOB_PRIVATE_TOOLS
 from .store import (
     DATABASE_NAME,
@@ -31,6 +34,8 @@ class FactoryExtension:
     """One serialized scheduler; execution and persistence stay behind this owner."""
 
     def __init__(self, api: ExtensionAPI) -> None:
+        from ._assignment_management import AssignmentManagement
+        from ._assignment_tools import AssignmentTools
         from ._job_execution import FactoryJobExecution
         from ._job_management import FactoryJobManagement
         from ._job_tools import FactoryJobTools
@@ -47,6 +52,8 @@ class FactoryExtension:
         self.native = NativeFactoryExecution(self)
         self.native_management = NativeFactoryManagement(self)
         self.management = FactoryManagement(self)
+        self.assignments = AssignmentManagement(self)
+        self.assignment_tools = AssignmentTools(self)
         self.job_triggers = FactoryJobTriggers(self)
         self.job_execution = FactoryJobExecution(self)
         self.job_tools = FactoryJobTools(self)
@@ -55,6 +62,10 @@ class FactoryExtension:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._scheduler_task: asyncio.Task[Any] | None = None
         self._schedule_requested = False
+        self._wake: asyncio.TimerHandle | None = None
+        self._turn = 0
+        self._scheduling = asyncio.Lock()
+        self._starting = False
         self._closing = False
 
     def records(self) -> FactoryStore:
@@ -70,6 +81,7 @@ class FactoryExtension:
             raise RuntimeError("Factory requires the owner-bound Extension host")
         self._closing = False
         self.host = host
+        self._starting = True
         self.store = FactoryStore(await host.open_database(DATABASE_NAME, SCHEMA_SQL, MIGRATIONS))
         await self.native_management.identities.acknowledge_memberships()
         await self.native.reconcile()
@@ -78,7 +90,7 @@ class FactoryExtension:
         if host.triggers is not None:
             await self.job_triggers.sync()
             host.triggers.set_handler(self.job_triggers.fire)
-        await self._badge()
+        self._starting = False
         await self.schedule()
 
     async def _archive_orphaned_groups(self) -> None:
@@ -118,7 +130,7 @@ class FactoryExtension:
         return task
 
     def request_schedule(self) -> None:
-        if self._closing:
+        if self._closing or self._starting or self.native.quiescing:
             return
         self._schedule_requested = True
         if self._scheduler_task is None or self._scheduler_task.done():
@@ -153,13 +165,122 @@ class FactoryExtension:
         return None
 
     async def schedule(self) -> None:
-        """Schedule native Leader chat and queued Job Runs within the WIP limit."""
-        async with self.lock:
-            if self._closing or self.store is None:
+        """Rotate the first admission opportunity, even when WIP is one."""
+        async with self._scheduling:
+            if self._closing or self._starting or self.native.quiescing or self.store is None:
                 return
-            limit = self.wip_limit()
-            await self.native.schedule(limit)
-        await self.job_execution.schedule()
+            await self.job_execution.recheck()
+            turn = self._turn
+            self._turn = (turn + 1) % 4
+            for index in range(4):
+                if self._closing or self.native.quiescing:
+                    return
+                match (index + turn) % 4:
+                    case 0:
+                        async with self.lock:
+                            await self.native.schedule(self.wip_limit())
+                    case 1:
+                        async with self.lock:
+                            await _followup.dispatch(self)
+                    case 2:
+                        await self.job_execution.schedule()
+                    case 3:
+                        if hasattr(
+                            self.native.groups, "wake_inputs"
+                        ) and await self.native.has_run_slot(self.wip_limit()):
+                            await self.native.groups.wake_inputs()
+            await self._arm_check()
+            await self._badge()
+
+    async def _arm_check(self) -> None:
+        from ._board import next_cutoff
+
+        db = self.records().database
+        native = await self.native.next_deadline()
+        deadlines = [native] if native is not None else []
+        job = await db.read_async(
+            lambda c: c.execute(
+                "SELECT min(next_check) FROM factory_job_attempts WHERE next_check IS NOT NULL"
+            ).fetchone()[0]
+        )
+        for value in (job, await next_cutoff(db)):
+            if value:
+                deadlines.append(
+                    (parse_canonical_timestamp(value) - datetime.now(UTC)).total_seconds()
+                )
+        if self._wake:
+            self._wake.cancel()
+            self._wake = None
+        if deadlines and not self._closing and not self.native.quiescing:
+            self._wake = asyncio.get_running_loop().call_later(
+                max(0.5, min(deadlines)), self.request_schedule
+            )
+
+    async def writers_busy(self, factory_id: str, *, exclude: str = "") -> bool:
+        return await self.records().database.read_async(
+            lambda c: bool(
+                c.execute(
+                    "SELECT 1 FROM native_executions WHERE factory_id=? AND id!=? AND "
+                    "state IN ('admitting','running','draining') AND "
+                    "COALESCE(json_extract(body_json,'$.runtime.writer'),1)=1 LIMIT 1",
+                    (factory_id, exclude),
+                ).fetchone()
+                or (
+                    c.execute(
+                        "SELECT 1 FROM factory_job_runs j WHERE j.factory_id=? AND "
+                        "(j.state='running' OR EXISTS (SELECT 1 FROM factory_job_attempts a "
+                        "WHERE a.job_run_id=j.id AND a.phase='closing')) LIMIT 1",
+                        (factory_id,),
+                    ).fetchone()
+                )
+            )
+        )
+
+    async def can_deliver(self, execution: Json, pending: Json) -> bool:
+        return await self.records().database.read_async(
+            lambda c: _returns.can_deliver(c, execution["id"], pending["id"])
+        )
+
+    async def review_sources(self, execution: Json) -> list[str]:
+        return await self.records().database.read_async(
+            lambda c: _returns.review_sources(c, execution)
+        )
+
+    async def native_admitted(self, execution: Json, pending: Json) -> None:
+        if pending["kind"] == "human" and execution["kind"] == "participant":
+            await self.records().assignments.activate_draft(execution)
+        await self.native_acknowledged(execution, pending)
+
+    async def native_acknowledged(self, execution: Json, pending: Json) -> None:
+        if pending.get("factory_return"):
+            await self.records().database.write_async(
+                lambda c: _returns.acknowledge(c, execution, pending)
+            )
+            self.request_schedule()
+
+    async def native_observed(self, execution: Json, context: Any) -> None:
+        if execution["kind"] == "participant":
+            await self.assignments.capture_source(execution)
+
+    async def native_settled(self, execution: Json, outcome: str) -> None:
+        summary = ""
+        if outcome == "success":
+            try:
+                summary = await _followup.final_answer(self, execution)
+            except Exception:
+                _LOGGER.warning("Factory answer unavailable at settlement", exc_info=True)
+        aid = await self.records().database.write_async(
+            lambda c: _followup.settle(c, execution, outcome, summary)
+        )
+        if aid:
+            await self.assignment_changed(aid)
+        elif execution["kind"] == "topic" and self.host and self.host.publish_change:
+            self.host.publish_change("job_runs", [], execution["revision"])
+        self.request_schedule()
+
+    async def assignment_changed(self, assignment_id: str) -> None:
+        self.request_schedule()
+        await self.management.assignment_changed(assignment_id)
 
     def _runtime_owner(self, context: Any) -> Any:
         group_id = context.binding.group_id
@@ -191,6 +312,8 @@ class FactoryExtension:
 
     async def quiesce(self, reason: str = "extension") -> None:
         self.native.quiescing = True
+        if self._wake:
+            self._wake.cancel()
         await self.job_execution.quiesce(reason)
 
     async def config_changed(self, _previous: Json, _current: Json) -> None:
@@ -199,7 +322,11 @@ class FactoryExtension:
     async def _badge(self) -> None:
         host = self.host
         if host is not None and host.set_page_badge is not None and self.store is not None:
-            host.set_page_badge("board", await self.job_execution.attention_count())
+            host.set_page_badge(
+                "board",
+                await self.job_execution.attention_count()
+                + await self.management.attention_count(),
+            )
 
     async def _projects(self) -> list[Json]:
         host = self.host
@@ -220,6 +347,12 @@ class FactoryExtension:
         return await self.public_tool_handler.handle(context, arguments)
 
     async def private_tool(self, name: str, context: ToolContext, arguments: Json) -> Json:
+        if name == "factory_assignments":
+            return await self.assignment_tools.call(context, arguments)
+        if name == "factory_board":
+            from ._board import board_tool
+
+            return await board_tool(self, context, arguments)
         if name in JOB_PRIVATE_TOOLS:
             return await self.job_tools.handle(name, context, arguments)
         if name in {"factory_settings", "factory_members"}:
@@ -228,6 +361,8 @@ class FactoryExtension:
 
     async def close(self) -> None:
         self._closing = True
+        if self._wake:
+            self._wake.cancel()
         host = self.host
         if host is not None and host.triggers is not None:
             # A retired registration's triggers are released by the host.

@@ -9,9 +9,18 @@ Software Factory gives each registered Project a permanent team—one **Leader**
 - **Specialists:** Factory members with a `name`, `role`, `instructions`, and optional `model`. A member created by the Factory belongs to that Project's team; open **Team -> Edit Agent** in the UI to change its Agent profile settings (name, Model, thinking effort).
 - Retiring a Specialist assigns their Jobs back to the Leader and keeps the original member on historical Job Runs. Archiving stops triggers and cancels active work. Open the Project and choose **Restore Factory** to return it to the paused state.
 
+## From a rough idea to a result
+
+- Start in Leader Chat or open a new assignment for a separate conversation. Tell the Leader whether you want concepts, prototypes or a finished change, or leave the choice to the Leader.
+- The Leader can ask the same permanent Specialist for independent proposals with different Models and thinking levels. The private Factory Board keeps drafts separate until the Leader shares selected versions for discussion.
+- Each assignment keeps its brief, result versions, evidence and open decisions. Choose an option or request changes against the version you reviewed. Optional questions can wait while work continues. Permission requests still belong to the original Session.
+- A repository handoff identifies both refs and full commit IDs for manual integration. Check the current revisions and follow the Project's rules before merging.
+- Pause keeps the work for later. Stop ends the assignment. If the Leader cannot make progress, inspect the waiting reason and resume or send a new message.
+
 ## Jobs, Triggers, and Runs
 
 - **Jobs** define reusable work: `name`, `prompt`, optional `description`, assigned `agent_member_id` (defaults to the Leader when omitted), `enabled`, and `triggers`.
+- Turn on `activate_leader` to have the Project Leader review successful standalone Job Runs. It defaults to off. Each Run uses the setting in effect when it was queued. The Job Run shows the Leader's conclusion or the assignment created from it. Work commissioned from an assignment always returns to its Leader.
 - **Triggers** on a Job can be:
   - `schedule`: cron expressions (e.g. `0 9 * * 1-5`), intervals (`every 2h`), relative delays (`in 30m`), or ISO timestamps.
   - `webhook`: generates a webhook URL and signing secret; incoming deliveries create Job Runs with condensed event details.

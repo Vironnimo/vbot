@@ -5,6 +5,7 @@ import {
   calls,
   choose,
   createFactoryBridge,
+  withAssignment,
   fill,
   render,
   settle,
@@ -13,6 +14,320 @@ import {
 
 describe('FactoryPage', () => {
   afterEach(() => vi.unstubAllGlobals());
+  it('keeps the first Leader draft mounted between Factory bootstrap and Chat acceptance', async () => {
+    const { bridge, state, operation } = createFactoryBridge({
+      established: false,
+    });
+    const binding = state.conversation;
+    state.conversation = {
+      draft_target: JSON.stringify({ project_id: 'project-b' }),
+      profile_available: true,
+    };
+    await render(bridge, '/project/project-b');
+    const draft = bridge.mountSession.mock.calls[0][6];
+    expect(draft).toMatchObject({
+      writable: true,
+      draftTarget: state.conversation.draft_target,
+    });
+    expect(calls(operation, 'factory.create')).toHaveLength(0);
+    state.factories.push({
+      id: 'fac-one',
+      project_id: 'project-b',
+      state: 'active',
+    });
+    state.conversation = binding;
+    bridge.invalidate({ resource: 'factories' });
+    bridge.invalidate({ resource: 'topics' });
+    await settle();
+    expect(bridge.mountSession).toHaveBeenCalledTimes(1);
+    await draft.onResolved({
+      topic_id: binding.topic.id,
+      ...binding.session_binding,
+    });
+    await settle();
+    expect(bridge.mountSession.mock.calls.at(-1)[6]).toMatchObject({
+      generationId: 'generation-1',
+      writable: true,
+    });
+  });
+  it('only binds a new assignment on first send and retains the draft across refreshes', async () => {
+    const { bridge, operation } = withAssignment();
+    await render(bridge, '/factory/fac-one');
+    button(t('factory.assignment.new')).click();
+    await settle();
+    const binding = bridge.mountSession.mock.calls.at(-1)[6];
+    expect(JSON.parse(binding.draftTarget)).toEqual({
+      project_id: 'project-a',
+      new_assignment: true,
+    });
+    expect(binding.draftKey).toBeTruthy();
+    bridge.invalidate({ resource: 'assignments' });
+    await settle();
+    expect(bridge.mountSession.mock.calls.at(-1)[6]).toBe(binding);
+    expect(calls(operation, 'assignment.create')).toHaveLength(0);
+    await binding.onResolved({ assignment_id: 'a' });
+    await settle();
+    expect(bridge.replaceRoute).toHaveBeenCalledWith('/assignment/a');
+    expect(bridge.mountSession.mock.calls.at(-1)[6]).toMatchObject({
+      writable: true,
+      generationId: 'gen-1',
+    });
+  });
+
+  it('lets a Leader without a Session accept an input before capacity becomes available', async () => {
+    const { bridge, detail } = withAssignment();
+    const leader = detail.participants[0];
+    leader.session = null;
+    await render(bridge, '/assignment/a');
+    const draft = bridge.mountSession.mock.calls[0][6];
+    expect(JSON.parse(draft.draftTarget)).toEqual({
+      project_id: 'project-a',
+      assignment_id: 'a',
+    });
+    leader.session = leader.sessions[0];
+    bridge.invalidate({ resource: 'assignments' });
+    await settle();
+    expect(bridge.mountSession).toHaveBeenCalledTimes(1);
+    await draft.onResolved({ assignment_id: 'a' });
+    await settle();
+    expect(bridge.mountSession.mock.calls.at(-1)[6]).toMatchObject({
+      writable: true,
+      generationId: 'gen-1',
+    });
+  });
+
+  it('routes decisions, Permissions and blocked reviews separately and retries one exact response', async () => {
+    const { bridge, operation, respond, dashboard } = withAssignment();
+    dashboard.decisions.push({
+      ...dashboard.decisions[0],
+      id: 'optional',
+      required: false,
+    });
+    await render(bridge, '/factory/fac-one');
+    const attention = document.querySelector(
+      '[aria-label="' + t('factory.dashboard.needsAttention') + '"]',
+    );
+    expect(attention.querySelector('.factory-count').textContent.trim()).toBe(
+      '4',
+    );
+    button(t('factory.run.openInChat')).click();
+    expect(bridge.openSession).toHaveBeenCalledWith({
+      agent_id: 'planner',
+      session_id: 's1',
+      project_id: 'project-a',
+    });
+    button(t('factory.review.resume')).click();
+    await settle();
+    expect(calls(operation, 'review.resume')[0][1]).toEqual({
+      job_run_id: 'jrun-done',
+    });
+    button(t('factory.decision.review'), attention).click();
+    await settle();
+    expect(bridge.pushRoute).toHaveBeenCalledWith('/assignment/a/decision/d');
+    expect(document.body.textContent).toContain('Recorded a855d9a');
+    button(t('factory.result.preview')).click();
+    expect(bridge.openExternalUrl).toHaveBeenCalledWith(
+      'https://demo.test/compact',
+    );
+    expect(
+      [...document.querySelectorAll('button')].filter(
+        (item) => item.textContent.trim() === t('factory.result.preview'),
+      ),
+    ).toHaveLength(1);
+    const choice = t('factory.decision.chooseOption', { title: 'Large' });
+    respond.mockRejectedValueOnce(new Error('timeout'));
+    button(choice).click();
+    await settle();
+    bridge.invalidate();
+    await settle();
+    expect(respond).toHaveBeenCalledTimes(1);
+    button(choice).click();
+    await settle();
+    expect(respond.mock.calls[0][0]).toEqual({
+      assignment_id: 'a',
+      decision_id: 'd',
+      action: 'choose',
+      option_id: '2',
+      result_revision: 1,
+      brief_revision: 1,
+      request_id: expect.any(String),
+    });
+    expect(respond.mock.calls[1]).toEqual(respond.mock.calls[0]);
+    expect(button(choice)).toBeUndefined();
+  });
+
+  it('shows reviewed refs as a manual handoff and keeps other options selectable', async () => {
+    const { bridge, detail, respond } = withAssignment();
+    const merge = {
+      repository: 'demo',
+      source_ref: 'refs/heads/prototype',
+      source_sha: '1'.repeat(40),
+      target_ref: 'refs/heads/main',
+      target_sha: '2'.repeat(40),
+    };
+    Object.assign(detail.decisions[0].options[0], merge);
+    await render(bridge, '/assignment/a/decision/d');
+    const handoff = document.querySelector('.options article');
+    for (const value of Object.values(merge)) {
+      expect(handoff.textContent).toContain(value);
+    }
+    expect(
+      button(t('factory.decision.chooseOption', { title: 'Compact' })),
+    ).toBeUndefined();
+    expect(
+      button(t('factory.decision.chooseOption', { title: 'Large' })),
+    ).toBeDefined();
+    expect(button(t('factory.result.request'))).toBeDefined();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('keeps targeted feedback on the viewed revision while a new result arrives', async () => {
+    const { bridge, detail, respond } = withAssignment();
+    await render(bridge, '/assignment/a/decision/d');
+    button(t('factory.result.request')).click();
+    await settle();
+    await choose('factory-feedback-option', 'Compact');
+    fill('factory-feedback', 'Increase the spacing');
+    detail.decisions[0].state = 'superseded';
+    detail.results.unshift({
+      revision: 2,
+      brief_revision: 1,
+      outcome: 'Second draft',
+      options: [],
+    });
+    detail.assignment.result_revision = 2;
+    bridge.invalidate({ resource: 'assignments' });
+    await settle();
+    expect(document.getElementById('factory-feedback').value).toBe(
+      'Increase the spacing',
+    );
+    expect(button(t('factory.result.showLatest'))).toBeDefined();
+    button(t('factory.result.send')).click();
+    await settle();
+    expect(respond.mock.calls[0][0]).toEqual({
+      assignment_id: 'a',
+      decision_id: 'd',
+      action: 'request_changes',
+      option_id: '1',
+      feedback: 'Increase the spacing',
+      result_revision: 1,
+      brief_revision: 1,
+      request_id: expect.any(String),
+    });
+  });
+
+  it('opens the Board source Session read-only, returns to the Leader and scopes lifecycle controls', async () => {
+    const { bridge, operation } = withAssignment();
+    await render(bridge, '/assignment/a');
+    expect(calls(operation, 'board.get')).toHaveLength(0);
+    const board = document.querySelector('details.board');
+    board.open = true;
+    board.dispatchEvent(new Event('toggle'));
+    await settle();
+    expect(board.textContent).toContain('Verified build 921d8d2');
+    expect(board.textContent).toContain('demo/actual');
+    button(t('factory.chat.openSession'), board).click();
+    await settle();
+    expect(bridge.pushRoute).toHaveBeenCalledWith(
+      '/assignment/a/participant/p2',
+    );
+    expect(bridge.mountSession.mock.calls.at(-1)[6]).toMatchObject({
+      generationId: 'gen-2',
+      writable: false,
+    });
+    button(t('factory.assignment.back')).click();
+    await settle();
+    expect(bridge.mountSession.mock.calls.at(-1)[6]).toMatchObject({
+      generationId: 'gen-1',
+      writable: true,
+    });
+    button(t('factory.assignment.pause')).click();
+    await settle();
+    expect(calls(operation, 'assignment.pause')[0][1]).toEqual({
+      assignment_id: 'a',
+      revision: 4,
+    });
+    expect(bridge.mountSession.mock.calls.at(-1)[6]).toMatchObject({
+      generationId: 'gen-1',
+      writable: false,
+    });
+    button(t('factory.assignment.stop')).click();
+    await settle();
+    expect(calls(operation, 'assignment.stop')).toHaveLength(0);
+    button(
+      t('factory.assignment.stop'),
+      document.querySelector('[role="dialog"]'),
+    ).click();
+    await settle();
+    expect(calls(operation, 'assignment.stop')[0][1]).toEqual({
+      assignment_id: 'a',
+      revision: 4,
+    });
+  });
+
+  it('keeps the review outcome and follow-up assignment available after a Job leaves the dashboard', async () => {
+    const { bridge, state, dashboard } = withAssignment();
+    dashboard.reviews = [];
+    state.reviews['jrun-done'] = {
+      job_run_id: 'jrun-done',
+      state: 'resolved',
+      disposition: 'Confirmed on build 728',
+      transferred_to: 'a',
+    };
+    await render(bridge, '/job-run/jrun-done');
+    expect(document.body.textContent).toContain('Confirmed on build 728');
+    expect(button(t('factory.review.resume'))).toBeUndefined();
+    button(t('factory.assignment.open')).click();
+    await settle();
+    expect(bridge.pushRoute).toHaveBeenCalledWith('/assignment/a');
+  });
+
+  it('prevents a draft for one Job question from answering the next one', async () => {
+    const { bridge, state, operation } = createFactoryBridge();
+    await render(bridge, '/job-run/jrun-attn');
+    fill('job-run-reply', 'Reply to the first question');
+    bridge.invalidate();
+    await settle();
+    expect(document.getElementById('job-run-reply').value).toBe(
+      'Reply to the first question',
+    );
+    state.runs[0].attempt++;
+    state.runs[0].question = 'Second question';
+    bridge.invalidate({ resource: 'job_runs' });
+    await settle();
+    expect(document.getElementById('job-run-reply').value).toBe('');
+    expect(calls(operation, 'job_run.reply')).toHaveLength(0);
+  });
+
+  it('keeps restored Job controls inert until the server confirms the current turn', async () => {
+    const { bridge, state, operation } = createFactoryBridge();
+    const route = '/job-run/jrun-attn';
+    const cached = {
+      route,
+      factory: state.factories[0],
+      selectedRun: structuredClone(state.runs[0]),
+      drafts: { 'job:jrun-attn:1': { text: 'Answer on the old turn' } },
+    };
+    const current = Promise.withResolvers();
+    const fallback = operation.getMockImplementation();
+    operation.mockImplementation((name, args) =>
+      name === 'job_run.get' ? current.promise : fallback(name, args),
+    );
+    bridge.viewMemory = { read: () => cached, write: vi.fn() };
+    await render(bridge, route);
+    const send = button(t('factory.run.sendReply'));
+    expect(send.closest('.factory-content').inert).toBe(true);
+    send.click();
+    await settle();
+    expect(calls(operation, 'job_run.reply')).toHaveLength(0);
+    current.resolve({
+      run: { ...state.runs[0], state: 'done', question: '', attempt: 2 },
+    });
+    await settle();
+    expect(button(t('factory.run.sendReply'))).toBeUndefined();
+    expect(calls(operation, 'job_run.reply')).toHaveLength(0);
+  });
+
   it('sets up a new Factory for a Project without one', async () => {
     vi.stubGlobal('crypto', {});
     const { bridge, operation } = createFactoryBridge({ established: false });
@@ -45,35 +360,20 @@ describe('FactoryPage', () => {
     const { bridge, operation } = createFactoryBridge();
     await render(bridge, '/factory/fac-one');
 
-    // Leader chat: Markdown classes, Context Wheel, direct Open Session, New Session, no Edit Agent
+    // The host owns the composer and direct Chat controls for the bound generation.
     const chatSection = document.querySelector('.chat');
-    expect(chatSection?.textContent).toContain('Ready to coordinate.');
-    expect(
-      chatSection?.querySelector('.messages.md-chat .msg-markdown'),
-    ).not.toBeNull();
     expect(button(t('factory.chat.editAgent'), chatSection)).toBeUndefined();
     expect(button(t('factory.chat.new'), chatSection)).toBeDefined();
-    expect(
-      chatSection?.querySelector('.context-ring-trigger')?.textContent,
-    ).toContain('10%');
-    button(t('factory.chat.openSession'), chatSection).click();
-    expect(bridge.openSession).toHaveBeenCalledWith({
-      agent_id: 'planner',
-      project_id: 'project-a',
-      session_id: 'sess-leader',
-    });
-    expect(bridge.mountSession).not.toHaveBeenCalled();
-
-    const chatInput = document.querySelector('.factory-chat-input');
-    chatInput.value = 'Plan next release';
-    chatInput.dispatchEvent(new Event('input', { bubbles: true }));
-    await settle();
-    button(t('factory.chat.send')).click();
-    await settle();
-    expect(calls(operation, 'conversation.send')[0][1]).toMatchObject({
-      project_id: 'project-a',
-      text: 'Plan next release',
-    });
+    expect(bridge.mountSession).toHaveBeenCalledWith(
+      expect.anything(),
+      'native.top-1',
+      'mem-leader',
+      expect.any(Function),
+      'compact',
+      null,
+      expect.objectContaining({ writable: true, generationId: 'generation-1' }),
+    );
+    expect(calls(operation, 'conversation.send')).toHaveLength(0);
 
     // Dashboard sections (Recent Job Runs only lists finished runs)
     expect(document.body.textContent).toContain(
@@ -94,6 +394,8 @@ describe('FactoryPage', () => {
     expect(calls(operation, 'job_run.reply')[0][1]).toEqual({
       run_id: 'jrun-attn',
       text: 'Yes, proceed',
+      attempt: 1,
+      request_id: expect.any(String),
     });
 
     // Cancel on running run
@@ -137,6 +439,9 @@ describe('FactoryPage', () => {
     fill('job-name', 'PR Triage');
     fill('job-prompt', 'Triage incoming PR');
     fill('job-description', 'Runs on webhook');
+    const activate = () => button(t('factory.jobs.activateLeader'));
+    expect(activate().getAttribute('aria-checked')).toBe('false');
+    activate().click();
     button(t('factory.jobs.addWebhook')).click();
     await settle();
     button(t('factory.jobs.save')).click();
@@ -149,6 +454,7 @@ describe('FactoryPage', () => {
       description: 'Runs on webhook',
       agent_member_id: '',
       enabled: true,
+      activate_leader: true,
     });
 
     // Edit newly created Job to reveal & rotate webhook secret
@@ -168,6 +474,11 @@ describe('FactoryPage', () => {
     expect(
       document.querySelector('[data-webhook-secret]')?.textContent,
     ).toContain('secret-');
+    expect(activate().getAttribute('aria-checked')).toBe('true');
+    activate().click();
+    button(t('factory.jobs.save')).click();
+    await settle();
+    expect(calls(operation, 'job.update')[0][1].activate_leader).toBe(false);
   });
 
   it('renders Job Run detail with SessionEmbed, Open in Chat, reply, and cancel', async () => {
@@ -193,6 +504,8 @@ describe('FactoryPage', () => {
     expect(calls(operation, 'job_run.reply')[0][1]).toEqual({
       run_id: 'jrun-attn',
       text: 'Proceed now',
+      attempt: 1,
+      request_id: expect.any(String),
     });
   });
 

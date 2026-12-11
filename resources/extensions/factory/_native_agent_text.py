@@ -76,6 +76,7 @@ def native_instructions(
     *,
     jobs_context: str = "",
     topic: Json | None = None,
+    participant: Json | None = None,
 ) -> str:
     is_leader = member.get("id") == factory.get("leader_member_id")
     intro = (
@@ -94,12 +95,50 @@ def native_instructions(
         _data("Factory remit", _bounded(factory.get("remit", ""), [4000])),
         _data(
             "Your Factory role and instructions",
-            _bounded({key: member.get(key, "") for key in ("id", "role", "instructions")}, [5000]),
+            _bounded(
+                {
+                    **{key: member.get(key, "") for key in ("id", "role", "instructions")},
+                    **(
+                        {
+                            "assignment_id": participant["assignment_id"],
+                            "participant_id": participant["id"],
+                            "purpose": participant.get("purpose", ""),
+                            "task_instructions": participant.get("instructions", ""),
+                        }
+                        if participant
+                        else {}
+                    ),
+                },
+                [8000],
+            ),
         ),
     ]
     if jobs_context:
         parts.append(jobs_context)
     return "\n\n".join(parts)
+
+
+def handoff_input(items: list[Json], *, review: bool) -> str:
+    if review:
+        instruction = (
+            "Review each completed Job Run. Use factory_assignments to record a disposition "
+            "or start an assignment from its job_run_id."
+        )
+    elif any(item.get("kind") in {"assignment", "recovery", "resume"} for item in items):
+        instruction = (
+            "Continue this assignment within the user's brief. Where details are open, "
+            "state your assumptions and keep working on reversible steps. "
+            "Report the outcome or the specific obstacle with factory_assignments."
+        )
+    else:
+        instruction = "Factory assignment update."
+    if any(item.get("kind") == "response" for item in items):
+        instruction += (
+            " Review the response to the stated version and publish how you addressed it."
+        )
+    if any(item.get("prior_delivery_uncertain") for item in items):
+        instruction += " Check earlier work before acting. This response may already have arrived."
+    return instruction + "\n" + _data("Factory events", items)
 
 
 # Canonical records contain execution-control data, including previously authored
@@ -112,38 +151,13 @@ _TOPIC_FIELDS = (
     "participants",
     "direct_member_id",
 )
-_FACTORY_FIELDS = ("id", "project_id", "name", "remit", "state", "limits", "config")
 _MEMBER_FIELDS = ("id", "agent_id", "name", "role", "instructions")
-_BOUNDARY_FIELDS = (
-    "allowed_models",
-    "allowed_tools",
-    "denied_tools",
-    "allowed_skills",
-)
 _INPUT_LIMIT = 32000
 _CUT = "[Excerpt; use the resource Tool to read the complete record.]"
 
 
 def _view(record: Json, fields: tuple[str, ...]) -> Json:
     return {key: record[key] for key in fields if key in record}
-
-
-def _input_view(value: Any, kind: str = "") -> Any:
-    if kind == "posts" and isinstance(value, list):
-        return [
-            _view(post, ("id", "sequence", "author", "text", "recipients", "created_at"))
-            for post in value[-20:]
-            if isinstance(post, dict)
-        ]
-    if not isinstance(value, dict):
-        return value
-    if kind == "factory":
-        result = _view(value, _FACTORY_FIELDS)
-        result["config"] = _view(value.get("config", {}), _BOUNDARY_FIELDS)
-        return result
-    if kind == "member":
-        return _view(value, _MEMBER_FIELDS)
-    return _view(value, _TOPIC_FIELDS)
 
 
 def _bounded(value: Any, remaining: list[int], depth: int = 0) -> Any:
@@ -186,35 +200,25 @@ def _bounded(value: Any, remaining: list[int], depth: int = 0) -> Any:
     return value
 
 
-def native_input(kind: str, record: Json, **context: Any) -> str:
-    """Bounded attributed agreement/evidence; canonical Tools retain complete records."""
-    sections = [
-        (key.title(), _input_view(context[key], key))
-        for key in ("posts", "updates")
-        if context.get(key) is not None
+def discussion_input(topic: Json, member: Json, posts: list[Json]) -> tuple[str, int]:
+    """Return a prefix of whole posts and the last sequence actually rendered."""
+    context = [
+        _data("Topic", _bounded(_view(topic, _TOPIC_FIELDS), [10000])),
+        _data("Member", _bounded(_view(member, _MEMBER_FIELDS), [6000])),
     ]
-    sections.append(("Topic", _input_view(record)))
-    for key in ("topic", "factory", "member"):
-        if context.get(key) is not None:
-            sections.append((key.replace("_", " ").title(), _input_view(context[key], key)))
-    remaining = [24000]
-    parts = [f"Factory {kind} input."]
-    for label, value in sections:
-        section_budget = [min(10000 if label == "Topic" else 6000, remaining[0])]
-        # Spend discussion budget on the triggering/newest posts first, then
-        # present the retained excerpts in their original chronological order.
-        if label == "Posts" and isinstance(value, list):
-            excerpt = list(reversed(_bounded(list(reversed(value)), section_budget)))
-        else:
-            excerpt = _bounded(value, section_budget)
-        rendered = _data(label, excerpt)
-        remaining[0] -= min(10000 if label == "Topic" else 6000, remaining[0]) - section_budget[0]
-        # JSON escaping and structural overhead are bounded independently of text.
-        if sum(map(len, parts)) + len(rendered) + len(_CUT) + 4 > _INPUT_LIMIT:
-            parts.append(_CUT)
+    selected: list[Json] = []
+    content = ""
+    for post in posts[:20]:
+        projected = _view(post, ("id", "sequence", "author", "text", "recipients", "created_at"))
+        candidate = "\n\n".join(
+            ["Factory discussion input.", _data("Posts", [*selected, projected]), *context]
+        )
+        # One legal post can exceed the batch budget after JSON escaping.
+        if selected and len(candidate) > _INPUT_LIMIT:
             break
-        parts.append(rendered)
-    return "\n\n".join(parts)
+        selected.append(projected)
+        content = candidate
+    return content, selected[-1].get("sequence", 0)
 
 
 def tool_refusal(tool_name: str) -> str:

@@ -53,6 +53,7 @@ JOB_OPERATION_SCHEMAS: dict[str, Json] = {
             "agent_member_id": _S,
             "triggers": {"type": "array", "items": TRIGGER_SCHEMA},
             "enabled": _B,
+            "activate_leader": _B,
         },
         ("factory_id", "name", "prompt"),
     ),
@@ -65,6 +66,7 @@ JOB_OPERATION_SCHEMAS: dict[str, Json] = {
             "agent_member_id": _S,
             "triggers": {"type": "array", "items": TRIGGER_SCHEMA},
             "enabled": _B,
+            "activate_leader": _B,
             "expected_revision": _INT,
         },
         ("job_id",),
@@ -88,7 +90,10 @@ JOB_OPERATION_SCHEMAS: dict[str, Json] = {
         ("factory_id",),
     ),
     "job_run.get": _schema({"run_id": _S}, ("run_id",)),
-    "job_run.reply": _schema({"run_id": _S, "text": _S}, ("run_id", "text")),
+    "job_run.reply": _schema(
+        {"run_id": _S, "text": _S, "attempt": _INT, "request_id": _S},
+        ("run_id", "text", "attempt", "request_id"),
+    ),
     "job_run.cancel": _schema({"run_id": _S}, ("run_id",)),
     "job_run.dismiss": _schema({"run_id": _S}, ("run_id",)),
     "dashboard.get": _schema(
@@ -111,7 +116,10 @@ JOB_OPERATION_DESCRIPTIONS: dict[str, str] = {
     "job.secret": "Read or rotate the webhook signing secret for a Job trigger.",
     "job_run.list": "List Job Runs for a Factory, optionally filtered by job_id or state.",
     "job_run.get": "Read one Job Run.",
-    "job_run.reply": "Send an operator reply to resume a waiting or failed Job Run.",
+    "job_run.reply": (
+        "Queue a reply to the waiting or failed Job Run attempt. Reuse request_id only when "
+        "retrying the same reply."
+    ),
     "job_run.cancel": "Cancel an active or queued Job Run.",
     "job_run.dismiss": (
         "Acknowledge a failed Job Run to clear it from Needs Attention and the badge."
@@ -188,10 +196,19 @@ class FactoryJobManagement:
         if name in _READ_OPERATIONS:
             return await self._read_operation(name, arguments)
         if name == "job_run.reply":
+            attempt = _optional_int(arguments, "attempt")
+            if attempt is None:
+                raise FactoryError("invalid_job", "Supply the attempt from job_run.get.")
+            request_id = _require_id(arguments, "request_id")
             run = await settle_before_cancelling(
-                self._execution.reply_run(_require_id(arguments, "run_id"), text(arguments, "text"))
+                self._execution.reply_run(
+                    _require_id(arguments, "run_id"),
+                    text(arguments, "text"),
+                    attempt=attempt,
+                    request_id=request_id,
+                )
             )
-            return {"run": run}
+            return {"run": run, "request_id": request_id, "attempt": attempt}
         if name == "job_run.cancel":
             run_id = _require_id(arguments, "run_id")
             return {"run": await self._execution.cancel_requested_run(run_id)}
@@ -257,8 +274,8 @@ class FactoryJobManagement:
             return {"runs": runs}
 
         if name == "job_run.get":
-            run = await store.jobs.get_run(_require_id(arguments, "run_id"))
-            return {"run": run}
+            detail: Json = await store.jobs.run_detail(_require_id(arguments, "run_id"))
+            return detail
 
         # dashboard.get
         factory_id = _require_id(arguments, "factory_id")
@@ -308,7 +325,13 @@ class FactoryJobManagement:
         }
 
     async def _mutate_operation(
-        self, name: str, arguments: Json, *, origin: str = "manual"
+        self,
+        name: str,
+        arguments: Json,
+        *,
+        origin: str = "manual",
+        assignment_id: str = "",
+        review_sources: list[str] | None = None,
     ) -> Json:
         store = self.service.records()
         triggers = self._triggers
@@ -338,6 +361,7 @@ class FactoryJobManagement:
                 prompt=raw_prompt,
                 description="" if description is None else description,
                 enabled=enabled,
+                activate_leader=bool(_optional_bool(arguments, "activate_leader")),
                 agent_member_id="" if agent_member_id is None else agent_member_id,
                 triggers=clean_triggers,
             )
@@ -375,6 +399,7 @@ class FactoryJobManagement:
                 prompt=next_prompt,
                 description=next_description,
                 enabled=enabled,
+                activate_leader=_optional_bool(arguments, "activate_leader"),
                 agent_member_id=agent_member_id,
                 triggers=clean_triggers,
                 expected_revision=expected_revision,
@@ -407,6 +432,8 @@ class FactoryJobManagement:
                 job["factory_id"],
                 job_id,
                 origin=origin,
+                assignment_id=assignment_id,
+                review_sources=review_sources,
                 member_id=await self._resolve_member(job["factory_id"], member_id)
                 if member_id
                 else None,
@@ -494,7 +521,16 @@ class FactoryJobManagement:
             f"No active Factory member matches {target!r}.",
         )
 
-    async def tool_job(self, action: str, factory_id: str, arguments: Json, *, origin: str) -> Json:
+    async def tool_job(
+        self,
+        action: str,
+        factory_id: str,
+        arguments: Json,
+        *,
+        origin: str,
+        assignment_id: str = "",
+        review_sources: list[str] | None = None,
+    ) -> Json:
         """Handle both Tools' scoped Job actions while their caller holds the service lock."""
         if action == "list":
             result = await self._read_operation("job.list", {"factory_id": factory_id})
@@ -525,6 +561,15 @@ class FactoryJobManagement:
         if action != "create":
             job = await self.resolve_job(factory_id, args, allow_name=action != "update")
             args["job_id"] = job["id"]
+            if action == "trigger" and "activate_leader" in args:
+                requested_review = optional_bool(
+                    args["activate_leader"], field_name="activate_leader", default=False
+                )
+                if requested_review != job["activate_leader"]:
+                    raise FactoryError(
+                        "invalid_arguments",
+                        "Nothing was queued. Set activate_leader on the Job before triggering it.",
+                    )
             if action == "get":
                 return {
                     "text": f"Job {job['id']}: {job['name']}.",
@@ -532,9 +577,19 @@ class FactoryJobManagement:
                 }
             args["expected_revision"] = job["revision"]
         args["factory_id"] = factory_id
-        if action in {"create", "update"} and args.get("enabled") is not None:
-            args["enabled"] = optional_bool(args["enabled"], field_name="enabled", default=True)
-        result = await self._mutate_operation(f"job.{action}", args, origin=origin)
+        if action in {"create", "update"}:
+            for field in ("enabled", "activate_leader"):
+                if field in args:
+                    args[field] = optional_bool(
+                        args[field], field_name=field, default=field == "enabled"
+                    )
+        result = await self._mutate_operation(
+            f"job.{action}",
+            args,
+            origin=origin,
+            assignment_id=assignment_id,
+            review_sources=review_sources,
+        )
         if action == "delete":
             return {
                 "text": f"Deleted job {job['id']} ({job['name']}).",

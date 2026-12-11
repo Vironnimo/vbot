@@ -1,5 +1,6 @@
 <script module>
   const loadOverview = () => import('./OverviewTab.svelte');
+  const loadAssignment = () => import('./AssignmentDetail.svelte');
   const loadJobs = () => import('./JobsTab.svelte');
   const loadTeam = () => import('./TeamTab.svelte');
   const loadSettings = () => import('./SettingsTab.svelte');
@@ -152,7 +153,7 @@
 <svelte:head><title>{t('factory.title')}</title></svelte:head>
 
 <main class="factory-page">
-  <header class="factory-header">
+  <header class="factory-header" inert={!model.validated}>
     <div class="factory-brand">
       <h1>{t('factory.title')}</h1>
     </div>
@@ -183,9 +184,11 @@
               ? t('factory.state.paused')
               : t('factory.state.archived')}
         </span>
-        <span class="factory-wip" role="status">
-          {t('factory.runningCount', { count: model.running.length })}
-        </span>
+        {#if model.running.length}
+          <span class="factory-wip" role="status">
+            {t('factory.runningCount', { count: model.running.length })}
+          </span>
+        {/if}
         {#if model.factory.state === 'archived'}
           <Button
             disabled={Boolean(model.pending)}
@@ -213,7 +216,8 @@
   <div
     class="factory-scrollport"
     class:factory-scrollport--overview={Boolean(
-      model.factory && model.view === 'overview',
+      (model.factory && ['overview', 'assignment'].includes(model.view)) ||
+      (!model.factory && projects.length),
     )}
   >
     {#if model.error}
@@ -225,86 +229,98 @@
         <Button variant="tertiary" onClick={() => model.refresh({ full: true })}
           >{t('common.retry')}</Button
         >
+        {#if model.view !== 'overview'}
+          <Button
+            variant="tertiary"
+            onClick={() =>
+              model.navigate(model.factoryId ? factoryRoute() : '')}
+          >
+            {t('factory.run.back')}
+          </Button>
+        {/if}
       </Banner>
     {/if}
 
-    {#if model.loading}
-      <p class="factory-loading loading-delayed" role="status">
-        {t('factory.loading')}
-      </p>
-    {:else if model.view === 'job-run'}
-      <LazyContent load={loadRunDetail}>
-        {#snippet children(Component)}
-          <Component {model} onNavigate={model.navigate} />
-        {/snippet}
-      </LazyContent>
-    {:else if !model.factory}
-      <section class="factory-setup-empty">
-        <p>
-          {projects.length ? t('factory.noFactory') : t('factory.noProjects')}
+    <div class="factory-content" inert={!model.validated}>
+      {#if model.loading}
+        <p class="factory-loading loading-delayed" role="status">
+          {t('factory.loading')}
         </p>
-        {#if projects.length}
-          <Button
-            variant="primary"
-            disabled={!currentProject}
-            onClick={openSetup}>{t('factory.setup.button')}</Button
-          >
+      {:else if model.view === 'assignment'}
+        {#if model.factory && (model.detail || model.validated)}
+          <LazyContent load={loadAssignment}>
+            {#snippet children(Component)}
+              {#key model.detail?.assignment.id || model.factory.id}
+                <Component {model} />
+              {/key}
+            {/snippet}
+          </LazyContent>
         {/if}
-      </section>
-    {:else}
-      <nav class="factory-tabs" aria-label={t('factory.title')}>
-        <Button
-          variant={model.view === 'overview' ? 'secondary' : 'tertiary'}
-          aria-current={model.view === 'overview' ? 'page' : undefined}
-          onClick={() => model.navigate(factoryRoute())}
-          >{t('factory.tabs.overview')}</Button
-        >
-        <Button
-          variant={model.view === 'jobs' ? 'secondary' : 'tertiary'}
-          aria-current={model.view === 'jobs' ? 'page' : undefined}
-          onClick={() => model.navigate(factoryRoute('jobs'))}
-          >{t('factory.tabs.jobs')}</Button
-        >
-        <Button
-          variant={model.view === 'team' ? 'secondary' : 'tertiary'}
-          aria-current={model.view === 'team' ? 'page' : undefined}
-          onClick={() => model.navigate(factoryRoute('team'))}
-          >{t('factory.tabs.team')}</Button
-        >
-        <Button
-          variant={model.view === 'settings' ? 'secondary' : 'tertiary'}
-          aria-current={model.view === 'settings' ? 'page' : undefined}
-          onClick={() => model.navigate(factoryRoute('settings'))}
-          >{t('factory.tabs.settings')}</Button
-        >
-      </nav>
-
-      {#if model.view === 'overview'}
-        <LazyContent load={loadOverview}>
+      {:else if model.view === 'job-run'}
+        <LazyContent load={loadRunDetail}>
           {#snippet children(Component)}
             <Component {model} onNavigate={model.navigate} />
           {/snippet}
         </LazyContent>
-      {:else if model.view === 'jobs'}
-        <LazyContent load={loadJobs}>
-          {#snippet children(Component)}
-            <Component {model} />
-          {/snippet}
-        </LazyContent>
-      {:else if model.view === 'team'}
-        <LazyContent load={loadTeam}>
-          {#snippet children(Component)}
-            <Component {model} />
-          {/snippet}
-        </LazyContent>
-      {:else if model.view === 'settings'}
-        <LazyContent load={loadSettings}>
-          {#snippet children(Component)}
-            <Component {model} />
-          {/snippet}
-        </LazyContent>
+      {:else if !model.factory && !currentProject}
+        <p>{t('factory.noProjects')}</p>
+      {:else}
+        {#if model.factory}
+          <nav class="factory-tabs" aria-label={t('factory.title')}>
+            <Button
+              variant={model.view === 'overview' ? 'secondary' : 'tertiary'}
+              aria-current={model.view === 'overview' ? 'page' : undefined}
+              onClick={() => model.navigate(factoryRoute())}
+              >{t('factory.tabs.overview')}</Button
+            >
+            <Button
+              variant={model.view === 'jobs' ? 'secondary' : 'tertiary'}
+              aria-current={model.view === 'jobs' ? 'page' : undefined}
+              onClick={() => model.navigate(factoryRoute('jobs'))}
+              >{t('factory.tabs.jobs')}</Button
+            >
+            <Button
+              variant={model.view === 'team' ? 'secondary' : 'tertiary'}
+              aria-current={model.view === 'team' ? 'page' : undefined}
+              onClick={() => model.navigate(factoryRoute('team'))}
+              >{t('factory.tabs.team')}</Button
+            >
+            <Button
+              variant={model.view === 'settings' ? 'secondary' : 'tertiary'}
+              aria-current={model.view === 'settings' ? 'page' : undefined}
+              onClick={() => model.navigate(factoryRoute('settings'))}
+              >{t('factory.tabs.settings')}</Button
+            >
+          </nav>
+        {/if}
+
+        {#if model.view === 'overview'}
+          <LazyContent load={loadOverview}>
+            {#snippet children(Component)}
+              <Component {model} {openSetup} onNavigate={model.navigate} />
+            {/snippet}
+          </LazyContent>
+        {:else if model.view === 'jobs'}
+          <LazyContent load={loadJobs}>
+            {#snippet children(Component)}
+              <Component {model} />
+            {/snippet}
+          </LazyContent>
+        {:else if model.view === 'team'}
+          <LazyContent load={loadTeam}>
+            {#snippet children(Component)}
+              <Component {model} />
+            {/snippet}
+          </LazyContent>
+        {:else if model.view === 'settings'}
+          <LazyContent load={loadSettings}>
+            {#snippet children(Component)}
+              <Component {model} />
+            {/snippet}
+          </LazyContent>
+        {/if}
       {/if}
-    {/if}
+    </div>
   </div>
 </main>
 

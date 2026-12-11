@@ -14,9 +14,5 @@ async def recover_archives(native: Any) -> None:
         if (
             factories[execution["factory_id"]]["state"] == "archived"
             or member["state"] == "retired"
-        ):
-            if execution["state"] != "closed":
-                await native.store.change_execution(
-                    execution["id"], {"state": "draining"}, actor="factory"
-                )
-            native.service.spawn(native.sessions._close(execution, archive=True))
+        ) and (execution["state"] != "closed" or not execution["runtime"].get("archive")):
+            await native.sessions.drain(execution, archive=True)

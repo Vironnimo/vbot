@@ -3,6 +3,88 @@ import { formatDateTimeInApplicationZone } from '@vbot/extension-sdk/lib/dateTim
 
 export const copy = (value) => JSON.parse(JSON.stringify(value));
 
+export function assignmentRoute(id, { decision, participant } = {}) {
+  const root = '/assignment/' + encodeURIComponent(id);
+  if (decision) return root + '/decision/' + encodeURIComponent(decision);
+  if (participant)
+    return root + '/participant/' + encodeURIComponent(participant);
+  return root;
+}
+
+export function webUrl(value) {
+  try {
+    const url = new URL(value);
+    return (
+      ['https:', 'http:'].includes(url.protocol) &&
+      !url.username &&
+      !url.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+// The host opens external references. The isolated page must keep its place.
+export function evidenceLinks(node, open) {
+  function follow(event) {
+    const link = event.target.closest('a[href]');
+    if (!link) return;
+    event.preventDefault();
+    const url = link.getAttribute('href');
+    if (webUrl(url)) void open(url);
+  }
+  node.addEventListener('click', follow);
+  return { destroy: () => node.removeEventListener('click', follow) };
+}
+
+export function workStateLabel(state) {
+  switch (state) {
+    case 'active':
+      return t('factory.state.active');
+    case 'paused':
+      return t('factory.state.paused');
+    case 'draft':
+      return t('factory.assignment.draft');
+    case 'blocked':
+      return t('factory.assignment.blocked');
+    case 'stopped':
+      return t('factory.assignment.stopped');
+    case 'superseded':
+      return t('factory.decision.superseded');
+    case 'answered':
+      return t('factory.decision.answered');
+    case 'retired':
+      return t('factory.decision.retired');
+    case 'pending':
+      return t('factory.review.pending');
+    case 'bound':
+      return t('factory.run.status.queued');
+    case 'reviewing':
+      return t('factory.run.status.running');
+    case 'resolved':
+      return t('factory.review.resolved');
+    case 'delivered':
+      return t('factory.review.delivered');
+    case 'addressed':
+      return t('factory.decision.addressed');
+    default:
+      return runStateLabel(state);
+  }
+}
+
+export const replyKey = (run) => 'job:' + run.id + ':' + run.attempt;
+
+export function replyToJob(model, run) {
+  const key = replyKey(run);
+  const text = model.draft(key).trim();
+  if (!text || run.finishing || !run.attempt) return;
+  return model.submit(key, 'job_run.reply', {
+    run_id: run.id,
+    attempt: run.attempt,
+    text,
+  });
+}
+
 export function failureText(cause) {
   switch (cause?.code) {
     case 'factory_unavailable':

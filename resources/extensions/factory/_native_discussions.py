@@ -2,131 +2,185 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
+import hashlib
 from typing import Any
 
+from core.runs import RunNotFoundError
+from core.sessions import SessionAddress
 from core.utils.ids import new_id
 
-from ._native_agent_text import native_input
+from ._conversations import _session_binding, cutover
+from ._native_agent_text import discussion_input
 
 type Json = dict[str, Any]
 
 _POST_PAGE_SIZE = 100
 
 
-def _context_posts(posts: list[Json]) -> list[Json]:
-    """Recent shared context stays bounded independently of the post page size."""
-    result: list[Json] = []
-    remaining = 24000
-    for post in reversed(posts):
-        if remaining <= 0 or len(result) >= 20:
-            break
-        value = dict(post)
-        value["text"] = post["text"][:remaining]
-        if len(value["text"]) != len(post["text"]):
-            value["truncated"] = True
-        remaining -= len(value["text"])
-        result.append(value)
-    return list(reversed(result))
-
-
 class NativeDiscussions:
     def __init__(self, native: Any) -> None:
         self.native = native
 
+    async def _recover_submission(self, item: Json, execution: Json) -> Json | None:
+        """A retired binding can only yield input proven never to have reached History."""
+        store = self.native.store
+        runtime = execution["runtime"]
+        factory, member, topic = await self.native._scope(execution)
+        if topic["state"] == "closed" or factory["state"] == "archived":
+            await store.change_delivery(item["id"], {"state": "retired"})
+            return None
+        if factory["state"] != "active":
+            return None
+        if execution["input_id"] == item["id"] and runtime.get("run_id"):
+            await store.acknowledge_delivery(item["id"], run_id=runtime["run_id"])
+            return None
+        pending = runtime.get("pending") or {}
+        uncertain = execution["state"] != "closed" or (
+            member["state"] != "active"
+            or member["id"] != factory["leader_member_id"]
+            or runtime.get("agent_proof") != member.get("agent_proof")
+        )
+        if pending.get("id") == item["id"] and runtime.get("address"):
+            generation = runtime["generation_id"]
+            delivery = pending.get("delivery")
+            start_receipt = (
+                f"initial:{generation}"
+                if pending["kind"] == "initial"
+                else f"continuation:{generation}:{pending['id']}"
+            )
+            address = SessionAddress(**runtime["address"])
+            try:
+                if delivery:
+                    note = await self.native.groups.delivery_receipt(
+                        address, generation, pending["id"]
+                    )
+                    if note:
+                        if (
+                            note.effect_kind == "factory_native"
+                            and note.carrier_location.get("kind") == "note"
+                            and note.content_hash
+                            == hashlib.sha256(pending["content"].encode()).hexdigest()
+                        ):
+                            await store.acknowledge_delivery(
+                                item["id"], run_id=runtime.get("run_id")
+                            )
+                            return None
+                        uncertain = True
+                # A note missed by the running root may already have launched a
+                # continuation. Check its separate receipt before rebinding.
+                if await self.native.groups.delivery_receipt(address, generation, start_receipt):
+                    uncertain = True
+            except RunNotFoundError:
+                uncertain = True
+        if uncertain:
+            topic = await store.update_topic(
+                topic["id"],
+                {
+                    "delivery_error": "delivery_uncertain",
+                    "historical": True,
+                    "previous_session_binding": _session_binding(execution),
+                },
+                actor="factory",
+            )
+            await store.change_delivery(item["id"], {"state": "uncertain"})
+            await self.native._publish("topics", topic)
+            return None
+        replacement: Json = await self.native.prepare_intake(factory, topic_id=topic["id"])
+        await store.change_delivery(item["id"], {"recipient_execution_id": replacement["id"]})
+        return replacement
+
     async def schedule(self, limit: int | None) -> None:
         native = self.native
-        for topic in await native._all("list_topics"):
-            if topic["state"] != "open" or not topic.get("direct_member_id"):
+        # Converted topics have no post cursor. Each programmatic submission
+        # carries one durable Extension input, independent of the human Queue.
+        for item in await native.store.queued_conversations():
+            execution = await native.store.get_execution(
+                item.get("recipient_execution_id") or item["execution_id"]
+            )
+            if execution["state"] in {"closed", "failed", "cancelled"}:
+                execution = await self._recover_submission(item, execution)
+                if not execution:
+                    continue
+            if execution["state"] not in {"idle", "running"} or execution["runtime"].get("pending"):
                 continue
+            topic = await native.store.get_topic(execution["scope_id"])
+            member = await native.store.get_member(execution["member_id"])
+            content, _ = discussion_input(topic, member, [item["payload"]["post"]])
+            await native.sessions.submit(
+                execution,
+                {
+                    "id": item["id"],
+                    "content": content,
+                    "conversation_id": item["id"],
+                },
+            )
+
+        for topic in await native.store.legacy_discussions():
             factory = await native.store.get_factory(topic["factory_id"])
             if factory["state"] != "active":
                 continue
-            executions = await native.all_executions(topic["factory_id"])
             for participant in await native.store.topic_participants(topic["id"]):
                 member = await native.store.get_member(participant["member_id"])
                 if member["state"] != "active":
                     continue
-                current = next(
-                    (
-                        item
-                        for item in executions
-                        if item["kind"] == "topic"
-                        and item["scope_id"] == topic["id"]
-                        and item["member_id"] == member["id"]
-                        and item["epoch"] == native.topic_epoch(factory, member)
-                    ),
-                    None,
-                )
-                read_sequence = participant["read_sequence"]
-                if current and current["state"] == "failed":
-                    failed_sequence = current["runtime"].get("failed_sequence")
-                    if failed_sequence is None:
-                        continue
-                    read_sequence = max(read_sequence, failed_sequence)
-                elif current and (
-                    current["runtime"].get("pending") or current["state"] == "draining"
+                previous = await native.store.latest_execution("topic", topic["id"], member["id"])
+                if (
+                    previous
+                    and previous["state"] in {"closed", "failed", "cancelled"}
+                    and previous["runtime"].get("pending")
+                ):
+                    topic = await native.store.interrupt_discussion(previous["id"])
+                    await native._publish("topics", topic)
+                    native.service.request_schedule()
+                    continue
+                current = previous if previous and await native._valid(previous) else None
+                if previous and (
+                    previous["state"] in {"admitting", "draining"}
+                    or previous["runtime"].get("pending")
                 ):
                     continue
-                posts = (
-                    await native.store.recent_posts(topic["id"], limit=_POST_PAGE_SIZE)
-                    if current is None
-                    else await native.store.list_posts(
-                        topic["id"], after=read_sequence, limit=_POST_PAGE_SIZE
-                    )
+                read_sequence = participant["read_sequence"]
+                posts = await native.store.list_posts(
+                    topic["id"], after=read_sequence, limit=_POST_PAGE_SIZE
                 )
                 addressed = [
                     post
                     for post in posts
-                    if post["sequence"] > read_sequence
-                    and post["author"] != f"member:{member['id']}"
+                    if post["author"] != f"member:{member['id']}"
                     and (
                         (post["author"] == "user" and not post["recipients"])
                         or member["id"] in post["recipients"]
                     )
                 ]
                 if not addressed:
-                    if posts and posts[-1]["sequence"] > read_sequence:
+                    if posts:
                         await native.store.mark_topic_read(
                             topic["id"], member["id"], posts[-1]["sequence"]
                         )
-                        if current is not None and len(posts) == _POST_PAGE_SIZE:
+                        if len(posts) == _POST_PAGE_SIZE:
                             native.service.request_schedule()
+                            continue
+                    if (
+                        member["id"] == topic["direct_member_id"] == factory["leader_member_id"]
+                        and not topic.get("task_id")
+                        and not topic.get("card_id")
+                    ):
+                        await cutover(native, topic, member, previous)
                     continue
-                active = current is not None and current["state"] == "running"
-                if not active and not await native.has_run_slot(limit):
+                if not (
+                    current and current["state"] == "running"
+                ) and not await native.has_run_slot(limit):
                     continue
-                content = native_input(
-                    "discussion",
-                    topic,
-                    posts=_context_posts(posts if current is None else addressed),
-                    member=member,
-                )
-                if current:
-                    runtime = deepcopy(current["runtime"])
-                    runtime.pop("failure", None)
-                    runtime.pop("failed_sequence", None)
-                    runtime["pending"] = {
+                content, sequence = discussion_input(topic, member, addressed)
+                execution = current or await native._prepare("topic", topic, member)
+                await native.sessions.submit(
+                    execution,
+                    {
                         "id": new_id("fin"),
-                        "kind": "continuation",
                         "content": content,
-                    }
-                    execution = await native.store.change_execution(
-                        current["id"],
-                        {"runtime": runtime, "state": "running" if active else "admitting"},
-                        actor="factory",
-                    )
-                else:
-                    execution = await native._prepare("topic", topic, member, content)
-                runtime = deepcopy(execution["runtime"])
-                runtime["pending"]["topic_sequence"] = (
-                    posts[-1]["sequence"] if posts else participant["read_sequence"]
+                        "topic_sequence": sequence,
+                    },
                 )
-                execution = await native.store.change_execution(
-                    execution["id"], {"runtime": runtime}, actor="factory"
-                )
-                if not active:
-                    native.sessions._launch_later(execution)
 
     async def publish_answer(self, execution: Json) -> None:
         """A natural final answer is visible in the same direct conversation."""
@@ -136,6 +190,8 @@ class NativeDiscussions:
         if execution["kind"] != "topic":
             return
         topic = await native.store.get_topic(execution["scope_id"])
+        if topic.get("native_chat") and not execution["runtime"].get("conversation_input"):
+            return
         if not topic.get("direct_member_id"):
             return
         if topic["state"] != "open" or execution["member_id"] not in topic["participants"]:
@@ -166,6 +222,10 @@ class NativeDiscussions:
             await native._publish("topics", await native.store.get_topic(topic["id"]))
 
     async def acknowledged(self, execution: Json, pending: Json) -> None:
+        if pending.get("conversation_id"):
+            await self.native.store.acknowledge_delivery(
+                pending["conversation_id"], run_id=execution["runtime"].get("run_id")
+            )
         if execution["kind"] == "topic" and "topic_sequence" in pending:
             await self.native.store.mark_topic_read(
                 execution["scope_id"], execution["member_id"], pending["topic_sequence"]

@@ -108,6 +108,7 @@ export function createFactoryBridge({ established = true } = {}) {
     runs: established
       ? [
           {
+            attempt: 1,
             id: 'jrun-attn',
             factory_id: 'fac-one',
             job_id: 'fjob-auto',
@@ -133,6 +134,7 @@ export function createFactoryBridge({ established = true } = {}) {
             finished_at: null,
           },
           {
+            attempt: 1,
             id: 'jrun-active',
             factory_id: 'fac-one',
             job_id: 'fjob-manual',
@@ -153,6 +155,7 @@ export function createFactoryBridge({ established = true } = {}) {
             finished_at: null,
           },
           {
+            attempt: 1,
             id: 'jrun-done',
             factory_id: 'fac-one',
             job_id: 'fjob-auto',
@@ -175,6 +178,7 @@ export function createFactoryBridge({ established = true } = {}) {
         ]
       : [],
     secrets: {},
+    reviews: {},
     conversation: {
       topic: { id: 'top-1', title: 'Overview chat', state: 'open' },
       posts: [
@@ -190,7 +194,9 @@ export function createFactoryBridge({ established = true } = {}) {
         project_id: 'project-a',
         session_id: 'sess-leader',
       },
+      writable: true,
       session_binding: {
+        generation_id: 'generation-1',
         group_id: 'native.top-1',
         participant_id: 'mem-leader',
       },
@@ -462,6 +468,7 @@ export function createFactoryBridge({ established = true } = {}) {
         factory_id: args.factory_id,
         name: args.name,
         prompt: args.prompt,
+        activate_leader: args.activate_leader,
         description: args.description || '',
         agent_member_id: args.agent_member_id || '',
         enabled: args.enabled !== false,
@@ -507,6 +514,8 @@ export function createFactoryBridge({ established = true } = {}) {
         group_id: `fjob.jrun-${state.runs.length + 1}`,
         participant_id: 'worker',
         prompt: job.prompt,
+        activate_leader: job.activate_leader,
+        attempt: 1,
         input_note: args.input_note || '',
         question: '',
         reason: '',
@@ -533,7 +542,7 @@ export function createFactoryBridge({ established = true } = {}) {
       const run = findRun(args.run_id);
       if (!run)
         throw Object.assign(new Error('missing'), { code: 'not_found' });
-      return { run: clone(run) };
+      return { run: clone(run), review: clone(state.reviews[run.id] ?? null) };
     }
 
     if (name === 'job_run.reply') {
@@ -599,6 +608,7 @@ export function createFactoryBridge({ established = true } = {}) {
     notifyAutosave: vi.fn(),
     openSession: vi.fn().mockResolvedValue({}),
     openAgent: vi.fn().mockResolvedValue({}),
+    openExternalUrl: vi.fn(),
     openLink: vi.fn().mockResolvedValue({}),
     readModelFavorites: vi.fn().mockResolvedValue({ models: [] }),
     setModelFavorite: vi.fn().mockResolvedValue({ models: [] }),
@@ -613,6 +623,164 @@ export function createFactoryBridge({ established = true } = {}) {
   };
 
   return { bridge, operation, state };
+}
+
+export function withAssignment() {
+  const { bridge, operation, state } = createFactoryBridge();
+  const session = {
+    group_id: 'native.a',
+    participant_id: 'p1',
+    generation_id: 'gen-1',
+    writable: true,
+  };
+  const worker = {
+    group_id: 'native.b',
+    participant_id: 'p2',
+    generation_id: 'gen-2',
+    writable: false,
+  };
+  const options = [
+    {
+      id: '1',
+      title: 'Compact',
+      description: 'Dense layout',
+      preview: 'https://demo.test/compact',
+      revision: 1,
+    },
+    {
+      id: '2',
+      title: 'Large',
+      description: 'Large controls',
+      preview: 'javascript:alert(1)',
+      revision: 1,
+    },
+  ];
+  const assignment = {
+    id: 'a',
+    title: 'Compare layouts',
+    factory_id: 'fac-one',
+    leader_participant_id: 'p1',
+    state: 'active',
+    revision: 4,
+    brief_revision: 1,
+    result_revision: 1,
+    next_member_id: 'mem-worker',
+    next_participant_id: 'p2',
+  };
+  const question = {
+    id: 'd',
+    assignment_id: 'a',
+    state: 'open',
+    required: true,
+    brief_revision: 1,
+    result_revision: 1,
+    question: 'Which layout?',
+    options,
+    recommendation: 'Use larger controls.',
+  };
+  const result = {
+    revision: 1,
+    brief_revision: 1,
+    outcome: 'Two working layouts',
+    options,
+    evidence: 'Recorded a855d9a',
+  };
+  const detail = {
+    assignment,
+    participants: [
+      {
+        id: 'p1',
+        member_id: 'mem-leader',
+        state: 'active',
+        session,
+        sessions: [session],
+      },
+      {
+        id: 'p2',
+        member_id: 'mem-worker',
+        state: 'active',
+        session: worker,
+        sessions: [worker],
+        model: 'demo/worker',
+      },
+    ],
+    decisions: [question],
+    results: [result],
+    briefs: [{ revision: 1, brief: 'Try two layouts' }],
+    responses: [],
+  };
+  const dashboard = {
+    assignments: [assignment],
+    decisions: [question],
+    approvals: [
+      {
+        agent_id: 'planner',
+        session_id: 's1',
+        run_id: 'r1',
+        project_id: 'project-a',
+        assignment_id: 'a',
+      },
+    ],
+    reviews: [
+      { job_run_id: 'jrun-done', state: 'blocked', reason: 'No capacity' },
+    ],
+  };
+  const fallback = operation.getMockImplementation();
+  const respond = vi.fn(async () => {
+    question.state = 'answered';
+    dashboard.decisions = [];
+    return { decision: question, assignment };
+  });
+  operation.mockImplementation(async (name, args) => {
+    switch (name) {
+      case 'dashboard.get':
+        return {
+          ...(await fallback(name, args)),
+          ...structuredClone(dashboard),
+        };
+      case 'assignment.get':
+        return structuredClone(detail);
+      case 'assignment.pause':
+        assignment.state = 'paused';
+        return { assignment };
+      case 'assignment.stop':
+        assignment.state = 'stopped';
+        return { assignment };
+      case 'decision.respond':
+        return respond(args);
+      case 'review.resume':
+        dashboard.reviews = [];
+        return {};
+      case 'board.get':
+        return {
+          discussions: [
+            {
+              id: 'discussion',
+              state: 'discussion',
+              brief_revision: 1,
+              purpose: 'Compare the options',
+              participants: [],
+              duplicate_models: ['demo/duplicate'],
+              entries: [
+                {
+                  id: 'entry',
+                  kind: 'proposal',
+                  author_id: 'p2',
+                  model: 'demo/actual',
+                  text: 'Inspect the second build',
+                  generation_id: 'gen-2',
+                  run_id: 'r2',
+                  evidence: 'Verified build 921d8d2',
+                },
+              ],
+            },
+          ],
+        };
+      default:
+        return fallback(name, args);
+    }
+  });
+  return { bridge, operation, detail, respond, dashboard, state };
 }
 
 export async function settle() {

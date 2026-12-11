@@ -124,3 +124,19 @@ CREATE TABLE native_identity_reservations (
 """
 
 SCHEMA_SQL += BUDGET_SCHEMA_SQL
+
+# These are additive on pre-Chat Factory databases. The first three keep
+# reconciliation, WIP and approval lookups independent of retired groups.
+CHAT_INDEXES = """
+CREATE INDEX native_due ON native_executions(json_extract(body_json,'$.runtime.next_check'))
+ WHERE state IN ('running','admitting','draining','idle');
+CREATE INDEX native_open_participants ON native_executions(scope_id, epoch, state)
+ WHERE kind='participant' AND state IN ('admitting','running','idle','suspended');
+CREATE INDEX native_running ON native_executions(id) WHERE state='running';
+CREATE INDEX native_conversation_queue ON native_deliveries(created_at, id)
+ WHERE state='conversation';
+CREATE INDEX native_legacy_discussions ON native_topics(updated_at, id)
+ WHERE state='open' AND NOT COALESCE(json_extract(body_json,'$.native_chat'),0)
+ AND COALESCE(json_extract(body_json,'$.direct_member_id'),'')!='';
+"""
+SCHEMA_SQL += CHAT_INDEXES

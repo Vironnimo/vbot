@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import TYPE_CHECKING, Any
 
+from . import _returns
+from ._assignments import decisions
 from ._native_identities import personal_agents
 from .store import FactoryError
 
@@ -16,19 +19,205 @@ type Json = dict[str, Any]
 class FactoryManagement:
     def __init__(self, service: FactoryExtension) -> None:
         self.service = service
+        self._notified: dict[str, str] = {}
+
+    @staticmethod
+    def _service_key(args: Json) -> str:
+        # Retain only the digest of the caller's opaque submission receipt.
+        return hashlib.sha256(args["request_id"].encode()).hexdigest()
+
+    async def submit(self, args: Json, caller_name: str) -> Json:
+        async with self.service.lock:
+            row = await self.service.records().assignments.create(
+                args["factory_id"],
+                origin="service",
+                scope=f"service:{caller_name}",
+                request_id=self._service_key(args),
+                brief=args["brief"],
+            )
+            await self.service.assignment_changed(row["id"])
+        return {"assignment_id": row["id"], "state": row["state"]}
+
+    async def outcome(self, args: Json, caller_name: str) -> Json:
+        key = self._service_key(args)
+        row = await self.service.records().database.read_async(
+            lambda db: db.execute(
+                "SELECT id AS assignment_id,state,result_revision,outcome "
+                "FROM factory_assignments WHERE factory_id=? AND receipt_scope=? "
+                "AND request_id=?",
+                (args["factory_id"], f"service:{caller_name}", key),
+            ).fetchone()
+        )
+        if not row:
+            raise FactoryError("assignment_not_found", "Use the original Factory and request id.")
+        return dict(row)
 
     async def operation(self, name: str, arguments: Json) -> Json:
         if name == "catalog":
             return await self._catalog()
+        if name.startswith(("assignment.", "decision.", "participant.")):
+            return await self.service.assignments.operation(name, arguments)
+        if name == "board.get":
+            from ._board import board_operation
+
+            return await board_operation(self.service, arguments)
+        if name == "review.resume":
+            async with self.service.lock:
+                factory_id = await self.service.records().database.write_async(
+                    lambda c: _returns.resume_review(c, arguments["job_run_id"])
+                )
+                self.service.request_schedule()
+                await self.service.native._publish(
+                    "factories", await self.service.records().native.get_factory(factory_id)
+                )
+            return {"job_run_id": arguments["job_run_id"], "state": "pending"}
         if name.startswith("job.") or name.startswith("job_run.") or name == "dashboard.get":
             result = await self.service.job_management.operation(name, arguments)
             if result is not None:
+                if name == "dashboard.get":
+                    await self._enrich_dashboard(result)
                 return result
         if name.partition(".")[0] in {"agent", "factory", "member", "conversation"}:
             return await self.service.native_management.operation(name, arguments)
         raise FactoryError(
             "unknown_operation", "Unknown Factory action. Refresh the operation catalog."
         )
+
+    async def _approvals(
+        self, factory_id: str | None = None, *, include_jobs: bool = False
+    ) -> list[Json]:
+        host = self.service.host
+        if not host or not host.pending_approvals:
+            return []
+        targets: list[tuple[str, str, Json]] = []
+        for execution in await self.service.native.all_executions(factory_id, state="running"):
+            runtime = execution["runtime"]
+            if execution["state"] == "running" and runtime.get("run_id"):
+                targets.append(
+                    (
+                        execution["group_id"],
+                        runtime["run_id"],
+                        {"assignment_id": runtime.get("assignment_id")},
+                    )
+                )
+        if include_jobs:
+            targets.extend(
+                await self.service.records().database.read_async(
+                    lambda db: [
+                        (group, run, {"job_run_id": job})
+                        for group, run, job in db.execute(
+                            "SELECT a.group_id,a.current_run_id,j.id FROM factory_job_attempts a "
+                            "JOIN factory_job_runs j ON j.id=a.job_run_id WHERE "
+                            "j.factory_id=? AND j.state='running' "
+                            "AND a.current_run_id!='' AND a.next_check IS NOT NULL",
+                            (factory_id,),
+                        )
+                    ]
+                )
+            )
+        requests: list[Json] = []
+        for group_id, run_id, extra in targets:
+            try:
+                pending = await host.pending_approvals(group_id, [run_id])
+            except RuntimeError, ValueError:
+                continue
+            requests.extend({**request, **extra} for request in pending.get("requests", ()))
+        return requests
+
+    async def attention_count(self) -> int:
+        db = self.service.records().database
+        count = await db.read_async(
+            lambda c: int(
+                c.execute(
+                    "SELECT count(*) FROM ("
+                    " SELECT d.id FROM factory_decisions d JOIN factory_assignments a ON "
+                    "a.id=d.assignment_id "
+                    " JOIN native_factories f ON f.id=a.factory_id WHERE d.required=1 "
+                    "AND d.state='open' "
+                    " AND a.state='active' AND f.state='active' UNION ALL "
+                    " SELECT a.id FROM factory_assignments a JOIN native_factories f ON "
+                    "f.id=a.factory_id "
+                    " WHERE a.state='blocked' AND f.state='active' UNION ALL "
+                    " SELECT r.job_run_id FROM factory_returns r JOIN native_factories f "
+                    "ON f.id=r.factory_id "
+                    " WHERE r.review=1 AND r.state='blocked' AND f.state='active')"
+                ).fetchone()[0]
+            )
+        )
+        return count + len(await self._approvals())
+
+    async def _enrich_dashboard(self, result: Json) -> None:
+        store = self.service.records()
+        factory_id = result["factory"]["id"]
+        rows = await store.assignments.list_assignments(factory_id, limit=51)
+        result["assignments"] = rows[:50]
+        result["next_after"] = rows[49]["id"] if len(rows) > 50 else ""
+        result["decisions"] = await store.database.read_async(
+            lambda c: [
+                decision
+                for (aid,) in c.execute(
+                    "SELECT DISTINCT d.assignment_id FROM factory_decisions d JOIN "
+                    "factory_assignments a "
+                    "ON a.id=d.assignment_id WHERE d.factory_id=? AND d.state='open' "
+                    "AND a.state IN ('active','done')",
+                    (factory_id,),
+                )
+                for decision in decisions(c, aid, opened=True)
+            ]
+        )
+        result["blocked_assignments"] = await store.database.read_async(
+            lambda c: [
+                dict(row)
+                for row in c.execute(
+                    "SELECT id,title,state,waiting_reason,revision,updated_at "
+                    "FROM factory_assignments "
+                    "WHERE factory_id=? AND state='blocked' ORDER BY updated_at DESC,id",
+                    (factory_id,),
+                )
+            ]
+        )
+        result["approvals"] = await self._approvals(factory_id, include_jobs=True)
+        result["reviews"] = await store.database.read_async(
+            lambda c: _returns.reviews(c, factory_id)
+        )
+
+    async def assignment_changed(self, assignment_id: str) -> None:
+        store = self.service.records()
+        item = await store.assignments.assignment(assignment_id)
+        await self.service.native._publish("assignments", item)
+        host = self.service.host
+        if item["origin"] == "service" and host and host.services:
+            host.services.publish("assignments")
+        if not host or not host.notify or item["state"] in {"draft", "paused", "stopped"}:
+            return
+        questions = await store.database.read_async(
+            lambda db: decisions(db, assignment_id, opened=True)
+        )
+        route = f"/assignment/{assignment_id}"
+        required = next((q for q in questions if q["required"]), None)
+        if item["state"] == "blocked":
+            message = item["waiting_reason"]
+            key = "blocked:" + message
+        elif required:
+            key = required["id"]
+            route += f"/decision/{key}"
+            message = required["question"]
+        elif item["result_revision"]:
+            key = f"result:{item['result_revision']}"
+            message = item["outcome"] or "A result is ready to inspect."
+        else:
+            return
+        if self._notified.get(assignment_id) != key:
+            self._notified[assignment_id] = key
+            self.service.spawn(
+                host.notify(
+                    item["title"][:200] or "Software Factory",
+                    message[:2000],
+                    page_id="board",
+                    route=route,
+                    key=f"assignment:{assignment_id}",
+                )
+            )
 
     async def _catalog(self) -> Json:
         service = self.service
