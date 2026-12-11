@@ -416,8 +416,19 @@ async def test_mailbox_grant_basis_follows_the_saved_account(tmp_path: Path) -> 
         [shown] = (await rpc_result(state, "channel.list"))["channels"]
         basis = shown["mailbox_grant_basis"]
         assert len(basis) == 64 and "mailbox_grant_basis" not in config.to_dict()
+        reviewed = (await rpc_result(state, "channel.status", id="mail"))["access_review_basis"]
+        assert reviewed == config.access_review_basis
 
         await service.update_channel("mail", agent_id="other")
+        for method, fields in (
+            ("channel.enable", {}),
+            ("channel.update", {"enabled": True}),
+            ("channel.update", {"email": {"mailbox_access": True}}),
+        ):
+            error = await rpc_error(
+                state, method, id="mail", access_review_basis=reviewed, **fields
+            )
+            assert "Channel access changed" in error["message"]
         error = await rpc_error(
             state,
             "channel.update",
@@ -542,6 +553,17 @@ async def test_telegram_grant_updates_check_operator_and_reviewed_channel(tmp_pa
 
         status = await rpc_result(state, "channel.status", id=channel_id)
         assert status["has_telegram_grants"] is True
+        await service.update_channel(channel_id, telegram_grants={})
+        for method, fields in (("channel.enable", {}), ("channel.update", {"enabled": True})):
+            error = await rpc_error(
+                state,
+                method,
+                id=channel_id,
+                access_review_basis=status["access_review_basis"],
+                **fields,
+            )
+            assert "Channel access changed" in error["message"]
+        await service.update_channel(channel_id, telegram_grants=grants)
         error = await rpc_error(
             state, "channel.enable", id=channel_id, require_no_mailbox_access=True
         )
@@ -863,6 +885,7 @@ async def test_channel_status_reports_health_and_denied_chats(
         "failed": not running,
         "failure_reason": failure_reason,
         "denied_chats": denied_chats,
+        "access_review_basis": config.access_review_basis,
         **({} if mailbox_access is None else {"mailbox_access": mailbox_access}),
     }
     # The status of one Channel reads only that Channel's config.

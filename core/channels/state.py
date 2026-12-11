@@ -930,8 +930,9 @@ class ChannelStateStore:
                 "INSERT INTO channel_pending_replies (channel_id, reply_id, platform_target, "
                 "thread_id, reply_to_message_id, agent_id, session_id, run_id, binding_id, "
                 "owner, created_at, sending_at, retry_keyboard_json, "
-                "recovery_notice, recovery_bot_id, origin_generation_id, origin_agent_identity) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?) "
+                "recovery_notice, recovery_bot_id, origin_generation_id, origin_agent_identity, "
+                "recovery_token_env_var) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (channel_id, reply_id) DO UPDATE SET "
                 "platform_target = excluded.platform_target, thread_id = excluded.thread_id, "
                 "reply_to_message_id = excluded.reply_to_message_id, "
@@ -941,6 +942,7 @@ class ChannelStateStore:
                 "owner = excluded.owner, retry_keyboard_json = excluded.retry_keyboard_json, "
                 "recovery_notice = excluded.recovery_notice, "
                 "recovery_bot_id = excluded.recovery_bot_id, "
+                "recovery_token_env_var = excluded.recovery_token_env_var, "
                 "origin_generation_id = excluded.origin_generation_id, "
                 "origin_agent_identity = excluded.origin_agent_identity",
                 (
@@ -964,6 +966,7 @@ class ChannelStateStore:
                     reply.recovery_bot_id,
                     None if route is None else route.generation_id,
                     None if route is None else route.agent_identity,
+                    reply.recovery_token_env_var,
                 ),
             )
 
@@ -1058,7 +1061,7 @@ class ChannelStateStore:
                 "SELECT reply_id, platform_target, thread_id, reply_to_message_id, agent_id, "
                 "session_id, run_id, binding_id, owner, created_at, retry_keyboard_json, "
                 "retry_at, recovery_notice, recovery_bot_id, origin_generation_id, "
-                "origin_agent_identity "
+                "origin_agent_identity, recovery_token_env_var "
                 "FROM channel_pending_replies "
                 f"WHERE {where} ORDER BY created_at, reply_id",
                 args,
@@ -1247,6 +1250,7 @@ def _pending_reply(channel_id: str, row: tuple[Any, ...]) -> PendingReply:
         recovery_bot_id,
         origin_generation_id,
         origin_agent_identity,
+        recovery_token_env_var,
     ) = row
     return PendingReply(
         id=str(reply_id),
@@ -1273,6 +1277,7 @@ def _pending_reply(channel_id: str, row: tuple[Any, ...]) -> PendingReply:
         retry_at=retry_at,
         recovery_notice=recovery_notice,
         recovery_bot_id=recovery_bot_id,
+        recovery_token_env_var=recovery_token_env_var,
         retry_keyboard=json.loads(retry_keyboard_json) if retry_keyboard_json is not None else None,
     )
 

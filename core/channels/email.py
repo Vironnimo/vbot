@@ -330,6 +330,17 @@ class EmailChannelAdapter(ChannelAdapter):
         )
         if header_only:
             mail = replace(mail, text=_HEADER_ONLY_TEXT, text_cut=True, attachments=())
+        # A direct client can file a Sent copy under any name without a
+        # Channel receipt. Preserve self-mail delivered into a filtered folder.
+        address = self._settings.address
+        if (
+            self._settings.mailbox_access
+            and folder.casefold() != "inbox"
+            and mail.sender == address
+            and address not in mail.delivered_to
+            and not (mail.has_received_header and address in mail.recipients)
+        ):
+            return True
         database = self._mail_state.database
         if await database.run_async(self._mail_state.is_outbound, self._config.id, mail.message_id):
             return True

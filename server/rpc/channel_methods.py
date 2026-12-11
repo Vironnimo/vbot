@@ -169,6 +169,8 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
     if "settings" in params:
         updates["settings"] = _channel_settings(params)
     options: dict[str, str | bool] = {}
+    if review := _access_review_basis(params):
+        options["access_review_basis"] = review
     if "telegram_grants" in params:
         updates["telegram_grants"] = _channel_telegram_grants(params)
         # A missing basis matches only a Channel whose saved platform is not Telegram.
@@ -248,6 +250,15 @@ async def _delete_channel(state: Any, params: JsonObject) -> JsonObject:
     return {"ok": True}
 
 
+def _access_review_basis(params: JsonObject) -> str | None:
+    if "access_review_basis" not in params:
+        return None
+    basis = params["access_review_basis"]
+    if not isinstance(basis, str) or re.fullmatch(r"[0-9a-f]{64}", basis) is None:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.access_review_basis is invalid")
+    return basis
+
+
 async def _enable_channel(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("channel.enable"), "channel.enable")
 
@@ -257,7 +268,13 @@ async def _enable_channel(state: Any, params: JsonObject) -> JsonObject:
         channel_service = state.runtime.channel_service
         previous_config = await channel_service.get_channel(channel_id)
         was_running = bool(channel_service.is_running(channel_id))
-        if require_no_mailbox_access:
+        if basis := _access_review_basis(params):
+            await channel_service.enable_channel(
+                channel_id,
+                require_no_mailbox_access=require_no_mailbox_access,
+                access_review_basis=basis,
+            )
+        elif require_no_mailbox_access:
             await channel_service.enable_channel(channel_id, require_no_mailbox_access=True)
         else:
             await channel_service.enable_channel(channel_id)
@@ -440,6 +457,7 @@ async def _channel_status(state: Any, params: JsonObject) -> JsonObject:
         }
         if config.email is not None:
             facts["mailbox_access"] = config.email.mailbox_access
+        facts["access_review_basis"] = config.access_review_basis
         if config.platform == "telegram" and config.telegram_grants:
             facts["has_telegram_grants"] = True
         return facts

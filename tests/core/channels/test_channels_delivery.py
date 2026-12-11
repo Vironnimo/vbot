@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telegram.error import ChatMigrated
@@ -254,10 +255,9 @@ async def test_a_failed_platform_preflight_and_activity_indicator_leave_live_rep
     [
         ("assistant", None, None),
         ("writer", None, "belongs to Agent assistant, not writer"),
-        ("granted", None, None),
         ("assistant", "alpha", "Identity Agent"),
     ],
-    ids=["own-chat", "another-agents-channel", "granted-chat", "project-session"],
+    ids=["own-chat", "another-agents-channel", "project-session"],
 )
 @pytest.mark.asyncio
 async def test_a_run_relays_to_a_chat_of_its_agents_channel(
@@ -271,15 +271,6 @@ async def test_a_run_relays_to_a_chat_of_its_agents_channel(
     service = await start_with_adapter(tmp_path, monkeypatch, adapter)
     engine = service._connections.active_engine("tg-assistant")
     connect(engine, adapter)
-    if agent_id == "granted":
-        # An additional Telegram Agent reaches the chats granted to it.
-        agent_id = "writer"
-        granted = replace(
-            make_config(), allowed_chat_ids=["555"], telegram_grants={agent_id: ["555"]}
-        )
-        service._storage.save(granted)
-        engine.config.allowed_chat_ids = ["555"]
-        engine.config.telegram_grants[agent_id] = ["555"]
     run = Run(run_id="cron-run", agent_id=agent_id, session_id="cron", project_id=project_id)
     run.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": "Report."}})
     run.mark_completed("Report.")
@@ -299,6 +290,114 @@ async def test_a_run_relays_to_a_chat_of_its_agents_channel(
         service.close()
 
     assert adapter.replies == ([("555", "9", "Report.")] if refusal is None else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    ["retained", "revoked", "replaced-bot", "revoked-before-connect", "rebound-before-connect"],
+)
+async def test_shared_telegram_relay_follows_its_origin_and_live_grant_after_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    config = replace(make_config(), allowed_chat_ids=["555"], telegram_grants={"writer": ["555"]})
+    ChannelStorage(tmp_path).save(config)
+    sessions = ChatSessionManager(tmp_path)
+    session = sessions.create("writer", session_id="cron")
+    service = make_service(
+        tmp_path, known_agent_ids={"writer", "assistant"}, chat_sessions=sessions
+    )
+    run = Run(run_id="report", agent_id="writer", session_id="cron")
+    run.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": "Report."}})
+    run.mark_completed("Report.")
+    monkeypatch.setattr(service._trigger_service, "running_run", lambda _id: run, raising=False)
+    initial, replacement = BlockingAdapter(), BlockingAdapter()
+    if not change.endswith("-before-connect"):
+        monkeypatch.setattr(initial, "bot_id", 42, raising=False)
+    monkeypatch.setattr(
+        replacement, "bot_id", 43 if change == "replaced-bot" else 42, raising=False
+    )
+    sent, recorded = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(replacement, "send_text", sent)
+    monkeypatch.setattr(replacement, "record_reply_origin", recorded, raising=False)
+    monkeypatch.setattr(service, "_create_adapter", lambda _config, **kwargs: initial)
+    try:
+        service.start_channel(config.id)
+        await initial.started.wait()
+        engine = service._connections.active_engine(config.id)
+        engine.attach(cast(Any, initial))
+        await settle_replies(engine)
+        await service.relay_run_to_chat(run, config.id, "555", thread_id="9")
+        monkeypatch.setattr(service, "_create_adapter", lambda _config, **kwargs: replacement)
+        await service.update_channel(
+            config.id,
+            telegram_grants={} if change.startswith("revoked") else config.telegram_grants,
+            token_env_var="OTHER_BOT"
+            if change == "rebound-before-connect"
+            else config.token_env_var,
+        )
+        await replacement.started.wait()
+        current = service._connections.active_engine(config.id)
+        connect(current, replacement)
+        await settle_replies(current)
+        if change == "retained":
+            sent.assert_awaited_once()
+            assert sent.await_args is not None
+            assert sent.await_args.args == ("555", "Report.")
+            assert sent.await_args.kwargs["thread_id"] == "9"
+            await sent.await_args.kwargs["record_message"](123)
+            recorded.assert_awaited_once_with(
+                123, origin=RouteFacts("writer", "cron", session.generation_id, "writer"), bot_id=42
+            )
+        else:
+            sent.assert_not_awaited()
+        assert service._state.take_pending_replies(config.id, "check")[0] == []
+    finally:
+        await service.aclose()
+        service.close()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_a_shared_run_cannot_claim_an_approval_notice_after_revocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = replace(make_config(), allowed_chat_ids=["555"], telegram_grants={"writer": ["555"]})
+    ChannelStorage(tmp_path).save(config)
+    sessions = ChatSessionManager(tmp_path)
+    sessions.create("writer", session_id="cron")
+    service = make_service(
+        tmp_path, known_agent_ids={"writer", "assistant"}, chat_sessions=sessions
+    )
+    adapter = BlockingAdapter()
+    monkeypatch.setattr(service, "_create_adapter", lambda _config: adapter)
+    monkeypatch.setattr(adapter, "bot_id", 42, raising=False)
+    run = Run(run_id="approval", agent_id="writer", session_id="cron")
+    claim = Mock(return_value=True)
+
+    async def notices() -> AsyncIterator[str]:
+        # A committed revocation precedes the old engine's shutdown.
+        service._storage.save(replace(config, telegram_grants={}))
+        yield "request"
+        run.mark_completed("Done.")
+
+    monkeypatch.setattr(run, "watch_approvals", notices)
+    monkeypatch.setattr(run, "claim_approval_notice", claim)
+    try:
+        service.start_channel(config.id)
+        await adapter.started.wait()
+        engine = service._connections.active_engine(config.id)
+        connect(engine, adapter)
+        await service.relay_run_to_chat(run, config.id, "555")
+        await settle_replies(engine)
+        claim.assert_not_called()
+        assert not adapter.replies
+    finally:
+        await service.aclose()
+        service.close()
+        sessions.close()
 
 
 @pytest.mark.asyncio

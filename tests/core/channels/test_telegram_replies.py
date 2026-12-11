@@ -140,6 +140,7 @@ async def test_replies_follow_the_origin_across_tool_posts_and_automatic_answers
         metadata = sessions.get_metadata(SessionAddress(None, "research", session_id))
         assert "source_channel_id" not in metadata
         assert "platform_conv_id" not in metadata
+        assert metadata["last_reply_target"]["platform"] == "telegram"
         assert metadata["last_reply_target"]["platform_target"] == str(chat_id)
     finally:
         await adapter.stop()

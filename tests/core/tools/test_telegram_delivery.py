@@ -320,6 +320,30 @@ def _incoming() -> ReplySurface:
     )
 
 
+@pytest.mark.parametrize("target_platform", [{}, {"platform": "telegram"}], ids=["existing", "new"])
+def test_telegram_followup_keeps_the_topic_in_another_channels_session(
+    tmp_path: Path, target_platform: dict[str, str]
+) -> None:
+    sessions = make_chat_sessions(
+        {
+            "platform": "slack",
+            "source_channel_id": "sl-main",
+            "last_reply_target": {
+                **target_platform,
+                "channel_id": "tg-main",
+                "platform_target": "-123",
+                "thread_id": "73",
+            },
+        }
+    )
+    tool = _TelegramDelivery(tmp_path / "workspace", sessions=sessions)
+    tool.service.list_channels.return_value[0].allowed_chat_ids = ["-123"]
+    listed = delivered(tool.call({"action": "list"}))["channels"][0]
+    assert (listed["chat_id"], listed["topic_id"]) == ("-123", "73")
+    sent = delivered(tool.call({"action": "send", "text": "Follow-up"}))
+    assert (sent["chat_id"], sent["topic_id"]) == (-123, 73)
+
+
 def test_current_message_is_scoped_to_its_bot_and_chat(tmp_path: Path) -> None:
     tool = _TelegramDelivery(tmp_path / "workspace")
     config = tool.service.list_channels.return_value[0]

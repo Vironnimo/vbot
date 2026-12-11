@@ -51,7 +51,7 @@ def dispatch_channel_command(
     list_channels: Callable[[ServerInstance], CommandResult],
     remove_channel: Callable[[ServerInstance, str], CommandResult],
     update_channel: Callable[[ServerInstance, str, dict[str, Any]], CommandResult],
-    enable_channel: Callable[[ServerInstance, str, bool], CommandResult],
+    enable_channel: Callable[[ServerInstance, str, bool, str | None], CommandResult],
     disable_channel: Callable[[ServerInstance, str], CommandResult],
     channel_status_fn: Callable[[ServerInstance, str], CommandResult],
     set_channel_token: Callable[[ServerInstance, str, str], CommandResult],
@@ -129,13 +129,20 @@ def dispatch_channel_command(
         return remove_channel(instance, args.id)
     if args.command == "update":
         changes = _channel_changes_from_args(args)
+        if basis := getattr(args, "_access_review_basis", None):
+            changes["access_review_basis"] = basis
         if settings is not None:
             changes["settings"] = settings
         if getattr(args, "_require_no_mailbox_access", False):
             changes["require_no_mailbox_access"] = True
         return update_channel(instance, args.id, changes)
     if args.command == "enable":
-        return enable_channel(instance, args.id, getattr(args, "_require_no_mailbox_access", False))
+        return enable_channel(
+            instance,
+            args.id,
+            getattr(args, "_require_no_mailbox_access", False),
+            getattr(args, "_access_review_basis", None),
+        )
     if args.command == "disable":
         return disable_channel(instance, args.id)
     if args.command == "status":

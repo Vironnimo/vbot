@@ -160,6 +160,7 @@ def test_app_agent_resumes_channel_activation_with_its_approved_scope(
         "profile": None,
         "files": {str(path): str(path.resolve())},
         "rights": reviewed_rights,
+        "access_review_basis": "c" * 64 if reviewed_rights else None,
     }
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(frame) + "\n"))
     monkeypatch.setattr(
@@ -174,8 +175,67 @@ def test_app_agent_resumes_channel_activation_with_its_approved_scope(
         "id": "mail",
         "enabled": True,
         "settings": {},
-        **({} if reviewed_rights else {"require_no_mailbox_access": True}),
+        **(
+            {"access_review_basis": "c" * 64}
+            if reviewed_rights
+            else {"require_no_mailbox_access": True}
+        ),
     }
+
+
+def test_app_agent_resumes_mailbox_grant_with_the_reviewed_account(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rpc: FakeRpc,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("VBOT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("VBOT_SERVER_PORT", "22000")
+    monkeypatch.setenv("VBOT_APP_CLI_LISTEN_HOST", "127.0.0.1")
+    monkeypatch.setattr(sys, "argv", ["vbot", "channel", "update", "mail", "--mailbox-access"])
+    monkeypatch.setenv(REVIEW_ENV, "marker")
+    basis = "a" * 64
+    rpc.reply("channel.status", {"access_review_basis": basis})
+    assert main() == REVIEW_EXIT
+    review = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert review["access_review_basis"] == basis
+    frame = {"files": {}, "profile": None, **review}
+    monkeypatch.setenv("VBOT_APP_CLI_LISTEN_HOST", "127.0.0.1")
+    monkeypatch.setenv(REVIEWED_INPUTS_ENV, "1")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(frame) + "\n"))
+    rpc.reply("channel.update", {"id": "mail"})
+    assert main() == 0
+    assert rpc.methods == ["channel.status", "channel.update"]
+    assert rpc.params("channel.update") == {
+        "id": "mail",
+        "email": {"mailbox_access": True},
+        "access_review_basis": basis,
+    }
+
+
+@pytest.mark.parametrize(
+    ("argv", "method"),
+    [
+        (["update", "mail", "--mailbox-access"], "channel.update"),
+        (["update", "mail", "--enabled", "true"], "channel.update"),
+        (["enable", "mail"], "channel.enable"),
+    ],
+)
+def test_restricted_shell_binds_the_grant_before_requesting_approval(
+    restricted_cli, rpc: FakeRpc, argv: list[str], method: str
+) -> None:
+    rpc.reply("permissions.review_cli", {"files": {}})
+    rpc.reply("channel.status", {"mailbox_access": True, "access_review_basis": "b" * 64})
+    rpc.reply("permissions.review_cli", {"files": {}})
+    rpc.reply(method, {"id": "mail"})
+    assert restricted_cli("channel", *argv) == 0
+    assert rpc.methods == [
+        "permissions.review_cli",
+        "channel.status",
+        "permissions.review_cli",
+        method,
+    ]
+    assert rpc.params(method)["access_review_basis"] == "b" * 64
 
 
 def test_app_agent_requires_profile_contents_in_approval(
@@ -524,7 +584,10 @@ def test_shell_cli_reviews_only_channel_activation_with_an_access_grant(
     grant_field: str | None,
 ) -> None:
     rpc.reply("permissions.review_cli", {"files": {}})
-    rpc.reply("channel.status", {} if grant_field is None else {grant_field: True})
+    rpc.reply(
+        "channel.status",
+        {} if grant_field is None else {grant_field: True, "access_review_basis": "a" * 64},
+    )
     if grant_field:
         rpc.fail("permissions.review_cli", "permission_denied", "The change was declined.")
     else:
@@ -575,7 +638,7 @@ def test_shell_cli_reviews_telegram_role_changes(
     restricted_cli, rpc: FakeRpc, flag: str, field: str, platform: str
 ) -> None:
     rpc.reply("permissions.review_cli", {"files": {}})
-    rpc.reply("channel.status", {"platform": platform})
+    rpc.reply("channel.status", {"platform": platform, "access_review_basis": "a" * 64})
     needs_review = platform == "telegram"
     if needs_review:
         rpc.fail("permissions.review_cli", "permission_denied", "The change was declined.")

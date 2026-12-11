@@ -529,6 +529,19 @@ class ChannelConfig:
     telegram_grants: dict[str, list[str]] = field(default_factory=dict)
 
     @property
+    def access_review_basis(self) -> str:
+        """Bind restricted CLI writes to the access shown at preflight."""
+        binding = (
+            self.platform,
+            self.agent_id,
+            self.token_env_var,
+            self.mailbox_grant_basis,
+            self.email.mailbox_access if self.email else False,
+            self.telegram_grants_basis,
+        )
+        return hashlib.sha256(json.dumps(binding).encode("ascii")).hexdigest()
+
+    @property
     def telegram_grants_basis(self) -> str | None:
         """Identify the Telegram configuration an operator saw while editing grants."""
         if self.platform != "telegram":

@@ -614,6 +614,7 @@ class ChannelService:
         channel_id: str,
         *,
         mailbox_grant_basis: str | None = None,
+        access_review_basis: str | None = None,
         require_no_mailbox_access: bool = False,
         telegram_grants_basis: str | None = None,
         **fields: Any,
@@ -629,6 +630,7 @@ class ChannelService:
         self._require_idle(normalized_id)
         async with self._config_change(normalized_id):
             config = await self.get_channel(normalized_id)
+            _check_access_review(config, access_review_basis)
             unknown_fields = sorted(set(fields) - _MUTABLE_FIELDS)
             if unknown_fields:
                 joined = ", ".join(unknown_fields)
@@ -829,21 +831,32 @@ class ChannelService:
                 self._connections.resume_after_failed_change(normalized_id)
 
     async def enable_channel(
-        self, channel_id: str, *, require_no_mailbox_access: bool = False
+        self,
+        channel_id: str,
+        *,
+        require_no_mailbox_access: bool = False,
+        access_review_basis: str | None = None,
     ) -> None:
         """Enable one channel and start its adapter task."""
         normalized_id = _normalize_channel_id(channel_id)
         self._require_idle(normalized_id)
         await self._enable_channel(
-            normalized_id, require_no_mailbox_access=require_no_mailbox_access
+            normalized_id,
+            require_no_mailbox_access=require_no_mailbox_access,
+            access_review_basis=access_review_basis,
         )
 
     async def _enable_channel(
-        self, channel_id: str, *, require_no_mailbox_access: bool = False
+        self,
+        channel_id: str,
+        *,
+        require_no_mailbox_access: bool = False,
+        access_review_basis: str | None = None,
     ) -> None:
         """Apply enable after public exclusion checks or inside the pairing owner."""
         async with self._config_change(channel_id):
             config = await self.get_channel(channel_id)
+            _check_access_review(config, access_review_basis)
             if require_no_mailbox_access:
                 _refuse_unreviewed_activation(config)
             await self._state.database.run_async(self._validate_config_agents, config)
@@ -959,6 +972,7 @@ class ChannelService:
                 self._telegram_agent_identity if config.platform == "telegram" else None
             ),
             current_engine=partial(self._current_engine, config.id),
+            current_config=partial(self._storage.cached, config.id),
         )
 
     def _current_engine(self, channel_id: str) -> ChannelConversationEngine | None:
@@ -1412,6 +1426,13 @@ class ChannelService:
         )
         self._observation_tasks.add(task)
         task.add_done_callback(self._observation_tasks.discard)
+
+
+def _check_access_review(config: ChannelConfig, basis: str | None) -> None:
+    if basis is not None and config.access_review_basis != basis:
+        raise ChannelConfigError(
+            "Channel access changed. Run the command again to request approval."
+        )
 
 
 def _refuse_unreviewed_activation(config: ChannelConfig) -> None:

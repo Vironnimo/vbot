@@ -153,6 +153,15 @@ async def test_vbot_requires_the_app_profile_and_session_grant_and_rechecks_revi
     ]
     assert approval.await_args.args[2][0].key != first_review.key
 
+    cli.reset_mock()
+    cli.side_effect = [
+        VBotAccessReviewRequiredError(access_review_basis="a" * 64),
+        cli.return_value,
+    ]
+    mailbox = {"argv": ["channel", "update", "mail", "--mailbox-access"]}
+    assert (await dispatch_as_executor(registry, replace(limited), mailbox))["ok"]
+    assert cli.await_args_list[-1].kwargs["reviewed_inputs"]["access_review_basis"] == "a" * 64
+
     protected_file = tmp_path.parent / f"{tmp_path.name}-vbot-data" / "secrets.json"
     read = {"argv": ["extensions", "run", "demo", "import", str(protected_file)]}
     cli.reset_mock()

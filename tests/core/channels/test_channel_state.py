@@ -541,7 +541,7 @@ def test_run_button_claims_are_atomic_and_consumed_rows_block_replays(
 
 
 @pytest.mark.asyncio
-async def test_upgrade_lets_telegram_members_keep_sending_through_the_telegram_tool(
+async def test_upgrade_preserves_the_explicit_member_tool_selection(
     tmp_path: Path,
 ) -> None:
     write_bootstrap_marker(tmp_path)
@@ -567,11 +567,7 @@ async def test_upgrade_lets_telegram_members_keep_sending_through_the_telegram_t
 
     current = _open(tmp_path)
     try:
-        assert current.member_tools_for("tg", "-100").allowed == (
-            "channel_send",
-            "read",
-            "telegram",
-        )
+        assert current.member_tools_for("tg", "-100").allowed == ("channel_send", "read")
         assert current.member_tools_for("tg", "").allowed == ("read",)
         assert current.member_tools_for("dc", "-100").allowed == ("channel_send", "read")
     finally:

@@ -8,7 +8,7 @@ When the App Agent's Run is restricted, the bound CLI parses the command before 
 
 The command contract and the reference files that teach it belong to `../cli.md`. `tests/core/tools/test_vbot.py` and `tests/cli/test_app_agent.py` cover dispatch, review, argument classification, output and the update handoff.
 
-Setting or clearing a Channel's full mailbox grant, enabling a Channel with a mailbox or Telegram chat grant, and restoring Channel configuration documents use the same access-change review. When the preflight finds no grant, activation requires that the saved result still has no grant (`channels/config-lifecycle.md`). A file approval alone retains this precondition when the CLI is resumed.
+Setting or clearing a Channel's full mailbox grant, enabling a Channel with a mailbox or Telegram chat grant, and restoring Channel configuration documents use the same access-change review. When the preflight finds no grant, activation requires that the saved result still has no grant (`channels/config-lifecycle.md`). A file approval alone retains this precondition when the CLI is resumed. Reviewed Channel updates and activations carry the `access_review_basis` across both CLI invocations (see `channels/config-lifecycle.md`).
 
 The review covers creating a Telegram Channel, switching to Telegram, or changing a Telegram Channel's main Agent or credential reference. Preflight status and the same request-only precondition protect main-Agent and credential changes if the platform changes before the write.
 
@@ -21,6 +21,7 @@ The review covers creating a Telegram Channel, switching to Telegram, or changin
 | `Text for commands that read standard input.` | Supports commands whose input is a document or a multiline value (F2). |
 | `The vbot Tool is available only to the App Agent.` / `The vbot Tool is unavailable to this Agent.` | Identifies a non-owner or a Tool policy that refuses the call, also after waiting for approval (F5). |
 | `This command changes Agent access.` / `The access change was not approved.` | Identifies the user's decision and the outcome of a refusal (F4). |
+| `Channel access changed. Run the command again to request approval.` | The approved account or chat grants no longer match the Channel and need a new decision (F4). |
 | `The Channel now has a mailbox access grant. Run the command again to request approval.` | Explains an activation blocked by a grant saved after the CLI preflight and guides a fresh review (F4). |
 | `The Channel now has Telegram chat grants. Run the command again to request approval.` | Explains why a parallel edit blocked Channel activation and gives the recovery step (F4). |
 | `This change now affects Telegram access. Run the command again to request approval.` | A concurrent platform edit turned a binding change into Telegram access, so the CLI needs a fresh review (F4). |
