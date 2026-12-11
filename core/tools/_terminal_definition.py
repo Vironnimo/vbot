@@ -168,7 +168,8 @@ TERMINAL_TOOL_PARAMETERS: JsonObject = {
             "type": "string",
             "description": (
                 "For wait, case-insensitive Python regex. ^ and $ match line boundaries. "
-                "Earlier output counts, excluding your last input's echo and anything before it."
+                "Earlier output counts. After input, matching starts below that line or on "
+                "the next cleared screen. On the alternate screen, only visible output counts."
             ),
         },
         "timeout": {
