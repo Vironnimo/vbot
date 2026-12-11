@@ -294,31 +294,46 @@ describe('SettingsGeneralPanel', () => {
     expect(onToast).not.toHaveBeenCalled();
   });
 
-  it('shows the save error and preserves the pending choice for retry', async () => {
+  it('retries only the failed choice after a concurrent change to another switch', async () => {
     listClientsMock.mockResolvedValue({ clients: [] });
-    updateSettingsMock.mockRejectedValue(new Error('boom'));
+    const first = Promise.withResolvers();
+    updateSettingsMock.mockReturnValueOnce(first.promise).mockResolvedValue({
+      general: { keep_awake: true, resume_interrupted_runs: false },
+    });
     const onError = vi.fn();
+    const props = reactiveProps({
+      settings: {
+        general: { keep_awake: false, resume_interrupted_runs: true },
+      },
+      onError,
+      onCommit: (settings) => (props.settings = settings),
+    });
 
     mountedComponent = mount(SettingsGeneralPanel, {
       target: document.body,
-      props: {
-        settings: { general: { keep_awake: false } },
-        clientsRefreshToken: 0,
-        onError,
-      },
+      props,
     });
     flushSync();
     await flushAsync();
 
-    document.body.querySelector('[role="switch"]').click();
+    const [keepAwake, resume] = document.querySelectorAll('[role="switch"]');
+    keepAwake.click();
+    props.settings = {
+      general: { keep_awake: false, resume_interrupted_runs: false },
+    };
+    flushSync();
+    expect(resume.getAttribute('aria-checked')).toBe('false');
+    first.reject(new Error('boom'));
     await flushAsync();
 
     expect(onError).toHaveBeenCalledWith(expect.stringContaining('boom'));
-    expect(
-      document.body
-        .querySelector('[role="switch"]')
-        .getAttribute('aria-checked'),
-    ).toBe('true');
+    expect(keepAwake.getAttribute('aria-checked')).toBe('true');
+    document.querySelector('.save-status button').click();
+    await flushAsync();
+    expect(updateSettingsMock).toHaveBeenNthCalledWith(2, {
+      server: { keep_awake: true },
+    });
+    expect(resume.getAttribute('aria-checked')).toBe('false');
   });
 
   it('saves a previously saved choice again after an external settings change', async () => {

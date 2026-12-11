@@ -58,19 +58,22 @@
     untrack(() => settings?.general?.resume_interrupted_runs !== false),
   );
   let baselineResumeInterruptedRuns = untrack(() => resumeInterruptedRunsValue);
-  let writing = false;
+  let writing = {};
   $effect(() => {
     const nextKeepAwake = settings?.general?.keep_awake === true;
     const nextResumeInterruptedRuns =
       settings?.general?.resume_interrupted_runs !== false;
     untrack(() => {
       // A revert to the old baseline is still a newer choice while its write
-      // runs. Refreshes may update the baseline, but cannot consume that edit.
-      if (!writing && keepAwakeValue === baselineKeepAwake)
+      // runs. Untouched switches still follow changes from other windows.
+      if (
+        !Object.hasOwn(writing, 'keep_awake') &&
+        keepAwakeValue === baselineKeepAwake
+      )
         keepAwakeValue = nextKeepAwake;
       baselineKeepAwake = nextKeepAwake;
       if (
-        !writing &&
+        !Object.hasOwn(writing, 'resume_interrupted_runs') &&
         resumeInterruptedRunsValue === baselineResumeInterruptedRuns
       )
         resumeInterruptedRunsValue = nextResumeInterruptedRuns;
@@ -107,27 +110,31 @@
         saving = false;
         return true;
       }
-      writing = true;
+      writing = patch;
       try {
         const next = await updateSettings({
           server: patch,
         });
         // Reconcile against the value sent, before the committed snapshot
         // reaches the refresh effect or the participant checks its next pass.
-        baselineKeepAwake = next?.general?.keep_awake === true;
-        if (keepAwakeValue === submittedKeepAwake)
-          keepAwakeValue = baselineKeepAwake;
-        baselineResumeInterruptedRuns =
-          next?.general?.resume_interrupted_runs !== false;
-        if (resumeInterruptedRunsValue === submittedResume)
-          resumeInterruptedRunsValue = baselineResumeInterruptedRuns;
+        if (Object.hasOwn(patch, 'keep_awake')) {
+          baselineKeepAwake = next?.general?.keep_awake === true;
+          if (keepAwakeValue === submittedKeepAwake)
+            keepAwakeValue = baselineKeepAwake;
+        }
+        if (Object.hasOwn(patch, 'resume_interrupted_runs')) {
+          baselineResumeInterruptedRuns =
+            next?.general?.resume_interrupted_runs !== false;
+          if (resumeInterruptedRunsValue === submittedResume)
+            resumeInterruptedRunsValue = baselineResumeInterruptedRuns;
+        }
         onCommit(next, ...Object.keys(patch));
         return true;
       } catch (error) {
         onError(`${t('settings.saveError')} ${error.message}`);
         return false;
       } finally {
-        writing = false;
+        writing = {};
         saving = false;
       }
     },
