@@ -763,7 +763,7 @@ class UsageRecorder:
         ) -> tuple[dict[str, Any], LearnedSample | None, LearnedProbe | None]:
             row = connection.execute(
                 "SELECT model,kind,status,usage_json,duration_ms,failure_class,http_status,"
-                "input_calibrated "
+                "input_calibrated,cache_probed "
                 "FROM usage_calls WHERE id=?",
                 (call_id,),
             ).fetchone()
@@ -852,26 +852,32 @@ class UsageRecorder:
                 model, estimated = input_estimate
                 learned = ledger.calibration.write(connection, model, measured, estimated)
             cache_read = request_token_count(measured_usage.get("cache_read_tokens"))
-            probed = (
-                ledger.cache_retention.write(connection, cache_probe, cache_read)
-                if cache_probe is not None and new_status == "completed" and cache_read is not None
-                else None
-            )
+            probed = None
+            if (
+                not row["cache_probed"]
+                and cache_probe is not None
+                and new_status == "completed"
+                and cache_read is not None
+            ):
+                probed = ledger.cache_retention.write(connection, cache_probe, cache_read)
             if (
                 encoded != row["usage_json"]
                 or new_status != row["status"]
                 or outcome != stored
                 or learned is not None
+                or probed is not None
             ):
                 connection.execute(
                     "UPDATE usage_calls SET revision=?,status=?,usage_json=?,"
-                    "duration_ms=?,failure_class=?,http_status=?,input_calibrated=? WHERE id=?",
+                    "duration_ms=?,failure_class=?,http_status=?,input_calibrated=?,"
+                    "cache_probed=? WHERE id=?",
                     (
                         _revision(connection),
                         new_status,
                         encoded,
                         *outcome,
                         int(learned is not None or row["input_calibrated"]),
+                        int(probed is not None or row["cache_probed"]),
                         call_id,
                     ),
                 )
