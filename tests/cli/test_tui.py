@@ -395,6 +395,9 @@ async def test_terminal_send_stream_navigation_and_detach() -> None:
         await pilot.press("down", "enter")
         await pilot.pause()
         assert app.conversation.session == "session-two"
+        # Reselecting the current Session must not add another stop on the way back.
+        await pilot.press("f2", "down", "enter")
+        await pilot.pause()
         await pilot.press("ctrl+b")
         await pilot.pause()
         assert app.conversation.session == "session-one"

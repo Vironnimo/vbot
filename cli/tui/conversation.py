@@ -175,7 +175,7 @@ class ConversationController:
 
     async def open(self, view: Conversation, *, remember: bool = True) -> None:
         self.save_view()
-        if remember and self.app.conversation is not None and self.app.conversation is not view:
+        if remember and self.app.conversation is not None and self.app.conversation.key != view.key:
             self.backstack.append(self.app.conversation)
             self.backstack = self.backstack[-100:]
         if self.stream:
