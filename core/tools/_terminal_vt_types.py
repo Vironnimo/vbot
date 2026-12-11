@@ -181,6 +181,8 @@ class ScreenObservation(NamedTuple):
     has_styles: bool = False
     ansi_prefix: str = ""
     cursor_ansi: str = ""
+    # Visible glyphs and their rendition, independent of layout during a resize.
+    content_key: int = 0
 
 
 class VisualColors(NamedTuple):
