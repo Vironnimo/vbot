@@ -100,6 +100,7 @@ class ChannelReplies:
         access: ChannelAccessPolicy,
         owner: str,
         telegram_origin_agent_matches: Callable[[RouteFacts], Awaitable[bool]],
+        current_config: Callable[[], ChannelConfig],
     ) -> None:
         self._config = config
         self._trigger_service = trigger_service
@@ -110,6 +111,7 @@ class ChannelReplies:
         self._access = access
         self._owner = owner
         self._telegram_origin_agent_matches = telegram_origin_agent_matches
+        self._current_config = current_config
         self._transport: ConversationTransport | None = None
         self._connected = False
         self._connection_changed = asyncio.Event()
@@ -260,8 +262,9 @@ class ChannelReplies:
         reply_origin: RouteFacts | None = None,
         origin_bot_id: int | None = None,
         after_admitted: Callable[[], Awaitable[None]] | None = None,
+        background: bool = False,
     ) -> None:
-        """Owe the Run's answer durably, wait for it, and send it once."""
+        """Owe the Run's answer durably. Background callers wait only for the Run."""
         reply_id = await self._owe_run_reply(
             run, reply_plan, pending, reply_origin=reply_origin, origin_bot_id=origin_bot_id
         )
@@ -275,7 +278,7 @@ class ChannelReplies:
                     exc_info=True,
                 )
         reply = await self._await_run_reply(run, reply_plan, reply_id=reply_id)
-        await self._deliver(
+        delivery = self._deliver(
             (reply_id,),
             reply_plan,
             reply,
@@ -284,15 +287,9 @@ class ChannelReplies:
             reply_origin=reply_origin,
         )
 
-    async def relay_background(self, run: Run, reply_plan: ReplyPlanFacts) -> None:
-        """Relay an admitted background Run with the normal Channel reply semantics.
-
-        Returns once the Run ended. Its answer is owed durably first, so it reaches
-        the chat once the Channel is connected, by this engine or its successor.
-        """
-        reply_id = await self._owe_run_reply(run, reply_plan, None)
-        reply = await self._await_run_reply(run, reply_plan, reply_id=reply_id)
-        if not self.spawn(self._deliver((reply_id,), reply_plan, reply, run_answer=True)):
+        if not background:
+            await delivery
+        elif not self.spawn(delivery):
             _LOGGER.debug(
                 "Channel engine ended before a background reply; its next engine sends it "
                 "(channel=%s run=%s)",
@@ -603,7 +600,15 @@ class ChannelReplies:
             run_answer=True,
             attempt=MAX_RETRIES if reply.retry_at else 0,
             recovery_bot_id=reply.recovery_bot_id,
-            reply_origin=reply.route if reply.recovery_bot_id is not None else None,
+            reply_origin=reply.route
+            if self._config.platform == "telegram"
+            and reply.route
+            and (
+                reply.recovery_bot_id is not None
+                or reply.route.agent_identity is not None
+                or reply.route.agent_id != self._config.agent_id
+            )
+            else None,
         )
 
     async def _resume_unanswered(self, replies: list[PendingReply]) -> None:
@@ -723,6 +728,32 @@ class ChannelReplies:
                 origin = recorded
             return origin if await self._telegram_origin_agent_matches(origin) else None
 
+    def _telegram_destination_allowed(
+        self, target: str, origin: RouteFacts | None, bot_id: int | None
+    ) -> bool:
+        if bot_id is not None and self.telegram_bot_id != bot_id:
+            return False
+        # A saved change can precede the old engine's shutdown. Recheck both
+        # configurations even if no bot was connected when the Run was owed.
+        try:
+            current = self._current_config()
+        except ChannelError:
+            return False
+        for config in (self._config, current):
+            if (
+                not config.enabled
+                or config.platform != "telegram"
+                or target not in config.allowed_chat_ids
+            ):
+                return False
+            if (
+                origin is not None
+                and origin.agent_id != config.agent_id
+                and target not in telegram_chats_for(config, origin.agent_id)
+            ):
+                return False
+        return True
+
     async def _deliver(
         self,
         reply_ids: tuple[str | None, ...],
@@ -780,15 +811,10 @@ class ChannelReplies:
                 if self._stopped:
                     return
                 continue
-            if recovery_bot_id is not None and (
-                getattr(transport, "bot_id", None) != recovery_bot_id
-                or reply_plan.platform_target not in self._config.allowed_chat_ids
-                or (
-                    reply_origin is not None
-                    and reply_origin.agent_id != self._config.agent_id
-                    and reply_plan.platform_target
-                    not in telegram_chats_for(self._config, reply_origin.agent_id)
-                )
+            if (
+                recovery_bot_id is not None or reply_origin is not None
+            ) and not self._telegram_destination_allowed(
+                reply_plan.platform_target, reply_origin, recovery_bot_id
             ):
                 for reply_id in claimed:
                     await self._update_pending(self._pending_replies.settle_reply, reply_id)
@@ -805,9 +831,15 @@ class ChannelReplies:
                 if buttons is not None:
                     send_kwargs["buttons"] = buttons
                 origin_recorder = getattr(transport, "record_reply_origin", None)
-                if origin_recorder is not None and reply_origin is not None:
+                if (
+                    origin_recorder is not None
+                    and reply_origin is not None
+                    and reply_origin.generation_id is not None
+                ):
                     send_kwargs["record_message"] = partial(
-                        origin_recorder, origin=reply_origin, bot_id=recovery_bot_id
+                        origin_recorder,
+                        origin=reply_origin,
+                        bot_id=recovery_bot_id or self.telegram_bot_id,
                     )
                 if claimed and run_answer:
                     with owed_reply_attempt():

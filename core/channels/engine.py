@@ -155,6 +155,7 @@ class ChannelConversationEngine:
         tool_catalog: Callable[[], Sequence[Any]] = tuple,
         telegram_agent_identity: Callable[[str], str | None] | None = None,
         current_engine: Callable[[], ChannelConversationEngine | None] | None = None,
+        current_config: Callable[[], ChannelConfig] | None = None,
     ) -> None:
         self._config = config
         # The Channel's engine at call time: a Run queued here can start after a
@@ -197,6 +198,7 @@ class ChannelConversationEngine:
             access=self._access,
             owner=self._owner,
             telegram_origin_agent_matches=self._routing.origin_agent_matches,
+            current_config=current_config or (lambda: config),
         )
 
         # One FIFO and worker per conversation while it has work; an idle
@@ -1282,9 +1284,17 @@ class ChannelConversationEngine:
 
     # -- Trigger / relay --------------------------------------------------------------
 
-    async def relay_run(self, run: Run, reply_plan: ReplyPlanFacts) -> None:
+    async def relay_run(
+        self, run: Run, reply_plan: ReplyPlanFacts, *, reply_origin: RouteFacts | None = None
+    ) -> None:
         """Relay a background Run through the durable Channel reply lifecycle."""
-        await self._replies.relay_background(run, reply_plan)
+        await self._replies.relay(
+            run,
+            reply_plan,
+            background=True,
+            reply_origin=reply_origin,
+            origin_bot_id=self._replies.telegram_bot_id if reply_origin else None,
+        )
 
     # -- Owed replies -----------------------------------------------------------------
 

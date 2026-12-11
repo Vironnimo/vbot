@@ -959,6 +959,7 @@ class ChannelService:
                 self._telegram_agent_identity if config.platform == "telegram" else None
             ),
             current_engine=partial(self._current_engine, config.id),
+            current_config=partial(self._storage.cached, config.id),
         )
 
     def _current_engine(self, channel_id: str) -> ChannelConversationEngine | None:

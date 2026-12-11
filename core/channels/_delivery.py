@@ -161,6 +161,22 @@ def _telegram_adapter(
     return adapter
 
 
+async def _telegram_origin(service: ChannelService, origin: RouteFacts) -> RouteFacts:
+    address = SessionAddress(
+        project_id=None, agent_id=origin.agent_id, session_id=origin.session_id
+    )
+    try:
+        session, _ = await service._chat_sessions.get_input_target_async(
+            address, expected_generation_id=origin.generation_id
+        )
+    except ChatSessionError as error:
+        raise ChannelConfigError("This Session ended. No Telegram action was taken.") from error
+    stamp = await service._state.run_async(
+        service._agent_store.capture_creation_identity, origin.agent_id
+    )
+    return replace(origin, generation_id=session.generation_id, agent_identity=stamp)
+
+
 async def telegram_action(
     service: ChannelService,
     channel_id: str,
@@ -187,16 +203,8 @@ async def telegram_action(
         raise ChannelConfigError("Telegram requires an Identity Agent Session.")
     if origin.agent_id != agent_id:
         raise ChannelConfigError("The Telegram sender does not match this Session.")
-    address = SessionAddress(project_id=None, agent_id=agent_id, session_id=origin.session_id)
-    try:
-        session, _ = await service._chat_sessions.get_input_target_async(
-            address, expected_generation_id=origin.generation_id
-        )
-    except ChatSessionError as error:
-        raise ChannelConfigError("This Session ended. No Telegram action was taken.") from error
+    origin = await _telegram_origin(service, origin)
     state = service._state
-    stamp = await state.run_async(service._agent_store.capture_creation_identity, agent_id)
-    origin = replace(origin, generation_id=session.generation_id, agent_identity=stamp)
     if action.action in ("edit", "delete"):
         if action.message_id is None:
             raise ChannelConfigError("Use the message_id returned by telegram.")
@@ -207,7 +215,7 @@ async def telegram_action(
         if (
             author is not None
             and author.agent_id == agent_id
-            and author.agent_identity == stamp
+            and author.agent_identity == origin.agent_identity
             and author.generation_id
         ):
             sessions = service._chat_sessions
@@ -477,7 +485,14 @@ async def _relay(
             reply_plan = replace(reply_plan, platform_target=route)
         elif reply_plan.platform_target == bound_whatsapp_target("self"):
             reply_plan = replace(reply_plan, platform_target="self")
-    await engine.relay_run(run, reply_plan)
+    origin = None
+    if saved.platform == "telegram" and saved.agent_id != run.agent_id:
+        origin = await _telegram_origin(
+            service, RouteFacts(run.agent_id, run.session_id, run.expected_session_generation_id)
+        )
+        if service._connections.active_engine(channel_id) is not engine:
+            raise ChannelConfigError("The Telegram Channel changed during relay admission.")
+    await engine.relay_run(run, reply_plan, reply_origin=origin)
 
 
 def _whatsapp_route(adapter: ChannelAdapter) -> str:
