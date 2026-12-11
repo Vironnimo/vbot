@@ -380,6 +380,7 @@ def _run_desktop(
         identities=identities,
         authorization=access,
         factories=native_extensions.factories,
+        voice=voice,
         extension_catalog=native_extensions,
         reload_extensions=reload_native_extensions,
         publish=publish_sharing,

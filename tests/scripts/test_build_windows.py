@@ -213,6 +213,8 @@ def test_only_the_root_bootstraps_are_compiled_as_stable_hosts(
                 "resources/extensions/computer_use/desktop.py",
                 "resources/extensions/terminal/extension.json",
                 "resources/extensions/terminal/desktop.py",
+                "resources/extensions/wakeword/extension.json",
+                "resources/extensions/wakeword/desktop.py",
             ),
             (
                 "server",

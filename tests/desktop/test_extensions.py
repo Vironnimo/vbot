@@ -314,6 +314,7 @@ def test_only_shipped_native_packages_keep_legacy_capability_ids(tmp_path: Path)
     shipped = load_desktop_extensions([bundled])
     assert {"terminal", "computer_use"} <= shipped.capabilities.keys()
     assert shipped.capabilities["terminal"].source == "builtin:terminal"
+    assert shipped.capabilities["extension:wakeword:routing"].source == "builtin:wakeword"
     local = load_desktop_extensions([tmp_path, bundled])
     assert "terminal" not in local.capabilities
     assert "extension:terminal:terminal" in local.capabilities

@@ -1,0 +1,14 @@
+{
+  "name": "Wakeword routing",
+  "version": "1.0.0",
+  "description": "Share the Desktop's wakeword command destinations with the connected server.",
+  "api_version": 31,
+  "desktop": { "entry": "desktop.py", "api_version": 2 },
+  "documentation": [
+    {
+      "path": "docs/usage.md",
+      "title": "Wakeword routing",
+      "description": "Choose the Desktop, Agent and Session for wakeword commands, by default or per wake phrase."
+    }
+  ]
+}

@@ -46,6 +46,7 @@ from cli._parser_lifecycle import (
     _add_server_parsers,
     _add_uninstall_parser,
     _add_update_parsers,
+    _add_wakeword_parsers,
 )
 from cli._parser_operations import (
     _add_config_parsers,
@@ -198,6 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="area", required=True, title="areas", metavar="<area>")
     _add_server_parsers(subparsers)
     _add_desktop_parsers(subparsers)
+    _add_wakeword_parsers(subparsers)
     _add_home_parser(subparsers)
     _add_update_parsers(subparsers)
     _add_application_parsers(subparsers)
@@ -404,6 +406,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         )
     if getattr(args, "area", None) == "chat":
         _check_chat_arguments(parser, args)
+    if args.area == "wakeword" and args.command == "set":
+        if args.reset and (args.agent is not None or args.session is not None):
+            parser.error("--reset cannot be combined with --agent or --session")
+        if not args.reset and args.agent is None and args.session is None:
+            parser.error("wakeword set needs --session, --agent or --reset")
     if args.area == "session" and args.command == "search":
         if args.limit is not None and not 1 <= args.limit <= 200:
             parser.error("session search --limit must be between 1 and 200")

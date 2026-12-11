@@ -39,6 +39,7 @@ from desktop.wakeword.detection import DETECTION_CHUNK_SAMPLES
 from desktop.wakeword.engine import WakewordModelCatalog, WakewordModelError
 from desktop.wakeword.listener import VoiceRuntime
 from desktop.wakeword.server_client import VoiceServerClient
+from desktop.wakeword.sharing import WakewordRouting
 from tests.desktop.speech.speech_test_support import (
     FakeEchoStage,
     FakeInputStream,
@@ -677,13 +678,69 @@ def test_a_failing_command_keeps_listening(voice_rig: Callable[..., Rig]) -> Non
     assert rig.state() == ("listening", None)
 
 
+@pytest.mark.asyncio
+async def test_shared_routing_is_scoped_to_command_phrases_and_the_granting_origin(
+    voice_rig: Callable[..., Rig],
+) -> None:
+    rig = voice_rig(settings={"enabled": False})
+    rig.voice.update_config({"phrase_actions": {OKAY: {"type": "live_voice", "mode": "toggle"}}})
+    routing = WakewordRouting(lambda *_: None)
+    routing.bind(rig.voice, SERVER)
+    original = await routing.execute("show", {})
+    assert "active_microphone" not in original and "recording" not in original
+    change = {"phrase": HEY, "agent_id": "main", "session_id": "fixed", "session_behavior": "fixed"}
+    try:
+        for invalid in (
+            {"active_model_ids": [HEY]},
+            {"enabled": True},
+            {"server_url": "http://other"},
+            {"phrase": OKAY, "reset": True},
+            {"phrase": "missing", "agent_id": "main"},
+        ):
+            with pytest.raises(VoiceConfigError):
+                await routing.execute("set", invalid)
+        assert await routing.execute("show", {}) == original
+        assert (await routing.execute("set", change))["changed"]
+        assert not (await routing.execute("set", change))["changed"]
+        rig.voice.set_server_url("http://other:9000")
+        for operation, params in (("show", {}), ("set", change)):
+            with pytest.raises(VoiceConfigError):
+                await routing.execute(operation, params)
+        assert rig.voice.status()["default_agent_id"] is None
+        rig.voice.set_server_url(SERVER)
+        result = await routing.execute("set", {"session_behavior": "new"})
+        assert result["state"] == "off"
+        live, command = result["phrases"]
+        assert live == original["phrases"][0]
+        assert command["effective"]["session_id"] == "fixed"
+        restored = await routing.execute("set", {"phrase": HEY, "reset": True})
+        assert restored["phrases"][1]["effective"]["session_behavior"] == "new"
+        separate = await routing.execute("set", {"phrase": HEY, "agent_id": "other"})
+        fixed = {"agent_id": "main", "session_id": "fixed", "session_behavior": "fixed"}
+        with pytest.raises(VoiceConfigError, match="another Agent"):
+            await routing.execute("set", fixed)
+        assert await routing.execute("show", {}) == {
+            k: v for k, v in separate.items() if k != "changed"
+        }
+        await routing.execute("set", {"phrase": HEY, "session_behavior": "active"})
+        result = await routing.execute("set", fixed)
+        assert result["default_session_id"] == "fixed"
+        assert result["phrases"][1]["effective"]["agent_id"] == "other"
+        assert result["phrases"][1]["effective"]["session_behavior"] == "active"
+    finally:
+        await routing.close()
+
+
 def test_a_fixed_session_receives_commands_and_a_missing_one_blocks_them(
     voice_rig: Callable[..., Rig],
 ) -> None:
     server = FakeVoiceServer(sessions={("main", "s-pinned")})
-    profile = {"target_agent_id": "main", "session_behavior": "fixed", "session_id": "s-pinned"}
-    rig = voice_rig(server=server, settings={"server_profiles": {SERVER: profile}})
+    rig = voice_rig(server=server)
     rig.wait_ready()
+    rig.voice.shared_routing(
+        SERVER, {"agent_id": "main", "session_behavior": "fixed", "session_id": "s-pinned"}
+    )
+    rig.wait_ready(checks=2)
 
     status = rig.voice.status()
     rig.say_command()
@@ -703,7 +760,7 @@ def test_a_fixed_session_receives_commands_and_a_missing_one_blocks_them(
         server.sessions.clear()
     rig.say_command()
     failed = rig.sink.wait_for_event("command_failed")
-    rig.wait_ready(checks=2)
+    rig.wait_ready(checks=3)
 
     assert failed["error_code"] == "fixed_session_unavailable"
     assert len(rig.server.sent) == 1

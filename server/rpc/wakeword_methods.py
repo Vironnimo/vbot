@@ -21,6 +21,7 @@ from server.rpc.validation import (
     _required_agent_address,
     _required_string,
 )
+from server.rpc.wakeword_routing import wakeword_routing
 
 _LOGGER = get_logger("server.rpc.wakeword")
 
@@ -78,4 +79,7 @@ async def _wakeword_command(state: Any, params: dict[str, Any]) -> dict[str, Any
 
 
 def method_handlers() -> dict[str, RpcMethodHandler]:
-    return {"voice.wakeword_command": _wakeword_command}
+    return {
+        "voice.wakeword_command": _wakeword_command,
+        "voice.wakeword_routing": wakeword_routing,
+    }

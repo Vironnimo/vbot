@@ -315,13 +315,14 @@ def load_desktop_extensions(
 def _source_identity(root: Path) -> tuple[str, str, bool]:
     resolved = root.resolve()
     builtin_root = Path(__file__).resolve().parent.parent / "resources" / "extensions"
-    legacy = (
-        root.name in {"terminal", "computer_use"}
+    bundled = (
+        root.name in {"terminal", "computer_use", "wakeword"}
         and resolved == (builtin_root / root.name).resolve()
     )
+    legacy = bundled and root.name in {"terminal", "computer_use"}
     source = (
         f"builtin:{root.name}"
-        if legacy
+        if bundled
         else hashlib.sha256(os.path.normcase(str(resolved)).encode()).hexdigest()
     )
     return source, _package_revision(resolved), legacy

@@ -60,6 +60,7 @@ Read when the task matches.
 - `vbot agent-secrets` -> `cli/agent-secrets.md`
 - `vbot approvals` -> `permissions/approvals.md`
 - `vbot chat`, its Run following or its output -> `cli/chat.md`
+- `vbot wakeword` and Desktop routing grants -> `desktop/voice.md`
 - `vbot archive` or what deleting commands (`agent delete`, `project rm`, `session delete`) print -> `cli/archive-commands.md`
 - the `agent`, `permission-profiles`, `project`, `session`, `automation`, `memory`, `skill` or `librarian` commands -> `cli/agent-commands.md`
 - the `provider`, `model`, `task-model`, `channel`, `extensions` (including management operations), `prompt`, `log`, `config`, `doctor`, `tool`, `debug`, `activity`, `recall`, `performance` or `statistics` commands -> `cli/system-commands.md`

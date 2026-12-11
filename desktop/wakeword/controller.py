@@ -36,6 +36,7 @@ from desktop.wakeword.config import (
     CommandAction,
     LiveVoiceAction,
     VoiceConfig,
+    VoiceConfigError,
     apply_voice_changes,
     config_status,
     forget_model,
@@ -52,6 +53,7 @@ from desktop.wakeword.server_client import (
     ERROR_FIXED_SESSION_UNAVAILABLE,
     ERROR_TARGET_AGENT_UNAVAILABLE,
 )
+from desktop.wakeword.sharing import routing_changes, routing_status
 
 if TYPE_CHECKING:
     from desktop.speech.capture import CaptureStatus
@@ -287,21 +289,33 @@ class VoiceController:
     def update_config(self, changes: object) -> dict[str, Any]:
         """Validate, persist and apply one partial config change; returns the status."""
         with self._mutation_lock:
-            known_models = self._refresh_labels()
-            with self._lock:
-                server_url = self._server_url
-            section = desktop_settings.update_section(
-                desktop_settings.WAKEWORD_KEY,
-                lambda raw: apply_voice_changes(
-                    raw,
-                    changes,
-                    server_url=server_url,
-                    known_model_ids=known_models.__contains__,
-                ),
-                self._settings_path,
-            )
-            self._apply_config(self._parse_config(section))
+            self._update_config_locked(changes)
         return self.status()
+
+    def shared_routing(self, origin: str, update: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Check the granting server under the same lock as a server switch and save."""
+        with self._mutation_lock:
+            if self._closed or not origin or self._destination.origin != origin:
+                raise VoiceConfigError("Desktop Voice is no longer connected to this server.")
+            if update is None:
+                return routing_status(self.status())
+            previous = self._config.profile_for(self._server_url)
+            self._update_config_locked(routing_changes(self._config, self._server_url, update))
+            return {
+                **routing_status(self.status()),
+                "changed": previous != self._config.profile_for(self._server_url),
+            }
+
+    def _update_config_locked(self, changes: object) -> None:
+        known_models = self._refresh_labels()
+        section = desktop_settings.update_section(
+            desktop_settings.WAKEWORD_KEY,
+            lambda raw: apply_voice_changes(
+                raw, changes, server_url=self._server_url, known_model_ids=known_models.__contains__
+            ),
+            self._settings_path,
+        )
+        self._apply_config(self._parse_config(section))
 
     def retry(self) -> dict[str, Any]:
         """Rebuild the listener from the stored config; returns the status.

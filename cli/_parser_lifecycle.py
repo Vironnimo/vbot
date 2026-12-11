@@ -51,6 +51,62 @@ def _add_desktop_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     )
 
 
+def _add_wakeword_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    area = subparsers.add_parser(
+        "wakeword", help=AREA_HELP["wakeword"], description=AREA_HELP["wakeword"]
+    )
+    commands = area.add_subparsers(dest="command", required=True)
+    _add_command_parser(
+        commands,
+        "list",
+        "List Desktops, their Wakeword routing grants and availability",
+        example="wakeword list",
+    )
+    show = _add_command_parser(
+        commands,
+        "show",
+        "Show the Desktop's default and effective destinations per wake phrase",
+        example="wakeword show",
+    )
+    change = _add_command_parser(
+        commands,
+        "set",
+        "Save and show wakeword destinations for this server without enabling Voice",
+        example="wakeword set --session this",
+    )
+    for parser in (show, change):
+        parser.add_argument(
+            "--computer",
+            metavar="<id>",
+            help="Desktop id from wakeword list. Omit for a single shared, allowed Desktop.",
+        )
+    change.add_argument(
+        "--phrase",
+        metavar="<model-id>",
+        help="Command phrase id from wakeword show. Omit to edit the default, keeping overrides.",
+    )
+    change.add_argument(
+        "--session",
+        metavar="<this|active|new|session-id>",
+        help=(
+            "this fixes the calling Run's Session and Agent. An exact Session id also fixes its "
+            "owner. active follows the Agent's current Session. new starts a Session per command. "
+            "Omit to keep the Session rule when changing the Agent."
+        ),
+    )
+    change.add_argument(
+        "--agent",
+        metavar="<id>",
+        help="Identity Agent id. Omit to keep the Agent or use the fixed Session's owner.",
+    )
+    change.add_argument(
+        "--reset",
+        action="store_true",
+        help="Remove a phrase override, or clear the default Agent and restore active. "
+        "Omit to set a destination.",
+    )
+
+
 def _add_home_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     home_parser = subparsers.add_parser(
         "home",

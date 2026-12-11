@@ -171,7 +171,22 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
             "A resource with this identifier already exists. Inspect it before "
             "choosing another id or updating the existing resource."
         )
-    if area == "config" and args.command in {"get", "describe"} and code == "invalid_request":
+    if area == "wakeword" and code == "session_not_found":
+        inspection = ["session", "list", *(["--agent", args.agent] if args.agent else [])]
+    elif area == "wakeword" and code == "agent_not_found":
+        explanation = "Choose an Identity Agent from the Agent list."
+        inspection = ["agent", "list"]
+    elif area == "wakeword" and code in {
+        "computer_not_found",
+        "computer_ambiguous",
+        "computer_not_allowed",
+        "computer_offline",
+        "computer_capability_unavailable",
+        "computer_capability_not_shared",
+    }:
+        explanation = ""
+        inspection = ["wakeword", "list"]
+    elif area == "config" and args.command in {"get", "describe"} and code == "invalid_request":
         # A rejected path also fails describe; discover valid paths without that filter.
         inspection = ["config", "list"]
     elif code in {"project_not_found", "project_already_exists", "project_in_use", "project_busy"}:
@@ -325,6 +340,8 @@ def _purge_command(data: Mapping[str, Any], target: tuple[str, ...]) -> str | No
 
 def _inspection(args: argparse.Namespace) -> list[str] | None:
     area = args.area
+    if area == "wakeword" and args.command == "set":
+        return ["wakeword", "show", *(["--computer", args.computer] if args.computer else [])]
     if area == "channel" and args.command == "whatsapp-account":
         return ["channel", "whatsapp", "status", args.id]
     if area == "chat":

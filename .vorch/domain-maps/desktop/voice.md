@@ -75,6 +75,14 @@ Other threads: `vbot-voice-start` / `vbot-voice-stop` (transitions), `vbot-voice
 - Retired keys `microphone` and `echo_cancellation`: the named migration `migrate_wakeword_microphone` (`desktop/speech/microphone.py`, run when `MicrophoneService` is built, before Voice reads its config) moves them into an empty `microphone` section and removes them; an existing `microphone` section wins. As change keys they reject with `voice_config_invalid`.
 - Deleting an imported model runs `forget_model`: its personal-list entry, sensitivity and action in every profile are removed; `active_model_ids` is untouched (an active model cannot be deleted).
 
+## Shared wakeword routing
+
+`vbot wakeword list|show|set` (`cli/wakeword_management.py`) uses the Accessor RPC `voice.wakeword_routing` (`server/rpc/wakeword_routing.py`). The server lists registered Desktops and their connection, sharing and Session access. Each read or change targets one Computer and its current incarnation. An explicit `--computer` takes the exact id. Implicit choice requires a single eligible Desktop, including last known shares of offline Desktops. Agent calls carry the Run's Session address and require the Computer in that Session's allowed set. The Desktop must also share Wakeword routing with this server (`desktop/computer-sharing.md`).
+
+The server checks Identity Agents and resolves persistent fixed Sessions with their owner. `--session this` fixes the calling Session even if the Agent has since switched Sessions. `active` and `new` keep their normal command-time semantics. `--phrase` selects a command model id from `show`. A reset removes that override or, without a phrase, clears the default Agent and restores active. A default edit that would pair a phrase with another Agent's fixed Session fails before saving.
+
+`desktop/wakeword/sharing.py` projects only Voice state, error code and selected phrases with stored and effective routes. It accepts sparse destination edits, excluding Live voice actions, listening and acoustic settings. `VoiceController.shared_routing` checks the granting origin and merges changes under the same mutation lock and persistence path as the bridge. A server switch fences stale reads and writes. Tests cover CLI output and recovery (`tests/cli/test_wakeword_management.py`), server selection and access (`tests/server/rpc/test_wakeword_methods.py`) and live controller behavior (`tests/desktop/wakeword/test_controller.py`).
+
 ## Bridge methods
 
 `desktop/bridge.py` delegates every Voice method to `VoiceController`; the error contract is in `desktop/bridge.md` -> Error contract. The WebUI enables Voice only for `voiceApi === 4` (4: selected phrases, catalog installation, and empty active lists; 3 moved microphone settings to the shared microphone methods).

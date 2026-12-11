@@ -140,6 +140,7 @@ AREA_HELP = {
     "external": "Read external Sessions and Memories or import them into vBot",
     "server": "Start, stop, restart, and inspect the local server",
     "desktop": "Open the desktop window pointed at a local or remote server",
+    "wakeword": "Inspect or change the Agent and Session for a Desktop's wakeword commands",
     "home": "Show the application and data directories",
     "update": "Update this installation, inspect or resume updates, and activate prepared versions",
     "rollback": "Return to the previous installation, keeping current data",
