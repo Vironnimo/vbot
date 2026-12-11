@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from core.agents import Agent, AgentError, AgentNotFoundError, default_workspace_dir
 from core.archive._operations import (
     SESSION_SECRETS_PENDING,
+    cleanup_agent,
     cleanup_currents,
     cleanup_session_secrets,
     holds_agent_id_grants,
@@ -209,14 +210,21 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
             raise ArchiveNotRestorableError(
                 entry_id, (RestoreProblem(error.code, str(error)),)
             ) from error
-        if entry.kind in (ARCHIVE_KIND_AGENT, ARCHIVE_KIND_PROJECT):
-            restore_plan["follow_up_versions"] = _association_versions(
-                services, entry, before_move=True
-            )
-        ledger.begin_restore(entry.entry_id, restore_plan)
+        entry = ledger.begin_restore(entry.entry_id, restore_plan)
         try:
-            if entry.cleanup_pending and entry.kind != ARCHIVE_KIND_AGENT:
-                cleanup_currents(services, entry)
+            if entry.cleanup_pending:
+                if entry.kind == ARCHIVE_KIND_AGENT:
+                    cleanup_agent(services, entry)
+                    entry = _require_entry(services, entry_id)
+                else:
+                    cleanup_currents(services, entry)
+            if entry.kind in (ARCHIVE_KIND_AGENT, ARCHIVE_KIND_PROJECT):
+                # Cleanup can record grants and repair their holders' or rooted
+                # Agents' current pointers. Capture revisions after those writes.
+                restore_plan["follow_up_versions"] = _association_versions(
+                    services, entry, before_move=True
+                )
+                ledger.update_facts(entry.entry_key, {"restore_plan": restore_plan})
             addresses = _move_and_commit(services, plan, target, renamed)
         except ArchiveAddressTakenError as error:
             _abort(services, plan)
