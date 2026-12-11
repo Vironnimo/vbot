@@ -479,7 +479,11 @@ class TestOccurrences:
 
     @pytest.mark.parametrize(
         ("start", "key"),
-        [("2030-01-07T09:00", "2030-01-14T09:00:00"), ("2026-03-22T02:30", "2026-03-29T02:30:00")],
+        [
+            ("2030-01-07T09:00", "2030-01-14T09:00:00"),
+            ("2026-03-22T02:30", "2026-03-29T02:30:00"),
+            ("2026-03-22T01:30", "2026-03-29T01:30:00"),
+        ],
     )
     def test_changing_an_occurrence_back_drops_its_change(
         self, service: CalendarService, start: str, key: str
@@ -487,7 +491,10 @@ class TestOccurrences:
         event = service.create_event(title="Standup", start=start, rrule="FREQ=WEEKLY")
         second = occurrence_id(event.id, key)
         original = service.get_occurrence(second)
-        asyncio.run(service.update_occurrence(second, title="Other", start="2030-01-14T10:00"))
+        moved = asyncio.run(
+            service.update_occurrence(second, title="Other", start="2030-01-14T10:00")
+        )
+        assert moved.end == "2030-01-14T11:00:00"
 
         asyncio.run(
             service.update_occurrence(second, title="Standup", start=original.start_utc.isoformat())
@@ -786,6 +793,20 @@ def test_extreme_windows_remain_readable_with_a_repeating_event(service: Calenda
     with pytest.raises(CalendarEventNotFoundError):
         service.get_occurrence(occurrence_id(event.id, "9999-12-31T23:00:00"))
 
+    # dateutil must consider the Saturday in year 10000 to select the Friday before it.
+    service.create_event(
+        title="Saturdays", start="2026-01-03T10:00", timezone="UTC", rrule="FREQ=WEEKLY;WKST=MO"
+    )
+    service.create_event(
+        title="Final Friday",
+        start="2026-01-02T10:00",
+        timezone="UTC",
+        rrule="FREQ=WEEKLY;WKST=MO;BYDAY=FR,SA;BYSETPOS=-2,-1;UNTIL=99991231T100000Z",
+    )
+    assert [
+        item.start for item in service.occurrences_in_window(late - timedelta(days=1), late)
+    ] == ["9999-12-31T10:00:00"]
+
 
 def _events_path(root: Path) -> Path:
     return root / "calendar" / "events.json"
@@ -950,10 +971,15 @@ class TestPersistence:
         raw = json.loads(_events_path(tmp_path).read_text(encoding="utf-8"))
         raw["future_setting"] = "kept"
         raw["events"][0]["color"] = "blue"
+        raw["events"][0]["rrule"] = "rrule:freq=weekly; byday=mo"
         _events_path(tmp_path).write_text(json.dumps(raw), encoding="utf-8")
 
         reloaded = CalendarService(tmp_path, tz="Europe/Berlin")
         assert reloaded.get_event(event.id) == service.get_event(event.id)
+        assert [item.title for item in _window(reloaded, "2026-09-01", "2026-09-14")] == [
+            "Demo",
+            "Standup",
+        ]
         asyncio.run(reloaded.update_event(event.id, title="Weekly standup"))
 
         rewritten = json.loads(_events_path(tmp_path).read_text(encoding="utf-8"))

@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 import re
 from calendar import firstweekday, monthrange
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from functools import lru_cache
 from typing import TYPE_CHECKING, cast
@@ -59,7 +59,8 @@ _CALENDAR_SELECTORS = {
     "BYWEEKNO": (53, True),
 }
 _UNTIL = re.compile(r"(\d{8})(?:T(\d{6})(Z?))?")
-_WEEKDAY = r"(?:MO|TU|WE|TH|FR|SA|SU)"
+_WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+_WEEKDAY = "(?:" + "|".join(_WEEKDAYS) + ")"
 _ORDINAL_WEEKDAY = re.compile(rf"([+-]?[0-9]+){_WEEKDAY}|{_WEEKDAY}\(([+-]?[0-9]+)\)")
 _PREFIX = "RRULE:"
 _END_OF_DAY = time(23, 59, 59)
@@ -110,13 +111,23 @@ def normalize_rrule(
         raise CalendarValidationError(f"rrule must not exceed {MAX_RRULE_LENGTH} characters")
     parts = _rule_parts(text)
     _check_parts(parts, all_day=zone is None)
-    if new_rule and "BYDAY" in parts:
+    if "BYDAY" in parts:
         for item in parts["BYDAY"].split(","):
             ordinal = _weekday_ordinal(item)
-            if ordinal is not None and (
-                not 1 <= abs(ordinal) <= 53
-                or parts["FREQ"] not in {"MONTHLY", "YEARLY"}
-                or "BYWEEKNO" in parts
+            # dateutil accepts malformed parentheses and can index past the year
+            # when a disguised ordinal bypasses the bounds in _build.
+            if ordinal is None and item not in _WEEKDAYS:
+                raise CalendarValidationError(
+                    f"rrule is not valid: invalid 'BYDAY': {parts['BYDAY']}"
+                )
+            if (
+                new_rule
+                and ordinal is not None
+                and (
+                    not 1 <= abs(ordinal) <= 53
+                    or parts["FREQ"] not in {"MONTHLY", "YEARLY"}
+                    or "BYWEEKNO" in parts
+                )
             ):
                 raise CalendarValidationError(
                     "A numbered BYDAY needs an ordinal from 1 to 53 (positive or negative) "
@@ -146,6 +157,33 @@ def build_rule(
     parts = _rule_parts(rule_text)
     cursor = _seek_start(parts, start, lower)
     return _build(parts, start, zone, anchor_utc, cursor=cursor)
+
+
+def iter_rule_keys(
+    rule_text: str,
+    start: datetime,
+    zone: tzinfo | None,
+    anchor_utc: str | None,
+    lower: datetime,
+) -> Iterator[datetime]:
+    """Expand from the lower bound, recovering dateutil's last incomplete week."""
+    rule = build_rule(rule_text, start, zone, anchor_utc, lower=lower)
+    try:
+        yield from rule.xafter(lower, inc=True)
+    except ValueError as error:
+        parts = _rule_parts(rule_text)
+        if parts["FREQ"] != "WEEKLY" or str(error) != "year must be in 1..9999, not 10000":
+            raise
+        # Without BYSETPOS dateutil already emitted all representable days.
+        # With it the whole last week is built before any day is emitted.
+        if "BYSETPOS" not in parts:
+            return
+        week_start = _WEEKDAYS.index(parts["WKST"]) if "WKST" in parts else firstweekday()
+        last = datetime.combine(date.max, time.min)
+        lower = max(lower, last - timedelta(days=(last.weekday() - week_start) % 7))
+        cursor = _seek_start(parts, start, lower)
+        safe = _build(parts, start, zone, anchor_utc, cursor=cursor, year_shift=_CYCLE_YEARS)
+        yield from safe.xafter(lower, inc=True)
 
 
 def _seek_start(parts: dict[str, str], start: datetime, lower: datetime | None) -> datetime:
@@ -273,6 +311,7 @@ def _build(
     anchor_utc: str | None = None,
     *,
     cursor: datetime | None = None,
+    year_shift: int = 0,
 ) -> rrulebase:
     if "BYDAY" in parts and parts["FREQ"] in {"MONTHLY", "YEARLY"}:
         # dateutil can index beyond the year for a weekday ordinal larger
@@ -285,7 +324,7 @@ def _build(
         ]
         if not weekdays:
             raise CalendarValidationError("rrule produces no occurrence")
-        plain = {day for day in weekdays if re.fullmatch(_WEEKDAY, day)}
+        plain = set(weekdays).intersection(_WEEKDAYS)
         if plain and any(_weekday_ordinal(day) is not None for day in weekdays):
             # dateutil intersects its plain and numbered weekday masks. Give
             # it one numbered mask so BYDAY is a union, before BYSETPOS/COUNT.
@@ -307,26 +346,30 @@ def _build(
     )
     if "WKST" not in parts:
         # dateutil takes its default week start from Python's current calendar.
-        expanded += ";WKST=" + ("MO", "TU", "WE", "TH", "FR", "SA", "SU")[firstweekday()]
+        expanded += ";WKST=" + _WEEKDAYS[firstweekday()]
+    dtstart = cursor or start
+    # Leave room for dateutil to finish the last week before we restore
+    # local dates and apply any timezone-dependent bounds.
+    if year_shift:
+        dtstart = dtstart.replace(year=dtstart.year - year_shift)
     try:
         from dateutil.rrule import rrulestr
 
-        rule = _stored_rule(rrulestr, f"{_PREFIX}{expanded}", cursor or start)
+        rule = _stored_rule(rrulestr, f"{_PREFIX}{expanded}", dtstart)
     except ImportError as error:
         raise CalendarStorageError("Repeating calendar events require python-dateutil") from error
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, OverflowError) as error:
         raise CalendarValidationError(f"rrule is not valid: {error}") from error
     until = parts.get("UNTIL")
     limit = None if until is None else _until(until, zone)
     if limit is not None and limit.tzinfo is None:
-        rule = rule.replace(until=limit)
+        rule = rule.replace(until=limit.replace(year=limit.year - year_shift))
         limit = None
-    if limit is not None or bound_start:
-        assert zone is not None
+    if limit is not None or bound_start or year_shift:
         count = int(parts["COUNT"]) if bound_start and "COUNT" in parts else None
         from core.calendar._instant_rule import InstantRule
 
-        return InstantRule(rule, start, anchor, limit, zone, count)
+        return InstantRule(rule, start, anchor, limit, zone or UTC, count, year_shift=year_shift)
     return rule
 
 
@@ -397,6 +440,7 @@ __all__ = [
     "MAX_RRULE_INTERVAL",
     "RRULE_FREQUENCIES",
     "build_rule",
+    "iter_rule_keys",
     "normalize_rrule",
     "parse_date_string",
     "resolve_local_span",

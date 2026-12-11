@@ -454,7 +454,7 @@ def _is_date_text(value: str) -> bool:
 
 
 def _check_event(event: CalendarEvent) -> None:
-    """Refuse an event record whose fields contradict each other or the limits."""
+    """Validate an event record and keep its rule in the form used for expansion."""
     _required_text(event.title, "title", MAX_TITLE_LENGTH)
     _optional_text(event.description, "description", MAX_DESCRIPTION_LENGTH)
     _optional_text(event.location, "location", MAX_LOCATION_LENGTH)
@@ -475,8 +475,10 @@ def _check_event(event: CalendarEvent) -> None:
                 "only a repeating event has removed or changed occurrences"
             )
         return
-    if normalize_rrule(event.rrule, start=start, zone=zone, anchor_utc=event.start_utc) is None:
+    rule = normalize_rrule(event.rrule, start=start, zone=zone, anchor_utc=event.start_utc)
+    if rule is None:
         raise CalendarValidationError("rrule must not be empty")
+    event.rrule = rule
     if len(event.exdates) > MAX_EXDATES_PER_EVENT:
         raise CalendarValidationError(
             f"events allow at most {MAX_EXDATES_PER_EVENT} removed occurrences"
