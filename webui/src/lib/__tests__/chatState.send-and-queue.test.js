@@ -306,6 +306,19 @@ describe('send and edit admission', () => {
     expect(listQueue).toHaveBeenCalledTimes(1);
     expect(runStream.subscribeToRun).not.toHaveBeenCalled();
     expect(session.status).not.toBe('running');
+
+    startChatRun.mockResolvedValueOnce({
+      accepted: true,
+      input_state: 'unavailable',
+      session_available: true,
+      session_id: 'one',
+    });
+    expect(await controller.sendMessage(session, 'Refused')).toEqual({
+      kind: 'failed',
+      error: expect.stringContaining(t('chat.inputUndeliverable')),
+    });
+    expect(loadChatHistory).toHaveBeenCalledTimes(1);
+    expect(startChatRun).toHaveBeenCalledTimes(2);
   });
 
   it.each(['existing', 'first'])(
@@ -927,7 +940,13 @@ describe('Queue', () => {
   });
 
   it('re-syncs only the exact Project Agent matching a scoped Queue invalidation', async () => {
+    const loadChatHistory = vi.fn().mockResolvedValue({
+      history_generation: 'gen',
+      incremental: true,
+      owned_input: { generation_id: 'gen', writable: false },
+    });
     const { chatState, controller, listQueue } = setupController({
+      operationOverrides: { loadChatHistory },
       isDisplayedSession: (agentId, sessionId) =>
         agentId === 'builder@project-one' && sessionId === 'session-one',
     });
@@ -948,8 +967,15 @@ describe('Queue', () => {
       sessionId: 'session-one',
     };
 
+    target.ownedInput = { generation_id: 'gen', writable: true };
+    target.historyGeneration = 'gen';
+    target.historyAfter = 'after';
     expect(controller.applyQueueInvalidation(scope)).toBe(true);
     expect(controller.applyQueueInvalidation(scope)).toBe(false);
+    await vi.waitFor(() => expect(target.ownedInput.writable).toBe(false));
+    expect(loadChatHistory).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ after: 'after' }),
+    );
     await vi.waitFor(() => expect(listQueue).toHaveBeenCalledOnce());
 
     expect(listQueue).toHaveBeenCalledWith(

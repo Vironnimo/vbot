@@ -1434,6 +1434,58 @@ describe('ChatView Sessions', () => {
     });
   });
 
+  it('keeps Open in Chat pinned across a replaced participant Session and separates the two drafts', async () => {
+    const target = {
+      agentId: 'owner',
+      sessionId: 'participant',
+      subAgent: false,
+    };
+    let generation = 'first';
+    const base = createChatRpcMock({
+      sessionMessages: {
+        participant: [message('an-answer', 'Participant reply')],
+      },
+    });
+    rpcMock.mockImplementation(async (method, params) => {
+      const result = await base(method, params);
+      return method === 'chat.timeline' &&
+        params.session_id === target.sessionId
+        ? {
+            ...result,
+            history_generation: generation,
+            owned_input: { generation_id: generation, writable: true },
+          }
+        : result;
+    });
+    const props = reactiveProps({
+      sharedAgents: [createAgent()],
+      sharedSelectedAgentId: 'alpha',
+      pendingSessionNavigation: { ...target, generationId: generation },
+    });
+    await chat.mountChat(props, { ready: 'Participant reply' });
+    setInputValue(composerInput(), 'Only in first Session');
+    flushSync();
+    generation = 'replacement';
+    props.pendingSessionNavigation = {
+      ...target,
+      generationId: 'first',
+      requestId: 2,
+    };
+    await waitForText(t('chat.sessionUnavailable'));
+    expect(composerInput()).toBeNull();
+    expect(document.body.textContent).not.toContain('Participant reply');
+    props.pendingSessionNavigation = { ...target, generationId: generation };
+    await waitForText('Participant reply');
+    expect(composerInput().value).toBe('');
+    sendComposerMessage('For this Session');
+    await waitForCondition(() => rpcCalls('chat.stream').length > 0);
+    expect(rpcCalls('chat.stream')[0]).toMatchObject({
+      agent_id: 'owner',
+      session_id: 'participant',
+      expected_generation_id: 'replacement',
+    });
+  });
+
   describe('Live call Session', () => {
     it.each([
       ['live-voice', 'live.agent.voice'],

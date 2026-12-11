@@ -6,6 +6,11 @@
     client,
     groupId,
     participantId,
+    writable = false,
+    generationId,
+    draftTarget,
+    draftKey,
+    onResolved = null,
     presentation = 'conversation',
     clipBelow = undefined,
     references = [],
@@ -19,10 +24,15 @@
   // Session. Only the slot identity and presentation drive the mount.
   const group = $derived(groupId);
   const participant = $derived(participantId);
+  const generation = $derived(generationId);
+  const target = $derived(draftTarget);
+  const key = $derived(draftKey);
+  const interactive = $derived(writable);
+  const mode = $derived(presentation);
   const openReference = $derived(onReference);
   $effect(() => {
     void attempt;
-    if (!element || !group || !participant) return;
+    if (!element || (!target && (!group || !participant))) return;
     error = '';
     const release = client.mountSession(
       element,
@@ -31,8 +41,21 @@
       (cause) => {
         error = cause.message;
       },
-      presentation,
-      ...(openReference ? [openReference] : []),
+      mode,
+      ...(interactive || generation
+        ? [
+            openReference,
+            {
+              writable: interactive,
+              generationId: generation,
+              draftTarget: target,
+              draftKey: key,
+              onResolved: (binding) => onResolved?.(binding),
+            },
+          ]
+        : openReference
+          ? [openReference]
+          : []),
     );
     binding = release;
     return () => {

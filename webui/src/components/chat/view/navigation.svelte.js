@@ -21,6 +21,7 @@ export function createChatViewNavigation(context) {
   );
 
   let viewingSubAgentSession = $state(false);
+  let viewingGenerationId = $state('');
 
   let subAgentLinkFollowRequest = $state(null);
 
@@ -62,7 +63,7 @@ export function createChatViewNavigation(context) {
         : navigation.draft === true && navigation.agentId
           ? `${navigation.agentId}::draft::${requestId}`
           : navigation.agentId && navigation.sessionId
-            ? `${navigation.agentId}::${navigation.sessionId}::${navigation.subAgent === true}::${requestId}`
+            ? `${navigation.agentId}::${navigation.sessionId}::${navigation.subAgent === true}::${navigation.generationId || ''}::${requestId}`
             : '';
     if (!navigationKey || navigationKey === handledSessionNavigationKey) {
       return;
@@ -150,6 +151,7 @@ export function createChatViewNavigation(context) {
       return;
     }
 
+    viewingGenerationId = '';
     viewingSessionAgentId = agentId;
     viewingSessionId = sessionId;
     viewingSubAgentSession = true;
@@ -221,7 +223,12 @@ export function createChatViewNavigation(context) {
     }
 
     // An entry naming the active Agent's current Session shows it as current.
-    setViewedSession(navigation.agentId, navigation.sessionId, false);
+    setViewedSession(
+      navigation.agentId,
+      navigation.sessionId,
+      false,
+      navigation.generationId,
+    );
     await context.loadHistoryForSession(
       navigation.agentId,
       navigation.sessionId,
@@ -350,7 +357,13 @@ export function createChatViewNavigation(context) {
   // return to its current session); picking while a cross-agent override is
   // displayed keeps that agent's framing. The address form serves both
   // worlds — a project agent's sessions go through `agent@project`.
-  const setViewedSession = (agentAddress, sessionId, isSubAgentSession) => {
+  const setViewedSession = (
+    agentAddress,
+    sessionId,
+    isSubAgentSession,
+    generationId = '',
+  ) => {
+    viewingGenerationId = generationId;
     const isOwnAgent = agentAddress === context.target.activeOwnAgentAddress();
     const ownCurrentSessionId = isOwnAgent ? ownCurrentSession() : '';
     viewingSessionAgentId = isOwnAgent ? '' : agentAddress;
@@ -360,7 +373,9 @@ export function createChatViewNavigation(context) {
     // reserved for actual sub-agent sessions.
     viewingSubAgentSession = isSubAgentSession === true;
     viewingSessionId =
-      isOwnAgent && sessionId === ownCurrentSessionId ? '' : sessionId;
+      !generationId && isOwnAgent && sessionId === ownCurrentSessionId
+        ? ''
+        : sessionId;
   };
 
   // A session was deleted from the drawer (or passively: from the other Chat
@@ -513,6 +528,7 @@ export function createChatViewNavigation(context) {
   $effect(() => {
     if (
       viewingSessionId &&
+      !viewingGenerationId &&
       !viewingSessionAgentId &&
       context.target.activeAgent?.current_session_id === viewingSessionId
     ) {
@@ -531,6 +547,7 @@ export function createChatViewNavigation(context) {
   };
 
   const clearSessionOverride = () => {
+    viewingGenerationId = '';
     viewingSessionId = '';
     viewingSessionAgentId = '';
     viewingSubAgentSession = false;
@@ -553,6 +570,7 @@ export function createChatViewNavigation(context) {
       return {
         agentId: viewingSessionAgentId || ownAddress,
         sessionId: viewingSessionId,
+        ...(viewingGenerationId ? { generationId: viewingGenerationId } : {}),
         subAgent: viewingSubAgentSession,
       };
     }
@@ -586,7 +604,7 @@ export function createChatViewNavigation(context) {
     const session = shownSession();
     untrack(() => {
       if (!session) return;
-      const key = `${session.agentId}::${session.sessionId}::${session.subAgent}`;
+      const key = `${session.agentId}::${session.sessionId}::${session.subAgent}::${session.generationId || ''}`;
       if (key === reportedSessionKey) return;
       reportedSessionKey = key;
       const replace = !stepMarked;
@@ -673,6 +691,7 @@ export function createChatViewNavigation(context) {
   }) => {
     const ownAddress = context.target.activeOwnAgentAddress();
     const ownCurrentSessionId = ownCurrentSession();
+    viewingGenerationId = '';
     viewingSubAgentSession = isSubAgentSession;
     if (agentAddress === ownAddress && sessionId === ownCurrentSessionId) {
       clearSessionOverride();
@@ -922,6 +941,9 @@ export function createChatViewNavigation(context) {
   return {
     beginSessionDeletion,
     shownSession,
+    get viewingGenerationId() {
+      return viewingGenerationId;
+    },
     get viewingSessionId() {
       return viewingSessionId;
     },

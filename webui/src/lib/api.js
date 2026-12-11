@@ -80,6 +80,7 @@ export {
   openExtensionPageRun,
   cancelExtensionPageToolCall,
   resolveExtensionPageSession,
+  prepareExtensionPageSession,
   openExtensionPageSpecialist,
   readExtensionPageHistory,
   readExtensionPageTimelineChildren,

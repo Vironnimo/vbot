@@ -30,9 +30,9 @@ function newSessionId() {
   return 'ses_' + Array.from(bytes, (byte) => alphabet[byte & 31]).join('');
 }
 
-function newLaunch(source) {
+export function newLaunch(source, id = newSessionId()) {
   const launch = $state({
-    id: newSessionId(),
+    id,
     address: null,
     admitted: false,
     firstCommand: null,
@@ -42,6 +42,73 @@ function newLaunch(source) {
     error: '',
   });
   return launch;
+}
+
+// Popups and inline drafts use the same host composer, file scope and
+// admission receipt. Only the owner decides how to prepare the Session.
+export function bindSessionDraft({
+  launch,
+  createSession,
+  submit,
+  onAdmitted,
+}) {
+  const resolve = () => {
+    if (launch.invalidated) throw new Error(t('common.viewLoadError'));
+    if (launch.address) return Promise.resolve(launch.address);
+    if (!launch.pending) {
+      launch.pending = Promise.resolve()
+        .then(() => createSession(launch.id, launch.source))
+        .then((address) => {
+          if (launch.invalidated) throw new Error(t('common.viewLoadError'));
+          // The server forks into the source's scope. A rename can overtake
+          // the creation response, so install the address with its current owner.
+          launch.address = launch.source
+            ? { ...address, agent_id: launch.source.agent_id }
+            : address;
+          return launch.address;
+        })
+        .finally(() => (launch.pending = null));
+    }
+    return launch.pending;
+  };
+  async function sendFirst(content, options) {
+    const address = await resolve();
+    const agent = qualifyAgentAddress(address.agent_id, address.project_id);
+    const draftKey = sessionKey(agent, address.session_id);
+    const response = await submit(
+      `embed:${draftKey}`,
+      sessionInputParams(agent, address.session_id, content, {
+        ...options,
+        expectedGenerationId: address.generation_id,
+      }),
+    );
+    launch.source = null;
+    launch.firstCommand = response?.command_handled ? response : null;
+    launch.admitted = true;
+    onAdmitted?.(address, response);
+    const currentAgent = qualifyAgentAddress(
+      address.agent_id,
+      address.project_id,
+    );
+    return {
+      address,
+      response,
+      draftKey: sessionKey(currentAgent, address.session_id),
+    };
+  }
+  // A specialist has no trustworthy file scope before the user sends. At
+  // submission its actual Session can resolve typed @mentions normally.
+  async function listFilesOnSend(request = {}) {
+    const address = await resolve();
+    return listFiles(
+      qualifyAgentAddress(address.agent_id, address.project_id),
+      {
+        ...request,
+        sessionId: address.session_id,
+      },
+    );
+  }
+  return { sendFirst, listFilesOnSend };
 }
 
 export function createAppChats(currentView) {
@@ -94,62 +161,14 @@ export function createAppChats(currentView) {
       launch = newLaunch(source);
       if (reuse) launches.set(reuse, launch);
     }
-    const resolve = () => {
-      if (launch.invalidated) throw new Error(t('common.viewLoadError'));
-      if (launch.address) return Promise.resolve(launch.address);
-      if (!launch.pending) {
-        launch.pending = Promise.resolve()
-          .then(() => createSession(launch.id, launch.source))
-          .then((address) => {
-            if (launch.invalidated) throw new Error(t('common.viewLoadError'));
-            // The server forks into the source's scope. A rename can overtake
-            // the creation response, so install the address with its current owner.
-            launch.address = launch.source
-              ? { ...address, agent_id: launch.source.agent_id }
-              : address;
-            return launch.address;
-          })
-          .finally(() => (launch.pending = null));
-      }
-      return launch.pending;
-    };
-    async function sendFirst(content, options) {
-      const address = await resolve();
-      const agent = qualifyAgentAddress(address.agent_id, address.project_id);
-      const draftKey = sessionKey(agent, address.session_id);
-      const response = await submit(
-        `embed:${draftKey}`,
-        sessionInputParams(agent, address.session_id, content, {
-          ...options,
-          expectedGenerationId: address.generation_id,
-        }),
-      );
-      if (source && launches.get(reuse) === launch) launches.delete(reuse);
-      launch.source = null;
-      launch.firstCommand = response?.command_handled ? response : null;
-      launch.admitted = true;
-      const currentAgent = qualifyAgentAddress(
-        address.agent_id,
-        address.project_id,
-      );
-      return {
-        address,
-        response,
-        draftKey: sessionKey(currentAgent, address.session_id),
-      };
-    }
-    // A specialist has no trustworthy file scope before the user sends. At
-    // submission its actual Session can resolve typed @mentions normally.
-    async function listFilesOnSend(request = {}) {
-      const address = await resolve();
-      return listFiles(
-        qualifyAgentAddress(address.agent_id, address.project_id),
-        {
-          ...request,
-          sessionId: address.session_id,
-        },
-      );
-    }
+    const { sendFirst, listFilesOnSend } = bindSessionDraft({
+      launch,
+      createSession,
+      submit,
+      onAdmitted() {
+        if (source && launches.get(reuse) === launch) launches.delete(reuse);
+      },
+    });
     return show({ ...config, sendFirst, launch, listFilesOnSend }, fromPopup);
   }
 

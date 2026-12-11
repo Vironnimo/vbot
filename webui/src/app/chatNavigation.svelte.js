@@ -67,6 +67,7 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
         shown?.agentId === agentId &&
         shown.sessionId === sessionId &&
         shown.subAgent === subAgent &&
+        shown.generationId === location.extra?.generationId &&
         requestedSelection &&
         requestedSelection.agentId === currentSelection.agentId &&
         requestedSelection.projectId === currentSelection.projectId &&
@@ -83,6 +84,9 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
           ? {
               agentId,
               sessionId,
+              ...(location.extra?.generationId
+                ? { generationId: location.extra.generationId }
+                : {}),
               subAgent,
               followSession: subAgent && location.origin === 'app',
             }
@@ -95,7 +99,8 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
     });
   });
 
-  const chatExtra = (subAgent) => ({
+  const chatExtra = (subAgent, generationId) => ({
+    ...(generationId ? { generationId } : {}),
     selection: selection.currentNavigationSelection(),
     subAgent: subAgent === true,
   });
@@ -119,16 +124,21 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
       return false;
     acceptedLink = linkedSession;
     const place = [session.agentId, session.sessionId];
-    const extra = chatExtra(session.subAgent);
+    const extra = chatExtra(session.subAgent, session.generationId);
     return replace || activeViewId !== 'chat'
       ? chatNavigation.replace(place, { extra })
       : chatNavigation.navigate(place, { extra });
   };
 
-  const navigateToSession = (agentId, sessionId, subAgent = false) => {
+  const navigateToSession = (
+    agentId,
+    sessionId,
+    subAgent = false,
+    generationId,
+  ) => {
     if (!agentId || !sessionId) return false;
     return navigator.navigate('chat', [agentId, sessionId], {
-      extra: chatExtra(subAgent),
+      extra: chatExtra(subAgent, generationId),
     });
   };
 

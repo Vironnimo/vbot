@@ -155,6 +155,10 @@ export function selectedAgent(state) {
   );
 }
 
+export function ownedSessionDraftKey(key, generation) {
+  return generation ? `${key}::${generation}` : key;
+}
+
 export function sessionKey(agentId, sessionId) {
   return `${agentId}::${sessionId}`;
 }
@@ -239,6 +243,7 @@ export function ensureSessionState(state, agentId, sessionId) {
       historySnapshotVersion: 0,
       historyEditVersion: 0,
       historyGeneration: '',
+      ownedInput: null,
       historyRuns: {},
       historyAfter: '',
       runEvents: [],
@@ -586,6 +591,7 @@ function normalizeServerQueuedItem(item) {
     editable: item?.editable === true,
     steerable: item?.steerable === true,
     steering: item?.steering === true,
+    ...(item?.unavailable === true ? { unavailable: true } : {}),
     created_at: typeof item?.created_at === 'string' ? item.created_at : null,
   };
 }

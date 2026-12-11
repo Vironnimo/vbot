@@ -97,6 +97,8 @@ export function createChatController({
     chatState,
     operations,
     isDisplayedSession,
+    refreshOwnedSession: (agentId, sessionId) =>
+      loadHistoryForSession(agentId, sessionId, { background: true }),
     errorMessage,
     onRestartQueueDiscarded,
   });
@@ -340,7 +342,9 @@ export function createChatController({
         : [];
     try {
       const run = await submitChat(
-        `${submissionScope}:${sessionState.key}`,
+        // An owned draft can continue in either the embed or Open in Chat.
+        // The generation remains part of the exact request in both views.
+        `${sessionState.ownedInput ? 'embed' : submissionScope}:${sessionState.key}`,
         sessionInputParams(
           sessionState.agentId,
           sessionState.sessionId,
@@ -652,7 +656,7 @@ export function createChatController({
       if (!isDisplayedSession(sessionState.agentId, sessionState.sessionId)) {
         continue;
       }
-      if (commandEndsMissed) {
+      if (commandEndsMissed || sessionState.ownedInput) {
         // Only a read without a cursor (in full) also reads the reflections.
         const readsInFull = !sessionState.historyAfter;
         void loadHistoryForSession(
