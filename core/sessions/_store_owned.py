@@ -308,6 +308,9 @@ def statistics_sessions(
     if include_skills:
         skill_columns = (
             f", {_store_values._SUMMARY_METADATA_COLUMNS['seen_skills']} AS seen_skills, "
+            "CASE WHEN s.working_project_id IS NOT NULL AND NOT EXISTS ("
+            "SELECT 1 FROM session_working_project_archives a WHERE a.session_key = s.session_key"
+            ") THEN s.working_project_id END AS working_project_id, "
             "(SELECT json_group_array(k.run_kind) FROM session_run_kinds AS k "
             "WHERE k.session_key = s.session_key) AS run_kinds"
         )
@@ -335,6 +338,7 @@ def statistics_sessions(
                 "is_subagent_session": bool(row["is_subagent"]),
             }
             if include_skills:
+                summary["working_project_id"] = _store_values._working_project_from_state(row)
                 if row["seen_skills"] is not None:
                     summary["seen_skills"] = json.loads(row["seen_skills"])
                 summary[_store_values._RUN_KINDS_KEY] = json.loads(row["run_kinds"])
