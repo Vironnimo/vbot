@@ -34,6 +34,7 @@ from core.tools.tools import (
 
 from ._terminal_arguments import TERMINAL_KEY_SUMMARY
 from ._terminal_notices import OMITTED_OUTPUT_NOTE, screen_behind_note, unseen_lines_note
+from ._terminal_waits import prepare_pattern
 
 if TYPE_CHECKING:
     from core.secrets.agent_secrets import SecretMasker
@@ -198,8 +199,8 @@ def _computer_result(result: JsonObject, *, allowed: set[str]) -> JsonObject:
 def _wait_ended_notes(ended: str, *, pattern: bool, seconds: float) -> list[str]:
     if ended == "pattern_timeout":
         return [
-            "The wait ended because matching pattern took too long. Simplify pattern "
-            "and wait again; the program keeps running."
+            "The wait ended because pattern exceeded the matcher's limits. Simplify pattern "
+            "and wait again. The program keeps running."
         ]
     if ended == "user":
         return ["The user ended this wait; the program keeps running."]
@@ -490,7 +491,7 @@ def _wait_seconds(
     return seconds, notes, False
 
 
-def _wait_pattern(arguments: JsonObject) -> tuple[re.Pattern[str] | None, list[str]]:
+async def _wait_pattern(arguments: JsonObject) -> tuple[re.Pattern[str] | None, list[str]]:
     """The pattern a wait looks for, case-insensitive and with ``^``/``$`` at every line;
     invalid syntax is literal text."""
     raw = arguments.get("pattern")
@@ -499,12 +500,18 @@ def _wait_pattern(arguments: JsonObject) -> tuple[re.Pattern[str] | None, list[s
     if not isinstance(raw, str):
         raise ToolContractError("terminal was not run: pattern must be text, a regular expression.")
     try:
-        return re.compile(raw, _PATTERN_FLAGS), []
-    except re.error as error:
-        return re.compile(re.escape(raw), _PATTERN_FLAGS), [
-            f"pattern is not a valid regular expression ({error}), so it was matched as "
+        pattern, problem = await prepare_pattern(raw, _PATTERN_FLAGS)
+    except ValueError as error:
+        raise ToolContractError(
+            "terminal was not run: the terminal could not process pattern. Simplify the "
+            "regular expression or escape special characters to match them literally."
+        ) from error
+    if problem is not None:
+        return pattern, [
+            f"pattern is not a valid regular expression ({problem}), so it was matched as "
             "literal text."
         ]
+    return pattern, []
 
 
 # Errors
@@ -658,14 +665,13 @@ def _background_task_refusal(context: ToolContext, task_id: str, action: str) ->
     )
 
 
-def _capacity_message(error: TerminalCapacityError) -> str:
-    terminals = error.terminals
+def _capacity_message(error: TerminalCapacityError, terminals: list[TerminalInfo]) -> str:
     named = "; ".join(f"{info.terminal_id} ({_terminal_label(info)})" for info in terminals)
     stop = (
         f" Your running terminals: {named}. Stop one you no longer need with terminal action "
         '"kill" and its terminal_id from this list, then start again.'
         if terminals
-        else ""
+        else " Ask the user to close terminals they no longer need, then start again."
     )
     if error.scope == "session":
         return (
@@ -673,10 +679,9 @@ def _capacity_message(error: TerminalCapacityError) -> str:
             f"so no terminal was started.{stop}"
         )
     if error.scope == "global":
-        rest = stop or " Ask the user to close terminals they no longer need, then start again."
         return (
             f"{error.limit} terminals already run, the most vBot runs at once, so no terminal "
-            f"was started.{rest}"
+            f"was started.{stop}"
         )
     return str(error)
 

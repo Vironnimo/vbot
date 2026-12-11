@@ -601,6 +601,11 @@ async def test_capacity_refusal_names_the_terminals_to_stop(
     )
     assert len(factory.calls) == 2
 
+    await call(terminal_manager, context, {"action": "detach", "terminal_id": second})
+    refused = await call(terminal_manager, context, {"action": "start", "command": "fake-tui"})
+    assert refused["error"]["code"] == "terminal_capacity"
+    assert first in refused["error"]["message"] and second not in refused["error"]["message"]
+
 
 @pytest.mark.asyncio
 async def test_start_resolves_project_workdirs_by_stable_id_and_relative_workdirs(
@@ -797,7 +802,7 @@ async def test_ids_of_background_tasks_are_refused_before_anything_runs(
             else {"action": action, "terminal_id": task_id},
             "stop" if action == "kill" else "status",
         )
-        for action in ("start", "status", "wait", "input", "kill", "attach", "detach")
+        for action in TERMINAL_ACTIONS
     ]
     # Other harnesses' fields and stop action for a background shell reach the same refusal.
     calls += [

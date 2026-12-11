@@ -8,6 +8,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import regex
+
     from core.secrets.agent_secrets import SecretMasker
 
 from core.utils.workers import BoundedWorkerPool
@@ -24,11 +26,33 @@ from ._terminal_state import (
 
 _PATTERN_WORKER = BoundedWorkerPool(name="terminal_pattern", max_workers=2)
 _PATTERN_SECONDS = 0.05
+# The matcher reads e.g. a{e} as fuzzy matching, whereas Python reads
+# literal braces. Preserve escapes, Unicode names and numeric repeats.
+_BRACES = re.compile(r"\\N\{[^{}]*\}|\\.|(\{)(?!(?:[0-9]+|[0-9]*,[0-9]*)\})", re.DOTALL)
 
 
-def _matching_line(
-    pattern: re.Pattern[str], text: str, masker: SecretMasker | None, open_end: bool
-) -> tuple[str | None, bool]:
+async def prepare_pattern(raw: str, flags: int) -> tuple[re.Pattern[str], str | None]:
+    """Validate both parsers off the Event Loop before any associated input is sent."""
+
+    def prepare() -> tuple[re.Pattern[str], str | None]:
+        import regex
+
+        problem = None
+        try:
+            pattern = re.compile(raw, flags)
+        except (re.error, OverflowError, RecursionError) as error:
+            problem = str(error)
+            pattern = re.compile(re.escape(raw), flags)
+        try:
+            _matcher(pattern)
+        except (regex.error, ValueError, OverflowError, RecursionError) as error:
+            raise ValueError("Unsupported terminal pattern") from error
+        return pattern, problem
+
+    return await _PATTERN_WORKER.run(prepare)
+
+
+def _matcher(pattern: re.Pattern[str]) -> regex.Pattern[str]:
     # regex releases the GIL and bounds the whole search. It cannot load in
     # subinterpreters, so the renderer only supplies the immutable text.
     import regex
@@ -45,15 +69,18 @@ def _matching_line(
     ):
         if pattern.flags & source:
             flags |= target
+    expression = pattern.pattern
+    if "{" in expression:
+        expression = _BRACES.sub(lambda token: r"\{" if token[1] else token[0], expression)
+    return regex.compile(expression, flags=flags)
+
+
+def _matching_line(
+    pattern: re.Pattern[str], text: str, masker: SecretMasker | None, open_end: bool
+) -> tuple[str | None, bool]:
     try:
-        match = regex.search(
-            pattern.pattern,
-            text,
-            flags=flags,
-            concurrent=True,
-            timeout=_PATTERN_SECONDS,
-        )
-    except TimeoutError:
+        match = _matcher(pattern).search(text, concurrent=True, timeout=_PATTERN_SECONDS)
+    except TimeoutError, RecursionError, OverflowError:
         return None, True
     if match is None:
         return None, False

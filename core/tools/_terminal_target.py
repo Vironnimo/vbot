@@ -146,6 +146,7 @@ async def start_remote(
     columns: int,
     rows: int,
 ) -> TerminalInfo:
+    await context.revalidate_permissions(force_refresh=True)
     if context.permissions.restricted:
         raise ComputerError("permission_denied", REMOTE_RESTRICTED)
     workdir = optional_string(arguments.get("workdir"), field_name="workdir")
