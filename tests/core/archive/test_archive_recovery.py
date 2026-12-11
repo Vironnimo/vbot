@@ -269,6 +269,25 @@ async def test_a_partly_restored_private_group_finishes_forward(
     os.replace(source, live)
     (live / "workspace" / "after-crash.txt").write_text("keep", encoding="utf-8")
 
+    # A different worker identity must stop recovery before either tree
+    # changes, whether the worker is live or still in the payload.
+    remaining = world.payload(
+        archived.entry_id, "private/worker" if first_live == "owner" else "agent"
+    )
+    worker_config = (remaining if first_live == "owner" else live) / "agent.json"
+    original = worker_config.read_bytes()
+    worker_config.write_text(
+        json.dumps({**json.loads(original), "created_at": "2000-01-01T00:00:00.000000Z"}),
+        encoding="utf-8",
+    )
+    live_config = (live / "agent.json").read_bytes()
+    world.service.recover()
+    assert world.entry(archived.entry_id).state == "restoring"
+    assert (live / "agent.json").read_bytes() == live_config
+    assert remaining.is_dir()
+    assert not world.sessions.exists(SessionAddress(None, "worker", worker.current_session_id))
+    worker_config.write_bytes(original)
+
     world.service.recover()
     world.service.recover()
 
