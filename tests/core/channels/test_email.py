@@ -55,6 +55,7 @@ _PASS = "mx.example.net; dkim=pass header.d=example.com; dmarc=pass header.from=
 def make_mail(
     *,
     sender: str = f"Me <{_ME}>",
+    recipient: str = "Bot <bot@example.com>",
     message_id: str = "<m1@example.com>",
     subject: str = "Plan",
     auth: str | None = _PASS,
@@ -67,7 +68,7 @@ def make_mail(
     if auth is not None:
         message["Authentication-Results"] = auth
     message["From"] = sender
-    message["To"] = "Bot <bot@example.com>"
+    message["To"] = recipient
     message["Subject"] = subject
     message["Message-ID"] = message_id
     message["Date"] = "Tue, 27 Oct 2026 10:00:00 +0100"
@@ -604,7 +605,14 @@ async def test_replies_thread_and_own_mails_are_skipped(harness: Harness) -> Non
         harness.adapter._settings, folders=("INBOX", "Gesendet"), mailbox_access=True
     )
     await harness.clock.tick()
-    sent.add(make_mail(sender="Bot <BOT@example.com>", message_id="<direct@example.com>"))
+    sent.add(
+        make_mail(
+            sender="Bot <BOT@example.com>",
+            recipient="other@example.org",
+            message_id="<direct@example.com>",
+            auth=None,
+        )
+    )
     sent.add(make_mail(sender="outside@example.org", message_id="<other@example.org>"))
     await harness.deliver(make_mail(sender="bot@example.com", message_id="<self@example.com>"))
     assert [mail.sender for mail in harness.sink.mails] == [
@@ -612,6 +620,31 @@ async def test_replies_thread_and_own_mails_are_skipped(harness: Harness) -> Non
         "outside@example.org",
     ]
     assert harness.engine.inbound == []
+
+    tasks = FakeFolder()
+    harness.mailbox.folders["Tasks"] = tasks
+    harness.adapter._settings = replace(harness.adapter._settings, folders=("INBOX", "Tasks"))
+    await harness.clock.tick()
+    tasks.add(
+        make_mail(
+            sender="bot@example.com",
+            headers={"Received": "by mx.example.com"},
+            message_id="<filtered@example.com>",
+        )
+    )
+    tasks.add(
+        make_mail(
+            sender="bot@example.com",
+            recipient="list@example.org",
+            headers={"Delivered-To": "bot@example.com"},
+            message_id="<bcc@example.com>",
+        )
+    )
+    await harness.clock.tick()
+    assert [mail.message_id for mail in harness.sink.mails if mail.folder == "Tasks"] == [
+        "<filtered@example.com>",
+        "<bcc@example.com>",
+    ]
 
     with pytest.raises(ChannelError, match="Buttons"):
         await harness.adapter.send("Pick", _ME, buttons=[[("Yes", "yes")]])

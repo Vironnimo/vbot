@@ -59,6 +59,8 @@ class ParsedMail:
     attachments: tuple[ParsedAttachment, ...]
     references: tuple[str, ...]
     header_message_id: str | None
+    has_received_header: bool
+    delivered_to: tuple[str, ...]
 
     @property
     def sender_authenticated(self) -> bool:
@@ -147,6 +149,12 @@ def parse_mail(
         attachments=tuple(_attachments(message)),
         references=_references(message),
         header_message_id=header_message_id,
+        has_received_header="Received" in message,
+        delivered_to=tuple(
+            address
+            for value in message.get_all("Delivered-To", [])
+            if (address := normalize_email_address(str(value).strip())) is not None
+        ),
     )
 
 
