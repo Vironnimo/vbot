@@ -156,6 +156,7 @@ class CronScheduler:
                         claimed_at,
                     )
                     job.status = "completed"
+                    job.remaining_runs = 0
                     job.last_fired_at = claimed_at
                     job.last_outcome = "unknown"
                     job.last_error = "vBot restarted after this once job was claimed"

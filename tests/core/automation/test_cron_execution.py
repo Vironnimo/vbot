@@ -976,8 +976,10 @@ async def test_start_completes_claimed_once_job_without_refiring(
     restarted_trigger_service.trigger_run.assert_not_called()
     updated = restarted_service.get_job(job.id)
     assert updated.status == "completed"
+    assert updated.remaining_runs == 0
     assert updated.last_fired_at is not None
     persisted = json.loads((tmp_path / "cron" / "jobs.json").read_text(encoding="utf-8"))
+    assert next(item for item in persisted["jobs"] if item["id"] == job.id)["remaining_runs"] == 0
     assert {item["id"]: item["status"] for item in persisted["jobs"]} == {
         job.id: "completed",
         added.id: "paused",
