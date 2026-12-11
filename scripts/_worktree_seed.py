@@ -10,11 +10,13 @@ whenever a seed is refused or fails.
 from __future__ import annotations
 
 import shutil
+import stat
 import subprocess
 import sys
 from contextlib import suppress
 from pathlib import Path
 
+from core.utils.file_status import file_revision, is_link_status
 from scripts._webui_packages import installed_differences
 
 WEBUI_PACKAGES_DIR_NAME = "node_modules"
@@ -97,17 +99,45 @@ def seed_native_resources(primary_root: Path, worktree_path: Path) -> None:
         shutil.copytree(source, worktree_path / NATIVE_RESOURCES_RELATIVE_PATH, dirs_exist_ok=True)
 
 
+def _cache_revision(directory: Path) -> dict[str, tuple[int, int, int, int, int]] | None:
+    """Skip active SQLite journals, links and incomplete cache snapshots."""
+    try:
+        if is_link_status(directory.lstat()):
+            return None
+        files = {}
+        for path in directory.iterdir():
+            status = path.lstat()
+            if not stat.S_ISREG(status.st_mode) or path.suffix != ".db":
+                return None
+            files[path.name] = file_revision(status)
+        return files or None
+    except OSError:
+        return None
+
+
 def seed_type_check_cache(source_root: Path, target_root: Path) -> bool:
-    """Copy a checkout's mypy cache into a checkout without one; return whether it did.
+    """Seed only the current interpreter's caches for the commit hook's platforms.
 
     mypy checks each cached module against the current file's content, so a copy
-    from another checkout only saves the work of modules that are alike.
+    from another checkout only saves the work of modules that are alike. Older
+    Python versions and caches from local experiments can dwarf the active ones.
     """
+    from scripts.commit_check import MYPY_PLATFORMS
+
     source = source_root / TYPE_CHECK_CACHE_DIR_NAME
     destination = target_root / TYPE_CHECK_CACHE_DIR_NAME
     if not source.is_dir() or destination.exists():
         return False
-    if _copy_tree(source, destination):
-        return True
-    shutil.rmtree(destination, ignore_errors=True)
-    return False
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    copied = False
+    for platform in MYPY_PLATFORMS:
+        relative = Path(version) if platform == sys.platform else Path(platform) / version
+        cache = source / relative
+        revision = _cache_revision(cache)
+        if revision is None:
+            continue
+        if _copy_tree(cache, destination / relative) and _cache_revision(cache) == revision:
+            copied = True
+        else:
+            shutil.rmtree(destination / relative, ignore_errors=True)
+    return copied

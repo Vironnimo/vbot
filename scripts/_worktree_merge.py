@@ -36,6 +36,7 @@ from scripts._worktree_lock import (
     _request_window_release,
 )
 from scripts._worktree_records import (
+    BRANCH_REF_PREFIX,
     UNKNOWN_VALUE,
     WORKTREE_FILE_NAME,
 )
@@ -120,7 +121,7 @@ class WorktreeMerge:
                     "--write-tree",
                     "--name-only",
                 ]
-                + ["--no-messages", PRIMARY_BRANCH, branch],
+                + ["--no-messages", BRANCH_REF_PREFIX + PRIMARY_BRANCH, BRANCH_REF_PREFIX + branch],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -307,7 +308,7 @@ class WorktreeMerge:
         checkout.
         """
         return_code, stderr = self.context.run_command(
-            ["git", "worktree", "add", "--detach", str(landing), PRIMARY_BRANCH]
+            ["git", "worktree", "add", "--detach", str(landing), BRANCH_REF_PREFIX + PRIMARY_BRANCH]
         )
         if return_code != 0:
             return stderr or "git worktree add failed"
@@ -473,6 +474,15 @@ class WorktreeMerge:
             )
             return MERGE_CONFLICT_EXIT_CODE
 
+        checkout = self.removal.inspect_checkout(worktree_path, force=False)
+        if checkout is None:
+            return 1
+        if checkout != (True, branch):
+            print_error(
+                f"Git's registration does not match the checked-out branch at {worktree_path}"
+            )
+            return 1
+
         self.removal.sweep_private_checkouts(self.context.worktrees_dir)
         with self.removal.private_checkout(LANDING_DIR_PREFIX, name) as landing:
             failure = self._create_landing_checkout(landing, worktree_path)
@@ -536,6 +546,9 @@ class WorktreeMerge:
             )
             return 1, False
         uncommitted = worktree_records._list_uncommitted_paths(self.context.project_root)
+        if uncommitted is None:
+            print_error("git status failed for the primary checkout; check it before retrying")
+            return 1, False
         if uncommitted:
             print_error("primary checkout has uncommitted changes; commit or clean it first")
             for line in uncommitted:
@@ -553,7 +566,15 @@ class WorktreeMerge:
             )
             if return_code == 0:
                 return_code, stderr = self.context.run_command(
-                    ["git", "-C", str(landing), "merge", "--no-ff", "--no-commit", branch]
+                    [
+                        "git",
+                        "-C",
+                        str(landing),
+                        "merge",
+                        "--no-ff",
+                        "--no-commit",
+                        BRANCH_REF_PREFIX + branch,
+                    ]
                 )
             if return_code != 0:
                 conflicted = self._list_conflicted_paths(landing)

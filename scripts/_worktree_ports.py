@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import socket
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -83,19 +85,26 @@ def scan_used_ports(worktrees_dir: Path) -> set[int]:
             parsed_port = urlsplit(base_url).port
             if parsed_port is not None:
                 ports.add(parsed_port)
-        except OSError, ValueError, json.JSONDecodeError:
+        except OSError, ValueError, RuntimeError:
             continue
 
     return ports
 
 
 def is_port_bound(port: int) -> bool:
-    """Return True when localhost accepts a TCP connection on the port."""
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-            return True
-    except OSError:
-        return False
+    """Check that the server can bind, including ports reserved before listen()."""
+    with socket.socket() as probe:
+        if sys.platform == "win32":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError as exc:
+            if exc.errno in (errno.EADDRINUSE, errno.EACCES) or (
+                sys.platform == "win32" and exc.winerror == errno.WSAEACCES
+            ):
+                return True
+            raise
+    return False
 
 
 def find_free_port(worktrees_dir: Path, start: int = FIRST_WORKTREE_PORT) -> int:
@@ -106,7 +115,7 @@ def find_free_port(worktrees_dir: Path, start: int = FIRST_WORKTREE_PORT) -> int
     while True:
         provider_port = candidate + FAKE_PROVIDER_PORT_OFFSET
         if provider_port > 65_535:
-            raise RuntimeError("no paired server and fake-Provider ports are available")
+            raise OSError("no paired server and fake-Provider ports are available")
         unavailable = (
             candidate == MAIN_DEV_PORT
             or candidate in used_ports

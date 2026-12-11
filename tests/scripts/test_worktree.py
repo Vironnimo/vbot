@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import socket
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -120,6 +122,7 @@ def test_run_command_defaults_to_project_root(monkeypatch):
     class FakeResult:
         returncode = 0
         stderr = ""
+        stdout = ""
 
     def fake_run(command, *, capture_output, text, cwd, check):
         calls.append(
@@ -147,9 +150,15 @@ def test_run_command_defaults_to_project_root(monkeypatch):
             "check": False,
         }
     ]
+    FakeResult.returncode = 1
+    FakeResult.stdout = "service stop failed\n"
+    assert module.context.run_command(["python", "test-env.py", "stop"]) == (
+        1,
+        "service stop failed",
+    )
 
 
-@pytest.mark.parametrize("name", ["../outside", "dev", "DEV", "dEv.", "task."])
+@pytest.mark.parametrize("name", ["../outside", "dev", "DEV", "dEv.", "task.", "CON", "aux.txt"])
 def test_cmd_create_rejects_unsafe_name(tmp_path, monkeypatch, name):
     module = _worktree_manager()
     monkeypatch.setattr(module.context, "worktrees_dir", tmp_path / ".worktrees")
@@ -240,6 +249,12 @@ def test_cmd_create_copies_primary_webui_packages_and_native_resources(tmp_path,
     primary_search_engine = tmp_path / "resources" / "native" / "ripgrep" / "rg.exe"
     primary_search_engine.parent.mkdir(parents=True)
     primary_search_engine.write_bytes(b"verified engine")
+    cache = tmp_path / ".mypy_cache"
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    other = "linux" if sys.platform == "win32" else "win32"
+    for subdir in (cache / version, cache / other / version, cache / "old"):
+        subdir.mkdir(parents=True)
+        (subdir / "cache.db").write_bytes(b"data")
 
     commands: list[tuple[list[str], Path | None]] = []
 
@@ -261,6 +276,15 @@ def test_cmd_create_copies_primary_webui_packages_and_native_resources(tmp_path,
     assert (worktree_path / "resources" / "native" / "ripgrep" / "rg.exe").read_bytes() == (
         b"verified engine"
     )
+    seeded = worktree_path / ".mypy_cache"
+    assert (seeded / version / "cache.db").read_bytes() == b"data"
+    assert (seeded / other / version / "cache.db").read_bytes() == b"data"
+    assert not (seeded / "old").exists()
+    (cache / version / "cache.db-wal").touch()
+    landing = tmp_path / "landing"
+    landing.mkdir()
+    assert worktree_seed.seed_type_check_cache(tmp_path, landing)
+    assert not (landing / ".mypy_cache" / version).exists()
 
 
 @pytest.mark.parametrize(
@@ -288,7 +312,7 @@ def test_seed_webui_packages_copies_only_a_tree_matching_the_worktree_lock(
 
 @pytest.mark.parametrize(
     ("from_branch", "expected_branch"),
-    [(None, "fresh-worktree"), ("main", "main")],
+    [(None, "fresh-worktree"), ("main", "main"), ("tag-only", None)],
 )
 def test_cmd_create_reports_branch_in_output(
     tmp_path, monkeypatch, capsys, from_branch, expected_branch
@@ -303,6 +327,8 @@ def test_cmd_create_reports_branch_in_output(
     _patch_create_environment(monkeypatch, module, tmp_path)
 
     def fake_run_command(command, *, cwd=None):
+        if command[:2] == ["git", "show-ref"]:
+            return int(command[-1] != "refs/heads/main"), ""
         if command[:3] == ["git", "rev-parse", "--verify"]:
             return 1, ""
         if command[:3] == ["git", "worktree", "add"]:
@@ -313,6 +339,10 @@ def test_cmd_create_reports_branch_in_output(
 
     result = module.create(argparse.Namespace(name=name, from_branch=from_branch))
 
+    if expected_branch is None:
+        assert result == 1
+        assert not worktree_path.exists()
+        return
     assert result == 0
     assert f"branch: {expected_branch}" in capsys.readouterr().out
 
@@ -367,6 +397,7 @@ def test_cmd_create_initializes_canonical_data_dir_without_agent(tmp_path, monke
     assert marker["server_port"] == 8422
 
     # Successful creation claims precisely this root, so ordinary cleanup removes it.
+    monkeypatch.setattr(worktree_records, "_read_worktree_registrations", lambda repo: {})
     monkeypatch.setattr(module.removal, "stop_worktree_services", lambda *_args: None)
     monkeypatch.setattr(module.removal, "_terminate_worktree_processes", lambda _path: [])
     assert module.removal.delete(argparse.Namespace(name=name, force=True)) == 0
@@ -409,6 +440,9 @@ def test_cmd_create_holds_port_lock_until_marker_and_settings_are_durable(tmp_pa
 
 def test_find_free_port_skips_server_when_paired_provider_port_is_bound(tmp_path, monkeypatch):
     module = worktree_ports
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        assert module.is_port_bound(reserved.getsockname()[1])
     monkeypatch.setattr(module, "scan_used_ports", lambda _worktrees_dir: set())
     monkeypatch.setattr(
         module,
@@ -499,8 +533,9 @@ def test_seed_worktree_settings_reads_fixture_from_running_checkout(tmp_path, mo
     assert settings["defaults"]["agent"]["model"] == "fake/from-running-checkout::default"
 
 
-def test_cmd_create_cleans_up_worktree_data_dir_and_branch_after_install_failure(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("failure", ["fixture", "install"])
+def test_cmd_create_cleans_up_worktree_data_dir_and_branch_after_setup_failure(
+    tmp_path, monkeypatch, failure
 ):
     module = _worktree_manager()
 
@@ -512,6 +547,10 @@ def test_cmd_create_cleans_up_worktree_data_dir_and_branch_after_install_failure
 
     _patch_create_environment(monkeypatch, module, tmp_path)
 
+    if failure == "fixture":
+        fixture_path = tmp_path / "invalid.json"
+        fixture_path.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(worktree_entry, "FAKE_PROVIDER_SETTINGS_RELATIVE_PATH", fixture_path)
     commands = []
 
     def fake_run_command(command, *, cwd=None):
@@ -530,6 +569,7 @@ def test_cmd_create_cleans_up_worktree_data_dir_and_branch_after_install_failure
     result = module.create(argparse.Namespace(name=name, from_branch=None))
 
     assert result == 1
+    assert ((["npm", "install"], webui_path) in commands) == (failure == "install")
     assert (["git", "worktree", "remove", "--force", str(worktree_path)], None) in commands
     assert (["git", "branch", "-D", name], None) in commands
     assert not data_dir.exists()
@@ -576,7 +616,11 @@ def test_iter_worktree_entries_lists_marker_backed_worktrees(tmp_path, monkeypat
     module = _worktree_manager()
     worktrees_dir = tmp_path / ".worktrees"
     monkeypatch.setattr(
-        worktree_records, "_read_worktree_branch_name", lambda path: f"{path.name}-branch"
+        worktree_records,
+        "_read_worktree_registrations",
+        lambda repo: {
+            worktrees_dir / name: f"{name}-branch" for name in ("alpha", "beta", "gamma")
+        },
     )
 
     first_data_dir = tmp_path / "data" / "alpha"
@@ -665,4 +709,13 @@ def test_list_uncommitted_paths_returns_porcelain_lines(monkeypatch):
     lines = worktree_records._list_uncommitted_paths(Path("C:/repo/.worktrees/task"))
 
     assert lines == [" M webui/src/App.svelte", "?? docs/plans/task.md"]
-    assert calls == [["git", "-C", str(Path("C:/repo/.worktrees/task")), "status", "--porcelain"]]
+    assert calls == [
+        [
+            "git",
+            "-C",
+            str(Path("C:/repo/.worktrees/task")),
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+        ]
+    ]

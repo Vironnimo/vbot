@@ -14,7 +14,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
 
-from core.utils.file_status import exists_strict, is_file_strict
+from core.utils.file_status import is_file_strict, is_link_status, stat_or_none
 from core.utils.server_control import live_server_ports
 from scripts import _worktree_records as worktree_records
 from scripts._worktree_context import (
@@ -35,9 +35,7 @@ from scripts._worktree_records import (
     DATA_OWNER_KEY,
     MANAGED_BRANCH_KEY,
     WORKTREE_FILE_NAME,
-    _find_worktree_registration,
     _read_worktree_marker,
-    _read_worktree_registrations,
     _worktree_server_port,
 )
 
@@ -52,6 +50,24 @@ PRIVATE_CHECKOUT_LOCK_SUFFIX = ".lock"
 # whose working directory it is, typically the shell that ran the delete, to exit.
 RELEASE_WAIT_SECONDS = 300.0
 RELEASE_POLL_SECONDS = 0.5
+
+
+def _check_for_junctions(checkout: Path) -> None:
+    """Git for Windows follows directory junctions when removing a worktree."""
+    if sys.platform != "win32":
+        return
+    pending = [str(checkout)]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                # Directory symlinks are skipped by is_dir, but junctions are not.
+                if entry.is_dir(follow_symlinks=False):
+                    if is_link_status(entry.stat(follow_symlinks=False)):
+                        raise OSError(
+                            f"Git would delete files outside the checkout; remove only the "
+                            f"junction before retrying: {entry.path}"
+                        )
+                    pending.append(entry.path)
 
 
 def _clear_readonly_and_retry(func: Callable[[str], object], path: str, _excinfo: object) -> None:
@@ -87,7 +103,7 @@ class WorktreeRemoval:
         legacy = Path.home() / f".vbot-{name}"
         raw_data_dir = marker_data.get(DATA_DIR_KEY) if marker_data is not None else None
         if isinstance(raw_data_dir, str) and os.path.normcase(
-            os.path.abspath(Path(raw_data_dir).expanduser())
+            os.path.abspath(os.path.expanduser(raw_data_dir))
         ) == os.path.normcase(os.path.abspath(legacy)):
             return legacy
         return self.expected_data_dir(name)
@@ -255,11 +271,17 @@ class WorktreeRemoval:
 
     def _remove_checkout(self, checkout: Path) -> None:
         """Remove a linked checkout and its registration, even while processes hold files in it."""
-        return_code, _ = self.context.run_command(
-            ["git", "worktree", "remove", "--force", str(checkout)]
-        )
-        if return_code == 0:
-            return
+        # A disposable checkout can go straight to rmtree, which leaves junction
+        # targets intact. Never pass an unchecked Windows tree to Git.
+        with suppress(OSError):
+            if is_link_status(checkout.lstat()):
+                return
+            _check_for_junctions(checkout)
+            return_code, _ = self.context.run_command(
+                ["git", "worktree", "remove", "--force", str(checkout)]
+            )
+            if return_code == 0:
+                return
         if checkout.exists():
             # The npm steps may leave processes (e.g. esbuild) locking files that
             # break git's directory deletion on Windows — finish it ourselves.
@@ -281,8 +303,17 @@ class WorktreeRemoval:
         if not worktrees_dir.exists():
             return
 
+        registrations = None
         for candidate in list(worktrees_dir.iterdir()):
             if not candidate.name.startswith(PRIVATE_CHECKOUT_PREFIXES) or not candidate.is_dir():
+                continue
+            if registrations is None:
+                registrations = worktree_records._read_worktree_registrations(
+                    self.context.project_root
+                )
+                if registrations is None:
+                    return
+            if candidate not in registrations or registrations[candidate] is not None:
                 continue
             lock_path = self._private_checkout_lock_path(candidate)
             with lock_path.open("a+b") as lock_file:
@@ -304,12 +335,64 @@ class WorktreeRemoval:
             if candidate.is_dir() and candidate.name.startswith(TRASH_DIR_PREFIX):
                 self.remove_directory_tree(candidate)
 
-    def _worktree_registration_state(self, worktree_path: Path) -> bool | None:
-        """Return whether Git still registers a worktree, or ``None`` if unknown."""
-        registrations = _read_worktree_registrations(self.context.project_root)
-        if registrations is None:
+    def inspect_checkout(self, path: Path, *, force: bool) -> tuple[bool, str | None] | None:
+        """Check the target before merging or stopping services. Return presence and branch.
+
+        A failed Git removal followed by a missing registration can mean either a
+        partially removed checkout or a foreign repository that was never ours.
+        Establish which one before trying to remove anything.
+        """
+        try:
+            root = stat_or_none(path, follow_symlinks=False)
+            if root is None:
+                print_error(f"worktree '{path.name}' does not exist")
+                return None
+            if is_link_status(root) or not stat.S_ISDIR(root.st_mode):
+                print_error(f"expected a worktree directory, found a link or file: {path}")
+                return None
+            git = stat_or_none(path / ".git", follow_symlinks=False)
+            registrations = worktree_records._read_worktree_registrations(self.context.project_root)
+            if registrations is None:
+                print_error("cannot verify the checkout with git worktree list")
+                return None
+            if git is not None:
+                if (
+                    path not in registrations
+                    or is_link_status(git)
+                    or not stat.S_ISREG(git.st_mode)
+                ):
+                    print_error(f"not a linked worktree of this repository: {path}")
+                    return None
+                _check_for_junctions(path)
+                if not force:
+                    changes = worktree_records._list_uncommitted_paths(path)
+                    if changes is None:
+                        print_error(
+                            f"git status failed for {path}; check the worktree before retrying"
+                        )
+                        return None
+                    # The marker is untracked on older branches without the ignore rule.
+                    changes = [line for line in changes if line != f"?? {WORKTREE_FILE_NAME}"]
+                    if changes:
+                        print_error("worktree has uncommitted changes; commit or clean it first")
+                        for line in changes:
+                            print(f"uncommitted: {line}")
+                        return None
+            elif not force or (
+                path not in registrations and not is_file_strict(path / WORKTREE_FILE_NAME)
+            ):
+                if any(
+                    entry.name != WORKTREE_FILE_NAME or not is_file_strict(entry)
+                    for entry in path.iterdir()
+                ):
+                    print_error(
+                        f"worktree Git metadata is missing; restore it before deleting {path}"
+                    )
+                    return None
+            return git is not None, registrations.get(path)
+        except OSError as exc:
+            print_error(f"worktree contents could not be checked: {exc}")
             return None
-        return _find_worktree_registration(registrations, worktree_path) is not None
 
     def cleanup_failed_create(
         self,
@@ -389,35 +472,10 @@ class WorktreeRemoval:
         self.sweep_private_checkouts(self.context.worktrees_dir)
         self.sweep_trash_directories(self.context.worktrees_dir)
 
-        try:
-            if not exists_strict(worktree_path):
-                print_error(f"worktree '{name}' does not exist")
-                return 1
-            checkout_present = exists_strict(worktree_path / ".git", follow_symlinks=False)
-            if not checkout_present and not args.force:
-                leftovers = [
-                    path.name
-                    for path in worktree_path.iterdir()
-                    if path.name != WORKTREE_FILE_NAME or not is_file_strict(path)
-                ]
-                if leftovers:
-                    print_error(
-                        "worktree Git metadata is missing; restore it or use --force to "
-                        "discard files"
-                    )
-                    return 1
-        except OSError as exc:
-            print_error(f"worktree contents could not be checked: {exc}")
+        checkout = self.inspect_checkout(worktree_path, force=args.force)
+        if checkout is None:
             return 1
-
-        # Without `.git`, `git -C` would resolve the enclosing repository. Prefer
-        # Git's registration; the managed marker below can recover a pruned one.
-        if checkout_present:
-            worktree_branch = worktree_records._read_worktree_branch_name(worktree_path)
-        else:
-            worktree_branch = worktree_records._read_registered_branch_name(
-                self.context.project_root, worktree_path
-            )
+        checkout_present, worktree_branch = checkout
 
         marker = worktree_path / WORKTREE_FILE_NAME
         marker_data = _read_worktree_marker(marker)
@@ -469,24 +527,14 @@ class WorktreeRemoval:
             return_code, stderr = self.context.run_command(git_command)
             if return_code != 0:
                 reason = stderr or "git worktree remove failed"
-                uncommitted_paths = (
-                    worktree_records._list_uncommitted_paths(worktree_path)
-                    if not args.force
-                    else []
+                registrations = worktree_records._read_worktree_registrations(
+                    self.context.project_root
                 )
-                registration_state = (
-                    self._worktree_registration_state(worktree_path) if not args.force else False
-                )
-                if not args.force and registration_state is not False:
+                if registrations is None or worktree_path in registrations:
                     if marker_text is not None and not marker.exists():
                         with suppress(OSError):
                             marker.write_text(marker_text, encoding="utf-8")
-                    if uncommitted_paths:
-                        print_error("worktree has uncommitted changes, use --force to override")
-                    else:
-                        print_error(reason)
-                    for line in uncommitted_paths:
-                        print(f"uncommitted: {line}")
+                    print_error(reason)
                     return 1
                 # git may have deregistered the worktree but failed to delete files
                 # locked by running processes (Windows) — finish the removal ourselves.

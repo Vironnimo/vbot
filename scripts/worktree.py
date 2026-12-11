@@ -16,6 +16,7 @@ _checkout_root = Path(__file__).resolve().parents[1]
 if sys.path[:1] != [str(_checkout_root)]:
     sys.path.insert(0, str(_checkout_root))
 
+from core.utils.ids import is_reserved_name, reserved_name_message  # noqa: E402
 from scripts import _worktree_records as worktree_records  # noqa: E402
 from scripts._worktree_args import parse_args  # noqa: E402
 from scripts._worktree_context import (  # noqa: E402
@@ -49,6 +50,7 @@ from scripts._worktree_records import (  # noqa: E402
 from scripts._worktree_removal import WorktreeRemoval  # noqa: E402
 from scripts._worktree_seed import (  # noqa: E402
     seed_native_resources,
+    seed_type_check_cache,
     seed_webui_packages,
 )
 
@@ -82,10 +84,14 @@ class WorktreeManager:
         """Seed the free local Provider and Models without replacing existing settings."""
 
         settings: dict[str, object] = {}
-        if settings_path.exists():
+        try:
             loaded = json.loads(settings_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                settings = loaded
+        except FileNotFoundError:
+            pass
+        else:
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{settings_path} must contain a JSON object")
+            settings = loaded
 
         # The fixture comes from the running checkout, like the data-dir layout in
         # ``initialize_data_dir``: a branch that changes it seeds its own version.
@@ -93,9 +99,12 @@ class WorktreeManager:
         fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
         if not isinstance(fixture, dict):
             raise ValueError("fake Provider settings fixture must be a JSON object")
-        providers = fixture["providers"]
-        custom = providers["custom"]
-        fake_provider = custom["fake"]
+        try:
+            fake_provider = fixture["providers"]["custom"]["fake"]
+            if not isinstance(fake_provider, dict):
+                raise TypeError
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"{fixture_path} needs a providers.custom.fake object") from error
         fake_provider["base_url"] = f"http://127.0.0.1:{server_port + FAKE_PROVIDER_PORT_OFFSET}/v1"
 
         def merge_missing(target: dict[str, object], source: dict[str, object]) -> None:
@@ -117,6 +126,9 @@ class WorktreeManager:
             return []
 
         entries: list[dict[str, str | int | Path]] = []
+        registrations = (
+            worktree_records._read_worktree_registrations(self.context.project_root) or {}
+        )
         for worktree_path in sorted(worktrees_dir.iterdir(), key=lambda path: path.name):
             if not worktree_path.is_dir() or worktree_path.name.startswith("."):
                 continue
@@ -128,7 +140,7 @@ class WorktreeManager:
             marker_data = _read_worktree_marker(marker_path)
             data_dir_display, data_dir = _marker_data_dir(marker_data)
             port = _worktree_server_port(marker_data, data_dir)
-            branch = worktree_records._read_worktree_branch_name(worktree_path) or UNKNOWN_VALUE
+            branch = registrations.get(worktree_path) or UNKNOWN_VALUE
 
             entries.append(
                 {
@@ -150,6 +162,9 @@ class WorktreeManager:
         if validation_error is not None:
             print_error(validation_error)
             return 1
+        if is_reserved_name(name):
+            print_error(reserved_name_message("worktree name", name))
+            return 1
 
         worktree_path = self.context.worktrees_dir / name
         data_dir = self.removal.expected_data_dir(name)
@@ -166,8 +181,17 @@ class WorktreeManager:
             print_error(f"data directory already exists; choose another worktree name: {data_dir}")
             return 1
 
-        if args.from_branch:
-            git_command = ["git", "worktree", "add", str(worktree_path), args.from_branch]
+        if not managed_branch:
+            # A tag or commit would create a detached checkout that cannot be merged.
+            status, diagnostic = self.context.run_command(
+                ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{args.from_branch}"]
+            )
+            if status:
+                print_error(
+                    diagnostic or f"--from needs an existing local branch: {args.from_branch!r}"
+                )
+                return 1
+            git_command = ["git", "worktree", "add", "--", str(worktree_path), args.from_branch]
         else:
             branch_check_code, _ = self.context.run_command(
                 ["git", "rev-parse", "--verify", f"refs/heads/{name}"]
@@ -265,6 +289,7 @@ class WorktreeManager:
                 print_error(f"npm install failed: {stderr}" if stderr else "npm install failed")
                 return 1
 
+        seed_type_check_cache(self.context.project_root, worktree_path)
         branch = name if managed_branch else args.from_branch
         print_ok(
             name=name,

@@ -153,7 +153,7 @@ class WorktreeContext:
         *,
         cwd: Path | None = None,
     ) -> tuple[int, str]:
-        """Run a command and return returncode and stderr text."""
+        """Return the exit code and diagnostics, including failures printed to stdout."""
         try:
             result = subprocess.run(
                 command,
@@ -164,4 +164,7 @@ class WorktreeContext:
             )
         except OSError as exc:
             return 1, str(exc)
-        return result.returncode, result.stderr.strip()
+        diagnostics = result.stderr.strip()
+        if result.returncode and not diagnostics:
+            diagnostics = result.stdout.strip()
+        return result.returncode, diagnostics
