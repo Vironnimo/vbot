@@ -34,6 +34,8 @@ What `UsageRecorder.finish` and `update` store and which value wins when a call 
   snapshots. Token-only or estimated-cost updates keep an existing
   Provider-reported charge. A newer actual charge replaces it across scalar
   and structured reports, including an estimate with the same amount.
+  When one report includes a scalar charge and a structured Provider estimate,
+  the estimate flag applies to the scalar only if the amounts match.
   Catalog-valued enrichment uses the first rates observed for that call, even
   when its initial or intermediate counters leave the amount temporarily unknown.
   Completion without new Usage retains earlier measurements.

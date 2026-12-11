@@ -174,7 +174,13 @@ async def test_execution_totals_use_settled_owner_usage_and_historical_prices(re
         )
 
     first = await start()
-    await recorder.finish(first, {"input_tokens": 10, "output_tokens": 2, "reported_cost_usd": 0.1})
+    estimate = {"source": "provider", "amount_usd": 0.3, "estimated": True}
+    charged = await recorder.finish(
+        first,
+        {"input_tokens": 10, "output_tokens": 2, "reported_cost_usd": 0.1, "cost": estimate},
+    )
+    assert charged["cost"] == {"source": "provider", "amount_usd": 0.1}
+    await recorder.update(first, {"cost": estimate})
     second = await start(run="rework")
     await recorder.finish(
         second, {"input_tokens": 20, "output_tokens": 3, "reported_cost_usd": 0.2}

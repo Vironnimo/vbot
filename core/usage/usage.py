@@ -272,6 +272,10 @@ def _usage_fields(value: Mapping[str, Any] | None) -> dict[str, Any]:
         result["reported_cost_usd"] = reported
     cost = _cost_snapshot(source.get("cost"))
     if cost is not None:
+        # A structured estimate can accompany an actual scalar charge.
+        # Qualify the scalar only when it duplicates that estimate.
+        if reported is not None and _has_provider_charge(result, cost):
+            cost.pop("estimated", None)
         result["cost"] = cost
     speed = _speed_fields(source.get("speed"))
     if speed:
