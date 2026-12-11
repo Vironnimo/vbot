@@ -330,6 +330,10 @@ class EmailChannelAdapter(ChannelAdapter):
         )
         if header_only:
             mail = replace(mail, text=_HEADER_ONLY_TEXT, text_cut=True, attachments=())
+        # Direct SMTP clients such as Himalaya can file a copy under any
+        # folder name without a Channel receipt. Preserve self-mail in INBOX.
+        if folder.casefold() != "inbox" and mail.sender == self._settings.address:
+            return True
         database = self._mail_state.database
         if await database.run_async(self._mail_state.is_outbound, self._config.id, mail.message_id):
             return True

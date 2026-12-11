@@ -597,6 +597,22 @@ async def test_replies_thread_and_own_mails_are_skipped(harness: Harness) -> Non
     assert harness.engine.inbound == []
     assert harness.sink.mails == []
 
+    # A direct client files a Sent copy without an outbound Channel receipt.
+    sent = FakeFolder()
+    harness.mailbox.folders["Gesendet"] = sent
+    harness.adapter._settings = replace(
+        harness.adapter._settings, folders=("INBOX", "Gesendet"), mailbox_access=True
+    )
+    await harness.clock.tick()
+    sent.add(make_mail(sender="Bot <BOT@example.com>", message_id="<direct@example.com>"))
+    sent.add(make_mail(sender="outside@example.org", message_id="<other@example.org>"))
+    await harness.deliver(make_mail(sender="bot@example.com", message_id="<self@example.com>"))
+    assert [mail.sender for mail in harness.sink.mails] == [
+        "bot@example.com",
+        "outside@example.org",
+    ]
+    assert harness.engine.inbound == []
+
     with pytest.raises(ChannelError, match="Buttons"):
         await harness.adapter.send("Pick", _ME, buttons=[[("Yes", "yes")]])
     with pytest.raises(ChannelConfigError, match="email address"):

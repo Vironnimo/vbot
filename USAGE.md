@@ -1284,6 +1284,8 @@ To let the Channel's Agent read, send, and organize mail in that account with th
 
 Full access includes sending to any address, deleting mail and managing folders, even outside the watched folders. Grant it only to a trusted Agent. The `himalaya` Skill uses the local Shell Tool and the Channel's existing login. A shell command that requests this access receives the passwords of **all** mailboxes granted to that Agent for the life of the command. Revoking the grant stops new requests through this integration. It cannot recall credentials already issued or remove access granted separately, including through other Skills or the shell environment. No separate Himalaya setup is needed.
 
+Outside INBOX, vBot ignores messages from the mailbox's own address so saved Sent copies cannot trigger another Run. Keep mail you send to yourself in INBOX if you want it to reach an Automation.
+
 For an existing setup, replace email instructions that call `channel_send` with a request to use the `himalaya` Skill and grant access on the relevant Channel. Ordinary conversation replies and email-triggered Automations continue without mailbox access. With access, an Automation run by the same Agent can also find the original message and download attachments.
 
 Replace the example account, hosts and trusted authentication-server names with your own. Configure `--trusted-authserv-id` with the `Authentication-Results` names confirmed by your receiving server's administrator; the server must strip forged headers claiming those names. Never copy trusted names from an untrusted mail. An empty list authenticates no sender, including for existing Channels; Settings exposes the same list as Trusted authentication servers.
