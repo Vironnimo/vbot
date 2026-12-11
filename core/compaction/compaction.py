@@ -27,6 +27,7 @@ from core.chat.messages import COMPACTION_USER_QUOTE_PREFIX as COMPACTION_USER_Q
 from core.chat.wire_shaping import (
     SYSTEM_REMINDER_CLOSE_TAG,
     SYSTEM_REMINDER_OPEN_TAG,
+    history_request_messages,
     model_facing_request,
     notes_missing_from_request,
     route_effort,
@@ -426,40 +427,46 @@ class CompactionService:
             return False
         estimate = _request_estimator(active_adapter, active_model_id, estimate_factor)
         request = tuple(request_messages) if request_messages is not None else None
-        if strategy.id != STRATEGY_SUMMARY_TAIL:
-            new_context = [
-                message for message in effective if not _is_compaction_checkpoint_note(message)
-            ]
-            if not new_context:
+        head = effective
+        if strategy.id == STRATEGY_SUMMARY_TAIL:
+            try:
+                tail_plan = _plan_working_tail(
+                    effective,
+                    settings.tail_tokens,
+                    request_messages=request,
+                    estimate_tail_tokens=estimate,
+                    server_files=server_files,
+                )
+            except CompactionError:
                 return False
-            retained = project_compaction_messages(effective, [])
-            reclaimable = _history_tokens(
-                new_context,
-                request or (),
-                estimate,
-                canonical_history=effective,
-                server_files=server_files,
-            )
-            reclaimable -= _history_tokens(
-                retained,
-                request or (),
-                estimate,
-                canonical_history=effective,
-                server_files=server_files,
-            )
-            return reclaimable >= max(minimum_reclaim_tokens, 1)
-        try:
-            tail_plan = _plan_working_tail(
-                effective,
-                settings.tail_tokens,
-                request_messages=request,
-                estimate_tail_tokens=estimate,
-                server_files=server_files,
-            )
-        except CompactionError:
+            head = effective[: tail_plan.boundary_index]
+            if request is not None:
+                request = request[: tail_plan.request_start]
+        # A note missing from the request stays verbatim in the Projection.
+        # Timeline-only entries such as a completed Run summary send nothing.
+        uncovered = (
+            _notes_outside_request(head, request, server_files=server_files)
+            if request is not None
+            else ()
+        )
+        new_context = history_request_messages(
+            _summarized_messages(head, uncovered),
+            request or (),
+            canonical_history=head,
+            server_files=server_files,
+        )
+        if not new_context:
             return False
-        compactable_prefix = effective[: tail_plan.boundary_index]
-        return any(not _is_compaction_checkpoint_note(message) for message in compactable_prefix)
+        if strategy.id == STRATEGY_SUMMARY_TAIL:
+            return True
+        reclaimable = estimate(new_context) - _history_tokens(
+            project_compaction_messages(effective, []),
+            request or (),
+            estimate,
+            canonical_history=effective,
+            server_files=server_files,
+        )
+        return reclaimable >= max(minimum_reclaim_tokens, 1)
 
     async def compact(
         self,
