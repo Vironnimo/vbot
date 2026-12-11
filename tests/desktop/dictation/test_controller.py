@@ -535,48 +535,50 @@ def test_a_take_that_types_nothing_signals_and_reports_why(
 
 
 @pytest.mark.parametrize(
-    ("server_url", "readiness", "devices", "budget_error", "code"),
+    ("failure", "code"),
     [
-        (
-            "http://server.lan:8420",
-            "speech_to_text_unconfigured",
-            True,
-            None,
-            "speech_to_text_unconfigured",
-        ),
-        ("http://server.lan:8420", None, False, None, "microphone_unavailable"),
-        (
-            "http://server.lan:8420",
-            None,
-            True,
-            SpeechServerError("speech_to_text_unavailable", "WAV does not fit"),
-            "speech_to_text_unavailable",
-        ),
+        ("no-speech-to-text", "speech_to_text_unconfigured"),
+        ("no-microphone", "microphone_unavailable"),
+        ("upload-limit-below-wav-minimum", "speech_to_text_unavailable"),
+        ("start-thread", "dictation_failed"),
     ],
-    ids=["no-speech-to-text", "no-microphone", "upload-limit-below-wav-minimum"],
 )
 def test_a_take_that_cannot_run_ends_by_itself_with_an_error_cue(
     make_rig: Any,
-    server_url: str,
-    readiness: str | None,
-    devices: bool,
-    budget_error: SpeechServerError | None,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
     code: str,
 ) -> None:
-    rig = make_rig(server_url=server_url)
-    rig.server.readiness = readiness
-    if budget_error is not None:
-        rig.server.budget_bytes = budget_error
-    if not devices:
+    rig = make_rig()
+    if failure == "no-speech-to-text":
+        rig.server.readiness = code
+    elif failure == "no-microphone":
         rig.sd.devices.clear()
+    elif failure == "upload-limit-below-wav-minimum":
+        rig.server.budget_bytes = SpeechServerError(code, "WAV does not fit")
+    with monkeypatch.context() as patch:
+        if failure == "start-thread":
+            start = threading.Thread.start
 
-    rig.press()
-    wait_until(lambda: "failed" in rig.cues.played)
-    rig.wait_idle()
+            def fail_take_start(thread: threading.Thread) -> None:
+                if thread.name == "vbot-dictation":
+                    raise RuntimeError("thread unavailable")
+                start(thread)
+
+            patch.setattr(threading.Thread, "start", fail_take_start)
+
+        rig.press()
+        wait_until(lambda: "failed" in rig.cues.played)
+        rig.wait_idle()
 
     assert rig.cues.played[-1] == "failed"
     assert rig.server.uploads == []
+    assert rig.controller.status()["state"] == "idle"
     assert rig.controller.status()["last_failure"]["code"] == code
+    if failure == "start-thread":
+        wait_until(lambda: rig.page.recording == [False])
+        rig.dictate()
+        assert rig.inserted_text() == "Hallo Welt"
 
 
 @pytest.mark.parametrize(

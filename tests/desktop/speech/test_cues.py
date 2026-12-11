@@ -41,7 +41,9 @@ def test_the_listen_cue_rings_out_past_its_loud_start() -> None:
     assert _seconds(render_cue(CUE_LISTEN)) > 2 * LISTEN_LOUD_SECONDS
 
 
-def test_cues_play_in_order_on_their_own_thread_past_a_failing_one() -> None:
+def test_cues_play_in_order_on_their_own_thread_past_a_failing_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     played: list[bytes] = []
     threads: set[str] = set()
     playing_first = threading.Event()
@@ -56,6 +58,17 @@ def test_cues_play_in_order_on_their_own_thread_past_a_failing_one() -> None:
             raise RuntimeError("audio device busy")
 
     player = CuePlayer(play)
+    start = threading.Thread.start
+
+    def fail_player_start(thread: threading.Thread) -> None:
+        if thread.name == "vbot-desktop-cues":
+            raise RuntimeError("thread unavailable")
+        start(thread)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail_player_start)
+        assert player.play(CUE_ERROR).done()
+
     first = player.play(CUE_LISTEN)
     try:
         assert playing_first.wait(2)

@@ -117,10 +117,14 @@ class CuePlayer:
                 finished.set_result(None)
                 return finished
             if self._thread is None:
-                self._thread = threading.Thread(
-                    target=self._run, name="vbot-desktop-cues", daemon=True
-                )
-                self._thread.start()
+                thread = threading.Thread(target=self._run, name="vbot-desktop-cues", daemon=True)
+                try:
+                    thread.start()
+                except RuntimeError:
+                    logger.warning("Cue playback thread could not start", exc_info=True)
+                    finished.set_result(None)
+                    return finished
+                self._thread = thread
             self._queue.put((cue, finished))
         return finished
 

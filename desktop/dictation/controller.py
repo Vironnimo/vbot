@@ -402,9 +402,16 @@ class DictationController:
                 return
             take = self._take
             if take is None:
-                self._begin_locked()
-                return
-        if take.mode == MODE_TOGGLE:
+                try:
+                    self._begin_locked()
+                    return
+                except Exception:
+                    logger.exception("Dictation could not start")
+                    self._remember_failure_locked(ERROR_DICTATION_FAILED)
+        if take is None:
+            self._play(CUE_FAILED)
+            self._page.publish_dictation(False)
+        elif take.mode == MODE_TOGGLE:
             take.finish_requested.set()
 
     def _on_release(self) -> None:
@@ -434,10 +441,14 @@ class DictationController:
         take.thread = threading.Thread(
             target=self._run_take, args=(take,), name="vbot-dictation", daemon=True
         )
+        # Commit the take only once it owns a thread that can finish it.
+        take.thread.start()
         self._take = take
         self._state = STATE_RECORDING
         logger.info("Dictation started (mode=%s)", mode)
-        take.thread.start()
+
+    def _remember_failure_locked(self, code: str) -> None:
+        self._last_failure = {"code": code, "at": datetime.now(UTC).isoformat(timespec="seconds")}
 
     # -- Take (take thread) --------------------------------------------------
 
@@ -461,10 +472,7 @@ class DictationController:
             with self._lock:
                 self._state = STATE_IDLE
                 if failure is not None:
-                    self._last_failure = {
-                        "code": failure,
-                        "at": datetime.now(UTC).isoformat(timespec="seconds"),
-                    }
+                    self._remember_failure_locked(failure)
             try:
                 self._announce_recording(False)
             finally:
