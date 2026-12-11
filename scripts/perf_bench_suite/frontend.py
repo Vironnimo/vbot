@@ -1,7 +1,7 @@
 """Run the WebUI Vitest benchmarks and convert their JSON output to result records.
 
 The WebUI benchmarks are ``*.bench.js`` files in ``__benchmarks__`` folders
-under ``webui/src``. They run with ``npx vitest bench --run --outputJson``;
+under ``webui/src``. They run with ``npx vitest bench --run --project webui --outputJson``;
 Vitest reports milliseconds per operation, which become nanoseconds here.
 A benchmark name may carry its size parameters after the name, e.g.
 ``markdown.stream[20k] (items=201, unit=chunk, chars=20006)``; ``items`` and
@@ -63,7 +63,7 @@ def run_frontend_benchmarks(
     name_filter: str | None,
     time_ms: int,
 ) -> FrontendRun:
-    """Run ``npx vitest bench --run`` in ``webui_dir`` and parse its JSON report."""
+    """Run the WebUI project's benchmarks and parse their JSON report."""
     npx = shutil.which("npx")
     if npx is None:
         return FrontendRun("skipped", detail="npx was not found on PATH")
@@ -73,6 +73,10 @@ def run_frontend_benchmarks(
         "vitest",
         "bench",
         "--run",
+        # Vitest's benchmark discovery ignores the projects' ordinary test
+        # filters. Otherwise node-process repeats every WebUI measurement.
+        "--project",
+        "webui",
         "--passWithNoTests",
         "--outputJson",
         str(output_path),
@@ -105,8 +109,13 @@ def run_frontend_benchmarks(
         )
     if not output_path.exists():
         return FrontendRun("ok", detail="Vitest ran no benchmarks", node_version=node_version)
-    document = json.loads(output_path.read_text(encoding="utf-8"))
-    records = parse_vitest_report(document, webui_dir=webui_dir)
+    try:
+        document = json.loads(output_path.read_text(encoding="utf-8"))
+        records = parse_vitest_report(document, webui_dir=webui_dir)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        return FrontendRun(
+            "failed", detail=f"could not read Vitest report: {exc}", node_version=node_version
+        )
     if name_filter:
         needle = name_filter.casefold()
         records = [record for record in records if needle in record.name.casefold()]

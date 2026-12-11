@@ -69,12 +69,13 @@ class LoadConfig:
             raise ValueError("levels must be distinct")
         if self.turns < 1 or self.identity_agents < 1:
             raise ValueError("turns and identity agents must be at least 1")
-        if self.duration_minutes is not None and self.duration_minutes <= 0:
-            raise ValueError("duration must be positive")
-        if self.snapshot_interval_seconds <= 0:
-            raise ValueError("snapshot interval must be positive")
-        if self.run_timeout_seconds <= 0:
-            raise ValueError("run timeout must be positive")
+        duration = self.duration_seconds
+        if duration is not None and (not math.isfinite(duration) or duration <= 0):
+            raise ValueError("--duration must be finite and positive")
+        if not math.isfinite(self.snapshot_interval_seconds) or self.snapshot_interval_seconds <= 0:
+            raise ValueError("--snapshot-interval must be finite and positive")
+        if not math.isfinite(self.run_timeout_seconds) or self.run_timeout_seconds <= 0:
+            raise ValueError("--run-timeout must be finite and positive")
         if not 1 <= self.recording_max_seconds <= MAX_RECORDING_SECONDS:
             raise ValueError(f"recording limit must be from 1 to {MAX_RECORDING_SECONDS} seconds")
         if self.history_tokens < 0:

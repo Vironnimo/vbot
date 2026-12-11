@@ -83,7 +83,7 @@ Because the fake Provider's own timing is known, the report can separate vBot's 
 | Step overhead | Gap between the Provider finishing a Tool-call response and receiving the next request of the same Session: Tool execution + persistence + request build |
 | Step excl. Tool exec | The same gap without the Tool's own runtime: pure vBot overhead per step |
 | Delta latency | Provider emits a chunk → the client receives it over SSE (includes the deliberate ~40 ms delta batching) |
-| Run duration / ideal | Measured Run time against the pure scripted Provider time |
+| Run duration / ideal | Measured Run time against the scripted Provider time. The first token follows `think_ms` immediately, so N tokens take N−1 intervals at the configured rate. Unpaced output adds no intervals. |
 | Server-side rows | Event Loop lag/utilization, stalls, SQLite, request build, persist, Tool rounds, worker pools — from the recording |
 
 Output: `perf-results/load-<UTC>/` with `report.md`, `result.json` and one `level-NN/` folder per level (`runs.json`, `provider-requests.json`, `recording-summary.json`, the Perfetto trace, server logs, the server's `performance-history/` windows, and depending on the options `participants.json`, `heap.json`, `flamegraph.svg` / `ui-probe.log` / `ui-profile.cpuprofile`).
@@ -110,7 +110,7 @@ The report shows the scroll-through as the *UI scroll:* rows and the streaming p
 
 ### Swarm scenario
 
-`--scenario swarm` measures the bundled Swarm Extension instead of plain Sessions. Each level starts one Swarm with N participants on a fresh server:
+`--scenario swarm` measures the bundled Swarm Extension instead of plain Sessions. Run `npm run build` in `webui/` first. The harness reads participant History through the registered Swarms page even without `--ui`. Each level starts one Swarm with N participants on a fresh server:
 
 - The harness saves a Swarm profile (all participants on the fake Provider's model, every catalog Tool that needs no opt-in, the directive's Tools among them) and starts the Swarm with a goal that carries the directive. Participants read the goal from the Board through `swarm_board`; the fake Provider takes the directive from that Tool result.
 - Each participant turn is scripted like a Session turn: Tool-call rounds, then a streamed text answer. `--tools` may name a Swarm Tool action; the default `swarm_board.post,read,swarm_board.read` posts a short progress note, reads a file and reads the Board. Scripted actions are `swarm_board.post`, `swarm_board.read`, `swarm_wiki.create`, `swarm_wiki.list` and `swarm_state`.
@@ -139,7 +139,11 @@ python scripts/perf_bench.py --tmp-dir D:/scratch # measure fsync cost on anothe
 python scripts/perf_bench.py --list
 ```
 
-Each benchmark calls the real vBot function on synthetic data in a temporary directory: Session append/load, request transform/wire conversion/JSON encoding and token estimation for 100- and 1000-message histories, Provider stream parsing, delta batching, SSE framing, and in the WebUI streaming Markdown rendering and Timeline projection (Vitest `*.bench.js` files in `webui/src/**/__benchmarks__/`, run through `npx vitest bench`). The runner warms up, calibrates iterations, takes 10 samples, and reports median, tail and ops/s. `--compare` flags changes beyond `--threshold` percent (default 10) that also leave the old min/max range. Results: `perf-results/bench-<UTC>.json` and `bench-latest.json`.
+Each benchmark calls the real vBot function on synthetic data in a temporary directory: Session append/load, request transform/wire conversion/JSON encoding and token estimation for 100- and 1000-message histories, Provider stream parsing, delta batching, SSE framing, and in the WebUI streaming Markdown rendering and Timeline projection (Vitest `*.bench.js` files in `webui/src/**/__benchmarks__/`, run through `npx vitest bench`). The runner warms up, calibrates iterations, takes 10 samples, and reports median, tail and ops/s. `--compare` flags changes beyond `--threshold` percent (default 10) that also leave the old noise band (Python sample range or Vitest median plus or minus its margin of error).
+
+Runs write `perf-results/bench-<UTC>.json`. Only a successful run with measurements replaces `bench-latest.json`. An empty selection exits with code 1 and leaves existing results alone.
+
+The runner selects the `webui` Vitest project (`npx vitest bench --run --project webui`). Earlier reports may list the same benchmark twice because `node-process` ran it too. A comparison marks those rows as `duplicate baseline`. Use a fresh baseline to compare them.
 
 Some benchmarks reach into private functions (`_build_payload`, request-history helpers, the token count cache, `server._streams._sse_run_events`); when those change, update the benchmark with them.
 

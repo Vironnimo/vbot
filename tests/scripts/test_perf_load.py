@@ -52,3 +52,7 @@ def test_a_run_hands_its_configuration_to_the_load_runner_and_reports_the_outcom
 
     assert perf_load.main(argv) == 0
     assert {key: getattr(configs[0], key) for key in expected} == expected
+
+    # The first token follows the thinking delay immediately. Four hundred
+    # tokens at 80/s take 399 intervals in either scenario.
+    assert configs[0].turn_directive(1, 0, 0).scripted_text_ms() == 600 + 399 * 12.5

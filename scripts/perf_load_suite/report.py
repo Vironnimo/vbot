@@ -726,9 +726,17 @@ def compare_results(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
 
 
 def load_result(path: Path) -> dict[str, Any]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(data, dict) or data.get("kind") != RESULT_KIND:
         raise ValueError(f"{path} is not a perf_load result.json")
+    levels = data.get("levels")
+    if not isinstance(levels, list) or not levels:
+        raise ValueError(f"{path} has no load levels to compare")
+    if any(not isinstance(level, dict) or type(level.get("agents")) is not int for level in levels):
+        raise ValueError(f"{path} has a load level without an integer agent count")
     return data
 
 

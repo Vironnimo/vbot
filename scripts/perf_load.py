@@ -60,6 +60,7 @@ from scripts.perf_load_suite.report import (  # noqa: E402
     render_console,
 )
 from scripts.perf_load_suite.runner import failed_levels, run_load  # noqa: E402
+from scripts.perf_load_suite.stack import StackError  # noqa: E402
 from scripts.perf_load_suite.swarm_script import DEFAULT_SWARM_TOOLS  # noqa: E402
 from scripts.perf_load_suite.timeline import DEFAULT_SNAPSHOT_INTERVAL_SECONDS  # noqa: E402
 
@@ -344,6 +345,9 @@ def run(argv: Sequence[str]) -> int:
     activate_process_containment()
     try:
         run_dir, result = run_load(config)
+    except (OSError, StackError) as exc:
+        print(f"perf_load: {exc}", file=sys.stderr)
+        return EXIT_LEVEL_FAILED
     except KeyboardInterrupt:
         print("\nInterrupted; harness processes stopped.", file=sys.stderr)
         return EXIT_INTERRUPTED

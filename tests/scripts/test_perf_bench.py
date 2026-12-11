@@ -33,3 +33,9 @@ def test_a_quick_backend_run_measures_the_selected_benchmark_and_writes_a_report
     assert [result["name"] for result in report["results"]] == ["sessions.append[1kb]"]
     assert report["frontend"]["status"] == "skipped"
     assert "sessions.append[1kb]" in capsys.readouterr().out
+
+    # An empty selection must leave the last useful baseline in place.
+    assert (
+        perf_bench.main(["--backend", "--filter", "no-match", "--output-dir", str(tmp_path)]) == 1
+    )
+    assert json.loads((tmp_path / "bench-latest.json").read_text(encoding="utf-8")) == report
