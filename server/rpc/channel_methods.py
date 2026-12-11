@@ -440,6 +440,7 @@ async def _channel_status(state: Any, params: JsonObject) -> JsonObject:
         }
         if config.email is not None:
             facts["mailbox_access"] = config.email.mailbox_access
+            facts["mailbox_grant_basis"] = config.mailbox_grant_basis
         if config.platform == "telegram" and config.telegram_grants:
             facts["has_telegram_grants"] = True
         return facts

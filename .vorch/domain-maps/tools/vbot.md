@@ -8,7 +8,7 @@ When the App Agent's Run is restricted, the bound CLI parses the command before 
 
 The command contract and the reference files that teach it belong to `../cli.md`. `tests/core/tools/test_vbot.py` and `tests/cli/test_app_agent.py` cover dispatch, review, argument classification, output and the update handoff.
 
-Setting or clearing a Channel's full mailbox grant, enabling a Channel with a mailbox or Telegram chat grant, and restoring Channel configuration documents use the same access-change review. When the preflight finds no grant, activation requires that the saved result still has no grant (`channels/config-lifecycle.md`). A file approval alone retains this precondition when the CLI is resumed.
+Setting or clearing a Channel's full mailbox grant, enabling a Channel with a mailbox or Telegram chat grant, and restoring Channel configuration documents use the same access-change review. When the preflight finds no grant, activation requires that the saved result still has no grant (`channels/config-lifecycle.md`). A file approval alone retains this precondition when the CLI is resumed. Positive mailbox grant updates carry the reviewed `mailbox_grant_basis` across both CLI invocations (see `channels/config-lifecycle.md`).
 
 The review covers creating a Telegram Channel, switching to Telegram, or changing a Telegram Channel's main Agent or credential reference. Preflight status and the same request-only precondition protect main-Agent and credential changes if the platform changes before the write.
 

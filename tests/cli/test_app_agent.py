@@ -178,6 +178,53 @@ def test_app_agent_resumes_channel_activation_with_its_approved_scope(
     }
 
 
+def test_app_agent_resumes_mailbox_grant_with_the_reviewed_account(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rpc: FakeRpc,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("VBOT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("VBOT_SERVER_PORT", "22000")
+    monkeypatch.setenv("VBOT_APP_CLI_LISTEN_HOST", "127.0.0.1")
+    monkeypatch.setattr(sys, "argv", ["vbot", "channel", "update", "mail", "--mailbox-access"])
+    monkeypatch.setenv(REVIEW_ENV, "marker")
+    basis = "a" * 64
+    rpc.reply("channel.status", {"mailbox_grant_basis": basis})
+    assert main() == REVIEW_EXIT
+    review = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert review["mailbox_grant_basis"] == basis
+    frame = {"files": {}, "profile": None, **review}
+    monkeypatch.setenv("VBOT_APP_CLI_LISTEN_HOST", "127.0.0.1")
+    monkeypatch.setenv(REVIEWED_INPUTS_ENV, "1")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(frame) + "\n"))
+    rpc.reply("channel.update", {"id": "mail"})
+    assert main() == 0
+    assert rpc.methods == ["channel.status", "channel.update"]
+    assert rpc.params("channel.update") == {
+        "id": "mail",
+        "email": {"mailbox_access": True},
+        "mailbox_grant_basis": basis,
+    }
+
+
+def test_restricted_shell_binds_the_grant_before_requesting_approval(
+    restricted_cli, rpc: FakeRpc
+) -> None:
+    rpc.reply("permissions.review_cli", {"files": {}})
+    rpc.reply("channel.status", {"mailbox_grant_basis": "b" * 64})
+    rpc.reply("permissions.review_cli", {"files": {}})
+    rpc.reply("channel.update", {"id": "mail"})
+    assert restricted_cli("channel", "update", "mail", "--mailbox-access") == 0
+    assert rpc.methods == [
+        "permissions.review_cli",
+        "channel.status",
+        "permissions.review_cli",
+        "channel.update",
+    ]
+    assert rpc.params("channel.update")["mailbox_grant_basis"] == "b" * 64
+
+
 def test_app_agent_requires_profile_contents_in_approval(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -129,6 +129,8 @@ def dispatch_channel_command(
         return remove_channel(instance, args.id)
     if args.command == "update":
         changes = _channel_changes_from_args(args)
+        if basis := getattr(args, "_mailbox_grant_basis", None):
+            changes["mailbox_grant_basis"] = basis
         if settings is not None:
             changes["settings"] = settings
         if getattr(args, "_require_no_mailbox_access", False):

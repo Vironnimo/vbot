@@ -42,11 +42,13 @@ class VBotAccessReviewRequiredError(Exception):
         reads: Sequence[tuple[str, bool]] = (),
         *,
         profile: dict[str, Any] | None = None,
+        mailbox_grant_basis: str | None = None,
     ) -> None:
         super().__init__()
         self.rights = rights or profile is not None
         self.reads = tuple((path, subtree) for path, subtree in reads)
         self.profile = profile
+        self.mailbox_grant_basis = mailbox_grant_basis
 
 
 async def _capture(reader: asyncio.StreamReader, output: OutputCapture) -> None:
@@ -162,7 +164,12 @@ async def run_vbot_cli(
         profile = review.get("profile")
         if stdout.truncated and profile is None:
             raise ValueError("The vbot command has too many input paths. Use fewer per call.")
-        raise VBotAccessReviewRequiredError(review["rights"], review["reads"], profile=profile)
+        raise VBotAccessReviewRequiredError(
+            review["rights"],
+            review["reads"],
+            profile=profile,
+            mailbox_grant_basis=review.get("mailbox_grant_basis"),
+        )
     if timeout:
         error_output += "\nCommand timed out. Inspect the result before repeating a change."
     return {

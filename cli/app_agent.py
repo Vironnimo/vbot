@@ -114,6 +114,28 @@ def changes_agent_access(args: argparse.Namespace, instance: ServerInstance) -> 
     return False
 
 
+def _grants_mailbox_access(args: argparse.Namespace) -> bool:
+    return args.area == "channel" and args.command == "update" and args.mailbox_access is True
+
+
+def prepare_mailbox_grant(args: argparse.Namespace, instance: ServerInstance) -> str | None:
+    """Bind a restricted CLI approval to the same saved account as the WebUI."""
+    if not _grants_mailbox_access(args):
+        return None
+    from cli.rpc_client import rpc_call
+
+    result = rpc_call(instance, "channel.status", {"id": args.id})
+    if not result.ok:
+        raise ValueError(result.message)
+    return _checked_mailbox_basis(result.data.get("mailbox_grant_basis"))
+
+
+def _checked_mailbox_basis(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("Reload the Email Channel and request mailbox access again.")
+    return value
+
+
 def _activates_channel(args: argparse.Namespace) -> bool:
     return bool(
         args.area == "channel"
@@ -274,11 +296,14 @@ def main() -> int:
     reviewed_files: dict[str, str] = {}
     reviewed_profile = {}
     reviewed_rights = False
+    reviewed_mailbox_basis = None
     resumed = os.environ.pop(REVIEWED_INPUTS_ENV, None) == "1"
     if resumed:
         frame = json.loads(getattr(sys.stdin, "buffer", sys.stdin).readline())
         reviewed_files = frame["files"]
         reviewed_rights = frame.get("rights") is True
+        if reviewed_rights:
+            reviewed_mailbox_basis = frame.get("mailbox_grant_basis")
         profile = frame["profile"]
         if profile is not None and (not isinstance(profile, dict) or not profile):
             raise ValueError("The approved permission profile is missing.")
@@ -293,6 +318,8 @@ def main() -> int:
 
     def check_access(args: argparse.Namespace) -> None:
         if resumed:
+            if _grants_mailbox_access(args):
+                args._mailbox_grant_basis = _checked_mailbox_basis(reviewed_mailbox_basis)
             # A file-only approval cannot authorize an intervening Channel access change.
             if not reviewed_rights and (_activates_channel(args) or _changes_channel_binding(args)):
                 args._require_no_mailbox_access = True
@@ -305,7 +332,12 @@ def main() -> int:
         reads = file_reads(list(file_operands(args)))
         if rights or reads:
             profile = prepare_profile_review(target, args) if rights else None
-            raise VBotAccessReviewRequiredError(rights, reads, profile=profile)
+            raise VBotAccessReviewRequiredError(
+                rights,
+                reads,
+                profile=profile,
+                mailbox_grant_basis=prepare_mailbox_grant(args, target),
+            )
 
     try:
         with (
@@ -321,6 +353,8 @@ def main() -> int:
         payload = {"rights": review.rights, "reads": review.reads}
         if review.profile is not None:
             payload["profile"] = review.profile
+        if review.mailbox_grant_basis is not None:
+            payload["mailbox_grant_basis"] = review.mailbox_grant_basis
         print(json.dumps(payload))
         return REVIEW_EXIT
 

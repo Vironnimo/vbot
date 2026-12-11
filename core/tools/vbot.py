@@ -107,8 +107,13 @@ def register_vbot_tool(
                         [(path, "read", {"subtree": tree}) for path, tree in review.reads],
                         arguments=public,
                     )
+                reviewed_inputs: JsonObject = {"profile": review.profile, "rights": review.rights}
+                if review.mailbox_grant_basis is not None:
+                    reviewed_inputs["mailbox_grant_basis"] = review.mailbox_grant_basis
                 if review.rights:
                     target = json.dumps(public, ensure_ascii=False, sort_keys=True)
+                    if review.mailbox_grant_basis is not None:
+                        target += "\n" + review.mailbox_grant_basis
                     shown = public["argv"]
                     command = shown if shown[:1] == ["vbot"] else ["vbot", *shown]
                     requirement = ApprovalRequirement.review(
@@ -130,11 +135,7 @@ def register_vbot_tool(
                 await check_authority(context)
                 result = await execute(
                     check_agent_access=False,
-                    reviewed_inputs={
-                        "files": reviewed_files,
-                        "profile": review.profile,
-                        "rights": review.rights,
-                    },
+                    reviewed_inputs={**reviewed_inputs, "files": reviewed_files},
                 )
         finally:
             if grant is not None:

@@ -17,6 +17,7 @@ from cli.app_agent import (
     checked_files,
     file_operands,
     file_reads,
+    prepare_mailbox_grant,
 )
 from cli.rpc_client import rpc_call
 
@@ -106,6 +107,7 @@ def run_shell_cli(argv: list[str], scope: str) -> int:
             else:
                 setattr(args, name, files[str(Path(value).absolute())])
         if changes_agent_access(args, target):
+            args._mailbox_grant_basis = prepare_mailbox_grant(args, target)
             profile = prepare_profile_review(target, args, allow_profile_file=True)
             stdin = None
             if args.area == "config" and args.command == "set" and args.stdin:

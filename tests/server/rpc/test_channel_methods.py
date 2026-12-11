@@ -416,6 +416,9 @@ async def test_mailbox_grant_basis_follows_the_saved_account(tmp_path: Path) -> 
         [shown] = (await rpc_result(state, "channel.list"))["channels"]
         basis = shown["mailbox_grant_basis"]
         assert len(basis) == 64 and "mailbox_grant_basis" not in config.to_dict()
+        assert (await rpc_result(state, "channel.status", id="mail"))[
+            "mailbox_grant_basis"
+        ] == basis
 
         await service.update_channel("mail", agent_id="other")
         error = await rpc_error(
@@ -863,7 +866,14 @@ async def test_channel_status_reports_health_and_denied_chats(
         "failed": not running,
         "failure_reason": failure_reason,
         "denied_chats": denied_chats,
-        **({} if mailbox_access is None else {"mailbox_access": mailbox_access}),
+        **(
+            {}
+            if mailbox_access is None
+            else {
+                "mailbox_access": mailbox_access,
+                "mailbox_grant_basis": config.mailbox_grant_basis,
+            }
+        ),
     }
     # The status of one Channel reads only that Channel's config.
     service.get_channel.assert_awaited_once_with("tg-assistant")
