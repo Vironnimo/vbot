@@ -1,0 +1,70 @@
+"""Routes are scoped to one Desktop, one server and the actual calling Session."""
+
+import json
+
+import pytest
+
+from tests.cli.cli_test_support import FakeRpc, RunCli
+
+METHOD = "voice.wakeword_routing"
+
+
+def test_set_this_uses_the_run_and_prints_the_effective_destinations(
+    run_cli: RunCli, rpc: FakeRpc, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VBOT_RUN_SESSION_ID", raising=False)
+    command = ("wakeword", "set", "--session", "this", "--computer", "pc_home")
+    assert run_cli(*command)[0] == 2
+    assert not rpc.calls
+    monkeypatch.setenv("VBOT_RUN_AGENT_ID", "main")
+    monkeypatch.setenv("VBOT_RUN_SESSION_ID", "ses_fixed")
+    monkeypatch.delenv("VBOT_RUN_PROJECT_ID", raising=False)
+    assert run_cli(*command, "--url", "https://another.example")[0] == 2
+    assert not rpc.calls
+    result = {
+        "computer_id": "pc_home",
+        "computer_name": "Office",
+        "routing": {
+            "changed": True,
+            "state": "off",
+            "default_agent_id": "main",
+            "default_session_behavior": "fixed",
+            "default_session_id": "ses_fixed",
+            "phrases": [
+                {
+                    "model_id": "builtin/hey_nabu",
+                    "label": "Hey Nabu",
+                    "active": True,
+                    "action": {"type": "command", "agent_id": "other", "session_behavior": "new"},
+                    "effective": {
+                        "type": "command",
+                        "agent_id": "other",
+                        "session_behavior": "new",
+                    },
+                }
+            ],
+        },
+    }
+    rpc.reply(METHOD, result)
+    code, out, _ = run_cli(*command)
+    assert code == 0
+    assert rpc.params(METHOD) == {
+        "action": "set",
+        "session": "this",
+        "computer_id": "pc_home",
+        "caller": {"agent_id": "main", "session_id": "ses_fixed"},
+    }
+    assert all(
+        value in out
+        for value in ("pc_home", "ses_fixed", "fixed", "builtin/hey_nabu", "other", "new", "off")
+    )
+    code, out, _ = run_cli("wakeword", "show", "--computer", "pc_home", "--json")
+    assert code == 0 and json.loads(out)["result"] == result
+
+
+def test_wakeword_refusals_do_not_repeat_a_change(run_cli: RunCli, rpc: FakeRpc) -> None:
+    rpc.fail(METHOD, "computer_connection_lost", "lost")
+    code, _, err = run_cli("wakeword", "set", "--computer", "pc_home", "--session", "new")
+    assert code == 1
+    assert "wakeword show --computer pc_home" in err
+    assert rpc.methods == [METHOD]

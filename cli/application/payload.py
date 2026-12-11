@@ -40,6 +40,9 @@ APP_DESKTOP_TARGET += (
     "resources/extensions/terminal/extension.json",
     "resources/extensions/terminal/desktop.py",
     "resources/extensions/terminal/docs/usage.md",
+    "resources/extensions/wakeword/extension.json",
+    "resources/extensions/wakeword/desktop.py",
+    "resources/extensions/wakeword/docs/usage.md",
     f"resources/sdk/vbot_extension_sdk-{SDK_VERSION}-py3-none-any.whl",
 )
 APP_FILES = ("pyproject.toml", "LICENSE", "THIRD_PARTY_NOTICES.md")

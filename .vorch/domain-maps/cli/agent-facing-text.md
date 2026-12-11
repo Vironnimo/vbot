@@ -49,6 +49,17 @@ Session preferences and message search:
 | `the server returned a partial set of matches. Narrow the query to find more.` and `use --json to read the remaining matches` | Distinguishes an incomplete server search from terminal output limits and preserves the exact continuation when it fits. |
 | `The server did not return usable Session search results.` | Missing hit data cannot establish an empty result or provide a safe next entry. |
 
+## Wakeword routing
+
+| CLI or Skill text | Reason |
+|---|---|
+| `vbot-docs` and `wakeword set` lead with `--session this` and distinguish `active`. The Wakeword routing guide also shows an exact Session id, `--agent` and `new`. | "Always this conversation" must survive a change of active Session. A fixed destination includes its verified owner. New Sessions start per command. |
+| `wakeword list` shows Desktop ids, connection, grant and Session access. The Skill names both settings paths, the end of the Run and `--computer`. | Sharing on the target Desktop and selecting a Computer in the calling Session are separate decisions. The Agent must identify the user's intended Desktop when several qualify. |
+| `show`, successful writes and the Skill distinguish the default from each phrase's effective destination. Use the model id with `--phrase`. The guide shows both meanings of `--reset`. | Inactive phrases and independent Agent or Session overrides can survive default changes. Report exceptions before promising that commands will reach the Session. |
+| The grant, guide and output limit edits to command destinations, identify Live voice actions, and show Voice state and problems. | Saving a route does not enable listening or change detection. Agents need to distinguish a saved destination from a working listener. |
+| Refusals identify missing Run context, a different server, invalid or ambiguous destinations, unsupported fields and mismatched Agent and fixed Session. The guide requires a persistent Identity Agent Session and explains missing fixed Sessions. | Avoid guessing a Session, redirecting a fixed conversation or pairing another Agent with its id. A phrase may need an explicit Session rule before changing the default. |
+| Recovery points to Desktop, Agent or Session lists, or to `wakeword show` for the targeted Desktop after an uncertain change. | Recover the correct id or check what was persisted before any repeat. |
+
 ## Statistics and diagnostic commands
 
 | Text | Reason |
@@ -214,7 +225,7 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | projects-sessions.md: `The value '{"mode":"selected","allowed":["read"]}' selects read for that Team member.` | Gives a usable value for narrowing one Team member's selection. |
 | projects-sessions.md: `project set <project-id> --memory on\|off ...` / `The user can still edit and restore ...` and the `project_memory_enabled` Team override | Turning Agent access off preserves the facts and their history for the user. |
 | projects-sessions.md: `--make-current makes it the current Session of an Identity Agent.` / `A Project Agent always works in its own Project.` | Project Agents have no current Session pointer or selectable Working Project. |
-| projects-sessions.md: `More Session settings > Computer`, finish an active Run first, and `Settings > Share this computer` in Desktop | The user selects the Session's allowed Computers after the Run. Exposing a new Desktop's Terminal or Computer Use needs consent on that Desktop as well. |
+| projects-sessions.md: `More Session settings > Computer`, finish an active Run first, and `Settings > Share this computer` in Desktop | The user selects the Session's allowed Computers after the Run. Sharing Terminal, Computer Use or Wakeword routing needs consent on that Desktop as well. |
 | projects-sessions.md: follow `Next:` in `archive show` or use `--all` for every member Session; memory.md: `Follow Next: for older revisions or add --all` | A restore decision can involve member Sessions beyond the detail preview. A Memory edit can predate one page of the selected history. |
 | projects-sessions.md: `settings reports the Session's saved settings ...` / `model changes the named fields without sending a message.` / `Add --remember when the user also wants ...` | A settings-only request need not start a Run; remembering a selection affects future Sessions too. |
 | projects-sessions.md and server.md Session permission recipes and `permissions show reports the Session's rules, grants and inherited limit.` | Shows the authoritative choices to the Agent and leaves changing a profile or revoking a grant to the operator. |

@@ -1103,6 +1103,7 @@ SERVICE_EXCLUSIONS = {
     ),
     "live.stop": "Controls an Accessor-owned media session; use its owner transport.",
     "voice.wakeword_command": "Dispatches a spoken Desktop wakeword command on the user's behalf.",
+    "voice.wakeword_routing": "Controls a Desktop's shared wakeword destinations for an Accessor.",
     "live.ui_result": (
         "Answers a specific Accessor's live UI request and must remain bound to that owner."
     ),

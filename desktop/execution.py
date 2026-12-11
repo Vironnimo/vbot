@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mappin
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, override
+from typing import TYPE_CHECKING, Any, Protocol, override
 
 from core.utils.ids import new_id
 from core.utils.native_capabilities import MAX_FRAME_BYTES, encode_native_frame
@@ -36,6 +36,10 @@ from desktop.extensions import (
 )
 from desktop.server_address import parse_server_address
 from desktop.settings import read_section, update_section
+from desktop.wakeword.sharing import WakewordRouting
+
+if TYPE_CHECKING:
+    from desktop.wakeword.controller import VoiceController
 
 logger = logging.getLogger("vbot.desktop.execution")
 SETTINGS_KEY = "computer_sharing"
@@ -135,6 +139,7 @@ class ComputerSharing:
         identities: DeviceTokenStore,
         authorization: Authorization,
         factories: Mapping[str, HandlerFactory],
+        voice: VoiceController | None = None,
         capabilities: Mapping[str, NativeCapability] | None = None,
         extension_records: list[dict[str, Any]] | None = None,
         extension_catalog: DesktopExtensionCatalog | None = None,
@@ -150,6 +155,7 @@ class ComputerSharing:
         self._settings = read_section(SETTINGS_KEY, settings_path)
         self._identities = identities
         self._authorization = authorization
+        self._voice = voice
         if extension_catalog is not None:
             if capabilities is not None or extension_records is not None:
                 raise ValueError("An Extension catalog is the complete native declaration snapshot")
@@ -862,6 +868,10 @@ class ComputerSharing:
                         self._emit(scope, cap, declared, event, data)
 
                     handler = declaration.factory(emit)
+                    if isinstance(handler, WakewordRouting):
+                        if self._voice is None:
+                            raise RuntimeError("Desktop Voice is unavailable")
+                        handler.bind(self._voice, scope.origin)
                     scope.handlers[capability] = handler
                     scope.declarations[capability] = declaration
                     if not all(

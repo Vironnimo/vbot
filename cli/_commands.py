@@ -235,6 +235,13 @@ def run(
 
         return dispatch_service_command(args, instance)
 
+    if args.area == "wakeword":
+        from cli.wakeword_management import dispatch_wakeword
+
+        result = dispatch_wakeword(args, instance)
+        print_management_command_result(result)
+        return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE
+
     if args.area in {"activity", "recall"}:
         from cli.background_status import read_background_status
 

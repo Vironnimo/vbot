@@ -2,17 +2,77 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import respx
 
+from core.computers import ComputerInfo
 from core.runtime.runtime import Runtime
 from core.utils.config import Config
+from server.access import bound_principal
+from server.access._principal import HOST
 from server.events import ServerEventBus
-from tests.server.rpc_test_support import rpc_result
+from tests.server.rpc_test_support import StubAdapter, make_state, rpc_error, rpc_result
+
+
+@pytest.mark.asyncio
+async def test_wakeword_routing_checks_desktop_and_session_before_sending(tmp_path: Path) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    capability = "extension:wakeword:routing"
+    computers = [
+        ComputerInfo(pc, pc, "win32", True, (capability,), f"inst_{pc}") for pc in ("one", "two")
+    ]
+    send = AsyncMock(return_value={"changed": True})
+    state.runtime.computers = SimpleNamespace(list=lambda: computers, call=send)
+    sessions = state.runtime.chat_sessions
+    sessions.create("coder", session_id="s1", metadata={"execution": {"computer_id": "one"}})
+    sessions.create("coder", session_id="short", metadata={"ephemeral": True})
+    caller = {"agent_id": "coder", "session_id": "s1"}
+    method = "voice.wakeword_routing"
+    params = {"action": "set", "session": "this", "caller": caller}
+    assert (await rpc_error(state, method, **params))["code"] == "access_denied"
+    with bound_principal(HOST):
+        first = computers[0]
+        computers[0] = replace(first, capabilities=())
+        assert (await rpc_error(state, method, action="show", computer_id="one"))[
+            "code"
+        ] == "computer_capability_unavailable"
+        computers[0] = replace(first, online=False)
+        assert (await rpc_error(state, method, action="set", session="s1"))[
+            "code"
+        ] == "computer_ambiguous"
+    with bound_principal(HOST, agent_cli=True):
+        assert (await rpc_error(state, method, **params))["code"] == "computer_offline"
+        computers[0] = first
+        assert (await rpc_error(state, method, action="show"))["code"] == "access_denied"
+        assert (await rpc_error(state, method, **params, computer_id="two"))[
+            "code"
+        ] == "computer_not_allowed"
+        for session in ("missing", "short"):
+            await rpc_error(state, method, **{**params, "session": session})
+        await rpc_error(state, method, **params, enabled=True)
+        await rpc_error(state, method, **params, computer_id=None)
+        send.assert_not_awaited()
+        result = await rpc_result(state, method, **params, phrase="builtin/hey_nabu")
+        assert result["computer_id"] == "one"
+        assert send.await_args is not None
+        assert send.await_args.args == (
+            "one",
+            capability,
+            "set",
+            {
+                "agent_id": "coder",
+                "session_id": "s1",
+                "session_behavior": "fixed",
+                "phrase": "builtin/hey_nabu",
+            },
+        )
+        assert send.await_args.kwargs["instance_id"] == "inst_one"
 
 
 @pytest.mark.asyncio
