@@ -224,6 +224,28 @@ describe('calendar event form', () => {
     },
   );
 
+  it.each([
+    ['FREQ=WEEKLY', 'FREQ=WEEKLY;BYDAY=MO'],
+    ['FREQ=MONTHLY;BYMONTHDAY=7', 'FREQ=MONTHLY;BYMONTHDAY=9'],
+  ])('keeps the displayed repetition when moving %s', (rrule, movedRule) => {
+    const baseline = eventFormValues(
+      event({
+        all_day: true,
+        start: '2026-09-07',
+        end: '2026-09-08',
+        rrule,
+      }),
+    );
+    // The weekly picker still shows Monday, the monthly option now says day 9.
+    const values = { ...baseline };
+    moveEventStart(values, { start_date: '2026-09-09' });
+    expect(eventFormPayload(values, { baseline })).toEqual({
+      start: '2026-09-09',
+      end: '2026-09-10',
+      rrule: movedRule,
+    });
+  });
+
   it('keeps a rule the form cannot show as custom text', () => {
     for (const rule of [
       'FREQ=WEEKLY;BYHOUR=9,17',

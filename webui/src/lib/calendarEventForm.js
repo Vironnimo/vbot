@@ -372,6 +372,9 @@ export function parseRrule(text, startDayKey) {
 
   if (freq === 'weekly') {
     if (parts.BYMONTHDAY !== undefined) return custom;
+    // Keep track of which selectors the stored rule inferred from DTSTART.
+    // Moving the start can change the rule even when the controls stay put.
+    if (!parts.BYDAY) fields._implicit_weekday = true;
     const days = parts.BYDAY
       ? parts.BYDAY.split(',').map((day) => day.toLowerCase())
       : [weekdayCode(startDayKey)];
@@ -384,9 +387,8 @@ export function parseRrule(text, startDayKey) {
       return custom;
     }
     if (parts.BYMONTHDAY !== undefined) {
-      return Number(parts.BYMONTHDAY) === dayOfMonth(startDayKey)
-        ? fields
-        : custom;
+      if (Number(parts.BYMONTHDAY) !== dayOfMonth(startDayKey)) return custom;
+      fields._explicit_month_day = true;
     }
     if (parts.BYDAY !== undefined) {
       const choice = monthlyWeekdayChoice(parts.BYDAY, startDayKey);
@@ -415,10 +417,20 @@ export function buildRrule(values) {
   }
   if (values.freq === 'weekly' && values.by_weekday.length) {
     const days = WEEKDAY_CODES.filter((day) => values.by_weekday.includes(day));
-    parts.push(`BYDAY=${days.join(',').toUpperCase()}`);
+    const implicit =
+      values._implicit_weekday &&
+      days.length === 1 &&
+      days[0] === weekdayCode(values.start_date);
+    if (!implicit) parts.push(`BYDAY=${days.join(',').toUpperCase()}`);
   }
   const monthlyBy = monthlyChoice(values);
-  if (values.freq === 'monthly' && monthlyBy !== 'day') {
+  if (
+    values.freq === 'monthly' &&
+    monthlyBy === 'day' &&
+    values._explicit_month_day
+  ) {
+    parts.push(`BYMONTHDAY=${dayOfMonth(values.start_date)}`);
+  } else if (values.freq === 'monthly' && monthlyBy !== 'day') {
     const weekday = weekdayCode(values.start_date).toUpperCase();
     const ordinal = monthlyBy === 'last' ? -1 : weekOfMonth(values.start_date);
     parts.push(`BYDAY=${ordinal}${weekday}`);
