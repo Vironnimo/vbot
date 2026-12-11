@@ -115,6 +115,12 @@
     onOutput: renderer.onOutput,
     onGeometry: renderer.onGeometry,
     onClear: renderer.onClear,
+    onInputInterrupted: (id) =>
+      onToast({
+        title: terminalTitle(findTerminal(id)),
+        message: t('terminals.inputUnconfirmed'),
+        variant: 'warn',
+      }),
     onTranscript: renderer.onTranscript,
     onSpeechError: (error, phase) => {
       onToast({
@@ -160,6 +166,7 @@
     );
     if (!target) throw new Error('terminal_not_found');
     showGroup(target.group_id);
+    if (!terminalIsFinished(target)) controller.closeHistory();
     if (
       !visibleTerminals(viewState).some(
         (item) => item.terminal_id === target.terminal_id,
@@ -362,13 +369,13 @@
   // background, so the UI never waits for the process tree to die. A
   // finished terminal is only forgotten. No confirmation — the X is the
   // intent.
-  function closeTerminal(terminalId) {
+  async function closeTerminal(terminalId) {
     const item = findTerminal(terminalId);
     if (!item) {
       return;
     }
     const wasRunning = !terminalIsFinished(item);
-    void controller.closeTerminal(terminalId);
+    if (!(await controller.closeTerminal(terminalId))) return;
     onToast({
       title: t('terminals.closedTitle'),
       message: wasRunning
@@ -812,13 +819,12 @@
         </Button>
       </div>
     {/if}
+    {#if viewState.actionError && !serverUnavailable}
+      <Banner variant="error" class="terminals-view__feedback">
+        <span>{terminalError(viewState.actionError)}</span>
+      </Banner>
+    {/if}
     {#if hasTerminals}
-      {#if viewState.actionError && !serverUnavailable}
-        <Banner variant="error" class="terminals-view__feedback">
-          <span>{terminalError(viewState.actionError)}</span>
-        </Banner>
-      {/if}
-
       <div
         class="terminals-view__canvas"
         class:terminals-view__canvas--maximized={maximizedTerminalId !== ''}

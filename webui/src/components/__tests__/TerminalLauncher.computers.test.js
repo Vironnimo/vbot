@@ -99,10 +99,22 @@ describe('Terminal launcher computer choice', () => {
     await vi.waitFor(() => expect(catalog.loaded).toBe(true));
     expect(history()).toContain('bash');
     expect(history()).not.toContain('codex');
+    document.querySelector('.terminal-launcher__chip--folder').click();
+    flushSync();
     await chooseComputer('Work laptop');
     expect(history()).toContain('codex');
     expect(history()).not.toContain('bash');
 
+    // Cancelling an edit begun on another computer restores the new
+    // computer's directory, never the old one's path.
+    document
+      .querySelector(
+        'input[aria-label="Working directory on the selected computer"]',
+      )
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    flushSync();
     document.querySelector('.terminal-launcher__chip--folder').click();
     flushSync();
     const cwd = document.querySelector(

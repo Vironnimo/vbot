@@ -108,8 +108,9 @@
     ),
   );
   let groupId = $state(untrack(() => pinTargetOf(shownView()) ?? ''));
-  // -1 is the typed command line; 0.. a recent setup.
-  let activeIndex = $state(-1);
+  // Another launch can reorder the history while this picker is open.
+  // Keep the selected setup, never the command that moved into its row.
+  let activeSetupId = $state('');
   // A setup made active by the pointer stops being active when it leaves.
   let activeByPointer = false;
   let editingWorkdir = $state(false);
@@ -123,6 +124,9 @@
   let placed = $state(false);
 
   const rows = $derived(setupRows(launchHistory, query, workdir));
+  const activeIndex = $derived(
+    rows.findIndex((row) => row.entry.id === activeSetupId),
+  );
   const errorText = $derived(
     commandError ||
       (viewState.startError ? terminalError(viewState.startError) : ''),
@@ -185,13 +189,17 @@
     const seen = {};
     const result = [];
     for (const entry of history) {
-      const commandLine = formatTerminalCommandLine(entry.command, entry.args);
       const entryFolder = String(entry.workdir ?? '').trim();
-      const key = `${commandLine}\u0000${trimTrailingSeparator(entryFolder)}`;
+      const key = JSON.stringify([
+        entry.command,
+        entry.args,
+        trimTrailingSeparator(entryFolder),
+      ]);
       if (seen[key]) continue;
       seen[key] = true;
       const sameFolder = samePath(entryFolder, folder);
-      if (!commandLine && sameFolder) continue;
+      const shellOptions = !entry.command && entry.args.length > 0;
+      if (!entry.command && !shellOptions && sameFolder) continue;
       const label = launchHistoryLabel(entry);
       const shownFolder = sameFolder
         ? ''
@@ -201,7 +209,8 @@
       result.push({
         entry,
         label,
-        code: Boolean(commandLine),
+        editable: !shellOptions,
+        code: Boolean(entry.command || shellOptions),
         folder: shownFolder,
         folderCode: Boolean(entryFolder),
       });
@@ -233,13 +242,13 @@
 
   function handleInput(event) {
     query = event.currentTarget.value;
-    activeIndex = -1;
+    activeSetupId = '';
     activeByPointer = false;
     clearErrors();
   }
 
   async function setActive(index) {
-    activeIndex = index;
+    activeSetupId = rows[index]?.entry.id ?? '';
     activeByPointer = false;
     await tick();
     if (index >= 0) {
@@ -267,7 +276,7 @@
       event.key === 'Tab' &&
       !event.shiftKey &&
       activeIndex >= 0 &&
-      rows[activeIndex]
+      rows[activeIndex]?.editable
     ) {
       // Like a completion: the setup moves into the launcher to edit.
       event.preventDefault();
@@ -278,14 +287,18 @@
   function editSetup(entry) {
     query = formatTerminalCommandLine(entry.command, entry.args);
     workdir = entry.workdir ?? '';
-    activeIndex = -1;
+    activeSetupId = '';
     activeByPointer = false;
     clearErrors();
   }
 
   function startActive() {
-    const row = activeIndex >= 0 ? rows[activeIndex] : null;
-    return row ? startSetup(row.entry) : startTyped();
+    if (!activeSetupId) return startTyped();
+    const row = rows[activeIndex];
+    if (row) return startSetup(row.entry);
+    // The setup vanished. Do not execute a partially typed search instead.
+    activeSetupId = '';
+    inputElement?.focus();
   }
 
   async function startTyped() {
@@ -343,7 +356,8 @@
       viewState.launchHistory.find(
         (entry) => (entry.computer_id ?? 'server') === id,
       )?.workdir ?? '';
-    activeIndex = -1;
+    workdirBeforeEdit = workdir;
+    activeSetupId = '';
     clearErrors();
   }
 
@@ -374,13 +388,13 @@
 
   function handleRowPointerMove(index) {
     if (activeIndex === index && activeByPointer) return;
-    activeIndex = index;
+    activeSetupId = rows[index].entry.id;
     activeByPointer = true;
   }
 
   function handleListPointerLeave() {
     if (activeByPointer) {
-      activeIndex = -1;
+      activeSetupId = '';
       activeByPointer = false;
     }
   }
