@@ -38,7 +38,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Literal, Protocol
@@ -506,8 +506,14 @@ class SessionActivity:
         sources instead, even before activity workers have found the tree.
         """
         batched: dict[SessionAddress, SubAgentLink] | None = None
+        published: dict[SessionAddress, tuple[_Entry | None, int]] = {}
         if revisions is None:
-            candidates = await self._published_child_links(address, seen)
+            published = {
+                child: self._entry_revision(child)
+                for child, parent in self._parents.items()
+                if parent == address and child not in seen
+            }
+            candidates = await self._published_child_links(address, published)
         else:
             children = await self._subagents.child_sessions(address)
             if len(children) > 1:
@@ -552,6 +558,10 @@ class SessionActivity:
                 batched = None
                 if await self._waiting_for(child, seen=seen | {child}, revisions=revisions):
                     count += 1
+        # A child can switch answer recipients while staying working. In that
+        # case no state transition tells the Parent to discard a stale read.
+        if published and not self._links_still_current(published):
+            self._mark(address)
         return count
 
     async def _try_parent_links(
@@ -566,14 +576,8 @@ class SessionActivity:
             return None
 
     async def _published_child_links(
-        self, address: SessionAddress, seen: frozenset[SessionAddress]
+        self, address: SessionAddress, known: Collection[SessionAddress]
     ) -> list[tuple[SessionAddress, SubAgentLink | None | _Unreadable]]:
-        known = [
-            child
-            for child, parent in self._parents.items()
-            if parent == address and child not in seen
-        ]
-
         def needs_link(child: SessionAddress) -> bool:
             return (
                 self.state(child).state != "idle"
@@ -583,12 +587,8 @@ class SessionActivity:
 
         active = [child for child in known if needs_link(child)]
         if len(active) > 1:
-            revisions = {child: self._entry_revision(child) for child in known}
             batched = await self._try_parent_links(active)
             if batched is not None:
-                if not self._links_still_current(revisions):
-                    self._mark(address)
-                    return []
                 for child in active:
                     self._link_read_ok(child)
                 return [(child, batched.get(child)) for child in active]
