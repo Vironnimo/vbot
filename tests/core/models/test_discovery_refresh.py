@@ -346,6 +346,19 @@ async def test_failed_refresh_raises_and_writes_no_projection(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", [b"\x80", b"[" * 25000 + b"]" * 25000], ids=["utf8", "depth"])
+async def test_refresh_rebuilds_a_malformed_catalog(tmp_path: Path, damaged: bytes) -> None:
+    config = simple_compatible_config()
+    catalog = tmp_path / "models" / "simple.json"
+    catalog.parent.mkdir()
+    catalog.write_bytes(damaged)
+
+    await refresh_models(config, API_KEY, tmp_path, raw_models=[{"id": "fresh"}])
+
+    assert ModelRegistry.load(tmp_path).get(config.id, "fresh").model_id == "fresh"
+
+
+@pytest.mark.asyncio
 async def test_refresh_leaves_an_unreadable_catalog_intact(
     tmp_path: Path, deny_access, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -420,7 +433,13 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
         config,
         API_KEY,
         credential_connection=primary,
-        raw_models=[{"id": "shared", "context_window": 8_000}, {"id": "vectors"}],
+        raw_models=[
+            {"id": "shared", "context_window": 8_000},
+            {"id": "vectors"},
+            {"id": "membership"},
+            {"id": "modalities"},
+            {"id": "pointer"},
+        ],
     )
     # A sibling publication lands after the primary Connection's fetch.
     catalog = tmp_path / "models" / "simple.json"
@@ -441,6 +460,13 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
                         }
                     },
                     "removed": _existing_model("Removed from primary", []),
+                    "unscoped": model_data("Unscoped") | {"connections": None},
+                    "membership": {"connections": [{}]},
+                    "modalities": {
+                        "connections": [secondary.id],
+                        "capabilities": {"input_modalities": [{}]},
+                    },
+                    "pointer": {"canonical": {"id": 1}},
                 },
             }
         ),
@@ -448,9 +474,13 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
     )
 
     report = await MODEL_DB_WORKERS.run(fetched.write, tmp_path)
-    assert report["model_count"] == 3
+    assert report["model_count"] == 7
 
     registry = ModelRegistry.load(tmp_path)
+    assert registry.get(config.id, "unscoped").connections == (secondary.id,)
+    assert registry.get(config.id, "membership").connections == (primary.id,)
+    assert set(registry.get(config.id, "modalities").connections) == {primary.id, secondary.id}
+    assert "canonical" not in read_models_file(tmp_path, "simple.json")["models"]["pointer"]
     shared = registry.get(config.id, "shared")
     assert set(shared.connections) == {primary.id, secondary.id}
     assert shared.context_window_for(primary.id) == 8_000
