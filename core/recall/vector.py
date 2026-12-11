@@ -299,6 +299,7 @@ class VectorRecallBackend(CanonicalSessionRecallBackend):
                 source_start=passage.start_offset,
                 source_length=passage.source_length,
                 message_index=passage.message_index,
+                word_cuts=passage.word_cuts,
             )
             for passage, session_id, distance in result.matches
         ]

@@ -277,8 +277,13 @@ def message_hit(
 ) -> RecallSearchHit:
     """Present one exact Session search hit as a Recall Message hit."""
 
+    # Match the Session store's source check, including its substring scan
+    # for diagnostic searches that admit Tool Results or errors.
     match_start, match_end = first_match_span(
-        hit.text, request.query, request.match_mode, whole_short_terms=use_fts
+        hit.text,
+        request.query,
+        request.match_mode,
+        whole_short_terms=use_fts and set(request.roles).issubset(SESSION_RECALL_DEFAULT_ROLES),
     )
     return RecallSearchHit(
         result_type="message",
@@ -299,7 +304,12 @@ _FOLDED_WHITESPACE = re.compile(r"\s+")
 
 
 def first_match_span(
-    text: str, query: str, match_mode: str, *, whole_short_terms: bool = False
+    text: str,
+    query: str,
+    match_mode: str,
+    *,
+    whole_short_terms: bool = False,
+    word_cuts: tuple[bool, bool] = (False, False),
 ) -> tuple[int | None, int | None]:
     """Locate a useful raw-source span without normalizing the returned text."""
 
@@ -326,7 +336,12 @@ def first_match_span(
         haystack = "".join(normalized)
     literal = LiteralSearchQuery(query, match_mode)
     matches = [
-        (literal.find(haystack, needle, whole_short_terms=whole_short_terms), len(needle))
+        (
+            literal.find(
+                haystack, needle, whole_short_terms=whole_short_terms, word_cuts=word_cuts
+            ),
+            len(needle),
+        )
         for needle in literal.folded_values
         if needle
     ]

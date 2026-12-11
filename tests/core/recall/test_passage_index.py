@@ -39,7 +39,13 @@ from core.recall._passage_catalog import (
 )
 from core.recall.canonical import RecallScope
 from core.recall.passage_index import IndexSpent, SpentMeasure
-from core.recall.passages import PASSAGE_POLICY_VERSION, Passage, build_session_passages
+from core.recall.passages import (
+    PASSAGE_OVERLAP_CHARS,
+    PASSAGE_POLICY_VERSION,
+    PASSAGE_TARGET_CHARS,
+    Passage,
+    build_session_passages,
+)
 from core.runs import RunKind
 from core.secrets.agent_secrets import SecretMasker
 from core.sessions import ChatSession, ChatSessionManager
@@ -1007,6 +1013,26 @@ async def test_literal_search_honours_the_match_mode(
     assert {hit.session_id for hit in page.hits} == expected
 
 
+async def test_literal_short_tokens_keep_message_boundaries_in_overlapping_passages(
+    sessions: ChatSessionManager, recall: HybridRecallBackend
+) -> None:
+    # The first window ends with the start of "Air", the next starts
+    # with the end of "Dubai". Neither fragment is a standalone AI.
+    step = PASSAGE_TARGET_CHARS - PASSAGE_OVERLAP_CHARS
+    split = (" " * (step - 3) + "Dubai").ljust(PASSAGE_TARGET_CHARS - 2) + "Air"
+    session = sessions.create("coder")
+    target = ChatMessage.user(split + " a longer sentence about AI", timestamp=timestamp(1))
+    session.append_many([target, ChatMessage.user(split, timestamp=timestamp(2))])
+
+    page = await recall.search_page(request("AI", limit=1))
+
+    (hit,) = page.hits
+    assert hit.message_id == target.id
+    assert hit.source_start == step
+    assert (hit.match_start, hit.match_end) == (len(hit.text) - 2, len(hit.text))
+    assert not page.has_more
+
+
 async def test_literal_index_upgrade_keeps_existing_vectors(tmp_path: Path) -> None:
     index = PassageIndex(tmp_path)
     await index.use_space(HEADER)
@@ -1020,6 +1046,8 @@ async def test_literal_index_upgrade_keeps_existing_vectors(tmp_path: Path) -> N
         connection.execute("DROP TRIGGER passages_fts_delete")
         connection.execute("DROP INDEX passages_needing_fts_text")
         connection.execute("ALTER TABLE passages DROP COLUMN fts_text")
+        connection.execute("ALTER TABLE passages DROP COLUMN starts_inside_word")
+        connection.execute("ALTER TABLE passages DROP COLUMN ends_inside_word")
     reopened = PassageIndex(tmp_path)
     try:
         query = request("STRASSE")

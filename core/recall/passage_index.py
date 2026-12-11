@@ -939,7 +939,11 @@ def _matching_passages(
     literal = LiteralSearchQuery(request.query, request.match_mode)
     with closing(connection.execute(sql, parameters)) as cursor:
         for row in cursor:
-            if literal.matches(str(row["text"]), whole_short_terms=True):
+            if literal.matches(
+                str(row["text"]),
+                whole_short_terms=True,
+                word_cuts=(bool(row["starts_inside_word"]), bool(row["ends_inside_word"])),
+            ):
                 matched.append((stored_passage(row), float(row["rank"])))
                 if len(matched) >= wanted:
                     break
