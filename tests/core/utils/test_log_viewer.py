@@ -317,6 +317,26 @@ async def test_read_file_pages_from_the_newest_entries_to_the_file_start(
 
 
 @pytest.mark.asyncio
+async def test_paging_one_oversized_log_line_keeps_utf8_characters_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(log_reader_module, "_PAGE_CHUNK_BYTES", 32)
+    monkeypatch.setattr(log_reader_module, "LOG_READ_MAX_BYTES", 64)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    line = _line(0, "🔍" * 40)
+    (logs / "2026-05-11").write_bytes(_text(line).encode())
+    viewer = LogViewer(tmp_path)
+    page = await viewer.read_file("2026-05-11")
+    fragments = [page["entries"][0]["raw"]]
+    while (before := page["next_before"]) is not None:
+        page = await viewer.read_file("2026-05-11", before=before)
+        assert page["next_before"] is None or page["next_before"] < before
+        fragments.append(page["entries"][0]["raw"])
+    assert "".join(reversed(fragments)) == line
+
+
+@pytest.mark.asyncio
 async def test_read_file_parses_the_log_off_the_event_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

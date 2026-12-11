@@ -246,10 +246,14 @@ def _read_page(handle: BinaryIO, end: int, limit: int, *, cursor_window_size: in
             )
         )
         if not parsed and read_start > 0 and capped:
-            # No entry starts within the read limit: show the range read as one
-            # entry rather than nothing, so paging still moves on.
-            region_start = read_start
-            parsed = _parse_lines(data, read_start, skip_leading_fragment=False)
+            # A single entry exceeds the read limit. Leave any leading UTF-8
+            # continuation bytes with their character on the preceding page.
+            # Even a file of invalid bytes must make progress.
+            fragment = 0
+            while fragment < min(3, len(data) - 1) and 0x80 <= data[fragment] < 0xC0:
+                fragment += 1
+            region_start = read_start + fragment
+            parsed = _parse_lines(data[fragment:], region_start, skip_leading_fragment=False)
         visible = [entry.fields for entry in parsed if entry.visible]
         found = len(visible) > limit if limit > 0 else bool(parsed)
         if found or read_start == 0 or capped:
