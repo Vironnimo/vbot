@@ -156,6 +156,7 @@ async def test_crud_status_or_schedule_changes_restart_tasks(
     monkeypatch.setattr(service._scheduler, "_cancel_job_task", record_cancel)
 
     # Act
+    await service.update_job(job.id, name="Renamed", cron_expression=job.cron_expression)
     await service.update_job(job.id, cron_expression="*/5 * * * *")
     await service.disable_job(job.id)
     await service.enable_job(job.id)

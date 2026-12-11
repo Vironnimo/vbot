@@ -1579,8 +1579,6 @@ class CronService:
             )
 
         candidate = self._clone_job(job)
-        restart_task = any(field in _RESTART_FIELDS for field in fields)
-
         for field_name, field_value in fields.items():
             setattr(candidate, field_name, field_value)
         if not rename and any(
@@ -1649,7 +1647,10 @@ class CronService:
         if (
             candidate.schedule_type == "interval"
             and "interval_anchor_at" not in fields
-            and ("schedule_type" in fields or "interval_seconds" in fields)
+            and (
+                job.schedule_type != "interval"
+                or candidate.interval_seconds != job.interval_seconds
+            )
         ):
             candidate.interval_anchor_at = _timing._utc_now_iso()
         if candidate.status == "active" and job.status == "failed":
@@ -1724,6 +1725,7 @@ class CronService:
         self._validate_capacity(candidate, replacing_id=job_id)
         if renew_approval:
             candidate.operator_approval = candidate.approval_scope()
+        restart_task = not _RESTART_FIELDS.isdisjoint(changed_fields)
         return job, candidate, changed_fields, restart_task
 
     async def retry_delivery(self, job_id: str, *, delivery: CronDelivery | None = None) -> int:
