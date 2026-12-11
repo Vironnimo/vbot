@@ -30,6 +30,8 @@ The retained root Queue resumes after resource cleanup and, for user commands an
 
 ## inspect
 
+`inspect` matches the public Sub-Agent id against the live Parent link of the addressed child generation. A mismatch returns no inspection. A Silent answer has a null result and retains its Run status, timing and Usage.
+
 `inspect(agent_id, session_id, subagent_id, project_id=None)` returns the WebUI projection of one Sub-Agent Session (active Run, queued, or its latest persisted Run result) plus `running`, what it still runs besides its own Run, from `running_entries`: `{kind, id, label}` with kind `subagent` (working; label its title), `command` or `terminal` (label its name or command line); `chat_methods.py` serves it.
 
 ## Tree projections and events

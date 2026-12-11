@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from core.runs import (
     Run,
     RunStatus,
+    is_silent_answer,
 )
 from core.sessions import (
     SessionAddress,
@@ -29,6 +30,7 @@ from core.subagents.forwarding import (
 )
 from core.subagents.links import (
     descendants,
+    read_link,
 )
 from core.tools.terminal_manager import TerminalOwner
 from core.tools.tools import (
@@ -84,7 +86,8 @@ class SubAgentTreeControl:
         working Sub-Agents, background commands and terminals.
         """
         address = SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id)
-        session = await self._runtime.chat_sessions.get_async(address)
+        sessions = self._runtime.chat_sessions
+        session = await sessions.get_async(address)
         manager = self._runtime.chat_run_manager
         projection: JsonObject = {
             "id": subagent_id,
@@ -97,6 +100,10 @@ class SubAgentTreeControl:
         }
         if project_id is not None:
             projection["project_id"] = project_id
+        # A stale task row must not inherit work from a replacement Session.
+        link = await sessions.run_async(read_link, sessions, address, strict=True)
+        if link is None or link.id != subagent_id or link.generation_id != session.generation_id:
+            return None
         active = manager.active_run(agent_id=agent_id, session_id=session_id, project_id=project_id)
         if active is not None:
             return {
@@ -115,11 +122,12 @@ class SubAgentTreeControl:
         if result is None or result.summary.run_id is None or result.summary.status is None:
             return None
         assistant, summary = result.assistant, result.summary
+        content = assistant.content if assistant is not None else None
         return {
             **projection,
             "run_id": summary.run_id,
             "status": summary.status,
-            "result": assistant.content if assistant is not None else None,
+            "result": None if is_silent_answer(content) else content,
             "usage": assistant.usage if assistant is not None else None,
             "timing": summary.timing,
             "started_at": None,

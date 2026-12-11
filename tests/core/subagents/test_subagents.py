@@ -1247,6 +1247,12 @@ async def test_inspect_reports_the_work_a_subagent_still_runs(
         outer_session.agent_id, outer_session.session_id, outer["id"]
     )
 
+    assert (
+        await harness.coordinator.inspect(
+            outer_session.agent_id, outer_session.session_id, inner["id"]
+        )
+        is None
+    )
     assert projection is not None
     assert projection["status"] == "completed"
     assert projection["running"] == [
