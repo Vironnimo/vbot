@@ -612,7 +612,13 @@ describe('SettingsView Channels', () => {
 
   it('lists denied chats and allows one from the channel card', async () => {
     await openChannels({
-      channels: [channelConfig('tg-assistant', { allowed_chat_ids: [12345] })],
+      channels: [
+        channelConfig('tg-assistant', {
+          allowed_chat_ids: [12345],
+          telegram_grants: { 'assistant-work': ['12345'] },
+          telegram_grants_basis: 'a'.repeat(64),
+        }),
+      ],
       channelStatuses: {
         'tg-assistant': {
           running: true,
@@ -646,6 +652,8 @@ describe('SettingsView Channels', () => {
     expect(callsTo('channel.update')[0][1]).toEqual({
       id: 'tg-assistant',
       allowed_chat_ids: ['12345', '99999'],
+      telegram_grants: { 'assistant-work': ['12345'] },
+      telegram_grants_basis: 'a'.repeat(64),
     });
     await waitForCondition(
       () =>

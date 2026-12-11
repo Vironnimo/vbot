@@ -729,10 +729,14 @@ export function createChannelsSettings(context) {
     }
   }
 
-  async function reloadAfterTelegramGrantsConflict() {
-    channelFormValues.telegram_grants =
-      JSON.parse(channelBaseline).telegram_grants;
-    telegramGrantsEdit = null;
+  async function reloadAfterTelegramGrantsConflict(
+    channelId = channelFormValues.id,
+  ) {
+    if (isEditingChannel({ id: channelId })) {
+      channelFormValues.telegram_grants =
+        JSON.parse(channelBaseline).telegram_grants;
+      telegramGrantsEdit = null;
+    }
     context.onError(t('settings.channels.telegram.grants.conflict'));
     await loadChannelsPanel();
     return false;
@@ -766,10 +770,17 @@ export function createChannelsSettings(context) {
         allowedChatIds.push(chatId);
       }
 
-      const saved = await updateChannel({
+      const payload = {
         id: channel.id,
         allowed_chat_ids: allowedChatIds,
-      });
+      };
+      if (channel.platform === 'telegram') {
+        // Check the whole displayed allowlist under the server's write lock.
+        // Send only the saved grants, never the open form's draft.
+        payload.telegram_grants = channel.telegram_grants ?? {};
+        payload.telegram_grants_basis = channel.telegram_grants_basis;
+      }
+      const saved = await updateChannel(payload);
       // Carry a draft across our own allowlist addition only. Another
       // change to the bot or its grants still requires a fresh review.
       if (
@@ -887,6 +898,10 @@ export function createChannelsSettings(context) {
       await action();
       await loadChannelsPanel();
     } catch (error) {
+      if (error?.code === 'channel_telegram_grants_conflict') {
+        await reloadAfterTelegramGrantsConflict(channelId);
+        return;
+      }
       context.onError(`${t('settings.saveError')} ${error.message}`);
     } finally {
       channelActionChannelId = '';
