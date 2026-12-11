@@ -770,6 +770,22 @@ export function createChannelsSettings(context) {
         id: channel.id,
         allowed_chat_ids: allowedChatIds,
       });
+      // Carry a draft across our own allowlist addition only. Another
+      // change to the bot or its grants still requires a fresh review.
+      if (
+        isEditingChannel(channel) &&
+        channel.telegram_grants_basis &&
+        telegramGrantsEdit?.basis === channel.telegram_grants_basis &&
+        saved.telegram_grants_basis &&
+        saved.agent_id === channel.agent_id &&
+        saved.token_env_var === channel.token_env_var &&
+        JSON.stringify(saved.allowed_chat_ids) ===
+          JSON.stringify(allowedChatIds) &&
+        JSON.stringify(saved.telegram_grants ?? {}) ===
+          JSON.stringify(channel.telegram_grants ?? {})
+      ) {
+        telegramGrantsEdit = { basis: saved.telegram_grants_basis };
+      }
       const draftIds = channelFormValues.allowed_chat_ids;
       rebaseChannelForm(saved);
       // A list the user is still editing keeps their text and gains the chat.

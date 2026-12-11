@@ -257,46 +257,68 @@ describe('SettingsView Telegram grants', () => {
     expect(createCall[1]).not.toHaveProperty('telegram_grants_basis');
   });
 
-  it('uses the saved grant basis immediately after allowing a blocked chat', async () => {
-    const backend = makeTelegramBackend({
-      'test-bot': {
-        denied_chats: [
-          {
-            chat_id: NEW_CHAT,
-            kind: 'direct',
-            display_name: 'Guest',
-            count: 1,
-          },
-        ],
-      },
-    });
-    const refresh = Promise.withResolvers();
-    let reads = 0;
-    await openSettings(async (method, params) => {
-      if (method === 'channel.list' && ++reads === 2) await refresh.promise;
-      return backend(method, params);
-    });
-    openBot();
-    chooseAgent();
-    buttonByAriaLabel(`Allow chat ${NEW_CHAT}`).click();
-    try {
-      await waitForCondition(() => reads === 2);
-      // A pending selection used the old list. Re-select against the saved one.
-      expect(grantCheckbox(FIRST_CHAT)).toBeUndefined();
-      addAgent();
-      expect(grantCheckbox(NEW_CHAT).getAttribute('aria-checked')).toBe('true');
-    } finally {
-      refresh.resolve();
-    }
-    await saveEdit(2);
-    expect(grantUpdates()[1]).toEqual({
-      id: 'test-bot',
-      telegram_grants: {
-        'assistant-work': [FIRST_CHAT, SECOND_CHAT, NEW_CHAT],
-      },
-      telegram_grants_basis: 'b'.repeat(64),
-    });
-  });
+  it.each([
+    { when: 'before', changedBot: false },
+    { when: 'after', changedBot: false },
+    { when: 'before', changedBot: true },
+  ])(
+    'checks a grant drafted $when allowing a blocked chat (bot changed: $changedBot)',
+    async ({ when, changedBot }) => {
+      const backend = makeTelegramBackend({
+        'test-bot': {
+          denied_chats: [
+            {
+              chat_id: NEW_CHAT,
+              kind: 'direct',
+              display_name: 'Guest',
+              count: 1,
+            },
+          ],
+        },
+      });
+      const refresh = Promise.withResolvers();
+      let reads = 0;
+      await openSettings(async (method, params) => {
+        if (method === 'channel.list' && ++reads === 2) await refresh.promise;
+        return backend(method, params);
+      });
+      openBot();
+      chooseAgent();
+      if (when !== 'after') confirmAgent();
+      if (changedBot) {
+        await backend('channel.update', {
+          id: 'test-bot',
+          token_env_var: 'OTHER_BOT',
+        });
+      }
+      buttonByAriaLabel(`Allow chat ${NEW_CHAT}`).click();
+      try {
+        await waitForCondition(() => reads === 2);
+        if (when === 'after') {
+          // A pending selection used the old list. Re-select against the saved one.
+          expect(grantCheckbox(FIRST_CHAT)).toBeUndefined();
+          addAgent();
+        }
+        expect(grantCheckbox(NEW_CHAT).getAttribute('aria-checked')).toBe(
+          when === 'after' ? 'true' : 'false',
+        );
+      } finally {
+        refresh.resolve();
+      }
+      await saveEdit(2);
+      expect(grantUpdates()[1]).toEqual({
+        id: 'test-bot',
+        telegram_grants: {
+          'assistant-work':
+            when === 'after'
+              ? [FIRST_CHAT, SECOND_CHAT, NEW_CHAT]
+              : [FIRST_CHAT, SECOND_CHAT],
+        },
+        telegram_grants_basis: (changedBot ? 'a' : 'b').repeat(64),
+      });
+      if (changedBot) expect(grantCheckbox(FIRST_CHAT)).toBeUndefined();
+    },
+  );
 
   it('rejects a stale grant using the basis the operator saw and reloads without replaying it', async () => {
     const backend = makeTelegramBackend();
