@@ -12,6 +12,7 @@ import os
 import sys
 import threading
 import tomllib
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -71,9 +72,24 @@ from tests.core.tools.terminal_manager_helpers import eventually
 from tests.core.tools.tools_test_support import dispatch_as_executor
 
 
+@pytest.fixture
+def mailbox_cleanup_threads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    threads: list[int] = []
+    accounts = shell_module.himalaya.command_accounts
+
+    @contextlib.contextmanager
+    def observe_cleanup(*args: Any, **kwargs: Any) -> Iterator[dict[str, str]]:
+        with accounts(*args, **kwargs) as environment:
+            yield environment
+            threads.append(threading.get_ident())
+
+    monkeypatch.setattr(shell_module.himalaya, "command_accounts", observe_cleanup)
+    return threads
+
+
 @pytest.mark.asyncio
 async def test_himalaya_leases_only_enabled_owned_mailboxes_for_one_command(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mailbox_cleanup_threads: list[int]
 ) -> None:
     if sys.platform == "win32":
         monkeypatch.setattr(sys, "executable", str(tmp_path / "vBot.Server.exe"))
@@ -127,7 +143,8 @@ async def test_himalaya_leases_only_enabled_owned_mailboxes_for_one_command(
         path = next(value for key, value in environment.items() if key.upper() == "PATH")
         assert path.split(os.pathsep)[0] == str(binary.parent)
         config = Path(environment[CONFIG_KEY])
-        text = config.read_text(encoding="utf-8")
+        text = config.read_text(encoding="utf-8", newline="")
+        assert "\r" not in text
         accounts = tomllib.loads(text)["accounts"]
         assert set(accounts) == {"one", "two", "missing"}
         assert len([k for k in environment if k.startswith("VBOT_HIMALAYA_PASSWORD_")]) == 2
@@ -146,6 +163,7 @@ async def test_himalaya_leases_only_enabled_owned_mailboxes_for_one_command(
                 assert command[-2:] == [key, account]
         process.exit(0)
         await eventually(lambda: not config.exists())
+        assert mailbox_cleanup_threads and threading.get_ident() not in mailbox_cleanup_threads
         context = dataclasses.replace(context, project_id="project-a")
         assert not (await shell.call(request))["ok"]
         context = dataclasses.replace(context, project_id=None)
@@ -156,7 +174,7 @@ async def test_himalaya_leases_only_enabled_owned_mailboxes_for_one_command(
 
 @pytest.mark.asyncio
 async def test_himalaya_rechecks_access_at_launch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mailbox_cleanup_threads: list[int]
 ) -> None:
     monkeypatch.setattr(
         shell_module.himalaya_binary, "require_binary", lambda: tmp_path / "himalaya"
@@ -187,6 +205,7 @@ async def test_himalaya_rechecks_access_at_launch(
         denied = await shell.call({"command": "himalaya", "env_keys": [CONFIG_KEY]})
         assert denied["error"]["code"] == "command_not_started"
         assert not channels and not shell.launcher.processes
+        assert mailbox_cleanup_threads and threading.get_ident() not in mailbox_cleanup_threads
 
 
 @pytest.mark.asyncio

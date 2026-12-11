@@ -98,6 +98,6 @@ def command_accounts(
         prefix="vbot-himalaya-", ignore_cleanup_errors=True
     ) as directory:
         config = Path(directory) / "config.toml"
-        config.write_text("\n\n".join(accounts) + "\n", encoding="utf-8")
+        config.write_text("\n\n".join(accounts) + "\n", encoding="utf-8", newline="\n")
         environment[CONFIG_KEY] = str(config)
         yield environment
