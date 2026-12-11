@@ -89,6 +89,8 @@ def test_mypy_errors_block_unless_in_unstaged_work_in_progress(
             "core/caller.py:9: error: Missing positional argument  [call-arg]",
             "core/wip.py:1:5: error: Name 'x' is not defined  [name-defined]",
             "core/wip.py:1: note: See https://mypy.readthedocs.io",
+            "tests/other.py:7: note: By default the bodies of untyped functions are not"
+            " checked, consider using --check-untyped-defs  [annotation-unchecked]",
             "C:\\checkout\\core\\absolute.py:2: error: Missing type  [no-untyped-def]",
             "core/wip:other.py:1: error: Missing type  [no-untyped-def]",
             "Found 3 errors in 3 files (checked 4 source files)",
