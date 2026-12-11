@@ -433,8 +433,9 @@ async def test_index_refuses_invalid_spaces_and_vectors_of_a_space_it_left(
     tmp_path: Path,
 ) -> None:
     index = PassageIndex(tmp_path)
-    with pytest.raises(PassageIndexError):
-        await index.use_space(VectorHeader(provider_id="p", model_id="m", dimension=0))
+    for dimension in (0, 8193):
+        with pytest.raises(PassageIndexError):
+            await index.use_space(replace(HEADER, dimension=dimension))
     await index.use_space(HEADER)
     await _apply(index, _change("one", [_passage("alpha")]))
     other = VectorHeader(provider_id="p", model_id="m2", dimension=3)

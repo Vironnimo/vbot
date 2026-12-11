@@ -258,6 +258,11 @@ class VectorHeader:
         """Same configured space and policy; dimension aside."""
         return self._binding_fields() == other._binding_fields()
 
+    @property
+    def supported_dimension(self) -> bool:
+        """Whether sqlite-vec accepts this dimension for a vec0 column."""
+        return 1 <= self.dimension <= 8192
+
     def _binding_fields(self) -> tuple[str, str, str, str]:
         return self.provider_id, self.model_id, self.space_fingerprint, self.index_policy
 
@@ -1040,8 +1045,9 @@ def _drop_vectors(connection: sqlite3.Connection) -> None:
 
 
 def _use_space(connection: sqlite3.Connection, header: VectorHeader) -> bool:
-    if header.dimension <= 0:
-        raise PassageIndexError(f"refusing to pin non-positive dimension: {header.dimension}")
+    # A vec0 constructor rejection would be mistaken for index damage.
+    if not header.supported_dimension:
+        raise PassageIndexError(f"unsupported embedding dimension: {header.dimension}")
     if _read_header(connection) == header:
         return False
     _drop_vectors(connection)
