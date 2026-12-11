@@ -22,7 +22,7 @@ from collections.abc import Container, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache, partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from core.permissions import PermissionBoundary
@@ -39,6 +39,7 @@ from core.tools._path_suggestions import similar_entries
 from core.tools._powershell import (
     powershell_literal,
 )
+from core.tools._tool_context import _path_argument, _windows_name_problem
 from core.tools._workdir import (
     ProjectWorkdirError,
     is_project_workdir,
@@ -123,6 +124,7 @@ _POWERSHELL_WRAPPER_OPTIONS = frozenset(
     {"-noprofile", "-nop", "-nologo", "-noninteractive", "-noni"}
 )
 _POWERSHELL_COMMAND_OPTIONS = frozenset({"-command", "-c"})
+_NUL_COMMAND = "command contains a NUL character. Remove it from command."
 # PowerShell reads numeric-looking bare words as numbers (0x10 becomes 16), so
 # only words that start like a name, path, or flag stay unquoted.
 _PWSH_BARE_ARGUMENT = re.compile(r"(?:[^\W\d]|[/\\]|\.{1,2}[/\\]|--?[^\W\d])[\w./\\:=+-]*")
@@ -246,6 +248,10 @@ def _command_text(value: Any, *, windows: bool | None = None) -> Any:
     script = _host_shell_script(value, windows=windows)
     if script is not None:
         return script
+    # Native argv cannot carry NUL. PowerShell can silently truncate the
+    # command line there, dropping even the arguments that follow.
+    if any("\0" in item for item in value):
+        raise ValueError(_not_run(_NUL_COMMAND))
     if windows:
         return _powershell_command_line(value)
     return shlex.join(value)
@@ -793,6 +799,10 @@ def _parse_call(
     command = arguments.get("command")
     if not isinstance(command, str) or not command.strip():
         raise _call_error("command is required; pass the command line to run as a string.")
+    # SSH and Bash reject NUL in the script. Local PowerShell receives
+    # source on stdin and can use NUL inside its own strings.
+    if "\0" in command and (context.ssh_directory is not None or sys.platform != "win32"):
+        raise _call_error(_NUL_COMMAND)
     if has_reference(command):
         # Command lines reach process listings and shell history.
         raise ToolContractError(_secret_in_text_message("command"))
@@ -838,14 +848,18 @@ def _parse_call(
             )
         )
 
+    # The path owners interpret quoting and padding. Stripping the string
+    # first can select a different local or remote directory.
+    raw = arguments.get("workdir")
     workdir: Path | PurePosixPath
     if context.ssh_directory is None:
-        workdir = _workdir(context, arguments, projects)
+        workdir = _workdir(context, raw, projects)
         context.record_worked_paths(workdir)
     else:
-        raw = optional_string(arguments.get("workdir"), field_name="workdir")
         if raw and is_project_workdir(raw):
             raise _call_error("pass a directory on the selected SSH host as workdir.")
+        if raw and context.ssh_directory.platform == "windows":
+            raw = str(_path_argument(raw, windows=True))
         try:
             workdir = PurePosixPath(context.ssh_directory.resolve_workdir(raw or "."))
         except OSError as error:
@@ -856,6 +870,11 @@ def _parse_call(
             ) from error
         except ValueError as error:
             raise _call_error(str(error)) from error
+        if raw and context.ssh_directory.platform == "windows":
+            native = context.ssh_directory.native_path(workdir.as_posix())
+            problem = _windows_name_problem(native, PureWindowsPath(native), "write")
+            if problem is not None:
+                raise _call_error(f'cannot use path "{raw}": {problem}.')
         context.record_worked_paths(workdir)
 
     granted = frozenset(bash_allowed_env_keys(context.tool_settings)) | frozenset(
@@ -919,8 +938,7 @@ def _parse_call(
     )
 
 
-def _workdir(context: ToolContext, arguments: JsonObject, projects: ProjectStore | None) -> Path:
-    raw = optional_string(arguments.get("workdir"), field_name="workdir")
+def _workdir(context: ToolContext, raw: str | None, projects: ProjectStore | None) -> Path:
     if not raw:
         workdir = context.path_target(context.effective_cwd, access="start_dir")
     elif is_project_workdir(raw):
@@ -932,12 +950,14 @@ def _workdir(context: ToolContext, arguments: JsonObject, projects: ProjectStore
         except ProjectWorkdirError as error:
             raise _call_error(str(error)) from error
     else:
-        workdir = context.path_target(raw, access="start_dir")
+        # A command can mutate this directory. Use the same literal path
+        # grammar as a write, then authorize the command with start_dir.
+        workdir = context.path_target(raw, access="write")
     return workdir
 
 
 def validate_workdir(context: ToolContext, arguments: JsonObject, workdir: Path) -> None:
-    raw = optional_string(arguments.get("workdir"), field_name="workdir")
+    raw = arguments.get("workdir")
     if raw and is_project_workdir(raw):
         try:
             validate_project_workdir(raw, workdir)

@@ -566,6 +566,9 @@ def command_output_text(report: CommandReport, *, can_page: bool = True) -> str:
     else:
         omitted = transcript.total_lines - len(head) - len(tail)
         cut = transcript.head_cut + tail_cut
+    if not omitted and not cut:
+        # Only the newline joining the two parts fell outside the budget.
+        return "\n".join([*head, *tail])
     marker = f"[... {_omission(omitted, cut)} omitted{_full_output(report, can_page=can_page)} ...]"
     return "\n".join([*head, marker, *tail])
 
