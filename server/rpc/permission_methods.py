@@ -52,6 +52,7 @@ from core.tools.shell_cli import ShellCliAccessError
 from core.utils.errors import VBotError
 from server.access import current_principal
 from server.rpc import _permission_profiles
+from server.rpc._session_execution import require_user_managed_session
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
@@ -423,6 +424,7 @@ async def _set_session_rules(state: Any, params: JsonObject) -> JsonObject:
     if ("permission_rules" in params) == ("profile" in params):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params needs either permission_rules or profile")
     address = _required_session_address(params)
+    await require_user_managed_session(state, address)
     resolver = state.runtime.agent_resolver
     rules = params.get("permission_rules")
     profile = params.get("profile")
@@ -472,6 +474,7 @@ async def _set_session_approvals(state: Any, params: JsonObject) -> JsonObject:
             RPC_ERROR_INVALID_REQUEST, "params.refuse_approvals must be true, false or null"
         )
     address = _required_session_address(params)
+    await require_user_managed_session(state, address)
     try:
         overrides = await state.runtime.chat_sessions.run_async(
             state.runtime.agent_resolver.set_session_refuse_approvals, address, refuse
@@ -493,6 +496,7 @@ async def _clear_session_ceiling(state: Any, params: JsonObject) -> JsonObject:
     if current_principal() is None:
         raise RpcError("access_denied", "Only the user can lift a Session's inherited limits.")
     address = _required_session_address(params)
+    await require_user_managed_session(state, address)
     try:
         cleared: bool = await state.runtime.chat_sessions.run_async(
             state.runtime.agent_resolver.clear_session_ceiling, address

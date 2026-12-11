@@ -62,6 +62,7 @@ from server.rpc._session_execution import (
     describe_session_execution,
     optional_execution,
     optional_ssh_directory,
+    require_user_managed_session,
     set_session_execution,
 )
 from server.rpc._session_reads import resolve_session, show_session
@@ -307,6 +308,7 @@ async def _set_session_agent_overrides(state: Any, params: JsonObject) -> JsonOb
             "params.agent_overrides must name at least one of: " + ", ".join(AGENT_OVERRIDE_FIELDS),
         )
     remember = _optional_bool(params, "remember", default=False)
+    await require_user_managed_session(state, address)
     try:
         if remember:
             overrides = await state.runtime.chat_sessions.run_async(
@@ -354,6 +356,7 @@ async def _set_session_fast_mode(state: Any, params: JsonObject) -> JsonObject:
     if not isinstance(enabled, bool):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.enabled must be true or false")
     sessions = state.runtime.chat_sessions
+    await require_user_managed_session(state, address)
     try:
         previous, updated = await sessions.run_async(
             sessions.mutate_metadata_with_previous,
@@ -1278,6 +1281,7 @@ async def _set_session_compaction_policy(state: Any, params: JsonObject) -> Json
         from core.settings.normalizers import normalize_compaction_policy
 
         normalized = normalize_compaction_policy(policy) if policy is not None else None
+        await require_user_managed_session(state, address)
         agent = await state.runtime.agent_resolver.resolve_agent_async(
             address.project_id, address.agent_id, require_model=False
         )

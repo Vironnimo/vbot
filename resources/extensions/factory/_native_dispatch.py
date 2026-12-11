@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from core.utils.timestamps import utc_now_timestamp
+
 from ._native_records import (
     Json,
     NativeRecordStore,
@@ -36,16 +38,28 @@ class NativeDispatchStore(NativeRecordStore):
         actor: str = "factory",
         **fields: Any,
     ) -> Json:
-        _member(connection, factory_id, member_id)
-        if kind != "topic":
-            raise _error("invalid_execution", "Execution kind must be topic.")
-        scope = _get(connection, "topic", scope_id)
-        if scope["factory_id"] != factory_id:
-            raise _error("factory_mismatch", "Execution scope must belong to the same Factory.")
-        if member_id not in scope["participants"]:
-            raise _error(
-                "participant_required", "Invite this member before starting a topic execution."
-            )
+        member = _member(connection, factory_id, member_id)
+        if kind == "participant":
+            current = connection.execute(
+                """SELECT 1 FROM factory_participants p
+                   JOIN factory_assignments a ON a.id=p.assignment_id AND a.factory_id=p.factory_id
+                   WHERE p.id=? AND p.factory_id=? AND p.member_id=? AND p.epoch=?
+                   AND p.agent_proof=? AND p.state='active' AND (a.state IN ('active','draft')
+                     OR (p.id=a.leader_participant_id AND a.state IN ('done','blocked')))""",
+                (scope_id, factory_id, member_id, epoch, member.get("agent_proof")),
+            ).fetchone()
+            if not current or participant_id != scope_id:
+                raise _error("stale_execution", "Choose a current assignment participant.")
+        elif kind == "topic":
+            scope = _get(connection, "topic", scope_id)
+            if scope["factory_id"] != factory_id:
+                raise _error("factory_mismatch", "Execution scope must belong to the same Factory.")
+            if member_id not in scope["participants"] or participant_id != member_id:
+                raise _error(
+                    "participant_required", "Invite this member before starting a topic execution."
+                )
+        else:
+            raise _error("invalid_execution", "Choose a conversation or assignment participant.")
         row = connection.execute(
             "SELECT id FROM native_executions WHERE kind = ? AND scope_id = ? AND "
             "member_id = ? AND epoch = ?",
@@ -163,6 +177,7 @@ class NativeDispatchStore(NativeRecordStore):
         *,
         actor: str = "factory",
         expected_revision: int | None = None,
+        event: str = "updated",
     ) -> Json:
         def write(connection: sqlite3.Connection) -> Json:
             execution = _get(connection, "execution", execution_id)
@@ -178,7 +193,31 @@ class NativeDispatchStore(NativeRecordStore):
                 and patch["group_id"] != execution["group_id"]
             ):
                 raise _error("immutable_field", "An execution cannot change its canonical group.")
-            return _save(connection, "execution", execution, patch, actor, "updated")
+            if event == "continued":
+                from ._returns import move_reviews
+
+                move_reviews(
+                    connection,
+                    execution["runtime"]["run_id"],
+                    patch["runtime"]["run_id"],
+                    execution_id,
+                )
+            elif (
+                event == "admitted"
+                and execution["kind"] == "topic"
+                and patch["runtime"]["admission"]["kind"] == "human"
+            ):
+                # Choosing a history item does not change intake. A committed
+                # human turn does, without duplicating its message in posts.
+                _save(
+                    connection,
+                    "topic",
+                    _get(connection, "topic", execution["scope_id"]),
+                    {"last_user_message_at": utc_now_timestamp()},
+                    "user",
+                    "message_admitted",
+                )
+            return _save(connection, "execution", execution, patch, actor, event)
 
         return await self.database.write_async(write)
 
@@ -215,7 +254,7 @@ class NativeDispatchStore(NativeRecordStore):
                     "factory_id": execution["factory_id"],
                     "execution_id": execution_id,
                     "receipt": receipt,
-                    "state": "pending",
+                    "state": fields.get("state", "pending"),
                     "payload": payload or {},
                 },
                 actor,
@@ -225,6 +264,52 @@ class NativeDispatchStore(NativeRecordStore):
 
     async def get_delivery(self, delivery_id: str) -> Json:
         return await self._get("delivery", delivery_id)
+
+    async def delivery_by_receipt(self, receipt: str) -> Json | None:
+        def read(connection: sqlite3.Connection) -> Json | None:
+            row = connection.execute(
+                "SELECT id FROM native_deliveries WHERE receipt=?", (receipt,)
+            ).fetchone()
+            return _get(connection, "delivery", row[0]) if row else None
+
+        return await self.database.read_async(read)
+
+    async def next_execution_check(self) -> str | None:
+        def read(connection: sqlite3.Connection) -> str | None:
+            row = connection.execute(
+                """SELECT MIN(json_extract(body_json,'$.runtime.next_check'))
+                   FROM native_executions
+                   WHERE state IN ('running','admitting','draining','idle')"""
+            ).fetchone()
+            return str(row[0]) if row[0] else None
+
+        return await self.database.read_async(read)
+
+    async def due_executions(self, now: str) -> list[Json]:
+        """Only read full records when due or a participant's authority changed."""
+
+        def read(db: sqlite3.Connection) -> list[Json]:
+            rows = db.execute(
+                """SELECT id FROM native_executions
+                   WHERE state IN ('running','admitting','draining','idle')
+                     AND json_extract(body_json,'$.runtime.next_check')<=?
+                   UNION
+                   SELECT e.id FROM native_executions e
+                   JOIN native_factories f ON f.id=e.factory_id
+                   WHERE e.state='suspended' AND f.state='active'
+                   UNION
+                   SELECT e.id FROM native_executions e
+                   JOIN factory_participants p ON p.id=e.scope_id
+                   JOIN factory_assignments a ON a.id=p.assignment_id
+                   WHERE e.kind='participant'
+                     AND e.state IN ('admitting','running','idle','suspended')
+                     AND (p.epoch!=e.epoch OR p.state!='active' OR a.state IN ('stopped','paused')
+                       OR (a.state IN ('done','blocked') AND p.id!=a.leader_participant_id))""",
+                (now,),
+            )
+            return [_get(db, "execution", row[0]) for row in rows]
+
+        return await self.database.read_async(read)
 
     async def list_deliveries(
         self,

@@ -8,7 +8,7 @@ built-in UI. An Extension builds its assets independently and ships the resultin
 ## Install the SDK artifact
 
 Packaged vBot servers include the SDK at
-`<vbot_root>/resources/sdk/vbot-extension-sdk-1.4.0.tgz`. Install that artifact in
+`<vbot_root>/resources/sdk/vbot-extension-sdk-1.6.0.tgz`. Install that artifact in
 the Extension's own directory; no vBot checkout is needed. The standard WebUI
 build creates the tarball before application packaging copies `resources/`.
 
@@ -29,7 +29,7 @@ node scripts/extension-sdk.mjs
 npm pack ./extension-sdk --pack-destination .
 ```
 
-This produces `vbot-extension-sdk-1.4.0.tgz`. The build follows only the explicit
+This produces `vbot-extension-sdk-1.6.0.tgz`. The build follows only the explicit
 public exports and their dependencies. The tarball includes source components,
 local fonts, their license, and the page build helper. It contains no imports
 back into the vBot repository. Publishing to a registry is a separate operator
@@ -38,7 +38,7 @@ action; creating this artifact does not publish it.
 In the Extension's own directory:
 
 ```sh
-npm install --save-exact /path/to/vbot-extension-sdk-1.4.0.tgz
+npm install --save-exact /path/to/vbot-extension-sdk-1.6.0.tgz
 npm install --save-dev vite@^8 @sveltejs/vite-plugin-svelte@^7 svelte@^5 terser@^5
 ```
 
@@ -128,7 +128,7 @@ renderers come from the App context and are absent from an isolated page.
 
 The SDK's semantic version describes its public JavaScript imports and component
 contracts. The Extension manifest's `api_version` describes required host
-capabilities; this SDK release targets API 40. UI-only contributions can declare
+capabilities; this SDK release targets API 47. UI-only contributions can declare
 host features without creating a Python module. Optional capabilities must be
 checked against the host's advertised feature set before use. A reload retires
 the old registration and outstanding bridge requests; recreate state from the
@@ -165,6 +165,52 @@ view at the size and position of the component. Bound its container's height.
 Choose `conversation` (default), `compact`, or `full` for the amount of detail
 shown inline. Each offers the user the full Session in Chat. The frame receives
 neither its DOM nor its content through the embed.
+
+### Writable participant and draft views
+
+An embed is read-only by default. For human input require API 47 and
+`ui.writable-session-chats` in the manifest, register the owner's
+`input_policy` through `api.register_session_runtime`, and opt the exact
+participant into human input. The host checks the binding and policy for
+this Session generation. A refused participant stays read-only. Choose any
+of the three presentations independently of write access.
+
+```svelte
+<SessionEmbed
+  {client}
+  writable
+  groupId={binding.group_id}
+  participantId={binding.participant_id}
+  generationId={binding.generation_id}
+  presentation="compact"
+/>
+```
+
+For a draft, register `resolve_draft(page_id, target, draft_key, request_id)`
+alongside the policy. Prepare the owner binding idempotently and return its
+`group_id`, `participant_id` and `generation_id`. Keep the same non-secret
+`draftTarget` and opaque `draftKey` across refreshes and retries. Use a fresh
+key for a separate conversation. Both values are printable strings with
+limits of 1024 and 256 characters respectively.
+
+```svelte
+<SessionEmbed
+  {client}
+  writable
+  draftTarget="support"
+  draftKey={conversationKey}
+  onResolved={(binding) => selectParticipant(binding.participant_id)}
+/>
+```
+
+Opening a draft renders the host composer without preparing a Session.
+The host resolves the target on the first Send, then submits the user's
+message and Attachments through Chat. Only after admission does the page
+receive the binding IDs and optional owner-local IDs through `onResolved`.
+The frame never supplies the message or receives its contents from the
+embed. Open in Chat follows the same Session generation.
+
+### Layout and references
 
 If a sticky toolbar scrolls over the slot, pass its element ID as `clipBelow`.
 The toolbar stays visible and clickable while the outer page scrolls.

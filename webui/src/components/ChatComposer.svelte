@@ -45,6 +45,8 @@
     sessionUsage = null,
     runUsage = null,
     draftKey = '',
+    placeholder = t('chat.composerPlaceholder'),
+    widgetSessionKey = null,
     historyKey = '',
     focusRequest = 0,
     // Resolves true when the message was accepted, false otherwise. A send
@@ -153,6 +155,9 @@
     },
     get draftKey() {
       return draftKey;
+    },
+    get widgetSessionKey() {
+      return widgetSessionKey ?? draftKey;
     },
     get historyKey() {
       return historyKey;
@@ -916,9 +921,7 @@
         onpaste={media.handlePaste}
         onclick={handleSelection}
         onkeyup={handleSelection}
-        placeholder={media.voiceBusy
-          ? media.voiceStatus
-          : t('chat.composerPlaceholder')}
+        placeholder={media.voiceBusy ? media.voiceStatus : placeholder}
         rows="1"></textarea>
     </div>
     <ContributionSurface
@@ -1040,7 +1043,7 @@
       {/each}
     </div>
   {/if}
-  <ComposerWidgetStates sessionKey={draftKey} />
+  <ComposerWidgetStates sessionKey={widgetSessionKey ?? draftKey} />
   {#if footer}
     <div class="composer-footer">
       {@render footer({

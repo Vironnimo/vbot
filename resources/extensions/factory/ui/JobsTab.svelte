@@ -27,6 +27,7 @@
     description: '',
     agent_member_id: '',
     enabled: true,
+    activate_leader: false,
     triggers: [],
   });
   let formError = $state('');
@@ -56,6 +57,7 @@
       description: '',
       agent_member_id: '',
       enabled: true,
+      activate_leader: false,
       triggers: [],
     };
     editorOpen = true;
@@ -70,6 +72,7 @@
       description: job.description ?? '',
       agent_member_id: job.agent_member_id ?? '',
       enabled: job.enabled !== false,
+      activate_leader: Boolean(job.activate_leader),
       triggers: copy(job.triggers ?? []),
     };
     editorOpen = true;
@@ -111,6 +114,7 @@
       description: form.description ?? '',
       agent_member_id: form.agent_member_id ?? '',
       enabled: Boolean(form.enabled),
+      activate_leader: form.activate_leader,
       triggers,
     };
     const result = editingJob
@@ -203,6 +207,9 @@
                   name: memberLabel(model.members, job.agent_member_id),
                 })}</span
               >
+              {#if job.activate_leader}
+                <span>{t('factory.jobs.reviewEnabled')}</span>
+              {/if}
               {#if nextFire}
                 <span
                   >{t('factory.jobs.nextFire', {
@@ -290,14 +297,31 @@
           onValueChange={(value) => (form.agent_member_id = value)}
         />
 
-        <label class="factory-check">
-          {t('factory.jobs.enabled')}
-          <Toggle
-            ariaLabel={t('factory.jobs.enabled')}
-            checked={form.enabled}
-            onChange={(value) => (form.enabled = value)}
-          />
-        </label>
+        <div class="job-switches">
+          <label class="factory-check">
+            {t('factory.jobs.enabled')}
+            <Toggle
+              ariaLabel={t('factory.jobs.enabled')}
+              checked={form.enabled}
+              onChange={(value) => (form.enabled = value)}
+            />
+          </label>
+          <label class="factory-check">
+            <span>
+              {t('factory.jobs.activateLeader')}
+              <span class="factory-help">
+                {form.activate_leader
+                  ? t('factory.jobs.reviewOn')
+                  : t('factory.jobs.reviewOff')}
+              </span>
+            </span>
+            <Toggle
+              ariaLabel={t('factory.jobs.activateLeader')}
+              checked={form.activate_leader}
+              onChange={(value) => (form.activate_leader = value)}
+            />
+          </label>
+        </div>
 
         <section class="factory-triggers-section">
           <header class="factory-triggers-header">
@@ -371,6 +395,22 @@
 {/if}
 
 <style>
+  .job-switches {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+  }
+  .job-switches .factory-check {
+    justify-content: space-between;
+    padding: 10px 12px;
+  }
+  .job-switches .factory-check + .factory-check {
+    border-top: 1px solid var(--border);
+  }
+  .job-switches .factory-help {
+    display: block;
+    font-weight: 400;
+  }
   .factory-jobs {
     display: grid;
     gap: 16px;

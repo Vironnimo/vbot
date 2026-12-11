@@ -26,6 +26,7 @@ from core.sessions import (
     ChatSession,
     SessionAddress,
     SessionChatHistorySnapshot,
+    TemporarySessionBinding,
     WorkingProjectChoice,
 )
 from core.subagents.links import descendants
@@ -174,6 +175,7 @@ class _ChatHistoryRead:
     subagent_sessions: dict[SessionAddress, str] | None = None
     agent_name: str | None = None
     session_model: str | None = None
+    binding: TemporarySessionBinding | None = None
     stored_policy: JsonObject | None = None
 
 
@@ -391,6 +393,14 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
         "has_newer": history.has_newer,
         "has_more": history.page.has_more,
     }
+    binding = read.binding
+    if binding is not None and not binding.config.get("app_chat_profile"):
+        response["owned_input"] = {
+            "generation_id": history.generation_id,
+            "writable": binding.generation_id == history.generation_id
+            and is_ssh_operator()
+            and await state.chat_loop.owned_chat_writable(binding),
+        }
     if history.page.before_cursor is not None:
         response["next_before"] = history.page.before_cursor
     if include_summary_state and projection is not None and not history.unchanged:
@@ -527,13 +537,17 @@ def _read_chat_history(
         skip_unchanged=True,
     )
     subagent_sessions = _subagent_sessions(state, address) if subagent_walk else None
+    binding = state.runtime.chat_sessions.temporary_binding(address) if before is None else None
     if history.unchanged:
-        return _ChatHistoryRead(history, None, None, subagent_sessions=subagent_sessions)
+        return _ChatHistoryRead(
+            history, None, None, subagent_sessions=subagent_sessions, binding=binding
+        )
     return _ChatHistoryRead(
         history,
         None,
         None if active_reviews is None else _read_reflection_runs(state, session, active_reviews),
         subagent_sessions=subagent_sessions,
+        binding=binding,
         stored_policy=state.runtime.chat_sessions.metadata_value(
             address, COMPACTION_POLICY_META_KEY
         )

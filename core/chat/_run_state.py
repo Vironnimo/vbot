@@ -437,6 +437,7 @@ class _RunRequest:
     cron_approval_scope: str | None = None
     # Resolve this operator input's immutable Extension profile again as it leaves the Queue.
     extension_app_chat: bool = False
+    owned_chat: bool = False
 
     @property
     def ssh_authority(self) -> bool | SshDirectory:
@@ -461,7 +462,7 @@ class _RunRequest:
             and self.max_tool_iterations is None
             and (self.run_overrides is None or self.run_overrides.is_empty)
             and self.input_persisted_hook is None
-            and self.context_note is None
+            and (self.context_note is None or self.owned_chat)
             and self.temporary_binding is None
             and self.temporary_parent_binding is None
             and not self.input_already_persisted

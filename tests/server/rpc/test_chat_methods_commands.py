@@ -130,6 +130,12 @@ async def test_slash_command_is_executed_instead_of_starting_a_run(method: str) 
     assert state.command_dispatcher.calls == [("agent-1", "session-1", "/stop", ReplySurface.tui())]
     assert loop.start_calls == []
 
+    # The command must never reach the dispatcher of a managed Session.
+    state.runtime.chat_sessions.temporary_binding = lambda _address: SimpleNamespace(config={})
+    refused = await call(state, method, agent_id="agent-1", session_id="session-1", content="/stop")
+    assert refused["error"]["code"] == "access_denied"
+    assert len(state.command_dispatcher.calls) == 1
+
 
 def _session_offer_outcome(
     context: ExtensionCommandContext, argument: str | None

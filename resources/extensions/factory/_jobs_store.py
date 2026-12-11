@@ -30,7 +30,7 @@ _JOB_COLUMNS = (
     "id, factory_id, name, enabled, agent_member_id, revision, created_at, updated_at, body_json"
 )
 _RUN_COLUMNS = (
-    "id, factory_id, job_id, member_id, state, origin, group_id, participant_id, "
+    "id, factory_id, job_id, member_id, state, origin, group_id, participant_id, assignment_id, "
     "revision, created_at, updated_at, finished_at, body_json"
 )
 
@@ -176,6 +176,7 @@ def _decode_job(row: sqlite3.Row) -> Json:
     return {
         "prompt": "",
         "description": "",
+        "activate_leader": False,
         "triggers": [],
         **body,
         **record,
@@ -187,6 +188,10 @@ def _decode_run(row: sqlite3.Row) -> Json:
     body = json.loads(record.pop("body_json"))
     return {
         "job_name": "",
+        "attempt": 1,
+        "finishing": False,
+        "activate_leader": False,
+        "review_sources": [],
         "prompt": "",
         "input_note": "",
         "summary": "",
@@ -225,6 +230,10 @@ def compact_runs(runs: list[Json]) -> list[Json]:
         "member_id",
         "state",
         "origin",
+        "assignment_id",
+        "activate_leader",
+        "attempt",
+        "finishing",
         "created_at",
         "finished_at",
     )
@@ -258,11 +267,32 @@ def _get_run(connection: sqlite3.Connection, run_id: str) -> Json:
     return _decode_run(row)
 
 
+def _change_run(
+    connection: sqlite3.Connection, previous: Json, *, state: str | None = None, **changes: Any
+) -> Json:
+    next_state = state if state is not None else previous["state"]
+    now = utc_now_timestamp()
+    finished_at = (previous["finished_at"] or now) if next_state in FINAL_JOB_RUN_STATES else None
+    body = {key: val for key, val in previous.items() if key not in _RUN_COLUMNS.split(", ")}
+    body.update(changes)
+    updated = connection.execute(
+        "UPDATE factory_job_runs SET state=?, revision=revision+1, updated_at=?, "
+        "finished_at=?, body_json=? WHERE id=? AND revision=?",
+        (next_state, now, finished_at, _dump(body), previous["id"], previous["revision"]),
+    )
+    if not updated.rowcount:
+        raise _error("revision_conflict", "This Job Run changed. Read its current status.")
+    return _get_run(connection, previous["id"])
+
+
 class FactoryJobsStore:
     """Persistence for Simplified Software Factory Jobs and Job Runs."""
 
     def __init__(self, database: Database) -> None:
+        from ._job_attempts import JobAttempts
+
         self.database = database
+        self.attempts = JobAttempts(database)
 
     async def create_job(
         self,
@@ -272,12 +302,15 @@ class FactoryJobsStore:
         prompt: str,
         description: str = "",
         enabled: bool = True,
+        activate_leader: bool = False,
         agent_member_id: str = "",
         triggers: list[Json] | None = None,
     ) -> Json:
         clean_name = _validate_name(name)
         clean_prompt = _validate_prompt(prompt)
         clean_description = _validate_description(description)
+        if not isinstance(activate_leader, bool):
+            raise _error("invalid_job", "activate_leader must be a boolean.")
         if not isinstance(enabled, bool):
             raise _error("invalid_job", "Job enabled must be a boolean.")
         if not isinstance(agent_member_id, str):
@@ -296,6 +329,7 @@ class FactoryJobsStore:
             body = {
                 "prompt": clean_prompt,
                 "description": clean_description,
+                "activate_leader": activate_leader,
                 "triggers": clean_triggers,
             }
             connection.execute(
@@ -377,6 +411,7 @@ class FactoryJobsStore:
         prompt: str | None = None,
         description: str | None = None,
         enabled: bool | None = None,
+        activate_leader: bool | None = None,
         agent_member_id: str | None = None,
         triggers: list[Json] | None = None,
         expected_revision: int | None = None,
@@ -384,6 +419,8 @@ class FactoryJobsStore:
         clean_name = _validate_name(name) if name is not None else None
         clean_prompt = _validate_prompt(prompt) if prompt is not None else None
         clean_description = _validate_description(description) if description is not None else None
+        if activate_leader is not None and not isinstance(activate_leader, bool):
+            raise _error("invalid_job", "activate_leader must be a boolean.")
         if enabled is not None and not isinstance(enabled, bool):
             raise _error("invalid_job", "Job enabled must be a boolean.")
         if agent_member_id is not None and not isinstance(agent_member_id, str):
@@ -419,6 +456,8 @@ class FactoryJobsStore:
                 "updated_at",
             }
             body = {key: val for key, val in previous.items() if key not in known_columns}
+            if activate_leader is not None:
+                body["activate_leader"] = activate_leader
             if clean_prompt is not None:
                 body["prompt"] = clean_prompt
             if clean_description is not None:
@@ -466,6 +505,8 @@ class FactoryJobsStore:
         trigger_event: Any = None,
         prompt: str | None = None,
         job_name: str | None = None,
+        assignment_id: str = "",
+        review_sources: list[str] | None = None,
     ) -> Json:
         if origin not in JOB_RUN_ORIGINS:
             raise _error("invalid_job", f"Invalid job run origin: {origin!r}.")
@@ -485,6 +526,28 @@ class FactoryJobsStore:
             job = _get_job(connection, job_id)
             if job["factory_id"] != factory_id:
                 raise _error("not_found", f"Job {job_id!r} does not belong to this Factory.")
+
+        if assignment_id and (
+            origin != "leader"
+            or not connection.execute(
+                "SELECT 1 FROM factory_assignments WHERE id=? AND factory_id=? AND state='active'",
+                (assignment_id, factory_id),
+            ).fetchone()
+        ):
+            raise _error("assignment_unavailable", "This assignment is no longer active.")
+        if (
+            review_sources
+            and connection.execute(
+                "SELECT 1 FROM factory_job_runs WHERE job_id=? AND id IN "
+                "(SELECT value FROM json_each(?))",
+                (job_id, _dump(review_sources)),
+            ).fetchone()
+        ):
+            raise _error(
+                "review_cycle",
+                "Nothing was queued. This Job already ran in this review. "
+                "Use result with its run_id to inspect the outcome.",
+            )
 
         resolved_prompt = (
             _validate_prompt(prompt)
@@ -510,6 +573,8 @@ class FactoryJobsStore:
         now = utc_now_timestamp()
         body = {
             "job_name": resolved_job_name,
+            "activate_leader": job["activate_leader"] if job else False,
+            "review_sources": review_sources or [],
             "prompt": resolved_prompt,
             "input_note": input_note,
             "summary": "",
@@ -522,8 +587,8 @@ class FactoryJobsStore:
         connection.execute(
             "INSERT INTO factory_job_runs "
             "(id, factory_id, job_id, member_id, state, origin, group_id, participant_id, "
-            "revision, created_at, updated_at, finished_at, body_json) "
-            "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, 1, ?, ?, NULL, ?)",
+            "assignment_id, revision, created_at, updated_at, finished_at, body_json) "
+            "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, 1, ?, ?, NULL, ?)",
             (
                 run_id,
                 factory_id,
@@ -532,6 +597,7 @@ class FactoryJobsStore:
                 origin,
                 group_id,
                 participant_id,
+                assignment_id,
                 now,
                 now,
                 _dump(body),
@@ -551,6 +617,8 @@ class FactoryJobsStore:
         trigger_event: Any = None,
         prompt: str | None = None,
         job_name: str | None = None,
+        assignment_id: str = "",
+        review_sources: list[str] | None = None,
     ) -> Json:
         return await self.database.write_async(
             lambda connection: self._create_run_sync(
@@ -564,6 +632,8 @@ class FactoryJobsStore:
                 trigger_event=trigger_event,
                 prompt=prompt,
                 job_name=job_name,
+                assignment_id=assignment_id,
+                review_sources=review_sources,
             )
         )
 
@@ -651,13 +721,26 @@ class FactoryJobsStore:
                 connection.execute(
                     "SELECT (SELECT COUNT(*) FROM native_executions "
                     "WHERE state IN ('admitting','running','draining')) "
-                    "+ (SELECT COUNT(*) FROM factory_job_runs WHERE state='running')"
+                    "+ (SELECT COUNT(*) FROM factory_job_runs WHERE state='running') "
+                    "+ (SELECT COUNT(*) FROM factory_job_attempts WHERE phase='closing')"
                 ).fetchone()[0]
             )
         )
 
     async def get_run(self, run_id: str) -> Json:
         return await self.database.read_async(lambda connection: _get_run(connection, run_id))
+
+    async def run_detail(self, run_id: str) -> Json:
+        def read(connection: sqlite3.Connection) -> Json:
+            run = _get_run(connection, run_id)
+            review = connection.execute(
+                "SELECT job_run_id, state, reason, disposition, transferred_to "
+                "FROM factory_returns WHERE job_run_id=? AND review=1",
+                (run_id,),
+            ).fetchone()
+            return {"run": run, "review": dict(review) if review else None}
+
+        return await self.database.read_async(read)
 
     async def get_run_by_group(self, group_id: str) -> Json:
         def read(connection: sqlite3.Connection) -> Json:
@@ -678,6 +761,7 @@ class FactoryJobsStore:
         state: str | None = None,
         states: Collection[str] | None = None,
         job_id: str | None = None,
+        assignment_id: str | None = None,
         limit: int = 50,
     ) -> list[Json]:
         if type(limit) is not int or not 1 <= limit <= 1000:
@@ -703,6 +787,9 @@ class FactoryJobsStore:
                 placeholders = ", ".join("?" for _ in clean_states)
                 clauses.append(f"state IN ({placeholders})")
                 params.extend(clean_states)
+            if assignment_id is not None:
+                clauses.append("assignment_id = ?")
+                params.append(assignment_id)
             if job_id is not None:
                 clauses.append("job_id = ?")
                 params.append(job_id)
@@ -722,7 +809,7 @@ class FactoryJobsStore:
                 row[0]
                 for row in conn.execute(
                     "SELECT id FROM factory_job_runs WHERE state='queued' AND factory_id IN "
-                    "(SELECT id FROM native_factories WHERE state='active') ORDER BY created_at, id"
+                    "(SELECT id FROM native_factories WHERE state='active') ORDER BY updated_at, id"
                 )
             ]
         )
@@ -772,30 +859,7 @@ class FactoryJobsStore:
                 raise _error(
                     "revision_conflict", "The job run changed elsewhere. Refresh before saving."
                 )
-            next_state = state if state is not None else previous["state"]
-            now = utc_now_timestamp()
-            next_finished_at = previous["finished_at"]
-            if next_state in FINAL_JOB_RUN_STATES:
-                if next_finished_at is None:
-                    next_finished_at = now
-            else:
-                next_finished_at = None
-
-            known_columns = {
-                "id",
-                "factory_id",
-                "job_id",
-                "member_id",
-                "state",
-                "origin",
-                "group_id",
-                "participant_id",
-                "revision",
-                "created_at",
-                "updated_at",
-                "finished_at",
-            }
-            body = {key: val for key, val in previous.items() if key not in known_columns}
+            body: Json = {}
             if summary is not None:
                 body["summary"] = summary
             if question is not None:
@@ -811,19 +875,7 @@ class FactoryJobsStore:
             elif state is not None:
                 body["acknowledged"] = False
 
-            connection.execute(
-                "UPDATE factory_job_runs SET state = ?, revision = ?, updated_at = ?, "
-                "finished_at = ?, body_json = ? WHERE id = ?",
-                (
-                    next_state,
-                    previous["revision"] + 1,
-                    now,
-                    next_finished_at,
-                    _dump(body),
-                    run_id,
-                ),
-            )
-            return _get_run(connection, run_id)
+            return _change_run(connection, previous, state=state, **body)
 
         return await self.database.write_async(write)
 

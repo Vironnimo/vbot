@@ -1330,6 +1330,14 @@ class ChatSessionManager:
             since=since,
         )
 
+    async def unadmitted_carriers(
+        self, owner_name: str, group_id: str
+    ) -> dict[str, builtins.list[str]]:
+        """Root deliveries without a Run, per participant in carrier order."""
+        return await self._store.run_async(
+            self._store.execution.unadmitted_carriers, owner_name, group_id
+        )
+
     async def lookup_delivery_receipt(
         self,
         address: SessionAddress,

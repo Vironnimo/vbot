@@ -486,6 +486,11 @@ class SessionExecutionStore:
         delta = self._store._execute_write(_fn, patience_s=TRANSCRIPT_WRITE_PATIENCE_S)
         return None if delta is None else _store_history.read_batch(delta)
 
+    def unadmitted_carriers(self, owner_name: str, group_id: str) -> dict[str, list[str]]:
+        return self._store._read(
+            lambda connection: _store_owned.unadmitted_carriers(connection, owner_name, group_id)
+        )
+
     def delivery_receipt(
         self, address: SessionAddress, *, generation_id: str, owner_name: str, receipt_id: str
     ) -> DeliveryReceipt | None:

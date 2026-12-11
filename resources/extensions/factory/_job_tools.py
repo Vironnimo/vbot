@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import TYPE_CHECKING, Any
 
 from core.tools import ToolContext, tool_failure, tool_success
@@ -9,8 +10,9 @@ from core.tools.arguments import optional_int, optional_string
 from core.tools.contracts import ToolContractError
 from core.utils.workers import settle_before_cancelling
 
-from ._job_agent_text import JOB_STATUS_TOOL_NAME, LEADER_JOBS_TOOL_NAME
-from ._jobs_store import FINAL_JOB_RUN_STATES, compact_runs
+from ._job_agent_text import JOB_PRIVATE_TOOLS, JOB_STATUS_TOOL_NAME, LEADER_JOBS_TOOL_NAME
+from ._jobs_store import compact_runs
+from ._native_agent_text import _data
 from .store import FactoryError
 
 if TYPE_CHECKING:
@@ -73,43 +75,27 @@ class FactoryJobTools:
             )
 
         try:
-            async with self.service.lock:
-                jobs_store = self.service.records().jobs
-                run = await jobs_store.get_run_by_group(owner.group_id)
-                if run["state"] in FINAL_JOB_RUN_STATES:
-                    return tool_failure(
-                        "job_run_finished",
-                        f"Job run {run['id']} is already {run['state']}.",
-                    )
-                if run["state"] != "running" or owner.participant_id != run["participant_id"]:
-                    return tool_failure(
-                        "job_run_inactive",
-                        "Only the worker of a running Job Run can report status. "
-                        f"Job Run {run['id']} is {run['state']}.",
-                    )
-                updated = await jobs_store.transition_run(
-                    run["id"],
-                    status,
-                    summary=summary,
-                    question=question,
-                    reason=reason,
-                    expected_revision=run["revision"],
+            updated = await settle_before_cancelling(
+                self.service.job_execution.report(
+                    context,
+                    {
+                        "state": status,
+                        "question": question or "",
+                        "reason": reason or "",
+                        "summary": summary or "",
+                    },
                 )
+            )
         except FactoryError as error:
             return tool_failure(error.code, str(error))
-
-        context.request_turn_end()
-        await self.service.job_execution.publish_run(
-            updated, notify_attention=status in {"needs_attention", "failed"}
-        )
         return tool_success(
             {
-                "text": f"Job run {updated['id']} marked {status}.",
+                "text": f"Reported {status} for Job Run {updated['id']}. The turn is ending.",
                 "run": updated,
             }
         )
 
-    async def _authenticate_leader(self, context: ToolContext) -> tuple[Json, Json]:
+    async def _authenticate_leader(self, context: ToolContext) -> Json:
         try:
             actor = await self.service.native.actor(context)
         except FactoryError as error:
@@ -126,36 +112,39 @@ class FactoryJobTools:
                 "leader_required",
                 "Only the active Factory Leader can manage Factory jobs.",
             )
-        return factory, member
+        return actor
 
     async def _handle_leader_jobs(self, context: ToolContext, arguments: Json) -> Json:
         action = str(arguments.get("action") or "").strip().lower()
-        valid_actions = {
-            "list",
-            "get",
-            "create",
-            "update",
-            "delete",
-            "trigger",
-            "runs",
-            "cancel",
-            "reply",
-        }
+        valid_actions = JOB_PRIVATE_TOOLS[LEADER_JOBS_TOOL_NAME][1]["properties"]["action"]["enum"]
         if action not in valid_actions:
             return tool_failure(
                 "invalid_arguments",
-                "Unknown action. Use one of: list, get, create, update, delete, trigger, runs, "
-                "cancel, reply.",
+                f"Nothing was changed. Unknown action {action!r}. "
+                f"Choose from {', '.join(valid_actions)}.",
             )
 
         try:
             job_execution = self.service.job_execution
 
             async def authorize(run: Json) -> None:
-                factory, _leader = await self._authenticate_leader(context)
-                if run["factory_id"] != factory["id"]:
+                actor = await self._authenticate_leader(context)
+                assignment_id = actor["assignment_id"]
+                scoped = not assignment_id or assignment_id == run["assignment_id"]
+                if not scoped and action == "result":
+                    scoped = await self.service.records().database.read_async(
+                        lambda conn: bool(
+                            conn.execute(
+                                "SELECT 1 FROM factory_returns WHERE review=1 AND transferred_to=? "
+                                "AND job_run_id=? AND state='resolved'",
+                                (assignment_id, run["id"]),
+                            ).fetchone()
+                        )
+                    )
+                if run["factory_id"] != actor["factory"]["id"] or not scoped:
                     raise FactoryError(
-                        "not_found", f"Job run {run['id']!r} does not belong to this Factory."
+                        "not_found",
+                        f"Job Run {run['id']!r} is unavailable. Use runs to list accessible Jobs.",
                     )
                 for key, field in (("job_id", "job_id"), ("name", "job_name")):
                     selector = optional_string(arguments.get(key), field_name=key)
@@ -169,15 +158,51 @@ class FactoryJobTools:
             if action == "reply":
                 run_id = optional_string(arguments.get("run_id"), field_name="run_id")
                 reply = optional_string(arguments.get("reply"), field_name="reply")
-                if not run_id or not reply:
+                attempt = optional_int(arguments.get("attempt"), field_name="attempt", minimum=1)
+                if not run_id or not reply or not attempt:
                     raise FactoryError(
-                        "invalid_arguments", "Supply run_id and reply to resume a Job Run."
+                        "invalid_arguments",
+                        "Nothing was queued. Supply run_id, reply and the attempt from runs.",
                     )
-
+                request_id = hashlib.sha256(
+                    f"{context.run_id}:{context.tool_call_id}".encode()
+                ).hexdigest()
                 resumed = await settle_before_cancelling(
-                    job_execution.reply_run(run_id, reply, authorize=authorize)
+                    job_execution.reply_run(
+                        run_id,
+                        reply,
+                        attempt=attempt,
+                        request_id=request_id,
+                        authorize=authorize,
+                    )
                 )
-                return tool_success({"text": f"Job run {resumed['id']} resumed.", "run": resumed})
+                context.request_turn_end()
+                return tool_success(
+                    {"text": f"Reply accepted for Job Run {resumed['id']}.", "run": resumed}
+                )
+            if action == "result":
+                run_id = optional_string(arguments.get("run_id"), field_name="run_id")
+                if not run_id:
+                    raise FactoryError(
+                        "invalid_arguments", "Supply the run_id from runs or trigger."
+                    )
+                offset = optional_int(
+                    arguments.get("offset"), field_name="offset", minimum=0, default=0
+                )
+                async with self.service.lock:
+                    run = await self.service.records().jobs.get_run(run_id)
+                    await authorize(run)
+                    answer = await job_execution.answer(run)
+                part = answer[offset : offset + 8000]
+                result: Json = {
+                    "run": compact_runs([run])[0],
+                    "text": _data("Job worker result", part)
+                    if part
+                    else "No answer at this offset.",
+                }
+                if offset + len(part) < len(answer):
+                    result["next_offset"] = offset + len(part)
+                return tool_success(result)
             if action == "cancel":
                 run_id = optional_string(arguments.get("run_id"), field_name="run_id")
                 if not run_id:
@@ -198,22 +223,32 @@ class FactoryJobTools:
                     }
                 )
             async with self.service.lock:
-                factory, _leader = await self._authenticate_leader(context)
-                return await settle_before_cancelling(
-                    self._dispatch_leader_action(factory, action, arguments)
+                actor = await self._authenticate_leader(context)
+                response = await settle_before_cancelling(
+                    self._dispatch_leader_action(actor, action, arguments)
                 )
+                if action == "trigger":
+                    context.request_turn_end()
+                return response
         except ToolContractError as error:
             return tool_failure("invalid_arguments", f"Nothing was changed. {error}")
         except FactoryError as error:
             return tool_failure(error.code, str(error))
 
-    async def _dispatch_leader_action(self, factory: Json, action: str, arguments: Json) -> Json:
+    async def _dispatch_leader_action(self, actor: Json, action: str, arguments: Json) -> Json:
         jobs_store = self.service.records().jobs
-        factory_id = factory["id"]
+        factory_id = actor["factory"]["id"]
         if action in {"list", "get", "create", "update", "delete", "trigger"}:
             return tool_success(
                 await self.service.job_management.tool_job(
-                    action, factory_id, arguments, origin="leader"
+                    action,
+                    factory_id,
+                    arguments,
+                    origin="leader",
+                    assignment_id=actor["assignment_id"],
+                    review_sources=await self.service.review_sources(actor["execution"])
+                    if action == "trigger"
+                    else None,
                 )
             )
 
@@ -228,6 +263,7 @@ class FactoryJobTools:
         runs = await jobs_store.list_runs(
             factory_id,
             state=state_filter or None,
+            assignment_id=actor["assignment_id"] or None,
             job_id=job_id or None,
             limit=limit,
         )

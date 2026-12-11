@@ -520,6 +520,30 @@ def append_messages_with_receipts(
     )
 
 
+def unadmitted_carriers(
+    connection: sqlite3.Connection, owner_name: str, group_id: str
+) -> dict[str, list[str]]:
+    """Earlier hosts could commit a root carrier before admission. Preserve that order."""
+    rows = connection.execute(
+        "SELECT b.participant_id, d.receipt_id FROM temporary_session_bindings AS b "
+        "JOIN sessions AS s ON s.session_key = b.session_key AND s.state = 'live' "
+        "JOIN session_delivery_receipts AS d ON d.session_key = b.session_key "
+        "AND d.owner_name = b.owner_name "
+        "LEFT JOIN run_execution_owners AS o ON o.session_key = b.session_key "
+        "AND o.input_id = d.receipt_id "
+        "WHERE b.owner_name = ? AND b.group_id = ? AND o.run_key IS NULL AND ("
+        "(d.effect_kind = 'initial' AND d.receipt_id = 'initial:' || s.generation_id) OR "
+        "(d.effect_kind = 'continuation' AND "
+        "instr(d.receipt_id, 'continuation:' || s.generation_id || ':') = 1)) "
+        "ORDER BY d.carrier_sequence",
+        (owner_name, group_id),
+    )
+    pending: dict[str, list[str]] = {}
+    for participant, input_id in rows:
+        pending.setdefault(participant, []).append(input_id)
+    return pending
+
+
 def delivery_receipt(
     connection: sqlite3.Connection,
     address: SessionAddress,

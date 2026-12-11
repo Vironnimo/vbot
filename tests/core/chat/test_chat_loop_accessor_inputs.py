@@ -1187,3 +1187,379 @@ async def test_recognized_key_containing_known_secret_is_captured_whole(tmp_path
         assert secret is not None and secret.default_field().value == key
         adapter.release.set()
         await result.run.wait()
+
+
+async def _owned_participants(runtime, loop, directory, policy, *, before_request=None):
+    """An owner without private Tools, sharing the real Chat and Queue."""
+    from types import SimpleNamespace
+
+    from core.agents.temporary import TemporaryAgentConfig, TemporaryAgentRegistry
+    from core.agents.temporary_execution import TemporaryExecutionGroups
+    from core.extensions import ExtensionAPI, ExtensionRecord, ExtensionRegistry
+    from core.extensions.extensions import ExtensionDeclarations
+    from core.tools.availability import ToolAccess
+
+    declarations = ExtensionDeclarations()
+    api = ExtensionAPI("fixture", declarations, config={}, logger=None)
+    api.register_session_runtime(
+        before_request=before_request or (lambda _context: None),
+        run_finished=lambda _context, *, outcome: None,
+        quiesce=lambda: None,
+        input_policy=policy,
+    )
+    registry = runtime.extensions = ExtensionRegistry()
+    registry._records.append(  # noqa: SLF001 - registration fixture
+        ExtensionRecord(
+            "fixture", directory, directory / "fixture.py", "loaded", declarations=declarations
+        )
+    )
+    temporary = runtime.agent_resolver.temporary_agents = TemporaryAgentRegistry(
+        runtime.chat_sessions
+    )
+    identity = registry.registration_identity("fixture")
+    groups = TemporaryExecutionGroups(
+        temporary,
+        loop,
+        registry.is_registration_current,
+        identity,
+        run_manager=runtime.chat_runs,
+        input_policy=registry.session_input_policy(identity, runtime.tools),
+    )
+    registry.bind_host(cast(Any, SimpleNamespace(for_owner=None, temporary_agents=groups)))
+    config = TemporaryAgentConfig(
+        model="openai/gpt-5.2",
+        cwd=directory,
+        tool_access=ToolAccess(mode="selected", allowed=()),
+        allowed_skills=["*"],
+        tools={},
+        name="fixture",
+    )
+    leader = await groups.create("group", "one", config)
+    other = await groups.create("group", "two", config)
+    return groups, leader, other
+
+
+async def _owned_submit(loop, binding, input_id, *, operator=True):
+    return await loop.submit_accessor_input(
+        binding.address.agent_id,
+        input_id,
+        session_id=binding.address.session_id,
+        expected_generation_id=binding.generation_id,
+        input_id=input_id,
+        request_hash=f"original-{input_id}",
+        owned_operator=operator,
+        reply_surface=ReplySurface.webui(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_owned_human_steering_and_successor_preserve_provenance(tmp_path, monkeypatch):
+    from core.agents.temporary_execution import TemporaryRunInput
+    from core.chat import _queued_input, _run_execution
+
+    activated = []
+
+    async def activate(_context, content, _tools):
+        activated.append(content)
+
+    monkeypatch.setattr(_queued_input, "activate_input_skills", activate)
+    monkeypatch.setattr(_run_execution, "activate_input_skills", activate)
+    adapter = HeldFirstAdapter([{"content": "first"}, {"content": "steered"}, {"content": "last"}])
+    admitted = []
+
+    async def policy(binding, owner, action, input_id, run_id):
+        if binding.participant_id != "one":
+            return "revoke"
+        if action == "admitted":
+            admitted.append((input_id, run_id, owner))
+            assert (
+                await groups.owned_run_by_accessor_input("group", input_id)
+            ).record.run_id == run_id
+        return "allow"
+
+    first_run_id = []
+
+    async def before_request(context):
+        if not first_run_id:
+            first_run_id.append(context.run_id)
+        if context.run_id != first_run_id[0]:
+            assert admitted[-1][1] == context.run_id
+
+    async with _harness(tmp_path, adapter) as (runtime, loop):
+        groups, leader, other = await _owned_participants(
+            runtime, loop, tmp_path, policy, before_request=before_request
+        )
+        handle = await groups.open_group("group")
+        for target, operator in ((leader, False), (other, True)):
+            with pytest.raises(ChatError):
+                await _owned_submit(loop, target, "forbidden", operator=operator)
+        with pytest.raises(SessionNotFoundError):
+            await _owned_submit(loop, replace(leader, generation_id="stale"), "stale")
+        initial = await groups.start(
+            handle, "one", TemporaryRunInput("initial", "original", "first")
+        )
+        await asyncio.wait_for(adapter.entered.wait(), 3)
+        successor = await _owned_submit(loop, leader, "successor")
+        steered = await _owned_submit(loop, leader, "steered")
+        assert await loop.update_accessor_queued(
+            leader.address, successor.record.queue_id, "edited"
+        )
+        await loop.steer_accessor_queued(leader.address, steered.record.queue_id)
+        assert not groups.has_descendants("group", "one", initial.run_id, handle.epoch)
+        adapter.release.set()
+        await runtime.chat_runs.get(initial.run_id).wait()
+        assert (await steered.queued_item.future).id == initial.run_id
+        last = await successor.queued_item.future
+        await last.wait()
+        assert admitted == [("successor", last.id, last.execution_owner)]
+        assert activated == ["steered", "edited"]
+        assert last.execution_input_id is None and last.accessor_input_id == "successor"
+        assert last.execution_owner == runtime.chat_runs.get(initial.run_id).execution_owner
+        assert (await _owned_submit(loop, leader, "successor")).run is last
+        with pytest.raises(ChatError):
+            await _owned_submit(loop, leader, "successor", operator=False)
+        history = runtime.chat_sessions.get(leader.address).load()
+        assert [
+            (message.content, message.input_origin) for message in history if message.role == "user"
+        ] == [("original", "extension"), ("steered", None), ("edited", None)]
+        await groups.quiesce()
+
+
+@pytest.mark.asyncio
+async def test_owned_queue_waits_for_current_epoch_capacity_and_durable_withdrawal(
+    tmp_path, monkeypatch
+):
+    from core.agents.temporary_execution import TemporaryRunInput
+    from core.runs import ActiveRunError
+
+    allowed = False
+    published = []
+
+    async def policy(binding, owner, action, input_id, run_id):
+        if action == "reserve" and not allowed:
+            return "defer"
+        if action == "admitted":
+            published.append((input_id, run_id))
+            if len(published) == 1:
+                raise RuntimeError("lost admission acknowledgement")
+        return "allow"
+
+    async with _harness(tmp_path, StubAdapter([])) as (runtime, loop):
+        groups, leader, _ = await _owned_participants(runtime, loop, tmp_path, policy)
+        handle = await groups.open_group("group")
+        waiting = await _owned_submit(loop, leader, "waiting")
+        assert waiting.queued_item is not None
+        with pytest.raises(ActiveRunError):
+            await groups.start(
+                handle, "one", TemporaryRunInput("initial", "must not append", "first")
+            )
+        assert not runtime.chat_sessions.get(leader.address).load()
+        parked = await _owned_submit(loop, leader, "orphan")
+        await groups.quiesce()
+        assert (
+            await runtime.chat_sessions.lookup_accessor_input_async("waiting")
+        ).state == "queued"
+
+    async with _harness(tmp_path, StubAdapter([{"content": "done"}])) as (runtime, loop):
+        loop.prepare_accessor_inputs()
+        assert not runtime.chat_runs.active_runs()
+        assert runtime.chat_runs.waiting_work_count() == 2
+        assert await loop.remove_accessor_queued(leader.address, parked.record.queue_id)
+        assert runtime.chat_runs.waiting_work_count() == 1
+        assert (
+            await runtime.chat_sessions.lookup_accessor_input_async("orphan")
+        ).state == "removed"
+        [(_, item)] = runtime.chat_runs.all_queued()
+        assert item.item_id == waiting.record.queue_id
+        assert item.to_dict()["unavailable"] and not item.to_dict()["steerable"]
+        groups, same, _ = await _owned_participants(runtime, loop, tmp_path, policy)
+        assert same == leader
+        restored = await groups.open_group("group")
+        assert restored.epoch != handle.epoch
+        allowed = True
+        await groups.wake_inputs()
+        run = await asyncio.wait_for(item.future, 3)
+        await run.wait()
+        assert run.execution_owner.epoch == restored.epoch
+        assert published == [("waiting", run.id)] * 2
+        allowed = False
+        await _owned_submit(loop, same, "withdraw")
+        await groups.close_group("group")
+        entered, release = asyncio.Event(), asyncio.Event()
+        clear = runtime.chat_runs.clear_queued_many
+
+        async def hold_clear(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await clear(*args, **kwargs)
+
+        monkeypatch.setattr(runtime.chat_runs, "clear_queued_many", hold_clear)
+        changed = []
+        runtime.chat_runs.add_queue_changed_callback(changed.append, owner_changes_only=True)
+        closing = asyncio.create_task(groups.close_group("group", withdraw_inputs=True))
+        await asyncio.wait_for(entered.wait(), 3)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        allowed = True
+        reopening = asyncio.create_task(groups.open_group("group"))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.wait_for(reopening, 3)
+        assert changed == [same.address]
+        assert (
+            await runtime.chat_sessions.lookup_accessor_input_async("withdraw")
+        ).state == "removed"
+        assert not runtime.chat_runs.all_queued()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_ack", [False, True])
+async def test_recover_unadmitted_owner_carrier_before_dispatching_human_input(
+    tmp_path, monkeypatch, lost_ack
+):
+    import hashlib
+
+    from core.agents.temporary_execution import TemporaryRunInput
+    from core.runs import RunAdmissionBlockedError
+
+    revoked = False
+
+    async def policy(_binding, _owner, _action, _input_id, _run_id):
+        return "revoke" if revoked else "allow"
+
+    adapter = HeldFirstAdapter()
+    async with _harness(tmp_path, adapter) as (runtime, loop):
+        groups, leader, _ = await _owned_participants(runtime, loop, tmp_path, policy)
+        sessions = runtime.chat_sessions
+        # Simulate the old carrier-committed / Run-not-admitted crash window.
+        sessions.append_messages_with_receipts(
+            leader.address,
+            generation_id=leader.generation_id,
+            owner_name=leader.owner_name,
+            messages=[ChatMessage.user("earlier", input_origin="extension")],
+            receipts=[
+                (
+                    0,
+                    f"initial:{leader.generation_id}",
+                    hashlib.sha256(b"earlier").hexdigest(),
+                    "initial",
+                    "user",
+                )
+            ],
+        )
+        handle = await groups.open_group("group")
+        waiting = await _owned_submit(loop, leader, "later")
+        assert waiting.queued_item and not runtime.chat_runs.active_runs()
+        with pytest.raises(RunAdmissionBlockedError):
+            await groups.start(handle, "one", TemporaryRunInput("continuation", "new", "other"))
+        if lost_ack:
+            from core.runs import Run
+
+            wait = Run.wait_admitted
+
+            async def lose_ack(run):
+                await wait(run)
+                raise asyncio.CancelledError()
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Run, "wait_admitted", lose_ack)
+                with pytest.raises(asyncio.CancelledError):
+                    await groups.start(
+                        handle, "one", TemporaryRunInput("initial", "earlier", "original")
+                    )
+            adapter.release.set()
+            recovered = await groups.start(
+                handle, "one", TemporaryRunInput("initial", "earlier", "original")
+            )
+            later = await asyncio.wait_for(waiting.queued_item.future, 3)
+            assert later.id != recovered.run_id
+            await later.wait()
+            await groups.quiesce()
+            return
+        prior = await groups.start(
+            handle, "one", TemporaryRunInput("initial", "earlier", "original")
+        )
+        await asyncio.wait_for(adapter.entered.wait(), 3)
+        await loop.steer_accessor_queued(leader.address, waiting.record.queue_id)
+        revoked = True
+        adapter.release.set()
+        await runtime.chat_runs.get(prior.run_id).wait()
+        with pytest.raises(RunAdmissionBlockedError):
+            await waiting.queued_item.future
+        assert (await sessions.lookup_accessor_input_async("later")).state == "unavailable"
+        assert [
+            message.content
+            for message in sessions.get(leader.address).load()
+            if message.role == "user"
+        ] == ["earlier"]
+        await groups.quiesce()
+
+
+@pytest.mark.asyncio
+async def test_owned_steer_committed_after_run_ends_heads_the_next_turn(tmp_path, monkeypatch):
+    from core.agents.temporary_execution import TemporaryRunInput
+
+    async def policy(*args):
+        return "allow"
+
+    adapter = HeldFirstAdapter()
+    async with _harness(tmp_path, adapter) as (runtime, loop):
+        groups, leader, _ = await _owned_participants(runtime, loop, tmp_path, policy)
+        handle = await groups.open_group("group")
+        initial = await groups.start(handle, "one", TemporaryRunInput("initial", "start", "first"))
+        await asyncio.wait_for(adapter.entered.wait(), 3)
+        selected = await _owned_submit(loop, leader, "later")
+        sessions = runtime.chat_sessions
+        update = sessions.update_accessor_input_async
+
+        async def finish_before_ack(*args, **kwargs):
+            result = await update(*args, **kwargs)
+            adapter.release.set()
+            await asyncio.wait_for(runtime.chat_runs.get(initial.run_id).wait(), 3)
+            return result
+
+        monkeypatch.setattr(sessions, "update_accessor_input_async", finish_before_ack)
+        item = await loop.steer_accessor_queued(leader.address, selected.record.queue_id)
+        assert item.steering
+        successor = await asyncio.wait_for(item.future, 3)
+        assert successor.id != initial.run_id
+        await successor.wait()
+        assert (await sessions.lookup_accessor_input_async("later")).run_id == successor.id
+        await groups.quiesce()
+
+
+@pytest.mark.asyncio
+async def test_owned_failed_reservation_and_publication_keep_their_original_epoch(tmp_path):
+    from core.agents.temporary_execution import TemporaryRunInput
+
+    calls = []
+
+    async def policy(_binding, owner, action, input_id, _run_id):
+        calls.append((owner.epoch, action, input_id))
+        if (action, input_id) in {("reserve", "uncertain"), ("admitted", "failed")}:
+            raise RuntimeError("owner lost the response")
+        return "allow"
+
+    adapter = StubAdapter([{"content": "answer"}])
+    async with _harness(tmp_path, adapter) as (runtime, loop):
+        groups, leader, _ = await _owned_participants(runtime, loop, tmp_path, policy)
+        original = await groups.open_group("group")
+        with pytest.raises(RuntimeError, match="lost the response"):
+            await _owned_submit(loop, leader, "uncertain")
+        assert (original.epoch, "release", "uncertain") in calls
+        failed = (await _owned_submit(loop, leader, "failed")).run
+        with pytest.raises(RuntimeError, match="lost the response"):
+            await failed.wait()
+        assert not adapter.requests
+        await groups.close_group("group")
+        renewed = await groups.open_group("group")
+        following = await groups.start(
+            renewed, "one", TemporaryRunInput("continuation", "next", "after-reopen")
+        )
+        await runtime.chat_runs.get(following.run_id).wait()
+        assert (renewed.epoch, "admitted", "failed") not in calls
+        assert (
+            await groups.owned_run_by_accessor_input("group", "failed")
+        ).record.run_id == failed.id
+        await groups.quiesce()

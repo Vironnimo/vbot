@@ -4,6 +4,8 @@ The server side of `session.*`, `agent.*`, `tool.list`, `permissions.*` and `lea
 
 ## Session and Agent RPCs
 
+Owner-managed Sessions outside registered App Chat reject Session overrides for Model, Compaction, Fast mode, Computer and Permissions. This remains true when the owner enables Chat input. See `_session_execution.py::require_user_managed_session`.
+
 `agent.list`, `agent.reorder` and the remaining roster from `agent.delete` use the personal roster (`agent/configuration.md` -> Roster order). Extensions address their own profiles and Sessions by id. The Agents tab and ordinary Chat use the same personal list. Each roster response reads the shared Agent defaults, local windows and inherited Compaction settings once for the whole list.
 
 Session list rows read an SSH Team Agent's Compaction Policy from its saved Project override. Listing never connects to its host. Project-group pages omit SSH Projects for non-operators and exclude their Sessions from the no-Project count.

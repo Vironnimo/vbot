@@ -121,15 +121,18 @@ class ExtensionAPI:
         name: str,
         kind: str,
         parameters: dict[str, Any],
-        handler: Callable[[dict[str, Any]], Any],
+        handler: Callable[[dict[str, Any]], Any] | Callable[[dict[str, Any], str], Any],
         *,
         resources: Sequence[str] = (),
         description: str = "",
+        with_caller: bool = False,
     ) -> None:
-        """Export a query or execute callback; resources are local declarations."""
+        """Export a Service. With caller binding, pass the calling Extension name after params."""
         name = local_name(name)
         if kind not in {"query", "execute"} or not callable(handler):
             raise ValueError("Service requires query/execute kind and a callable handler")
+        if not isinstance(with_caller, bool):
+            raise ValueError("Service with_caller must be a boolean")
         if any(item.name == name for item in self._declarations.services):
             raise ValueError(f"Service already declared: {name}")
         if isinstance(resources, str):
@@ -143,6 +146,7 @@ class ExtensionAPI:
                 handler,
                 names,
                 description_text(description),
+                with_caller,
             )
         )
 
@@ -367,9 +371,13 @@ class ExtensionAPI:
         description: str,
         parameters: dict[str, Any],
         handler: Callable[..., Any],
+        *,
+        explicit_grant: bool = False,
         **kwargs: Any,
     ) -> None:
         """Declare a hidden Tool available only through an exact Session grant."""
+        if not isinstance(explicit_grant, bool):
+            raise ValueError("explicit_grant must be a boolean")
         self._declarations.tools.append(
             ToolDeclaration(
                 name=name,
@@ -380,6 +388,7 @@ class ExtensionAPI:
                 open_input_schema=True,
                 session_scoped=True,
                 activation="session_grant",
+                explicit_grant=explicit_grant,
                 **kwargs,
             )
         )
@@ -399,9 +408,13 @@ class ExtensionAPI:
         reconcile_tool_batch: Callable[..., Any] | None = None,
         before_tool_call: Callable[..., Any] | None = None,
         before_model_request: Callable[..., Any] | None = None,
+        input_policy: Callable[..., Any] | None = None,
+        resolve_draft: Callable[..., Any] | None = None,
     ) -> None:
         if self._declarations.session_runtime is not None:
             raise ValueError("session runtime already declared")
+        if resolve_draft is not None and input_policy is None:
+            raise ValueError("Session drafts require a Session input policy")
         if not all(callable(item) for item in (before_request, run_finished, quiesce)) or any(
             item is not None and not callable(item)
             for item in (
@@ -409,6 +422,8 @@ class ExtensionAPI:
                 reconcile_tool_batch,
                 before_tool_call,
                 before_model_request,
+                input_policy,
+                resolve_draft,
             )
         ):
             raise ValueError("session runtime handlers must be callable")
@@ -420,6 +435,8 @@ class ExtensionAPI:
             reconcile_tool_batch,
             before_tool_call,
             before_model_request,
+            input_policy,
+            resolve_draft,
         )
 
     def register_tool_family(self, family_id: str, label: str) -> None:

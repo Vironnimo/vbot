@@ -14,6 +14,7 @@ export function createChatQueue({
   chatState,
   operations,
   isDisplayedSession,
+  refreshOwnedSession,
   errorMessage,
   onRestartQueueDiscarded,
 }) {
@@ -198,7 +199,15 @@ export function createChatQueue({
       scope.sessionId,
     );
     const sessionState = chatState.sessions[key];
-    if (sessionState) void refreshSessionQueue(sessionState);
+    // Owner availability changes invalidate this Queue too. The displayed
+    // Session's incremental History carries write access and refreshes the
+    // Queue itself, even if it has no new messages.
+    if (
+      sessionState?.ownedInput &&
+      isDisplayedSession(sessionState.agentId, sessionState.sessionId)
+    )
+      void refreshOwnedSession(sessionState.agentId, sessionState.sessionId);
+    else if (sessionState) void refreshSessionQueue(sessionState);
     return true;
   }
 

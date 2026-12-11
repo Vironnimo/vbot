@@ -26,6 +26,23 @@ function slotBounds(element, header) {
     const box = header.getBoundingClientRect();
     if (box.left < right && box.right > left) top = Math.max(top, box.bottom);
   }
+  // A fixed picker portals to the frame's body. Its z-index cannot place
+  // it above the host's Session. Leave the overlapping edge to the picker
+  // while preserving the mounted composer and the rest of the timeline.
+  for (const panel of document.querySelectorAll(
+    'body > [data-positioning="fixed"]',
+  )) {
+    const box = panel.getBoundingClientRect();
+    if (
+      box.left >= right ||
+      box.right <= left ||
+      box.top >= bottom ||
+      box.bottom <= top
+    )
+      continue;
+    if (box.bottom - top <= bottom - box.top) top = box.bottom;
+    else bottom = box.top;
+  }
   if (left >= right || top >= bottom) return null;
   return {
     x: Math.round(rect.x),

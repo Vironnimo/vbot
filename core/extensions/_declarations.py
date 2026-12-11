@@ -25,7 +25,7 @@ _LOGGER = get_logger("extensions")
 
 # Public extension API version. Bumped when the extension contract changes in a
 # way third-party extensions can detect via their manifest ``api_version``.
-API_VERSION = 46
+API_VERSION = 47
 
 HookHandler = Callable[..., Any]
 LifecycleHandler = Callable[[], Any]
@@ -181,6 +181,8 @@ class ToolDeclaration:
     announce_changes: tuple[str, ...] = ()
     # Arguments where Secret references become values, by sink class.
     secret_sinks: dict[str, str] | None = None
+    # Owner-managed participants must name this private Tool in their binding.
+    explicit_grant: bool = False
 
 
 @dataclass(frozen=True)
@@ -206,6 +208,8 @@ class SessionRuntimeDeclaration:
     reconcile_tool_batch: Callable[..., Any] | None = None
     before_tool_call: Callable[..., Any] | None = None
     before_model_request: Callable[..., Any] | None = None
+    input_policy: Callable[..., Any] | None = None
+    resolve_draft: Callable[..., Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -389,9 +393,10 @@ class ServiceDeclaration:
     name: str
     kind: Literal["query", "execute"]
     parameters: dict[str, Any]
-    handler: Callable[[dict[str, Any]], Any]
+    handler: Callable[..., Any]
     resources: tuple[str, ...]
     description: str
+    with_caller: bool = False
 
 
 @dataclass(frozen=True)

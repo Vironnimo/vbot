@@ -204,7 +204,15 @@ def _save(
         f"UPDATE {table} SET {', '.join(f'{key} = ?' for key in columns)} WHERE id = ?",
         (*[value[key] for key in columns[:-1]], _dump(body), previous["id"]),
     )
-    _event(connection, kind, value, actor, event, {"revision": value["revision"]})
+    detail: Json = {"revision": value["revision"]}
+    if kind == "execution" and event == "model_request":
+        detail.update(
+            {
+                key: value["runtime"].get(key)
+                for key in ("run_id", "generation_id", "model", "model_request_id")
+            }
+        )
+    _event(connection, kind, value, actor, event, detail)
     return value
 
 

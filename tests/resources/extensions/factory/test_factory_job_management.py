@@ -34,9 +34,10 @@ class _FakeJobExecution:
     async def wait_for_turn_settle(self, run_id: str, *, timeout: float = 3.0) -> None:
         _ = run_id, timeout
 
-    async def reply_run(self, run_id: str, text: str) -> Json:
+    async def reply_run(self, run_id: str, text: str, *, attempt: int, request_id: str) -> Json:
+        assert attempt == 1 and request_id == "answer"
         self.replied.append((run_id, text))
-        return await self.store.jobs.transition_run(run_id, "running", question="", reason="")
+        return await self.store.jobs.transition_run(run_id, "queued", question="", reason="")
 
     async def cancel_requested_run(self, run_id: str) -> Json:
         self.cancelled.append(run_id)
@@ -268,6 +269,7 @@ async def test_job_trigger_and_run_operations(factory_store: FactoryStore, tmp_p
         {
             "factory_id": factory["id"],
             "name": "Deploy Check",
+            "activate_leader": True,
             "prompt": "Check deployment",
             "agent_member_id": worker["id"],
         },
@@ -286,6 +288,7 @@ async def test_job_trigger_and_run_operations(factory_store: FactoryStore, tmp_p
     assert trig_res is not None
     run = trig_res["run"]
     assert run["origin"] == "manual"
+    assert run["activate_leader"]
     assert run["state"] == "queued"
     assert run["member_id"] == leader["id"]
     assert run["input_note"] == "Focus on staging"
@@ -295,6 +298,7 @@ async def test_job_trigger_and_run_operations(factory_store: FactoryStore, tmp_p
     got_run = await management.operation("job_run.get", {"run_id": run["id"]})
     assert got_run is not None
     assert got_run["run"]["id"] == run["id"]
+    assert got_run["review"] is None
 
     listed = await management.operation(
         "job_run.list",
@@ -305,16 +309,35 @@ async def test_job_trigger_and_run_operations(factory_store: FactoryStore, tmp_p
 
     await factory_store.jobs.transition_run(run["id"], "needs_attention", question="Continue?")
     replied = await management.operation(
-        "job_run.reply", {"run_id": run["id"], "text": "Yes, proceed"}
+        "job_run.reply",
+        {"run_id": run["id"], "text": "Yes, proceed", "attempt": 1, "request_id": "answer"},
     )
     assert replied is not None
-    assert replied["run"]["state"] == "running"
+    assert replied["run"]["state"] == "queued" and replied["request_id"] == "answer"
     assert service.job_execution.replied == [(run["id"], "Yes, proceed")]
 
     cancelled = await management.operation("job_run.cancel", {"run_id": run["id"]})
     assert cancelled is not None
     assert cancelled["run"]["state"] == "cancelled"
     assert service.job_execution.cancelled == [run["id"]]
+
+    reviewed = await factory_store.jobs.create_run(factory["id"], job["id"], origin="manual")
+    await factory_store.jobs.attempts.settle(reviewed, "done", summary="Deployment checked.")
+    await factory_store.database.write_async(
+        lambda c: c.execute(
+            "UPDATE factory_returns SET state='resolved', disposition=?, transferred_to=? "
+            "WHERE job_run_id=? AND review=1",
+            ("Follow up on staging.", "assignment-1", reviewed["id"]),
+        )
+    )
+    detail = await management.operation("job_run.get", {"run_id": reviewed["id"]})
+    assert detail and detail["review"] == {
+        "job_run_id": reviewed["id"],
+        "state": "resolved",
+        "reason": "",
+        "disposition": "Follow up on staging.",
+        "transferred_to": "assignment-1",
+    }
 
 
 async def test_dashboard_get_aggregates_state(factory_store: FactoryStore, tmp_path: Path) -> None:

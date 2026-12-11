@@ -9,6 +9,7 @@ from typing import Any, cast
 
 import pytest
 
+from core.agents.temporary import TemporaryAgentRegistry
 from core.automation.cron import CronStorageError
 from core.database import DatabaseUnavailableError, open_offline_database
 from core.extensions import ExtensionAPI, SessionRequestContext
@@ -18,7 +19,13 @@ from core.extensions.operations import ExtensionHost
 from core.sessions import SessionAddress
 from resources.extensions.factory import register
 from resources.extensions.factory.extension import FactoryExtension
-from resources.extensions.factory.store import DATABASE_NAME, MIGRATIONS, SCHEMA_SQL, FactoryStore
+from resources.extensions.factory.store import (
+    DATABASE_NAME,
+    MIGRATIONS,
+    SCHEMA_SQL,
+    FactoryError,
+    FactoryStore,
+)
 from tests.resources.extensions.factory.factory_test_support import FakeHost, FakeTriggers
 
 type Json = dict[str, Any]
@@ -27,6 +34,7 @@ type Json = dict[str, Any]
 class _FakeTemporaryAgents:
     def __init__(self, initial_groups: list[str] | None = None) -> None:
         self._groups = list(initial_groups or [])
+        self._bindings: dict[str, Any] = {}
         self.closed: list[str] = []
         self.archived: list[str] = []
         self.created: list[tuple[str, str, Any, str | None]] = []
@@ -36,7 +44,9 @@ class _FakeTemporaryAgents:
         items = [g for g in sorted(self._groups) if g > after]
         return items[:limit]
 
-    async def close_group(self, group_id: str, reason: str = "extension") -> dict[str, Any]:
+    async def close_group(
+        self, group_id: str, reason: str = "extension", *, withdraw_inputs: bool = False
+    ) -> dict[str, Any]:
         self.closed.append(group_id)
         return {"closed": True}
 
@@ -53,23 +63,35 @@ class _FakeTemporaryAgents:
         project_id: str | None = None,
     ) -> Any:
         self.created.append((group_id, participant_id, config, project_id))
-        return SimpleNamespace(
-            address=SessionAddress("agent-1", "session-1", project_id or ""),
+        binding = SimpleNamespace(
+            config={
+                **TemporaryAgentRegistry._config_values(config),
+                "working_project_id": project_id,
+            },
+            address=SessionAddress(None, config.identity_agent, "session-" + group_id),
+            owner_name="factory",
+            group_id=group_id,
+            participant_id=participant_id,
             generation_id="gen-1",
         )
+        self._bindings[group_id] = binding
+        return binding
 
     async def open_group(self, group_id: str) -> Any:
         return SimpleNamespace(group_id=group_id, epoch="ep-1")
 
     async def start(self, handle: Any, participant_id: str, run_input: Any) -> Any:
         self.started.append((handle.group_id, participant_id, run_input))
-        return SimpleNamespace(run_id="run-1", existing=False, status="running")
+        return SimpleNamespace(run_id=f"run-{len(self.started)}", existing=False, status="running")
+
+    def has_descendants(self, *args: Any) -> bool:
+        return False
 
     async def owned_runs(self, group_id: str, run_ids: list[str]) -> dict[str, Any]:
         return {}
 
     async def list(self, group_id: str, *, limit: int = 100) -> list[Any]:
-        return []
+        return [self._bindings[group_id]] if group_id in self._bindings else []
 
 
 class _FakeIdentitiesHost(FakeHost):
@@ -192,6 +214,8 @@ def test_registration_surfaces() -> None:
         "factory_jobs",
         "factory_members",
         "factory_settings",
+        "factory_assignments",
+        "factory_board",
     }
     assert declarations.settings_schema is not None
     assert [setting.key for setting in declarations.settings_schema] == ["wip_limit"]
@@ -226,6 +250,9 @@ def test_registration_surfaces() -> None:
         "job_run.reply",
         "job_run.cancel",
         "dashboard.get",
+        "assignment.get",
+        "board.get",
+        "review.resume",
     }.issubset(op_names)
     for legacy_prefix in ("workflow.", "card.", "task.", "topic.", "work."):
         assert not any(name.startswith(legacy_prefix) for name in op_names)
@@ -376,6 +403,8 @@ async def test_leader_conversation_injects_jobs_context_and_tools(tmp_path: Path
         runtime = execution["runtime"]
         ctx = SimpleNamespace(
             binding=SimpleNamespace(
+                owner_name="factory",
+                participant_id=execution["participant_id"],
                 group_id=group_id,
                 address=SessionAddress(**runtime["address"]),
                 generation_id="gen-1",
@@ -384,6 +413,8 @@ async def test_leader_conversation_injects_jobs_context_and_tools(tmp_path: Path
             session_id=runtime["address"]["session_id"],
             run_id=runtime["run_id"],
             execution_owner=SimpleNamespace(
+                extension="factory",
+                group_id=group_id,
                 epoch=runtime["group_epoch"],
                 participant_id=execution["participant_id"],
                 generation_id="gen-1",
@@ -487,10 +518,150 @@ async def test_paused_factory_keeps_automatic_fires_until_resumed(
         while tasks := [t for t in service._tasks if not t.done()]:
             await tasks[0]
         assert waiting.is_set()
+        # Both Jobs can write the same checkout even with two free WIP places.
+        assert len(host.temporary_agents.started) == 1
+        first_group = host.temporary_agents.started[0][0]
+        await service.job_execution.cancel_run(
+            next(r["id"] for r in runs if r["group_id"] == first_group)
+        )
+        await _flush_work(service)
         assert len(host.temporary_agents.started) == len(runs)
         assert {group for group, _, _ in host.temporary_agents.started} == {
             r["group_id"] for r in runs
         }
+    finally:
+        await service.close()
+        if host.database is not None:
+            host.database.close()
+
+
+async def _flush_work(service: FactoryExtension) -> None:
+    while tasks := [task for task in service._tasks if not task.done()]:
+        await asyncio.gather(*tasks)
+
+
+def _session_context(execution: Json) -> Any:
+    runtime = execution["runtime"]
+    binding = SimpleNamespace(
+        owner_name="factory",
+        group_id=execution["group_id"],
+        participant_id=execution["participant_id"],
+        generation_id=runtime["generation_id"],
+        address=SessionAddress(**runtime["address"]),
+    )
+    return SimpleNamespace(
+        binding=binding,
+        agent_id=binding.address.agent_id,
+        session_id=binding.address.session_id,
+        run_id=runtime["run_id"],
+        execution_owner=SimpleNamespace(
+            extension="factory",
+            group_id=binding.group_id,
+            epoch=runtime["group_epoch"],
+            participant_id=binding.participant_id,
+            generation_id=binding.generation_id,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_assignment_services_require_the_original_receipt_and_expose_only_outcome(
+    tmp_path: Path,
+) -> None:
+    api, declarations, service = _build_service()
+    host = _FakeIdentitiesHost(tmp_path)
+    invalidated: list[str] = []
+    host.services.publish = invalidated.append
+    await service.start(cast(ExtensionHost, host))
+    try:
+        factory = (
+            await api.operations.invoke(
+                "factory.create",
+                {
+                    "project_id": "project",
+                    "leader_agent_id": "leader",
+                    "name": "Design",
+                },
+            )
+        )["factory"]
+        handlers = {item.name: item.handler for item in declarations.services}
+        receipt = {"factory_id": factory["id"], "request_id": "a" * 32}
+        request = {**receipt, "brief": "Compare the layouts."}
+        submitted = await handlers["assignment.submit"](request, "client")
+        assert await handlers["assignment.submit"](request, "client") == submitted
+        assert "assignments" in invalidated
+        outcome = await handlers["assignment.outcome"](receipt, "client")
+        assert outcome["assignment_id"] == submitted["assignment_id"]
+        assert set(outcome) == {"assignment_id", "state", "result_revision", "outcome"}
+        with pytest.raises(FactoryError, match="original Factory"):
+            await handlers["assignment.outcome"]({**receipt, "request_id": "b" * 32}, "client")
+        with pytest.raises(FactoryError, match="original Factory"):
+            await handlers["assignment.outcome"](receipt, "other")
+        await _flush_work(service)
+        assert len(host.temporary_agents.started) == 1
+    finally:
+        await service.close()
+        if host.database is not None:
+            host.database.close()
+
+
+@pytest.mark.asyncio
+async def test_assignment_handoffs_survive_duplicates_and_stop_after_unproductive_turns(
+    tmp_path: Path,
+) -> None:
+    api, _, service = _build_service()
+    host = _FakeIdentitiesHost(tmp_path)
+    await service.start(cast(ExtensionHost, host))
+    try:
+        ops = api.operations
+        factory = (
+            await ops.invoke(
+                "factory.create",
+                {
+                    "project_id": "project",
+                    "leader_agent_id": "leader",
+                    "name": "Design",
+                },
+            )
+        )["factory"]
+        create = {"factory_id": factory["id"], "brief": "Compare two designs", "request_id": "one"}
+        first = await ops.invoke_from_rpc("assignment.create", create, operator=True)
+        aid = first["assignment"]["id"]
+        await ops.invoke_from_rpc("assignment.create", create, operator=True)
+        await _flush_work(service)
+        groups = host.temporary_agents
+        assert len(groups.started) == 1
+        group_id, _, initial = groups.started[0]
+        assert initial.kind == "initial" and create["brief"] in initial.content
+        for _ in range(3):
+            execution = (await service.native.all_executions())[0]
+            context = _session_context(execution)
+            await service.run_finished(context, outcome="success")
+            await service.run_finished(context, outcome="success")
+            await _flush_work(service)
+        assert [x[0] for x in groups.started] == [group_id] * 3
+        assert len({x[2].request_id for x in groups.started}) == 3
+        dashboard = await ops.invoke_from_rpc(
+            "dashboard.get", {"factory_id": factory["id"]}, operator=True
+        )
+        item = dashboard["assignments"][0]
+        assert item["state"] == "blocked" and item["waiting_reason"]
+        assert host.badges[-1] == ("board", 1)
+        resumed = await ops.invoke_from_rpc(
+            "assignment.resume", {"assignment_id": aid, "revision": item["revision"]}, operator=True
+        )
+        await _flush_work(service)
+        assert len(groups.started) == 4
+        late = _session_context((await service.native.all_executions())[0])
+        await ops.invoke_from_rpc(
+            "assignment.stop",
+            {"assignment_id": aid, "revision": resumed["assignment"]["revision"]},
+            operator=True,
+        )
+        await service.run_finished(late, outcome="success")
+        await _flush_work(service)
+        assert len(groups.started) == 4
+        assert (await service.records().assignments.assignment(aid))["state"] == "stopped"
     finally:
         await service.close()
         if host.database is not None:

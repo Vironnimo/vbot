@@ -244,6 +244,44 @@ describe('ExtensionPage frame bridge', () => {
       delete navigator.userActivation;
     }
   });
+  it('requests interaction only for the selected participant and never returns its Chat address', async () => {
+    const page = openPage();
+    const binding = {
+      group_id: 'g',
+      participant_id: 'p',
+      generation_id: 'one',
+    };
+    api.resolveExtensionPageSession.mockResolvedValueOnce({
+      ...binding,
+      agent_id: 'hidden',
+      session_id: 'private',
+      writable: false,
+    });
+    page.call('participant', 'session.embed', {
+      slot: '1',
+      interaction: true,
+      ...binding,
+    });
+    await page.replied('participant');
+    expect(api.resolveExtensionPageSession).toHaveBeenCalledWith(
+      'alpha',
+      pageRef,
+      'g',
+      'p',
+      { interaction: true, generationId: 'one' },
+    );
+    expect(page.reply('participant').result).toEqual({});
+    page.call('mixed', 'session.embed', {
+      ...binding,
+      slot: '2',
+      interaction: true,
+      target: 'start',
+      draft_key: 'key',
+    });
+    await page.replied('mixed');
+    expect(page.reply('mixed').type).toBe('vbot.extension.error');
+  });
+
   it('discards a released participant view while its address is resolving, without sending Session data to the page', async () => {
     const page = openPage();
     let finish;

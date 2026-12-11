@@ -683,8 +683,10 @@ async def test_extension_page_operation_rechecks_registration_after_await() -> N
     registry = _PageRegistry(SimpleNamespace(temporary_agents=None))
 
     class Management:
-        async def invoke(self, operation: str, arguments: JsonObject) -> JsonObject:
-            assert (operation, arguments) == ("refresh", {})
+        async def invoke_from_rpc(
+            self, name: str, arguments: JsonObject, *, operator: bool
+        ) -> JsonObject:
+            assert (name, arguments) == ("refresh", {})
             registry.current = False
             return {"stale": True}
 
@@ -778,10 +780,10 @@ async def test_extension_operation_error_boundary(kind: str) -> None:
     }
     error = errors[kind]
 
-    async def invoke(_operation: str, _arguments: JsonObject) -> JsonObject:
+    async def invoke(_operation: str, _arguments: JsonObject, *, operator: bool) -> JsonObject:
         raise error
 
-    registry = SimpleNamespace(management=lambda _name: SimpleNamespace(invoke=invoke))
+    registry = SimpleNamespace(management=lambda _name: SimpleNamespace(invoke_from_rpc=invoke))
     state = SimpleNamespace(runtime=SimpleNamespace(extensions=registry))
     if kind in {"unexpected", "cancelled"}:
         # A bug or a cancellation is not an expected domain outcome: it propagates.

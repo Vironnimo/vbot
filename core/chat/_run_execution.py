@@ -504,14 +504,17 @@ class RunExecution:
                 await session.append_many_async(
                     session.take_deferred_notes(), seen_skills=record_seen_skills
                 )
+            ordinary_chat = (
+                request.temporary_binding is None
+                and request.temporary_parent_binding is None
+                and run.execution_owner is None
+            )
             if (
                 not internal
                 and not request.session_message
-                and request.temporary_binding is None
-                and request.temporary_parent_binding is None
-                and run.execution_owner is None
+                and (ordinary_chat or request.owned_chat)
             ):
-                if self._session_title_service is not None:
+                if ordinary_chat and self._session_title_service is not None:
                     self._session_title_service.notify_user_message(
                         agent_id=run.agent_id,
                         session_id=run.session_id,

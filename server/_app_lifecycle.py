@@ -35,6 +35,7 @@ from server.events import (
     RESOURCE_KIND_NEW_TOOLS,
     RESOURCE_KIND_PORTALS,
     RESOURCE_KIND_PROVIDERS,
+    RESOURCE_KIND_QUEUE,
     RESOURCE_KIND_SKILLS,
     RESOURCE_KIND_TERMINALS,
     ServerEventBus,
@@ -193,10 +194,21 @@ async def _shutdown_live_calls(state: Any, logger: logging.Logger) -> None:
         logger.warning("Timed out while ending Live calls")
 
 
-def _register_run_event_bridge(state: Any) -> Any:
-    return _app_chat_runs(state).add_run_started_callback(
-        lambda run: bridge_run_to_event_bus(state, run)
+def _register_run_event_bridge(state: Any) -> Callable[[], None]:
+    runs = _app_chat_runs(state)
+    unbind_runs = runs.add_run_started_callback(lambda run: bridge_run_to_event_bus(state, run))
+    unbind_queue = runs.add_queue_changed_callback(
+        lambda address: publish_resource_changed(
+            state, RESOURCE_KIND_QUEUE, scope=session_resource_scope(address)
+        ),
+        owner_changes_only=True,
     )
+
+    def unsubscribe() -> None:
+        unbind_queue()
+        unbind_runs()
+
+    return unsubscribe
 
 
 def _start_statistics_warmup(state: Any) -> asyncio.Task[None]:

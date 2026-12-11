@@ -54,6 +54,29 @@ vi.mock('$lib/api.js', () =>
     RUN_EVENT_TOOL_CALL_DELTA: 'tool_call_delta',
     RUN_EVENT_TOOL_CALL_OUTPUT: 'tool_call_output',
     subscribeRunEvents: (...args) => subscribeRunEventsMock(...args),
+    prepareExtensionPageSession: (name, page, target, draftKey, requestId) =>
+      rpcMock('extensions.page_session_draft', {
+        name,
+        page,
+        target,
+        draft_key: draftKey,
+        request_id: requestId,
+      }),
+    resolveExtensionPageSession: (
+      name,
+      page,
+      group,
+      participant,
+      options = {},
+    ) =>
+      rpcMock('extensions.page_session', {
+        name,
+        page,
+        group_id: group,
+        participant_id: participant,
+        interaction: options.interaction,
+        generation_id: options.generationId,
+      }),
     listSessions: (...args) => listSessionsMock(...args),
     listSessionActivity: (...args) => listSessionActivityMock(...args),
     getSessionPermissions: (...args) => getSessionPermissionsMock(...args),

@@ -15,6 +15,7 @@ from core.extensions._service_exports import detached_json
 from core.extensions.contributions import EXTENSION_FEATURES, ContributionDeclaration
 from core.extensions.operations import ExtensionOperationError
 from core.extensions.services import ExtensionServiceError
+from server.rpc._session_execution import is_ssh_operator as is_operator
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
@@ -73,7 +74,7 @@ async def _contributions(state: Any, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _contribution_operation(state: Any, params: dict[str, Any]) -> dict[str, Any]:
-    return await _invoke_contribution(state, params, source_only=False)
+    return await _invoke_contribution(state, params, source_only=False, operator=is_operator())
 
 
 async def _contribution_sources(state: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -91,6 +92,8 @@ async def _contribution_sources(state: Any, params: dict[str, Any]) -> dict[str,
         slots = state.extension_contribution_source_slots = asyncio.Semaphore(4)
         state.extension_contribution_source_owners = {}
     owners: dict[str, _SourceOwnerAdmission] = state.extension_contribution_source_owners
+    # Principal bindings belong to the RPC task and do not cross gather().
+    operator = is_operator()
 
     async def read(request: Any) -> dict[str, Any]:
         owner = None
@@ -109,6 +112,7 @@ async def _contribution_sources(state: Any, params: dict[str, Any]) -> dict[str,
                     state,
                     request,
                     source_only=True,
+                    operator=operator,
                     extension_name=name,
                     description="contribution source read",
                     timeout_seconds=_SOURCE_TIMEOUT_SECONDS,
@@ -145,7 +149,7 @@ async def _contribution_sources(state: Any, params: dict[str, Any]) -> dict[str,
 
 
 async def _invoke_contribution(
-    state: Any, params: dict[str, Any], *, source_only: bool
+    state: Any, params: dict[str, Any], *, source_only: bool, operator: bool
 ) -> dict[str, Any]:
     _reject_unsupported(
         params,
@@ -175,7 +179,9 @@ async def _invoke_contribution(
 
     try:
         declaration = check()
-        result = dict(await registry.management(name).invoke(operation, arguments))
+        result = dict(
+            await registry.management(name).invoke_from_rpc(operation, arguments, operator=operator)
+        )
         # Sources are read projections. Other operations are admitted actions:
         # their definitive result survives a reload or retirement they trigger.
         if declaration.spec.get("source", {}).get("operation") == operation:

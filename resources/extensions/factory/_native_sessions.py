@@ -1,35 +1,60 @@
-"""Identity-backed native Session launch, request admission and terminal handoff."""
+"""Native Sessions: bind an identity, reserve capacity, and settle exact owned Runs."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-from copy import deepcopy
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, cast
 
-from core.agents.temporary import TemporaryAgentConfig
 from core.agents.temporary_execution import TemporaryRunInput
 from core.extensions import PreparedSessionDelivery, SessionRequestContext
-from core.runs import ActiveRunError
-from core.sessions import SessionAddress
-from core.tools.availability import ToolAccess
+from core.runs import ActiveRunError, RunAdmissionBlockedError, RunExecutionOwner
+from core.sessions import OwnedRunRecord, SessionAddress, TemporarySessionBinding
 from core.utils.ids import new_id
+from core.utils.timestamps import format_canonical_timestamp
 
 from ._job_agent_text import format_leader_jobs_context
-from ._native_agent_text import _data
+from ._native_agent_text import _data, tool_refusal
+from ._native_binding import (
+    ASSIGNMENTS,
+    BOARD,
+    PRIVATE,
+    PUBLIC_TOOL_NAME,
+    grants_for,
+    session_config,
+)
+from ._native_policy import tool_permitted
 from .store import FactoryError
-
-type Json = dict[str, Any]
-
-_TERMINAL = frozenset({"done", "cancelled"})
 
 if TYPE_CHECKING:
     from ._native_execution import NativeFactoryExecution
 
+type Json = dict[str, Any]
+type InputDecision = Literal["allow", "defer", "suspend", "revoke"]
+
+
+def _check_in(seconds: int = 30) -> str:
+    return format_canonical_timestamp(datetime.now(UTC) + timedelta(seconds=seconds))
+
+
+def _address(binding: TemporarySessionBinding) -> Json:
+    address = binding.address
+    return {
+        "project_id": address.project_id,
+        "agent_id": address.agent_id,
+        "session_id": address.session_id,
+    }
+
+
+def _outcome(status: str | None) -> str:
+    if status in {"completed", "success"}:
+        return "success"
+    return "cancelled" if status in {"cancelled", "canceled"} else "error"
+
 
 class NativeSessions:
-    """Canonical native Sessions: launch, delivery, admission and terminal handoff."""
+    """All state transitions hold the shared lock. Starts and drains run outside it."""
 
     def __init__(self, native: NativeFactoryExecution) -> None:
         self.native = native
@@ -38,50 +63,91 @@ class NativeSessions:
         self._launching: dict[str, asyncio.Event] = {}
         self._catalogs: dict[str, tuple[str, str]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._draining: set[str] = set()
 
     @property
     def store(self) -> Any:
-        return self.service.records().native
+        return self.native.store
 
     @property
     def groups(self) -> Any:
-        return self.service.host.temporary_agents
+        return self.native.groups
 
-    async def _wait_run(self, group_id: str, run_id: str | None) -> None:
-        if not run_id:
-            return
-        inspected = (await self.groups.owned_runs(group_id, [run_id])).get(run_id)
-        if inspected is not None and inspected.run is not None:
-            try:
-                await inspected.run.wait()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                pass
+    async def _change(self, execution: Json, *, state: str | None = None, **runtime: Any) -> Json:
+        return cast(
+            Json,
+            await self.store.change_execution(
+                execution["id"],
+                {"state": state or execution["state"], "runtime": runtime},
+                expected_revision=execution["revision"],
+            ),
+        )
 
-    async def _close(
+    async def drain(
         self,
         execution: Json,
         *,
-        archive: bool = False,
-        wait: bool = False,
         final_state: str = "closed",
+        archive: bool = False,
     ) -> None:
-        async with self._locks.setdefault(execution["id"], asyncio.Lock()):
-            if wait:
-                await self._wait_run(execution["group_id"], execution["runtime"].get("run_id"))
-            await self.groups.close_group(execution["group_id"])
-            if archive:
-                await self.groups.archive_group(execution["group_id"])
-            async with self.service.lock:
-                if self.service._closing:
-                    return
-                current = await self.store.get_execution(execution["id"])
-                if current["state"] == "draining":
-                    await self.store.change_execution(
-                        execution["id"], {"state": final_state}, actor="factory"
-                    )
-                    self.service.request_schedule()
+        execution = await self._change(
+            execution,
+            state="draining",
+            final_state=final_state,
+            archive=archive,
+            settle_on_pause=final_state == "suspended"
+            and (
+                execution["state"] == "running" or bool(execution["runtime"].get("settle_on_pause"))
+            ),
+            next_check=_check_in(),
+        )
+        if execution["id"] not in self._draining:
+            self._draining.add(execution["id"])
+            self.service.spawn(self._close(execution))
+        self.service.request_schedule()
+
+    async def _close(self, execution: Json) -> None:
+        execution_id = execution["id"]
+        try:
+            async with self._locks.setdefault(execution_id, asyncio.Lock()):
+                async with self.service.lock:
+                    current = await self.store.get_execution(execution_id)
+                    if current["state"] != "draining":
+                        return
+                    runtime = current["runtime"]
+                    suspend = runtime["final_state"] == "suspended"
+                await self.groups.close_group(execution["group_id"], withdraw_inputs=not suspend)
+                if runtime["archive"]:
+                    await self.groups.archive_group(execution["group_id"])
+                async with self.service.lock:
+                    if self.service._closing:
+                        return
+                    current = await self.store.get_execution(execution_id)
+                    if current["state"] == "draining":
+                        if (
+                            current["runtime"]["archive"] != runtime["archive"]
+                            or current["runtime"]["final_state"] != runtime["final_state"]
+                        ):
+                            await self._change(current, next_check=_check_in(0))
+                        else:
+                            if runtime.get("settle_on_pause") and runtime.get("run_id"):
+                                # Drain interrupted this turn, not the Job review
+                                # obligation. Resume may dispatch it once again.
+                                if runtime.get("admission"):
+                                    current = await self._commit_admission(current)
+                                current = await self._repair_receipts(current)
+                                await self.service.native_settled(current, "error")
+                            await self._change(
+                                current,
+                                state=runtime["final_state"],
+                                next_check=None,
+                                human_reservation=None,
+                                settle_on_pause=False,
+                                group_epoch=None,
+                            )
+                        self.service.request_schedule()
+        finally:
+            self._draining.discard(execution_id)
 
     def invalidate_jobs(self, factory_id: str) -> None:
         self._catalogs.pop(factory_id, None)
@@ -93,6 +159,224 @@ class NativeSessions:
             self._catalogs[factory_id] = hashlib.sha256(content.encode()).hexdigest(), content
         return self._catalogs[factory_id]
 
+    async def prepare(self, execution: Json) -> tuple[Json, Any]:
+        """Prepare a Session without sending or claiming an input."""
+        if not await self.native._valid(execution):
+            raise FactoryError("stale_execution", "This Session is no longer available.")
+        factory, member, scope = await self.native._scope(execution)
+        if not await self.native.check_member_profile(execution, member):
+            raise FactoryError("member_profile_unavailable", "This Agent profile is unavailable.")
+        runtime = execution["runtime"]
+        if not runtime.get("address"):
+            project = await self.service.project(factory["project_id"])
+            participant = scope if execution["kind"] == "participant" else None
+            catalog_hash, catalog = (
+                await self._catalog(factory["id"])
+                if factory["leader_member_id"] == member["id"]
+                else ("", "")
+            )
+            config = session_config(
+                project,
+                factory,
+                member,
+                participant=participant,
+                topic=None if participant else scope,
+                jobs_context=catalog,
+            )
+            allowed_models = factory.get("config", {}).get("allowed_models")
+            if allowed_models is not None:
+                preview = await self.service.host.inspect_prompt(config, factory["project_id"])
+                if not self.native._model_allowed(preview["model"], allowed_models):
+                    raise FactoryError(
+                        "model_unavailable",
+                        "This Model is outside the Factory configuration boundary.",
+                    )
+            # Creation and the Factory write use different databases. After a lost
+            # response the exact persisted execution group still owns its binding.
+            existing = await self.groups.list(execution["group_id"])
+            if existing:
+                (binding,) = existing
+                if (
+                    binding.participant_id != execution["participant_id"]
+                    or binding.config.get("identity_incarnation") != member["agent_proof"]
+                    or binding.config.get("identity_agent") != member["agent_id"]
+                ):
+                    raise FactoryError("stale_execution", "The Session binding has changed.")
+                catalog_hash = ""
+            else:
+                binding = await self.groups.create(
+                    execution["group_id"],
+                    execution["participant_id"],
+                    config,
+                    project_id=factory["project_id"],
+                )
+            # A pre-upgrade creation can have committed before the Factory
+            # recorded its address. Never infer new grants from today's request.
+            grants = binding.config.get("private_tools") or []
+            if (participant or runtime.get("native_chat")) and not set(
+                config.private_tools or []
+            ).issubset(grants):
+                raise FactoryError(
+                    "private_tool_unavailable", "This Session lacks a required Factory Tool."
+                )
+            execution = await self._change(
+                execution,
+                address=_address(binding),
+                generation_id=binding.generation_id,
+                catalog_hash=catalog_hash,
+                private_tools=grants,
+            )
+        handle = await self.groups.open_group(execution["group_id"])
+        if handle.epoch != execution["runtime"].get("group_epoch"):
+            execution = await self._change(execution, group_epoch=handle.epoch)
+        return execution, handle
+
+    async def resolve_draft(
+        self, page_id: str, target: str, draft_key: str, request_id: str
+    ) -> Json:
+        from ._conversations import resolve_draft
+
+        async with self.service.lock:
+            return await resolve_draft(self.native, page_id, target, draft_key, request_id)
+
+    @staticmethod
+    def _matches(
+        execution: Json, binding: TemporarySessionBinding, owner: RunExecutionOwner
+    ) -> bool:
+        runtime = execution["runtime"]
+        return (
+            owner.extension == binding.owner_name == "factory"
+            and owner.group_id == binding.group_id == execution["group_id"]
+            and owner.participant_id == binding.participant_id == execution["participant_id"]
+            and owner.generation_id == binding.generation_id == runtime.get("generation_id")
+            and owner.epoch == runtime.get("group_epoch")
+            and runtime.get("address") == _address(binding)
+        )
+
+    async def input_policy(
+        self,
+        binding: TemporarySessionBinding,
+        owner: RunExecutionOwner,
+        action: str,
+        input_id: str,
+        run_id: str | None,
+    ) -> InputDecision:
+        if not self.native.owns(binding.group_id):
+            return "revoke"
+        async with self.service.lock:
+            if self.native.quiescing or self.service._closing:
+                return "suspend"
+            execution = await self.native._find(binding.group_id)
+            runtime = execution["runtime"]
+            if not self._matches(execution, binding, owner):
+                return "revoke"
+            if action == "release":
+                if (
+                    execution["state"] == "admitting"
+                    and runtime.get("human_reservation") == input_id
+                ):
+                    await self._change(
+                        execution,
+                        state="idle",
+                        human_reservation=None,
+                        next_check=_check_in(0) if runtime.get("pending") else None,
+                    )
+                    self.service.request_schedule()
+                return "allow"
+            if execution["state"] == "draining" and runtime.get("final_state") == "suspended":
+                return "suspend"
+            if not await self.native.writable(execution):
+                return (
+                    "suspend"
+                    if await self.native.writable(execution, include_paused=True)
+                    else "revoke"
+                )
+            if action == "check":
+                return "allow"
+            if not input_id:
+                return "revoke"
+            if action == "admitted":
+                if not run_id:
+                    return "revoke"
+                if runtime.get("run_id") == run_id and execution["input_id"] == input_id:
+                    if runtime.get("admission"):
+                        await self._commit_admission(execution)
+                    return "allow"
+                if runtime.get("human_reservation") != input_id:
+                    return "revoke"
+                await self._admit(execution, {"id": input_id, "kind": "human"}, run_id)
+                return "allow"
+            if action != "reserve":
+                return "revoke"
+            if runtime.get("human_reservation") == input_id:
+                return "allow"
+            if execution["state"] != "idle" or not await self._capacity(execution):
+                return "defer"
+            await self._change(
+                execution,
+                state="admitting",
+                human_reservation=input_id,
+                run_epoch=owner.epoch,
+                next_check=_check_in(),
+            )
+            self.service.request_schedule()
+            return "allow"
+
+    async def submit(self, execution: Json, pending: Json) -> Json | None:
+        """Reserve one start, or offer the batch at the running root's next request."""
+        execution = await self.store.get_execution(execution["id"])
+        runtime = execution["runtime"]
+        if (
+            runtime.get("pending")
+            or execution["state"] not in {"running", "idle"}
+            or not await self.native._valid(execution)
+        ):
+            return None
+        if execution["kind"] == "participant":
+            assignment = await self.native.assignments.assignment(runtime["assignment_id"])
+            if assignment["state"] != "active":
+                return None
+        active = execution["state"] == "running"
+        if not active and not await self._capacity(execution):
+            return None
+        if not await self._deliverable(execution, pending):
+            return None
+        pending = {
+            "kind": "continuation" if runtime.get("run_id") or active else "initial",
+            **pending,
+        }
+        execution = await self._change(
+            execution,
+            state="running" if active else "admitting",
+            pending=pending,
+            next_check=_check_in(),
+            launch_attempts=0,
+        )
+        if not active:
+            self._launch_later(execution)
+        self.service.request_schedule()
+        return execution
+
+    async def _capacity(self, execution: Json) -> bool:
+        if not await self.native.has_run_slot(self.service.wip_limit()):
+            return False
+        return not execution["runtime"].get("writer", True) or not await self.service.writers_busy(
+            execution["factory_id"], exclude=execution["id"]
+        )
+
+    async def _deliverable(self, execution: Json, pending: Json) -> bool:
+        if pending.get("factory_return") and execution["kind"] == "participant":
+            assignment = await self.native.assignments.assignment(
+                execution["runtime"]["assignment_id"]
+            )
+            if assignment["state"] != "active":
+                # The logical return stays bound for an explicit resume. No new
+                # turn may be started by a cancelled Leader's pending handoff.
+                return False
+        return not pending.get("factory_return") or bool(
+            await self.service.can_deliver(execution, pending)
+        )
+
     def _launch_later(self, execution: Json) -> None:
         token = (execution["runtime"].get("pending") or {}).get("id")
         if token and token not in self._scheduled:
@@ -100,126 +384,25 @@ class NativeSessions:
             self.service.spawn(self._launch(execution["id"], token))
 
     async def _launch(self, execution_id: str, token: str) -> None:
-        from ._job_agent_text import (
-            JOB_PRIVATE_TOOLS,
-            LEADER_JOBS_TOOL_NAME,
-        )
-        from ._native_agent_text import PRIVATE_TOOLS, native_instructions
-        from ._public_tool import PUBLIC_TOOL_NAME
-
         launch_done: asyncio.Event | None = None
         try:
             async with self._locks.setdefault(execution_id, asyncio.Lock()):
                 async with self.service.lock:
                     execution = await self.store.get_execution(execution_id)
+                    pending = execution["runtime"].get("pending")
                     if (
-                        not await self.native._valid(execution)
-                        or (execution["runtime"].get("pending") or {}).get("id") != token
+                        execution["state"] != "admitting"
+                        or not pending
+                        or pending["id"] != token
+                        or execution["runtime"].get("human_reservation")
+                        or not await self.native._valid(execution)
                     ):
                         return
-                    old_run = execution["runtime"].get("run_id")
-                await self._wait_run(execution["group_id"], old_run)
-                async with self.service.lock:
-                    execution = await self.store.get_execution(execution_id)
-                    if (
-                        not await self.native._valid(execution)
-                        or (execution["runtime"].get("pending") or {}).get("id") != token
-                    ):
+                    if not await self._deliverable(execution, pending):
+                        await self._change(execution, state="idle", pending=None, next_check=None)
+                        self.service.request_schedule()
                         return
-                    factory, member, scope = await self.native._scope(execution)
-                    if not await self.native.check_member_profile(execution, member):
-                        return
-                    runtime = deepcopy(execution["runtime"])
-                    pending = runtime["pending"]
-                    if not runtime.get("address"):
-                        project = await self.service.project(factory["project_id"])
-                        local = member.get("config", {})
-                        boundary = factory.get("config", {})
-                        is_leader = member["id"] == factory["leader_member_id"]
-                        grants = (
-                            set(PRIVATE_TOOLS) | {LEADER_JOBS_TOOL_NAME} if is_leader else set()
-                        )
-                        denied = (
-                            set(JOB_PRIVATE_TOOLS) | set(PRIVATE_TOOLS) | {PUBLIC_TOOL_NAME}
-                        ) - grants
-                        jobs_context = ""
-                        if is_leader:
-                            runtime["catalog_hash"], jobs_context = await self._catalog(
-                                factory["id"]
-                            )
-                        for settings in (boundary, local):
-                            denied.update(settings.get("denied_tools", []))
-                        allowed: set[str] | None = None
-                        for settings in (boundary, local):
-                            if "allowed_tools" in settings:
-                                selection = set(settings["allowed_tools"])
-                                allowed = selection if allowed is None else allowed & selection
-                        ceiling_skills = boundary.get("allowed_skills", ["*"])
-                        local_skills = local.get("allowed_skills", ["*"])
-                        skills = (
-                            local_skills
-                            if "*" in ceiling_skills
-                            else ceiling_skills
-                            if "*" in local_skills
-                            else [name for name in local_skills if name in ceiling_skills]
-                        )
-                        allowed_models = boundary.get("allowed_models")
-                        config = TemporaryAgentConfig(
-                            model="",
-                            cwd=Path(project["cwd"]),
-                            tool_access=ToolAccess(
-                                mode="all" if allowed is None else "selected",
-                                allowed=(
-                                    tuple(sorted(((allowed or set()) | grants) - denied))
-                                    if allowed is not None
-                                    else ()
-                                ),
-                                denied=tuple(sorted(denied)),
-                                fixed=allowed is not None,
-                            ),
-                            allowed_skills=skills,
-                            tools={**boundary.get("tools", {}), **local.get("tools", {})},
-                            name=member.get("name") or member.get("role") or member["agent_id"],
-                            instructions=native_instructions(
-                                factory,
-                                member,
-                                jobs_context=jobs_context,
-                                topic=scope if execution["kind"] == "topic" else None,
-                            ),
-                            identity_agent=member["agent_id"],
-                            identity_incarnation=member.get("agent_proof") or None,
-                            permission_ceiling=boundary.get("permission_ceiling"),
-                            permission_ceiling_profile=boundary.get("permission_ceiling_profile"),
-                        )
-                        if allowed_models is not None:
-                            preview = await self.service.host.inspect_prompt(
-                                config, factory["project_id"]
-                            )
-                            if not self.native._model_allowed(preview["model"], allowed_models):
-                                await self.native.block(execution, "model_unavailable")
-                                return
-                        binding = await self.groups.create(
-                            execution["group_id"],
-                            execution["participant_id"],
-                            config,
-                            project_id=factory["project_id"],
-                        )
-                        runtime.update(
-                            address={
-                                "project_id": binding.address.project_id,
-                                "agent_id": binding.address.agent_id,
-                                "session_id": binding.address.session_id,
-                            },
-                            generation_id=binding.generation_id,
-                        )
-                        execution = await self.store.change_execution(
-                            execution_id, {"runtime": runtime}, actor="factory"
-                        )
-                    handle = await self.groups.open_group(execution["group_id"])
-                    runtime["group_epoch"] = handle.epoch
-                    execution = await self.store.change_execution(
-                        execution_id, {"runtime": runtime}, actor="factory"
-                    )
+                    execution, handle = await self.prepare(execution)
                     launch_done = asyncio.Event()
                     self._launching[execution["group_id"]] = launch_done
                 admission = await self.groups.start(
@@ -229,55 +412,131 @@ class NativeSessions:
                 )
                 async with self.service.lock:
                     execution = await self.store.get_execution(execution_id)
-                    if not await self.native._valid(execution):
+                    if (
+                        execution["state"] != "admitting"
+                        or execution["runtime"].get("group_epoch") != handle.epoch
+                        or (execution["runtime"].get("pending") or {}).get("id") != token
+                        or not await self.native._valid(execution)
+                    ):
+                        # A concurrent stop has fenced this group. Its drain
+                        # follows this launch under the same execution lock.
                         return
-                    runtime = deepcopy(execution["runtime"])
-                    # The admitted input is durable. Advance its read marker
-                    # while the same input identity is still safe to retry.
-                    await self.native.discussions.acknowledged(execution, pending)
-                    runtime.update(run_id=admission.run_id)
-                    runtime["pending"] = None
-                    execution = await self.store.change_execution(
-                        execution_id,
-                        {"state": "running", "input_id": token, "runtime": runtime},
-                        actor="factory",
-                    )
-                    await self.native._publish("topics", scope)
+                    execution = await self._admit(execution, pending, admission.run_id)
                     if admission.existing and admission.status != "running":
-                        await self._finished(
-                            await self.store.get_execution(execution_id),
-                            "success" if admission.status == "completed" else "error",
-                        )
-        except ActiveRunError:
-            return
+                        await self._finished(execution, _outcome(admission.status))
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
             async with self.service.lock:
                 execution = await self.store.get_execution(execution_id)
-                if (execution["runtime"].get("pending") or {}).get(
-                    "id"
-                ) == token and await self.native._valid(execution):
-                    await self.native.block(execution, "run_failed")
-            raise
+                runtime = execution["runtime"]
+                if (
+                    execution["state"] == "admitting"
+                    and (runtime.get("pending") or {}).get("id") == token
+                ):
+                    if isinstance(error, ActiveRunError) and not isinstance(
+                        error, RunAdmissionBlockedError
+                    ):
+                        # A human successor may be ahead of this exact input.
+                        await self._change(execution, state="idle", next_check=_check_in(2))
+                    elif launch_done is not None and runtime.get("launch_attempts", 0) < 2:
+                        await self._change(
+                            execution,
+                            launch_attempts=runtime.get("launch_attempts", 0) + 1,
+                            next_check=_check_in(5),
+                        )
+                    else:
+                        await self.native.block(execution, getattr(error, "code", "run_failed"))
+                self.service.request_schedule()
+            if not isinstance(error, (FactoryError, ActiveRunError)):
+                raise
         finally:
             if launch_done is not None:
                 self._launching.pop(execution["group_id"], None)
                 launch_done.set()
             self._scheduled.discard(token)
 
+    async def _admit(self, execution: Json, pending: Json, run_id: str) -> Json:
+        execution = await self.store.change_execution(
+            execution["id"],
+            {
+                "state": "running",
+                "input_id": pending["id"],
+                "runtime": {
+                    "run_id": run_id,
+                    "run_epoch": execution["runtime"]["group_epoch"],
+                    "admission": pending,
+                    "human_reservation": None,
+                    "failure": "",
+                    "next_check": _check_in(),
+                    "model": None,
+                    "model_request_id": None,
+                    "awaiting_descendants": False,
+                },
+            },
+            event="admitted",
+        )
+        return await self._commit_admission(execution)
+
+    async def _commit_admission(self, execution: Json) -> Json:
+        pending = execution["runtime"]["admission"]
+        await self.service.native_admitted(execution, pending)
+        await self.native.discussions.acknowledged(execution, pending)
+        patch: Json = {
+            "admission": None,
+            "conversation_input": bool(pending.get("conversation_id")),
+            "human_input": pending["kind"] == "human",
+        }
+        if pending["kind"] != "human":
+            patch["pending"] = None
+        execution = await self._change(execution, **patch)
+        self.service.request_schedule()
+        await self.native.publish_scope(execution)
+        return execution
+
+    @staticmethod
+    def _root(context: SessionRequestContext) -> bool:
+        address = context.binding.address
+        return (context.agent_id, context.session_id) == (address.agent_id, address.session_id)
+
     async def _guard(self, context: SessionRequestContext) -> Json:
         execution = await self.native._find(context.binding.group_id)
         owner = context.execution_owner
-        runtime = execution["runtime"]
         if (
             owner is None
+            or not self._matches(execution, context.binding, owner)
+            or execution["state"] != "running"
             or not await self.native._valid(execution)
-            or owner.epoch != runtime.get("group_epoch")
-            or owner.participant_id != execution["participant_id"]
-            or owner.generation_id != runtime.get("generation_id")
         ):
             raise FactoryError("stale_run", "This Factory execution is no longer current.")
+        runtime = execution["runtime"]
+        if self._root(context) and runtime.get("run_id") != context.run_id:
+            # Owned Sub-Agent/resource completion can start a successor in the
+            # same bound root. Never accept a child's Run as the new root.
+            if not runtime.get("awaiting_descendants"):
+                raise FactoryError("stale_run", "This Factory Run is no longer current.")
+            inspection = await self.groups.owned_run(execution["group_id"], context.run_id)
+            if (
+                inspection.record.owner != owner
+                or inspection.record.address != context.binding.address
+                or inspection.record.terminal_status is not None
+            ):
+                raise FactoryError("stale_run", "This Factory Run is no longer current.")
+            execution = await self.store.change_execution(
+                execution["id"],
+                {
+                    "runtime": {
+                        "run_id": context.run_id,
+                        "run_epoch": owner.epoch,
+                        "awaiting_descendants": False,
+                        "next_check": _check_in(),
+                    }
+                },
+                expected_revision=execution["revision"],
+                event="continued",
+            )
+        if runtime.get("admission"):
+            execution = await self._commit_admission(execution)
         return execution
 
     async def before_request(
@@ -287,40 +546,39 @@ class NativeSessions:
             await launch.wait()
         async with self.service.lock:
             execution = await self._guard(context)
-            runtime = deepcopy(execution["runtime"])
-            if (context.agent_id, context.session_id) != (
-                context.binding.address.agent_id,
-                context.binding.address.session_id,
-            ):
+            if not self._root(context):
                 return None
-            runtime["run_id"] = context.run_id
+            runtime = execution["runtime"]
             pending = runtime.get("pending")
-            delivery = pending if pending and pending["kind"] == "continuation" else None
+            if pending and not await self._deliverable(execution, pending):
+                execution = await self._change(execution, pending=None)
+                pending = None
+                self.service.request_schedule()
+            key = "pending"
+            delivery = pending
             factory = await self.store.get_factory(execution["factory_id"])
             if factory["leader_member_id"] == execution["member_id"]:
                 digest, catalog = await self._catalog(factory["id"])
-                if runtime.get("catalog_notice"):
-                    delivery = runtime["catalog_notice"]
-                elif digest != runtime.get("catalog_hash") and not (
-                    delivery and delivery.get("delivery")
-                ):
-                    notice = _data("Current Factory jobs", catalog or "No jobs.")
-                    if delivery is None:
-                        delivery = {"id": new_id("fin"), "content": notice}
-                        runtime["catalog_notice"] = delivery
-                    else:
-                        delivery["content"] += "\n\n" + notice
-                    delivery["catalog_hash"] = digest
-            if delivery and not delivery.get("delivery"):
+                if not pending or not pending.get("delivery"):
+                    if runtime.get("catalog_notice"):
+                        key, delivery = "catalog_notice", runtime["catalog_notice"]
+                    elif digest != runtime.get("catalog_hash") and pending is None:
+                        key = "catalog_notice"
+                        delivery = {
+                            "id": new_id("fin"),
+                            "content": _data("Current Factory jobs", catalog or "No jobs."),
+                            "catalog_hash": digest,
+                        }
+            if not delivery:
+                return None
+            if not delivery.get("delivery"):
                 delivery["delivery"] = {
                     "generation_id": context.binding.generation_id,
                     "address": runtime["address"],
                     "revision": str(execution["revision"]),
                 }
-            await self.store.change_execution(
-                execution["id"], {"state": "running", "runtime": runtime}, actor="factory"
-            )
-            return self._delivery(delivery) if delivery else None
+                await self._change(execution, **{key: delivery, "next_check": _check_in()})
+            return self._delivery(delivery)
 
     @staticmethod
     def _delivery(pending: Json) -> PreparedSessionDelivery:
@@ -338,6 +596,10 @@ class NativeSessions:
     ) -> None:
         async with self.service.lock:
             execution = await self._guard(context)
+            if not self._root(context):
+                raise FactoryError(
+                    "stale_run", "Only the participating Session receives this input."
+                )
             runtime = execution["runtime"]
             notice = runtime.get("catalog_notice")
             key = "catalog_notice" if notice and notice["id"] == delivery.delivery_id else "pending"
@@ -355,10 +617,16 @@ class NativeSessions:
                 )
 
     async def _acknowledge(self, execution: Json, key: str = "pending") -> bool:
-        pending = execution["runtime"].get(key) or {}
+        runtime = execution["runtime"]
+        pending = runtime.get(key) or {}
         target = pending.get("delivery")
         if not target:
             return False
+        if (
+            target["address"] != runtime["address"]
+            or target["generation_id"] != runtime["generation_id"]
+        ):
+            raise FactoryError("receipt_conflict", "The Session generation changed.")
         receipt = await self.groups.delivery_receipt(
             SessionAddress(**target["address"]), target["generation_id"], pending["id"]
         )
@@ -371,49 +639,99 @@ class NativeSessions:
             or receipt.carrier_location.get("kind") != "note"
         ):
             raise FactoryError("receipt_conflict", "Factory discussion delivery conflicts.")
-        # A committed receipt is replayable until the read marker is durable.
         await self.native.discussions.acknowledged(execution, pending)
-        runtime = deepcopy(execution["runtime"])
-        runtime[key] = None
+        if pending.get("factory_return"):
+            await self.service.native_acknowledged(execution, pending)
+        patch: Json = {key: None}
+        if pending.get("conversation_id"):
+            patch["conversation_input"] = True
         if "catalog_hash" in pending:
-            runtime["catalog_hash"] = pending["catalog_hash"]
-        await self.store.change_execution(execution["id"], {"runtime": runtime}, actor="factory")
+            patch["catalog_hash"] = pending["catalog_hash"]
+        await self._change(execution, **patch)
+        self.service.request_schedule()
         return True
 
+    async def _repair_receipts(self, execution: Json) -> Json:
+        for key in ("pending", "catalog_notice"):
+            if await self._acknowledge(execution, key):
+                execution = await self.store.get_execution(execution["id"])
+        return execution
+
     async def before_model_request(self, context: SessionRequestContext) -> None:
-        execution = await self._guard(context)
-        factory = await self.store.get_factory(execution["factory_id"])
-        models = factory.get("config", {}).get("allowed_models")
-        physical_model = getattr(context, "model", None)
-        if (
-            models is not None
-            and physical_model is not None
-            and not self.native._model_allowed(physical_model, models)
-        ):
-            async with self.service.lock:
-                current = await self._guard(context)
-                await self.native.block(current, "model_unavailable")
-            raise FactoryError(
-                "model_unavailable", "This Model is outside the Factory configuration boundary."
-            )
+        if launch := self._launching.get(context.binding.group_id):
+            await launch.wait()
+        async with self.service.lock:
+            execution = await self._guard(context)
+            factory, _, scope = await self.native._scope(execution)
+            models = factory.get("config", {}).get("allowed_models")
+            if models is not None and (
+                context.model is None or not self.native._model_allowed(context.model, models)
+            ):
+                await self.native.block(execution, "model_unavailable")
+                raise FactoryError(
+                    "model_unavailable", "This Model is outside the Factory configuration boundary."
+                )
+            if execution["kind"] == "participant":
+                if self._root(context):
+                    execution = await self.store.change_execution(
+                        execution["id"],
+                        {
+                            "runtime": {
+                                "model": context.model,
+                                "model_request_id": getattr(context, "request_id", None),
+                            }
+                        },
+                        expected_revision=execution["revision"],
+                        event="model_request",
+                    )
+                elif scope["independent"]:
+                    raise FactoryError("participant_required", "This Session cannot delegate.")
+            elif (
+                self._root(context)
+                and execution["runtime"].get("human_input")
+                and not scope.get("named")
+            ):
+                source = await self.service.assignments.chat_source(execution, first=True)
+                title = " ".join(source["text"].split())[:120]
+                if title:
+                    topic = await self.store.update_topic(
+                        scope["id"],
+                        {"title": title, "named": True},
+                        actor="factory",
+                        expected_revision=scope["revision"],
+                    )
+                    await self.native._publish("topics", topic)
+            if self._root(context):
+                await self.service.native_observed(execution, context)
 
     async def before_tool_call(
         self, context: SessionRequestContext, *, tool_name: str, tool_call_id: str
     ) -> str | None:
-        execution = await self._guard(context)
-        from ._job_agent_text import JOB_PRIVATE_TOOLS
-        from ._native_agent_text import PRIVATE_TOOLS, tool_refusal
-        from ._native_policy import tool_permitted
-
-        factory, member, _ = await self.native._scope(execution)
-        if not await tool_permitted(
-            self.service,
-            [factory.get("config", {}), member.get("config", {})],
-            tool_name,
-            set(PRIVATE_TOOLS) | set(JOB_PRIVATE_TOOLS),
-        ):
-            return tool_refusal(tool_name)
-        return None
+        if launch := self._launching.get(context.binding.group_id):
+            await launch.wait()
+        async with self.service.lock:
+            execution = await self._guard(context)
+            factory, member, scope = await self.native._scope(execution)
+            participant = scope if execution["kind"] == "participant" else None
+            grants = grants_for(factory, member, participant)
+            if (
+                tool_name == PUBLIC_TOOL_NAME
+                or tool_name in {BOARD, ASSIGNMENTS}
+                and tool_name not in (execution["runtime"].get("private_tools") or [])
+                or tool_name in PRIVATE
+                and (not self._root(context) or tool_name not in grants)
+                or participant
+                and participant["independent"]
+                and tool_name != BOARD
+                or not await tool_permitted(
+                    self.service,
+                    [factory.get("config", {}), member.get("config", {})],
+                    tool_name,
+                    grants,
+                )
+            ):
+                return tool_refusal(tool_name)
+            return None
 
     async def run_finished(self, context: SessionRequestContext, *, outcome: str) -> None:
         if launch := self._launching.get(context.binding.group_id):
@@ -422,42 +740,145 @@ class NativeSessions:
             if self.native.quiescing:
                 return
             execution = await self.native._find(context.binding.group_id)
-            if execution["runtime"].get("run_id") != context.run_id or not await self.native._valid(
-                execution
+            if (
+                execution["state"] != "running"
+                or context.execution_owner is None
+                or not self._matches(execution, context.binding, context.execution_owner)
+                or not await self.native._valid(execution)
             ):
                 return
-            await self._acknowledge(execution)
-            execution = await self.store.get_execution(execution["id"])
-            await self._finished(execution, outcome)
+            if not self._root(context):
+                if execution["runtime"].get("awaiting_descendants"):
+                    await self._change(execution, next_check=_check_in(1))
+                    self.service.request_schedule()
+                return
+            if execution["runtime"].get("run_id") != context.run_id:
+                return
+            if execution["runtime"].get("admission"):
+                execution = await self._commit_admission(execution)
+            await self._finished(execution, _outcome(outcome))
 
     async def _finished(self, execution: Json, outcome: str) -> None:
-        if outcome != "success":
-            await self.native.block(execution, "run_failed")
-            return
+        execution = await self._repair_receipts(execution)
         runtime = execution["runtime"]
         if self.groups.has_descendants(
             execution["group_id"],
             execution["participant_id"],
-            runtime.get("run_id", ""),
-            runtime.get("group_epoch", ""),
+            runtime["run_id"],
+            runtime["group_epoch"],
         ):
-            # A natural root answer can precede owned Sub-Agent/resource work.
-            # Its eventual canonical continuation keeps this task admission.
-            await self.store.change_execution(
-                execution["id"], {"state": "running"}, actor="factory"
-            )
+            await self._change(execution, awaiting_descendants=True, next_check=_check_in(5))
+            self.service.request_schedule()
             return
-        await self.native.discussions.publish_answer(execution)
-        execution = await self.store.change_execution(
-            execution["id"], {"state": "idle"}, actor="factory"
+        if outcome == "success":
+            await self.native.discussions.publish_answer(execution)
+        await self.service.native_settled(execution, outcome)
+        pending = runtime.get("pending")
+        execution = await self._change(
+            execution,
+            state="idle",
+            awaiting_descendants=False,
+            outcome=outcome,
+            failure=""
+            if outcome == "success"
+            else "cancelled"
+            if outcome == "cancelled"
+            else "run_failed",
+            next_check=_check_in(0) if pending else None,
         )
-        if execution["runtime"].get("pending"):
-            execution = await self.store.change_execution(
-                execution["id"], {"state": "admitting"}, actor="factory"
-            )
-            self._launch_later(execution)
-        if execution["kind"] == "topic":
-            topic = await self.store.get_topic(execution["scope_id"])
-            if topic.get("direct_member_id"):
-                await self.native._publish("topics", topic)
+        await self.native.publish_scope(execution)
         self.service.request_schedule()
+
+    @staticmethod
+    def _record_matches(execution: Json, record: OwnedRunRecord) -> bool:
+        runtime = execution["runtime"]
+        owner = record.owner
+        return (
+            owner.extension == "factory"
+            and owner.group_id == execution["group_id"]
+            and owner.participant_id == execution["participant_id"]
+            and owner.generation_id == record.generation_id == runtime["generation_id"]
+            and record.address == SessionAddress(**runtime["address"])
+            and owner.epoch == (runtime.get("run_epoch") or runtime.get("group_epoch"))
+        )
+
+    async def reconcile(self, execution: Json, *, reopen: bool) -> None:
+        """A missing callback never implies that the corresponding input should be replayed."""
+        runtime = execution["runtime"]
+        if execution["group_id"] in self._launching:
+            await self._change(execution, next_check=_check_in())
+            return
+        if runtime.get("admission"):
+            execution = await self._commit_admission(execution)
+        if input_id := runtime.get("human_reservation"):
+            inspection = await self.groups.owned_run_by_accessor_input(
+                execution["group_id"], input_id
+            )
+            if inspection is not None and self._record_matches(execution, inspection.record):
+                execution = await self._admit(
+                    execution, {"id": input_id, "kind": "human"}, inspection.record.run_id
+                )
+            elif reopen:
+                execution = await self._change(
+                    execution, state="idle", human_reservation=None, next_check=None
+                )
+            else:
+                await self._change(execution, next_check=_check_in())
+                return
+        execution = await self._repair_receipts(execution)
+        runtime = execution["runtime"]
+        if execution["state"] == "running":
+            run_id = runtime.get("run_id")
+            inspection = (
+                (await self.groups.owned_runs(execution["group_id"], [run_id])).get(run_id)
+                if run_id
+                else None
+            )
+            if (
+                inspection is None
+                or inspection.record.run_id != run_id
+                or not self._record_matches(execution, inspection.record)
+            ):
+                await self.native.block(execution, "run_interrupted")
+                return
+            if inspection.run is not None and inspection.run.status.value == "running":
+                await self._change(execution, next_check=_check_in())
+                return
+            await self._finished(execution, _outcome(inspection.record.terminal_status))
+            execution = await self.store.get_execution(execution["id"])
+            if execution["state"] != "idle" or not await self.native._valid(execution):
+                return
+        if reopen and execution["runtime"].get("address") and await self.native.writable(execution):
+            try:
+                execution, _ = await self.prepare(execution)
+            except ValueError, RuntimeError, FactoryError, ActiveRunError:
+                latest = await self.store.get_execution(execution["id"])
+                if latest["state"] != "draining":
+                    await self.native.block(latest, "session_unavailable")
+                return
+        if execution["runtime"].get("pending"):
+            if (
+                execution["kind"] == "topic"
+                and not execution["runtime"].get("native_chat")
+                and "topic_sequence" not in execution["runtime"]["pending"]
+            ):
+                # The previous dispatcher persisted the input and its post
+                # watermark separately. Never guess which posts it contained.
+                await self.native.block(execution, "delivery_uncertain")
+                return
+            if not await self._deliverable(execution, execution["runtime"]["pending"]):
+                # The durable source remains the owner of any deferred return.
+                # Drop the inactive transport reservation, not the obligation.
+                await self._change(execution, state="idle", pending=None, next_check=None)
+                self.service.request_schedule()
+                return
+            if execution["state"] == "idle":
+                if not await self._capacity(execution):
+                    await self._change(execution, next_check=_check_in(5))
+                    return
+                execution = await self._change(execution, state="admitting", next_check=_check_in())
+            self._launch_later(execution)
+        elif execution["state"] == "admitting":
+            await self.native.block(execution, "run_interrupted")
+        elif execution["runtime"].get("next_check"):
+            await self._change(execution, next_check=None)

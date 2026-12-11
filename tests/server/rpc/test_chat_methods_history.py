@@ -172,6 +172,35 @@ def history(tmp_path: Path) -> Iterator[_History]:
 
 
 @pytest.mark.asyncio
+async def test_chat_read_rechecks_owned_input_for_the_exact_operator_and_generation(
+    history: _History,
+):
+    from unittest.mock import AsyncMock
+
+    from server.access import bound_principal
+    from server.access._principal import HOST
+
+    binding = history.sessions.create_bound_temporary_session(
+        SessionAddress(None, "coder", "managed"),
+        owner_name="fixture",
+        group_id="one",
+        participant_id="leader",
+        config={},
+    )
+    allowed = AsyncMock(return_value=True)
+    history.state.chat_loop = SimpleNamespace(owned_chat_writable=allowed)
+    with bound_principal(HOST):
+        first = await history.read(method="chat.timeline", session_id="managed")
+        assert first["owned_input"] == {"generation_id": binding.generation_id, "writable": True}
+        allowed.return_value = False
+        refresh = await history.read(session_id="managed", after=first["next_after"])
+        assert not refresh["owned_input"]["writable"]
+    with bound_principal(HOST, agent_cli=True):
+        assert not (await history.read(session_id="managed"))["owned_input"]["writable"]
+    assert allowed.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_chat_search_returns_bounded_snippets_from_the_displayed_fork(
     history: _History,
     monkeypatch: pytest.MonkeyPatch,

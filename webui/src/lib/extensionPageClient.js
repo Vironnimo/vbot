@@ -19,7 +19,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
   const runEventListeners = new Set();
   const searchListeners = new Set();
   const sessionSlots = new Set();
-  const sessionReferenceListeners = new Map();
+  const sessionListeners = new Map();
   let autosaveParticipant = null;
   let chatContext = null;
   let contentHeight = 0;
@@ -260,7 +260,11 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
     if (!matchesContext(data)) return;
     if (data.type === 'vbot.extension.session.reference') {
       if (typeof data.href === 'string')
-        sessionReferenceListeners.get(data.slot)?.(data.href);
+        sessionListeners.get(data.slot)?.onReference?.(data.href);
+      return;
+    }
+    if (data.type === 'vbot.extension.session.resolved') {
+      sessionListeners.get(data.slot)?.onResolved?.(data.binding);
       return;
     }
     if (data.type === 'vbot.extension.layers.close') {
@@ -396,6 +400,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
     onError,
     presentation = 'conversation',
     onReference = null,
+    { writable = false, generationId, draftTarget, draftKey, onResolved } = {},
   ) {
     let referenceRules = [];
     let lastRules = '';
@@ -413,15 +418,18 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
     function attach(current) {
       if (!current || current.nonce === nonce) return;
       stop?.();
-      sessionReferenceListeners.delete(id);
+      sessionListeners.delete(id);
       nonce = current.nonce;
       id = String(++nextId);
-      if (onReference) sessionReferenceListeners.set(id, onReference);
+      sessionListeners.set(id, { onReference, onResolved });
       const captured = id;
       void call('session.embed', {
         slot: id,
-        group_id: groupId,
-        participant_id: participantId,
+        ...(draftTarget
+          ? { target: draftTarget, draft_key: draftKey }
+          : { group_id: groupId, participant_id: participantId }),
+        ...(writable ? { interaction: true } : {}),
+        ...(generationId ? { generation_id: generationId } : {}),
         presentation,
       }).catch((cause) => {
         if (mounted && id === captured) onError(cause);
@@ -440,7 +448,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
       stop?.();
       contextListeners.delete(attach);
       sessionSlots.delete(release);
-      sessionReferenceListeners.delete(id);
+      sessionListeners.delete(id);
       if (id && nonce === context?.nonce)
         hostMessage('vbot.extension.session.release', { slot: id });
     }

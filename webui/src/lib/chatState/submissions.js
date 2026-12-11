@@ -6,6 +6,7 @@ import {
 } from '../apiErrors.js';
 import { holdsSecretArgument, isBareSecretCommand } from '../agentSecrets.js';
 import { containsPotentialApiKey } from '../secretDetection.js';
+import { t } from '../i18n.js';
 
 const STORAGE_KEY = 'vbot.pending-chat-inputs';
 const MAX_PENDING_INPUTS = 32;
@@ -68,6 +69,14 @@ export function createChatSubmissions(send, storage = browserStorage()) {
     for (let attempt = 0; ; attempt += 1) {
       try {
         const response = await send(prepared);
+        // A retained receipt can acknowledge storage but also confirm the
+        // queued message never reached a Run. Keep the composer intact and
+        // retire this input id so only an explicit Send starts a new attempt.
+        if (
+          response?.accepted === true &&
+          response.input_state === 'unavailable'
+        )
+          throw new Error(t('chat.inputUndeliverable'));
         if (commandCandidate && response?.command_handled === true) {
           forget(record);
           return response;
@@ -106,7 +115,7 @@ function inputIdentity(request) {
   return JSON.stringify(params);
 }
 
-function uncertainAcknowledgment(error) {
+export function uncertainAcknowledgment(error) {
   return (
     error?.code === RPC_ERROR_NETWORK ||
     error?.code === RPC_ERROR_RESPONSE ||

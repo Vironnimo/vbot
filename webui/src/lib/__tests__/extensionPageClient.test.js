@@ -159,6 +159,49 @@ describe('extension page client', () => {
     await expect(opened).resolves.toEqual({});
   });
 
+  it('requests a writable draft without input and reports only the admitted binding to the live slot', () => {
+    const target = parent();
+    client = createExtensionPageClient({ target });
+    initialize(target);
+    const onResolved = vi.fn();
+    const release = client.mountSession(
+      document.createElement('div'),
+      undefined,
+      undefined,
+      vi.fn(),
+      'compact',
+      null,
+      { writable: true, draftTarget: 'start', draftKey: 'key', onResolved },
+    );
+    const [request] = target.postMessage.mock.calls.find(
+      ([message]) => message.method === 'session.embed',
+    );
+    const { slot } = request.params;
+    expect(request.params).toEqual({
+      slot,
+      target: 'start',
+      draft_key: 'key',
+      interaction: true,
+      presentation: 'compact',
+    });
+    const binding = {
+      group_id: 'group',
+      participant_id: 'worker',
+      generation_id: 'generation',
+    };
+    const notify = () =>
+      dispatchFrom(target, {
+        ...request,
+        type: 'vbot.extension.session.resolved',
+        slot,
+        binding,
+      });
+    notify();
+    release();
+    notify();
+    expect(onResolved).toHaveBeenCalledExactlyOnceWith(binding);
+  });
+
   it('attaches a participant slot after handshake and releases it from the current registration', () => {
     const target = parent();
     client = createExtensionPageClient({ target });
@@ -198,7 +241,17 @@ describe('extension page client', () => {
     );
     release.setReferences(rules);
     expect(target.postMessage).not.toHaveBeenCalled();
+    const picker = document.createElement('div');
+    picker.dataset.positioning = 'fixed';
+    vi.spyOn(picker, 'getBoundingClientRect').mockReturnValue({
+      left: 20,
+      right: 140,
+      top: 110,
+      bottom: 160,
+    });
+    document.body.append(picker);
     initialize(target);
+    picker.remove();
     const header = document.createElement('header');
     header.id = 'participant-toolbar';
     slot.dataset.sessionClipBelow = header.id;
@@ -257,7 +310,7 @@ describe('extension page client', () => {
       y: -10,
       width: 200,
       height: 210,
-      clip: [40, 0, 70, 0],
+      clip: [40, 0, 90, 0],
     });
     expect(
       sent.findLast((m) => m.type === 'vbot.extension.session.bounds')?.bounds

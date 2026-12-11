@@ -841,9 +841,9 @@ class GroupTestChat:
         return content
 
     async def start_temporary_run(
-        self, binding, _content, *, owner, input_id, input_already_persisted
+        self, binding, _content, *, owner, input_id, owner_carrier, resume_carrier
     ):
-        assert input_already_persisted
+        assert owner_carrier is not None
 
         async def execute(run):
             await self.release.wait()
@@ -853,7 +853,15 @@ class GroupTestChat:
             )
 
         return await self.manager.start(
-            binding.address, execute, admission=RunAdmission(owner=owner, input_id=input_id)
+            binding.address,
+            execute,
+            admission=RunAdmission(
+                owner=owner,
+                input_id=input_id,
+                owner_carrier=owner_carrier,
+                resume_carrier=resume_carrier,
+                expected_session_generation_id=binding.generation_id,
+            ),
         )
 
 

@@ -139,6 +139,7 @@ export default Object.freeze({
   'chat.jumpToLatest': 'Jump to latest',
   'chat.historyEmpty': 'Send the first message to this agent.',
   'chat.composerLabel': 'Message',
+  'chat.ownedMessagePlaceholder': 'Write a message…',
   'chat.composerPlaceholder':
     'Ask this agent to do something… (/ for commands, $ for skills, @ for files)',
   'chat.sendMessage': 'Send message',
@@ -681,6 +682,11 @@ export default Object.freeze({
   'chat.cancelBackgroundTaskError': 'Background task could not be cancelled.',
   'chat.subagentSessionNotice': 'Viewing a Sub-Agent Session',
   'chat.reflectionSessionNotice': 'Viewing a reflection session',
+  'chat.sessionUnavailable': 'This Session is no longer available.',
+  'chat.editUnavailableOwned': 'Messages in this Session cannot be edited.',
+  'chat.inputUndeliverable':
+    'The queued message could not be delivered. You can resend it.',
+  'chat.inputUnavailable': 'This Session is not accepting messages.',
   'chat.liveCallNotice':
     'This Session records a Live voice call. Only the call writes to it.',
   'chat.returnToParentSession': 'Return to parent session',
@@ -890,6 +896,7 @@ export default Object.freeze({
   'queue.steerError': 'Message could not be steered.',
   'queue.steerUnavailable':
     'Steering needs an active Run. Without one, this message runs next.',
+  'queue.waitingForOwner': 'Waiting for the Session owner to become available.',
   'queue.title': 'Queued messages',
   'queue.removeMessage': 'Remove queued message',
   'queue.editMessage': 'Edit queued message',

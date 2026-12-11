@@ -146,14 +146,24 @@
   let contentHeight = $state(null);
   let searchEntries = $state([]);
   const runSubscriptions = new SvelteMap();
-  const embeds = createExtensionSessionEmbeds((context, slot, href) => {
-    post(context, {
-      ...contextPayload(context),
-      type: 'vbot.extension.session.reference',
-      slot,
-      href,
-    });
-  });
+  const embeds = createExtensionSessionEmbeds(
+    (context, slot, href) => {
+      post(context, {
+        ...contextPayload(context),
+        type: 'vbot.extension.session.reference',
+        slot,
+        href,
+      });
+    },
+    (context, slot, binding) => {
+      post(context, {
+        ...contextPayload(context),
+        type: 'vbot.extension.session.resolved',
+        slot,
+        binding,
+      });
+    },
+  );
   const unregisterAutosave = useAutosaveContext().register({
     hasPending: () => frameContext?.autosavePending === true,
     flush: flushAutosave,
@@ -1154,6 +1164,8 @@
   }
 
   function postInvalidation(context, { revision, change, publicResource }) {
+    if (!change || !publicResource || change.resource === 'sessions')
+      embeds.refresh();
     noteExtensionPageInvalidation('change');
     const message = {
       type: 'vbot.extension.invalidate',
@@ -1266,7 +1278,7 @@
       </div>
     {/if}
     {#each embeds.slots as [slot, view] (slot)}
-      {#if view.address && view.bounds}
+      {#if (view.address || view.draft) && view.bounds}
         {@const bounds = view.bounds}
         <div
           class="session-embed"
@@ -1277,18 +1289,28 @@
           style:height={`${bounds.height}px`}
           style:clip-path={`inset(${bounds.clip.map((n) => n + 'px').join(' ')})`}
         >
-          <LazyContent load={loadSessionView}>
-            {#snippet children(View)}
-              <View
-                address={view.address}
-                presentation={view.presentation}
-                active={Boolean(view.visible && !pageLayerOpen)}
-                readOnly
-                monitor={view.monitor}
-                references={view.references}
-              />
-            {/snippet}
-          </LazyContent>
+          {#if view.error}
+            <Banner variant="error" role="alert">
+              {view.error}
+              <Button variant="tertiary" onClick={() => view.refresh()}
+                >{t('common.retry')}</Button
+              >
+            </Banner>
+          {:else}
+            <LazyContent load={loadSessionView}>
+              {#snippet children(View)}
+                <View
+                  address={view.address}
+                  presentation={view.presentation}
+                  active={Boolean(view.visible && !pageLayerOpen)}
+                  readOnly={!view.draft && !view.writable}
+                  draft={view.draft}
+                  monitor={view.monitor}
+                  references={view.references}
+                />
+              {/snippet}
+            </LazyContent>
+          {/if}
         </div>
       {/if}
     {/each}

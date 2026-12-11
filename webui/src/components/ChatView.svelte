@@ -36,7 +36,10 @@
   import ComposerSessionSettings from './chat/ComposerSessionSettings.svelte';
   import SecretGiveForm from './chat/SecretGiveForm.svelte';
   import SecretRequests from './chat/SecretRequests.svelte';
-  import { applySessionCompletionActivity } from '$lib/chatState/sessionState.js';
+  import {
+    applySessionCompletionActivity,
+    ownedSessionDraftKey,
+  } from '$lib/chatState/sessionState.js';
   import ChatSearchPanel from './chat/ChatSearchPanel.svelte';
   import { latestSearchMessage } from '$lib/chatState/sessionSearch.svelte.js';
   import { useNavigation } from '$lib/navigation.svelte.js';
@@ -600,10 +603,33 @@
     },
   );
 
+  // A page may request input, but only the owner can make a particular
+  // generation writable. Carry the same pin into the main Chat.
+  const pinnedGeneration = $derived(
+    boundSession?.generationId || navigation.viewingGenerationId,
+  );
+  const ownedInput = $derived(target.activeSessionState?.ownedInput);
+  const staleGeneration = $derived(
+    Boolean(
+      pinnedGeneration &&
+      target.activeSessionState?.historyGeneration &&
+      target.activeSessionState.historyGeneration !== pinnedGeneration,
+    ),
+  );
+  const ownedInputBlocked = $derived(
+    Boolean(
+      ownedInput &&
+      (ownedInput.writable !== true ||
+        !ownedInput.generation_id ||
+        ownedInput.generation_id !==
+          target.activeSessionState?.historyGeneration),
+    ),
+  );
   let composerDisabled = $derived(
     !target.activeAgent ||
       chatState.loadingHistory ||
-      (boundSession && !target.activeSessionState?.historyLoaded),
+      ((boundSession || pinnedGeneration) &&
+        !target.activeSessionState?.historyLoaded),
   );
   // A Session of a Live voice call is written only by the call, so it shows a
   // notice in place of the composer.
@@ -646,7 +672,12 @@
   // keyed by the agent part alone (bare id for an identity agent,
   // `agent@project` for a project agent), so sessions of the same agent share
   // one history.
-  let composerDraftKey = $derived(target.displayedSessionKey());
+  let composerDraftKey = $derived(
+    ownedSessionDraftKey(
+      target.displayedSessionKey(),
+      ownedInput?.generation_id,
+    ),
+  );
 
   $effect(() => {
     const key = target.displayedSessionKey();
@@ -680,11 +711,11 @@
       };
     }
     const sessionState = target.activeSessionState;
-    if (!sessionState) {
+    if (!sessionState || staleGeneration || ownedInputBlocked) {
       return null;
     }
     const expectedGenerationId =
-      boundSession?.generationId ?? sessionState.historyGeneration;
+      pinnedGeneration || sessionState.historyGeneration;
     return async (content, options = {}) => {
       if (
         sessionSettings.hasPending(sessionState.key) &&
@@ -1065,10 +1096,13 @@
         setInfoPanelOpen(!activityPanelOpen);
       }}
     />
-  {:else if onOpenFull}
+  {:else if onOpenFull && !staleGeneration}
     <div class="chat-view__embed-header">
       <Button
         variant="tertiary"
+        disabled={Boolean(
+          pinnedGeneration && !target.activeSessionState?.historyLoaded,
+        )}
         onClick={() => onOpenFull(navigation.shownSession())}
       >
         {t('appChat.openFull')}
@@ -1111,6 +1145,8 @@
     </Banner>
   {:else if !boundSession && !target.activeAgent && chatState.agents.length === 0 && target.projectGroups.length === 0}
     <EmptyState fill title={t('chat.noAgents')} />
+  {:else if staleGeneration}
+    <Banner variant="error" role="alert">{t('chat.sessionUnavailable')}</Banner>
   {:else if !target.activeAgent}
     <EmptyState fill title={t('chat.noAgentSelected')} />
   {:else}
@@ -1208,13 +1244,15 @@
                 { runId, toolCallId },
               )}
             onCancelSubAgent={actions.handleCancelSubAgent}
-            messageEditingDisabledReason={chatState.loadingHistory
-              ? t('chat.editUnavailableLoading')
-              : isRunActive(target.activeSessionState)
-                ? t('chat.editUnavailableRunning')
-                : (target.activeSessionState?.queue?.length ?? 0) > 0
-                  ? t('chat.editUnavailableQueued')
-                  : ''}
+            messageEditingDisabledReason={ownedInput
+              ? t('chat.editUnavailableOwned')
+              : chatState.loadingHistory
+                ? t('chat.editUnavailableLoading')
+                : isRunActive(target.activeSessionState)
+                  ? t('chat.editUnavailableRunning')
+                  : (target.activeSessionState?.queue?.length ?? 0) > 0
+                    ? t('chat.editUnavailableQueued')
+                    : ''}
             onEditMessage={actions.handleEditMessage}
             onChooseModel={!readOnly && composerSessionSettings
               ? () => composerSessionSettings?.openModelPicker()
@@ -1374,7 +1412,8 @@
                   queuedMessages={target.activeSessionState?.queue ?? []}
                   onRemoveQueuedMessage={actions.handleRemoveQueuedMessage}
                   onSteerQueuedMessage={actions.handleSteerQueuedMessage}
-                  canSteer={target.activeSessionState?.status === 'running'}
+                  canSteer={!ownedInputBlocked &&
+                    target.activeSessionState?.status === 'running'}
                   onEditQueuedMessage={actions.handleEditQueuedMessage}
                 />
                 {#if composerAvailable && !liveCallSession}
@@ -1396,6 +1435,10 @@
                     {t('chat.liveCallNotice')}
                   </p>
                 </Banner>
+              {:else if ownedInputBlocked}
+                <Banner appearance="compact" class="chat-view__footer-banner">
+                  <p>{t('chat.inputUnavailable')}</p>
+                </Banner>
               {:else if composerAvailable}
                 <ChatComposer
                   {providerLimits}
@@ -1407,11 +1450,20 @@
                     target.activeSessionState?.currentRun?.runId,
                   ) ?? false}
                   draftKey={composerDraftKey}
+                  placeholder={ownedInput
+                    ? t('chat.ownedMessagePlaceholder')
+                    : undefined}
+                  widgetSessionKey={target.displayedSessionKey()}
                   historyKey={composerHistoryKey}
                   focusRequest={layout.composerFocusRequest}
-                  availableSkills={chatState.availableSkills}
+                  availableSkills={ownedInput
+                    ? chatState.availableSkills.filter(
+                        (item) => item.type !== 'command',
+                      )
+                    : chatState.availableSkills}
                   contextUsage={target.activeSessionState?.contextUsage}
-                  compactionState={composerSendMessage &&
+                  compactionState={!ownedInput &&
+                  composerSendMessage &&
                   target.activeSessionState
                     ? contextCompactionState(target.activeSessionState)
                     : 'unavailable'}
@@ -1434,10 +1486,12 @@
                   onTranscriptionError={actions.handleTranscriptionError}
                   onListFiles={composerListFiles}
                   onLoadModelCatalog={composerLoadModelCatalog}
-                  onOpenSecretForm={composerSendMessage ? openSecretForm : null}
+                  onOpenSecretForm={composerSendMessage && !ownedInput
+                    ? openSecretForm
+                    : null}
                 >
                   {#snippet footer(contributions)}
-                    {#if !boundSession && sessionSettings.view}
+                    {#if !boundSession && !ownedInput && sessionSettings.view}
                       <ComposerSessionSettings
                         bind:this={composerSessionSettings}
                         {active}

@@ -35,6 +35,7 @@ _COLUMNS = (
     "s.agent_id, s.session_id, s.generation_id, s.state AS session_state, "
     "json_type(s.metadata_json, '$.ephemeral') = 'true' AS ephemeral, "
     "r.run_id, r.status AS run_status, c.notes_json AS fallback_notes_json, "
+    "b.owner_name, b.group_id, b.participant_id, "
     "json_extract(s.metadata_json, '$.input_source_id') AS input_source_id, "
     "(SELECT json_group_array(a.attachment_id) FROM session_accessor_input_attachments AS a "
     "WHERE a.input_key = i.input_key) AS attachment_ids_json "
@@ -43,6 +44,8 @@ _FROM = (
     "FROM session_accessor_inputs AS i "
     "LEFT JOIN session_accessor_input_payloads AS p ON p.input_key = i.input_key "
     "JOIN sessions AS s ON s.session_key = i.session_key "
+    "LEFT JOIN temporary_session_bindings AS b ON b.session_key = s.session_key "
+    "AND json_extract(b.config_json, '$.app_chat_profile') IS NULL "
     "LEFT JOIN runs AS r ON r.run_key = i.run_key "
     "LEFT JOIN session_accessor_input_carriers AS c ON c.input_key = i.input_key "
 )
@@ -76,6 +79,28 @@ def lookup(
     return row
 
 
+def _owned_chat(row: sqlite3.Row) -> tuple[str, str, str, str] | None:
+    if row["owner_name"] is None:
+        return None
+    return (row["owner_name"], row["group_id"], row["participant_id"], row["generation_id"])
+
+
+def _check_binding(row: sqlite3.Row, payload: JsonObject) -> None:
+    binding = _owned_chat(row)
+    if payload.get("owned_chat") != (list(binding) if binding else None):
+        raise ChatSessionError("Accessor input does not match this Session binding")
+
+
+def _check_run_owner(connection: sqlite3.Connection, row: sqlite3.Row, run_key: int) -> None:
+    owner = connection.execute(
+        "SELECT owner_name, group_id, participant_id, participant_generation_id "
+        "FROM run_execution_owners WHERE run_key = ?",
+        (run_key,),
+    ).fetchone()
+    if _owned_chat(row) != (tuple(owner) if owner is not None else None):
+        raise ChatSessionError("Accessor input does not match this Run's execution owner")
+
+
 def decode(row: sqlite3.Row) -> AccessorInputRecord:
     payload = {}
     notes: tuple[ChatMessage, ...] = ()
@@ -87,6 +112,8 @@ def decode(row: sqlite3.Row) -> AccessorInputRecord:
         if not isinstance(payload, dict):
             raise SessionStoreCorruptError("Stored Accessor input payload is not an object")
         notes = _decode_notes(row["fallback_notes_json"])
+        if row["input_state"] == "queued":
+            _check_binding(row, payload)
     return AccessorInputRecord(
         input_id=str(row["input_id"]),
         address=_store_values._address(row),
@@ -98,6 +125,7 @@ def decode(row: sqlite3.Row) -> AccessorInputRecord:
         run_id=None if row["run_id"] is None else str(row["run_id"]),
         created_at=str(row["created_at"]),
         live=row["session_state"] == "live",
+        owned_chat=_owned_chat(row),
         ephemeral=bool(row["ephemeral"]),
         run_status=None if row["run_status"] is None else str(row["run_status"]),
         attachment_ids=tuple(sorted(json.loads(str(row["attachment_ids_json"])))),
@@ -196,6 +224,7 @@ def accept(
     _replace_carrier(connection, int(cursor.lastrowid or 0), fallback_input, fallback_notes)
     row = lookup(connection, input_id)
     assert row is not None
+    _check_binding(row, payload)
     return row, True
 
 
@@ -268,6 +297,7 @@ def update(
     row = _queued_row(connection, address, input_id)
     payload = decode(row).payload
     payload.update(json.loads(_payload_json(payload_patch)))
+    _check_binding(row, payload)
     connection.execute(
         "UPDATE session_accessor_input_payloads SET payload_json = ? WHERE input_key = ?",
         (_payload_json(payload), row["input_key"]),
@@ -332,22 +362,11 @@ def claim(
 ) -> None:
     """Claim the receipt in the live Session already checked by Run admission."""
     _identifier(input_id, "Accessor input id")
-    row = connection.execute(
-        "SELECT input_key, state, run_key FROM session_accessor_inputs "
-        "WHERE input_id = ? AND session_key = ?",
-        (input_id, session_key),
-    ).fetchone()
-    if row is None:
+    row = lookup(connection, input_id)
+    if row is None or row["session_key"] != session_key:
         raise ChatSessionError("Accessor input does not belong to this Session generation")
-    prior = connection.execute(
-        "SELECT input_id FROM session_accessor_inputs WHERE run_key = ? AND state = 'started'",
-        (run_key,),
-    ).fetchone()
-    if prior is not None and prior["input_id"] != input_id:
-        raise ChatSessionError("This Run already answers another Accessor input")
-    if row["state"] == "started" and row["run_key"] == run_key:
-        return
-    if row["state"] != "queued":
+    _check_run_owner(connection, row, run_key)
+    if row["input_state"] != "queued":
         raise ChatSessionError("Accessor input was already consumed or removed")
     connection.execute(
         "UPDATE session_accessor_inputs SET state = 'started', run_key = ? WHERE input_key = ?",
@@ -374,6 +393,8 @@ def prepare_steering(
     if any(row is None or row["session_key"] != state["session_key"] for row in rows):
         raise ChatSessionError("Accessor input does not belong to this Session generation")
     actual = [row for row in rows if row is not None]
+    for row in actual:
+        _check_run_owner(connection, row, run_key)
     if all(row["input_state"] == "steered" and row["run_key"] == run_key for row in actual):
         return None
     if any(row["input_state"] != "queued" for row in actual):

@@ -109,7 +109,7 @@ export function createComposerSubmission(context) {
     sendMessage: context.onSendMessage,
     // The changed widget states of the Session this draft writes to, which
     // the send attaches; the controller marks them sent once accepted.
-    widgetStates: pendingWidgetStates(context.draftKey),
+    widgetStates: pendingWidgetStates(context.widgetSessionKey),
     attachments: media.pendingAttachments.map((attachment) => ({
       source: attachment,
       attachment_id: attachment.attachment_id,

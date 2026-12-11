@@ -69,7 +69,14 @@ class QueuedChatInput:
 
     async def __call__(self, run: Run) -> ChatMessage:
         request = self.request
-        if request.extension_app_chat:
+        if request.owned_chat:
+            if run.execution_owner is None or run.accessor_input_id is None:
+                raise ChatError("The owner of this Chat input is unavailable.")
+            binding = await self.loop.owned_chat_binding(
+                SessionAddress(run.project_id, run.agent_id, run.session_id), run.execution_owner
+            )
+            request = replace(request, temporary_binding=binding)
+        elif request.extension_app_chat:
             binding = await self.app_chat_binding(
                 SessionAddress(run.project_id, run.agent_id, run.session_id),
                 run.expected_session_generation_id,
@@ -147,6 +154,20 @@ async def persist_steering_input(
     plan = await dependencies.stored_plan(session.address)
     # Transcription, lock acquisition and the history reads above can all yield
     # to Stop all. Leave the selected item for the successor until we commit it.
+    if request.owned_chat:
+        try:
+            await executor.loop.check_queued_owner(session.address, item)
+        except ChatError:
+            # Release the selection in both projections. Keep the receipt
+            # queued until the owner can revalidate the next start.
+            if item.admission.accessor_input_id is not None:
+                await dependencies.sessions.update_accessor_input_async(
+                    session.address,
+                    item.admission.accessor_input_id,
+                    payload_patch={"steering": False},
+                )
+            item.steering = False
+            return False
     if item not in dependencies.run_manager.pending_steering(context.run):
         return False
     session.begin_defer_notes()
@@ -266,6 +287,7 @@ async def rebuild_after_steering(
                 break
             if (
                 message.role == "user"
+                and message.input_origin != "extension"
                 and isinstance(message.content, str)
                 and (message.sender is None or message.sender.kind != "session")
             ):

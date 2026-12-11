@@ -18,6 +18,7 @@ from core.runs._timeline import RunTimeline
 from core.utils.errors import VBotError
 
 if TYPE_CHECKING:
+    from core.chat.messages import ChatMessage
     from core.projects import AgentOverrides
     from core.sessions import SessionAddress
 
@@ -250,6 +251,14 @@ class RunAdmission:
     owner: RunExecutionOwner | None = None
     input_id: str | None = None
     accessor_input_id: str | None = None
+    # Persist a root Extension delivery in the same commit as its Run.
+    owner_carrier: tuple[ChatMessage, str, str] | None = None
+    resume_carrier: bool = False
+    # Return a settlement callback for one WIP reservation, or defer the head.
+    reserve_start: (
+        Callable[[RunExecutionOwner], Awaitable[Callable[[Run | None], Awaitable[None]] | None]]
+        | None
+    ) = None
     # The Session a background review Run examines from its own fork; accessors
     # attribute the review to that Session without reading fork metadata.
     source_session_id: str | None = None
@@ -301,13 +310,20 @@ class QueuedRunItem:
         """Only transient work is abandoned when its waiter cancels."""
         return self.future.cancelled() and self.admission.accessor_input_id is None
 
+    @property
+    def parked(self) -> bool:
+        owner = self.admission.owner
+        return self.admission.reserve_start is not None and owner is not None and not owner.epoch
+
     def to_dict(self) -> JsonObject:
         """Return a server-safe queued item dictionary."""
+        parked = self.parked
         return {
             "id": self.item_id,
             "content": self.display_content,
-            "editable": self.editable and not self.steering,
-            "steerable": self.steerable,
+            "editable": self.editable and not self.steering and not parked,
+            "steerable": self.steerable and not parked,
+            **({"unavailable": True} if parked else {}),
             "steering": self.steering,
             "internal": self.internal,
             RUN_KIND_FIELD: self.admission.run_kind.value,
@@ -381,6 +397,7 @@ class Run:
         work_id: str | None = None,
         execution_owner: RunExecutionOwner | None = None,
         execution_input_id: str | None = None,
+        owner_carrier: tuple[ChatMessage, str, str] | None = None,
         accessor_input_id: str | None = None,
         source_session_id: str | None = None,
         parent_source: RunContinuationSource | None = None,
@@ -402,6 +419,7 @@ class Run:
         self.project_id = project_id
         self.execution_owner = execution_owner
         self.execution_input_id = execution_input_id
+        self.owner_carrier = owner_carrier
         self.accessor_input_id = accessor_input_id
         # Internal working context. This never participates in Session identity,
         # public addressing, events, or queue keys.

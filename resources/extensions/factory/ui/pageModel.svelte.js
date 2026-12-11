@@ -7,7 +7,7 @@ import {
   configureModelFavorites,
   loadModelFavorites,
 } from '@vbot/extension-sdk/lib/modelFavorites.svelte.js';
-import { failureText } from './presentation.js';
+import { failureText, newRequestId } from './presentation.js';
 
 export function createFactoryPageModel(bridgeClient) {
   const client = bridgeClient ?? createExtensionPageClient();
@@ -22,6 +22,16 @@ export function createFactoryPageModel(bridgeClient) {
   let upcoming = $state([]);
   let recentRuns = $state([]);
   let selectedRun = $state(null);
+  let detail = $state(null);
+  let assignments = $state([]);
+  let blockedAssignments = $state([]);
+  let decisions = $state([]);
+  let approvals = $state([]);
+  let reviews = $state([]);
+  let nextAssignments = $state('');
+  let assignmentPages = 1;
+  let drafts = $state({});
+  let validated = $state(false);
   let loading = $state(true);
   let error = $state('');
   let refreshError = $state('');
@@ -37,13 +47,14 @@ export function createFactoryPageModel(bridgeClient) {
 
   const parts = $derived(route.split('/').filter(Boolean).map(decodePart));
   const view = $derived(
-    parts[0] === 'job-run'
-      ? 'job-run'
+    ['job-run', 'assignment'].includes(parts[0])
+      ? parts[0]
       : parts[0] === 'factory'
         ? parts[2] || 'overview'
         : 'overview',
   );
   const runId = $derived(parts[0] === 'job-run' ? parts[1] || '' : '');
+  const assignmentId = $derived(parts[0] === 'assignment' ? parts[1] : '');
   const projectId = $derived(
     parts[0] === 'project'
       ? parts[1] || ''
@@ -52,7 +63,10 @@ export function createFactoryPageModel(bridgeClient) {
   const factoryId = $derived(
     parts[0] === 'factory'
       ? parts[1] || ''
-      : selectedRun?.factory_id || factory?.id || '',
+      : detail?.assignment.factory_id ||
+          selectedRun?.factory_id ||
+          factory?.id ||
+          '',
   );
 
   const call = (operation, args = {}) => client.operation(operation, args);
@@ -111,15 +125,23 @@ export function createFactoryPageModel(bridgeClient) {
           } while (after);
 
           let nextRun = null;
+          let nextDetail = null;
           if (parts[0] === 'job-run' && parts[1]) {
             const runResult = await call('job_run.get', { run_id: parts[1] });
-            nextRun = runResult.run ?? null;
+            nextRun = runResult.run
+              ? { ...runResult.run, review: runResult.review }
+              : null;
+          } else if (assignmentId) {
+            nextDetail = await call('assignment.get', {
+              assignment_id: assignmentId,
+            });
           }
 
           const targetFactoryId =
             parts[0] === 'factory'
               ? parts[1]
-              : nextRun?.factory_id ||
+              : nextDetail?.assignment.factory_id ||
+                nextRun?.factory_id ||
                 nextFactories.find((item) =>
                   parts[0] === 'project'
                     ? item.project_id === parts[1]
@@ -135,6 +157,14 @@ export function createFactoryPageModel(bridgeClient) {
               recent_limit: 20,
               upcoming_limit: 10,
             });
+            for (let n = 1; n < assignmentPages && dashboard.next_after; n++) {
+              const page = await call('assignment.list', {
+                factory_id: targetFactoryId,
+                after: dashboard.next_after,
+              });
+              dashboard.assignments.push(...page.assignments);
+              dashboard.next_after = page.next_after;
+            }
           }
 
           if (disposed || currentRoute !== route || token !== generation) {
@@ -144,29 +174,29 @@ export function createFactoryPageModel(bridgeClient) {
 
           factories = nextFactories;
           selectedRun = nextRun;
-          if (dashboard) {
-            factory = dashboard.factory ?? null;
-            members = dashboard.members ?? [];
-            jobs = dashboard.jobs ?? [];
-            needsAttention = dashboard.needs_attention ?? [];
-            running = dashboard.running ?? [];
-            upcoming = dashboard.upcoming ?? [];
-            recentRuns = dashboard.recent_runs ?? [];
-          } else {
-            factory = null;
-            members = [];
-            jobs = [];
-            needsAttention = [];
-            running = [];
-            upcoming = [];
-            recentRuns = [];
-          }
+          detail = nextDetail;
+          factory = dashboard?.factory ?? null;
+          members = dashboard?.members ?? [];
+          jobs = dashboard?.jobs ?? [];
+          needsAttention = dashboard?.needs_attention ?? [];
+          running = dashboard?.running ?? [];
+          upcoming = dashboard?.upcoming ?? [];
+          recentRuns = dashboard?.recent_runs ?? [];
+          assignments = dashboard?.assignments ?? [];
+          blockedAssignments = dashboard?.blocked_assignments ?? [];
+          nextAssignments = dashboard?.next_after ?? '';
+          decisions = dashboard?.decisions ?? [];
+          approvals = dashboard?.approvals ?? [];
+          reviews = dashboard?.reviews ?? [];
+          validated = true;
           refreshError = '';
           remember();
         } catch (cause) {
           if (!disposed && currentRoute === route) {
+            validated = false;
             if (
               cause?.code === 'not_found' ||
+              cause?.code === 'assignment_not_found' ||
               cause?.code === 'factory_not_found'
             ) {
               await client.replaceRoute('');
@@ -200,10 +230,18 @@ export function createFactoryPageModel(bridgeClient) {
       upcoming,
       recentRuns,
       selectedRun,
+      drafts,
+      assignments,
+      blockedAssignments,
+      decisions,
+      approvals,
+      reviews,
     });
   }
 
   function restore(place) {
+    // Private detail is fetched on demand and never part of the starting picture.
+    if (assignmentId) return false;
     const saved = client.viewMemory?.read();
     if (!saved || saved.route !== place) return false;
     catalog = saved.catalog ?? {};
@@ -216,6 +254,11 @@ export function createFactoryPageModel(bridgeClient) {
     upcoming = saved.upcoming ?? [];
     recentRuns = saved.recentRuns ?? [];
     selectedRun = saved.selectedRun ?? null;
+    assignments = saved.assignments ?? [];
+    blockedAssignments = saved.blockedAssignments ?? [];
+    decisions = saved.decisions ?? [];
+    approvals = saved.approvals ?? [];
+    reviews = saved.reviews ?? [];
     return true;
   }
 
@@ -225,6 +268,10 @@ export function createFactoryPageModel(bridgeClient) {
       next === '/' ||
       /^\/project\/[^/]+$/.test(next) ||
       /^\/factory\/[^/]+(?:\/(?:jobs|team|settings))?$/.test(next) ||
+      /^\/factory\/[^/]+\/assignment\/new$/.test(next) ||
+      /^\/assignment\/[^/]+(?:\/(?:decision|participant)\/[^/]+)?$/.test(
+        next,
+      ) ||
       /^\/job-run\/[^/]+$/.test(next);
     if (!valid) {
       await client.replaceRoute('');
@@ -232,8 +279,21 @@ export function createFactoryPageModel(bridgeClient) {
     }
     const normalized = next === '/' ? '' : next;
     if (!initial && route === normalized) return;
+    const sameAssignment = Boolean(
+      assignmentId &&
+      normalized.split('/')[1] === 'assignment' &&
+      decodePart(normalized.split('/')[2]) === detail?.assignment.id,
+    );
+    if (initial) drafts = client.viewMemory?.read()?.drafts ?? {};
+    assignmentPages = 1;
     route = normalized;
     error = '';
+    if (sameAssignment && validated) return;
+    validated = false;
+    refreshError = '';
+    detail = null;
+    selectedRun = null;
+    factory = null;
     loading = !(initial && restore(normalized));
     await refresh();
   }
@@ -248,7 +308,8 @@ export function createFactoryPageModel(bridgeClient) {
   }
 
   async function mutate(operation, args = {}) {
-    if (pending) return null;
+    if (pending || !validated) return null;
+    const place = route;
     pending = operation;
     error = '';
     try {
@@ -261,10 +322,70 @@ export function createFactoryPageModel(bridgeClient) {
       });
       return result;
     } catch (cause) {
-      if (!disposed) error = failureText(cause);
+      if (!disposed && route === place) {
+        error = failureText(cause);
+        await refresh();
+      }
       return null;
     } finally {
       if (!disposed) pending = '';
+    }
+  }
+
+  // Keep the receipt with the exact displayed version and payload. The page
+  // never resends a mutation on its own, even after a lost bridge reply.
+  function draft(key) {
+    return drafts[key]?.text ?? '';
+  }
+
+  function editDraft(key, text) {
+    drafts[key] = { ...drafts[key], text };
+  }
+
+  async function submit(key, operation, args) {
+    if (pending || !validated) return null;
+    const fingerprint = JSON.stringify(args);
+    const previous = drafts[key];
+    const requestId =
+      previous?.fingerprint === fingerprint
+        ? previous.requestId
+        : newRequestId();
+    drafts[key] = { ...previous, fingerprint, requestId };
+    remember();
+    const result = await mutate(operation, { ...args, request_id: requestId });
+    if (result && drafts[key]?.text === previous?.text) {
+      delete drafts[key];
+      remember();
+    }
+    return result;
+  }
+
+  async function openSession({ agent_id, session_id, project_id }) {
+    try {
+      await client.openSession({ agent_id, session_id, project_id });
+    } catch (cause) {
+      if (!disposed) error = failureText(cause);
+    }
+  }
+
+  async function resolveAssignment({ assignment_id }) {
+    if (!assignment_id || disposed || parts[3] !== 'new') return;
+    try {
+      await client.replaceRoute(
+        '/assignment/' + encodeURIComponent(assignment_id),
+      );
+    } catch (cause) {
+      if (!disposed) error = failureText(cause);
+    }
+  }
+
+  async function openExternal(url) {
+    const place = route;
+    error = '';
+    try {
+      await client.openExternalUrl(url);
+    } catch (cause) {
+      if (!disposed && route === place) error = failureText(cause);
     }
   }
 
@@ -311,6 +432,7 @@ export function createFactoryPageModel(bridgeClient) {
       if (initialLoad) void loadModelFavorites().catch(() => {});
     });
     const offInvalidation = client.onInvalidation(({ change } = {}) => {
+      if (!change) validated = false;
       if (
         !change ||
         [
@@ -318,6 +440,10 @@ export function createFactoryPageModel(bridgeClient) {
           'members',
           'jobs',
           'job_runs',
+          'assignments',
+          'decisions',
+          'board',
+          'reviews',
           'topics',
           'agents',
           'permissions_approvals',
@@ -339,6 +465,12 @@ export function createFactoryPageModel(bridgeClient) {
     client,
     call,
     mutate,
+    draft,
+    editDraft,
+    submit,
+    openSession,
+    openExternal,
+    resolveAssignment,
     refresh,
     navigate,
     pickerOpen,
@@ -353,6 +485,40 @@ export function createFactoryPageModel(bridgeClient) {
     },
     get runId() {
       return runId;
+    },
+    get decisionId() {
+      return parts[2] === 'decision' ? parts[3] : '';
+    },
+    get participantId() {
+      return parts[2] === 'participant' ? parts[3] : '';
+    },
+    get detail() {
+      return detail;
+    },
+    get blockedAssignments() {
+      return blockedAssignments;
+    },
+    get assignments() {
+      return assignments;
+    },
+    get moreAssignments() {
+      return Boolean(nextAssignments);
+    },
+    loadMoreAssignments() {
+      assignmentPages++;
+      return refresh();
+    },
+    get decisions() {
+      return decisions;
+    },
+    get approvals() {
+      return approvals;
+    },
+    get reviews() {
+      return reviews;
+    },
+    get validated() {
+      return validated;
     },
     get projectId() {
       return projectId;

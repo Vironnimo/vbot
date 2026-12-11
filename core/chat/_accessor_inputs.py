@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
@@ -29,11 +30,12 @@ from core.chat.messages import (
 from core.chat.model_resolution import validate_run_model
 from core.computers.ssh import SshDirectory
 from core.projects import AgentOverrides
-from core.runs import QueuedRunItem, Run, RunAdmission, RunKind, RunNotFoundError
+from core.runs import QueuedRunItem, Run, RunAdmission, RunExecutionOwner, RunKind, RunNotFoundError
 from core.sessions import (
     AGENT_DEFAULT_PROJECT,
     AccessorInputRecord,
     SessionAddress,
+    TemporarySessionBinding,
     WorkingProjectChoice,
 )
 from core.sessions.errors import AccessorInputConflictError
@@ -41,6 +43,7 @@ from core.utils.ids import new_id
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
+    from core.agents.temporary_execution import TemporaryExecutionGroups
     from core.chat.chat import ChatLoop
 
 
@@ -65,10 +68,83 @@ class AccessorInputs:
         self._restore_lock = asyncio.Lock()
         self._restored = False
 
-    async def lookup(self, input_id: str, request_hash: str) -> AccessorChatSubmission | None:
+    def _groups(self, binding: TemporarySessionBinding) -> TemporaryExecutionGroups:
+        deps = self.loop._dependencies
+        registry = deps.get_extension_registry()
+        capability = (
+            registry.session_capability(binding, deps.tools) if registry is not None else None
+        )
+        if (
+            registry is not None
+            and capability is not None
+            and capability.runtime is not None
+            and capability.runtime.input_policy is not None
+        ):
+            groups: TemporaryExecutionGroups | None = registry.host_for(
+                capability.identity
+            ).temporary_agents
+            if groups is not None:
+                return groups
+        raise ChatError("This Session does not accept Chat input.")
+
+    async def chat_owner(self, binding: TemporarySessionBinding) -> RunExecutionOwner:
+        try:
+            return await self._groups(binding).chat_owner(binding)
+        except Exception as error:
+            raise ChatError("This Session does not currently accept Chat input.") from error
+
+    async def owned_binding(
+        self, address: SessionAddress, owner: RunExecutionOwner
+    ) -> TemporarySessionBinding:
+        _, binding = await self.loop._dependencies.sessions.get_input_target_async(
+            address, expected_generation_id=owner.generation_id
+        )
+        if binding is None or (binding.owner_name, binding.group_id, binding.participant_id) != (
+            owner.extension,
+            owner.group_id,
+            owner.participant_id,
+        ):
+            raise ChatError("This input no longer matches the original Session.")
+        return binding
+
+    async def _reserve(
+        self, address: SessionAddress, input_id: str, working: str | None, owner: RunExecutionOwner
+    ) -> Callable[[Run | None], Awaitable[None]] | None:
+        binding = await self.owned_binding(address, owner)
+        if binding.config.get("working_project_id", address.project_id) != working:
+            raise ChatError("This input no longer matches the original Working Project.")
+        try:
+            groups = self._groups(binding)
+        except ChatError:
+            # Reload can detach the registration between Queue acceptance and drain.
+            return None
+        return await groups.reserve_input(binding, owner, input_id)
+
+    async def check_queued_owner(self, address: SessionAddress, item: QueuedRunItem) -> None:
+        if item.admission.reserve_start is None:
+            return
+        owner = item.admission.owner
+        if (
+            owner is None
+            or await self.chat_owner(await self.owned_binding(address, owner)) != owner
+        ):
+            raise ChatError("The Extension no longer owns this queued input.")
+
+    async def lookup(
+        self, input_id: str, request_hash: str, *, owned_operator: bool = False
+    ) -> AccessorChatSubmission | None:
         record = await self.loop._dependencies.sessions.lookup_accessor_input_async(
             input_id, request_hash=request_hash
         )
+        if record is not None and record.owned_chat is not None:
+            if not owned_operator:
+                raise ChatError("Only the user can retry this input.")
+            if record.live and record.state not in {"unavailable", "removed"}:
+                await self.chat_owner(
+                    await self.owned_binding(
+                        record.address, RunExecutionOwner(*record.owned_chat, "")
+                    )
+                )
         return self.project(record) if record is not None else None
 
     def project(self, record: AccessorInputRecord) -> AccessorChatSubmission:
@@ -99,6 +175,7 @@ class AccessorInputs:
         input_id: str,
         request_hash: str,
         fresh_input_id: bool = False,
+        owned_operator: bool = False,
         session_id: str | None = None,
         new_session: bool = False,
         agent_overrides: AgentOverrides | None = None,
@@ -141,6 +218,7 @@ class AccessorInputs:
                     input_id=input_id,
                     request_hash=request_hash,
                     fresh_input_id=fresh_input_id,
+                    owned_operator=owned_operator,
                     session_id=session_id,
                     new_session=new_session,
                     agent_overrides=agent_overrides,
@@ -173,6 +251,7 @@ class AccessorInputs:
         input_id: str,
         request_hash: str,
         fresh_input_id: bool,
+        owned_operator: bool,
         session_id: str | None,
         new_session: bool,
         agent_overrides: AgentOverrides | None,
@@ -200,7 +279,7 @@ class AccessorInputs:
         if reply_surface is not None and reply_surface.kind == "channel":
             raise ChatError("ordinary Accessor input requires a WebUI, TUI or CLI reply surface")
         if not fresh_input_id:
-            prior = await self.lookup(input_id, request_hash)
+            prior = await self.lookup(input_id, request_hash, owned_operator=owned_operator)
             if prior is not None:
                 return prior
         async with self.loop._dependencies.run_manager.prepare_admission(
@@ -209,6 +288,7 @@ class AccessorInputs:
             deps = self.loop._dependencies
             resolver, sessions = deps.agent_resolver, deps.sessions
             app_chat_binding = None
+            owner = None
             new = (
                 _NewSession(
                     session_id=session_id,
@@ -234,16 +314,37 @@ class AccessorInputs:
                     SessionAddress(project_id, agent_id, session_id),
                     expected_generation_id=expected_generation_id,
                 )
-                app_chat_binding = self.loop._checked_input_binding(
-                    binding,
-                    allow_app_chat=sender is None
+                if (
+                    binding is not None
+                    and not binding.config.get("app_chat_profile")
+                    and owned_operator
+                    and expected_generation_id is not None
+                    and not fresh_input_id
+                    and sender is None
                     and input_source_id is None
-                    and run_overrides is None,
-                )
-                if app_chat_binding is not None:
+                    and run_overrides is None
+                    and source is None
+                    and automation_id is None
+                    and ui_context is None
+                    and agent_overrides is None
+                    and not fast_mode
+                    and not ephemeral
+                    and input_origin != "live_voice"
+                    and working_project_id is AGENT_DEFAULT_PROJECT
+                ):
+                    owner = await self.chat_owner(binding)
+                else:
+                    app_chat_binding = self.loop._checked_input_binding(
+                        binding,
+                        allow_app_chat=sender is None
+                        and input_source_id is None
+                        and run_overrides is None,
+                    )
+                if app_chat_binding is not None or owner is not None:
+                    assert binding is not None
                     if ui_context is not None:
                         view = ui_context["view"]
-                        prefix = f"extension:{app_chat_binding.owner_name}:"
+                        prefix = f"extension:{binding.owner_name}:"
                         if (
                             not isinstance(view, str)
                             or not view.startswith(prefix)
@@ -254,7 +355,7 @@ class AccessorInputs:
                             )
                     agent = await resolver.resolve_temporary_agent_async(
                         session.address,
-                        generation_id=app_chat_binding.generation_id,
+                        generation_id=binding.generation_id,
                         session=session.address,
                     )
                 else:
@@ -310,7 +411,7 @@ class AccessorInputs:
                     },
                     working_project_id=_stored_working_project(project_id, working),
                 )
-            else:
+            elif owner is None:
                 await sessions.run_async(
                     resolver.capture_session_settings, session.address, session_agent
                 )
@@ -338,6 +439,7 @@ class AccessorInputs:
                 content=content,
                 automation_id=automation_id,
                 extension_app_chat=app_chat_binding is not None,
+                owned_chat=owner is not None,
                 sender=sender,
                 input_origin=input_origin,
                 reply_surface=reply_surface,
@@ -348,12 +450,23 @@ class AccessorInputs:
                 run_overrides=run_overrides,
             )
             payload = _payload(request, working)
+            if owner is not None:
+                payload["owned_chat"] = [
+                    owner.extension,
+                    owner.group_id,
+                    owner.participant_id,
+                    owner.generation_id,
+                ]
             queue_id = new_id("que")
 
             record: AccessorInputRecord | None = None
 
             async def accept() -> None:
                 nonlocal record
+                if owner is not None:
+                    assert binding is not None
+                    if await self.chat_owner(binding) != owner:
+                        raise ChatError("The Session owner changed during admission.")
                 record, created = await sessions.accept_accessor_input_async(
                     session.address,
                     input_id,
@@ -386,6 +499,10 @@ class AccessorInputs:
                         working_project_id=working,
                         expected_session_generation_id=session.generation_id,
                         accessor_input_id=input_id,
+                        owner=owner,
+                        reserve_start=partial(self._reserve, session.address, input_id, working)
+                        if owner is not None
+                        else None,
                     ),
                     item_id=queue_id,
                     persist_input=accept,
@@ -457,6 +574,17 @@ class AccessorInputs:
                             working_project_id=record.payload.get("working_project_id"),
                             expected_session_generation_id=record.generation_id,
                             accessor_input_id=record.input_id,
+                            owner=RunExecutionOwner(*record.owned_chat, "")
+                            if record.owned_chat
+                            else None,
+                            reserve_start=partial(
+                                self._reserve,
+                                record.address,
+                                record.input_id,
+                                record.payload.get("working_project_id"),
+                            )
+                            if record.owned_chat
+                            else None,
                         ),
                         created_at=record.created_at,
                     ),
@@ -473,6 +601,12 @@ class AccessorInputs:
                 item = self._item(address, item_id)
                 if item is None:
                     return False
+                if item.parked and (owner := item.admission.owner) is not None:
+                    # Withdrawal by the operator needs the exact original binding,
+                    # even when the owner is offline and cannot grant execution.
+                    await self.owned_binding(address, owner)
+                else:
+                    await self.check_queued_owner(address, item)
                 if item.steering_in_flight:
                     raise QueueItemSteeringError(
                         "queued item is being delivered into the running Run "
@@ -496,7 +630,15 @@ class AccessorInputs:
                 item = self._item(address, item_id)
                 if item is None:
                     raise RunNotFoundError(f"queued item not found: {item_id}")
-                if not item.steerable or item.internal or item.admission.owner is not None:
+                await self.check_queued_owner(address, item)
+                if not manager.can_steer(
+                    item,
+                    manager.active_run(
+                        agent_id=address.agent_id,
+                        session_id=address.session_id,
+                        project_id=address.project_id,
+                    ),
+                ):
                     raise ChatError("this queued input cannot steer a Run")
                 if item.steering_in_flight:
                     raise QueueItemSteeringError("queued input is already being delivered")
@@ -515,10 +657,11 @@ class AccessorInputs:
                     await self.loop._dependencies.sessions.update_accessor_input_async(
                         address, item.admission.accessor_input_id, payload_patch=patch
                     )
+                # We hold the Queue lock and already accepted this selection.
+                # If the Run ended during the write, this input leads the next turn.
                 item.executor = executor
-                return manager.steer_queued(
-                    address.agent_id, address.session_id, item_id, project_id=address.project_id
-                )
+                item.steering = True
+                return item
 
             return await settle_before_cancelling(change())
 
@@ -559,6 +702,9 @@ class AccessorInputs:
                     )
                 if not current.editable:
                     return False
+                await self.check_queued_owner(address, current)
+                if current.admission.reserve_start is not None and input_origin == "live_voice":
+                    raise ChatError("A Live relay cannot edit this queued input.")
                 current_executor = current.executor
                 if not isinstance(current_executor, QueuedChatInput):
                     raise ChatError("queued input is not an editable Chat request")
@@ -664,8 +810,19 @@ def _request(record: AccessorInputRecord) -> _RunRequest:
     app_view = ChatMessage.from_dict(payload["app_view"]) if "app_view" in payload else None
     if app_view is not None and app_view.role != "note":
         raise ChatError("accepted input has an invalid app view Note")
+    if record.owned_chat is not None and (
+        record.task_input
+        or message.sender is not None
+        or message.input_origin == "live_voice"
+        or payload.get("extension_app_chat")
+        or payload.get("automation_id") is not None
+        or "run_overrides" in payload
+        or app_view is not None
+    ):
+        raise ChatError("Invalid owned Chat input")
     return _RunRequest(
         content=message.content,
+        owned_chat=record.owned_chat is not None,
         automation_id=payload.get("automation_id"),
         # Older Task input receipts could record an unrestricted caller. A program
         # may resume remote work only with an explicitly captured directory.

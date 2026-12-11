@@ -13,6 +13,7 @@ EXTENSION_FEATURES = frozenset(
     {
         "ui.pages",
         "ui.session-chats",
+        "ui.writable-session-chats",
         "ui.contributions",
         "ui.preferences",
         "services",

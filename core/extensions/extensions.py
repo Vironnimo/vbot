@@ -96,10 +96,14 @@ from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
+    from core.agents.temporary_execution import InputPolicy
     from core.channels import ChannelService
     from core.chat.commands import CommandDispatcher
     from core.providers import ProviderRegistry
     from core.recall.recall import RecallBackendRegistry
+    from core.runs import RunExecutionOwner
+    from core.sessions import TemporarySessionBinding
+    from core.tools.availability import ToolAccess
     from core.tools.tools import ToolContext, ToolRegistry
 
 _LOGGER = get_logger("extensions")
@@ -123,6 +127,7 @@ class ExtensionRegistry:
         self._host: ExtensionHost | None = None
         self._owner_hosts: dict[ExtensionRegistrationIdentity, ExtensionHost] = {}
         self._quiesced: set[str] = set()
+        self._closing_inputs: set[str] = set()
         self._epoch = uuid.uuid4().hex
         self._registration_retired = False
         self._retired_service_owners: set[str] = set()
@@ -562,34 +567,26 @@ class ExtensionRegistry:
                 return None
             if profile.unavailable_tool(owner_name, tool_registry) is not None:
                 return None
-        declarations = [
-            declaration
-            for declaration in record.declarations.tools
-            if declaration.session_scoped and (profile is None or declaration.name in profile.tools)
-        ]
-        if not declarations and profile is None:
+        if (
+            profile is None
+            and record.declarations.session_runtime is None
+            and not any(tool.session_scoped for tool in record.declarations.tools)
+        ):
             return None
-        for declaration in declarations:
-            try:
-                registered = tool_registry.get(declaration.name)
-            except Exception:
-                return None
-            if (
-                registered.handler is not declaration.handler
-                or not registered.session_scoped
-                or registered.catalog_visible
-            ):
-                return None
-        from core.tools.availability import normalize_tool_access
+        from core.tools.availability import normalize_tool_access, normalize_tool_name_list
 
         try:
-            denied = normalize_tool_access(binding.config.get("tool_access")).denied
+            names = self._session_tools(
+                record,
+                tool_registry,
+                normalize_tool_access(config.get("tool_access")),
+                normalize_tool_name_list(config.get("private_tools", ()), "private_tools"),
+                profile,
+            )
         except AttributeError, TypeError, ValueError:
             return None
         return SessionCapability(
-            tool_names=tuple(
-                declaration.name for declaration in declarations if declaration.name not in denied
-            ),
+            tool_names=names,
             prompt_blocks=tuple(
                 block
                 for block in record.declarations.session_prompt_blocks
@@ -598,6 +595,168 @@ class ExtensionRegistry:
             runtime=record.declarations.session_runtime if profile is None else None,
             identity=ExtensionRegistrationIdentity(owner_name, self._epoch),
         )
+
+    @staticmethod
+    def _session_tools(
+        record: ExtensionRecord,
+        tools: ToolRegistry,
+        access: ToolAccess,
+        required: tuple[str, ...],
+        profile: AppChatDeclaration | None = None,
+    ) -> tuple[str, ...]:
+        from core.tools import ToolNotFoundError
+
+        selected: list[str] = []
+        for declaration in record.declarations.tools:
+            if not declaration.session_scoped:
+                continue
+            name = declaration.name
+            if profile is not None:
+                if name not in profile.tools:
+                    continue
+            elif declaration.explicit_grant and name not in required:
+                continue
+            try:
+                registered = tools.get(name)
+            except ToolNotFoundError as error:
+                raise ValueError(f"Private Tool {name!r} is unavailable") from error
+            if (
+                registered.handler is not declaration.handler
+                or not registered.session_scoped
+                or registered.catalog_visible
+                or registered.extension != record.name
+            ):
+                raise ValueError(f"Private Tool {name!r} is unavailable")
+            if name not in access.denied:
+                selected.append(name)
+        if missing := set(required).difference(selected):
+            raise ValueError(
+                f"Required private Tools are unavailable: {', '.join(sorted(missing))}"
+            )
+        return tuple(selected)
+
+    def preview_session_tools(
+        self,
+        identity: ExtensionRegistrationIdentity,
+        tools: ToolRegistry,
+        access: ToolAccess,
+        required: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """Resolve the same grants before a prospective Session has a binding."""
+        if not self.is_registration_current(identity):
+            raise ValueError("Extension registration is no longer current")
+        record = next(
+            item for item in self._records if item.name == identity.name and item.status == "loaded"
+        )
+        return self._session_tools(record, tools, access, required)
+
+    def _input_runtime(
+        self, identity: ExtensionRegistrationIdentity
+    ) -> SessionRuntimeDeclaration | None:
+        if not self.is_registration_current(identity) or identity.name in self._closing_inputs:
+            return None
+        return next(
+            item.declarations.session_runtime
+            for item in self._records
+            if item.name == identity.name and item.status == "loaded"
+        )
+
+    def session_input_policy(
+        self, identity: ExtensionRegistrationIdentity, tools: ToolRegistry
+    ) -> InputPolicy | None:
+        """Bind human input to this registration's exact root participant."""
+        runtime = self._input_runtime(identity)
+        if runtime is None or runtime.input_policy is None:
+            return None
+        handler = runtime.input_policy
+
+        async def policy(
+            binding: TemporarySessionBinding,
+            owner: RunExecutionOwner,
+            action: str,
+            input_id: str,
+            run_id: str | None,
+        ) -> str:
+            capability = self.session_capability(binding, tools)
+            if (
+                capability is None
+                or capability.identity != identity
+                or capability.runtime is not runtime
+                or owner.extension != binding.owner_name
+                or owner.group_id != binding.group_id
+                or owner.participant_id != binding.participant_id
+                or owner.generation_id != binding.generation_id
+            ):
+                raise SessionCapabilityExpiredError("session capability expired")
+            if action in ("check", "reserve") and identity.name in self._closing_inputs:
+                return "suspend"
+            result = await self._invoke_session_handler(
+                capability, handler, binding, owner, action, input_id, run_id
+            )
+            if not self._session_capability_current(binding, capability, tools):
+                raise SessionCapabilityExpiredError("session capability expired")
+            if action in ("release", "admitted") and result is None:
+                return "allow"
+            if not isinstance(result, str) or result not in ("allow", "defer", "suspend", "revoke"):
+                raise TypeError("Invalid Session input policy decision")
+            return result
+
+        return policy
+
+    async def resolve_session_draft(
+        self,
+        identity: ExtensionRegistrationIdentity,
+        page_id: str,
+        target: str,
+        draft_key: str,
+        request_id: str,
+    ) -> dict[str, str]:
+        """Prepare an owner target without passing any user content to the page."""
+        runtime = self._input_runtime(identity)
+        if (
+            runtime is None
+            or runtime.resolve_draft is None
+            or self.current_page(identity, page_id) is None
+        ):
+            raise ValueError("This page cannot prepare Session drafts")
+        result = await invoke_isolated_handler(
+            _guard_current_handler(
+                runtime.resolve_draft, lambda: self._input_runtime(identity) is runtime
+            ),
+            page_id,
+            target,
+            draft_key,
+            request_id,
+            extension_name=identity.name,
+            description="Session draft",
+            settle_on_cancel=True,
+        )
+        if (
+            self._input_runtime(identity) is not runtime
+            or self.current_page(identity, page_id) is None
+        ):
+            raise SessionCapabilityExpiredError("session capability expired")
+        required = {"group_id", "participant_id", "generation_id"}
+        # Pages may use a few opaque owner-local ids for navigation. Never let
+        # those replace an address, which only canonical Sessions can resolve.
+        if (
+            not isinstance(result, dict)
+            or not required.issubset(result)
+            or len(result) > 8
+            or not all(
+                isinstance(key, str)
+                and key.isidentifier()
+                and key.endswith("_id")
+                and len(key) <= 64
+                and key not in {"project_id", "agent_id", "session_id"}
+                and isinstance(value, str)
+                and 0 < len(value) <= 1024
+                and value.isprintable()
+                for key, value in result.items()
+            )
+        ):
+            raise ValueError("Invalid Session draft binding")
+        return dict(result)
 
     def _session_capability_current(
         self, binding: Any, capability: SessionCapability, tool_registry: ToolRegistry
@@ -865,6 +1024,7 @@ class ExtensionRegistry:
             return False
         if name in self._quiesced:
             return True
+        self._closing_inputs.add(name)
         runtime = record.declarations.session_runtime
         if runtime is not None:
             try:

@@ -22,6 +22,7 @@ from core.sessions import (
     AGENT_DEFAULT_PROJECT,
     FORK_SOURCE_META_KEY,
     ArchiveEntryRef,
+    SessionAddress,
     SessionWorkingProject,
 )
 from core.tools.command_manager import CommandManager
@@ -54,6 +55,9 @@ class FakeResolver:
 
 
 class FakeSessions:
+    def temporary_binding(self, address: SessionAddress) -> None:
+        return None
+
     def __init__(self) -> None:
         self.created: list[dict[str, Any]] = []
         self.listed: list[tuple[str, str | None]] = []

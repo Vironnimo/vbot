@@ -157,6 +157,7 @@ class ManagementOperation:
     parameters: JsonObject
     handler: Callable[[JsonObject], Awaitable[JsonObject]]
     secret: bool = False
+    operator_only: bool = False
 
     @cached_property
     def validator(self) -> Draft202012Validator:
@@ -191,6 +192,7 @@ class ExtensionOperations:
         handler: Callable[[JsonObject], Awaitable[JsonObject]],
         *,
         secret: bool = False,
+        operator_only: bool = False,
     ) -> None:
         if (
             not isinstance(name, str)
@@ -203,11 +205,13 @@ class ExtensionOperations:
             raise ValueError(
                 "Management operation description must be text and secret must be boolean"
             )
+        if not isinstance(operator_only, bool):
+            raise ValueError("Management operation operator_only must be boolean")
         name.encode("utf-8")
         schema = detached_json(parameters, limit=None)
         check_schema(schema)
         self.operations[name] = ManagementOperation(
-            name, replace_lone_surrogates(description), schema, handler, secret
+            name, replace_lone_surrogates(description), schema, handler, secret, operator_only
         )
 
     def describe(self) -> list[JsonObject]:
@@ -217,11 +221,19 @@ class ExtensionOperations:
                 "description": operation.description,
                 "parameters": copy.deepcopy(operation.parameters),
                 "secret": operation.secret,
+                **({"operator_only": True} if operation.operator_only else {}),
             }
             for operation in self.operations.values()
         ]
 
     async def invoke(self, name: str, arguments: JsonObject) -> JsonObject:
+        """In-process callers have no operator authority."""
+        return await self.invoke_from_rpc(name, arguments, operator=False)
+
+    async def invoke_from_rpc(
+        self, name: str, arguments: JsonObject, *, operator: bool
+    ) -> JsonObject:
+        """Check authority captured in the RPC task before starting any callback."""
         from core.extensions._callbacks import invoke_isolated_handler
 
         if self._closed:
@@ -229,6 +241,8 @@ class ExtensionOperations:
         operation = self.operations.get(name)
         if operation is None:
             raise ValueError(f"Unknown operation {name!r}; available: {', '.join(self.operations)}")
+        if operation.operator_only and operator is not True:
+            raise ExtensionOperationError("access_denied", "Only the user can use this operation.")
         errors = list(operation.validator.iter_errors(arguments))
         if errors:
             # Validation errors can contain credential values. Expose paths only.
@@ -258,12 +272,16 @@ class ExtensionOperations:
     def tool_names(self) -> tuple[str, ...]:
         return tuple(tool.name for catalog in self._catalogs.values() for tool in catalog)
 
-    async def list_pending_inputs(self) -> list[JsonObject]:
+    async def list_pending_inputs(self, *, operator: bool = False) -> list[JsonObject]:
         """Read one owner's live, finite JSON requests under its callback deadline."""
         from core.extensions._callbacks import invoke_isolated_handler
 
         callback = self.pending_inputs
         if callback is None or self._closed:
+            return []
+        response = self.input_response_operation
+        operation = self.operations.get(response) if isinstance(response, str) else None
+        if operation is not None and operation.operator_only and operator is not True:
             return []
 
         def snapshot() -> tuple[list[JsonObject], bool]:
@@ -272,7 +290,6 @@ class ExtensionOperations:
             entries = callback()
             if not isinstance(entries, list):
                 raise TypeError("Pending inputs must be a list")
-            response = self.input_response_operation
             if response is not None and not isinstance(response, str):
                 raise TypeError("The input response operation must be a name")
             rows = []

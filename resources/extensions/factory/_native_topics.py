@@ -115,7 +115,10 @@ class NativeTopicStore(NativeRecordStore):
                 query += " AND json_extract(body_json, '$.card_id') = ?"
                 values.append(card_id)
             else:
-                query += " AND json_extract(body_json, '$.direct_member_id') = ? AND state = 'open'"
+                query += (
+                    " AND json_extract(body_json, '$.direct_member_id') = ? AND state = 'open'"
+                    " AND task_id='' AND COALESCE(json_extract(body_json,'$.card_id'),'')=''"
+                )
                 values.append(member_id)
             row = connection.execute(
                 query
@@ -137,6 +140,7 @@ class NativeTopicStore(NativeRecordStore):
                 SELECT t.id FROM native_topics t
                 JOIN native_topic_participants p ON p.topic_id=t.id
                 WHERE t.factory_id=? AND p.member_id=? AND t.state='open' AND t.task_id=''
+                AND COALESCE(json_extract(t.body_json,'$.card_id'),'')=''
                 AND json_extract(t.body_json,'$.direct_member_id') IS NULL
                 AND (?='' OR t.id=?)
                 AND NOT EXISTS (SELECT 1 FROM native_topic_participants other
@@ -150,6 +154,127 @@ class NativeTopicStore(NativeRecordStore):
             return _get(connection, "topic", row[0]) if row else None
 
         return await self.database.read_async(read)
+
+    async def intake_history(self, factory_id: str, member_id: str) -> list[Json]:
+        return await self.database.read_async(
+            lambda db: [
+                {"id": row[0], "title": row[1], "state": row[2], "created_at": row[3]}
+                for row in db.execute(
+                    """SELECT id, json_extract(body_json,'$.title'),state,created_at
+                       FROM native_topics
+                       WHERE factory_id=? AND json_extract(body_json,'$.direct_member_id')=?
+                         AND task_id='' AND COALESCE(json_extract(body_json,'$.card_id'),'')=''
+                       ORDER BY json_extract(body_json,'$.last_user_message_at') DESC, id
+                       LIMIT 100""",
+                    (factory_id, member_id),
+                )
+            ]
+        )
+
+    async def conversation_receipt(
+        self, factory_id: str, member_id: str, receipt: str
+    ) -> Json | None:
+        def read(db: sqlite3.Connection) -> Json | None:
+            row = db.execute(
+                """SELECT p.topic_id FROM native_posts p JOIN native_topics t ON t.id=p.topic_id
+                   WHERE t.factory_id=? AND json_extract(t.body_json,'$.direct_member_id')=?
+                   AND p.receipt=? AND p.author='user' LIMIT 1""",
+                (factory_id, member_id, receipt),
+            ).fetchone()
+            return _get(db, "topic", row[0]) if row else None
+
+        return await self.database.read_async(read)
+
+    async def enqueue_conversation(self, execution: Json, body: str, receipt: str) -> None:
+        """Commit the legacy projection and its Extension-originated input together."""
+
+        def write(db: sqlite3.Connection) -> None:
+            topic_id = execution["scope_id"]
+            post = self._add_post(
+                db, topic_id, body, "user", [execution["member_id"]], receipt, "user"
+            )
+            if not db.execute(
+                "SELECT 1 FROM native_deliveries WHERE receipt=?", (f"conversation:{post['id']}",)
+            ).fetchone():
+                _insert(
+                    db,
+                    "delivery",
+                    {
+                        "id": _new_id(db, "fdl"),
+                        "factory_id": execution["factory_id"],
+                        "execution_id": execution["id"],
+                        "receipt": f"conversation:{post['id']}",
+                        "state": "conversation",
+                        "payload": {"post": post},
+                    },
+                    "factory",
+                )
+
+        await self.database.write_async(write)
+
+    async def queued_conversations(self) -> list[Json]:
+        return await self.database.read_async(
+            lambda db: [
+                _get(db, "delivery", row[0])
+                for row in db.execute(
+                    """SELECT id FROM native_deliveries WHERE state='conversation'
+                   ORDER BY created_at, id"""
+                )
+            ]
+        )
+
+    async def legacy_discussions(self) -> list[Json]:
+        return await self.database.read_async(
+            lambda db: [
+                _get(db, "topic", row[0])
+                for row in db.execute(
+                    """SELECT id FROM native_topics WHERE state='open'
+                   AND NOT COALESCE(json_extract(body_json,'$.native_chat'),0)
+                   AND COALESCE(json_extract(body_json,'$.direct_member_id'),'')!=''
+                   ORDER BY updated_at, id"""
+                )
+            ]
+        )
+
+    async def interrupt_discussion(self, execution_id: str) -> Json:
+        """Retain an interrupted legacy delivery and advance only its historical cursor."""
+
+        def write(db: sqlite3.Connection) -> Json:
+            execution = _get(db, "execution", execution_id)
+            runtime = execution["runtime"]
+            pending = runtime["pending"]
+            topic = _get(db, "topic", execution["scope_id"])
+            sequence = pending.get("topic_sequence") or runtime.get("failed_sequence")
+            if not sequence:
+                # No safe boundary survived the old two-step write. Expose all
+                # remaining posts in History for inspection instead of replay.
+                sequence = db.execute(
+                    "SELECT COALESCE(MAX(sequence),0) FROM native_posts WHERE topic_id=?",
+                    (topic["id"],),
+                ).fetchone()[0]
+            db.execute(
+                "UPDATE native_topic_participants SET read_sequence=MAX(read_sequence,?) "
+                "WHERE topic_id=? AND member_id=?",
+                (sequence, topic["id"], execution["member_id"]),
+            )
+            _save(
+                db,
+                "execution",
+                execution,
+                {"runtime": {"pending": None, "interrupted": pending, "failed_sequence": sequence}},
+                "factory",
+                "interrupted",
+            )
+            return _save(
+                db,
+                "topic",
+                topic,
+                {"delivery_error": "delivery_uncertain", "historical": True},
+                "factory",
+                "interrupted",
+            )
+
+        return await self.database.write_async(write)
 
     async def get_topic(self, topic_id: str) -> Json:
         return await self._get("topic", topic_id)
@@ -346,6 +471,8 @@ class NativeTopicStore(NativeRecordStore):
             if author == "user" and topic.get("direct_member_id")
             else {}
         )
+        if patch and topic.get("native_chat") and not topic.get("named"):
+            patch.update({"title": " ".join(text.split())[:120], "named": True})
         _save(connection, "topic", topic, patch, actor or author, "posted")
         return post
 

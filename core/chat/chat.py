@@ -56,6 +56,7 @@ from core.runs import (
     RunAdmission,
     RunCancelledError,
     RunContinuationSource,
+    RunExecutionOwner,
     RunExecutor,
     RunKind,
     WaitingWorkAdmission,
@@ -169,10 +170,28 @@ class ChatLoop:
         return self._compaction_service
 
     async def lookup_accessor_input(
-        self, input_id: str, *, request_hash: str
+        self, input_id: str, *, request_hash: str, owned_operator: bool = False
     ) -> AccessorChatSubmission | None:
         """Resolve a durable retry before any new Session or input expansion."""
-        return await self._accessor_inputs.lookup(input_id, request_hash)
+        return await self._accessor_inputs.lookup(
+            input_id, request_hash, owned_operator=owned_operator
+        )
+
+    async def owned_chat_writable(self, binding: TemporarySessionBinding) -> bool:
+        """A display hint only. Admission always rechecks the live binding."""
+        try:
+            await self._accessor_inputs.chat_owner(binding)
+        except ChatError:
+            return False
+        return True
+
+    async def check_queued_owner(self, address: SessionAddress, item: QueuedRunItem) -> None:
+        await self._accessor_inputs.check_queued_owner(address, item)
+
+    async def owned_chat_binding(
+        self, address: SessionAddress, owner: RunExecutionOwner
+    ) -> TemporarySessionBinding:
+        return await self._accessor_inputs.owned_binding(address, owner)
 
     async def submit_accessor_input(
         self,
@@ -182,6 +201,7 @@ class ChatLoop:
         input_id: str,
         request_hash: str,
         fresh_input_id: bool = False,
+        owned_operator: bool = False,
         session_id: str | None = None,
         new_session: bool = False,
         agent_overrides: AgentOverrides | None = None,
@@ -208,6 +228,7 @@ class ChatLoop:
             input_id=input_id,
             request_hash=request_hash,
             fresh_input_id=fresh_input_id,
+            owned_operator=owned_operator,
             session_id=session_id,
             new_session=new_session,
             agent_overrides=agent_overrides,
@@ -729,11 +750,16 @@ class ChatLoop:
             raise ChatError("queued item is not an editable chat request")
         await executor.check_target(SessionAddress(project_id, agent_id, session_id), "edit")
         resolver = self._dependencies.agent_resolver
-        if executor.request.extension_app_chat:
+        if executor.request.extension_app_chat or executor.request.owned_chat:
             address = SessionAddress(project_id, agent_id, session_id)
-            binding = await executor.app_chat_binding(
-                address, queued_item.admission.expected_session_generation_id
-            )
+            if executor.request.owned_chat:
+                await self.check_queued_owner(address, queued_item)
+                assert queued_item.admission.owner is not None
+                binding = await self.owned_chat_binding(address, queued_item.admission.owner)
+            else:
+                binding = await executor.app_chat_binding(
+                    address, queued_item.admission.expected_session_generation_id
+                )
             agent = await resolver.resolve_temporary_agent_async(
                 address, generation_id=binding.generation_id, session=address
             )
@@ -1110,7 +1136,8 @@ class ChatLoop:
         *,
         owner: Any = None,
         input_id: str | None = None,
-        input_already_persisted: bool = False,
+        owner_carrier: tuple[ChatMessage, str, str] | None = None,
+        resume_carrier: bool = False,
     ) -> Run:
         """Start one owner-authorized temporary Session through the normal Chat engine."""
 
@@ -1144,7 +1171,7 @@ class ChatLoop:
             request = _RunRequest(
                 content=content,
                 temporary_binding=binding,
-                input_already_persisted=input_already_persisted,
+                input_already_persisted=owner_carrier is not None,
             )
             return await self._dependencies.run_manager.start(
                 binding.address,
@@ -1154,6 +1181,9 @@ class ChatLoop:
                     contributes_to_agent_activity=False,
                     owner=owner,
                     input_id=input_id,
+                    owner_carrier=owner_carrier,
+                    resume_carrier=resume_carrier,
+                    expected_session_generation_id=binding.generation_id,
                 ),
             )
 

@@ -66,6 +66,8 @@ from server.rpc._session_execution import (
     check_existing_ssh_selection,
     check_new_ssh_selection,
     checked_ssh_directory,
+    is_ssh_operator,
+    require_user_managed_session,
 )
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
@@ -203,13 +205,24 @@ async def _submit_chat(
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.ui_context requires an existing app chat")
     input_id = _accessor_input_id(params)
     request_hash = _accessor_request_hash(params)
+    # Caller identity comes only from the authenticated RPC task. A generation
+    # inferred by an SSH check is not an explicit operator target.
+    owned_operator = (
+        is_ssh_operator()
+        and "input_id" in params
+        and expected_generation is not None
+        and input_origin != CHAT_INPUT_ORIGIN_LIVE_VOICE
+        and ui_context is None
+    )
     # An Extension may register a command after this text was accepted as chat.
     # A durable plain-input receipt wins even if the current catalog matches it.
     if "input_id" in params and (
         prepared_command is None or prepared_command.registration_id is not None
     ):
         try:
-            previous = await chat_loop.lookup_accessor_input(input_id, request_hash=request_hash)
+            previous = await chat_loop.lookup_accessor_input(
+                input_id, request_hash=request_hash, owned_operator=owned_operator
+            )
             if (
                 previous is not None
                 and expected_generation is not None
@@ -269,6 +282,7 @@ async def _submit_chat(
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     if prepared_command is not None:
+        await require_user_managed_session(state, address)
         return await _execute_chat_command(
             state,
             address,
@@ -315,6 +329,7 @@ async def _submit_chat(
                 request_hash=request_hash,
                 file_reads=file_reads,
                 fresh_input_id="input_id" not in params,
+                owned_operator=owned_operator,
                 session_id=address.session_id,
                 reply_surface=reply_surface,
                 project_id=project_id,
@@ -325,7 +340,7 @@ async def _submit_chat(
             )
             if moved is not None:
                 return moved
-            if project_id is None and ui_context is None:
+            if project_id is None and ui_context is None and submission.record.owned_chat is None:
                 await _mark_current_session(state, address)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -574,6 +589,16 @@ async def _edit_chat(state: Any, params: JsonObject) -> JsonObject:
     )
 
 
+def _require_run_operator(run: Run | None) -> None:
+    if (
+        run is not None
+        and run.execution_owner is not None
+        and run.accessor_input_id is not None
+        and not is_ssh_operator()
+    ):
+        raise RpcError("access_denied", "Only the user can control this Chat input.")
+
+
 async def _cancel_chat(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("chat.cancel"), "chat.cancel")
 
@@ -585,6 +610,7 @@ async def _cancel_chat(state: Any, params: JsonObject) -> JsonObject:
             RPC_ERROR_INVALID_REQUEST, "Extension cancellation cannot claim another actor"
         )
     try:
+        _require_run_operator(state.chat_runs.get(run_id))
         run = await state.chat_runs.cancel(
             run_id, reason=reason, initiator="extension" if extension_call else "rpc"
         )
@@ -598,14 +624,24 @@ async def _stop_all_chat(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("chat.stop_all"), "chat.stop_all")
     address = _required_session_address(params)
     try:
-        if is_extension_service_call():
-            stopped = await state.runtime.subagents.stop_tree(
-                address, reason="extension_cancelled", initiator="extension_stop_all"
+        # Keep a queued human successor out of the gap between this check and
+        # stop_tree taking its own pause, including when a Goal is paused first.
+        async with state.chat_runs.pause_queue(address):
+            _require_run_operator(
+                state.chat_runs.active_run(
+                    agent_id=address.agent_id,
+                    session_id=address.session_id,
+                    project_id=address.project_id,
+                )
             )
-        else:
-            dispatcher: CommandDispatcher = state.command_dispatcher
-            stopped, goal_paused = await dispatcher.stop_all(address)
-            stopped += int(goal_paused)
+            if is_extension_service_call():
+                stopped = await state.runtime.subagents.stop_tree(
+                    address, reason="extension_cancelled", initiator="extension_stop_all"
+                )
+            else:
+                dispatcher: CommandDispatcher = state.command_dispatcher
+                stopped, goal_paused = await dispatcher.stop_all(address)
+                stopped += int(goal_paused)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return {"ok": True, "stopped": stopped}
@@ -685,6 +721,7 @@ async def _cancel_tool_call_chat(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(exc) from exc
     if owner is not None and (run.agent_id, run.project_id) != owner:
         raise RpcError(RPC_ERROR_RUN_NOT_FOUND, "Run not found.")
+    _require_run_operator(run)
     cancelled = run.cancel_tool_call(tool_call_id)
     if not cancelled:
         raise RpcError(
@@ -709,6 +746,7 @@ async def _control_run_chat(state: Any, params: JsonObject) -> JsonObject:
         address.session_id,
     ):
         raise RpcError(RPC_ERROR_RUN_NOT_FOUND, "Run not found.")
+    _require_run_operator(run)
     if action == "compact" and "tool_call_id" not in params:
         accepted = run.request_compaction()
     elif action == "background_tool":

@@ -165,7 +165,7 @@ class ExtensionServices:
 
     async def query(self, name: str, params: JsonObject | None = None) -> JsonObject:
         self._require_current()
-        result = await self._catalog.invoke("query", name, params)
+        result = await self._catalog.invoke("query", name, params, caller=self._owner)
         self._require_current()
         return result
 
@@ -173,7 +173,7 @@ class ExtensionServices:
         self._require_current()
         # An admitted mutation may disable its own Extension. Preserve its
         # definitive outcome instead of reporting failure after it committed.
-        return await self._catalog.invoke("execute", name, params)
+        return await self._catalog.invoke("execute", name, params, caller=self._owner)
 
     def subscribe(
         self,
@@ -319,9 +319,16 @@ class ExtensionServiceCatalog:
             ],
         }
 
-    async def invoke(self, kind: ServiceKind, name: str, params: JsonObject | None) -> JsonObject:
+    async def invoke(
+        self,
+        kind: ServiceKind,
+        name: str,
+        params: JsonObject | None,
+        *,
+        caller: ExtensionRegistrationIdentity | None = None,
+    ) -> JsonObject:
         if isinstance(name, str) and name in self._exported_services:
-            return await self._invoke_export(kind, name, params)
+            return await self._invoke_export(kind, name, params, caller)
         if self._binding is None:
             raise ExtensionServiceError(
                 "service_unavailable", "Application services are unavailable"
@@ -396,6 +403,7 @@ class ExtensionServiceCatalog:
                         service,
                         tuple(qualified_name(owner.name, item) for item in service.resources),
                         require_service_current,
+                        require_current,
                     )
         with self._lock:
             self._exported_services = services
@@ -403,11 +411,29 @@ class ExtensionServiceCatalog:
             self._resources = self._application_resources | resources.keys()
 
     async def _invoke_export(
-        self, kind: ServiceKind, name: str, params: JsonObject | None
+        self,
+        kind: ServiceKind,
+        name: str,
+        params: JsonObject | None,
+        caller: ExtensionRegistrationIdentity | None,
     ) -> JsonObject:
         exported = self._exported_services[name]
-        exported.require_current()
         declaration = exported.declaration
+
+        def admit() -> str | None:
+            exported.require_current()
+            if self._exported_services.get(name) is not exported:
+                raise ExtensionServiceError("service_unavailable", "Extension service replaced")
+            if not declaration.with_caller:
+                return None
+            if caller is None:
+                raise ExtensionServiceError(
+                    "service_unavailable", "Service requires a registered Extension caller"
+                )
+            exported.require_caller(caller)
+            return caller.name
+
+        admit()
         if kind != declaration.kind:
             raise ExtensionServiceError(
                 "service_kind_mismatch", "Service invocation kind does not match"
@@ -423,15 +449,10 @@ class ExtensionServiceCatalog:
         if error is not None:
             raise _parameter_error(error)
 
-        def require_current() -> None:
-            exported.require_current()
-            if self._exported_services.get(name) is not exported:
-                raise ExtensionServiceError("service_unavailable", "Extension service replaced")
-
         try:
             with self._export_context():
                 result = await invoke_isolated_handler(
-                    guarded_handler(declaration.handler, require_current),
+                    guarded_handler(declaration.handler, admit),
                     arguments,
                     extension_name=exported.owner.name,
                     description=f"service {name}",

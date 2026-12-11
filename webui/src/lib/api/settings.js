@@ -136,12 +136,31 @@ export function resolveExtensionPageSession(
   page,
   groupId,
   participantId,
+  { interaction = false, generationId } = {},
 ) {
   return rpc('extensions.page_session', {
     name,
     page,
     group_id: groupId,
     participant_id: participantId,
+    ...(interaction ? { interaction: true } : {}),
+    ...(generationId ? { generation_id: generationId } : {}),
+  });
+}
+
+export function prepareExtensionPageSession(
+  name,
+  page,
+  target,
+  draftKey,
+  requestId,
+) {
+  return rpc('extensions.page_session_draft', {
+    name,
+    page,
+    target,
+    draft_key: draftKey,
+    request_id: requestId,
   });
 }
 

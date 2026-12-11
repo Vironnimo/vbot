@@ -1,122 +1,95 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { t } from '@vbot/extension-sdk/lib/i18n.js';
+  import { t, activeLocaleTag } from '@vbot/extension-sdk/lib/i18n.js';
+  import { formatDateTimeInApplicationZone } from '@vbot/extension-sdk/lib/dateTimePrefs.svelte.js';
   import Button from '@vbot/extension-sdk/ui/Button.svelte';
-  import ContextUsageRing from '@vbot/extension-sdk/ui/ContextUsageRing.svelte';
+  import Dropdown from '@vbot/extension-sdk/ui/Dropdown.svelte';
+  import SessionEmbed from '@vbot/extension-sdk/ui/SessionEmbed.svelte';
   import MarkdownContent from '@vbot/extension-sdk/ui/MarkdownContent.svelte';
-  import TextArea from '@vbot/extension-sdk/ui/TextArea.svelte';
   import { newRequestId, failureText } from './presentation.js';
 
-  let {
-    model,
-    projectId,
-    memberId = '',
-    memberName = '',
-    inactive = false,
-    onSent,
-  } = $props();
-
+  let { model, projectId, inactive = false, onSent } = $props();
   let chat = $state(null);
-  let usageSnapshot = $state(null);
-  let draft = $state('');
-  let error = $state('');
-  let sending = $state(false);
-  let loading = $state(true);
-  let loaded = $state(false);
+  let topicId = $state('');
   let fresh = $state(false);
+  let draftTarget = $state('');
+  let draftKey = $state('');
+  let historical = $state(false);
+  let error = $state('');
   let log = $state(null);
-  const inputId = $props.id();
   let request = 0;
-  let usageRequest = 0;
   let disposed = false;
-  let attempt = null;
   let historyPages = 1;
 
-  const name = $derived(
-    memberName || chat?.member_name || t('factory.chat.leader'),
+  const name = $derived(chat?.member_name || t('factory.chat.leader'));
+  const binding = $derived(
+    historical ? chat?.previous_session_binding : chat?.session_binding,
   );
-  const catalogContextWindow = $derived.by(() => {
-    const modelId = chat?.agent_model;
-    if (!modelId) return null;
-    const bare = modelId.includes(':')
-      ? modelId.replace(/^([^/:]+):[^/]+\//, '$1/')
-      : modelId;
-    const found = (model.catalog?.models ?? []).find(
-      (item) => item.id === modelId || item.id === bare,
-    );
-    return Number.isFinite(found?.context_window) ? found.context_window : null;
-  });
-  const contextUsage = $derived(usageSnapshot?.context_usage ?? null);
-  const contextWindow = $derived(
-    contextUsage?.context_window ?? catalogContextWindow,
+  const closed = $derived(chat?.topic?.state === 'closed');
+  const available = $derived(
+    !inactive && !closed && chat?.profile_available !== false,
   );
-  const scope = () => ({
-    project_id: projectId,
-    ...(memberId ? { member_id: memberId } : {}),
-    ...(chat?.topic?.id ? { topic_id: chat.topic.id } : {}),
-  });
-
-  async function refreshUsage(binding) {
-    if (
-      !binding?.group_id ||
-      !binding?.participant_id ||
-      !model.client.readHistory
-    ) {
-      usageSnapshot = null;
-      return;
-    }
-    const version = ++usageRequest;
-    try {
-      const history = await model.client.readHistory(
-        binding.group_id,
-        binding.participant_id,
-        { limit: 1 },
-      );
-      if (!disposed && version === usageRequest) {
-        usageSnapshot = history ?? null;
-      }
-    } catch {
-      if (!disposed && version === usageRequest) {
-        usageSnapshot = null;
-      }
-    }
-  }
-
-  async function show(value) {
-    const follow =
-      !chat?.posts?.length ||
-      !log ||
-      log.scrollHeight - log.clientHeight - log.scrollTop < 48;
-    chat = value;
-    void refreshUsage(value?.session_binding);
-    await tick();
-    if (follow && log) log.scrollTop = log.scrollHeight;
-  }
+  const topics = $derived(
+    (chat?.topics ?? []).map((topic) => ({
+      value: topic.id,
+      label: topic.title || topic.id,
+      secondaryLabel: topic.created_at
+        ? formatDateTimeInApplicationZone(topic.created_at, activeLocaleTag(), {
+            dateStyle: 'short',
+            timeStyle: 'medium',
+          })
+        : '',
+    })),
+  );
+  const showPosts = $derived(
+    chat?.historical && (historical || (!binding && !draftTarget)),
+  );
 
   async function refresh() {
-    if (sending) return;
     const version = ++request;
+    const args = {
+      project_id: projectId,
+      ...(fresh ? { new_topic: true } : topicId ? { topic_id: topicId } : {}),
+    };
     try {
-      const args = fresh ? { ...scope(), new_topic: true } : scope();
       const value = await model.call('conversation.get', args);
       for (let page = 1; page < historyPages && value?.before; page++) {
         const older = await model.call('conversation.get', {
-          ...args,
+          project_id: projectId,
           topic_id: value.topic.id,
           before: value.before,
         });
         value.posts = [...older.posts, ...value.posts];
         value.before = older.before;
       }
-      if (!disposed && version === request) {
-        error = '';
-        loaded = true;
-        await show(value);
+      if (disposed || version !== request) return;
+      error = '';
+      // The owner can publish a topic before Chat accepts the first input.
+      // Keep the draft and its retry identity until the host acknowledges it.
+      if (draftTarget) {
+        chat = {
+          ...chat,
+          ...(topicId && topicId === value.topic?.id
+            ? { topic: value.topic, posts: value.posts, before: value.before }
+            : {}),
+          failure: value.failure,
+          topics: value.topics,
+          profile_available: value.profile_available,
+        };
+        return;
       }
+      const follow =
+        !log || log.scrollHeight - log.clientHeight - log.scrollTop < 48;
+      chat = value;
+      topicId = value.topic?.id || '';
+      if (value.draft_target && !value.writable) {
+        draftTarget = value.draft_target;
+        draftKey ||= topicId || projectId;
+      }
+      await tick();
+      if (follow && log) log.scrollTop = log.scrollHeight;
     } catch (cause) {
       if (!disposed && version === request) error = failureText(cause);
-    } finally {
-      if (!disposed && version === request) loading = false;
     }
   }
 
@@ -126,9 +99,8 @@
       if (
         !change ||
         ['topics', 'factories', 'members', 'agents'].includes(change.resource)
-      ) {
+      )
         void refresh();
-      }
     });
     return () => {
       disposed = true;
@@ -136,88 +108,47 @@
     };
   });
 
-  async function send() {
-    const body = draft.trim();
-    if (
-      !body ||
-      sending ||
-      !loaded ||
-      loading ||
-      inactive ||
-      chat?.profile_available === false
-    )
-      return;
-    const args = {
-      ...scope(),
-      text: body,
-      ...(fresh || !chat?.topic ? { new_topic: true } : {}),
+  async function resolved({ topic_id, ...address }) {
+    if (disposed || !topic_id || !draftTarget) return;
+    fresh = false;
+    draftTarget = '';
+    draftKey = '';
+    topicId = topic_id;
+    chat = {
+      ...chat,
+      topic: { id: topicId },
+      writable: true,
+      session_binding: address,
     };
-    const signature = JSON.stringify(args);
-    if (attempt?.signature !== signature)
-      attempt = { signature, id: newRequestId() };
-    sending = true;
-    request++;
-    error = '';
-    try {
-      const value = await model.call('conversation.send', {
-        ...args,
-        request_id: attempt.id,
-      });
-      if (disposed) return;
-      fresh = false;
-      draft = '';
-      attempt = null;
-      await show(value);
-      await onSent?.();
-    } catch (cause) {
-      if (!disposed) error = failureText(cause);
-    } finally {
-      sending = false;
-    }
-    if (!disposed && !error) {
-      await refresh();
-      document.getElementById(inputId)?.focus();
-    }
+    await refresh();
+    if (!disposed && topicId === topic_id) await onSent?.();
   }
 
   async function stopDiscussion() {
-    if (!chat?.topic || sending) return;
+    const id = topicId;
+    if (!id) return;
     try {
       await model.call('conversation.stop', {
         project_id: projectId,
-        topic_id: chat.topic.id,
+        topic_id: id,
       });
-      await refresh();
+      if (!disposed && topicId === id) await refresh();
     } catch (cause) {
-      error = failureText(cause);
+      if (!disposed && topicId === id) error = failureText(cause);
     }
   }
 
-  function newSession() {
-    request++;
-    usageRequest++;
+  function selectTopic(id) {
+    if (id && id === topicId) return;
     chat = null;
-    usageSnapshot = null;
-    fresh = true;
-    loaded = false;
-    loading = true;
+    historical = false;
+    topicId = id;
+    fresh = !id;
+    draftTarget = '';
+    draftKey = fresh ? newRequestId() : '';
     historyPages = 1;
-    attempt = null;
     error = '';
     void refresh();
-    document.getElementById(inputId)?.focus();
-  }
-
-  function keydown(event) {
-    if (
-      event.key === 'Enter' &&
-      !event.shiftKey &&
-      !event.isComposing &&
-      event.keyCode !== 229
-    ) {
-      event.preventDefault();
-      void send();
-    }
   }
 </script>
 
@@ -225,22 +156,33 @@
   <header>
     <div class="chat-heading">
       <h2>{t('factory.chat.title', { name })}</h2>
-      {#if chat?.topic?.title}<span>{chat.topic.title}</span>{/if}
+      {#if topics.length > 1 || (topics.length && !topicId)}
+        <Dropdown
+          ariaLabel={t('factory.chat.history')}
+          panelMinWidth={320}
+          options={topicId
+            ? topics
+            : [{ value: '', label: t('factory.chat.new') }, ...topics]}
+          value={topicId}
+          onOpenChange={model.pickerOpen}
+          onValueChange={selectTopic}
+        />
+      {:else if chat?.topic?.title}<span>{chat.topic.title}</span>{/if}
     </div>
     <div class="actions">
-      <ContextUsageRing
-        {contextUsage}
-        {contextWindow}
-        sessionUsage={usageSnapshot?.session_usage ?? null}
-        runUsage={usageSnapshot?.run_usage ?? null}
-        showFigures
-      />
-      {#if chat?.topic?.state === 'open' && !inactive && (chat?.replying || chat.posts?.at(-1)?.author === 'user')}
+      {#if (chat?.historical || chat?.previous_session_binding) && (chat?.session_binding || draftTarget)}
+        <Button variant="tertiary" onClick={() => (historical = !historical)}
+          >{historical
+            ? t('factory.chat.title', { name })
+            : t('factory.chat.historical')}</Button
+        >
+      {/if}
+      {#if !historical && chat?.topic?.state === 'open' && !inactive && (chat?.replying || chat.posts?.at(-1)?.author === 'user')}
         <Button variant="danger" onClick={stopDiscussion}
           >{t('factory.chat.stop')}</Button
         >
       {/if}
-      {#if chat?.session}
+      {#if !binding && !chat?.session_binding && showPosts && chat?.session}
         <Button
           variant="tertiary"
           onClick={() => model.client.openSession(chat.session)}
@@ -248,52 +190,81 @@
         >
       {/if}
       {#if chat?.topic}
-        <Button
-          variant="tertiary"
-          disabled={sending || Boolean(draft.trim())}
-          onClick={newSession}>{t('factory.chat.new')}</Button
+        <Button variant="tertiary" onClick={() => selectTopic('')}
+          >{t('factory.chat.new')}</Button
         >
       {/if}
     </div>
   </header>
 
-  <div class="messages md-chat" role="log" bind:this={log}>
-    {#if chat?.before}
-      <Button
-        variant="tertiary"
-        onClick={() => {
-          historyPages++;
-          void refresh();
-        }}>{t('factory.chat.earlier')}</Button
-      >
-    {/if}
-    {#each chat?.posts || [] as post (post.id)}
-      <div class:user={post.author === 'user'} class="bubble">
-        {#if post.author_name && post.author !== 'member:' + chat.topic?.direct_member_id}
-          <small class="bubble-author">{post.author_name}</small>
+  {#if showPosts}
+    <div class="history">
+      <p role="status">{t('factory.chat.historical')}</p>
+      <div class="messages md-chat" role="log" bind:this={log}>
+        {#if chat?.before}
+          <Button
+            variant="tertiary"
+            onClick={() => {
+              historyPages++;
+              void refresh();
+            }}>{t('factory.chat.earlier')}</Button
+          >
         {/if}
-        {#if post.evidence}<strong class="bubble-outcome"
-            >{t('factory.chat.outcome')}</strong
-          >{/if}
-        {#if post.author === 'user'}
-          <p>{post.text}</p>
-        {:else}
-          <MarkdownContent class="msg-markdown" source={post.text} />
-        {/if}
-        {#if post.evidence}
-          <MarkdownContent
-            class="msg-markdown"
-            source={String(post.evidence)}
-          />
-        {/if}
+        {#each chat?.posts || [] as post (post.id)}
+          <div class:user={post.author === 'user'} class="bubble">
+            {#if post.author_name && post.author !== 'member:' + chat.topic?.direct_member_id}
+              <small class="bubble-author">{post.author_name}</small>
+            {/if}
+            {#if post.evidence}<strong class="bubble-outcome"
+                >{t('factory.chat.outcome')}</strong
+              >{/if}
+            {#if post.author === 'user'}
+              <p>{post.text}</p>
+            {:else}
+              <MarkdownContent class="msg-markdown" source={post.text} />
+            {/if}
+            {#if post.evidence}
+              <MarkdownContent
+                class="msg-markdown"
+                source={String(post.evidence)}
+              />
+            {/if}
+          </div>
+        {/each}
       </div>
-    {/each}
-  </div>
+    </div>
+  {/if}
+  {#if !historical && draftTarget && available}
+    <div class="native">
+      <SessionEmbed
+        client={model.client}
+        writable
+        {draftTarget}
+        {draftKey}
+        presentation="compact"
+        onResolved={resolved}
+      />
+    </div>
+  {:else if binding}
+    <div class="native">
+      <SessionEmbed
+        client={model.client}
+        groupId={binding.group_id}
+        participantId={binding.participant_id}
+        generationId={binding.generation_id}
+        writable={!historical && available && chat?.writable === true}
+        presentation="compact"
+      />
+    </div>
+  {/if}
 
-  {#if chat?.topic?.state === 'closed'}
+  {#if closed}
     <p role="status">{t('factory.chat.stopped')}</p>
-  {:else if chat?.replying}
+  {:else if !binding && chat?.replying}
     <p role="status">{t('factory.chat.replying', { name })}</p>
+  {/if}
+  {#if chat?.failure === 'delivery_uncertain'}
+    <p role="alert">{t('factory.chat.deliveryUncertain')}</p>
   {/if}
   {#if chat?.profile_available === false}
     <p role="status">{t('factory.chat.profileUnavailable')}</p>
@@ -304,40 +275,6 @@
       <Button variant="tertiary" onClick={refresh}>{t('common.retry')}</Button>
     </p>
   {/if}
-
-  <form
-    onsubmit={(event) => {
-      event.preventDefault();
-      void send();
-    }}
-  >
-    <TextArea
-      id={inputId}
-      class="factory-chat-input"
-      value={draft}
-      onInput={(value) => (draft = value)}
-      rows="2"
-      maxlength="20000"
-      onkeydown={keydown}
-      ariaLabel={t('factory.chat.message', { name })}
-      placeholder={t('factory.chat.message', { name })}
-      disabled={sending ||
-        inactive ||
-        chat?.profile_available === false ||
-        chat?.topic?.state === 'closed'}
-    />
-    <Button
-      variant="primary"
-      onClick={send}
-      disabled={!loaded ||
-        loading ||
-        sending ||
-        inactive ||
-        chat?.profile_available === false ||
-        !draft.trim() ||
-        chat?.topic?.state === 'closed'}>{t('factory.chat.send')}</Button
-    >
-  </form>
 </section>
 
 <style>
@@ -351,8 +288,7 @@
     display: flex;
     flex-direction: column;
   }
-  header,
-  form {
+  header {
     display: flex;
     align-items: center;
     gap: 12px;
@@ -425,14 +361,19 @@
     white-space: pre-wrap;
     margin: 0;
   }
-  form {
-    align-items: flex-end;
-    border-top: 1px solid var(--border);
-  }
-  form :global(.factory-chat-input) {
+  .native,
+  .history {
     flex: 1;
+    min-height: 0;
     min-width: 0;
-    max-height: 10rem;
+    overflow: auto;
+  }
+  .history {
+    display: flex;
+    flex-direction: column;
+  }
+  .chat-heading :global(.dropdown) {
+    max-width: min(20rem, 55vw);
   }
   p[role] {
     margin: 8px 16px;

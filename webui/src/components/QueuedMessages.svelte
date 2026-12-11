@@ -278,6 +278,11 @@
                   if (!message.steering) beginEdit(message);
                 }}>{message.content}</button
               >
+              {#if message.unavailable}
+                <p class="queued-messages__notice" role="status">
+                  {t('queue.waitingForOwner')}
+                </p>
+              {/if}
               <div
                 class="floating-card queued-messages__full"
                 use:floatingHoverCard={{ whenTruncated: true }}

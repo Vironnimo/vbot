@@ -540,6 +540,8 @@
     return chatNavigation.navigateToSession(
       qualifyAgentAddress(address.agent_id, address.project_id),
       address.session_id,
+      false,
+      address.generation_id,
     );
   }
   function expandSessionPopup(address) {

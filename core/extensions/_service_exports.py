@@ -92,22 +92,22 @@ def description_text(value: object) -> str:
 
 
 def guarded_handler(
-    handler: Callable[[dict[str, Any]], Any], require_current: Callable[[], None]
+    handler: Callable[..., Any], admit: Callable[[], str | None]
 ) -> Callable[[dict[str, Any]], Any]:
     """Recheck admission when a callback actually starts, after worker waits."""
+
+    def invoke(arguments: dict[str, Any]) -> Any:
+        caller = admit()
+        return handler(arguments) if caller is None else handler(arguments, caller)
+
     if inspect.iscoroutinefunction(handler):
 
         async def asynchronous(arguments: dict[str, Any]) -> Any:
-            require_current()
-            return await handler(arguments)
+            return await invoke(arguments)
 
         return asynchronous
 
     context = copy_context()
-
-    def invoke(arguments: dict[str, Any]) -> Any:
-        require_current()
-        return handler(arguments)
 
     def synchronous(arguments: dict[str, Any]) -> Any:
         return context.run(invoke, arguments)
@@ -121,6 +121,7 @@ class ExportedService:
     declaration: ServiceDeclaration
     resources: tuple[str, ...]
     require_current: Callable[[], None]
+    require_caller: Callable[[ExtensionRegistrationIdentity], None]
 
     @cached_property
     def validator(self) -> Draft202012Validator:

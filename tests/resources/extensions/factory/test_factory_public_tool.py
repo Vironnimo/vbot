@@ -331,6 +331,7 @@ async def test_job_crud_with_trigger_sync_and_trigger_run_lifecycle(
             "action": "create_job",
             "project_id": "project",
             "name": "Nightly Check",
+            "activate_leader": True,
             "prompt": "Run pytest",
             "triggers": [{"type": "schedule", "title": "Nightly", "schedule": "0 2 * * *"}],
         },
@@ -380,6 +381,7 @@ async def test_job_crud_with_trigger_sync_and_trigger_run_lifecycle(
     assert triggered["ok"] is True
     run = triggered["data"]["run"]
     assert run["origin"] == "public_tool"
+    assert run["activate_leader"] and updated["data"]["job"]["activate_leader"]
     assert run["member_id"] == specialist_id
     assert run["input_note"] == "Focus on tests/"
     assert len(scheduled_calls) == scheduled_before + 1

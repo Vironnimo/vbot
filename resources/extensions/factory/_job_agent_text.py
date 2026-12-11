@@ -21,6 +21,15 @@ TRIGGER_SCHEMA: Json = {
     "additionalProperties": False,
 }
 
+ACTIVATE_LEADER_SCHEMA = {
+    "type": "boolean",
+    "description": (
+        "When creating or editing a Job, request a Project Leader review after each successful "
+        "standalone Job Run. "
+        "Off by default. Assignment Jobs always report back to their Leader."
+    ),
+}
+
 JOB_STATUS_TOOL_NAME = "factory_job_status"
 LEADER_JOBS_TOOL_NAME = "factory_jobs"
 
@@ -41,10 +50,7 @@ _JOB_STATUS_PARAMETERS: Json = {
         },
         "summary": {
             "type": "string",
-            "description": (
-                "1-2 sentence plain-text summary of the outcome for the dashboard. "
-                "Omit to leave unchanged."
-            ),
+            "description": ("1-2 sentence plain-text summary of the outcome for the dashboard."),
         },
         "question": {
             "type": "string",
@@ -80,11 +86,13 @@ _LEADER_JOBS_PARAMETERS: Json = {
                 "runs",
                 "cancel",
                 "reply",
+                "result",
             ],
             "description": (
                 "update changes only the fields you send. trigger queues a Job Run. "
                 "runs lists recent job runs. cancel stops a queued/running/waiting run. "
-                "reply resumes a waiting or failed run."
+                "reply queues a response to a waiting or failed Job Run. "
+                "Use result to inspect a Job Run's answer. trigger and reply end your turn."
             ),
         },
         "job_id": {
@@ -136,6 +144,7 @@ _LEADER_JOBS_PARAMETERS: Json = {
                 "a disabled Job."
             ),
         },
+        "activate_leader": ACTIVATE_LEADER_SCHEMA,
         "input_note": {
             "type": "string",
             "description": (
@@ -150,7 +159,17 @@ _LEADER_JOBS_PARAMETERS: Json = {
         },
         "run_id": {
             "type": "string",
-            "description": "For cancel or reply: Job Run id returned by runs or trigger.",
+            "description": "For cancel, reply or result, use the Job Run id from runs or trigger.",
+        },
+        "attempt": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "For reply, copy the attempt number of the question or failure.",
+        },
+        "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "For result, pass next_offset to read the next part.",
         },
         "reply": {
             "type": "string",
@@ -196,6 +215,8 @@ def format_leader_jobs_context(jobs: list[Json]) -> str:
     lines = ["Factory jobs:"]
     for job in jobs:
         status = "" if job.get("enabled", True) else " [disabled]"
+        if job.get("activate_leader"):
+            status += " [Leader review]"
         assignee = str(job.get("agent_member_id") or "").strip() or "Leader (default)"
         trigger_summary = _summarize_triggers(list(job.get("triggers") or []))
         line = (
