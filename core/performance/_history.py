@@ -119,15 +119,18 @@ def append_window(
 def prune_history(directory: Path, *, today: date, retention_days: int, max_bytes: int) -> None:
     """Delete day files older than ``retention_days`` or beyond ``max_bytes`` in total.
 
-    The newest file is never deleted for size, so the current day always stays.
+    Reserve the current day's space first, even after a clock correction.
     """
     total = 0
-    for index, (day, path) in enumerate(_day_files(directory)):
+    files = _day_files(directory)
+    # Keep the remaining days in newest-first order.
+    files.sort(key=lambda item: item[0] != today)
+    for day, path in files:
         try:
             total += path.stat().st_size
         except OSError:
             continue
-        if (today - day).days < retention_days and (index == 0 or total <= max_bytes):
+        if day == today or ((today - day).days < retention_days and total <= max_bytes):
             continue
         try:
             path.unlink(missing_ok=True)
@@ -181,9 +184,13 @@ def _day_files(directory: Path) -> list[tuple[date, Path]]:
     files: list[tuple[date, Path]] = []
     for path in paths:
         try:
-            files.append((date.fromisoformat(path.name.removesuffix(_FILE_SUFFIX)), path))
+            day = date.fromisoformat(path.name.removesuffix(_FILE_SUFFIX))
         except ValueError:
             continue
+        # fromisoformat also accepts compact dates and ISO week dates that
+        # the History writer never creates. Leave those files alone.
+        if path.name == f"{day.isoformat()}{_FILE_SUFFIX}":
+            files.append((day, path))
     files.sort(reverse=True)
     return files
 

@@ -196,3 +196,11 @@ async def test_history_days_are_pruned_by_age_and_total_size(tmp_path: Path) -> 
     ]
     # The current day holds two lines; one more day fits in the limit.
     assert after_size == ["2026-09-14.jsonl", "2026-09-15.jsonl"]
+
+    # After the clock moves back across midnight, protect the day we just
+    # appended to, and never prune files outside the writer's naming scheme.
+    other = directory / "20260801.jsonl"
+    other.write_bytes(b"other data")
+    _append(directory, _window(datetime(2026, 9, 14, 23, tzinfo=UTC)), max_bytes=line_bytes)
+    assert sorted(path.name for path in directory.iterdir()) == ["2026-09-14.jsonl", other.name]
+    assert other.read_bytes() == b"other data"

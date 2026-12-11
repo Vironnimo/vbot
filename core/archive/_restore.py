@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from core.agents import Agent, AgentError, AgentNotFoundError, default_workspace_dir
 from core.archive._operations import (
     SESSION_SECRETS_PENDING,
+    cleanup_agent,
     cleanup_currents,
     cleanup_session_secrets,
     holds_agent_id_grants,
@@ -209,14 +210,21 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
             raise ArchiveNotRestorableError(
                 entry_id, (RestoreProblem(error.code, str(error)),)
             ) from error
-        if entry.kind in (ARCHIVE_KIND_AGENT, ARCHIVE_KIND_PROJECT):
-            restore_plan["follow_up_versions"] = _association_versions(
-                services, entry, before_move=True
-            )
-        ledger.begin_restore(entry.entry_id, restore_plan)
+        entry = ledger.begin_restore(entry.entry_id, restore_plan)
         try:
-            if entry.cleanup_pending and entry.kind != ARCHIVE_KIND_AGENT:
-                cleanup_currents(services, entry)
+            if entry.cleanup_pending:
+                if entry.kind == ARCHIVE_KIND_AGENT:
+                    cleanup_agent(services, entry)
+                    entry = _require_entry(services, entry_id)
+                else:
+                    cleanup_currents(services, entry)
+            if entry.kind in (ARCHIVE_KIND_AGENT, ARCHIVE_KIND_PROJECT):
+                # Cleanup can record grants and repair their holders' or rooted
+                # Agents' current pointers. Capture revisions after those writes.
+                restore_plan["follow_up_versions"] = _association_versions(
+                    services, entry, before_move=True
+                )
+                ledger.update_facts(entry.entry_key, {"restore_plan": restore_plan})
             addresses = _move_and_commit(services, plan, target, renamed)
         except ArchiveAddressTakenError as error:
             _abort(services, plan)
@@ -531,21 +539,40 @@ def _settle_agent(services: ArchiveServices, entry: ArchiveEntry) -> str:
                 is_dir_strict(payload),
             )
         )
-    if not any(live_present for _tree, _id, _live, _payload, live_present, _present in states):
+    first_live = next((live for _, _, live, _, present, _ in states if present), None)
+    if first_live is None:
         returned = _return_moved_workspace(services, entry)
         ledger.abort_restore(entry.entry_key, returned_workspace=returned)
         return "rolled_back"
     problem: str | None = None
-    problem_path = str(services.data_dir / "agents" / target)
-    for tree, member_id, live, _payload, live_present, payload_present in states:
+    problem_path = str(first_live)
+    for tree, member_id, live, payload, live_present, payload_present in states:
         if live_present == payload_present:
             problem = f"Agent {member_id} has both a live tree and payload, or neither"
         elif tree.role == ARCHIVE_TREE_PRIVATE_AGENT and member_id not in members:
             problem = f"Agent {member_id} has no recorded restore plan"
         elif not live_present and services.agents.restore_target_problem(member_id) is not None:
             problem = f"Agent {member_id} cannot return to its recorded location"
+        elif len(states) > 1:
+            # Prove the whole group before moving or rewriting any one tree.
+            # The store rechecks each live document when it performs the rewrite.
+            member_plan = plan if tree.role == ARCHIVE_TREE_AGENT else members[member_id]
+            source_id = entry.subject_id if tree.role == ARCHIVE_TREE_AGENT else member_id
+            inspected = services.agents.inspect_archived(live if live_present else payload)
+            agent = inspected.agent
+            if agent is None:
+                problem = f"Agent {member_id}: {inspected.problem}"
+            elif (
+                agent.id not in (source_id, member_id)
+                or not agent.creation_time_persisted
+                or agent.created_at != valid_creation_stamp(member_plan.get("source_created_at"))
+            ):
+                problem = (
+                    f"The restore target cannot be verified as the archived Agent: {member_id}"
+                )
         if problem is not None:
-            problem_path = str(live)
+            if live_present:
+                problem_path = str(live)
             break
     findings = _Findings()
     if problem is None:
@@ -557,10 +584,6 @@ def _settle_agent(services: ArchiveServices, entry: ArchiveEntry) -> str:
             for tree, member_id, live, payload, live_present, _present in states:
                 problem_path = str(live)
                 if not live_present:
-                    # Validate before moving a payload into a contract location.
-                    inspected = services.agents.inspect_archived(payload)
-                    if inspected.problem is not None:
-                        raise AgentError(f"Agent {member_id}: {inspected.problem}")
                     move_tree(payload, live)
                 member_plan = plan if tree.role == ARCHIVE_TREE_AGENT else members[member_id]
                 services.agents.complete_restore_files(

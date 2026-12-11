@@ -371,7 +371,9 @@ export function createCalendarController({ state }) {
   }
 
   async function load({ silent = false } = {}) {
-    if (!silent) {
+    // A failed navigation leaves the last successful window behind the
+    // error. A refresh must not reveal it under the new period's heading.
+    if (!silent || state.loadError) {
       state.loading = true;
     }
     state.loadError = '';

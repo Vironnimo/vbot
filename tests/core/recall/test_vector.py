@@ -464,8 +464,9 @@ async def test_query_cannot_replace_space_pinned_while_embedding(
         await asyncio.gather(search, return_exceptions=True)
 
 
-async def test_embedding_outage_keeps_vectors_and_keyword_continuations(
-    sessions, vector_backend, monkeypatch
+@pytest.mark.parametrize("failure", ["offline", "unsupported-dimension"])
+async def test_embedding_failure_keeps_vectors_and_keyword_continuations(
+    sessions, vector_backend, monkeypatch, failure
 ):
     sessions.create("coder", session_id="carrots").append(
         ChatMessage.user("I bought some carrots", timestamp=timestamp(1))
@@ -474,16 +475,21 @@ async def test_embedding_outage_keeps_vectors_and_keyword_continuations(
     backend = vector_backend(embeddings=embeddings)
     await embed_documents(backend.index, sessions, embeddings)
     header = await backend.index.read_header()
-    embed = embeddings.embed
 
     async def fail(*args, **kwargs):
         raise EmbeddingError("offline")
 
-    monkeypatch.setattr(embeddings, "embed", fail)
-    first = await backend.search_page(request("carrot", limit=1))
-    assert first.hits and first.degraded
-    assert await backend.index.read_header() == header
-    monkeypatch.setattr(embeddings, "embed", embed)
+    with monkeypatch.context() as patch:
+        if failure == "offline":
+            patch.setattr(embeddings, "embed", fail)
+            mixed = await backend.search_page(request("a\0b carrot", match_mode="any_term"))
+            assert [hit.session_id for hit in mixed.hits] == ["carrots"]
+        else:
+            patch.setattr(embeddings, "dimension", 8193)
+        first = await backend.search_page(request("carrot", limit=1))
+        assert first.hits and first.degraded
+        assert await backend.index.read_header() == header
+        assert (await backend.index.counts()).indexed == 1
     continued = await backend.search_page(
         request("carrot", offset=1, limit=1, snapshot_id=first.snapshot_id)
     )

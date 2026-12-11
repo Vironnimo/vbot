@@ -108,6 +108,7 @@ def test_tracks_map_to_named_processes_and_lanes_to_named_threads() -> None:
 def test_spans_starting_before_the_recording_or_after_close_are_dropped() -> None:
     recording = _recording(started_perf=100.0)
     recording.add_span("rpc", 99.9, 100.1, name="early", category="rpc", args=None)
+    assert recording.open_span("rpc", 99.9) is None
     live = recording.open_span("rpc", 100.2)
     assert live is not None
     assert recording.close(100.5, "requested")

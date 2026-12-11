@@ -788,25 +788,31 @@ async def test_batch_whose_every_text_fails_alone(
         assert status.next_attempt_at == _at(30)
 
 
-@pytest.mark.parametrize("all_zero", [False, True])
-async def test_zero_document_vectors_leave_valid_passages_searchable(
-    index: PassageIndex, sessions: ChatSessionManager, all_zero: bool
+@pytest.mark.parametrize("failure", ["one-zero", "all-zero", "unsupported-dimension"])
+async def test_unusable_document_vectors_leave_valid_passages_searchable(
+    index: PassageIndex, sessions: ChatSessionManager, failure: str
 ) -> None:
-    class Zeros(_Embeddings):
+    class InvalidEmbeddings(_Embeddings):
         @override
         def vector_for(self, text: str) -> list[float]:
-            return (
-                [0.0] * self.dimension if all_zero or text == "empty" else super().vector_for(text)
-            )
+            if failure == "all-zero" or (failure == "one-zero" and text == "empty"):
+                return [0.0] * self.dimension
+            return super().vector_for(text)
 
     _conversation(sessions, "one", "fruit", 1)
     _conversation(sessions, "two", "empty", 2)
-    indexer = _indexer(index, sessions, Zeros())
+    embeddings = InvalidEmbeddings()
+    if failure == "unsupported-dimension":
+        embeddings.dimension = 8193
+    indexer = _indexer(index, sessions, embeddings)
     await indexer.run_pass()
     status = await indexer.status()
-    if all_zero:
+    if failure != "one-zero":
         assert (status.state, status.waiting, status.skipped) == ("error", 2, 0)
         assert status.last_error is not None and status.last_error.code == "embedding_failed"
+        assert len(embeddings.embed_calls) == 1
+        indexer.waiting_found()
+        assert (await indexer.status()).next_attempt_at == _at(30)
     else:
         assert (status.state, status.indexed, status.waiting, status.skipped) == ("idle", 1, 0, 1)
 

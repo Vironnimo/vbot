@@ -171,7 +171,13 @@ def _collapse_reasoning_delta_texts(
             continue
         collapsed = _collapse_reasoning_newline_runs(str(delta.get("text", "")), state)
         if collapsed:
-            result.append({"type": "reasoning_delta", "text": collapsed})
+            # Keep timing and Tool-dispatch flags. This projection stays
+            # flat because dropping a whole noise-only summary leaves a gap
+            # in the original sequence of section indices.
+            normalized = {**delta, "text": collapsed}
+            normalized.pop("summary_index", None)
+            normalized.pop("summary_text", None)
+            result.append(normalized)
     return result
 
 

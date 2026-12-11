@@ -269,6 +269,25 @@ async def test_a_partly_restored_private_group_finishes_forward(
     os.replace(source, live)
     (live / "workspace" / "after-crash.txt").write_text("keep", encoding="utf-8")
 
+    # A different worker identity must stop recovery before either tree
+    # changes, whether the worker is live or still in the payload.
+    remaining = world.payload(
+        archived.entry_id, "private/worker" if first_live == "owner" else "agent"
+    )
+    worker_config = (remaining if first_live == "owner" else live) / "agent.json"
+    original = worker_config.read_bytes()
+    worker_config.write_text(
+        json.dumps({**json.loads(original), "created_at": "2000-01-01T00:00:00.000000Z"}),
+        encoding="utf-8",
+    )
+    live_config = (live / "agent.json").read_bytes()
+    world.service.recover()
+    assert world.entry(archived.entry_id).state == "restoring"
+    assert (live / "agent.json").read_bytes() == live_config
+    assert remaining.is_dir()
+    assert not world.sessions.exists(SessionAddress(None, "worker", worker.current_session_id))
+    worker_config.write_bytes(original)
+
     world.service.recover()
     world.service.recover()
 
@@ -873,33 +892,59 @@ async def test_failed_current_repair_keeps_committed_archive_pending_until_recov
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["restore", "purge"])
+@pytest.mark.parametrize(
+    "kind,action",
+    [("session", "restore"), ("session", "purge"), ("agent", "restore"), ("project", "restore")],
+)
 async def test_pending_current_repair_finishes_before_entry_is_removed(
-    world: ArchiveWorld, monkeypatch: pytest.MonkeyPatch, action: str
+    world: ArchiveWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, action: str
 ) -> None:
+    from core.runs import RunKind
+
     owner = agent_with_session(world, "coder")
-    removed = SessionAddress(None, owner.id, owner.current_session_id)
+    source = SessionAddress(None, owner.id, owner.current_session_id)
     world.sessions.create(owner.id, session_id="landing")
     monkeypatch.setattr(world.agents, "reset_current_after_session_removed", _fail)
-    outcome = await world.service.archive_session(removed)
-    assert world.entry(outcome.entry_id).cleanup_pending
+    if kind == "session":
+        entry_id = (await world.service.archive_session(source)).entry_id
+    else:
+        removed = (await world.sessions.fork(source, run_kind=RunKind.MEMORY_REFLECTION)).address
+        if kind == "agent":
+            world.agents.create("original")
+            world.agents.update(owner.id, tools={"subagent": {"allowed_agents": ["original"]}})
+            target = SessionAddress(None, "original", source.session_id)
+        else:
+            world.projects.create("original", "Original", tmp_path / "repo")
+            world.agents.update(owner.id, root_project_id="original")
+            target = SessionAddress("original", "worker", source.session_id)
+        world.agents.update(owner.id, current_session_id=removed.session_id)
+        await world.sessions.move(source, target)
+        archive = world.service.archive_agent if kind == "agent" else world.service.archive_project
+        entry_id = (await archive("original")).entry_id
+    assert world.entry(entry_id).cleanup_pending
     if action == "restore":
         with pytest.raises(OSError):
-            await world.service.restore(outcome.entry_id)
-        assert world.entry(outcome.entry_id).state == "archived"
+            await world.service.restore(entry_id)
+        assert world.entry(entry_id).state == "archived"
     else:
-        result = await world.service.purge([outcome.entry_id])
+        result = await world.service.purge([entry_id])
         assert result.pending
-    assert world.entry(outcome.entry_id).cleanup_pending
+    assert world.entry(entry_id).cleanup_pending
     monkeypatch.undo()
 
     if action == "restore":
-        await world.service.restore(outcome.entry_id)
+        await world.service.restore(entry_id, target_id="restored" if kind != "session" else None)
+        if kind == "agent":
+            assert world.agents.get_raw(owner.id).tools["subagent"]["allowed_agents"] == [
+                "restored"
+            ]
+        elif kind == "project":
+            assert world.agents.get_raw(owner.id).root_project_id == "restored"
     else:
-        result = await world.service.purge([outcome.entry_id])
+        result = await world.service.purge([entry_id])
         assert result.purged
     assert world.agents.get_raw(owner.id).current_session_id == "landing"
-    assert world.sessions.archive_ledger.entry(outcome.entry_id) is None
+    assert world.sessions.archive_ledger.entry(entry_id) is None
 
 
 @pytest.mark.asyncio

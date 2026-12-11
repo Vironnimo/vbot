@@ -340,9 +340,10 @@ describe('CalendarView', () => {
     it('does not claim an empty incomplete agenda is free, or carry its warning into another period', async () => {
       serveWindow(calendarWindow({ incomplete: true }));
       const navigation = createStandaloneNavigation(['agenda', '2026-09-23']);
+      const props = reactiveProps({ navigation, calendarRefreshToken: 0 });
       mountedComponent = mount(CalendarView, {
         target: document.body,
-        props: { navigation },
+        props,
       });
       await waitForCondition(() => document.querySelector('.calendar-agenda'));
       document.querySelector('.calendar-chip--cron').click();
@@ -366,8 +367,22 @@ describe('CalendarView', () => {
       expect(document.querySelector('.calendar-preview-notice')).toBeNull();
       expect(document.querySelector('.calendar-loading')).not.toBeNull();
       expect(document.querySelector('.calendar-agenda')).toBeNull();
-      next.resolve(calendarWindow());
+      expect(document.querySelector('.calendar-chip-count')).toBeNull();
+      next.reject(new Error('Window unavailable'));
+      await waitForCondition(() => document.querySelector('.banner--error'));
+
+      // An invalidation retries the failed navigation silently. Only the new
+      // period's response can replace the error with entries and counts.
+      serveWindow(calendarWindow());
+      props.calendarRefreshToken += 1;
+      flushSync();
+      expect(document.querySelector('.calendar-loading')).not.toBeNull();
+      expect(document.querySelector('.calendar-preview-notice')).toBeNull();
+      expect(document.querySelector('.calendar-columns')).toBeNull();
       await waitForCondition(() => document.querySelector('.calendar-columns'));
+      expect(document.querySelector('.calendar-chip-count').textContent).toBe(
+        '0',
+      );
       expect(document.querySelector('.calendar-preview-notice')).toBeNull();
     });
 

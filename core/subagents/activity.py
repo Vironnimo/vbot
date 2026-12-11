@@ -416,19 +416,26 @@ class SubAgentActivity:
             self._lease.finish()
             self._lease = None
 
+    def _record_gap(self) -> None:
+        self._write_failed = True
+        self._pending_gaps[self._path] = None
+        self._pending_gaps.move_to_end(self._path)
+        if len(self._pending_gaps) > _PENDING_GAP_LIMIT:
+            self._pending_gaps.popitem(last=False)
+
     def _append(self, text: str) -> None:
         """Append one chunk on the writer thread; the close flushes it."""
+        if self._lease is None:
+            # Opening in append mode could recreate a file that Storage refused.
+            self._record_gap()
+            return
         try:
             with self._path.open("a", encoding="utf-8", errors="replace", newline="") as handle:
                 if self._write_failed:
                     handle.write(_DROPPED_TEXT_NOTE)
                 handle.write(text)
         except OSError as error:
-            self._write_failed = True
-            self._pending_gaps[self._path] = None
-            self._pending_gaps.move_to_end(self._path)
-            if len(self._pending_gaps) > _PENDING_GAP_LIMIT:
-                self._pending_gaps.popitem(last=False)
+            self._record_gap()
             if not self._write_failure_logged:
                 self._write_failure_logged = True
                 _LOGGER.warning("Sub-agent activity write failed (path=%s): %s", self._path, error)

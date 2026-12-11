@@ -258,6 +258,11 @@ class VectorHeader:
         """Same configured space and policy; dimension aside."""
         return self._binding_fields() == other._binding_fields()
 
+    @property
+    def supported_dimension(self) -> bool:
+        """Whether sqlite-vec accepts this dimension for a vec0 column."""
+        return 1 <= self.dimension <= 8192
+
     def _binding_fields(self) -> tuple[str, str, str, str]:
         return self.provider_id, self.model_id, self.space_fingerprint, self.index_policy
 
@@ -292,6 +297,7 @@ class LiteralQuery:
 
     parts: tuple[tuple[str, str], ...]
     ranking: str
+    scan_nul: bool = False
 
 
 @dataclass(frozen=True)
@@ -889,11 +895,19 @@ class PassageIndex(PassageCatalog):
 def literal_query(request: RecallSearchRequest) -> LiteralQuery | None:
     """Select the word and substring index expressions required by the query."""
     literal = LiteralSearchQuery(request.query, request.match_mode)
+    # FTS5 terminates MATCH expressions at a NUL, even inside a quoted term.
+    # Only any_term can also match Passages without a NUL via the other terms.
+    scan_nul = "\0" in request.query
+    if scan_nul:
+        terms = [term for term in literal.values if "\0" not in term]
+        if request.match_mode != "any_term" or not terms:
+            return LiteralQuery((), "substring_scan_newest", scan_nul=True)
+        literal = LiteralSearchQuery(" ".join(terms), request.match_mode)
     parts = literal.index_expressions(_TOKEN_TABLE, _TRIGRAM_TABLE)
     if not parts:
         return None
     ranking = TRIGRAM_RANKING if parts[0][0] == _TRIGRAM_TABLE else _TOKEN_RANKING
-    return LiteralQuery(parts, ranking)
+    return LiteralQuery(parts, ranking, scan_nul=scan_nul)
 
 
 def _matching_passages(
@@ -917,15 +931,24 @@ def _matching_passages(
     bounds, bound_parameters = time_bounds("p", request.since, request.until)
     selects = []
     parameters: list[Any] = []
+    scope = [f"p.passage_ref IN ({VIEWED_BY_SESSIONS})", *bounds]
+    if query.scan_nul:
+        # Filter before materializing the ranked set. The shared source check
+        # below still verifies the complete query, including the NUL itself.
+        selects.append(
+            "SELECT p.passage_ref, 0.0 AS score FROM passages AS p "
+            f"WHERE {' AND '.join(scope)} AND instr(p.text, char(0)) > 0"
+        )
+        parameters.extend((refs_parameter(refs), *bound_parameters))
     for table, expression in query.parts:
-        conditions = [f"{table} MATCH ?", f"p.passage_ref IN ({VIEWED_BY_SESSIONS})", *bounds]
+        conditions = [f"{table} MATCH ?", *scope]
         selects.append(
             f"SELECT p.passage_ref, bm25({table}) AS score FROM {table} "
             f"JOIN passages AS p ON p.passage_ref = {table}.rowid WHERE {' AND '.join(conditions)}"
         )
         parameters.extend((expression, refs_parameter(refs), *bound_parameters))
     ranking = "SELECT passage_ref, score AS rank FROM arms"
-    if len(query.parts) > 1:
+    if len(selects) > 1:
         ranking = "SELECT passage_ref, SUM(score) AS rank FROM arms GROUP BY passage_ref"
         if request.match_mode != "any_term":
             ranking += " HAVING count(*) = 2"
@@ -1022,8 +1045,9 @@ def _drop_vectors(connection: sqlite3.Connection) -> None:
 
 
 def _use_space(connection: sqlite3.Connection, header: VectorHeader) -> bool:
-    if header.dimension <= 0:
-        raise PassageIndexError(f"refusing to pin non-positive dimension: {header.dimension}")
+    # A vec0 constructor rejection would be mistaken for index damage.
+    if not header.supported_dimension:
+        raise PassageIndexError(f"unsupported embedding dimension: {header.dimension}")
     if _read_header(connection) == header:
         return False
     _drop_vectors(connection)

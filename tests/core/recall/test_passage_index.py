@@ -433,8 +433,9 @@ async def test_index_refuses_invalid_spaces_and_vectors_of_a_space_it_left(
     tmp_path: Path,
 ) -> None:
     index = PassageIndex(tmp_path)
-    with pytest.raises(PassageIndexError):
-        await index.use_space(VectorHeader(provider_id="p", model_id="m", dimension=0))
+    for dimension in (0, 8193):
+        with pytest.raises(PassageIndexError):
+            await index.use_space(replace(HEADER, dimension=dimension))
     await index.use_space(HEADER)
     await _apply(index, _change("one", [_passage("alpha")]))
     other = VectorHeader(provider_id="p", model_id="m2", dimension=3)
@@ -971,6 +972,8 @@ async def test_literal_search_returns_multiple_source_faithful_passages(
         ("AI migration", "any_term", {"short", "substring", "unicode"}),
         ('"hello"', "all_terms", {"quoted"}),
         ("ai", "all_terms", {"short", "unicode"}),
+        ("abc\0def", "all_terms", {"nul"}),
+        ("abc\0def gamma AI", "any_term", {"nul", "term", "short", "unicode"}),
     ],
     ids=[
         "phrase",
@@ -985,6 +988,8 @@ async def test_literal_search_returns_multiple_source_faithful_passages(
         "mixed-any",
         "quoted-term",
         "short-token",
+        "embedded-nul",
+        "embedded-nul-and-both-indexes",
     ],
 )
 async def test_literal_search_honours_the_match_mode(
@@ -1003,6 +1008,7 @@ async def test_literal_search_honours_the_match_mode(
         ("quoted", 'Say "hello" now'),
         ("short", "AI migrations first"),
         ("substring", "said premigrations"),
+        ("nul", "abc\0def text"),
     ):
         sessions.create("coder", session_id=session_id).append(
             ChatMessage.user(text, timestamp=timestamp(1))

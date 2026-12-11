@@ -815,8 +815,8 @@ class SemanticIndexer:
                 vectors[text_hash] = vector
             else:
                 outcome.rejected[text_hash] = "embedding_failed"
-        if not vectors:
-            # An entirely unusable response may reflect a broken Model.
+        if not vectors or not resolved.supported_dimension:
+            # An unusable response may reflect a broken or incompatible Model.
             # Leave these texts queued so the next attempt can recover.
             raise _HaltError(_Classified("configuration", IndexFailure.of("embedding_failed")))
         async with self._rebuild_lock:

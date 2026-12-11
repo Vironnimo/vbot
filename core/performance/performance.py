@@ -118,21 +118,23 @@ class _Sink:
             self.dropped = 0
             self.drop_warned = False
 
-    def observe(self, metric: str, ms: float) -> None:
+    def observe(self, metric: str, ms: float) -> bool:
         if not self.metrics.observe(metric, ms):
             self.drop()
-            return
+            return False
         recording = self.recording
         if recording is not None:
             recording.observe(metric, ms)
+        return True
 
-    def count(self, name: str, amount: int) -> None:
+    def count(self, name: str, amount: int) -> bool:
         if not self.metrics.add(name, amount):
             self.drop()
-            return
+            return False
         recording = self.recording
         if recording is not None:
             recording.count(name, amount)
+        return True
 
     def merge(self, metric: str, data: HistogramData) -> None:
         if not self.metrics.merge(metric, data):
@@ -200,8 +202,7 @@ class Measurement:
 
     def __exit__(self, *_exc_info: object) -> None:
         ended = perf_counter()
-        if self._keep:
-            _SINK.observe(self._metric, (ended - self._started) * 1000.0)
+        accepted = self._keep and _SINK.observe(self._metric, (ended - self._started) * 1000.0)
         span = self._span
         if span is not None:
             self._span = None
@@ -212,7 +213,7 @@ class Measurement:
                 name=self._name or self._metric,
                 category=_category(self._metric),
                 args=self._args,
-                keep=self._keep and _SINK.recording is span.recording,
+                keep=accepted and _SINK.recording is span.recording,
             )
 
     def annotate(self, **args: Any) -> None:
@@ -291,8 +292,7 @@ def count(
     With ``track`` and an active recording, the occurrence also becomes an
     instant event named ``metric``.
     """
-    _SINK.count(metric, amount)
-    if track is None:
+    if not _SINK.count(metric, amount) or track is None:
         return
     recording = _SINK.recording
     if recording is not None:
@@ -333,8 +333,7 @@ def record_span(
     """
     end = perf_counter() if ended is None else ended
     ms = (end - started) * 1000.0
-    _SINK.observe(metric, ms)
-    if track is None or ms < min_span_ms:
+    if not _SINK.observe(metric, ms) or track is None or ms < min_span_ms:
         return
     recording = _SINK.recording
     if recording is not None:
@@ -739,7 +738,8 @@ class PerformanceService:
         )
 
     def _record_lag(self, lag_ms: float, at: float) -> None:
-        _SINK.observe(EVENT_LOOP_LAG_METRIC, lag_ms)
+        if not _SINK.observe(EVENT_LOOP_LAG_METRIC, lag_ms):
+            return
         recording = _SINK.recording
         if recording is not None:
             recording.counter(EVENT_LOOP_LAG_METRIC, round(lag_ms, 3), RUNTIME_TRACK, at)

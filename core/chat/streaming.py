@@ -24,6 +24,7 @@ from core.chat._stream_repetition import StreamRepetitionGuard, before_repetitio
 from core.chat._tool_argument_preview import ToolArgumentPreview
 from core.chat.messages import USAGE_OUTPUT_TOKENS_ESTIMATED_FIELD
 from core.providers.adapter import (
+    TERMINAL_OUTCOME_TOOL_CALLS,
     TERMINAL_OUTCOME_UNKNOWN,
     TOOL_CALL_REJECTION_FIELD,
     ProviderAdapter,
@@ -572,6 +573,7 @@ class StreamingAccumulator:
         self._open_tool_slot: str | None = None
         # Calls already handed out, frozen per slot in the order they were taken.
         self._taken_tool_calls: OrderedDict[str, list[JsonObject]] = OrderedDict()
+        self._defer_tool_calls = False
         self._finish_reason: TerminalOutcome | None = None
         self._usage: JsonObject | None = None
         self._output_timer = output_timer or OutputTimer()
@@ -665,6 +667,11 @@ class StreamingAccumulator:
         always a prefix of the final Tool Calls and keep their final positions.
         A slot can expand into several calls (consecutive JSON argument values).
         """
+        if self._finish_reason is None:
+            if self._defer_tool_calls:
+                return []
+        elif self._finish_reason != TERMINAL_OUTCOME_TOOL_CALLS:
+            return []
         taken: list[JsonObject] = []
         for slot, fragments in self._tool_calls.items():
             if slot in self._taken_tool_calls:
@@ -681,6 +688,8 @@ class StreamingAccumulator:
     def add_delta(self, delta: JsonObject) -> list[StreamingVisibleDelta]:
         """Accept one normalized provider delta and return public deltas to emit."""
         delta_type = _require_delta_type(delta)
+        if delta.get("defer_tool_calls") is True:
+            self._defer_tool_calls = True
         match delta_type:
             case "content_delta":
                 visible_delta = self._add_content_delta(delta)
@@ -1133,7 +1142,11 @@ async def stream_model_response(
         shown_messages, shown_options = attempt()
         raw = await adapter.send(shown_messages, model_id=model_id, **shown_options)
         normalized = finalize_model_response(adapter.normalize_response(raw, model_id=model_id))
-        if on_tool_calls is not None and normalized.get("tool_calls"):
+        if (
+            on_tool_calls is not None
+            and normalized.get("tool_calls")
+            and terminal_outcome_from_response(normalized) == TERMINAL_OUTCOME_TOOL_CALLS
+        ):
             on_tool_calls(list(normalized["tool_calls"]))
         return normalized
 

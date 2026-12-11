@@ -56,7 +56,7 @@ from desktop.wakeword.server_client import (
 from desktop.wakeword.sharing import routing_changes, routing_status
 
 if TYPE_CHECKING:
-    from desktop.speech.capture import CaptureStatus
+    from desktop.speech.capture import CaptureStatus, CaptureSubscription
     from desktop.speech.ducking import AudioDucking
     from desktop.speech.microphone import MicrophoneService, MicrophoneSettings
     from desktop.wakeword.commands import (
@@ -715,6 +715,7 @@ class VoiceController:
     def _on_detection(self, generation: int, detection: Detection) -> None:
         live_mode: str | None = None
         recording: voice._Recording | None = None
+        subscription = None
         with self._lock:
             session = self._session
             if (
@@ -764,12 +765,25 @@ class VoiceController:
                     session_id=action.session_id,
                 )
                 self._recording = recording
+                # Bind the in-memory queue before a stop can arrive. Even the
+                # first stop must cut off new blocks without losing the history.
+                from desktop.wakeword.commands import SUBSCRIPTION_SECONDS
+
+                try:
+                    assert session.capture is not None
+                    subscription = session.capture.subscribe(
+                        max_seconds=SUBSCRIPTION_SECONDS,
+                        after_index=detection.pre_roll[-1].index if detection.pre_roll else None,
+                        until=recording.finish_requested,
+                    )
+                except Exception:
+                    logger.exception("Voice command subscription failed")
                 self._emit_recording_locked(voice.EVENT_RECORDING_STARTED, recording)
             self._commit_locked()
         if live_mode is not None:
             self._live_requests(live_mode, voice.LIVE_REQUEST_SOURCE, live_origin)
         elif recording is not None:
-            self._start_recording(generation, session, recording, detection)
+            self._start_recording(generation, session, recording, detection, subscription)
 
     def _start_recording(
         self,
@@ -777,31 +791,23 @@ class VoiceController:
         session: listener.ListenerSession,
         recording: voice._Recording,
         detection: Detection,
+        subscription: CaptureSubscription | None,
     ) -> None:
-        from desktop.wakeword.commands import (
-            OUTCOME_FAILED,
-            SUBSCRIPTION_SECONDS,
-            RecordingResult,
-        )
+        from desktop.wakeword.commands import OUTCOME_FAILED, RecordingResult
 
-        subscription = None
-        try:
-            assert session.capture is not None and session.recorder is not None
-            session.prepare_transcription()
-            after_index = detection.pre_roll[-1].index if detection.pre_roll else None
-            subscription = session.capture.subscribe(
-                max_seconds=SUBSCRIPTION_SECONDS, after_index=after_index
-            )
-            if session.recorder.start(
-                detection.pre_roll,
-                subscription,
-                lambda result: self._on_recording_done(generation, recording, result),
-                finish_requested=recording.finish_requested,
-            ):
-                return
-        except Exception:
-            logger.exception("Voice command recording could not start")
         if subscription is not None:
+            try:
+                assert session.recorder is not None
+                session.prepare_transcription()
+                if session.recorder.start(
+                    detection.pre_roll,
+                    subscription,
+                    lambda result: self._on_recording_done(generation, recording, result),
+                    finish_requested=recording.finish_requested,
+                ):
+                    return
+            except Exception:
+                logger.exception("Voice command recording could not start")
             subscription.close()
         self._on_recording_done(
             generation,
