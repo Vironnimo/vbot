@@ -137,6 +137,16 @@ _FINISHED_RUN = ChatMessage.run_summary(
             True,
         ),
         ("summary_tail", [_RETAINED_USER, checkpoint([_RETAINED_USER])], 0, False),
+        (
+            "summary_tail",
+            [
+                _TURN_USER,
+                assistant("a1", "visible turn"),
+                ChatMessage.assistant(model="test/model", content="", reasoning="thinking"),
+            ],
+            0,
+            True,
+        ),
         ("summary_tail", [_EMPTY_CHECKPOINT, _FINISHED_RUN, _TURN_USER], 0, False),
         ("summary_tail", [_EMPTY_CHECKPOINT, _LATE_NOTE, _TURN_USER], 0, False),
         (
@@ -188,6 +198,7 @@ _FINISHED_RUN = ChatMessage.run_summary(
     ids=[
         "summary-tail-advances-inside-a-retained-user-turn",
         "summary-tail-waits-with-only-the-prior-summary-in-head",
+        "summary-tail-skips-empty-assistant-omitted-from-request",
         "summary-tail-ignores-completed-run-metadata",
         "summary-tail-carries-undelivered-note",
         "continuation-cannot-reclaim-undelivered-note",
