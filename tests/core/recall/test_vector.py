@@ -480,6 +480,8 @@ async def test_embedding_outage_keeps_vectors_and_keyword_continuations(
         raise EmbeddingError("offline")
 
     monkeypatch.setattr(embeddings, "embed", fail)
+    mixed = await backend.search_page(request("a\0b carrot", match_mode="any_term"))
+    assert [hit.session_id for hit in mixed.hits] == ["carrots"]
     first = await backend.search_page(request("carrot", limit=1))
     assert first.hits and first.degraded
     assert await backend.index.read_header() == header

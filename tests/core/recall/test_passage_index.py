@@ -971,6 +971,8 @@ async def test_literal_search_returns_multiple_source_faithful_passages(
         ("AI migration", "any_term", {"short", "substring", "unicode"}),
         ('"hello"', "all_terms", {"quoted"}),
         ("ai", "all_terms", {"short", "unicode"}),
+        ("abc\0def", "all_terms", {"nul"}),
+        ("abc\0def gamma AI", "any_term", {"nul", "term", "short", "unicode"}),
     ],
     ids=[
         "phrase",
@@ -985,6 +987,8 @@ async def test_literal_search_returns_multiple_source_faithful_passages(
         "mixed-any",
         "quoted-term",
         "short-token",
+        "embedded-nul",
+        "embedded-nul-and-both-indexes",
     ],
 )
 async def test_literal_search_honours_the_match_mode(
@@ -1003,6 +1007,7 @@ async def test_literal_search_honours_the_match_mode(
         ("quoted", 'Say "hello" now'),
         ("short", "AI migrations first"),
         ("substring", "said premigrations"),
+        ("nul", "abc\0def text"),
     ):
         sessions.create("coder", session_id=session_id).append(
             ChatMessage.user(text, timestamp=timestamp(1))
