@@ -97,7 +97,7 @@ export function createChannelsSettings(context) {
 
   let channelBaseline = $state('');
   let mailboxGrantBasis = $state(null);
-  let telegramGrantsBasis = null;
+  let telegramGrantsBasis = $state(null);
   let telegramGrantsEdit = null;
   // Capture the basis at opt-in. A list refresh may update the saved
   // configuration while the unsaved grant is still in the form.
@@ -766,12 +766,12 @@ export function createChannelsSettings(context) {
         allowedChatIds.push(chatId);
       }
 
-      await updateChannel({
+      const saved = await updateChannel({
         id: channel.id,
         allowed_chat_ids: allowedChatIds,
       });
       const draftIds = channelFormValues.allowed_chat_ids;
-      rebaseChannelForm({ ...channel, allowed_chat_ids: allowedChatIds });
+      rebaseChannelForm(saved);
       // A list the user is still editing keeps their text and gains the chat.
       if (
         isEditingChannel(channel) &&
@@ -901,6 +901,9 @@ export function createChannelsSettings(context) {
     },
     get mailboxGrantAvailable() {
       return mailboxGrantBasis !== null;
+    },
+    get telegramGrantsBasis() {
+      return telegramGrantsBasis;
     },
     get channelActionChannelId() {
       return channelActionChannelId;

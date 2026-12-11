@@ -708,7 +708,7 @@ export function createSettingsRpcMock(options = {}) {
       status.enabled = channels[index].enabled;
       channelStatuses.set(params.id, status);
 
-      return { ok: true };
+      return deepClone(channels[index]);
     }
 
     if (method === 'channel.enable' || method === 'channel.disable') {
