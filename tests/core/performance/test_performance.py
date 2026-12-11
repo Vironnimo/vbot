@@ -131,12 +131,27 @@ async def test_new_metric_names_beyond_the_cap_are_dropped_with_one_warning(
 ) -> None:
     service = _service(tmp_path)
     with caplog.at_level(logging.WARNING, logger="vbot.performance"):
-        for index in range(MAX_METRIC_NAMES + 3):
+        for index in range(MAX_METRIC_NAMES):
             record_duration(f"test.name{index}", 1.0)
+            count(f"test.count{index}")
+        service.start_recording()
+        count("test.rejected_count", track="t")
+        record_span("test.rejected_span", time.perf_counter(), track="t")
+        with measure("test.rejected_block", track="t"):
+            pass
+        count("test.count0", track="t")
+        with measure("test.name0", track="t"):
+            pass
+        result = await service.stop_recording()
 
     snapshot = await service.snapshot()
 
     assert len(snapshot["metrics"]) == MAX_METRIC_NAMES
+    assert len(snapshot["counters"]) == MAX_METRIC_NAMES
+    assert [event["name"] for event in _trace_events(result) if event["ph"] != "M"] == [
+        "test.count0",
+        "test.name0",
+    ]
     # The snapshot's own worker-pool wait is one more new name beyond the cap.
     assert snapshot["gauges"][DROPPED_METRICS_GAUGE] >= 3
     assert caplog.text.count("metric name limit") == 1
