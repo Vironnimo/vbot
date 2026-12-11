@@ -449,7 +449,7 @@ def _send_target_from_session_metadata(
         return None
 
     if (
-        metadata.get("platform", platform) != platform
+        last_reply_target.get("platform", metadata.get("platform", platform)) != platform
         or last_reply_target.get("channel_id") != channel_id
     ):
         return None

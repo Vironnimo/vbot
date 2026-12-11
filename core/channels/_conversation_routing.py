@@ -375,7 +375,10 @@ class ChannelSessionRouting:
             # WebUI or another Channel's conversation) keeps what it is; only its
             # reply target follows this chat, for its later answers and Tools.
             def retarget(metadata: dict[str, Any]) -> None:
-                metadata["last_reply_target"] = last_reply_target
+                metadata["last_reply_target"] = {
+                    **last_reply_target,
+                    "platform": conversation.platform,
+                }
 
             self._chat_sessions.mutate_metadata(
                 address, retarget, expected_generation_id=route.generation_id
