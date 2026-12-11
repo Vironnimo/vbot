@@ -443,7 +443,6 @@ def settle_interrupted(services: ArchiveServices, entry: ArchiveEntry) -> str:
     payload_present = payload is not None and is_dir_strict(payload)
     live_present = exists_strict(live, follow_symlinks=False)
     if payload_present or not live_present:
-        _return_moved_workspace(services, entry)
         ledger.abort_restore(entry.entry_key)
         return "rolled_back"
     plan = entry.facts.get("restore_plan")
@@ -533,8 +532,8 @@ def _settle_agent(services: ArchiveServices, entry: ArchiveEntry) -> str:
             )
         )
     if not any(live_present for _tree, _id, _live, _payload, live_present, _present in states):
-        _return_moved_workspace(services, entry)
-        ledger.abort_restore(entry.entry_key)
+        returned = _return_moved_workspace(services, entry)
+        ledger.abort_restore(entry.entry_key, returned_workspace=returned)
         return "rolled_back"
     problem: str | None = None
     problem_path = str(services.data_dir / "agents" / target)
@@ -595,26 +594,26 @@ def _settle_agent(services: ArchiveServices, entry: ArchiveEntry) -> str:
     return "stuck"
 
 
-def _return_moved_workspace(services: ArchiveServices, entry: ArchiveEntry) -> None:
+def _return_moved_workspace(services: ArchiveServices, entry: ArchiveEntry) -> str | None:
     """Return a moved Workspace an interrupted restore placed inside the archive.
 
     A Workspace already back in its own folder outside the archive stays there:
-    the user may use that folder again, and a later restore attaches it in place.
+    the ledger must release its payload path so a later restore attaches it in place.
     """
     workspace_tree = _tree(entry, ARCHIVE_TREE_WORKSPACE)
     plan = entry.facts.get("restore_plan")
     destination = plan.get("workspace_destination") if isinstance(plan, Mapping) else None
     if workspace_tree is None or not isinstance(destination, str):
-        return
+        return None
     moved = stored_path(services, workspace_tree.path)
     placed = Path(destination)
-    archive_root = (services.data_dir / ARCHIVE_ROOT).resolve()
-    if (
-        not exists_strict(moved)
-        and is_dir_strict(placed)
-        and placed.resolve().is_relative_to(archive_root)
-    ):
+    if exists_strict(moved, follow_symlinks=False) or not is_dir_strict(placed):
+        return None
+    if placed.resolve().is_relative_to((services.data_dir / ARCHIVE_ROOT).resolve()):
         move_tree(placed, moved)
+    elif workspace_tree.source_path and placed == stored_path(services, workspace_tree.source_path):
+        return workspace_tree.path
+    return None
 
 
 # -- Check -------------------------------------------------------------------------
@@ -921,15 +920,10 @@ def _plan_workspace(
     """
     default = str(default_workspace_dir(services.data_dir, target).resolve())
     moved_tree = _tree(entry, ARCHIVE_TREE_WORKSPACE) if legacy_workspace else None
-    try:
-        moved_present = moved_tree is not None and is_dir_strict(
-            stored_path(services, moved_tree.path)
-        )
-    except OSError:
-        _payload_problem("payload_unavailable", findings)
-        return None, None
-    if moved_tree is not None and moved_present:
-        moved = stored_path(services, moved_tree.path)
+    if moved_tree is not None:
+        moved = _payload_source(services, entry, moved_tree, findings)
+        if moved is None:
+            return None, None
         folder = (
             None
             if moved_tree.source_path is None

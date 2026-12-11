@@ -1167,6 +1167,10 @@ async def test_a_moved_legacy_workspace_survives_a_failed_or_interrupted_restore
         # The user's own folder stays where it is; a copy inside the archive goes back.
         kept = folder if stop == "crash-in-its-folder" else moved
         assert (kept / "notes.md").is_file()
+        detail = await world.service.show(entry_id)
+        assert detail.files == "present"
+        assert detail.listing.restorable and detail.restore.possible
+        assert bool(detail.user_folders) == (stop != "crash-in-its-folder")
 
     await world.service.restore(entry_id)
 

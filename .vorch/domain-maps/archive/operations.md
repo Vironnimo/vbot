@@ -43,6 +43,8 @@ Private Agent records must match the entry's recorded member trees before their 
 
 ## Workspace handling
 
+When an entry records a moved Workspace, the archived folder is required even if a directory exists at the original path. Only recovery of a recorded return to that path can release it from the payload (see `archive/recovery.md`).
+
 An Identity Agent's Workspace outside its own directory `agents/<id>/` (also one elsewhere in the data directory) stays where it is (`facts.workspace.external`; the facts keep the stored form, data-dir relative inside the data directory, while `AgentArchiveOutcome.external_workspace` and `ArchiveEntryDetail.external_workspace` name its absolute path), is re-attached on restore, and is never deleted; when it is missing/not a directory (`external_workspace_missing`) or inaccessible (`external_workspace_unavailable`), restore is blocked without changing the archived association. Restore the folder or its access, then retry. A legacy archive's moved Workspace tree (role `workspace`) returns to its folder, or becomes the default Workspace when that folder is in use (warning `workspace_path_taken`; a blocker when both are in use).
 
 Limitation: Workspace files are never in a data snapshot. After a whole-snapshot restore an Agent can be live again with its snapshot `agent.json` while its tree content sits in a recovered payload; restoring that payload then needs another target id.

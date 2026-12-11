@@ -30,6 +30,7 @@ from core.sessions._archive_types import (
     ARCHIVE_STATE_PURGING,
     ARCHIVE_STATE_RESTORED,
     ARCHIVE_STATE_RESTORING,
+    ARCHIVE_TREE_WORKSPACE,
     ArchiveEntry,
     ArchiveEntryCursor,
     ArchiveEntryFilter,
@@ -754,7 +755,9 @@ def commit_restore(
     return tuple(target for _key, target in targets)
 
 
-def abort_restore(connection: sqlite3.Connection, entry_key: int) -> None:
+def abort_restore(
+    connection: sqlite3.Connection, entry_key: int, *, returned_workspace: str | None = None
+) -> None:
     """Return a ``restoring`` entry to ``archived``; its Sessions never left the archive."""
     row = connection.execute(
         "SELECT entry_id, facts_json FROM archive_entries WHERE entry_key = ? AND state = ?",
@@ -764,6 +767,16 @@ def abort_restore(connection: sqlite3.Connection, entry_key: int) -> None:
         return
     facts = _facts(row)
     facts.pop("restore_plan", None)
+    if returned_workspace is not None:
+        # Recovery left this Workspace live. No subsequent purge owns its old payload path.
+        connection.execute(
+            "DELETE FROM archive_entry_trees WHERE entry_key = ? AND role = ? AND path = ?",
+            (entry_key, ARCHIVE_TREE_WORKSPACE, returned_workspace),
+        )
+        if isinstance(workspace := facts.get("workspace"), dict):
+            workspace["moved"] = False
+        if isinstance(folders := facts.get("user_folders"), list):
+            facts["user_folders"] = [path for path in folders if path != returned_workspace]
     connection.execute(
         "UPDATE archive_entries SET state = ?, facts_json = ? WHERE entry_key = ?",
         (ARCHIVE_STATE_ARCHIVED, _facts_json(facts), entry_key),

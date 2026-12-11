@@ -19,6 +19,7 @@ from core.sessions import (
     ARCHIVE_TREE_AGENT,
     ARCHIVE_TREE_PRIVATE_AGENT,
     ARCHIVE_TREE_PROJECT,
+    ARCHIVE_TREE_WORKSPACE,
     ArchiveEntry,
     ArchiveEntryCursor,
     ArchiveEntryFilter,
@@ -167,9 +168,15 @@ def _not_restorable_reason(services: ArchiveServices, entry: ArchiveEntry) -> st
         if recorded != version:
             return "payload_invalid"
     role = _PAYLOAD_ROLES[entry.kind]
-    trees = [tree for tree in entry.trees if tree.role in (role, ARCHIVE_TREE_PRIVATE_AGENT)]
+    trees = [
+        tree
+        for tree in entry.trees
+        if tree.role in (role, ARCHIVE_TREE_PRIVATE_AGENT, ARCHIVE_TREE_WORKSPACE)
+    ]
     try:
-        if not trees or not all(is_dir_strict(stored_path(services, tree.path)) for tree in trees):
+        if not any(tree.role == role for tree in trees) or not all(
+            is_dir_strict(stored_path(services, tree.path)) for tree in trees
+        ):
             return "payload_missing"
     except OSError:
         return "payload_unavailable"

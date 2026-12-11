@@ -174,9 +174,12 @@ class SessionArchiveLedger:
             )
         )
 
-    def abort_restore(self, entry_key: int) -> None:
+    def abort_restore(self, entry_key: int, *, returned_workspace: str | None = None) -> None:
+        """Reopen an entry, releasing a Workspace already returned to its original location."""
         self._store._execute_write(
-            lambda connection: _store_archive.abort_restore(connection, entry_key)
+            lambda connection: _store_archive.abort_restore(
+                connection, entry_key, returned_workspace=returned_workspace
+            )
         )
 
     def finish_restore(self, entry_key: int) -> None:
