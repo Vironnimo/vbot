@@ -633,6 +633,11 @@ def test_selected_profile_reloads_inherited_rules_and_only_its_definition(
     assert set(reads) == expected_reads
     if source == "codex":
         assert reloaded.description == "Selected role"
+        # A missing file with a current role declaration is still a broken role.
+        path.unlink()
+        missing = read_profile(repo, sources, "reviewer", selected=selected)
+        assert missing is not None and missing.unavailable_reason
+        path.write_text(changed_source, encoding="utf-8")
         # Every explicit role file still validates the inherited configuration.
         independent.write_text("broken = [", encoding="utf-8")
         invalid = read_profile(repo, sources, "reviewer", selected=selected)
@@ -643,13 +648,19 @@ def test_selected_profile_reloads_inherited_rules_and_only_its_definition(
         assert read_profile(repo, sources, "reviewer", selected=selected) is None
 
 
-@pytest.mark.parametrize("source", ["claude", "opencode", "codex", "opencode-json", "claude-json"])
+@pytest.mark.parametrize(
+    "source", ["claude", "opencode", "codex", "codex-role", "opencode-json", "claude-json"]
+)
 @pytest.mark.parametrize("failure", ["malformed", "unreadable", "too_deep"])
 def test_a_selected_unavailable_profile_never_uses_a_shadowed_definition(
     agents, projects, repo, deny_access, monkeypatch, source, failure
 ):
-    ecosystem = source.removesuffix("-json")
-    if source == "codex":
+    ecosystem = source.removesuffix("-json").removesuffix("-role")
+    if source == "codex-role":
+        write(repo, ".codex/config.toml", '[agents.reviewer]\nconfig_file="role.toml"')
+        path = write(repo, ".codex/role.toml", 'model="openai/gpt-5.2"')
+        broken = "model = ["
+    elif source == "codex":
         path = write(
             repo, ".codex/agents/definition.toml", 'name="reviewer"\nmodel="openai/gpt-5.2"'
         )
@@ -699,7 +710,7 @@ def test_a_selected_unavailable_profile_never_uses_a_shadowed_definition(
                 return decode(document, *args, **kwargs)
 
             monkeypatch.setattr(json, "loads", bounded_decode)
-        elif source == "codex":
+        elif ecosystem == "codex":
             broken = f'name="reviewer"\nunknown={nested}'
         else:
             broken = f"---\nname: reviewer\nunknown: {nested}\n---\nBroken."
@@ -719,14 +730,20 @@ def test_a_selected_unavailable_profile_never_uses_a_shadowed_definition(
     assert type(error.value) is AgentResolutionError
 
 
-def test_a_codex_profile_with_a_non_text_sandbox_mode_keeps_its_finding(repo):
-    write(repo, ".codex/agents/reviewer.toml", 'sandbox_mode = ["read-only"]')
+@pytest.mark.parametrize(
+    "broken", ['name="reviewer"\nsandbox_mode = ["read-only"]', "name=123", 'name=""']
+)
+def test_a_codex_profile_with_invalid_metadata_keeps_its_finding(repo, broken):
+    path = write(repo, ".codex/agents/definition.toml", 'name="reviewer"')
+    write(repo, ".cursor/agents/reviewer.md", "---\nname: reviewer\n---\nShadowed.")
     write(repo, ".cursor/agents/healthy.md", "---\nmodel: openai/gpt-5.2\n---\nHealthy.")
     sources = [SourceSelection("codex.agents"), SourceSelection("cursor.agents")]
 
-    scanned = scan_project(repo, sources=sources)
+    previous = scan_project(repo, sources=sources)
+    path.write_text(broken, encoding="utf-8")
+    scanned = scan_project(repo, sources=sources, previous_team=previous.team)
     (reviewer,) = (member for member in scanned.team if member.agent_id == "reviewer")
-    assert {member.agent_id for member in scanned.team} == {"healthy", "reviewer"}
+    assert any(member.agent_id == "healthy" for member in scanned.team)
     assert reviewer.unavailable_reason is not None
     assert any(
         finding.type is FindingType.INVALID_SOURCE and finding.agent_id == "reviewer"

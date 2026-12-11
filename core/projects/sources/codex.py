@@ -26,8 +26,8 @@ class CodexAdapter:
         return self._scan(root)
 
     def read(self, root: Path, selected: AgentProfile) -> AgentProfile | None:
-        if not reading.is_file_strict(selected.source_path):
-            return None
+        # A missing file still named by a role is a broken definition. Only
+        # reading the shared configuration can distinguish it from a removal.
         return next(iter(self._scan(root, selected)), None)
 
     def _scan(self, root: Path, selected: AgentProfile | None = None) -> list[AgentProfile]:
@@ -51,7 +51,7 @@ class CodexAdapter:
         )
         definitions: list[tuple[Path, dict[str, Any]]] = []
         result: list[AgentProfile] = []
-        referenced: set[Path] = set()
+        role_paths: dict[str, Path | None] = {}
         inherited: dict[str, Any] = {}
         config_path = root / ".codex/config.toml"
         try:
@@ -80,26 +80,26 @@ class CodexAdapter:
                 roles = config.get("agents", {})
                 if not isinstance(roles, dict):
                     raise reading.SourceError("agents must be a table.")
-                for name, role in roles.items():
-                    if not isinstance(role, dict):
-                        continue  # Collection limits are not Agent definitions.
-                    raw_path = reading.string(role, "config_file")
-                    path = (
-                        reading.repository_reference(root, config_path, raw_path)
-                        if raw_path
-                        else config_path
-                    )
-                    fields = tomllib.loads(reading.read_text(path)) if raw_path else {}
+                # Keep every named role visible even if one of the files that
+                # all roles rely on fails to load. Scalar entries are limits.
+                role_paths = dict.fromkeys(
+                    name for name, role in roles.items() if isinstance(role, dict)
+                )
+                for name in role_paths:
+                    if raw_path := reading.string(roles[name], "config_file"):
+                        role_paths[name] = reading.repository_reference(root, config_path, raw_path)
+                for name, reference in role_paths.items():
+                    path = reference or config_path
+                    fields = tomllib.loads(reading.read_text(path)) if reference else {}
                     fields = {
                         **fields,
                         "name": name,
-                        "description": reading.string(role, "description"),
+                        "description": reading.string(roles[name], "description"),
                     }
                     if selected is None or (
                         path == selected.source_path and name == selected.display_name
                     ):
                         definitions.append((path, fields))
-                    referenced.add(path)
         except (OSError, ValueError, RecursionError) as error:
             if selected is not None:
                 return [
@@ -108,14 +108,21 @@ class CodexAdapter:
             result.append(
                 unavailable(self.source, config_path, "codex-config", error, name_unconfirmed=True)
             )
+            result.extend(
+                unavailable(self.source, reference or config_path, name, error)
+                for name, reference in role_paths.items()
+            )
+            referenced = set(role_paths.values())
             # A broken repository config cannot turn its files into unrestricted Agents.
             return [
                 *result,
                 *(
                     unavailable(self.source, path, path.stem, error, name_unconfirmed=True)
                     for path in paths
+                    if path not in referenced
                 ),
             ]
+        referenced = set(role_paths.values())
         for path in paths:
             if path.resolve() in referenced:
                 continue
@@ -153,13 +160,15 @@ class CodexAdapter:
                 )
                 result.append(agent)
             except (OSError, ValueError, RecursionError) as error:
-                name = fields.get("name") if selected is None else selected.display_name
+                profile_name = fields.get("name") if selected is None else selected.display_name
                 result.append(
                     unavailable(
                         self.source,
                         path,
-                        name if isinstance(name, str) else path.stem,
+                        profile_name if isinstance(profile_name, str) else path.stem,
                         error,
+                        name_unconfirmed="name" in fields
+                        and (not isinstance(profile_name, str) or not profile_name.strip()),
                     )
                 )
         return result
