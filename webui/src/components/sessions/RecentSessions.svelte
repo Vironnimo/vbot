@@ -16,7 +16,7 @@
   import { createRecentSessions } from './recent.svelte.js';
 
   let {
-    // Chat's first area as the menu needs it: `roster` ({address, name}, the
+    // The Chat area App follows supplies `roster` ({address, name}, the
     // Session list's All agents roster), `reloadToken`, `invalidations`,
     // `liveActivity`, `sessionActivity`, `shownSession` ({agentAddress,
     // sessionId} or null) and `newSessionDisabled`.

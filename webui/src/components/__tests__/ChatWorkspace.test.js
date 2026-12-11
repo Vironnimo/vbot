@@ -7,6 +7,7 @@ import {
   createChatRpcMock,
   createAgent,
   getSessionMock,
+  getSessionPermissionsMock,
   listSessionsMock,
   message,
   selectAgentFromPicker,
@@ -19,6 +20,7 @@ import {
 import {
   renameComposerAgent,
   resetComposerMemory,
+  setPendingAttachments,
 } from '../../lib/composerMemory.js';
 import { createRunEventFeed } from '../../lib/runEventFeed.svelte.js';
 import { isRunActive } from '../../lib/chatState.js';
@@ -426,7 +428,7 @@ describe('ChatWorkspace', () => {
     );
   });
 
-  it("continues the second area in the first when the first closes, as Chat's place", async () => {
+  it("keeps the surviving Session or draft as Chat's place when the first area closes", async () => {
     const agents = [
       createAgent(),
       createAgent({
@@ -446,6 +448,8 @@ describe('ChatWorkspace', () => {
     const props = reactiveProps({
       sharedSelectedAgentId: 'alpha',
       onSessionNavigation: vi.fn(() => true),
+      pendingSessionNavigation: null,
+      onMenuSessionsSource: vi.fn(),
     });
     harness.mount(
       {
@@ -457,6 +461,10 @@ describe('ChatWorkspace', () => {
           },
           onAgentSelected: (agentId) => (props.sharedSelectedAgentId = agentId),
           onSessionNavigation: props.onSessionNavigation,
+          get pendingSessionNavigation() {
+            return props.pendingSessionNavigation;
+          },
+          onMenuSessionsSource: props.onMenuSessionsSource,
         },
       },
       ChatWorkspace,
@@ -493,9 +501,61 @@ describe('ChatWorkspace', () => {
       expect.objectContaining({ agentId: 'alpha', sessionId: 'session-1' }),
       { replace: false },
     );
+
+    // A draft keeps its own area. App selection, Recent Sessions and
+    // Back/Forward follow the visible area until both are shown again.
+    const menuSource = () => props.onMenuSessionsSource.mock.lastCall[0];
+    const firstMenu = menuSource();
+    action(0, 'Split view');
+    action(1, 'New session');
+    await waitForCondition(
+      () =>
+        testChatStateRefs[1].agents.find((agent) => agent.id === 'beta')
+          .current_session_id === '',
+    );
+    action(0, 'Close area');
+    expect(props.sharedSelectedAgentId).toBe('beta');
+    expect(navigation).toHaveBeenLastCalledWith(
+      { agentId: 'beta', sessionId: '', subAgent: false },
+      { replace: true },
+    );
+    expect(menuSource()).not.toBe(firstMenu);
+    expect(menuSource().shownSession).toBeNull();
+    props.pendingSessionNavigation = {
+      agentId: 'beta',
+      sessionId: 'session-beta',
+      requestId: 1,
+    };
+    await waitForCondition(() => pane(1).textContent.includes('Beta sentinel'));
+    expect(pane(1).hidden).toBe(false);
+    expect(menuSource().shownSession).toEqual({
+      agentAddress: 'beta',
+      sessionId: 'session-beta',
+    });
+    action(1, 'Split view');
+    expect(props.sharedSelectedAgentId).toBe('alpha');
+    expect(menuSource()).toBe(firstMenu);
+    expect(pane(0).textContent).toContain('Hello');
+    expect(navigation).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentId: 'alpha', sessionId: 'session-1' }),
+      { replace: true },
+    );
   });
 
   it("keeps each area's draft of the same Agent apart and across navigation", async () => {
+    setPendingAttachments('alpha::~draft-1', [
+      {
+        attachment_id: 'right',
+        filename: 'right.txt',
+        media_type: 'text/plain',
+      },
+    ]);
+    getSessionPermissionsMock.mockResolvedValue({
+      profiles: [{ name: 'restricted', restricted: true }],
+      agent_profile: 'restricted',
+      restricted: true,
+      refuse_approvals_default: false,
+    });
     await start();
     action(1, 'Session list');
     button(pane(1), 'New session').click();
@@ -523,7 +583,38 @@ describe('ChatWorkspace', () => {
     button(pane(1), 'New session').click();
     await waitForCondition(() => rightInput.value === 'Right draft sentinel');
 
-    expect(leftInput.value).toBe('Left draft sentinel');
+    const approvals = (index) => {
+      pane(index)
+        .querySelector('[data-session-permissions]')
+        .dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      return document.querySelector(
+        '[data-session-permissions-card][data-floating-open="true"] .session-permissions-card__approvals [role="switch"]',
+      );
+    };
+    await waitForCondition(() =>
+      pane(1).querySelector('[data-session-permissions]'),
+    );
+    approvals(1).click();
+    flushSync();
+    action(0, 'Close area');
+    expect(pane(0).hidden).toBe(true);
+    expect(pane(1).hidden).toBe(false);
+    expect(pane(1).querySelector('.msg-input').value).toBe(
+      'Right draft sentinel',
+    );
+    expect(pane(1).textContent).toContain('right.txt');
+    expect(approvals(1).getAttribute('aria-checked')).toBe('true');
+
+    action(1, 'Split view');
+    expect(pane(0).hidden).toBe(false);
+    expect(pane(0).textContent).not.toContain('right.txt');
+    expect(approvals(0).getAttribute('aria-checked')).toBe('false');
+    expect(pane(0).querySelector('.msg-input').value).toBe(
+      'Left draft sentinel',
+    );
+    expect(pane(1).querySelector('.msg-input').value).toBe(
+      'Right draft sentinel',
+    );
     expect(
       rpcMock.mock.calls.filter(([method]) => method === 'chat.stream'),
     ).toEqual([]);
