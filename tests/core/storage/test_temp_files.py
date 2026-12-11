@@ -186,28 +186,54 @@ def test_retired_shell_logs_follow_the_enabled_commands_policy(
     assert retired.exists() is not commands_enabled
 
 
-@pytest.mark.parametrize("redirected", ["artifacts", "temp", "commands", "bash"])
-def test_sweep_never_follows_redirected_category_directories(
+@pytest.mark.parametrize("redirected", ["artifacts", "temp", "commands", "bash", "owner"])
+def test_leases_and_sweep_never_follow_redirected_directories(
     tmp_path: Path, redirected: str
 ) -> None:
-    data_dir = tmp_path / "data"
-    manager = TemporaryFileManager(data_dir)
+    manager = TemporaryFileManager(tmp_path / "data")
+    owner = artifact_owner(None, "main", "example") if redirected == "owner" else None
+    if redirected == "bash":
+        lease = manager.reopen(manager.root / "bash" / "old.log")
+    else:
+        lease = manager.create("commands", ".log", owner=owner)
+    link = next(path for path in lease.path.parents if path.name == (owner or redirected))
     outside = tmp_path / "outside"
-    outside.mkdir()
-    parts = ["artifacts", "temp", "bash" if redirected == "bash" else "commands"]
-    depth = parts.index(redirected)
-    link = data_dir.joinpath(*parts[: depth + 1])
-    category = outside.joinpath(*parts[depth + 1 :])
-    link.parent.mkdir(parents=True, exist_ok=True)
-    category.mkdir(parents=True, exist_ok=True)
-    operator_file = category / "unrelated.log"
+    link.rename(outside)
+    operator_file = outside / lease.path.relative_to(link)
     operator_file.write_text("must survive", encoding="utf-8")
     _age(operator_file, seconds=100 * 60 * 60)
+    modified = operator_file.stat().st_mtime_ns
     link_directory(link, outside)
 
-    manager.sweep()
+    lease.finish()
+    with pytest.raises(OSError):
+        manager.reopen(lease.path)
+    if redirected != "bash":
+        with pytest.raises(OSError):
+            manager.create("commands", ".log", owner=owner)
+    TemporaryFileManager(tmp_path / "data").sweep()
 
+    assert list(operator_file.parent.iterdir()) == [operator_file]
+    assert operator_file.stat().st_mtime_ns == modified
     assert operator_file.read_text(encoding="utf-8") == "must survive"
+
+
+def test_scoped_terminal_log_refuses_a_redirected_group(tmp_path: Path) -> None:
+    manager = TemporaryFileManager(tmp_path)
+    owner = artifact_owner(None, "main", "example")
+    scope = frozenset({"layer"})
+    first = manager.create_terminal_log(owner=owner, scope=scope)
+    first.finish()
+    group = first.path.parent
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    first.path.unlink()
+    group.rmdir()
+    link_directory(group, outside)
+
+    with pytest.raises(OSError):
+        manager.create_terminal_log(owner=owner, scope=scope)
+    assert not list(outside.iterdir())
 
 
 @pytest.mark.parametrize("overlaps", [False, True], ids=["single-lease", "overlapping-leases"])
@@ -322,6 +348,18 @@ def test_reopen_rejects_paths_outside_the_category_folders(tmp_path: Path) -> No
         with pytest.raises(ValueError):
             manager.reopen(path)
         assert not path.exists()
+
+    lease = manager.create("subagents", ".md")
+    lease.path.unlink()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _age(outside, seconds=60)
+    modified = outside.stat().st_mtime_ns
+    link_directory(lease.path, outside)
+    with pytest.raises(OSError):
+        manager.reopen(lease.path)
+    lease.finish()
+    assert outside.stat().st_mtime_ns == modified
 
 
 @pytest.mark.parametrize("active", [False, True], ids=["inactive-file", "active-lease"])

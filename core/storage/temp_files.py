@@ -150,6 +150,27 @@ class TemporaryFileManager:
                 self._path_locks[path] = lock
             return lock
 
+    def _check_directory(self, directory: Path, *, create: bool = False) -> None:
+        """Check each directory below the data root before entering or creating children."""
+        current = self.root.parent.parent
+        for name in directory.relative_to(current).parts:
+            current /= name
+            try:
+                status = current.lstat()
+            except FileNotFoundError:
+                if not create:
+                    raise
+                current.mkdir(parents=current == self.root.parent, exist_ok=True)
+                status = current.lstat()
+            if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+                raise OSError("Temporary-file storage requires real directories")
+
+    @staticmethod
+    def _check_file(path: Path) -> None:
+        status = path.lstat()
+        if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+            raise OSError("Temporary-file storage requires regular files")
+
     def create(self, category: str, suffix: str, *, owner: str | None = None) -> TemporaryFileLease:
         """Create and protect one uniquely named file in a fixed category.
 
@@ -168,6 +189,7 @@ class TemporaryFileManager:
         # Under the lock a sweep cannot remove the owner folder between its
         # creation and the file's.
         with self._path_lock(directory):
+            self._check_directory(directory, create=True)
             path = write_id_file(directory, "tmp", suffix, b"")
             with self._lock:
                 self._active[path] = 1
@@ -186,8 +208,13 @@ class TemporaryFileManager:
         if category.parent != self.root or category.name not in self._cleanup_retention():
             raise ValueError(f"Not a temporary file of this manager: {path}")
         with self._path_lock(path), self._path_lock(path.parent):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch(exist_ok=True)
+            self._check_directory(path.parent, create=True)
+            try:
+                self._check_file(path)
+            except FileNotFoundError:
+                path.touch(exist_ok=False)
+            else:
+                path.touch(exist_ok=True)
             with self._lock:
                 self._active[path] = self._active.get(path, 0) + 1
         return TemporaryFileLease(path=path, _manager=self)
@@ -198,13 +225,7 @@ class TemporaryFileManager:
         parent = self.root / "providers"
         if "providers" not in self._retention:
             raise ValueError("Temporary Provider storage is disabled")
-        # Check each parent before creating descendants. A redirected workspace
-        # must never receive request content or become the target of a later removal.
-        for directory in (self.root.parent, self.root, parent):
-            directory.mkdir(parents=True, exist_ok=True)
-            status = directory.lstat()
-            if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
-                raise OSError("Temporary Provider storage requires real directories")
+        self._check_directory(parent, create=True)
 
         def claim(name: str) -> bool:
             candidate = parent / name
@@ -244,6 +265,7 @@ class TemporaryFileManager:
         parent = self.root / TERMINAL_TEMPORARY_CATEGORY / owner
         marker = parent / (name + SCOPE_SUFFIX)
         with self._path_lock(marker), self._path_lock(parent), self._path_lock(parent / name):
+            self._check_directory(parent / name, create=True)
             # Its content-addressed name proves the same scope when a previous
             # launch already published this record. A missing record fails
             # closed for reads until a launch with this exact scope restores it.
@@ -317,10 +339,7 @@ class TemporaryFileManager:
         for category, retention in self._cleanup_retention().items():
             category_dir = self.root / category
             try:
-                for directory in (self.root.parent, self.root, category_dir):
-                    status = directory.stat(follow_symlinks=False)
-                    if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
-                        raise OSError("Temporary-file cleanup requires real directories")
+                self._check_directory(category_dir)
                 with os.scandir(category_dir) as listing:
                     entries = list(listing)
             except FileNotFoundError:
@@ -520,6 +539,8 @@ class TemporaryFileManager:
                         self._active[path] = count - 1
                         continue
                 try:
+                    self._check_directory(path.parent)
+                    self._check_file(path)
                     os.utime(path, None)
                 except OSError as error:
                     with self._lock:
