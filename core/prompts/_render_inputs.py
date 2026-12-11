@@ -287,14 +287,11 @@ class PromptRenderInputs:
 
     def _agent_enabled_channels(self, agent: PromptAgent) -> list[ChannelPromptMetadata]:
         channel_registry = self._channel_registry
-        if channel_registry is None:
+        if channel_registry is None or not agent.workspace:
             return []
 
-        enabled_channels: list[ChannelPromptMetadata] = []
-        for channel in channel_registry.list_channels():
-            if channel.agent_id != agent.id:
-                continue
-            if not channel.enabled:
-                continue
-            enabled_channels.append(channel)
-        return enabled_channels
+        return [
+            channel
+            for channel in channel_registry.list_channels()
+            if channel.enabled and channel.references_agent(agent.id)
+        ]

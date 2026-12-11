@@ -451,9 +451,9 @@ class ChannelService:
     ) -> bool:
         """Add a Note about a message sent to one chat to the Session mirroring that chat.
 
-        The Session is created when missing; the Channel's adapter must be
-        running. Returns False without writing when that Session is
-        ``skip_session_id``, the Session the message came from.
+        The adapter must be running. A shared Telegram send only annotates an
+        existing conversation. Other sends create it when missing. Returns
+        False if there is no such Session or it is the sending Session.
         """
         return await _delivery.record_outbound_note(
             self,

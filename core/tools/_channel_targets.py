@@ -145,7 +145,9 @@ def _resolve_channel(
             "give its channel_id."
         )
     if reply_platform == "telegram" or any(
-        config.platform == "telegram" and config.enabled and config.agent_id == context.agent_id
+        config.platform == "telegram"
+        and config.enabled
+        and config.references_agent(context.agent_id)
         for config in configs
     ):
         raise ChannelSendRefusedError(

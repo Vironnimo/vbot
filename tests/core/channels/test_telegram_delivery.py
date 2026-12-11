@@ -111,6 +111,33 @@ async def test_shared_bot_requires_a_granted_chat_and_the_agents_session(
 
 
 @pytest.mark.asyncio
+async def test_shared_send_only_annotates_an_existing_main_conversation(
+    delivery: _Delivery,
+) -> None:
+    async def record(topic: str | None) -> bool:
+        return await delivery.service.record_outbound_note(
+            _CHANNEL,
+            str(_CHAT),
+            "Guest post",
+            thread_id=topic,
+            expected_agent_id=_GUEST,
+            expected_platform="telegram",
+            telegram_bot_id=_BOT_ID,
+        )
+
+    assert not await record("42")
+    route = await delivery.service.ensure_outbound_session(_CHANNEL, str(_CHAT), thread_id="73")
+    address = SessionAddress(project_id=None, agent_id=_OWNER, session_id=route.session_id)
+    session = delivery.sessions.get(address)
+    before = delivery.sessions.get_metadata(address)
+    assert not session.load()
+    assert await record("42")
+    assert await record(None)
+    assert delivery.sessions.get_metadata(address) == before
+    assert [entry.role for entry in session.load()] == ["note", "note"]
+
+
+@pytest.mark.asyncio
 async def test_a_live_group_migration_preserves_telegram_action_access(delivery: _Delivery) -> None:
     moved_chat = -100999
     service = delivery.service

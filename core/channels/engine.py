@@ -54,7 +54,7 @@ from core.runs import (
     WaitingWorkLimitError,
 )
 from core.secrets.detection import detect_api_keys
-from core.sessions import SessionNotFoundError
+from core.sessions import SessionAddress, SessionNotFoundError
 from core.utils.logging import get_logger
 from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
@@ -240,6 +240,25 @@ class ChannelConversationEngine:
     async def ensure_channel_session(self, conversation: ConversationFacts) -> RouteFacts:
         """Ensure an outbound Channel target has its routed Session."""
         return await self._routing.ensure_channel_session(conversation)
+
+    async def existing_channel_route(self, conversation: ConversationFacts) -> RouteFacts | None:
+        """Find the current Session for a Note without creating or retargeting it."""
+        route, anchored = await self._conversation_pointers.run_async(
+            self._routing._route_facts, conversation
+        )
+        try:
+            session, metadata = await self._chat_sessions.get_with_metadata_async(
+                SessionAddress(
+                    project_id=None, agent_id=route.agent_id, session_id=route.session_id
+                )
+            )
+        except SessionNotFoundError:
+            return None
+        # Two Channels can derive the same anchor. Only an explicit pointer
+        # can intentionally lead to another conversation's Session.
+        if anchored and metadata.get("source_channel_id") != self._config.id:
+            return None
+        return replace(route, generation_id=session.generation_id)
 
     async def migrate_group_conversation(self, old_chat_id: str, new_chat_id: str) -> bool:
         """Preserve the active Session across a platform group-id migration."""

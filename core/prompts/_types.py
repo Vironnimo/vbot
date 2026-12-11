@@ -331,14 +331,8 @@ class ChannelPromptMetadata(Protocol):
         """Channel platform identifier."""
         ...
 
-    @property
-    def agent_id(self) -> str:
-        """Agent that owns this channel."""
-        ...
-
-    @property
-    def allowed_chat_ids(self) -> list[str]:
-        """Allowed platform chat identifiers."""
+    def references_agent(self, agent_id: str) -> bool:
+        """Whether the Identity Agent owns the Channel or shares its chats."""
         ...
 
     @property
