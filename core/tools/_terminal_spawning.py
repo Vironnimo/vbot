@@ -27,7 +27,7 @@ from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.workers import BoundedWorkerPool
 
-from ._terminal_launch import ShellLaunch, integrated_shell_kind, interactive_shell
+from ._terminal_launch import ShellLaunch, integrated_shell_kind, interactive_shell, shell_launch
 from ._terminal_remote import RemoteTerminalAdapter, RemoteTerminalTree
 from ._terminal_render_host import TerminalRenderHost, TerminalScreen
 from ._terminal_session import (
@@ -94,8 +94,6 @@ class TerminalSessionFactory:
         origin_run_id: str | None,
         group_id: str | None = None,
         execution_owner: RunExecutionOwner | None = None,
-        command_line: str | None = None,
-        cleanup: Callable[[], None] | None = None,
         integrate_shell: bool = False,
         remote: dict[str, Any] | None = None,
         ssh: bool = False,
@@ -119,6 +117,8 @@ class TerminalSessionFactory:
         adapter: TerminalAdapter | None = None
         observer: ProcessTree | None = None
         integration: ShellLaunch | None = None
+        command_line: str | None = None
+        cleanup: Callable[[], None] | None = None
         process_env: dict[str, str] = {}
         try:
             screen = await self.open_screen(columns, rows)
@@ -137,6 +137,8 @@ class TerminalSessionFactory:
                 cwd = ssh_client_cwd()
                 if not await workers.run(cwd.is_dir):
                     raise OSError("The server cannot open the SSH client's home directory.")
+                if not can_start():
+                    raise TerminalClosedError("Terminal Session is no longer running")
                 # The adapter PID belongs to OpenSSH on the server. The remote
                 # process tree cannot confirm an expected program for guarded input.
                 services = replace(services, program_probe=lambda _pid, _name: False)
@@ -156,9 +158,19 @@ class TerminalSessionFactory:
                 )
                 if integrate_shell:
                     kind = integrated_shell_kind(argv)
-                    integration = await workers.run(
-                        interactive_shell, argv, environment=process_env
-                    )
+                    if launch.launch_command is None:
+                        integration = await workers.run(
+                            interactive_shell, argv, environment=process_env
+                        )
+                    else:
+                        integration = await workers.run(
+                            shell_launch,
+                            argv,
+                            launch.launch_command,
+                            launch.launch_arguments,
+                            environment=process_env,
+                            cwd=cwd,
+                        )
                     if integration is not None:
                         launch = replace(launch, shell=kind)
                         argv = integration.argv

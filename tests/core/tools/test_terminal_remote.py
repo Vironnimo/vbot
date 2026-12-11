@@ -17,6 +17,8 @@ import pytest
 import pytest_asyncio
 
 from core.computers import ComputerRegistry
+from core.permissions import PermissionBoundary
+from core.tools import _terminal_scopes as terminal_scopes
 from core.tools.terminal_manager import TerminalManager, TerminalManagerError, TerminalRenderHost
 from desktop import terminal_execution
 from tests.core.permissions.command_check_support import restricted
@@ -293,18 +295,25 @@ async def test_missing_unconfirmed_launch_reports_failure_in_either_reply_order(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("exit_code", [0, None])
 async def test_remote_terminal_drains_output_after_process_exit(
     remote: tuple[TerminalManager, Link, AdapterFactory],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    exit_code: int | None,
 ) -> None:
     manager, link, factory = remote
     execute = link.native.execute
+
+    def unreadable_exit() -> int:
+        raise OSError("exit status unavailable")
 
     async def run(operation: str, params: dict[str, Any]) -> dict[str, Any]:
         if operation != "read":
             return await execute(operation, params)
         if params["offset"] == 0:
+            if exit_code is None:
+                monkeypatch.setattr(factory.adapters[0], "exit_code", unreadable_exit)
             factory.adapters[0].finish(0)
             # The two bytes of é arrived in separate responses after the exit.
             return {"output": "ww==", "offset": 0, "next_offset": 1, "eof": False}
@@ -316,22 +325,48 @@ async def test_remote_terminal_drains_output_after_process_exit(
         manager, _context(tmp_path, link), {"action": "start", "command": "editor"}
     )
     assert started["ok"], started
-    await eventually(lambda: manager.list_for_operator()[0]["finished_at"] is not None)
+    await eventually(lambda: manager.list_terminals()[0].finished)
+    assert manager.list_terminals()[0].exit_code == exit_code
+    expected = "The program exited." if exit_code is None else "The program exited with code 0."
+    assert manager.list_for_operator()[0]["attention"]["summary"] == expected
+    assert not link.native._processes
     result = await manager.read_for_operator(started["data"]["terminal_id"])
     assert "é" in result["screen"]
 
 
 @pytest.mark.asyncio
-async def test_remote_terminal_refuses_server_permission_rules_before_start(
+async def test_remote_terminal_refuses_server_permission_rules_before_start_or_attach(
     remote: tuple[TerminalManager, Link, AdapterFactory],
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager, link, factory = remote
     context = _context(tmp_path, link)
-    context = replace(context, permissions=restricted(tmp_path))
-    result = await call(manager, context, {"action": "start", "command": "editor"})
-    assert result["error"]["code"] == "permission_denied", result
+    boundary = restricted(tmp_path)
+
+    async def refresh(_force: bool) -> tuple[PermissionBoundary, dict[str, Any]]:
+        return boundary, context.execution
+
+    stale = replace(context, approval_refresh_hook=refresh)
+    arguments = {"action": "start", "command": "editor"}
+    for denied in (replace(context, permissions=boundary), stale):
+        result = await call(manager, denied, arguments)
+        assert result["error"]["code"] == "permission_denied", result
     assert factory.adapters == []
+
+    started = await call(manager, context, arguments)
+    terminal_id = started["data"]["terminal_id"]
+    # Revoked Computer access also hides the terminal in capacity errors.
+    monkeypatch.setattr(terminal_scopes, "TERMINAL_MAX_LIVE_PER_SESSION", 1)
+    capacity = await call(manager, make_context(tmp_path), {"action": "start"})
+    assert capacity["error"]["code"] == "terminal_capacity"
+    assert terminal_id not in capacity["error"]["message"]
+
+    detached = await call(manager, context, {"action": "detach", "terminal_id": terminal_id})
+    assert detached["ok"]
+    attached = await call(manager, stale, {"action": "attach", "terminal_id": terminal_id})
+    assert attached["error"]["code"] == "permission_denied"
+    assert manager.list_terminals()[0].attachment is None
 
 
 @pytest.mark.asyncio
@@ -461,6 +496,57 @@ async def test_terminal_release_retries_if_its_link_is_replaced_while_waiting(
         await eventually(lambda: not link.native._processes)
     finally:
         finish.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_delivered", [False, True])
+async def test_only_confirmed_desktop_stop_suppresses_exit_attention(
+    remote: tuple[TerminalManager, Link, AdapterFactory],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stop_delivered: bool,
+) -> None:
+    manager, link, factory = remote
+    started = await call(
+        manager, _context(tmp_path, link), {"action": "start", "command": "editor"}
+    )
+    terminal_id = started["data"]["terminal_id"]
+    if stop_delivered:
+        # Let the reader observe the exit before the kill reply arrives.
+        execute = link.native.execute
+        ended = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold_kill(operation: str, params: dict[str, Any]) -> dict[str, Any]:
+            result = await execute(operation, params)
+            if operation == "kill":
+                await release.wait()
+            if operation == "status" and not result["alive"]:
+                ended.set()
+            return result
+
+        monkeypatch.setattr(link.native, "execute", hold_kill)
+        stop = asyncio.create_task(manager.kill_for_operator(terminal_id))
+        try:
+            await asyncio.wait_for(ended.wait(), 2)
+            assert not manager.list_terminals()[0].finished
+        finally:
+            release.set()
+            await stop
+    else:
+        link.registry.disconnect(link.connection)
+        with pytest.raises(TerminalManagerError):
+            await manager.kill_for_operator(terminal_id)
+        assert factory.adapters[0].alive
+        await link.connect()
+        factory.adapters[0].finish(0)
+    await eventually(lambda: manager.list_terminals()[0].finished)
+    info = manager.list_terminals()[0]
+    assert info.stopped is stop_delivered
+    if stop_delivered:
+        assert info.attention is None or info.attention.kind != "exited"
+    else:
+        assert info.attention is not None and info.attention.kind == "exited"
 
 
 @pytest.mark.asyncio
@@ -640,6 +726,39 @@ async def test_stalled_desktop_input_allows_other_terminal_and_confirmed_stop(
 
 
 @pytest.mark.asyncio
+async def test_failed_desktop_stop_retains_descendants_for_explicit_retry(
+    remote: tuple[TerminalManager, Link, AdapterFactory],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _manager, link, factory = remote
+    orphan = object()
+    attempts = 0
+
+    def kill_tree(adapter: Any, *, targets: list[object]) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            targets.append(orphan)
+            adapter.finish(-1)
+            raise PermissionError("descendant still running")
+        assert targets == [orphan]
+
+    monkeypatch.setattr(terminal_execution, "terminate_process_tree", kill_tree)
+    params = {"process_id": "tree"}
+    await link.native.execute("start", {**params, "command": "editor"})
+    with pytest.raises(PermissionError):
+        await link.native.execute("kill", params)
+    assert not factory.adapters[0].alive
+    assert (await link.native.execute("status", params))["alive"]
+    with pytest.raises(terminal_execution.TerminalExecutionError):
+        await link.native.execute("release", params)
+    assert attempts == 1 and link.native.active_count == 1
+    assert not (await link.native.execute("kill", params))["alive"]
+    assert (await link.native.execute("release", params))["released"]
+    assert attempts == 2 and link.native.active_count == 0
+
+
+@pytest.mark.asyncio
 async def test_native_output_spool_failure_keeps_the_process_manageable(
     remote: tuple[TerminalManager, Link, AdapterFactory],
     monkeypatch: pytest.MonkeyPatch,
@@ -714,6 +833,8 @@ async def test_native_launch_waits_only_for_the_same_process_id(
         assert fast["process_id"] == "fast"
         assert not slow.done() and not duplicate.done()
         assert len(factory.adapters) == 1
+        # A close warning includes both running and pending terminals, once each.
+        assert link.native.active_count == 2
     finally:
         release.set()
         pending = [slow] if duplicate is None else [slow, duplicate]

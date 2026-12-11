@@ -449,6 +449,7 @@ async def test_shutdown_waits_for_pending_start_and_closes_its_child(tmp_path: P
         ("agent", False, "process"),
         ("project", False, "process"),
         ("session", False, "preparation"),
+        ("session", False, "ssh_workdir"),
     ],
 )
 async def test_scope_close_drains_pending_launches_without_closing_other_scopes(
@@ -484,7 +485,32 @@ async def test_scope_close_drains_pending_launches_without_closing_other_scopes(
 
     monkeypatch.setattr(manager._factory, "_start_process", blocked_start)
     monkeypatch.setattr(manager._factory, "open_screen", blocked_screen)
-    launch = asyncio.create_task(spawn(manager, tmp_path, command="pending"))
+    if paused_at == "ssh_workdir":
+        from core.computers import ssh
+
+        loop = asyncio.get_running_loop()
+
+        class ClientHome(Path):
+            @override
+            def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+                loop.call_soon_threadsafe(entered.set)
+                return asyncio.run_coroutine_threadsafe(release.wait(), loop).result(3)
+
+        monkeypatch.setattr(ssh, "ssh_client_cwd", lambda: ClientHome(tmp_path))
+        starting = manager.spawn_ssh(
+            owner(),
+            ssh.SshDirectory("test", "/repo"),
+            ["pending"],
+            command="editor",
+            arguments=[],
+            workdir="/repo",
+            columns=80,
+            rows=24,
+            origin_run_id="run-a",
+        )
+    else:
+        starting = spawn(manager, tmp_path, command="pending")
+    launch = asyncio.create_task(starting)
     close = None
     try:
         await entered.wait()

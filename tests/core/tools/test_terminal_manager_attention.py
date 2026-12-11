@@ -848,6 +848,61 @@ async def test_a_blinking_view_is_no_work_while_it_toggles(
 
 
 @pytest.mark.asyncio
+async def test_process_sample_at_quiet_deadline_does_not_skip_the_reply(tmp_path: Path) -> None:
+    clock = FakeClock()
+    release_timer = asyncio.Event()
+
+    async def sleep(delay: float) -> None:
+        if delay == TEST_ACTIVITY_QUIET_SECONDS:
+            await release_timer.wait()
+        else:
+            await clock.sleep(delay)
+
+    factory = AdapterFactory()
+    tree = FakeTree()
+    manager = TerminalManager(
+        None,
+        adapter_factory=factory,
+        render_host=TerminalRenderHost.in_process(),
+        activity_quiet_seconds=TEST_ACTIVITY_QUIET_SECONDS,
+        monotonic=clock.monotonic,
+        sleep=sleep,
+        process_observer=lambda _pid: tree,
+    )
+    manager.start()
+    try:
+        terminal = await spawn(manager, tmp_path)
+        sent = await _agent_input(manager, terminal, data="go\r")
+        factory.adapters[0].emit("ready")
+        await eventually(
+            lambda: (
+                terminal_info(manager, terminal.terminal_id).screen_revision
+                > sent["screen_revision"]
+                and clock.sleeping_for(PROCESS_SAMPLE_SECONDS)
+            )
+        )
+        # Give the sampler the lock first, at the exact same virtual time.
+        await clock.advance(TEST_ACTIVITY_QUIET_SECONDS)
+        await eventually(
+            lambda: (
+                clock.sleeping_for(PROCESS_SAMPLE_SECONDS)
+                or terminal_info(manager, terminal.terminal_id).state == "ready"
+            )
+        )
+        release_timer.set()
+        async with asyncio.timeout(2):
+            await manager.wait_for_startup(terminal.terminal_id)
+            assert (
+                await manager.wait_for_reply(
+                    terminal.terminal_id, owner(), seconds=1, after_quiet=sent["quiet_boundaries"]
+                )
+                == "quiet"
+            )
+    finally:
+        await manager.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("work", ["child", "cpu"])
 async def test_work_the_processes_show_keeps_a_quiet_program_working(
     tmp_path: Path, work: str, monkeypatch: pytest.MonkeyPatch
