@@ -119,6 +119,10 @@ class Recording:
 
     def open_span(self, track: str, started: float) -> OpenSpan | None:
         """Hold the lowest free lane of ``track`` for a span starting now."""
+        # A worker can sample the clock just before another thread starts
+        # the Recording, then see that new Recording on entering the block.
+        if started < self.started_perf:
+            return None
         with self._lock:
             if not self._accepts_events():
                 return None
