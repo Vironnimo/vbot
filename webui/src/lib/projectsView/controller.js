@@ -87,6 +87,9 @@ export function createProjectsController({
   let catalogRequestId = 0;
   let selectionVersion = 0;
   const overrideEditVersions = new Map();
+  // Keep the baseline as long as its draft, including across scans that
+  // temporarily omit the member (for example while a Source is disabled).
+  const overrideSeeds = new Map();
   let autoSaveTimer = null;
   let toolAccessOverrideAutoSaveTimer = null;
   // Settles when the running Project save ends; null while none runs.
@@ -117,6 +120,7 @@ export function createProjectsController({
     detectDelayMs,
     isActive: () => active,
     errorText,
+    clearSelectedProject,
     selectProject,
     onProjectAdded,
     flushPendingProjects,
@@ -170,6 +174,7 @@ export function createProjectsController({
   function resetSelectionState(project = null) {
     selectionVersion += 1;
     overrideEditVersions.clear();
+    overrideSeeds.clear();
     clearToolAccessOverrideAutoSave({ flushPending: false });
     state.editForm = createProjectEditForm(project);
     state.autoLoadDraft = '';
@@ -186,34 +191,23 @@ export function createProjectsController({
     state.overrideBusyKey = '';
   }
 
-  function seedOverrideDrafts() {
-    const next = { ...state.overrideDrafts };
-    for (const member of state.activeTeam) {
-      if (!next[member.agent_id]) {
-        next[member.agent_id] = seedTeamOverrideDraft(member);
-      }
-    }
-    state.overrideDrafts = next;
-  }
-
   // Untouched fields follow the scan; edited ones keep their draft.
   function applyScan(scan) {
-    const oldSeeds = Object.fromEntries(
-      state.activeTeam.map((member) => [
-        member.agent_id,
-        seedTeamOverrideDraft(member),
-      ]),
-    );
     state.activeTeam = projectTeam(scan);
     state.activeSources = scan?.sources ?? [];
     state.shadowedTeam = projectTeam({ team: scan?.shadowed ?? [] });
     state.activeReport = normalizeScanReport(scan?.report);
     state.activeScanSkills = normalizeScanSkills(scan);
+    const drafts = { ...state.overrideDrafts };
     for (const member of state.activeTeam) {
-      const previous = oldSeeds[member.agent_id];
-      const draft = state.overrideDrafts[member.agent_id];
-      if (!previous || !draft) continue;
+      const previous = overrideSeeds.get(member.agent_id);
+      const draft = drafts[member.agent_id];
       const next = seedTeamOverrideDraft(member);
+      overrideSeeds.set(member.agent_id, next);
+      if (!previous || !draft) {
+        drafts[member.agent_id] = { ...next };
+        continue;
+      }
       const permissionChoiceEdited =
         draft.permission_profile !== previous.permission_profile ||
         JSON.stringify(draft.permission_rules) !==
@@ -224,7 +218,7 @@ export function createProjectsController({
           draft[field] = next[field];
       }
     }
-    seedOverrideDrafts();
+    state.overrideDrafts = drafts;
   }
 
   function clearSelectedProject() {

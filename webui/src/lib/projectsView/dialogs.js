@@ -2,7 +2,6 @@ import { permanentDeleteNotice } from '../archiveView.js';
 import { t } from '../i18n.js';
 import { sshSetupError } from '../sshSetup.js';
 import {
-  emptyScanSkills,
   createProjectAddForm,
   buildAddProjectPayload,
   normalizeDetectResult,
@@ -22,6 +21,7 @@ export function createProjectDialogs({
   detectDelayMs,
   isActive,
   errorText,
+  clearSelectedProject,
   selectProject,
   onProjectAdded,
   flushPendingProjects,
@@ -136,13 +136,15 @@ export function createProjectDialogs({
       }
       const project = normalizeProject(result?.project);
       state.statusMessage = t('projects.add.success');
-      state.isAddOpen = false;
       clearDetect();
-      state.addForm = createProjectAddForm();
-      state.addDetect = null;
+      // The list read replaces the editor. Keep the dialog in place until
+      // the new selection is ready, so typing cannot reach the old form.
       await loadProjects();
       if (isActive()) {
         selectProject(project.project_id, result?.scan);
+        state.isAddOpen = false;
+        state.addForm = createProjectAddForm();
+        state.addDetect = null;
         onProjectAdded(project.project_id);
       }
     } catch (error) {
@@ -199,13 +201,11 @@ export function createProjectDialogs({
       if (!isActive()) {
         return;
       }
-      const removedShown = state.selectedProjectId === project.project_id;
-      if (removedShown) {
-        state.selectedProjectId = '';
-        state.activeTeam = [];
-        state.activeReport = null;
-        state.activeScanSkills = emptyScanSkills();
-      }
+      state.projects = state.projects.filter(
+        (candidate) => candidate.project_id !== project.project_id,
+      );
+      if (state.selectedProjectId === project.project_id)
+        clearSelectedProject();
       const affectedCount = Array.isArray(result?.affected_agent_ids)
         ? result.affected_agent_ids.length
         : 0;
@@ -226,17 +226,9 @@ export function createProjectDialogs({
                 copyState,
               });
       state.statusMessage = [removed, reset].filter(Boolean).join(' ');
-      if (removedShown) {
-        await loadProjects();
-      } else {
-        // The shown Project stays editable while the removal runs: its row
-        // goes now, and the full list waits for those edits like an outside
-        // change instead of replacing them.
-        state.projects = state.projects.filter(
-          (candidate) => candidate.project_id !== project.project_id,
-        );
-        await loadProjects({ reload: true });
-      }
+      // Another Project can be edited while either the removal or the
+      // following list read runs. Defer replacing its draft in both cases.
+      await loadProjects({ reload: true });
     } catch (error) {
       if (!isActive()) {
         return;
@@ -297,9 +289,11 @@ export function createProjectDialogs({
         return;
       }
       state.statusMessage = t('projects.rePoint.success');
-      state.rePointProject = null;
+      // As with Add, the list read replaces the form behind the dialog.
       await loadProjects();
-      if (isActive() && state.selectedProjectId === projectId) {
+      if (!isActive()) return;
+      state.rePointProject = null;
+      if (state.selectedProjectId === projectId) {
         selectProject(projectId, result?.scan);
       }
     } catch (error) {
