@@ -2,7 +2,7 @@
 
 {generated:channel_list}
 
-For Telegram messages, use plain text without Markdown formatting.
+For automatic Telegram replies, use plain text without Markdown formatting.
 
 Group conversations:
 - In group conversations, vBot prefixes every user message with `[display_name|platform_user_id|role]`; `role` is either `admin` or `member`.
