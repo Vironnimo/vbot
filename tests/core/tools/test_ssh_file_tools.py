@@ -258,6 +258,40 @@ async def test_ssh_file_tools_share_remote_content_and_host_scoped_read_authorit
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["linux", "windows"])
+@pytest.mark.parametrize("name", ["edit", "apply_patch"])
+async def test_explicit_targets_must_agree_on_the_execution_host(
+    tmp_path, monkeypatch, platform, name
+):
+    directory = SshDirectory(
+        "devbox", "C:/repo" if platform == "windows" else "/repo", platform=platform
+    )
+    host = _Host(directory)
+    monkeypatch.setattr(SshDirectory, "sftp", lambda self: nullcontext(host.client))
+    tools = registry()
+
+    async def create(root, item):
+        args = (
+            {"path": root, "edits": [{"path": item, "old_string": "", "new_string": "new"}]}
+            if name == "edit"
+            else {"path": root, "patch": f"*** Add File: {item}\n+new"}
+        )
+        return await call(tmp_path, args, name=name, tools=tools, ssh_directory=directory)
+
+    for root, item in (("/file", ".//file"), ("~/file", "./~/file")):
+        refused = await create(root, item)
+        assert refused["error"]["code"] == "invalid_arguments"
+    assert not host.files
+    result = await create("sub/file", r"sub\file")
+    if platform == "windows":
+        assert result["ok"], result
+        assert host.files == {directory.path + "/sub/file": b"new\n"}
+    else:
+        assert result["error"]["code"] == "invalid_arguments"
+        assert not host.files
+
+
+@pytest.mark.asyncio
 async def test_ssh_ancestors_and_links_preserve_target_identity(tmp_path, monkeypatch):
     directory = SshDirectory("devbox", "C:/Repo", "windows")
     host = _Host(directory)

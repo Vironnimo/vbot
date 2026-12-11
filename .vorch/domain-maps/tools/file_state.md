@@ -24,7 +24,7 @@ A single runtime-owned `FileReadState` registry remembers, per Session, the `(mt
 
 - **Stamp key is `(generation_id, str(resolved))`** - the canonical immutable Session generation, by resolved absolute path. Different Agents or Projects using the same public Session id, recreated Sessions, and Sub-Agent Sessions never share read history; moves and renames retain it. Chat dispatch and restored Extension Tool calls supply the canonical generation through `ToolExecutionConfig`/`ToolContext.session_generation_id`. Missing generation grants no read authority, including after a refusal shows a whole file; public ids are never a fallback. State is in-memory only, lost on restart (which forces a re-read only for a later full-file overwrite).
 - **New files, empty files and identical replacements are exempt at the call site.** Add and `write` run `check_stale` only when they would change existing bytes that are not empty or whitespace-only (a BOM alone counts as empty); an `edit` with an empty `old_string` only creates or fills such a file; an `apply_patch` Update or `edit` replacement operates on an existing file but never treats `NEVER_READ` as a conflict. `check_stale` itself reports `NEVER_READ` for any unstamped path regardless of existence - callers own operation-specific policy.
-- **Comparison is not-equal on `(mtime, size)`**, not strictly-newer. `size` is a free second signal that catches some same-`mtime`-tick changes (coarse filesystem resolution). A same-length change within the same mtime tick is the accepted blind spot - no content hashing closes it by design.
+- **Compare the planning snapshot's stamp**, including locally. A separate stat can fail after a successful snapshot and let a stale replacement through. Any change in `(mtime, size)` counts, including an older timestamp. Same-length changes within one timestamp tick remain undetectable locally.
 - **Stamp before the byte read** (in `read`): if an external write lands in the window after the stamp, the stamp stays older than the new content, so a later full replacement errs toward a harmless re-read while Update can disclose that it merged against newer bytes. The captured stamp is recorded only for a successful read.
 - **Bash writes are not stamped.** A file changed via `bash` (e.g. `sed -i`) is later seen as `MODIFIED`; full replacement forces a re-read, while Update applies only through its current-content match and reports the drift after success. vBot deliberately does **not** parse bash commands to re-stamp touched files.
 - **Partial reads count as full reads** - `record_read` ignores offset/limit/truncation, so a truncated read of a large file still satisfies the guard for a later full replacement; Update needs no stamp because its match is against current bytes.
@@ -32,6 +32,12 @@ A single runtime-owned `FileReadState` registry remembers, per Session, the `(mt
 - **Bounded:** at most `_MAX_TRACKED_FILES` (8192) entries; oldest insertion evicted first. A rare eviction only costs a harmless re-read.
 
 ## Path resolution
+
+When `apply_patch` or `edit` receives both a root path and a file header
+or item path, compare their spellings for the execution host. Only Windows
+treats backslashes as separators. An initial `./` can mark a name as literal
+(`./~/x` versus `~/x`) or relative (`.//x` versus `/x`) and cannot be dropped
+in those cases. A disagreement refuses the call before mutation.
 
 On Windows, outer ASCII whitespace containing a tab, CR, LF, vertical tab or
 form feed is discarded from string paths together with adjacent ASCII spaces.

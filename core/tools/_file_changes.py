@@ -49,7 +49,7 @@ from core.tools._path_suggestions import missing_file_message
 from core.tools._read_text import add_line_numbers, plain_line_end
 from core.tools._ssh_files import FileTarget, SshFile, SshFiles
 from core.tools._swarm_references import wiki_page_call
-from core.tools._tool_context import _path_argument, uses_builtin_file_display
+from core.tools._tool_context import _local_path_text, _path_argument, uses_builtin_file_display
 from core.tools.arguments import split_text_lines
 from core.tools.change_tracker import ChangeTracker, uses_builtin_record_write
 from core.tools.file_state import (
@@ -89,10 +89,7 @@ _STALE_WARNING = (
     "{path} changed after this Session last read it; the change used its current content."
 )
 _STALE_FAILURE = "{path} changed after this Session last read it; read it again before resending."
-_FOLDER_PATH = (
-    'it ends with "{separator}", so it names a folder, not a file. Add the file name after '
-    '"{path}"; missing folders are created with the file'
-)
+_FOLDER_PATH = 'it ends with "{separator}", so it names a folder, not a file. '
 # Failures that mean the call's view of the file differs from its current content.
 _MISMATCH_CODES = frozenset(
     {"text_not_found", "context_not_found", "ambiguous_match", "ambiguous_context"}
@@ -391,9 +388,9 @@ def _error_data(error: _PatchError | OSError | PermissionDenied, batch: ChangeBa
 def _staleness(
     state: FileReadState, context: ToolContext, path: FileTarget, snapshot: _Snapshot
 ) -> StaleReason | None:
-    if isinstance(path, SshFile):
-        return state.check_stale(context.session_generation_id, path, observed=snapshot.stamp)
-    return state.check_stale(context.session_generation_id, path)
+    # Decide against the version being changed. A second stat could fail or
+    # observe a different version and incorrectly authorize an overwrite.
+    return state.check_stale(context.session_generation_id, path, observed=snapshot.stamp)
 
 
 def _commit(
@@ -598,8 +595,7 @@ def _guard_failure(
         text is not None
         and len(payload) <= _GUARD_CONTENT_MAX_BYTES
         and len(lines) <= _GUARD_CONTENT_MAX_LINES
-        and (stamp := snapshot.stamp if isinstance(path, SshFile) else state.stamp(path))
-        is not None
+        and (stamp := snapshot.stamp) is not None
         and _snapshot(path) == snapshot
     ):
         state.record_stamp(context.session_generation_id, path, stamp)
@@ -800,8 +796,9 @@ def _run_step(
             )
             if not failure:
                 batch.change_ends.update(change_ends)
-                if skipped:
-                    outcome["failures"] = skipped
+            if skipped and (not failure or completed):
+                # Even an unconfirmed write excluded these failed edits.
+                outcome["failures"] = skipped
         if adds and completed:
             batch.replaced.add(source)
         elif moving and first.destination and source in batch.replaced:
@@ -862,13 +859,22 @@ def _run_step(
             batch.change_ends.pop(source, None)
 
 
-def _folder_problem(name: str, *, windows: bool) -> str | None:
-    """Say why a file cannot be created at ``name`` when it ends with a separator."""
-    text = str(_path_argument(name, windows=windows)).rstrip()
+def _folder_problem(name: str, *, ssh: SshFiles | None, creating: bool) -> str | None:
+    """Keep the folder intent that constructing a Path would discard."""
+    windows = ssh.directory.platform == "windows" if ssh else os.name == "nt"
+    text = str(_path_argument(name, windows=windows))
+    if ssh is None:
+        text = _local_path_text(text, windows=windows) or text
     separators = "/\\" if windows else "/"
-    if not text or text[-1] not in separators:
+    suffix = text[-2:] if text.endswith(".") else text[-1:]
+    if not suffix or suffix[0] not in separators:
         return None
-    return _FOLDER_PATH.format(separator=text[-1], path=text)
+    reason = _FOLDER_PATH.format(separator=suffix)
+    if creating:
+        return (
+            reason + f'Add the file name after "{text}"; missing folders are created with the file'
+        )
+    return reason + "Send the path of the file to change"
 
 
 def _steps(operation: _Operation) -> list[_Operation]:
@@ -913,12 +919,15 @@ def _move_destination_error(
     source_name: str,
     target_name: str,
     locked: set[FileTarget],
+    overlaps: set[FileTarget],
 ) -> JsonObject | None:
-    """Refuse an occupied move destination before any hunk changes the source."""
+    """Refuse an unusable move destination before any hunk changes the source."""
     try:
         target = _current_path(
             context, target_name, entry=True, destination=True, locked=locked, ssh=batch.ssh
         )
+        if target in overlaps:
+            raise _PatchError("overlapping_paths", path=target)
         source = _current_path(
             context, source_name, entry=True, destination=False, locked=locked, ssh=batch.ssh
         )
@@ -970,20 +979,15 @@ def run_operations(
             if name is not None and name not in resolved and name not in resolution_errors:
                 try:
                     resolved[name] = _resolve(context, name, access="write", ssh=batch.ssh)
+                    folder = _folder_problem(
+                        name,
+                        ssh=batch.ssh,
+                        creating=operation.action == "add" or name == operation.destination,
+                    )
+                    if folder:
+                        raise _PatchError("invalid_path", path=name, reason=folder)
                 except _PatchError as error:
                     resolution_errors[name] = _error_data(error, batch)
-        folder = (
-            _folder_problem(
-                operation.path,
-                windows=batch.ssh.directory.platform == "windows" if batch.ssh else os.name == "nt",
-            )
-            if operation.action == "add"
-            else None
-        )
-        if folder is not None and operation.path not in resolution_errors:
-            # The path would resolve to the folder's own name and create a file there.
-            refusal = _PatchError("invalid_path", path=operation.path, reason=folder)
-            resolution_errors[operation.path] = _error_data(refusal, batch)
     # Delete and Move act on the named entry: a final link itself, not its target.
     entries: dict[tuple[str, bool], FileTarget] = {}
     for operation in operations:
@@ -1000,9 +1004,14 @@ def run_operations(
     # Every path a step can reach once earlier steps deleted, moved or replaced a link:
     # the named entry itself, or a moved link's target under its new name.
     all_paths = set(resolved.values()) | set(entries.values())
-    overlaps = {
-        p for p in all_paths if any(p in q.parents or q in p.parents for q in all_paths if p != q)
-    }
+    # A refused folder spelling is not also a request to create a file there.
+    targets = {path for name, path in resolved.items() if name not in resolution_errors}
+    targets.update(path for (name, _), path in entries.items() if name not in resolution_errors)
+    overlaps: set[FileTarget] = set()
+    for target in targets:
+        for parent in target.parents:
+            if parent in targets:
+                overlaps.update((parent, target))
     groups = [operations] if one_write else [[operation] for operation in operations]
     with ExitStack() as locks:
         # Order by the same platform path identity used by FileReadState locks.
@@ -1015,16 +1024,20 @@ def run_operations(
             if not one_write and group[0].action == "delete" and number < len(groups):
                 added = groups[number][0]
                 if added.action == "add" and _same_entry(context, group[0].path, added.path, batch):
-                    group = [replace(added, replace_entry=True)]
+                    # A malformed Delete spelling must not turn into a valid Add.
+                    if group[0].path not in resolution_errors:
+                        group = [replace(added, replace_entry=True)]
                     paired = number + 1
             # Occurrences are ordered by earlier changes of the same Update only.
             batch.change_ends.clear()
             op = group[0]
-            if op.action == "update" and op.destination and op.hunks:
+            if op.destination:
                 # A known move failure invalidates this compound operation before its first edit.
-                error_data = resolution_errors.get(op.destination) or _move_destination_error(
-                    context, batch, op.path, op.destination, all_paths
-                )
+                error_data = resolution_errors.get(op.path) or resolution_errors.get(op.destination)
+                if not error_data and op.action == "update" and op.hunks:
+                    error_data = _move_destination_error(
+                        context, batch, op.path, op.destination, all_paths, overlaps
+                    )
                 if error_data:
                     for name in (op.path, op.destination):
                         if name in resolved:
@@ -1035,7 +1048,7 @@ def run_operations(
                     batch.results.append(
                         {
                             "operation": number,
-                            "action": "update",
+                            "action": op.action,
                             "path": op.path,
                             "where": op.path,
                             "status": "failed",
@@ -1086,6 +1099,8 @@ def run_operations(
                 if overlap is not None:
                     entry_error = _error_data(_PatchError("overlapping_paths", path=overlap), batch)
                 if entry_error:
+                    if first.action in {"add", "move"}:
+                        batch.blocked.update(resolved[name] for name in names if name in resolved)
                     outcome.update(status="failed", error=entry_error)
                 elif operation_failed and first.action == "move":
                     # The file keeps its name, so the failed change can be resent as it was.

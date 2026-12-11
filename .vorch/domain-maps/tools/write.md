@@ -18,9 +18,10 @@ The explicit target is preflighted before any file change.
 - **Argument repair** (`normalize_write_arguments`, refusals open with `No file was
   changed.`): `file_path`/`filename` -> `path`; `text`/`contents`/`file_text` ->
   `content`, any case or separator spelling. `old_string`, `new_string`,
-  `replace_all` or `edits` without `content` refuse naming `edit`; a missing path
-  or content refuses naming the field (`""` empties the file).
-- **Semantics** are `apply_patch`'s Add File (`_patch_requests.content_operation`,
+  `replace_all`, their aliases or `edits` with meaningful values cause a refusal
+  naming `edit` even alongside `content`. A missing path or content causes a
+  refusal naming the field (`""` empties the file).
+- **Semantics** are `apply_patch`'s Add File (`_replacement_requests.content_operation`,
   one step of the shared pipeline): parent folders are created; replacing existing
   content that is not empty or whitespace-only needs a current Session read stamp
   (`file_not_read`/`file_modified_since_read`; a small text file is shown whole,
@@ -59,5 +60,5 @@ definitions` estimate).
 | `To replace an existing file, read it first.` | Without it, 2 of 4 eval runs that replaced a file failed their first `write` with `file_not_read`, with it 0 of 4 (agent-eval 2026-10-04); reads of a file about to be created occurred with and without it. |
 | `path`: no text | The name says the role; both path forms are accepted (review 2026-10-10). |
 | `content`: `Complete file content.` | Says the value is the whole file, so an Agent does not send a fragment or a diff. |
-| `write replaces the whole file and has no old_string. To replace text inside a file, call edit with path and edits.` | Edit-shaped calls sent to `write` name the Tool that takes them instead of failing on unknown parameters. |
+| `write replaces the whole file and has no old_string. To replace text inside a file, call edit with path and edits.` | A short `search` string or stringified `edits` array can be mistaken for an inert label. Ignoring it beside `content` can overwrite an entire file when a replacement was intended. Name the conflicting field and direct the caller to `edit`. |
 | `write has no page_id: it writes the file given as path.` plus the `swarm_wiki` change call | Shared with `edit` (`edit.md` -> Agent-facing text). |

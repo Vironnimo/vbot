@@ -14,10 +14,11 @@ fields carry the change) plus the unadvertised fields in
 
 from __future__ import annotations
 
+import os
 from functools import cache
 from typing import Any
 
-from core.tools._patch_syntax import _Operation, _parse, _PatchError
+from core.tools._patch_syntax import _Operation, _parse, _PatchError, _same_path
 from core.tools._replacement_requests import (
     REPLACEMENT_FIELD_NAMES,
     content_operation,
@@ -161,9 +162,10 @@ def _check_change(arguments: dict[str, Any]) -> None:
         if field in arguments and (field != "patch" or (isinstance(patch, str) and patch.strip()))
     }
     if len(kinds) > 1:
-        first, second = sorted(kinds)
+        names = sorted(kinds)
+        conflict = f"both {names[0]} and {names[1]}" if len(names) == 2 else ", ".join(names)
         raise ValueError(
-            f"The call gives both {first} and {second}. Send one of them; for several changes, "
+            f"The call gives {conflict}. Send one of them; for several changes, "
             "put them all in one patch."
         )
     if replacing:
@@ -219,15 +221,15 @@ def _carry_empty_text(arguments: dict[str, Any]) -> None:
         arguments["patch"] = f"*** Add File: {arguments['path']}"
 
 
-def patch_operations(arguments: JsonObject) -> list[_Operation]:
+def patch_operations(arguments: JsonObject, *, windows: bool = os.name == "nt") -> list[_Operation]:
     """Return the ordered operations that canonical apply_patch arguments request."""
     path = arguments.get("path")
     patch = arguments.get("patch")
     if isinstance(patch, str) and patch.strip():
-        return _parse(patch, path if isinstance(path, str) else None)
+        return _parse(patch, path if isinstance(path, str) else None, windows=windows)
     edits = arguments.get("edits")
     if isinstance(edits, list) and edits:
-        return _edit_operations(path if isinstance(path, str) else "", edits)
+        return _edit_operations(path if isinstance(path, str) else "", edits, windows=windows)
     if not isinstance(path, str) or "content" not in arguments:
         raise _PatchError(
             "invalid_arguments",
@@ -236,10 +238,18 @@ def patch_operations(arguments: JsonObject) -> list[_Operation]:
     return [content_operation(path, arguments["content"])]
 
 
-def _edit_operations(path: str, edits: list[JsonObject]) -> list[_Operation]:
+def _edit_operations(path: str, edits: list[JsonObject], *, windows: bool) -> list[_Operation]:
     operations: list[_Operation] = []
     for number, edit in enumerate(edits, 1):
         target = edit.get("path", path)
+        if path and not _same_path(target, path, windows=windows):
+            raise _PatchError(
+                "invalid_arguments",
+                message=(
+                    f"edits item {number} names {target}, but path is {path}. "
+                    "Use the same path or omit the root path and give every edit its own path."
+                ),
+            )
         label = f"edit {number}" if len(edits) > 1 else ""
         operation = replacement_operation(target, edit, label=label)
         last = operations[-1] if operations else None

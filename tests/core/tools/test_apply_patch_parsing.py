@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from core.tools.file_state import FileReadState
-from tests.core.tools.apply_patch_test_support import apply, text, update
+from tests.core.tools.apply_patch_test_support import apply, call, text, update
 
 
 @pytest.mark.parametrize(
@@ -216,13 +216,27 @@ def test_move_shaped_added_content_remains_literal(tmp_path):
     }
 
 
-def test_move_with_explicit_hunks_uses_update_move_semantics(tmp_path):
-    source = tmp_path / "one.txt"
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("paths", "space"),
+    [
+        ("one.txt -> moved.txt", ""),
+        ('"one.txt" -> "moved.txt"', ""),
+        ("`one.txt -> moved.txt`", ""),
+        ('" one.txt" -> " moved.txt"', " "),
+    ],
+)
+async def test_move_with_explicit_hunks_uses_update_move_semantics(tmp_path, paths, space):
+    source = tmp_path / (space + "one.txt")
+    if space:
+        (tmp_path / "one.txt").write_bytes(b"old\n")
     source.write_bytes(b"old\n")
-    result = apply(tmp_path, "*** Move File: one.txt -> moved.txt\n@@\n-old\n+new")
-    assert text(result) == "Updated one.txt (line 1) and moved it to moved.txt."
+    result = await call(tmp_path, {"patch": f"*** Move File: {paths}\n@@\n-old\n+new"})
+    assert result["ok"], result
     assert not source.exists()
-    assert (tmp_path / "moved.txt").read_bytes() == b"new\n"
+    assert (tmp_path / (space + "moved.txt")).read_bytes() == b"new\n"
+    if space:
+        assert (tmp_path / "one.txt").read_bytes() == b"old\n"
     source.write_bytes(b"source\n")
     result = apply(tmp_path, "*** Move File: one.txt -> other.txt\n@@\n-missing\n+unused")
     assert not result["ok"]

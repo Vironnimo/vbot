@@ -48,7 +48,8 @@ _ESCAPED_BREAK_SUFFIXES = frozenset({".json", ".jsonl", ".ipynb"})
 _ESCAPED_BREAK_LINES = 3
 # The leads of a partial result: apply_patch's change counts, edit's edit numbers.
 _PARTIAL_LEAD = re.compile(
-    r"\d+ of \d+ changes (?:fully )?applied|Edits? \d[-\d, and]* (?:was|were) applied; edits? \d"
+    r"\d+ of \d+ changes (?:fully )?applied|Edits? \d[-\d, and]* (?:was|were) "
+    r"(?:applied; edits? \d|written but not confirmed)"
 )
 _FILE_HEADS = ("Created ", "Replaced the content of ", "Deleted ", "Moved ", "Updated ")
 

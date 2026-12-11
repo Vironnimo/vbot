@@ -104,12 +104,12 @@ def _locate_context(
             len(TEXT_LINE_BREAK.findall(content, 0, start)) + 1,
             len(TEXT_LINE_BREAK.findall(content, 0, max(start, end - 1))) + 1,
         )
-        for start, end in found.before_spans
+        for start, end in found.before_spans[:3]
     ]
     around = _CONTEXT_EXCERPT_LINES
     excerpts = [
         file_excerpt(file_lines, max(1, first - around), min(len(file_lines), last + around))
-        for first, last in spans[:3]
+        for first, last in spans
     ]
     label = batch.shown(path)
     if len(spans) == 1:
@@ -119,9 +119,9 @@ def _locate_context(
             f"The unchanged lines match {label} {where}:",
             *_excerpts(excerpts, label if batch.offers("read") else None),
         ]
-    shown = "" if len(spans) <= 3 else ", the first 3 of them"
+    shown = "" if found.replacements <= 3 else ", the first 3 of them"
     return [
-        f"The unchanged lines occur {len(spans)} times in {label}{shown}:",
+        f"The unchanged lines occur {found.replacements} times in {label}{shown}:",
         *_excerpts(excerpts, label if batch.offers("read") else None),
         "Add unchanged lines until they occur only at the place you mean.",
     ]
@@ -151,7 +151,11 @@ def _execute(
     except ValueError as error:
         return tool_failure("invalid_arguments", f"No file was changed.\n{error}")
     try:
-        operations = patch_operations(arguments)
+        operations = (
+            patch_operations(arguments, windows=ssh.directory.platform == "windows")
+            if ssh
+            else patch_operations(arguments)
+        )
     except _PatchError as error:
         return _request_failure(context, batch, error)
     _label_hunks(operations)
