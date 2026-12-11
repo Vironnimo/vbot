@@ -51,17 +51,37 @@ class MemoryRevisionLinks:
                 prior[row.scope, row.id].append(row)
 
     @cached_property
-    def undone(self) -> set[int]:
-        """Public IDs whose specific row was taken back by an active revert."""
+    def _undone_positions(self) -> set[int]:
         positions: set[int] = set()
         for row in reversed(self.rows):
             if row.position not in positions:
                 positions.update(parent.position for parent in self.parents.get(row.position, ()))
+        return positions
+
+    @cached_property
+    def undone(self) -> set[int]:
+        """Public IDs whose specific row was taken back by an active revert."""
         return {
             row.id
             for row in self.rows
-            if row.position in positions and row.id not in self.duplicates
+            if row.position in self._undone_positions and row.id not in self.duplicates
         }
+
+    def pending_targets(self, targets: Sequence[MemoryRevision]) -> list[MemoryRevision]:
+        """Skip scopes already settled by an active revert of the same selection.
+
+        One revert row records the entire selection for one scope. A different
+        selection, even a subset of that row, still needs normal conflict checks.
+        """
+        selected: dict[MemoryScope, set[int]] = defaultdict(set)
+        for target in targets:
+            selected[target.scope].add(target.position)
+        for position, parents in self.parents.items():
+            if parents and position not in self._undone_positions:
+                scope = parents[0].scope
+                if selected.get(scope) == {parent.position for parent in parents}:
+                    del selected[scope]
+        return [target for target in targets if target.scope in selected]
 
     def related_positions(self, roots: Collection[int]) -> set[int]:
         """Resolve a set of unique roots and follow their provable descendants."""
