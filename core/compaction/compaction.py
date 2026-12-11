@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from core.chat import (
     compaction_projection_without_active_skills,
@@ -919,19 +920,22 @@ def _validate_plan(plan: CompactionPlan) -> None:
 
 
 def _validate_projection(messages: list[ChatMessage]) -> None:
-    pending: set[str] = set()
+    pending: Counter[str] = Counter()
     for message in messages:
         if message.role in {"note", "run_summary", "agent_takeover", "error"}:
             continue
         if message.role == "assistant":
             if pending:
                 raise CompactionError("Compaction projection splits an unresolved Tool cycle")
-            pending = {call.id for call in message.tool_calls or []}
+            pending.update(call.id for call in message.tool_calls or [])
             continue
         if message.role == "tool":
-            if message.tool_call_id not in pending:
+            call_id = message.tool_call_id
+            if call_id is None or call_id not in pending:
                 raise CompactionError("Compaction projection contains an orphan Tool result")
-            pending.remove(cast(str, message.tool_call_id))
+            pending[call_id] -= 1
+            if not pending[call_id]:
+                del pending[call_id]
             continue
         if pending:
             raise CompactionError("Compaction projection splits an unresolved Tool cycle")

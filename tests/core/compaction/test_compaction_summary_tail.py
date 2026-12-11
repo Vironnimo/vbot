@@ -270,17 +270,25 @@ async def test_summary_tail_after_stop_uses_the_repaired_request_and_keeps_its_n
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("programmatic", [False, True])
+@pytest.mark.parametrize("history_case", ["ordinary", "programmatic", "repeated-call-id"])
 async def test_summary_tail_summarizes_old_tool_batch_without_rewriting_retained_steps(
-    programmatic: bool,
+    history_case: str,
 ) -> None:
     adapter = StubAdapter("TOOL SUMMARY")
     old_result_content = "sensitive-output-" * 5_000
     old = tool_step("old", old_result_content, arguments={"path": "old.txt", "query": "Q" * 8_000})
     latest = tool_step("latest", "latest result", name="edit", arguments={"path": "latest.txt"})
+    if history_case == "repeated-call-id":
+        carrier, first_result = latest
+        assert carrier.tool_calls
+        latest = [
+            replace(carrier, tool_calls=carrier.tool_calls * 2),
+            first_result,
+            replace(first_result, id="t-other", content="second result"),
+        ]
     messages = [user("u1", "Keep working until the task is complete"), *old, *latest]
     request = provider_request(messages)
-    if programmatic:
+    if history_case == "programmatic":
         messages[4:4] = tool_step(
             "latest-child", "intermediate " * 5_000, parent_tool_call_id="call-latest"
         )
