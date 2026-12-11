@@ -10,8 +10,8 @@ Reasons for the backend-specific definitions and search coverage messages that `
 | `LITERAL_ONLY_REASON` in `_literal_search.py`: `Only keyword search succeeded; paraphrases may be missing.` | Vector and Hybrid fallback results must not be presented as complete semantic matches when embeddings fail. |
 | `Use words likely to appear in the conversation; rephrasing cannot restore semantic search.` | Gives an actionable query strategy for a degraded page without inviting repeated attempts to restore an unavailable embedding service. |
 | SQLite: `Find text from past conversations, ranked by relevance.` | A high-ranked decision can be earlier than a later correction. The Agent needs the ranking rule once. |
-| `Distinctive terms from the same Message, ignoring case and order.` | The names of two different conversations or an entire paraphrased question make poor literal queries. |
-| `Each must occur.` | Extra words can hide an otherwise matching Message. |
+| `Use distinctive terms.` | An entire paraphrased question makes a poor literal query. |
+| `By default, all must occur in one Message, ignoring case and order.` | Extra words can hide a match. The default leaves room for explicit alternatives joined by `OR` and quoted phrases that require a specific word order. |
 | `One- or two-character terms match whole words; longer terms also match inside words.` | For a query like `DB migration` the short identifier must be a word, while a longer stem can also find `migrations`. |
 | `Keyword search used a fallback scan in ... order.` | When the keyword index is unavailable, the scan keeps the short-term word boundaries but its time ordering can move an old match below newer ones. |
 | Canonical scan: `Find literal text in past conversations, newest first.` | The Agent can search for text and interpret repeated decisions in time order. "Find persisted Sessions" suggested a listing operation. |

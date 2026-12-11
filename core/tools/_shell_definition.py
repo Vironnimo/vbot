@@ -99,8 +99,9 @@ _TIMEOUT_PARAMETER: JsonObject = {
     "minimum": 0,
     "default": int(SHELL_DEFAULT_WAIT_SECONDS),
     "description": (
-        "Seconds to wait for the command before it continues in the background, at most "
-        f"{SHELL_MAX_WAIT_SECONDS:g}. Omit for {SHELL_DEFAULT_WAIT_SECONDS:g}."
+        "Seconds to wait before the command continues in the background, up to "
+        f"{SHELL_MAX_WAIT_SECONDS:g}. Omit for {SHELL_DEFAULT_WAIT_SECONDS:g}. "
+        f"Zero also means {SHELL_DEFAULT_WAIT_SECONDS:g}."
     ),
 }
 _RUN_IN_BACKGROUND_PARAMETER: JsonObject = {
