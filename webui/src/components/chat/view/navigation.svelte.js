@@ -101,6 +101,7 @@ export function createChatViewNavigation(context) {
   const selectAgentSession = async (agentId, { focusComposer }) => {
     const focusAfterLoad = context.layout.captureComposerFocus();
     // Choosing an identity agent leaves any Project Agent and its Project.
+    const leavingProjectAgent = context.target.projectAgentActive;
     context.target.selectedProjectAgentId = '';
     context.onProjectAgentSelected?.('');
     context.target.leaveProject();
@@ -127,7 +128,9 @@ export function createChatViewNavigation(context) {
       return;
     }
     if (agentId === context.chatState.selectedAgentId) {
-      if (sessionOverrideActive) {
+      // The selected identity stays remembered behind a Project Agent. Its
+      // current Session may never have loaded (e.g. a direct Project link).
+      if (sessionOverrideActive || leavingProjectAgent) {
         clearSessionOverride();
         await context.loadCurrentHistory();
         if (focusComposer) {

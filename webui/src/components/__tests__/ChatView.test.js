@@ -13,6 +13,7 @@ import {
   getSessionPermissionsMock,
   hoveredContextRingCard,
   listSessionActivityMock,
+  message,
   rpcCalls,
   rpcMock,
   runEventSource,
@@ -229,6 +230,50 @@ describe('ChatView', () => {
       await waitForText('Beta history');
       expect(selectedAgentName()).toBe('Beta');
     });
+
+    it.each(['current', 'past'])(
+      'loads the fallback Agent when the owner of the %s Session disappears',
+      async (kind) => {
+        const beta = createAgent({
+          id: 'beta',
+          name: 'Beta',
+          current_session_id: 'beta-session',
+        });
+        rpcMock.mockImplementation(
+          createChatRpcMock({
+            sessionMessages: {
+              'alpha-old': [message('past', 'Past Session')],
+              'beta-session': [message('reply', 'Beta history')],
+            },
+          }),
+        );
+        const props = reactiveProps({
+          sharedRoster: { agents: [createAgent(), beta], agentsLoaded: true },
+          sharedSelectedAgentId: 'alpha',
+          pendingSessionNavigation: null,
+        });
+        await chat.mountChat(props);
+        if (kind === 'past') {
+          props.pendingSessionNavigation = {
+            agentId: 'alpha',
+            sessionId: 'alpha-old',
+            requestId: 1,
+          };
+          await waitForText('Past Session');
+        }
+
+        props.sharedRoster = { agents: [beta], agentsLoaded: true };
+        props.sharedSelectedAgentId = 'beta';
+        flushSync();
+
+        await waitForText('Beta history');
+        expect(selectedAgentName()).toBe('Beta');
+        expect(rpcCalls('chat.timeline').at(-1)).toMatchObject({
+          agent_id: 'beta',
+          session_id: 'beta-session',
+        });
+      },
+    );
 
     it('shows the no-Agents state once a roster refresh removes the last Agent', async () => {
       let agents = [createAgent()];

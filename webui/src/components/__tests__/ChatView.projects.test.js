@@ -499,6 +499,31 @@ describe('ChatView Projects', () => {
       expect(parent.selectedProjectAgentId).toBe('');
     });
 
+    it('loads the remembered Identity Agent when leaving a directly linked Project draft', async () => {
+      serveProject();
+      rpcMock.mockImplementation(createChatRpcMock());
+      const parent = createChatViewParentHarness();
+      parent.setPendingSessionNavigation({
+        agentId: 'builder@vbot',
+        draft: true,
+        requestId: 1,
+      });
+      await chat.mountChat(
+        parent.props(['project', 'navigation'], {
+          ...identityProps(),
+          sharedRoster: { agents: [createAgent()], agentsLoaded: true },
+        }),
+        { ready: null },
+      );
+      await waitForCondition(() => showsProjectAgent('Builder'));
+      expect(historyReads('session-1')).toBe(0);
+
+      await selectAgentFromPicker('Alpha');
+
+      await waitForText('Hello');
+      expect(historyReads('session-1')).toBe(1);
+    });
+
     it.each([
       [
         'the remembered Team member',
