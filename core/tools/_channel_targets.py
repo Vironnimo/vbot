@@ -448,10 +448,13 @@ def _send_target_from_session_metadata(
     if not isinstance(last_reply_target, dict):
         return None
 
-    if (
-        last_reply_target.get("platform", metadata.get("platform", platform)) != platform
-        or last_reply_target.get("channel_id") != channel_id
-    ):
+    if last_reply_target.get("channel_id") != channel_id:
+        return None
+    # Only Telegram can retarget another Channel's Session. In older targets
+    # without their own platform, the outer platform describes the source.
+    source = metadata.get("source_channel_id")
+    inferred = "telegram" if source and source != channel_id else metadata.get("platform", platform)
+    if last_reply_target.get("platform", inferred) != platform:
         return None
 
     metadata_platform_target = last_reply_target.get("platform_target")

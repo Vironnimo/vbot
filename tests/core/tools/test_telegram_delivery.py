@@ -320,13 +320,16 @@ def _incoming() -> ReplySurface:
     )
 
 
-def test_telegram_followup_keeps_the_topic_in_another_channels_session(tmp_path: Path) -> None:
+@pytest.mark.parametrize("target_platform", [{}, {"platform": "telegram"}], ids=["existing", "new"])
+def test_telegram_followup_keeps_the_topic_in_another_channels_session(
+    tmp_path: Path, target_platform: dict[str, str]
+) -> None:
     sessions = make_chat_sessions(
         {
             "platform": "slack",
             "source_channel_id": "sl-main",
             "last_reply_target": {
-                "platform": "telegram",
+                **target_platform,
                 "channel_id": "tg-main",
                 "platform_target": "-123",
                 "thread_id": "73",
