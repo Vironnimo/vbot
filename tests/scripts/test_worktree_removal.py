@@ -54,6 +54,8 @@ def test_parse_args_accepts_create_delete_and_list():
 
     assert worktree_args.parse_args(["create", "task"]).command == "create"
     assert worktree_args.parse_args(["delete", "task"]).command == "delete"
+    with pytest.raises(SystemExit):
+        worktree_args.parse_args(["delete", "task", "--f"])
     assert worktree_args.parse_args(["list"]).command == "list"
 
 

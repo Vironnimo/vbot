@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 
 from scripts import _worktree_records as worktree_records
@@ -411,7 +411,7 @@ class WorktreeMerge:
             if _own_repair_window_is_active(holder_path, name) and not _probe_lock_is_busy(
                 _lease_path(lock_path)
             ):
-                _request_window_release(release_path, holder_path, lock_path)
+                _request_window_release(release_path, holder_path, lock_path, task=name)
         with _merge_exclusive_lock(
             task=name,
             kind=KIND_MERGE,
@@ -498,7 +498,9 @@ class WorktreeMerge:
                     if (
                         landed
                         and window
-                        and not _request_window_release(release_path, holder_path, lock_path)
+                        and not _request_window_release(
+                            release_path, holder_path, lock_path, task=name
+                        )
                     ):
                         print_error("repair keeper did not shut down; it expires at its deadline")
             except MergeLockBusyError as exc:
@@ -682,10 +684,13 @@ class WorktreeMerge:
             return 1
 
         lock_path, holder_path, release_path = self._merge_lock_paths()
-        with suppress(OSError):
-            release_path.unlink()
+        if _own_repair_window_is_active(holder_path, name) and _probe_lock_is_busy(lock_path):
+            print_ok(status="repair-window-open", task=name)
+            return 0
 
-        deadline = time.time() + args.window
+        # A detached keeper may start late. Share the wait deadline so a timed-out
+        # request cannot open a surprise repair window once the lock becomes free.
+        wait_until = time.monotonic() + args.wait_timeout
         log_path = self.context.git_common_dir() / REPAIR_LOG_FILE_NAME
         log_handle = log_path.open("ab")
         keeper_command = [
@@ -694,8 +699,10 @@ class WorktreeMerge:
             "keeper-hold",
             "--task",
             name,
-            "--deadline",
-            str(deadline),
+            "--wait-until",
+            str(wait_until),
+            "--window",
+            str(args.window),
             "--lock-path",
             str(lock_path),
             "--holder-path",
@@ -708,16 +715,17 @@ class WorktreeMerge:
         finally:
             log_handle.close()
 
-        started = time.monotonic()
-        while time.monotonic() - started < args.wait_timeout:
-            if _own_repair_window_is_active(holder_path, name):
+        while True:
+            if _own_repair_window_is_active(holder_path, name) and _probe_lock_is_busy(lock_path):
                 print_ok(status="repair-window-open", task=name, window_seconds=int(args.window))
                 return 0
-            time.sleep(0.25)
+            remaining = wait_until - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.25, remaining))
 
         print_error(
-            f"repair window did not open within {int(args.wait_timeout)}s; see keeper log: "
-            f"{log_path}"
+            f"repair window did not open within {args.wait_timeout:g}s; see keeper log: {log_path}"
         )
         return 1
 
@@ -739,7 +747,7 @@ class WorktreeMerge:
             print_error(f"the active window or merge belongs to task '{holder_task}', not '{name}'")
             return 1
 
-        if not _request_window_release(release_path, holder_path, lock_path):
+        if not _request_window_release(release_path, holder_path, lock_path, task=name):
             print_error("repair keeper did not shut down; it expires at its deadline")
             return 1
         print_ok(status="repair-window-closed", task=name)

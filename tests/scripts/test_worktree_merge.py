@@ -87,8 +87,10 @@ def test_parse_args_merge_and_repair_defaults():
             "keeper-hold",
             "--task",
             "t",
-            "--deadline",
+            "--wait-until",
             "1.0",
+            "--window",
+            "60",
             "--lock-path",
             "l",
             "--holder-path",
@@ -98,6 +100,10 @@ def test_parse_args_merge_and_repair_defaults():
         ]
     )
     assert keeper_args.command == "keeper-hold"
+    with pytest.raises(SystemExit):
+        worktree_args.parse_args(["merge", "task", "--wait-timeout", "nan"])
+    with pytest.raises(SystemExit):
+        worktree_args.parse_args(["repair-start", "task", "--window", "inf"])
 
 
 @pytest.mark.parametrize("name", ["../escape", "dev", "DEV", "dev."])
@@ -609,7 +615,14 @@ def _start_keeper(directory, monkeypatch, deadline):
     arguments = {name: str(path) for name, path in paths.items()}
     keeper = threading.Thread(
         target=worktree_lock.cmd_keeper_hold,
-        args=(argparse.Namespace(task="task-a", deadline=deadline, **arguments),),
+        args=(
+            argparse.Namespace(
+                task="task-a",
+                wait_until=time.monotonic() + 10,
+                window=deadline - worktree_lock.time.time(),
+                **arguments,
+            ),
+        ),
     )
     keeper.start()
     return keeper, paths["lock_path"], paths["holder_path"], paths["release_path"]
@@ -637,6 +650,20 @@ def test_keeper_hold_releases_on_signal(tmp_path, monkeypatch):
 
 
 def test_keeper_hold_expires_at_deadline(tmp_path, monkeypatch):
+    # Even an immediately available lock cannot revive an expired start request.
+    args = argparse.Namespace(
+        task="late",
+        wait_until=time.monotonic() - 1,
+        window=60,
+        lock_path=tmp_path / "lock",
+        holder_path=tmp_path / "holder",
+        release_path=tmp_path / "release",
+    )
+    args.release_path.touch()
+    assert worktree_lock.cmd_keeper_hold(args) == 1
+    assert args.release_path.exists()
+    assert not args.holder_path.exists()
+
     deadline = time.time() + 0.5
     keeper, lock_path, holder_path, release_path = _start_keeper(tmp_path, monkeypatch, deadline)
 
@@ -780,6 +807,12 @@ def test_repair_finish_closes_window_for_other_tasks(real_repo, monkeypatch):
     worktree_b = _create_task_worktree(module, real_repo, "task-b")
     _commit_file(worktree_b, "feature-b.txt", "b\n", "b file")
 
+    assert (
+        module.merges.repair_start(argparse.Namespace(name="task-a", window=60, wait_timeout=15))
+        == 0
+    )
+    # A second start must not leave a second keeper waiting to take over.
+    monkeypatch.setattr(module.context, "spawn_detached", lambda *_: pytest.fail("second keeper"))
     assert (
         module.merges.repair_start(argparse.Namespace(name="task-a", window=60, wait_timeout=15))
         == 0

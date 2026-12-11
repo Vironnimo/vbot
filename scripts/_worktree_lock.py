@@ -271,23 +271,26 @@ def _merge_exclusive_lock(
         lock_file.close()
 
 
-def _request_window_release(release_path: Path, holder_path: Path, lock_path: Path) -> bool:
-    """Signal the repair keeper to exit and wait until the lock is free."""
+def _request_window_release(
+    release_path: Path, holder_path: Path, lock_path: Path, *, task: str
+) -> bool:
+    """Wait for this keeper to release the lock, even if another task takes it next."""
+    owner = _read_holder_record(holder_path)
+    if owner is None or owner.get("kind") != KIND_REPAIR or owner.get("task") != task:
+        return True
     release_path.parent.mkdir(parents=True, exist_ok=True)
     release_path.write_text("release\n", encoding="utf-8")
     deadline = time.monotonic() + RELEASE_SHUTDOWN_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         record = _read_holder_record(holder_path)
-        if not _holder_record_is_current(record) or not _probe_lock_is_busy(lock_path):
-            with suppress(OSError):
-                holder_path.unlink()
+        if (
+            record is None
+            or record.get("pid") != owner.get("pid")
+            or not _probe_lock_is_busy(lock_path)
+        ):
             return True
         time.sleep(0.2)
-    if not _probe_lock_is_busy(lock_path):
-        with suppress(OSError):
-            holder_path.unlink()
-        return True
-    return False
+    return not _probe_lock_is_busy(lock_path)
 
 
 def cmd_keeper_hold(args: argparse.Namespace) -> int:
@@ -295,24 +298,36 @@ def cmd_keeper_hold(args: argparse.Namespace) -> int:
     lock_path = Path(args.lock_path)
     holder_path = Path(args.holder_path)
     release_path = Path(args.release_path)
-    deadline = float(args.deadline)
-
-    record: dict[str, object] = {
-        "task": args.task,
-        "kind": KIND_REPAIR,
-        "pid": os.getpid(),
-        "started_at": time.time(),
-        "deadline": deadline,
-    }
     lock_file = lock_path.open("a+b")
     try:
         while not _acquire_file_lock(lock_file):
-            if time.time() >= deadline:
+            remaining = args.wait_until - time.monotonic()
+            if remaining <= 0:
                 return 1
-            time.sleep(random.uniform(MERGE_LOCK_POLL_MIN_SECONDS, MERGE_LOCK_POLL_MAX_SECONDS))
+            if _own_repair_window_is_active(holder_path, args.task):
+                return 0
+            delay = random.uniform(MERGE_LOCK_POLL_MIN_SECONDS, MERGE_LOCK_POLL_MAX_SECONDS)
+            time.sleep(min(remaining, delay))
+        if time.monotonic() >= args.wait_until:
+            return 1
+        # Only the holder may clear the release signal. A queued task must
+        # never consume a request to close the preceding task's window.
+        release_path.unlink(missing_ok=True)
+        started = time.time()
+        deadline = started + args.window
+        record: dict[str, object] = {
+            "task": args.task,
+            "kind": KIND_REPAIR,
+            "pid": os.getpid(),
+            "started_at": started,
+            "deadline": deadline,
+        }
         lease = _lease_path(lock_path)
+        published = False
         try:
             while not release_path.exists():
+                if not published and time.monotonic() >= args.wait_until:
+                    return 1
                 # A merge of this task that holds the lease keeps the window open.
                 extended = _probe_lock_is_busy(lease)
                 now = time.time()
@@ -323,14 +338,15 @@ def cmd_keeper_hold(args: argparse.Namespace) -> int:
                 # A reader holding the record open delays the heartbeat by one poll.
                 with suppress(OSError):
                     _write_holder_record(holder_path, record)
+                    published = True
                 time.sleep(KEEPER_POLL_SECONDS)
         finally:
             with suppress(OSError):
                 holder_path.unlink()
+            with suppress(OSError):
+                release_path.unlink()
     finally:
         _release_file_lock(lock_file)
         lock_file.close()
 
-    with suppress(OSError):
-        release_path.unlink()
     return 0

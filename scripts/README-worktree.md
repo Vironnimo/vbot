@@ -250,6 +250,8 @@ A conflicted merge rolls back completely — `main` stays untouched — and prin
 
 Because `main` cannot move during a repair, every conflict is resolved exactly once against a frozen base — concurrent sessions cannot invalidate each other's resolutions into an endless loop. If you abandon the repair, close the window explicitly with `python scripts/worktree.py repair-finish <name>`; closing a window that already ended is a harmless `already-closed`.
 
+`repair-start --wait-timeout` limits how long both the command and its keeper can wait for the merge lock. The full `--window` duration starts when the keeper acquires it. Repeating `repair-start` while that task's window is open reuses it without extending the deadline.
+
 The keeper replaces its holder record atomically. Readers use `core.utils.atomic.read_replaced_text` so a brief Windows sharing violation during replacement does not make an active window appear closed.
 
 ## How vBot detects the worktree context
@@ -465,6 +467,7 @@ python scripts/worktree.py delete my-task --force
 ```
 
 Use `--force` only when you are sure you want to discard worktree-local changes.
+Spell it out in full. The command refuses abbreviations such as `--f`.
 
 ## Troubleshooting
 
