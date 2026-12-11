@@ -21,12 +21,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from core.utils.atomic import atomic_write_text, read_replaced_text, write_new_bytes
+
 REPORT_SCHEMA = "vbot-perf-bench/1"
 LATEST_REPORT_NAME = "bench-latest.json"
 DEFAULT_THRESHOLD_PERCENT = 10.0
 
 Source = Literal["python", "vitest"]
-Verdict = Literal["slower", "faster", "noise", "new", "removed"]
+Verdict = Literal["slower", "faster", "noise", "new", "removed", "duplicate baseline"]
 
 
 @dataclass(frozen=True)
@@ -75,10 +77,13 @@ class ResultRecord:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ResultRecord:
-        return cls(
-            name=str(data["name"]),
+        name, source = data["name"], data["source"]
+        if not isinstance(name, str) or not name or source not in ("python", "vitest"):
+            raise ValueError("expected a benchmark name and a python or vitest source")
+        record = cls(
+            name=name,
             group=str(data["group"]),
-            source=data["source"],
+            source=source,
             description=str(data.get("description", "")),
             median_ns=float(data["median_ns"]),
             min_ns=float(data["min_ns"]),
@@ -96,6 +101,12 @@ class ResultRecord:
             items=int(data.get("items", 1)),
             item_unit=str(data.get("item_unit", "")),
         )
+        values = (record.median_ns, record.band_low_ns, record.band_high_ns)
+        if not all(map(math.isfinite, values)) or record.median_ns <= 0:
+            raise ValueError(f"{name} needs a positive median and finite comparison values")
+        if not record.band_low_ns <= record.median_ns <= record.band_high_ns:
+            raise ValueError(f"{name} has a median outside its noise band")
+        return record
 
 
 @dataclass(frozen=True)
@@ -174,27 +185,42 @@ def build_report(
     }
 
 
-def write_report(report: Mapping[str, Any], output_dir: Path, created_at: datetime) -> Path:
-    """Write ``bench-<UTC timestamp>.json`` and refresh ``bench-latest.json``."""
-    output_dir.mkdir(parents=True, exist_ok=True)
+def write_report(
+    report: Mapping[str, Any], output_dir: Path, created_at: datetime, *, update_latest: bool
+) -> Path:
+    """Keep simultaneous runs separate and publish the latest successful baseline atomically."""
     stamp = created_at.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
-    path = output_dir / f"bench-{stamp}.json"
-    suffix = 2
-    while path.exists():
-        path = output_dir / f"bench-{stamp}-{suffix}.json"
-        suffix += 1
     text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
-    path.write_text(text, encoding="utf-8")
-    (output_dir / LATEST_REPORT_NAME).write_text(text, encoding="utf-8")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    suffix = 1
+    while True:
+        name = f"bench-{stamp}" if suffix == 1 else f"bench-{stamp}-{suffix}"
+        path = output_dir / f"{name}.json"
+        try:
+            write_new_bytes(path, text.encode("utf-8"))
+            break
+        except FileExistsError:
+            suffix += 1
+    if update_latest:
+        atomic_write_text(output_dir / LATEST_REPORT_NAME, text)
     return path
 
 
 def load_records(path: Path) -> list[ResultRecord]:
     """Read the result records of a report written by :func:`write_report`."""
-    document = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        document = json.loads(read_replaced_text(path))
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(document, dict) or document.get("schema") != REPORT_SCHEMA:
         raise ValueError(f"{path} is not a {REPORT_SCHEMA} report")
-    return [ResultRecord.from_dict(item) for item in document.get("results", [])]
+    results = document.get("results")
+    if not isinstance(results, list) or not results:
+        raise ValueError(f"{path} has no benchmark results to compare")
+    try:
+        return [ResultRecord.from_dict(item) for item in results]
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{path} contains an invalid benchmark result: {exc}") from exc
 
 
 # --- comparison -------------------------------------------------------------
@@ -213,22 +239,27 @@ def compare(
     noise band; every other change is ``noise``. Benchmarks present in only one
     report are ``new`` or ``removed``.
     """
-    old_by_name = {record.name: record for record in old}
+    # Older reports ran Vitest benchmarks under both projects. The result
+    # name alone cannot tell which previous timing belongs to this project.
+    old_by_name: dict[str, ResultRecord | None] = {}
+    for record in old:
+        old_by_name[record.name] = None if record.name in old_by_name else record
     comparisons: list[Comparison] = []
     seen: set[str] = set()
     for record in new:
         seen.add(record.name)
         previous = old_by_name.get(record.name)
         if previous is None:
+            verdict: Verdict = "duplicate baseline" if record.name in old_by_name else "new"
             comparisons.append(
-                Comparison(name=record.name, verdict="new", new_median_ns=record.median_ns)
+                Comparison(name=record.name, verdict=verdict, new_median_ns=record.median_ns)
             )
             continue
         comparisons.append(_compare_pair(previous, record, threshold_percent))
     comparisons.extend(
         Comparison(name=name, verdict="removed", old_median_ns=record.median_ns)
         for name, record in old_by_name.items()
-        if name not in seen
+        if name not in seen and record is not None
     )
     return comparisons
 

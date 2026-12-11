@@ -278,11 +278,16 @@ class FakeProvider:
     def stop(self) -> None:
         self._client.close()
         if self._process is not None:
-            stop_process_tree(self._process.pid)
+            if self._process.poll() is None:
+                stop_process_tree(self._process.pid)
             self._process = None
 
     def __enter__(self) -> Self:
-        self.start()
+        try:
+            self.start()
+        except BaseException:
+            self.stop()
+            raise
         return self
 
     def __exit__(self, *_exc: object) -> None:

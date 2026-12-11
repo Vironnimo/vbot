@@ -77,7 +77,9 @@ def test_partially_staged_file_is_left_alone_and_blocks(
     assert _staged_content(repo, "module.py") == UNFORMATTED
 
 
-def test_mypy_errors_block_unless_in_unstaged_work_in_progress() -> None:
+def test_mypy_errors_block_unless_in_unstaged_work_in_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     output = "\n".join(
         [
             # A note without an error, as mypy prints for committed files, never blocks.
@@ -87,6 +89,8 @@ def test_mypy_errors_block_unless_in_unstaged_work_in_progress() -> None:
             "core/caller.py:9: error: Missing positional argument  [call-arg]",
             "core/wip.py:1:5: error: Name 'x' is not defined  [name-defined]",
             "core/wip.py:1: note: See https://mypy.readthedocs.io",
+            "tests/other.py:7: note: By default the bodies of untyped functions are not"
+            " checked, consider using --check-untyped-defs  [annotation-unchecked]",
             "C:\\checkout\\core\\absolute.py:2: error: Missing type  [no-untyped-def]",
             "core/wip:other.py:1: error: Missing type  [no-untyped-def]",
             "Found 3 errors in 3 files (checked 4 source files)",
@@ -107,6 +111,16 @@ def test_mypy_errors_block_unless_in_unstaged_work_in_progress() -> None:
         "core/wip.py:1: note: See https://mypy.readthedocs.io",
         "core/wip:other.py:1: error: Missing type  [no-untyped-def]",
     ]
+
+    # A missing type checker exits 1 just like a type error, without a source location.
+    failure = "python: No module named mypy"
+    monkeypatch.setattr(
+        commit_check,
+        "_run",
+        lambda command, cwd: subprocess.CompletedProcess(command, 1, "", failure),
+    )
+    results = commit_check.check_types(tmp_path, ["core"], set(), set())
+    assert results and all(step.blocking and step.details == failure for step in results)
 
 
 @pytest.mark.parametrize(

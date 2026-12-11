@@ -3,8 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import math
 
 from scripts._worktree_lock import DEFAULT_MERGE_WAIT_TIMEOUT_SECONDS, DEFAULT_REPAIR_WINDOW_SECONDS
+
+
+def _seconds(value: str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("expected a finite number of seconds, zero or greater")
+    return seconds
+
+
+def _positive_seconds(value: str) -> float:
+    seconds = _seconds(value)
+    if not seconds:
+        raise argparse.ArgumentTypeError("expected a positive number of seconds")
+    return seconds
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -16,7 +31,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     create_parser.add_argument("name")
     create_parser.add_argument("--from", dest="from_branch", metavar="BRANCH")
 
-    delete_parser = subparsers.add_parser("delete", help="Delete a worktree")
+    delete_parser = subparsers.add_parser("delete", help="Delete a worktree", allow_abbrev=False)
     delete_parser.add_argument("name")
     delete_parser.add_argument("--force", action="store_true")
 
@@ -30,7 +45,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     merge_parser.add_argument("-m", "--message", default=None, metavar="SUMMARY")
     merge_parser.add_argument(
         "--wait-timeout",
-        type=float,
+        type=_seconds,
         default=DEFAULT_MERGE_WAIT_TIMEOUT_SECONDS,
         metavar="SECONDS",
     )
@@ -42,13 +57,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     repair_start_parser.add_argument("name")
     repair_start_parser.add_argument(
         "--window",
-        type=float,
+        type=_positive_seconds,
         default=DEFAULT_REPAIR_WINDOW_SECONDS,
         metavar="SECONDS",
     )
     repair_start_parser.add_argument(
         "--wait-timeout",
-        type=float,
+        type=_positive_seconds,
         default=DEFAULT_MERGE_WAIT_TIMEOUT_SECONDS,
         metavar="SECONDS",
     )
@@ -61,7 +76,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     keeper_parser = subparsers.add_parser("keeper-hold", help=argparse.SUPPRESS)
     keeper_parser.add_argument("--task", required=True)
-    keeper_parser.add_argument("--deadline", required=True, type=float)
+    keeper_parser.add_argument("--wait-until", required=True, type=_seconds)
+    keeper_parser.add_argument("--window", required=True, type=_positive_seconds)
     keeper_parser.add_argument("--lock-path", required=True)
     keeper_parser.add_argument("--holder-path", required=True)
     keeper_parser.add_argument("--release-path", required=True)

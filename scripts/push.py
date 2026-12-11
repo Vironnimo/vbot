@@ -120,6 +120,10 @@ def _git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
 def _run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     """Run *command* with its output and errors in order in ``stdout``."""
     environment = {**os.environ, "NO_COLOR": "1"}
+    # A local -k filter, --collect-only or a CI shard can all exit successfully
+    # without running the complete suite. Keep retries independent of them too.
+    environment.pop("PYTEST_ADDOPTS", None)
+    environment.pop("VBOT_TEST_SHARD", None)
     executable = Path(command[0])
     virtualenv = executable.parent.parent
     if executable.is_absolute() and (virtualenv / "pyvenv.cfg").is_file():
@@ -217,9 +221,9 @@ def _pytest_step(checkout: Path, log: TextIO, python: str) -> Step:
     start = time.monotonic()
     result = _run(complete, checkout)
     _log(log, "pytest", complete, result.returncode, time.monotonic() - start, result.stdout)
-    failed = _last_failed(checkout)
     if result.returncode == 0:
         return Step("pytest", True, time.monotonic() - start)
+    failed = _last_failed(checkout)
     if result.returncode != 1 or not failed:
         return Step("pytest", False, time.monotonic() - start, _excerpt(result.stdout, summary))
 
@@ -528,7 +532,9 @@ def check_and_push(commit: str, *, push: bool) -> int:
         _push_log(root, commit) as (log_path, log),
         _worktrees.private_checkout(PUSH_DIR_PREFIX, commit[:12]) as checkout,
     ):
+        print(f"Check log: {log_path}", flush=True)
         log.write(f"push check of {commit} ({subject}) in {checkout}\n\n")
+        log.flush()
         created = _git(root, "worktree", "add", "--detach", str(checkout), commit)
         if created.returncode != 0:
             print(f"error: the checkout could not be created: {created.stderr.strip()}")
@@ -544,10 +550,11 @@ def check_and_push(commit: str, *, push: bool) -> int:
     elapsed = f"{time.monotonic() - start:.0f}s"
     failed = [step.label for step in steps if not step.passed]
     if failed:
+        retry = "python scripts/push.py" if push else "python scripts/push.py --no-push"
         print(
             f"\nNot pushed ({elapsed}): {', '.join(failed)} failed. Fix every failure, "
             "whatever commit caused it, commit the fixes on main and run "
-            f"`python scripts/push.py` again ({WORKFLOW})."
+            f"`{retry}` again ({WORKFLOW})."
         )
         return 1
     if not push:
@@ -567,7 +574,8 @@ def check_and_push(commit: str, *, push: bool) -> int:
 
 def _push(root: Path, commit: str) -> str | None:
     """Fast-forward origin's main to *commit*; return why it failed, or None."""
-    pushed = _git(root, "push", REMOTE, f"{commit}:refs/heads/{BRANCH}")
+    # A developer's push.followTags setting must not publish extra refs.
+    pushed = _git(root, "push", "--no-follow-tags", REMOTE, f"{commit}:refs/heads/{BRANCH}")
     if pushed.returncode == 0:
         return None
     return _unpushable(root, commit) or f"git push failed: {pushed.stderr.strip()}"
@@ -596,6 +604,7 @@ def push_hotfix(commit: str) -> int:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="push.py",
+        allow_abbrev=False,
         description=(
             "Check the commit main points to completely in a private checkout and push "
             "it to origin's main only when every check passes."
@@ -617,18 +626,28 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
-    commit = _git(
-        _worktrees.context.project_root, "rev-parse", "-q", "--verify", f"{BRANCH}^{{commit}}"
-    )
-    if commit.returncode != 0:
-        print(f"error: the repository has no {BRANCH} branch")
-        return 1
     try:
+        commit = _git(
+            _worktrees.context.project_root,
+            "rev-parse",
+            "--verify",
+            f"refs/heads/{BRANCH}^{{commit}}",
+        )
+        if commit.returncode != 0:
+            print(f"error: cannot resolve the {BRANCH} branch: {commit.stderr.strip()}")
+            return 1
         if args.hotfix:
             return push_hotfix(commit.stdout.strip())
         return check_and_push(commit.stdout.strip(), push=not args.no_push)
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
-        print("\ninterrupted: nothing was pushed")
+        print(
+            "\ninterrupted (--no-push)."
+            if args.no_push
+            else "\ninterrupted. If the push had started, check origin's main before retrying."
+        )
         return 130
 
 

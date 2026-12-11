@@ -19,6 +19,7 @@ from scripts.perf_load_suite.metrics import RunRecord, ToolTiming, marker_latenc
 from scripts.perf_load_suite.rpc import AsyncRpcClient, RpcCaller, RpcCallError
 
 UI_AGENT_ID = "perf-ui"
+CANCEL_TIMEOUT_SECONDS = 5.0
 TURN_PROMPT = "Carry out the scripted performance turn."
 DELTA_EVENT = "assistant_output_delta"
 TOOL_RESULT_EVENT = "tool_call_result"
@@ -184,7 +185,7 @@ async def run_turn(
                 record.error = "Run stream closed without a terminal event"
     except TimeoutError:
         record.status = "timeout"
-        record.error = f"no terminal event within {timeout_seconds:.0f}s"
+        record.error = f"no terminal event within {timeout_seconds:g}s"
         if record.run_id is not None:
             cancel_error = await _cancel_run(client, record.run_id)
             if cancel_error is not None:
@@ -222,7 +223,7 @@ async def run_command(
                 return f"{command} Run {status}: {reason or event.event}"
             return f"{command} Run stream closed without a terminal event"
     except TimeoutError:
-        return f"{command} Run did not end within {timeout_seconds:.0f}s"
+        return f"{command} Run did not end within {timeout_seconds:g}s"
     except (RpcCallError, httpx.HTTPError, ValueError) as exc:
         return f"{command}: {type(exc).__name__}: {exc}"
     finally:
@@ -232,7 +233,11 @@ async def run_command(
 async def _cancel_run(client: AsyncRpcClient, run_id: str) -> str | None:
     """Cancel a timed-out Run; return why that failed, if it did."""
     try:
-        await client.call("chat.cancel", {"run_id": run_id, "reason": "perf-load timeout"})
+        # The SSE client has no read timeout and the turn's own deadline has expired.
+        async with asyncio.timeout(CANCEL_TIMEOUT_SECONDS):
+            await client.call("chat.cancel", {"run_id": run_id, "reason": "perf-load timeout"})
+    except TimeoutError:
+        return f"chat.cancel did not respond within {CANCEL_TIMEOUT_SECONDS:g}s"
     except (RpcCallError, httpx.HTTPError) as exc:
         return f"chat.cancel failed: {type(exc).__name__}: {exc}"
     return None

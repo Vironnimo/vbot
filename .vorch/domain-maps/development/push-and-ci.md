@@ -2,7 +2,9 @@
 
 Mechanics behind `development.md` -> Push check and CI that only a change to `scripts/push.py`, the WSL run or the workflows needs.
 
-## Push logs
+## Push scope and logs
+
+The push checks the commit from `refs/heads/main` even if a tag has the same name. It disables Git's automatic tag following. Only the full `--hotfix` option skips checks. Native and WSL checks clear inherited `PYTEST_ADDOPTS` and `VBOT_TEST_SHARD` so local test filters cannot narrow the push check.
 
 Rotation records closure order under its lock and keeps the last ten finished checks plus all active ones. An OS lease protects each writer and is released even if it crashes.
 

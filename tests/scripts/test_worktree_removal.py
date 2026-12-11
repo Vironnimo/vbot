@@ -32,10 +32,21 @@ from tests.scripts.worktree_helpers import (
 __all__ = ["real_repo"]
 
 
-def _make_checkout(worktree_path: Path) -> Path:
+def _make_checkout(worktree_path: Path, monkeypatch, *, branch=None, removed=False) -> Path:
     """Create a fake linked checkout; its `.git` file marks the checkout as present."""
     worktree_path.mkdir(parents=True)
     (worktree_path / ".git").write_text("gitdir: missing-admin-dir\n", encoding="utf-8")
+    registration = {worktree_path: branch or worktree_path.name}
+
+    def registrations(repo):
+        # A failed Git removal may still have deregistered the checkout.
+        current = registration.copy()
+        if removed:
+            registration.clear()
+        return current
+
+    monkeypatch.setattr(worktree_records, "_read_worktree_registrations", registrations)
+    monkeypatch.setattr(worktree_records, "_list_uncommitted_paths", lambda path: [])
     return worktree_path
 
 
@@ -43,6 +54,8 @@ def test_parse_args_accepts_create_delete_and_list():
 
     assert worktree_args.parse_args(["create", "task"]).command == "create"
     assert worktree_args.parse_args(["delete", "task"]).command == "delete"
+    with pytest.raises(SystemExit):
+        worktree_args.parse_args(["delete", "task", "--f"])
     assert worktree_args.parse_args(["list"]).command == "list"
 
 
@@ -73,7 +86,7 @@ def test_cmd_delete_preserves_both_data_dirs_when_marker_is_tampered(tmp_path, m
 
     name = "safe-delete"
     worktree_path = module.context.worktrees_dir / name
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch)
     expected_data_dir = tmp_path / "data" / name
     expected_data_dir.mkdir(parents=True)
     malicious_target = tmp_path / "malicious-target"
@@ -91,7 +104,6 @@ def test_cmd_delete_preserves_both_data_dirs_when_marker_is_tampered(tmp_path, m
         return 0, ""
 
     monkeypatch.setattr(module.context, "run_command", fake_run_command)
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
 
     result = module.removal.delete(argparse.Namespace(name=name, force=False))
 
@@ -141,7 +153,7 @@ def test_cmd_delete_stops_managed_services_before_removing_worktree(
     data_dir = (
         tmp_path / "data" / name if data_root == "data" else tmp_path / "home" / f".vbot-{name}"
     )
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch)
     (worktree_path / "scripts").mkdir()
     (worktree_path / "scripts" / "test-env.py").write_text("", encoding="utf-8")
     (worktree_path / worktree_records.WORKTREE_FILE_NAME).write_text(
@@ -156,7 +168,6 @@ def test_cmd_delete_stops_managed_services_before_removing_worktree(
     monkeypatch.setattr(module.context, "worktrees_dir", tmp_path / ".worktrees")
     monkeypatch.setattr(worktree_context.Path, "home", staticmethod(lambda: tmp_path / "home"))
     monkeypatch.setattr(module.context, "data_root", tmp_path / "data")
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
 
     _record_owned_data(module, worktree_path, data_dir)
 
@@ -199,7 +210,7 @@ def test_cmd_delete_reports_stop_failure_without_removing_anything(tmp_path, mon
     name = "unstoppable-worktree"
     worktree_path = tmp_path / ".worktrees" / name
     data_dir = tmp_path / "data" / name
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch)
     (worktree_path / "scripts").mkdir()
     (worktree_path / "scripts" / "test-env.py").write_text("", encoding="utf-8")
     data_dir.mkdir(parents=True)
@@ -209,7 +220,6 @@ def test_cmd_delete_reports_stop_failure_without_removing_anything(tmp_path, mon
     monkeypatch.setattr(module.context, "worktrees_dir", tmp_path / ".worktrees")
     monkeypatch.setattr(worktree_context.Path, "home", staticmethod(lambda: tmp_path / "home"))
     monkeypatch.setattr(module.context, "data_root", tmp_path / "data")
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
 
     _record_owned_data(module, worktree_path, data_dir)
 
@@ -237,13 +247,12 @@ def test_cmd_delete_reports_data_directory_removal_failure(tmp_path, monkeypatch
     name = "locked-data"
     worktree_path = tmp_path / ".worktrees" / name
     data_dir = tmp_path / "data" / name
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch)
     data_dir.mkdir(parents=True)
 
     monkeypatch.setattr(module.context, "worktrees_dir", tmp_path / ".worktrees")
     monkeypatch.setattr(worktree_context.Path, "home", staticmethod(lambda: tmp_path / "home"))
     monkeypatch.setattr(module.context, "data_root", tmp_path / "data")
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
     monkeypatch.setattr(module.context, "run_command", lambda _command, *, cwd=None: (0, ""))
     monkeypatch.setattr(module.removal, "remove_directory_tree", lambda _path: "locked")
     _record_owned_data(module, worktree_path, data_dir)
@@ -378,7 +387,9 @@ def test_cmd_delete_deletes_only_the_branch_a_valid_marker_manages(
     monkeypatch.setattr(module.context, "worktrees_dir", tmp_path / ".worktrees")
     monkeypatch.setattr(worktree_context.Path, "home", staticmethod(lambda: tmp_path / "home"))
     monkeypatch.setattr(module.context, "data_root", tmp_path / "data")
-    worktree_path = _make_checkout(module.context.worktrees_dir / "task")
+    worktree_path = _make_checkout(
+        module.context.worktrees_dir / "task", monkeypatch, branch=branch
+    )
     if marker is not None:
         (worktree_path / worktree_records.WORKTREE_FILE_NAME).write_text(marker, encoding="utf-8")
     commands = []
@@ -388,7 +399,6 @@ def test_cmd_delete_deletes_only_the_branch_a_valid_marker_manages(
         return 0, ""
 
     monkeypatch.setattr(module.context, "run_command", fake_run_command)
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: branch)
     monkeypatch.setattr(worktree_context.shutil, "rmtree", lambda *_args, **_kwargs: None)
 
     assert module.removal.delete(argparse.Namespace(name="task", force=force)) == 0
@@ -496,7 +506,7 @@ def test_cmd_delete_finishes_removal_when_git_fails_on_locked_files(tmp_path, mo
 
     name = "locked-worktree"
     worktree_path = module.context.worktrees_dir / name
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch, removed=True)
     (worktree_path / "leftover.txt").write_text("x", encoding="utf-8")
 
     commands = []
@@ -515,7 +525,6 @@ def test_cmd_delete_finishes_removal_when_git_fails_on_locked_files(tmp_path, mo
 
     monkeypatch.setattr(module.context, "run_command", fake_run_command)
     monkeypatch.setattr(module.removal, "_terminate_worktree_processes", fake_terminate)
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
 
     result = module.removal.delete(argparse.Namespace(name=name, force=True))
 
@@ -534,7 +543,7 @@ def test_cmd_delete_moves_stuck_worktree_to_trash(tmp_path, monkeypatch, capsys)
 
     name = "stuck-worktree"
     worktree_path = module.context.worktrees_dir / name
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch, removed=True)
     (worktree_path / "held-by-editor.node").write_text("x", encoding="utf-8")
 
     def fake_run_command(command, *, cwd=None):
@@ -545,7 +554,6 @@ def test_cmd_delete_moves_stuck_worktree_to_trash(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(module.context, "run_command", fake_run_command)
     monkeypatch.setattr(module.removal, "_terminate_worktree_processes", lambda _path: [])
     monkeypatch.setattr(module.removal, "remove_directory_tree", lambda _path: "still locked")
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
     monkeypatch.setattr(worktree_context.shutil, "rmtree", lambda *_args, **_kwargs: None)
 
     result = module.removal.delete(argparse.Namespace(name=name, force=True))
@@ -573,7 +581,7 @@ def test_cmd_delete_hands_only_a_held_empty_directory_to_the_background_remover(
 
     name = "held-by-shell"
     worktree_path = module.context.worktrees_dir / name
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch, removed=True)
     (worktree_path / worktree_records.WORKTREE_FILE_NAME).write_text(
         json.dumps({"data_dir": str(module.context.data_root / name), "managed_branch": True}),
         encoding="utf-8",
@@ -596,9 +604,6 @@ def test_cmd_delete_hands_only_a_held_empty_directory_to_the_background_remover(
 
     handed_over = []
     monkeypatch.setattr(module.context, "run_command", fake_run_command)
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
-    monkeypatch.setattr(module.removal, "_worktree_registration_state", lambda _path: False)
-    monkeypatch.setattr(worktree_records, "_list_uncommitted_paths", lambda _path: [])
     monkeypatch.setattr(module.removal, "_terminate_worktree_processes", lambda _path: [])
     monkeypatch.setattr(module.removal, "remove_directory_tree", empty_but_keep_directory)
     monkeypatch.setattr(module.removal, "_move_to_trash", lambda _path: None)
@@ -664,7 +669,7 @@ def test_cmd_delete_lists_uncommitted_files_when_non_force_remove_fails(
 
     name = "dirty-worktree"
     worktree_path = module.context.worktrees_dir / name
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch)
 
     def fake_run_command(command, *, cwd=None):
         if command[:3] == ["git", "worktree", "remove"]:
@@ -672,8 +677,6 @@ def test_cmd_delete_lists_uncommitted_files_when_non_force_remove_fails(
         return 0, ""
 
     monkeypatch.setattr(module.context, "run_command", fake_run_command)
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
-    monkeypatch.setattr(module.removal, "_worktree_registration_state", lambda _path: True)
     monkeypatch.setattr(
         worktree_records,
         "_list_uncommitted_paths",
@@ -695,7 +698,7 @@ def test_cmd_delete_restores_marker_after_failed_remove_for_retry(tmp_path, monk
 
     name = "managed-retry"
     worktree_path = module.context.worktrees_dir / name
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch)
 
     marker_path = worktree_path / worktree_records.WORKTREE_FILE_NAME
     marker_path.write_text(
@@ -723,8 +726,6 @@ def test_cmd_delete_restores_marker_after_failed_remove_for_retry(tmp_path, monk
         return 0, ""
 
     monkeypatch.setattr(module.context, "run_command", fake_run_command)
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
-    monkeypatch.setattr(module.removal, "_worktree_registration_state", lambda _path: True)
     monkeypatch.setattr(worktree_context.shutil, "rmtree", lambda *_args, **_kwargs: None)
 
     first_result = module.removal.delete(argparse.Namespace(name=name, force=False))
@@ -752,7 +753,7 @@ def test_cmd_delete_non_force_fails_closed_for_localized_remove_error(
 
     name = "localized-error"
     worktree_path = module.context.worktrees_dir / name
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch)
     protected = worktree_path / "important.txt"
     protected.write_text("keep", encoding="utf-8")
 
@@ -762,8 +763,6 @@ def test_cmd_delete_non_force_fails_closed_for_localized_remove_error(
         return 0, ""
 
     monkeypatch.setattr(module.context, "run_command", fake_run_command)
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
-    monkeypatch.setattr(module.removal, "_worktree_registration_state", lambda _path: True)
     monkeypatch.setattr(module.removal, "_terminate_worktree_processes", pytest.fail)
 
     result = module.removal.delete(argparse.Namespace(name=name, force=False))
@@ -779,7 +778,7 @@ def test_cmd_delete_non_force_finishes_only_after_verified_deregistration(tmp_pa
 
     name = "deregistered"
     worktree_path = module.context.worktrees_dir / name
-    _make_checkout(worktree_path)
+    _make_checkout(worktree_path, monkeypatch, removed=True)
     (worktree_path / "leftover.txt").write_text("x", encoding="utf-8")
 
     def fake_run_command(command, *, cwd=None):
@@ -788,8 +787,6 @@ def test_cmd_delete_non_force_finishes_only_after_verified_deregistration(tmp_pa
         return 0, ""
 
     monkeypatch.setattr(module.context, "run_command", fake_run_command)
-    monkeypatch.setattr(worktree_records, "_read_worktree_branch_name", lambda _path: name)
-    monkeypatch.setattr(module.removal, "_worktree_registration_state", lambda _path: False)
 
     result = module.removal.delete(argparse.Namespace(name=name, force=False))
 
@@ -924,12 +921,42 @@ def test_cmd_delete_leftover_deletes_unmerged_branch_only_with_force(
         assert _branch_exists(real_repo, name)
 
 
-def test_read_registered_branch_name_reads_git_registration(real_repo):
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "foreign",
+        "redirected",
+        "unregistered",
+        pytest.param(
+            "junction", marks=pytest.mark.skipif(os.name != "nt", reason="Windows junctions")
+        ),
+    ],
+)
+def test_cmd_delete_refuses_foreign_checkouts_even_with_force(real_repo, monkeypatch, kind):
     module = _worktree_manager()
-    worktree_path = _create_task_worktree(module, real_repo, "registered")
-    unregistered = real_repo / ".worktrees" / "unregistered"
-    unregistered.mkdir()
+    _patch_repo_globals(monkeypatch, module, real_repo)
+    target = real_repo / ".worktrees" / "foreign"
+    target.parent.mkdir()
+    if kind == "redirected":
+        foreign = _create_task_worktree(module, real_repo, "other")
+        link_directory(target, foreign)
+    elif kind == "junction":
+        _create_task_worktree(module, real_repo, target.name)
+        foreign = real_repo.parent / "outside"
+        foreign.mkdir()
+        link_directory(target / ".worktrees", foreign)
+    else:
+        target.mkdir()
+        foreign = target
+        if kind == "foreign":
+            _git(target, "init")
+        else:
+            (target / ".git").write_text("gitdir: missing-admin-dir\n", encoding="utf-8")
+    sentinel = foreign / "important.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(module.context, "run_command", pytest.fail)
+    monkeypatch.setattr(module.removal, "_terminate_worktree_processes", pytest.fail)
 
-    assert worktree_records._read_registered_branch_name(real_repo, worktree_path) == "registered"
-    assert worktree_records._read_registered_branch_name(real_repo, unregistered) is None
-    assert worktree_records._read_worktree_branch_name(unregistered) is None
+    for force in (False, True):
+        assert module.removal.delete(argparse.Namespace(name="foreign", force=force)) == 1
+        assert sentinel.read_text(encoding="utf-8") == "keep"

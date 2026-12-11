@@ -87,8 +87,10 @@ def test_parse_args_merge_and_repair_defaults():
             "keeper-hold",
             "--task",
             "t",
-            "--deadline",
+            "--wait-until",
             "1.0",
+            "--window",
+            "60",
             "--lock-path",
             "l",
             "--holder-path",
@@ -98,6 +100,10 @@ def test_parse_args_merge_and_repair_defaults():
         ]
     )
     assert keeper_args.command == "keeper-hold"
+    with pytest.raises(SystemExit):
+        worktree_args.parse_args(["merge", "task", "--wait-timeout", "nan"])
+    with pytest.raises(SystemExit):
+        worktree_args.parse_args(["repair-start", "task", "--window", "inf"])
 
 
 @pytest.mark.parametrize("name", ["../escape", "dev", "DEV", "dev."])
@@ -141,12 +147,16 @@ def test_cmd_merge_requires_primary_checkout_on_main(tmp_path, monkeypatch):
     assert all(command[:2] != ["git", "merge"] for command in commands)
 
 
-def test_cmd_merge_refuses_dirty_primary_checkout(real_repo, monkeypatch):
+@pytest.mark.parametrize("dirty", ["primary", "task"])
+def test_cmd_merge_refuses_dirty_checkout(real_repo, monkeypatch, dirty):
     module = _worktree_manager()
     _patch_repo_globals(monkeypatch, module, real_repo)
     _commit_file(real_repo, "shared.txt", "base\n", "base file")
-    _create_task_worktree(module, real_repo, "task-a")
-    (real_repo / "stray.txt").write_text("untracked\n", encoding="utf-8")
+    task = _create_task_worktree(module, real_repo, "task-a")
+    _commit_file(task, "feature.txt", "done\n", "completed part")
+    _git(real_repo, "config", "status.showUntrackedFiles", "no")
+    target = real_repo if dirty == "primary" else task
+    (target / "stray.txt").write_text("untracked\n", encoding="utf-8")
 
     main_head = _git_output(real_repo, "rev-parse", "HEAD")
     result = module.merges.merge(argparse.Namespace(name="task-a", message=None, wait_timeout=10))
@@ -154,6 +164,7 @@ def test_cmd_merge_refuses_dirty_primary_checkout(real_repo, monkeypatch):
     assert result == 1
     assert _git_output(real_repo, "rev-parse", "HEAD") == main_head
     assert (real_repo / ".worktrees" / "task-a").exists()
+    assert (target / "stray.txt").exists()
 
 
 @pytest.mark.parametrize("owned", [False, True])
@@ -163,6 +174,9 @@ def test_cmd_merge_merges_removes_worktree_and_branch(real_repo, monkeypatch, ca
     _commit_file(real_repo, "shared.txt", "base\n", "base file")
     worktree_a = _create_task_worktree(module, real_repo, "task-a")
     _commit_file(worktree_a, "feature-a.txt", "a\n", "add feature a")
+    # Tags with the same spelling must not divert a merge or its cleanup.
+    _git(real_repo, "tag", "task-a")
+    _git(real_repo, "tag", "main")
     data_dir = real_repo.parent / "data" / "task-a"
     data_dir.mkdir(parents=True)
     (data_dir / "sentinel.txt").write_text("keep if unowned", encoding="utf-8")
@@ -452,6 +466,9 @@ def test_merge_removes_landing_checkouts_of_merges_that_ended(real_repo, monkeyp
     worktrees = real_repo / ".worktrees"
     ended = worktrees / ".landing-task-x-ended"
     running = worktrees / ".landing-task-y-running"
+    unrelated = worktrees / ".landing-foreign"
+    unrelated.mkdir()
+    (unrelated / "notes.txt").write_text("keep", encoding="utf-8")
     for landing in (ended, running):
         _git(real_repo, "worktree", "add", "--detach", str(landing), "main")
 
@@ -466,6 +483,7 @@ def test_merge_removes_landing_checkouts_of_merges_that_ended(real_repo, monkeyp
     assert result == 0
     assert not ended.exists()
     assert running.exists()
+    assert (unrelated / "notes.txt").read_text(encoding="utf-8") == "keep"
     registered = _git_output(real_repo, "worktree", "list", "--porcelain")
     assert "landing-task-x-ended" not in registered
     assert "landing-task-y-running" in registered
@@ -597,7 +615,14 @@ def _start_keeper(directory, monkeypatch, deadline):
     arguments = {name: str(path) for name, path in paths.items()}
     keeper = threading.Thread(
         target=worktree_lock.cmd_keeper_hold,
-        args=(argparse.Namespace(task="task-a", deadline=deadline, **arguments),),
+        args=(
+            argparse.Namespace(
+                task="task-a",
+                wait_until=time.monotonic() + 10,
+                window=deadline - worktree_lock.time.time(),
+                **arguments,
+            ),
+        ),
     )
     keeper.start()
     return keeper, paths["lock_path"], paths["holder_path"], paths["release_path"]
@@ -625,6 +650,20 @@ def test_keeper_hold_releases_on_signal(tmp_path, monkeypatch):
 
 
 def test_keeper_hold_expires_at_deadline(tmp_path, monkeypatch):
+    # Even an immediately available lock cannot revive an expired start request.
+    args = argparse.Namespace(
+        task="late",
+        wait_until=time.monotonic() - 1,
+        window=60,
+        lock_path=tmp_path / "lock",
+        holder_path=tmp_path / "holder",
+        release_path=tmp_path / "release",
+    )
+    args.release_path.touch()
+    assert worktree_lock.cmd_keeper_hold(args) == 1
+    assert args.release_path.exists()
+    assert not args.holder_path.exists()
+
     deadline = time.time() + 0.5
     keeper, lock_path, holder_path, release_path = _start_keeper(tmp_path, monkeypatch, deadline)
 
@@ -768,6 +807,12 @@ def test_repair_finish_closes_window_for_other_tasks(real_repo, monkeypatch):
     worktree_b = _create_task_worktree(module, real_repo, "task-b")
     _commit_file(worktree_b, "feature-b.txt", "b\n", "b file")
 
+    assert (
+        module.merges.repair_start(argparse.Namespace(name="task-a", window=60, wait_timeout=15))
+        == 0
+    )
+    # A second start must not leave a second keeper waiting to take over.
+    monkeypatch.setattr(module.context, "spawn_detached", lambda *_: pytest.fail("second keeper"))
     assert (
         module.merges.repair_start(argparse.Namespace(name="task-a", window=60, wait_timeout=15))
         == 0

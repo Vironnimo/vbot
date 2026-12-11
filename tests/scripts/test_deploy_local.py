@@ -33,6 +33,8 @@ def test_deploy_exports_the_selected_commit_when_head_advances(
     export = tmp_path / "export"
     deploy_local._export_revision(revision, export)
     assert (export / "marker").read_text(encoding="utf-8") == "selected"
+    with pytest.raises(deploy_local.DeployError):
+        deploy_local._export_revision("0" * 40, tmp_path / "failed-export")
 
 
 @pytest.mark.parametrize(
@@ -52,6 +54,7 @@ def test_deploy_exports_the_selected_commit_when_head_advances(
         pytest.param(1, 1, False, 1, True, False, id="retain-parts-after-failure"),
         pytest.param(1, 1, False, 0, True, True, id="successful-update-with-locked-cache"),
         pytest.param(1, 1, False, "preflight", True, False, id="preflight-failed"),
+        pytest.param(1, 1, False, "changed", True, False, id="concurrent-installation-change"),
         pytest.param(1, 1, False, "spawn", True, False, id="updater-could-not-start"),
         pytest.param(1, 1, False, "handoff", True, False, id="handoff-write-failed"),
         pytest.param(1, 1, False, "wait", True, False, id="updater-outcome-unknown"),
@@ -109,6 +112,11 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
         artifacts.mkdir(parents=True)
         for name in produced:
             (artifacts / name).touch()
+        if update_result == "changed":
+            other = install.version("v1_newer")
+            other.mkdir()
+            write_json(other / "release.json", {})
+            install.activate(other.name)
 
     archives: list[Path] = []
     bad_record = install.root / "operations" / "unavailable.json"
@@ -116,7 +124,7 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
     def activate_target(target_install: Installation = install) -> None:
         version = target_install.version(target)
         version.mkdir(parents=True)
-        write_json(version / "release.json", {})
+        write_json(version / "release.json", {"version_id": target, "revision": revision})
         target_install.activate(target)
 
     def update(
@@ -214,10 +222,10 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
         monkeypatch.setattr(deploy_local, "write_json", fail_handoff)
 
     if isinstance(update_result, str):
-        if update_result in {"preflight", "spawn", "spawn-retry", "wait", "handoff"}:
+        if update_result in {"preflight", "spawn", "spawn-retry", "wait", "handoff", "changed"}:
             error_type = (
                 deploy_local.DeployError
-                if update_result in {"spawn", "spawn-retry", "handoff"}
+                if update_result in {"spawn", "spawn-retry", "handoff", "changed"}
                 else OSError
             )
             with pytest.raises(error_type) as raised:
@@ -227,7 +235,7 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
         (failed_build,) = (work / "builds").iterdir()
         if update_result == "handoff":
             assert str(failed_build / "update.json") in str(raised.value)
-        assert bool(archives) is (update_result not in {"handoff", "preflight"})
+        assert bool(archives) is (update_result not in {"handoff", "preflight", "changed"})
         assert {file.name for file in (failed_build / "build" / "artifacts").iterdir()} == produced
         retried = update_result in {"terminal-retry", "spawn-retry"}
         if retried:
@@ -288,7 +296,9 @@ def test_deploy_prunes_only_expired_builds_that_can_be_discarded(
     revision = "f" * 40
     target = deploy_local.version_id("1.0.0", revision)
     install.version(target).mkdir(parents=True)
-    write_json(install.version(target) / "release.json", {})
+    write_json(
+        install.version(target) / "release.json", {"version_id": target, "revision": revision}
+    )
     install.save()
     install.activate(target)
     work = tmp_path / "cache"
@@ -307,6 +317,9 @@ def test_deploy_prunes_only_expired_builds_that_can_be_discarded(
     settled = cached_build(builds / f"{revision[:12]}-settled", submitted=True)
     pending = cached_build(builds / f"{revision[:12]}-pending", submitted=True)
     unknown = cached_build(builds / f"{revision[:12]}-unknown", submitted=True)
+    malformed = cached_build(builds / f"{revision[:12]}-invalid")
+    write_json(malformed / "update.json", {"install": f"{install.root}\x00bad"})
+    os.utime(malformed, (expired, expired))
     orphan = cached_build(builds / f"{revision[:12]}-orphan")
     write_json(orphan / "update.json", {"install": str(tmp_path / "removed"), "settled": False})
     os.utime(orphan, (expired, expired))
@@ -328,7 +341,9 @@ def test_deploy_prunes_only_expired_builds_that_can_be_discarded(
     assert not orphan.exists()
     assert not stale.exists()
     assert not settled.exists()
-    assert all(path.is_dir() for path in (pending, unknown, active, recent, kept, legacy, cache))
+    assert all(
+        path.is_dir() for path in (pending, unknown, malformed, active, recent, kept, legacy, cache)
+    )
 
 
 @pytest.mark.parametrize("phase", [None, "completed", "verifying", "needs_attention"])
@@ -341,7 +356,8 @@ def test_active_deploy_reports_the_latest_activation(
     revision = "a" * 40
     target = deploy_local.version_id("1.0.0", revision)
     install.version(target).mkdir(parents=True)
-    write_json(install.version(target) / "release.json", {})
+    release = install.version(target) / "release.json"
+    write_json(release, {"version_id": target, "revision": revision})
     install.save()
     install.activate(target)
     if phase is not None:
@@ -378,4 +394,12 @@ def test_active_deploy_reports_the_latest_activation(
         assert phase in str(failure.value)
     else:
         assert deploy_local.deploy(install.root, keep_build=False) == 0
+    if phase is None:
+        # A stale pointer or a colliding 12-character prefix cannot prove activation.
+        write_json(release, {"version_id": target, "revision": revision[:12] + "b" * 28})
+        with pytest.raises(deploy_local.DeployError):
+            deploy_local.deploy(install.root, keep_build=False)
+        release.unlink()
+        with pytest.raises(deploy_local.DeployError):
+            deploy_local.deploy(install.root, keep_build=False)
     assert not work.exists()

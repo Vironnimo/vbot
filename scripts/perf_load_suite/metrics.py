@@ -21,13 +21,8 @@ MAX_REPORTED_ERRORS = 10
 SCRIPTED_KINDS = frozenset({"tool_calls", "text"})
 
 
-def percentile(values: Sequence[float], quantile: float) -> float | None:
-    """Linear-interpolated percentile (``quantile`` in 0..100); ``None`` when empty."""
-    if not values:
-        return None
-    ordered = sorted(values)
-    if len(ordered) == 1:
-        return float(ordered[0])
+def _percentile(ordered: Sequence[float], quantile: float) -> float:
+    """Linear-interpolated percentile of a nonempty sorted sample (0..100)."""
     position = (len(ordered) - 1) * quantile / 100.0
     lower = math.floor(position)
     upper = math.ceil(position)
@@ -42,13 +37,15 @@ def distribution(values: Iterable[float]) -> dict[str, float | int | None]:
     samples = [float(value) for value in values]
     if not samples:
         return {"count": 0, "mean": None, "p50": None, "p95": None, "p99": None, "max": None}
+    mean = sum(samples) / len(samples)
+    samples.sort()
     return {
         "count": len(samples),
-        "mean": _round(sum(samples) / len(samples)),
-        "p50": _round(percentile(samples, 50)),
-        "p95": _round(percentile(samples, 95)),
-        "p99": _round(percentile(samples, 99)),
-        "max": _round(max(samples)),
+        "mean": _round(mean),
+        "p50": _round(_percentile(samples, 50)),
+        "p95": _round(_percentile(samples, 95)),
+        "p99": _round(_percentile(samples, 99)),
+        "max": _round(samples[-1]),
     }
 
 

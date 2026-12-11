@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
@@ -95,7 +94,10 @@ def _marker_data_dir(marker_data: dict[str, object] | None) -> tuple[str, Path |
     if not isinstance(raw_data_dir, str) or not raw_data_dir:
         return UNKNOWN_VALUE, None
 
-    return raw_data_dir, Path(raw_data_dir).expanduser()
+    try:
+        return raw_data_dir, Path(raw_data_dir).expanduser()
+    except RuntimeError:
+        return raw_data_dir, None
 
 
 def _marker_managed_branch(marker_data: dict[str, object] | None) -> str:
@@ -109,20 +111,20 @@ def _marker_managed_branch(marker_data: dict[str, object] | None) -> str:
     return UNKNOWN_VALUE
 
 
-def _list_uncommitted_paths(worktree_path: Path) -> list[str]:
-    """List porcelain status lines for uncommitted files in a worktree."""
+def _list_uncommitted_paths(worktree_path: Path) -> list[str] | None:
+    """List uncommitted files even when status.showUntrackedFiles is disabled."""
     try:
         result = subprocess.run(
-            ["git", "-C", str(worktree_path), "status", "--porcelain"],
+            ["git", "-C", str(worktree_path), "status", "--porcelain", "--untracked-files=normal"],
             capture_output=True,
             text=True,
             check=False,
         )
     except OSError:
-        return []
+        return None
 
     if result.returncode != 0:
-        return []
+        return None
 
     return [line for line in result.stdout.splitlines() if line.strip()]
 
@@ -137,7 +139,7 @@ def _read_worktree_branch_name(worktree_path: Path) -> str | None:
         return None
     try:
         result = subprocess.run(
-            ["git", "-C", str(worktree_path), "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "-C", str(worktree_path), "symbolic-ref", "-q", "HEAD"],
             capture_output=True,
             text=True,
             check=False,
@@ -149,17 +151,14 @@ def _read_worktree_branch_name(worktree_path: Path) -> str | None:
         return None
 
     branch = result.stdout.strip()
-    if not branch or branch == "HEAD":
-        return None
-    return branch
+    return branch.removeprefix(BRANCH_REF_PREFIX) if branch.startswith(BRANCH_REF_PREFIX) else None
 
 
-def _read_worktree_registrations(repo_root: Path) -> list[dict[str, str]] | None:
-    """Return Git's worktree registrations as attribute maps, or ``None`` if unknown.
+def _read_worktree_registrations(repo_root: Path) -> dict[Path, str | None] | None:
+    """Map Git's registered paths to their branches (None for detached checkouts).
 
-    Each map holds the ``git worktree list --porcelain`` attributes of one
-    registration (``worktree``, ``HEAD``, ``branch``, ``prunable``, ...), which
-    Git keeps reporting for a registered checkout whose files are gone.
+    Compare the paths Git recorded without resolving links into another checkout.
+    A failed listing is distinct from an absent registration.
     """
     try:
         result = subprocess.run(
@@ -175,48 +174,12 @@ def _read_worktree_registrations(repo_root: Path) -> list[dict[str, str]] | None
     if result.returncode != 0:
         return None
 
-    registrations: list[dict[str, str]] = []
-    current: dict[str, str] = {}
+    registrations: dict[Path, str | None] = {}
+    current: Path | None = None
     for field in result.stdout.split("\0"):
-        if not field:
-            # An empty field ends a registration record.
-            if current:
-                registrations.append(current)
-                current = {}
-            continue
-        key, _, value = field.partition(" ")
-        current[key] = value
-    if current:
-        registrations.append(current)
+        if field.startswith("worktree "):
+            current = Path(field.removeprefix("worktree "))
+            registrations[current] = None
+        elif current is not None and field.startswith("branch " + BRANCH_REF_PREFIX):
+            registrations[current] = field.removeprefix("branch " + BRANCH_REF_PREFIX)
     return registrations
-
-
-def _find_worktree_registration(
-    registrations: list[dict[str, str]], worktree_path: Path
-) -> dict[str, str] | None:
-    """Return the registration whose path is *worktree_path*, if any."""
-    target = os.path.normcase(str(worktree_path.resolve()))
-    for registration in registrations:
-        registered = registration.get("worktree")
-        if registered and os.path.normcase(str(Path(registered).resolve())) == target:
-            return registration
-    return None
-
-
-def _read_registered_branch_name(repo_root: Path, worktree_path: Path) -> str | None:
-    """Read the branch Git records for *worktree_path* without entering it.
-
-    Unlike ``_read_worktree_branch_name`` this also answers for a registered
-    worktree whose checkout is gone, and never falls through to *repo_root*'s
-    own branch.
-    """
-    registrations = _read_worktree_registrations(repo_root)
-    if registrations is None:
-        return None
-    registration = _find_worktree_registration(registrations, worktree_path)
-    if registration is None:
-        return None
-    branch_ref = registration.get("branch", "")
-    if not branch_ref.startswith(BRANCH_REF_PREFIX):
-        return None
-    return branch_ref.removeprefix(BRANCH_REF_PREFIX) or None

@@ -14,10 +14,10 @@ collector stays enabled during them.
 
 WebUI benchmarks (markdown, timeline) are Vitest ``*.bench.js`` files in
 ``webui/src/**/__benchmarks__/``. They run through
-``npx vitest bench --run`` in ``webui/`` and are merged into the same report.
+``npx vitest bench --run --project webui`` in ``webui/`` and share the same report.
 
-Results are written to ``perf-results/bench-<UTC timestamp>.json`` and copied
-to ``perf-results/bench-latest.json`` (git-ignored). Times are per operation.
+Results are written to ``perf-results/bench-<UTC timestamp>.json``. Successful
+runs refresh ``perf-results/bench-latest.json``. Times are per operation.
 
 Examples:
     python scripts/perf_bench.py
@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import math
 import shutil
 import sys
 import tempfile
@@ -47,7 +48,6 @@ if sys.path[:1] != [str(_project_root)]:
     sys.path.insert(0, str(_project_root))
 
 from cli.application.runtime_sqlite import interpreter_problem  # noqa: E402
-from scripts.perf_bench_suite.catalog import BENCHMARKS  # noqa: E402
 from scripts.perf_bench_suite.frontend import (  # noqa: E402
     FrontendRun,
     benchmark_files,
@@ -193,8 +193,8 @@ def _positive_int(value: str) -> int:
 
 def _positive_float(value: str) -> float:
     number = float(value)
-    if number <= 0:
-        raise argparse.ArgumentTypeError("must be positive")
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("must be finite and positive")
     return number
 
 
@@ -213,13 +213,15 @@ def _progress(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
-def _list_benchmarks(benchmarks: list[Benchmark]) -> None:
-    print("Python benchmarks:")
-    for benchmark in benchmarks:
-        print(f"  {benchmark.name}\n      {benchmark.description}")
-    print("\nVitest benchmark files (names are listed by `npx vitest bench --run`):")
-    for path in benchmark_files(WEBUI_DIR):
-        print(f"  webui/{path.as_posix()}")
+def _list_benchmarks(benchmarks: list[Benchmark], only: str | None) -> None:
+    if only != "frontend":
+        print("Python benchmarks:")
+        for benchmark in benchmarks:
+            print(f"  {benchmark.name}\n      {benchmark.description}")
+    if only != "backend":
+        print("Vitest benchmark files (names from `npx vitest bench --run --project webui`):")
+        for path in benchmark_files(WEBUI_DIR):
+            print(f"  webui/{path.as_posix()}")
 
 
 def _run_backend(
@@ -238,7 +240,7 @@ def _run_backend(
 
 
 def _run_frontend(name_filter: str | None, time_ms: int) -> FrontendRun:
-    _progress("[frontend] npx vitest bench --run (webui/)")
+    _progress("[frontend] npx vitest bench --run --project webui (webui/)")
     with tempfile.TemporaryDirectory(prefix="vbot-perf-bench-vitest-") as scratch:
         return run_frontend_benchmarks(
             WEBUI_DIR,
@@ -249,10 +251,22 @@ def _run_frontend(name_filter: str | None, time_ms: int) -> FrontendRun:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    selected = select_benchmarks(BENCHMARKS, args.filter)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    # Validate the baseline before importing the Python benchmark fixtures.
+    baseline = None
+    if not args.list and args.compare is not None:
+        try:
+            baseline = load_records(args.compare)
+        except (OSError, ValueError) as exc:
+            parser.error(f"--compare: {exc}")
+    selected: list[Benchmark] = []
+    if args.only != "frontend":
+        from scripts.perf_bench_suite.catalog import BENCHMARKS
+
+        selected = select_benchmarks(BENCHMARKS, args.filter)
     if args.list:
-        _list_benchmarks(selected)
+        _list_benchmarks(selected, args.only)
         return 0
     # Measurements are only comparable on the SQLite installations run.
     if problem := interpreter_problem(_project_root):
@@ -267,18 +281,30 @@ def main(argv: list[str] | None = None) -> int:
     frontend_time_ms = args.frontend_time_ms or (
         QUICK_FRONTEND_TIME_MS if args.quick else DEFAULT_FRONTEND_TIME_MS
     )
-    # Read the baseline first so a bad path fails before a long run.
-    baseline = load_records(args.compare) if args.compare is not None else None
     created_at = datetime.now(UTC)
 
     records: list[ResultRecord] = []
     failures: list[BenchFailure] = []
-    if args.only != "frontend" and selected:
-        records, failures = _run_backend(selected, settings, args.tmp_dir)
+    if selected:
+        try:
+            records, failures = _run_backend(selected, settings, args.tmp_dir)
+        except OSError as exc:
+            print(f"perf_bench: backend failed: {exc}", file=sys.stderr)
+            return 1
     frontend = FrontendRun("skipped", detail="not requested")
     if args.only != "backend":
         frontend = _run_frontend(args.filter, frontend_time_ms)
         records.extend(frontend.records)
+
+    failed = bool(failures) or frontend.status == "failed"
+    if not records and not failed:
+        reason = "no benchmarks ran"
+        if args.filter:
+            reason = f"no benchmarks matched --filter {args.filter!r}"
+        if args.only != "backend" and frontend.detail:
+            reason += f" ({frontend.detail})"
+        print(f"perf_bench: {reason}. Use --list to check the selection.", file=sys.stderr)
+        return 1
 
     environment: dict[str, Any] = {
         **collect_environment(_project_root),
@@ -299,7 +325,11 @@ def main(argv: list[str] | None = None) -> int:
         failures=[asdict(failure) for failure in failures],
         frontend=frontend.summary(),
     )
-    path = write_report(report, args.output_dir, created_at)
+    try:
+        path = write_report(report, args.output_dir, created_at, update_latest=not failed)
+    except OSError as exc:
+        print(f"perf_bench: could not write report in {args.output_dir}: {exc}", file=sys.stderr)
+        path = None
 
     if records:
         print(format_results_table(records))
@@ -314,8 +344,9 @@ def main(argv: list[str] | None = None) -> int:
         comparisons = compare(in_scope, records, threshold_percent=args.threshold)
         print(f"\nCompared with {args.compare}:")
         print(format_comparison_table(comparisons, args.threshold))
-    print(f"\nReport: {path}")
-    return 1 if failures or frontend.status == "failed" else 0
+    if path is not None:
+        print(f"\nReport: {path}")
+    return 1 if failed or path is None else 0
 
 
 if __name__ == "__main__":

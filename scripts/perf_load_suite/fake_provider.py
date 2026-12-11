@@ -617,8 +617,8 @@ async def stream_text(
             delay = target - time.monotonic()
             if delay > 0:
                 await asyncio.sleep(delay)
-            else:
-                max_lag = max(max_lag, -delay)
+            # Include late wakeups even if the next token still arrives on time.
+            max_lag = max(max_lag, time.monotonic() - target)
         now = time.time()
         if markdown is not None:
             content = "".join(markdown[emitted : emitted + count])

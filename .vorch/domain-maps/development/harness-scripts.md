@@ -6,6 +6,8 @@ Ownership inside the developer scripts: Worktree tooling, the load suite, the To
 
 Worktree creation and listing stay in `scripts/worktree.py`; merge landing, rollback and repair belong to `_worktree_merge.py`, and service shutdown, data ownership and checkout cleanup to `_worktree_removal.py`. Both use an explicit `WorktreeContext` (`_worktree_context.py`) for repository and executing-checkout identity, subprocesses and port locking; helpers never import entrypoint globals. Port and merge locks use `core/utils/file_lock.py` for OS acquire/release; Worktree tooling keeps waits, holder records and repair leases. The push check uses the same private-checkout cleanup owner. Safety and recovery protocols remain documented in `scripts/README-worktree.md`.
 
+`scripts/test-env.py` resolves one server target for the whole command, delegates server lifecycle to `cli.server_management`, and owns the local fake Provider process. It shares the loopback bind probe in `_worktree_ports.py`. Process identity and cleanup rules are in `scripts/README-worktree.md`.
+
 Load-scenario defaults, validation and result serialization belong to `scripts/perf_load_suite/config.py`; `runner.py` owns orchestration. Tool lab replay keeps recorded-history decoding in `_replay_evidence.py`, Session path identity and rewriting in `_replay_paths.py`, and forward simulation in `_replay_history.py`.
 
 The exact reasoning replay probe binds Adapter, Model, effort and sampling in `_reasoning_probe_wire.ReplayTarget`, which owns payload rendering and sending with common request settings. Scenario histories and replay-policy experiments stay in `probe_reasoning_replay_exact.py`; the Responses roundtrip keeps its fixed high effort and omitted temperature.

@@ -214,9 +214,8 @@ def split_mypy_output(
 
     An error blocks when its file is staged or has no uncommitted changes;
     errors in files with unstaged or untracked work belong to work in progress.
-    A note goes with the error it follows; a note without one (such as
-    ``annotation-unchecked``) reports nothing to fix and is dropped, like lines
-    without a file location (summaries).
+    A note goes with the error it follows. Standalone ``annotation-unchecked``
+    notices can appear anywhere, even after errors in unrelated files.
     """
     blocking: list[str] = []
     in_progress: list[str] = []
@@ -226,7 +225,7 @@ def split_mypy_output(
         if match is None:
             continue
         if match.group("kind") == "note":
-            if group is not None:
+            if group is not None and not line.endswith("[annotation-unchecked]"):
                 group.append(line)
             continue
         path = PurePosixPath(match.group("path").replace("\\", "/")).as_posix()
@@ -361,6 +360,9 @@ def _mypy_results(
     if mypy.returncode != 1:
         return [StepResult(label, "FAIL", True, _output(mypy))]
     blocking, in_progress = split_mypy_output(mypy.stdout, staged, dirty)
+    if not blocking and not in_progress:
+        # Python itself also exits 1, for example when mypy could not be imported.
+        return [StepResult(label, "FAIL", True, _output(mypy) or "mypy exited 1 without output")]
     results = [
         StepResult(label, "FAIL", True, "\n".join(blocking))
         if blocking

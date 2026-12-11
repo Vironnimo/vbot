@@ -33,6 +33,7 @@ A Tool name may carry a suffix to select the scripted call, such as
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -73,8 +74,8 @@ class PerfDirective:
             raise DirectiveError("steps must be at least 1")
         if self.tokens < 0 or self.think_ms < 0 or self.warmup_tokens < 0 or self.turns < 0:
             raise DirectiveError("tokens, think_ms, warmup_tokens and turns must not be negative")
-        if self.rate < 0:
-            raise DirectiveError("rate must not be negative")
+        if not math.isfinite(self.rate) or self.rate < 0:
+            raise DirectiveError("rate must be finite and non-negative")
         if not 1 <= self.calls <= MAX_CALLS_PER_ROUND:
             raise DirectiveError(f"calls must be between 1 and {MAX_CALLS_PER_ROUND}")
         if not self.tools or any(not _TOOL_NAME_PATTERN.match(name) for name in self.tools):
@@ -97,7 +98,9 @@ class PerfDirective:
 
     def scripted_text_ms(self) -> float:
         """Provider time the final text response is scripted to take."""
-        streaming_ms = self.text_tokens / self.rate * 1000.0 if self.rate > 0 else 0.0
+        # stream_text emits the first token immediately after the thinking delay.
+        intervals = max(0, self.text_tokens - 1)
+        streaming_ms = intervals / self.rate * 1000.0 if self.rate > 0 else 0.0
         return self.think_ms + streaming_ms
 
     def render(self) -> str:

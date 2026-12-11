@@ -59,7 +59,7 @@ from scripts.perf_load_suite.recording import (
 )
 from scripts.perf_load_suite.report import RESULT_KIND, RESULT_SCHEMA, write_result
 from scripts.perf_load_suite.sampling import ProcessSampler
-from scripts.perf_load_suite.stack import PROJECT_ROOT, FakeProvider, VbotServer
+from scripts.perf_load_suite.stack import PROJECT_ROOT, FakeProvider, StackError, VbotServer
 from scripts.perf_load_suite.swarm_driver import (
     SWARM_VIEW,
     ParticipantHistory,
@@ -94,9 +94,16 @@ def run_load(
     config: LoadConfig, *, log: Callable[[str], None] = print
 ) -> tuple[Path, dict[str, Any]]:
     """Run every level and return the run directory and the final result."""
+    # Even headless Swarms read participant histories through extensions.page_history.
+    if config.scenario == "swarm":
+        page = PROJECT_ROOT / "resources/extensions/swarm/web/page.html"
+        if not page.is_file():
+            raise StackError(
+                f"Swarm history needs the built Swarms page ({page}). "
+                "Run 'npm run build' in webui/ first, even without --ui."
+            )
     started = datetime.now(UTC)
     run_dir = create_run_dir(config.output_root, started)
-    temp_root = Path(tempfile.mkdtemp(prefix="vbot-perf-load-"))
     result: dict[str, Any] = {
         "kind": RESULT_KIND,
         "schema": RESULT_SCHEMA,
@@ -113,9 +120,10 @@ def run_load(
     if ui_reason is not None:
         log(f"UI probe skipped: {ui_reason}")
     log(f"Results: {run_dir}")
-    log(f"Temporary data: {temp_root}{' (kept)' if config.keep else ''}")
+    write_result(run_dir, result)
+    temp_root = Path(tempfile.mkdtemp(prefix="vbot-perf-load-"))
     try:
-        write_result(run_dir, result)
+        log(f"Temporary data: {temp_root}{' (kept)' if config.keep else ''}")
         fixture_dir = write_fixture_project(temp_root / "fixture")
         with FakeProvider(log_path=run_dir / "fake-provider.log") as fake:
             profiled = False
@@ -136,10 +144,12 @@ def run_load(
                 result["levels"].append(level)
                 write_result(run_dir, result)
     finally:
-        result["finished_at"] = datetime.now(UTC).isoformat(timespec="seconds")
-        write_result(run_dir, result)
-        if not config.keep:
-            remove_tree(temp_root, log=log)
+        try:
+            result["finished_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+            write_result(run_dir, result)
+        finally:
+            if not config.keep:
+                remove_tree(temp_root, log=log)
     return run_dir, result
 
 
@@ -661,7 +671,6 @@ def measure_load[T](
     heap_start = heap_census(server.rpc) if duration is not None else None
     if duration is not None and heap_start is None:
         measured["notes"].append("the server has no performance.heap; heap census skipped")
-    load_started = load_finished = time.time()
 
     active_probe: UiProbe | None = None
     if probe is not None:
@@ -714,14 +723,14 @@ def measure_load[T](
             )
             snapshots.start()
             stops.append(("snapshots", snapshots.stop))
-        load_started = time.time()
-        deadline = time.monotonic() + duration if duration is not None else None
+        load_started = time.monotonic()
+        deadline = load_started + duration if duration is not None else None
         try:
             output = phase(LoadPhase(probe=active_probe, deadline=deadline))
         except Exception as exc:  # noqa: BLE001 - re-raised once the evidence is written
             phase_error = exc
     finally:
-        load_finished = time.time()
+        load_finished = time.monotonic()
         for name, stop in reversed(stops):
             try:
                 outcomes[name] = stop()

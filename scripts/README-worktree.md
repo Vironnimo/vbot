@@ -26,6 +26,7 @@ For each created worktree it does all of the following:
 - writes `settings.json` in that data directory with a dedicated `server_port`, a paired local fake-Provider endpoint, and chat/fallback/image/speech fake Models
 - writes a `.vbot-worktree` marker into the worktree root, which also records the assigned `server_port`
 - copies the primary checkout's downloaded native executables (`resources/native/`), so provisioning ripgrep and Himalaya can reuse binaries that match the pinned digests
+- seeds the commit hook's mypy caches from the primary checkout when available. Only the current Python version and the two platforms checked by the hook are copied. Caches with active SQLite journals or files changing during the copy are skipped.
 - copies the primary checkout's `webui/node_modules` (without the Vite and Vitest caches) when npm's record of that installation (`node_modules/.package-lock.json`) matches the worktree's `webui/package-lock.json`: every installed package equals its locked entry, and only optional packages for other platforms may be missing (the comparison the commit hook's stale-package check uses, `scripts/_webui_packages.py`); otherwise it runs `npm install` in `webui/`
 
 `create` does not build the frontend: `scripts/test-env.py start` builds it before every start, and most tasks never serve the WebUI. On Windows the copy takes seconds where `npm install` takes minutes, because writing thousands of small files dominates either way. The `npm install` fallback, needed when the branch changes frontend dependencies or the primary checkout's installation is stale, prints a progress line and then stays silent until done: on a cold npm cache it takes several minutes. Wait for the final `name:`/`path:`/`port:` block rather than cancelling.
@@ -58,7 +59,7 @@ vBot-data/dev      -> primary development data dir
 
 Data directories stay outside the user profile, so a folder excluded from antivirus scanning for development (such as Windows Defender's exclusion of the projects folder) covers their database and log writes too. They stay outside the repository, because an Agent Workspace inside it would inherit the repository's Git context and ignore rules: `git` commands would act on vBot itself and ripgrep would skip ignored Workspace files. Worktrees created before this layout keep their `~/.vbot-<name>` data directory until deleted; `delete` and `merge` recognize it from the marker.
 
-The separately installed application retains the product defaults `~/.vbot` and `22332`. Development ports follow that default: the primary development server uses the next port (`22333`), and the first generated Worktree server port starts at `22334`; its paired fake Provider uses `32334`. Additional Worktrees get the next server port whose paired fake-Provider port is also unassigned and unbound.
+The separately installed application retains the product defaults `~/.vbot` and `22332`. Development ports follow that default: the primary development server uses the next port (`22333`), and the first generated Worktree server port starts at `22334`; its paired fake Provider uses `32334`. Both ports must be unassigned and pass a temporary bind on `127.0.0.1`, which also detects programs that have bound a port without listening yet.
 
 ## Normal workflow
 
@@ -80,7 +81,8 @@ From the repository root:
 python scripts/worktree.py create my-task
 ```
 
-Worktree names must be a single safe path segment. They may contain letters,
+Worktree names must be a single safe path segment. New names cannot be Windows
+device names such as `CON` or `aux.txt`. They may contain letters,
 numbers, dots, underscores, and hyphens, and must start with a letter or number.
 They must not end with a dot. `dev` is reserved, case-insensitively, for the
 primary checkout. Creation refuses an existing `vBot-data/<name>` (including a
@@ -196,8 +198,8 @@ This is what you usually want when you say:
 python scripts/worktree.py create my-fix --from some-existing-branch
 ```
 
-This checks out an existing branch into a new worktree instead of creating a new
-branch.
+This checks out an existing local branch into a new worktree. A tag or commit
+alone would create a detached checkout that the merge command cannot land.
 
 Use this only when you explicitly want that exact branch.
 
@@ -226,7 +228,7 @@ worktree.
 
 `python scripts/worktree.py merge <name>` is the only supported way to land a task branch while other sessions are running. It serializes all merges and protected repair windows through an OS-level file lock in the shared Git directory — exactly one merge touches `main` at a time, and a second caller simply waits inside its own command until the first is done. Never hand-merge into `main` while sessions are running; a manual merge can collide with an automated one.
 
-The command refuses to run when the primary checkout is not on `main` or, once it holds the merge lock, has uncommitted changes.
+The command refuses to land a partial task when the task checkout has uncommitted changes. It also refuses when the primary checkout is not on `main` or, once it holds the merge lock, has uncommitted changes. Both checks include untracked files even if Git normally hides them.
 
 `main` never holds a merge in progress. The command makes the merge commit in a private landing checkout, a detached linked worktree `.worktrees/.landing-<name>-<id>` that starts from `main`, and checks it there through the commit hook. The landing checkout starts with the task worktree's mypy cache (else the primary checkout's) and, when the hook checks WebUI sources and `main` has installed WebUI packages, packages matching the merged `webui/package-lock.json`: a copy of `main`'s or the worktree's, or else a fresh `npm ci`. Only a commit that passed its check moves `main`, by a fast-forward (`git merge --ff-only`). When another commit reached `main` during the check, the command makes and checks the merge again onto the new `main`, up to three checks in all. When the merge changed `webui/package-lock.json` and `main` has installed WebUI packages, the command then runs `npm ci` in `main`'s `webui/`, because the WebUI checks refuse packages that differ from the lock.
 
@@ -247,6 +249,8 @@ A conflicted merge rolls back completely — `main` stays untouched — and prin
 3. Retry `python scripts/worktree.py merge <name>`. The command recognizes its own open window when it is ready to land and merges under it without waiting again: it holds the window's lease file (`vbot-merge.lock.lease` in the shared Git directory), and the keeper holds the merge lock on, past the window's deadline if need be, until the merge releases the lease. Success closes the window automatically. A window that ended before then no longer protects the merge; the command then waits for the merge lock like any other merge. A keeper that stops during the merge's check makes the merge refuse to move `main`.
 
 Because `main` cannot move during a repair, every conflict is resolved exactly once against a frozen base — concurrent sessions cannot invalidate each other's resolutions into an endless loop. If you abandon the repair, close the window explicitly with `python scripts/worktree.py repair-finish <name>`; closing a window that already ended is a harmless `already-closed`.
+
+`repair-start --wait-timeout` limits how long both the command and its keeper can wait for the merge lock. The full `--window` duration starts when the keeper acquires it. Repeating `repair-start` while that task's window is open reuses it without extending the deadline.
 
 The keeper replaces its holder record atomically. Readers use `core.utils.atomic.read_replaced_text` so a brief Windows sharing violation during replacement does not make an active window appear closed.
 
@@ -363,7 +367,9 @@ From inside the worktree, start the complete test instance:
 python scripts/test-env.py start
 ```
 
-`scripts/test-env.py start` rebuilds the frontend, starts the Settings-declared fake Provider (`scripts/fake-provider.mjs`, needs Node.js) with an owned PID under the Worktree data directory, then starts vBot. Use `python cli/main.py server start` only when intentionally testing vBot without the fake endpoint.
+`scripts/test-env.py start` resolves the server target before building the frontend, starts or reuses the Settings-declared fake Provider (`scripts/fake-provider.mjs`, needs Node.js), then starts vBot. If the server fails to start, only a newly launched Provider is stopped. Use `python cli/main.py server start` only when intentionally testing vBot without the fake endpoint.
+
+The fake Provider records its PID and creation time under the Worktree data directory. New launches also pass the PID file path to Node and return the PID from `/health`. Older launches are recognized by PID, creation time and the exact Node script invocation.
 
 Start a bare worktree server as `python -m server.main`, never `python server/main.py`: the script form imports `core` through the main repo's editable install, and new RPC methods come back `method_not_found`.
 
@@ -374,6 +380,8 @@ From inside the worktree:
 ```bash
 python scripts/test-env.py stop
 ```
+
+Once the server stop succeeds, the command stops the owned fake Provider even if its Settings entry has been removed. A failed server stop leaves the Provider running.
 
 ### Run tests inside the worktree
 
@@ -414,9 +422,13 @@ Important behavior:
 - if the worktree is dirty, delete fails unless you explicitly use `--force`;
   the error output lists each blocking file as an `uncommitted:` line so you
   can decide whether to commit the work or discard it with `--force`
-- when `git worktree remove` fails, a non-force delete stops unless
-  `git worktree list` confirms Git already deregistered the checkout (Windows
-  can keep locked files behind); then it finishes the removal itself
+- a checkout with `.git` must be a linked worktree registered with this repository.
+  Even `--force` refuses redirected checkout roots, foreign repositories and Windows
+  junctions inside the worktree. Git for Windows can delete the contents of a
+  junction's target. Remove just the junction before retrying.
+- when `git worktree remove` fails, cleanup finishes the removal itself only when
+  Git registered the checkout before the attempt and deregistered it during
+  removal (Windows can keep locked files behind)
 - for proven-owned data, before removing anything it stops the worktree's managed server and fake
   Provider with `scripts/test-env.py stop` for the recorded data dir and port;
   when the worktree no longer has that script, the copy in the checkout running
@@ -432,7 +444,8 @@ Important behavior:
   to another data directory
 - a directory without `.git` is removed without `--force` only when it holds
   nothing except the worktree marker (see "Merge succeeded but cleanup failed").
-  Remaining files require restored Git metadata or an explicit `--force`; a
+  Remaining files require restored Git metadata or an explicit `--force` and
+  a Git registration or worktree marker. A
   failed filesystem check refuses deletion. Its branch is read from
   `git worktree list`, never from the enclosing repository. If Git already
   pruned its registration, a managed marker identifies the branch by the
@@ -454,6 +467,7 @@ python scripts/worktree.py delete my-task --force
 ```
 
 Use `--force` only when you are sure you want to discard worktree-local changes.
+Spell it out in full. The command refuses abbreviations such as `--f`.
 
 ## Troubleshooting
 

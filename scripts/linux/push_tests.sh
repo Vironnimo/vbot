@@ -8,6 +8,8 @@
 # includes both dependency locks and the base interpreter. push.py holds the cache
 # lock throughout setup and execution.
 set -u
+# Only run_shard below selects tests, even if WSL inherited local pytest filters.
+unset PYTEST_ADDOPTS VBOT_TEST_SHARD
 
 checkout=$1
 cache=$HOME/.cache/vbot-push
