@@ -41,9 +41,21 @@ export function createChatViewLifecycle(context) {
       if (first && roster && context.sharedSelectedAgentId) {
         selectAgent(chatState, context.sharedSelectedAgentId);
       }
-      setAgents(chatState, rows, {
+      const previousAgentId = chatState.selectedAgentId;
+      const selectedAgentId = setAgents(chatState, rows, {
         preserveSessionSelection: context.preserveSessionSelection,
       });
+      if (
+        !first &&
+        selectedAgentId !== previousAgentId &&
+        !target.projectAgentActive &&
+        !navigation.viewingSessionAgentId
+      ) {
+        // A roster fallback replaces the selected Identity Agent. A past
+        // Session of the removed Agent must not follow the new owner.
+        navigation.clearSessionOverride();
+        void chatController.loadAdoptedSelectionHistory();
+      }
       if (
         first &&
         roster &&

@@ -16,7 +16,7 @@ from typing import Any
 
 from core.calendar._events import CalendarEvent, EventOccurrence, occurrence_id
 from core.calendar._time import _resolve_zone, span_length
-from core.calendar.recurrence import build_rule, resolve_local_span
+from core.calendar.recurrence import iter_rule_keys, resolve_local_span
 
 # Rule starts this much before a window still reach into it through their length.
 _MARGIN = timedelta(days=1)
@@ -35,10 +35,7 @@ class _Series:
 
     def keys_from(self, lower: datetime) -> Iterator[datetime]:
         assert self.event.rrule is not None
-        rule = build_rule(
-            self.event.rrule, self.start, self.zone, self.event.start_utc, lower=lower
-        )
-        return iter(rule.xafter(lower, inc=True))
+        return iter_rule_keys(self.event.rrule, self.start, self.zone, self.event.start_utc, lower)
 
 
 def event_series(event: CalendarEvent, system_tz: tzinfo) -> _Series:

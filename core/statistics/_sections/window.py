@@ -140,8 +140,10 @@ class ReportWindow:
         """
         if self.since is None:
             return None
-        end = self.until if self.until is not None else ceil_hour(self.now)
-        return max(end - self.since, timedelta(0))
+        # An open series includes the current hour even at its first instant.
+        if self.until is None:
+            return max(floor_hour(self.now) - self.since + _HOUR, timedelta(0))
+        return max(self.until - self.since, timedelta(0))
 
     @property
     def bucket(self) -> str:

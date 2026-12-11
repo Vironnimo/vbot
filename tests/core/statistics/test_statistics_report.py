@@ -295,6 +295,12 @@ async def test_window_is_hour_aligned_half_open_and_compared_with_the_span_befor
     assert open_ended["window"]["until"] is None
     assert open_ended["overview"]["totals"]["cost_usd"] == 28.0
     assert open_ended["overview"]["previous"]["cost_usd"] == 12.0
+    # At exactly 13:00 the series already includes that hour. The matching
+    # comparison [06:00, 10:00) must include the 06:59 request.
+    on_hour = statistics(usage_recorder=ledger, clock=lambda: at(13))
+    current = on_hour.report(since=at(10), sections=["overview"])["overview"]
+    assert len(current["series"]) == 4
+    assert current["previous"]["cost_usd"] == 12.0
 
 
 @pytest.mark.asyncio

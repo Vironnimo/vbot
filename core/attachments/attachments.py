@@ -534,20 +534,11 @@ def _sniff_mime(data: bytes, filename: str) -> str:
             return "image/bmp"
     if data.startswith((b"II\x2a\x00", b"MM\x00\x2a", b"II\x2b\x00", b"MM\x00\x2b")):
         return "image/tiff"
-    if len(data) >= 16 and data[4:8] == b"ftyp":
+    if len(data) >= 12 and data[4:8] == b"ftyp":
         # ISO-BMFF images must be recognized before the generic MP4 fallback.
-        # Inspect only complete brand words in the bounded leading ftyp box.
-        box_end = min(int.from_bytes(data[:4], "big"), len(data), 4096)
-        brands = [data[8:12], *[data[i : i + 4] for i in range(16, box_end - 3, 4)]]
-        if any(brand in {b"avif", b"avis"} for brand in brands):
-            return "image/avif"
-        if any(
-            brand in {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs"}
-            for brand in brands
-        ):
-            return "image/heic"
-        if any(brand in {b"mif1", b"msf1"} for brand in brands):
-            return "image/heif"
+        bmff_type = _sniff_bmff_media_type(data)
+        if bmff_type is not None:
+            return bmff_type
     if data.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     if data.startswith(b"\x89PNG"):
@@ -556,13 +547,17 @@ def _sniff_mime(data: bytes, filename: str) -> str:
         return "image/gif"
     if len(data) >= 12 and data.startswith(b"RIFF"):
         riff_format = data[8:12]
+        # A large RIFF stream can have a printable size. Also look for binary
+        # data before treating text such as "RIFF vs WAVE" as a recording.
+        if b"\x00" not in data[:64] and _is_utf8_text(data):
+            return "text/plain"
         if riff_format == b"WEBP":
             return "image/webp"
         if riff_format == b"WAVE":
             return "audio/wav"
         if riff_format == b"AVI ":
             return "video/x-msvideo"
-    if data.startswith(b"%PDF"):
+    if data.startswith(b"%PDF-") and data[5:6].isdigit():
         return "application/pdf"
 
     audio_video_media_type = _sniff_audio_video_media_type(data)
@@ -582,6 +577,36 @@ def _sniff_mime(data: bytes, filename: str) -> str:
         return "text/plain"
 
     return "application/octet-stream"
+
+
+def _sniff_bmff_media_type(data: bytes) -> str | None:
+    # "the ftype ..." also contains ftyp at offset four. Require room for
+    # the major brand, minor version and whole compatible-brand words in
+    # the declared box. A bounded probe may have only its leading bytes.
+    size = int.from_bytes(data[:4], "big")
+    offset = 8
+    if size == 1:
+        size = int.from_bytes(data[8:16], "big")
+        offset = 16
+    if size < offset + 8 or size % 4 or size > max(len(data), 4096) or len(data) < offset + 4:
+        return None
+    major = data[offset : offset + 4]
+    box_end = min(size, len(data), 4096)
+    brands = [major, *[data[i : i + 4] for i in range(offset + 8, box_end - 3, 4)]]
+    if any(brand in {b"avif", b"avis"} for brand in brands):
+        return "image/avif"
+    if any(
+        brand in {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs"}
+        for brand in brands
+    ):
+        return "image/heic"
+    if any(brand in {b"mif1", b"msf1"} for brand in brands):
+        return "image/heif"
+    if major in (b"M4A ", b"M4B "):
+        return "audio/mp4"
+    if major == b"qt  ":
+        return "video/quicktime"
+    return "video/mp4"
 
 
 def _has_gif_first_block(data: bytes) -> bool:
@@ -636,13 +661,6 @@ def _sniff_audio_video_media_type(data: bytes) -> str | None:
     ):
         # The first metadata block is always a 34-byte STREAMINFO block.
         return "audio/flac"
-    if len(data) >= 12 and data[4:8] == b"ftyp":
-        brand = data[8:12]
-        if brand in (b"M4A ", b"M4B "):
-            return "audio/mp4"
-        if brand == b"qt  ":
-            return "video/quicktime"
-        return "video/mp4"
     if data.startswith(b"\x1a\x45\xdf\xa3"):
         # EBML container (Matroska/WebM). Audio-only WebM exists but is rare for
         # uploaded files; classify as video.
@@ -666,14 +684,11 @@ def canonical_extension_for_media_type(media_type: str) -> str:
 
 
 def _filename_with_extension(filename: str, canonical_extension: str) -> str:
-    if not filename.strip():
+    # Python 3.14 counts a trailing dot as a suffix.
+    name = filename.rstrip(". ")
+    if not name.strip():
         return f"attachment{canonical_extension}"
-    if Path(filename).suffix:
-        return filename
-    extensionless_name = filename.rstrip(". ")
-    if not extensionless_name:
-        extensionless_name = "attachment"
-    return f"{extensionless_name}{canonical_extension}"
+    return name if Path(name).suffix else f"{name}{canonical_extension}"
 
 
 def _sniff_ooxml_media_type(data: bytes) -> str | None:
@@ -692,8 +707,8 @@ def _sniff_ooxml_media_type(data: bytes) -> str | None:
             if len(content_types_bytes) > _MAX_OOXML_CONTENT_TYPES_BYTES:
                 return None
             return _ooxml_main_media_type(content_types_bytes, archive)
-    except BadZipFile, KeyError, OSError, EOFError, RuntimeError, zlib.error:
-        # Encrypted entries, unsupported compression and invalid compressed data
+    except BadZipFile, KeyError, OSError, EOFError, RuntimeError, UnicodeDecodeError, zlib.error:
+        # Invalid entry names, encryption, unsupported compression and invalid compressed data
         # are unrecognizable input, not failures of the attachment service.
         return None
 

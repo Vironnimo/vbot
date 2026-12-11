@@ -16,7 +16,13 @@ import pytest
 
 from core.chat.messages import ChatMessage
 from core.runs import RunKind
-from core.sessions import ChatSession, ChatSessionManager, SeenSkillsUpdate
+from core.sessions import (
+    ARCHIVE_KIND_PROJECT,
+    ArchiveScope,
+    ChatSession,
+    ChatSessionManager,
+    SeenSkillsUpdate,
+)
 from core.sessions._types import SKILL_CONTEXT_NOTE_PREFIX
 from core.skills.policy import SkillPackageRef
 from core.statistics import SkillInventorySource
@@ -305,7 +311,12 @@ def _review_session(
 def test_report_joins_seen_skills_and_activation_notes_per_agent_key(
     manager: ChatSessionManager, statistics: StatisticsFactory
 ) -> None:
-    _offer_session(manager, "main", ("deploy", "teach"), [_skill_note("deploy", BASE)])
+    identity = manager.create("main", working_project_id="repo")
+    manager.record_seen_skills(
+        identity.address, SeenSkillsUpdate(baseline=("deploy", "teach", "build"))
+    )
+    identity.append(_skill_note("deploy", BASE))
+    identity.append(_skill_note("build", BASE))
     _offer_session(
         manager, "builder", ("deploy",), [_skill_note("deploy", BASE)], project_id="vbot"
     )
@@ -322,11 +333,14 @@ def test_report_joins_seen_skills_and_activation_notes_per_agent_key(
     librarian = manager.create("main", run_kind=RunKind.LIBRARIAN)
     librarian.append(_skill_note("teach", BASE))
     manager.record_seen_skills(librarian.address, SeenSkillsUpdate(baseline=("teach",)))
-    inventory = _FakeInventory(global_skills=[("deploy", "bundled"), ("teach", "global")])
-
-    skills = statistics(["main"], projects={"vbot": ["builder"]}, skill_inventory=inventory).report(
-        sections=["skills"]
-    )["skills"]
+    inventory = _FakeInventory(
+        global_skills=[("deploy", "bundled"), ("teach", "global")],
+        project_skills={"repo": [("build", "project:Repo")]},
+    )
+    service = statistics(
+        ["main"], projects={"vbot": ["builder"], "repo": []}, skill_inventory=inventory
+    )
+    skills = service.report(sections=["skills"])["skills"]
 
     deploy = next(row for row in skills["skills"] if row["name"] == "deploy")
     teach = next(row for row in skills["skills"] if row["name"] == "teach")
@@ -338,12 +352,23 @@ def test_report_joins_seen_skills_and_activation_notes_per_agent_key(
         {"key": "main", "count": 1},
     ]
     assert (teach["offered_sessions"], teach["activated_sessions"]) == (2, 0)
+    build = next(row for row in skills["skills"] if row["name"] == "build")
+    assert (build["offered_sessions"], build["activated_sessions"]) == (1, 1)
+    assert build["by_agent"] == [{"key": "main", "count": 1}]
     assert (skills["total_skills"], skills["used_skills"], skills["never_used_skills"]) == (
+        3,
         2,
-        1,
         1,
     )
     assert skills["offered_unactivated_skills"] == 1
+
+    # The Identity Session survives an archive. A new Project with that id
+    # cannot supply Skills for the old Working Project.
+    archive = manager.archive_ledger
+    entry = archive.begin(ARCHIVE_KIND_PROJECT, subject_id="repo", project_id="repo")
+    archive.commit_scope(entry.entry_key, ArchiveScope(project_id="repo"))
+    remaining = service.report(sections=["skills"])["skills"]["skills"]
+    assert {row["name"] for row in remaining} == {"deploy", "teach"}
 
 
 def test_report_window_filters_offers_by_session_start_and_activations_by_note_time(

@@ -25,12 +25,16 @@ class InstantRule(rrulebase):
         until: datetime | None,
         zone: tzinfo,
         count: int | None,
+        *,
+        year_shift: int = 0,
     ) -> None:
         super().__init__()
         if until is not None:
             local_limit = until.replace(tzinfo=None)
             margin = min(timedelta(days=1), datetime.max - local_limit)
-            rule = rule.replace(until=local_limit + margin)
+            local_limit += margin
+            rule = rule.replace(until=local_limit.replace(year=local_limit.year - year_shift))
+        self._year_shift = year_shift
         self._rule = rule
         self._start = start
         self._anchor = anchor
@@ -42,6 +46,13 @@ class InstantRule(rrulebase):
     def __iter__(self) -> Iterator[datetime]:
         count = 0
         for moment in self._rule:
+            # Restore dates expanded in an earlier Gregorian cycle before
+            # applying any zone or instant comparisons.
+            if self._year_shift:
+                year = moment.year + self._year_shift
+                if year > datetime.max.year:
+                    break
+                moment = moment.replace(year=year)
             try:
                 instant = (
                     self._anchor

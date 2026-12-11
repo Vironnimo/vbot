@@ -145,7 +145,8 @@ def test_session_list_page_is_bounded_filtered_and_keeps_required_session(manage
         normal_ids.append(session_id)
     hidden = _address("coder", "cron-hidden")
     manager._store.create(hidden, created_at="2026-08-01T00:00:00+00:00")
-    _classify(manager, hidden, {"run_kinds": ["cron"]})
+    # An unstructured goal in open metadata must not break the list or appear in summaries.
+    _classify(manager, hidden, {"run_kinds": ["cron"], "goal": "unstructured"})
     filters = SessionListFilters(
         include_subagents=False,
         include_memory_reflections=False,
@@ -299,10 +300,11 @@ def test_split_list_shows_pins_apart_from_its_activity_pages(manager) -> None:
     assert [summary["id"] for summary in required.sessions] == ["new", "middle"]
     assert required.total_count == 7
 
-    across_agents = manager.list_summaries_page(
-        [(None, "coder"), (None, "writer")], limit=2, filters=filters
-    )
+    # A large selection must not exceed SQLite's expression-depth limit.
+    scopes = [(None, "coder"), *[(None, f"agent-{i}") for i in range(1000)], (None, "writer")]
+    across_agents = manager.list_summaries_page(scopes, limit=2, filters=filters)
     assert "other-agent" in {summary["id"] for summary in across_agents.pinned}
+    assert across_agents.total_count == 8
 
     # Without the split a pin only marks its row, as every other list reader expects.
     plain = manager.list_summaries_page(
@@ -331,6 +333,15 @@ def test_split_lists_never_show_a_pinned_session_that_is_not_listable(manager) -
     )
 
     assert (page.pinned, page.total_count) == ((), 0)
+
+    selected = manager.list_summaries_page(
+        [(None, "coder")],
+        limit=5,
+        filters=SessionListFilters(split_pinned=True),
+        required_address=hidden,
+    )
+    assert [row["id"] for row in selected.sessions] == [hidden.session_id]
+    assert (selected.pinned, selected.total_count) == ((), 1)
 
 
 def test_pinning_a_missing_session_raises(manager) -> None:

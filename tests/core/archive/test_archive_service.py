@@ -427,7 +427,9 @@ async def test_an_external_workspace_stays_in_place_and_returns_with_the_agent(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("in_use", ["nothing", "its-folder", "its-folder-and-the-default"])
+@pytest.mark.parametrize(
+    "in_use", ["nothing", "its-folder", "its-folder-and-the-default", "missing-payload"]
+)
 async def test_a_moved_legacy_workspace_returns_to_its_folder_or_the_default_one(
     world: ArchiveWorld, tmp_path: Path, in_use: str
 ) -> None:
@@ -441,6 +443,17 @@ async def test_a_moved_legacy_workspace_returns_to_its_folder_or_the_default_one
     if in_use != "nothing":
         folder.mkdir()
         (folder / "other.txt").write_text("other", encoding="utf-8")
+    if in_use == "missing-payload":
+        moved.rename(tmp_path / "elsewhere")
+        detail = await world.service.show(entry_id)
+        assert detail.listing.not_restorable_reason == "payload_missing"
+        assert [issue.code for issue in detail.restore.blockers] == ["payload_missing"]
+        with pytest.raises(ArchiveNotRestorableError):
+            await world.service.restore(entry_id)
+        assert world.entry(entry_id).state == "archived"
+        assert not world.agents.exists("coder")
+        assert list(folder.iterdir()) == [folder / "other.txt"]
+        return
     if in_use == "its-folder-and-the-default":
         (world.data_dir / "archive" / "coder" / "agent" / "workspace").mkdir(exist_ok=True)
         with pytest.raises(ArchiveNotRestorableError) as refused:

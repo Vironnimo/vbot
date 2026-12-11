@@ -145,7 +145,7 @@ _SESSION_LIST_COLUMNS = f"""
     s.working_project_id, s.ssh_directory_json,
     s.pinned_at,
     s.latest_completion_status,
-    json_extract(s.metadata_json, '$.goal') AS goal_json,
+    s.metadata_json -> '$.goal' AS goal_json,
     json_extract(s.metadata_json, '$.fast_mode') AS fast_mode,
     CASE WHEN s.agent_id = 'live-voice' AND s.project_id = '' THEN (
       SELECT backend.session_id FROM sessions AS backend INDEXED BY sessions_live_backend_voice_order

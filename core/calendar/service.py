@@ -739,12 +739,19 @@ class CalendarService(CalendarProjection):
                 else current.end_utc.astimezone(zone).replace(tzinfo=None)
             )
         else:
-            length = span_length(
-                current.start,
-                current.end,
-                current.start_utc.isoformat(),
-                current.end_utc.isoformat(),
-            )
+            # A displayed end inside a spring gap has already shifted forward.
+            # Move the stored wall-clock length of the override or the series.
+            assert current.original_start is not None
+            changes = event.overrides.get(current.original_start, {})
+            if "start" in changes:
+                length = span_length(
+                    changes["start"],
+                    changes["end"],
+                    changes.get("start_utc"),
+                    changes.get("end_utc"),
+                )
+            else:
+                length = span_length(event.start, event.end, event.start_utc, event.end_utc)
             end = (start + length).replace(fold=start.fold)
         point = event.kind == "reminder"
         if event.all_day and end == start and not point:

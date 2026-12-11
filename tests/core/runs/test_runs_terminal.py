@@ -254,6 +254,15 @@ class _KeywordOSError(OSError):
         self.detail = detail
 
 
+class _WrappedError(Exception):
+    __slots__ = ("original",)
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(cause)
+        self.cause = cause
+        self.original = cause
+
+
 class _ValidationFixture(BaseModel):
     count: int
 
@@ -277,6 +286,7 @@ class _UncopyableValidationError(ValidationError):
         "provider",
         "os",
         "keyword-os",
+        "wrapped",
         "unicode",
         "name",
         "group",
@@ -293,13 +303,15 @@ async def test_retained_errors_preserve_semantics_without_execution_or_waiter_fr
     monkeypatch.setattr("core.runs.run._LOGGER.error", lambda *args, **kwargs: None)
     handles: list[weakref.ref[_Resource]] = []
 
-    def failure() -> Exception:
+    def failure(cause: ValueError | None = None) -> Exception:
         if kind == "provider":
             return ProviderOutcomeUnknownError("unavailable", operation_key="fixture")
         if kind == "os":
             return OSError(13, "denied", "fixture")
         if kind == "keyword-os":
             return _KeywordOSError("denied", detail=None)
+        if kind == "wrapped":
+            return _WrappedError(cause or ValueError("cause"))
         if kind == "unicode":
             return UnicodeDecodeError("utf8", b"x", 0, 1, "invalid fixture")
         if kind == "name":
@@ -318,7 +330,7 @@ async def test_retained_errors_preserve_semantics_without_execution_or_waiter_fr
         try:
             raise _validation_error() if kind == "pydantic-cause" else ValueError("cause")
         except ValueError as cause:
-            error = failure()
+            error = failure(cause)
             error.add_note("fixture note")
             # Cause/context graphs can contain cycles, including through a group.
             cause.__cause__ = error
@@ -332,7 +344,12 @@ async def test_retained_errors_preserve_semantics_without_execution_or_waiter_fr
             await run.wait()
         assert type(caught.value) is type(expected)
         assert str(caught.value) == str(expected)
-        assert caught.value.__dict__ == {**expected.__dict__, "__notes__": ["fixture note"]}
+        if isinstance(caught.value, _WrappedError):
+            assert caught.value.args[0] is caught.value.cause is caught.value.original
+            assert caught.value.cause is caught.value.__cause__
+            assert caught.value.cause.__traceback__ is None
+        else:
+            assert caught.value.__dict__ == {**expected.__dict__, "__notes__": ["fixture note"]}
         for field in ("filename", "name", "detail", "encoding", "object", "start", "end"):
             if hasattr(expected, field):
                 assert getattr(caught.value, field) == getattr(expected, field)

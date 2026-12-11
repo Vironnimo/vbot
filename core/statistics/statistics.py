@@ -228,9 +228,10 @@ class StatisticsService:
 
         def discover() -> tuple[StatisticsScope, ...]:
             nonlocal inventory
-            scopes = self._statistics_scopes(include_skills="skills" in names)
+            projects = self._project_ids()
+            scopes = self._statistics_scopes(projects, include_skills="skills" in names)
             if "skills" in names:
-                inventory = self._resolve_skills(scopes)
+                inventory = self._resolve_skills(scopes, projects)
             return scopes
 
         def consume(view: IndexView) -> JsonObject:
@@ -255,17 +256,20 @@ class StatisticsService:
     def _resolve_skills(
         self,
         scopes: Sequence[StatisticsScope],
+        projects: Sequence[str],
     ) -> _ResolvedInventory:
         # Extension participant Agents own no private Skills, but their
         # Project contributes its Skills.
         if self._skill_inventory is None:
             return empty_inventory()
+        # A Working Project can supply Skills without any Project Agent Sessions.
+        used_projects = {
+            summary.get("working_project_id") for scope in scopes for summary in scope.summaries
+        }
         return resolve_inventory(
             self._skill_inventory,
             agent_ids=frozenset(scope.agent_id for scope in scopes if scope.owner_name is None),
-            project_ids=frozenset(
-                scope.project_id for scope in scopes if scope.project_id is not None
-            ),
+            project_ids=frozenset(project for project in projects if project in used_projects),
         )
 
     def run_activity(
@@ -549,11 +553,15 @@ class StatisticsService:
             pricing_lookup=self._pricing_lookup,
         )
 
-    def _statistics_scopes(self, *, include_skills: bool = False) -> tuple[StatisticsScope, ...]:
+    def _project_ids(self) -> list[str]:
+        return [project.project_id for project in self._projects.list()] if self._projects else []
+
+    def _statistics_scopes(
+        self, projects: list[str] | None = None, *, include_skills: bool = False
+    ) -> tuple[StatisticsScope, ...]:
         agents = [agent.id for agent in self._agents.list_with_builtins()]
-        projects = (
-            [project.project_id for project in self._projects.list()] if self._projects else []
-        )
+        if projects is None:
+            projects = self._project_ids()
         ordinary, owned = self._sessions.list_statistics_sessions(include_skills=include_skills)
         return (
             *_ordinary_scopes(agents, projects, ordinary),

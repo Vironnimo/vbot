@@ -54,6 +54,8 @@ def test_rule_text_is_stored_in_one_form(
         ("2030-01-10T09:00", "FREQ=DAILY;COUNT=2;UNTIL=20300120", "COUNT or UNTIL, not both"),
         ("2030-01-10T09:00", "FREQ=DAILY;UNTIL=2030-01-20", "UNTIL must be a date such as"),
         ("2030-01-10T09:00", "FREQ=DAILY;BYDAY=XX", "rrule is not valid"),
+        ("2030-01-10T09:00", "FREQ=MONTHLY;BYDAY=MO(1_0)", "rrule is not valid"),
+        ("2030-01-10T09:00", "FREQ=DAILY;BYHOUR=99999999999999999999", "rrule is not valid"),
         ("2030-01-10T09:00", "FREQ=WEEKLY;BYDAY=2MO", "BYDAY"),
         ("2030-01-10T09:00", "FREQ=MONTHLY;BYDAY=10MO", "produces no occurrence"),
         ("2030-01-10T09:00", "FREQ=YEARLY;BYWEEKNO=3;BYDAY=1MO", "BYDAY"),
