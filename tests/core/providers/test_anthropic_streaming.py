@@ -94,10 +94,11 @@ async def test_stream_request_carries_stream_flag_defaults_and_native_headers(
 
 
 @pytest.mark.asyncio
-async def test_stream_yields_text_finish_then_usage_and_skips_bookkeeping_frames() -> None:
+async def test_stream_yields_ping_as_a_heartbeat_then_text_finish_and_usage() -> None:
     body = sse({"type": "ping"}, ": keep-alive comment\n\n", *TEXT_EVENTS)
 
     assert await stream_chunks(body) == [
+        {"type": "heartbeat"},
         {"type": "usage", "input_tokens": 25},
         {"type": "content_delta", "text": "Hello"},
         {"type": "content_delta", "text": " world"},
@@ -473,10 +474,15 @@ async def test_encoding_fallback_requires_the_same_plain_stream_to_be_accepted(
                     with pytest.raises(ProviderError, match=error):
                         _ = [delta async for delta in first.stream(messages, model_id=MODEL_ID)]
                 else:
-                    assert {"type": "content_delta", "text": "Hello"} in [
+                    deltas = [
                         delta
                         async for delta in first.stream(messages, model_id=MODEL_ID, **options)
                     ]
+                    if revises:
+                        # The ping before rejection keeps the transport alive
+                        # without ruling out a corrected request.
+                        assert deltas[0] == {"type": "heartbeat"}
+                    assert {"type": "content_delta", "text": "Hello"} in deltas
             async with make_adapter(
                 http_transport=owner.scope("anthropic", "api-key", "b")
             ) as later:
@@ -496,6 +502,12 @@ async def test_encoding_fallback_requires_the_same_plain_stream_to_be_accepted(
     ("attempt", "expected_type", "calls"),
     [
         pytest.param(httpx.Response(401, text="Unauthorized"), ProviderAuthError, 1, id="401"),
+        pytest.param(
+            httpx.Response(529, headers={"X-Should-Retry": "false"}),
+            ProviderError,
+            1,
+            id="529-no-retry",
+        ),
         pytest.param(httpx.TimeoutException("timed out"), ProviderTimeoutError, 4, id="timeout"),
         pytest.param(httpx.ConnectError("connection failed"), NetworkError, 4, id="connect-error"),
     ],
@@ -506,10 +518,12 @@ async def test_stream_connect_failures_are_classified_after_retries(
 ) -> None:
     with respx.mock:
         route = respx.post(ANTHROPIC_URL).mock(side_effect=[attempt] * 4)
-        with pytest.raises(expected_type):
+        with pytest.raises(expected_type) as caught:
             await _collect(make_adapter())
 
     assert route.call_count == calls
+    if isinstance(attempt, httpx.Response) and attempt.status_code == 529:
+        assert caught.value.public_error_kind == "provider_overloaded"
 
 
 class _BrokenStream(httpx.AsyncByteStream):
@@ -569,7 +583,10 @@ async def test_stream_connect_retry_rebuilds_auth_headers() -> None:
 
     with respx.mock:
         route = respx.post(ANTHROPIC_URL).mock(
-            side_effect=[httpx.Response(503, text="Service Unavailable"), sse_response(sse())]
+            side_effect=[
+                httpx.Response(500, headers={"x-should-retry": "true"}),
+                sse_response(sse()),
+            ]
         )
         assert await _collect(adapter) == []
 

@@ -23,8 +23,10 @@ from core.providers.anthropic_compatible import (
     ANTHROPIC_VERSION,
     AnthropicCompatibleAdapter,
 )
+from core.providers.errors import ProviderError
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 from core.providers.token_getter import TokenGetter
+from core.utils.http_status import parse_retry_after
 
 if TYPE_CHECKING:
     from core.debug import ProviderDebugRecorder
@@ -68,6 +70,44 @@ class AnthropicAdapter(AnthropicCompatibleAdapter):
             api_version=ANTHROPIC_VERSION,
             extra_retryable_statuses=frozenset({ANTHROPIC_OVERLOADED_STATUS}),
         )
+
+    @override
+    def _classify_http_status(
+        self,
+        status_code: int,
+        *,
+        detail: str,
+        response_headers: httpx.Headers,
+    ) -> None:
+        """Honor Anthropic's retry directive on transient Messages failures."""
+        try:
+            super()._classify_http_status(
+                status_code, detail=detail, response_headers=response_headers
+            )
+        except ProviderError as error:
+            # https://platform.claude.com/docs/en/api/errors#retries
+            # Preserve auth, spend caps, size and validation refusals. An
+            # explicit yes can opt even a non-idempotent POST into recovery.
+            hint = response_headers.get("x-should-retry", "").strip().lower()
+            if (
+                hint == "true"
+                and not error.retryable
+                and (status_code in (408, 409) or 500 <= status_code < 600)
+            ):
+                failure = ProviderError(str(error), retryable=True)
+                failure.retry_after = parse_retry_after(response_headers)
+            elif hint == "false" and error.retryable:
+                # Do not retry the same request. A configured fallback can
+                # still use a different route, as for the original failure.
+                failure = ProviderError(str(error), retryable=False)
+                failure.fallback_scope = "route"
+                failure.public_error_kind = (
+                    "rate_limit" if status_code == 429 else "provider_overloaded"
+                )
+            else:
+                raise
+            failure.status_code = status_code
+            raise failure from error
 
     @override
     def request_image_limit(self, model_id: str) -> int | None:

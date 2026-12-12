@@ -27,6 +27,7 @@ from core.providers.errors import (
     ProviderAuthError,
     ProviderContextOverflowError,
     ProviderError,
+    ProviderRequestTooLargeError,
     ProviderUsageLimitError,
 )
 from tests.core.providers.claude_agent_test_support import (
@@ -114,6 +115,7 @@ async def test_tool_calls_wait_for_the_next_masked_request_and_keep_vbot_prompt(
         assert native.options.system_prompt == MESSAGES[0]["content"]
         assert native.options.tools == [] and native.options.setting_sources == []
         assert native.options.strict_mcp_config and native.options.verbatim_prompts
+        assert native.options.max_buffer_size == 64 * 1024 * 1024
         assert native.options.extra_args == {"no-session-persistence": None}
         second_messages = MESSAGES + [
             {
@@ -199,8 +201,10 @@ async def test_cut_tool_messages_close_native_state_instead_of_parking_a_success
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("edit_image", [False, True], ids=["text", "image"])
 async def test_history_edits_generations_and_utility_calls_have_isolated_native_state(
     native_registry: ClaudeAgentSessions,
+    edit_image: bool,
 ) -> None:
     client = adapter(native_registry)
     context = client.request_context_kwargs(
@@ -222,27 +226,50 @@ async def test_history_edits_generations_and_utility_calls_have_isolated_native_
                 **context,
             )
         assert FakeNative.instances == []
-        await collect(client, MESSAGES, **context)
-        continued = MESSAGES + [
+        initial = copy.deepcopy(MESSAGES)
+        if edit_image:
+            initial[1]["content"] = [
+                {"type": "media", "media_type": "image/png", "base64": "YWFh" * 2048}
+            ]
+        await collect(client, initial, **context)
+        continued = copy.deepcopy(initial) + [
             {"role": "assistant", "content": "Done"},
             {"role": "user", "content": "Next"},
         ]
         await collect(client, continued, **context)
         assert len(FakeNative.instances) == 1
         assert FakeNative.instances[0].sent[-1][0] == [{"type": "text", "text": "Next"}]
-        changed = copy.deepcopy(continued)
-        changed[1]["content"] = "Changed"
-        await collect(client, changed, **context)
+        # Mutate the already-sent input in place. The previous prefix must
+        # survive independently of the caller's mutable dicts.
+        if edit_image:
+            data = "YWFh" * 2047 + "YWFi"
+            continued[1]["content"][0]["base64"] = data
+            expected = [
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/png", "data": data},
+                }
+            ]
+        else:
+            continued[1]["content"] = "Changed"
+            expected = [{"type": "text", "text": "Changed"}]
+        following = continued + [
+            {"role": "assistant", "content": "Done"},
+            {"role": "user", "content": "Again"},
+        ]
+        await collect(client, following, **context)
         assert FakeNative.instances[0].closed
         assert len(FakeNative.instances) == 2
         # The new process resumes earlier turns natively; only new input is a prompt.
         restored = FakeNative.instances[-1].restore
         assert restored is not None
         assert restored.transcript == [
-            {"role": "user", "content": [{"type": "text", "text": "Changed"}]},
+            {"role": "user", "content": expected},
+            {"role": "assistant", "content": [{"type": "text", "text": "Done"}]},
+            {"role": "user", "content": [{"type": "text", "text": "Next"}]},
             {"role": "assistant", "content": [{"type": "text", "text": "Done"}]},
         ]
-        assert FakeNative.instances[-1].sent == [([{"type": "text", "text": "Next"}], False)]
+        assert FakeNative.instances[-1].sent == [([{"type": "text", "text": "Again"}], False)]
         generation = client.request_context_kwargs(
             agent_id="a", session_id="s", session_generation_id="two"
         )
@@ -546,6 +573,31 @@ def test_sdk_dataclasses_stream_usage_and_terminal_errors_are_normalized(
         )
     assert not failure.value.retryable and "secret" not in str(failure.value)
     assert "529" in str(failure.value)
+    # Claude Code 2.1.336 reports an error AssistantMessage before this Result.
+    oversized = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": True,
+        "api_error_status": 413,
+        "terminal_reason": "image_error",
+        "result": "secret",
+    }
+    with pytest.raises(ProviderError) as late:
+        state.consume(oversized)
+    assert not isinstance(late.value, ProviderRequestTooLargeError)
+    rejected = StreamState({}, subscription=True)
+    error_reply = AssistantMessage(
+        content=[TextBlock("secret")],
+        model="opus",
+        error="invalid_request",
+        stop_reason="stop_sequence",
+    )
+    assert rejected.consume(record(error_reply)) == []
+    with pytest.raises(ProviderRequestTooLargeError) as early:
+        rejected.consume(oversized)
+    assert early.value.status_code == 413 and not early.value.retryable
+    assert early.value.size_bytes is None and early.value.max_bytes is None
+    assert "secret" not in str(early.value)
     with pytest.raises(ProviderContextOverflowError):
         state.consume(
             {
@@ -1049,6 +1101,47 @@ async def test_closing_the_stream_at_its_finish_releases_native_ownership(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_tools", [False, True])
+async def test_session_close_during_final_history_digest_cannot_publish_finish(
+    native_registry: ClaudeAgentSessions, monkeypatch: pytest.MonkeyPatch, with_tools: bool
+) -> None:
+    client = adapter(native_registry)
+    context = client.request_context_kwargs(agent_id="a", session_id="s")
+    stopped = asyncio.Event()
+    closing: asyncio.Task[None] | None = None
+    remember = sessions_module.Entry.remember
+
+    def abort(native: FakeNative) -> None:
+        native.closed = True
+        stopped.set()
+
+    async def close_during_digest(
+        entry: sessions_module.Entry, current: tuple[bytes, ...], state: StreamState
+    ) -> None:
+        nonlocal closing
+        closing = asyncio.create_task(native_registry.close_sessions({("a", "s")}))
+        await stopped.wait()
+        await remember(entry, current, state)
+
+    monkeypatch.setattr(FakeNative, "abort", abort)
+    monkeypatch.setattr(sessions_module.Entry, "remember", close_during_digest)
+    parts = []
+    try:
+        async with asyncio.timeout(1):
+            with pytest.raises(ProviderError, match="Session was closed"):
+                async for delta in client.stream(
+                    MESSAGES, model_id="opus", tools=TOOLS if with_tools else [], **context
+                ):
+                    parts.append(delta)
+        assert not any(part["type"] == "finish" for part in parts)
+        assert FakeNative.instances[-1].closed
+    finally:
+        if closing:
+            await closing
+        await native_registry.aclose()
+
+
+@pytest.mark.asyncio
 async def test_runtime_close_drains_independent_native_processes_in_parallel(
     native_registry: ClaudeAgentSessions,
     monkeypatch: pytest.MonkeyPatch,
@@ -1154,21 +1247,24 @@ async def test_concurrent_native_stop_and_cancelled_waiter_finish_one_disconnect
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "num_turns,failed,overage,estimate,expected_tokens,expected_cost",
+    "num_turns,outcome,overage,estimate,expected_tokens,expected_cost",
     [
-        (1, False, True, 0.12, (12, 40), ("extra_usage", 0.12, True)),
-        (1, True, None, 0.12, (12, 40), ("subscription_unknown", None, None)),
-        (2, False, True, 0.12, (10, 1), ("extra_usage", None, None)),
-        (1, False, True, 0.0, (12, 40), ("extra_usage", None, None)),
-        (1, False, False, 0.12, (12, 40), ("subscription", 0.0, None)),
+        (1, "completed", True, 0.12, (12, 40), ("extra_usage", 0.12, True)),
+        (1, "api_error", None, 0.12, (12, 40), ("subscription_unknown", None, None)),
+        (1, "aborted_streaming", True, 0.12, (12, 40), ("extra_usage", None, None)),
+        (1, "aborted_tools", None, 0.12, (12, 40), ("subscription_unknown", None, None)),
+        (1, "refusal", False, 0.12, (12, 40), ("subscription", 0.0, None)),
+        (2, "completed", True, 0.12, (10, 1), ("extra_usage", None, None)),
+        (1, "completed", True, 0.0, (12, 40), ("extra_usage", None, None)),
+        (1, "completed", False, 0.12, (12, 40), ("subscription", 0.0, None)),
         # overage "api": an API or cloud login, which reports no subscription windows.
-        (1, False, "api", 0.12, (12, 40), ("api", 0.12, True)),
+        (1, "completed", "api", 0.12, (12, 40), ("api", 0.12, True)),
     ],
 )
 async def test_final_usage_completes_one_model_call_without_recounting_prior_tool_steps(
     native_registry: ClaudeAgentSessions,
     num_turns: int,
-    failed: bool,
+    outcome: str,
     overage: bool | str | None,
     estimate: float,
     expected_tokens: tuple[int, int],
@@ -1209,7 +1305,9 @@ async def test_final_usage_completes_one_model_call_without_recounting_prior_too
                         subtype="success",
                         duration_ms=1,
                         duration_api_ms=1,
-                        is_error=failed,
+                        is_error=outcome in ("api_error", "refusal"),
+                        stop_reason="refusal" if outcome == "refusal" else None,
+                        terminal_reason="completed" if outcome == "refusal" else outcome,
                         num_turns=num_turns,
                         session_id="native",
                         total_cost_usd=estimate + 0.15 if len(self.sent) > 1 else estimate,
@@ -1224,14 +1322,18 @@ async def test_final_usage_completes_one_model_call_without_recounting_prior_too
         context = client.request_context_kwargs(
             agent_id="agent", session_id="session", session_generation_id="one"
         )
-        if failed:
+        if outcome in ("api_error", "aborted_streaming", "aborted_tools"):
             parts = []
-            with pytest.raises(ProviderError):
-                async for part in client.stream(MESSAGES, model_id="opus"):
+            with pytest.raises(ProviderError) as failure:
+                async for part in client.stream(MESSAGES, model_id="opus", **context):
                     parts.append(part)
+            assert not failure.value.retryable
+            assert not any(part["type"] == "finish" for part in parts)
+            assert FakeNative.instances[-1].closed
         else:
             parts = await collect(client, MESSAGES, **context)
-            assert parts[-1] == {"type": "finish", "reason": "stop"}
+            reason = "content_filtered" if outcome == "refusal" else "stop"
+            assert parts[-1] == {"type": "finish", "reason": reason}
         usage = [part for part in parts if part["type"] == "usage"][-1]
         cost = usage["cost"]
         assert (usage["input_tokens"], usage["output_tokens"]) == expected_tokens

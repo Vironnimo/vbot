@@ -19,8 +19,10 @@ from core.providers.anthropic import (
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
+    ProviderContextOverflowError,
     ProviderError,
     ProviderRateLimitError,
+    ProviderRequestTooLargeError,
     ProviderTimeoutError,
     ProviderUsageLimitError,
 )
@@ -293,10 +295,16 @@ def test_normalize_response_keeps_only_usable_usage_counters(usage, expected) ->
 
 
 def _anthropic_error(
-    status: int, error_type: str, message: str, **error: dict[str, str]
+    status: int,
+    error_type: str,
+    message: str,
+    *,
+    headers: dict[str, str] | None = None,
+    **error: dict[str, str],
 ) -> httpx.Response:
     return httpx.Response(
         status,
+        headers=headers,
         json={"type": "error", "error": {"type": error_type, "message": message, **error}},
     )
 
@@ -306,6 +314,7 @@ _SPEND_CAP = _anthropic_error(
     "rate_limit_error",
     "You have reached your API usage limits. You will regain access on 2026-11-01 at 00:00 UTC.",
     details={"error_code": "enforced_spend_limit_reached"},
+    headers={"x-should-retry": "true"},
 )
 
 
@@ -313,7 +322,9 @@ _SPEND_CAP = _anthropic_error(
     ("response", "expected_type", "retryable", "attempts"),
     [
         pytest.param(
-            _anthropic_error(401, "authentication_error", "invalid x-api-key"),
+            _anthropic_error(
+                401, "authentication_error", "invalid x-api-key", headers={"x-should-retry": "true"}
+            ),
             ProviderAuthError,
             False,
             1,
@@ -334,11 +345,37 @@ _SPEND_CAP = _anthropic_error(
             id="400",
         ),
         pytest.param(
+            _anthropic_error(
+                400,
+                "invalid_request_error",
+                "Input exceeds the context window",
+                headers={"x-should-retry": "true"},
+            ),
+            ProviderContextOverflowError,
+            False,
+            1,
+            id="400-context",
+        ),
+        pytest.param(
+            httpx.Response(413, headers={"x-should-retry": "true"}),
+            ProviderRequestTooLargeError,
+            False,
+            1,
+            id="413",
+        ),
+        pytest.param(
             _anthropic_error(500, "api_error", "Internal server error"),
             ProviderError,
             False,
             1,
             id="500",
+        ),
+        pytest.param(
+            httpx.Response(500, headers={"x-should-retry": "true", "retry-after": "8"}),
+            ProviderError,
+            True,
+            4,
+            id="500-retry-hint",
         ),
         pytest.param(
             httpx.Response(200, text="not-valid-json{"),
@@ -353,6 +390,13 @@ _SPEND_CAP = _anthropic_error(
             True,
             4,
             id="429",
+        ),
+        pytest.param(
+            httpx.Response(429, headers={"x-should-retry": "false", "retry-after": "8"}),
+            ProviderError,
+            False,
+            1,
+            id="429-no-retry",
         ),
         pytest.param(_SPEND_CAP, ProviderUsageLimitError, False, 1, id="429-spend-cap"),
         pytest.param(httpx.Response(502, text="Bad Gateway"), ProviderError, True, 4, id="502"),
@@ -377,6 +421,12 @@ async def test_send_classifies_error_responses_and_retries_only_transient_ones(
     assert type(exc_info.value) is expected_type
     assert exc_info.value.retryable is retryable
     assert route.call_count == attempts
+    if "retry-after" in response.headers:
+        assert exc_info.value.status_code == response.status_code
+        assert exc_info.value.retry_after == (8 if retryable else None)
+        if not retryable:
+            assert exc_info.value.fallback_scope == "route"
+            assert exc_info.value.public_error_kind == "rate_limit"
 
 
 @pytest.mark.parametrize(

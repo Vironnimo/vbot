@@ -327,6 +327,10 @@ def options(
         settings=json.dumps({"disableAllHooks": True}),
         strict_mcp_config=True,
         skills=[],
+        # A CLI result can echo a screenshot twice as Base64. Bound each
+        # incoming line at the SDK's recommended limit for large Tool results.
+        # https://code.claude.com/docs/en/agent-sdk/troubleshooting#large-tool-calls-and-results
+        max_buffer_size=64 * 1024 * 1024,
         include_partial_messages=True,
         verbatim_prompts=True,
         mcp_servers={"vbot": pending.mcp_server()} if pending and pending.tools else {},
@@ -341,7 +345,7 @@ def options(
 def abort_client(client: Any) -> None:
     """Kill exactly the SDK-owned process when synchronous Runtime shutdown cannot await.
 
-    Claude Agent SDK 0.2.179 exposes no public synchronous close. Its public
+    Claude Agent SDK 0.2.193 exposes no public synchronous close. Its public
     default transport owns an AnyIO Process at these two attributes. This is
     the sole SDK-internal compatibility bridge; request and auth use public APIs.
     """

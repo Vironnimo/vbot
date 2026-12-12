@@ -9,6 +9,7 @@ from typing import Any
 import claude_agent_sdk as sdk
 import pytest
 
+from core.attachments.images import PixelExactImageData
 from core.providers._claude_agent_sdk import PendingTools, options
 from core.providers._claude_agent_sessions import NativeSession
 from core.providers._claude_agent_wire import StreamState
@@ -63,8 +64,18 @@ async def test_real_sdk_native_session_control_protocol_preserves_canonical_tool
             future = pending.expect("tool-1", "echo")
             assert not future.done()
             assert transport.tool_result is None
+            pixels = PixelExactImageData("iVBORw0KGgo=")
             release = await pending.prepare_results(
-                [{"tool_call_id": "tool-1", "content": "masked result"}]
+                [
+                    {
+                        "role": "tool",
+                        "tool_call_id": "tool-1",
+                        "content": "masked result",
+                        "tool_result_content": [
+                            {"type": "media", "media_type": "image/png", "base64": pixels}
+                        ],
+                    }
+                ]
             )
             release()
             last, parts = await step()
@@ -75,6 +86,14 @@ async def test_real_sdk_native_session_control_protocol_preserves_canonical_tool
                 "content": [{"type": "text", "text": "masked result"}],
                 "isError": False,
             }
+            assert transport.after_result is not None
+            assert transport.after_result["hookSpecificOutput"]["updatedMCPToolOutput"] == [
+                {"type": "text", "text": "masked result"},
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/png", "data": pixels},
+                },
+            ]
             assert pending.waiting == {}
     finally:
         await native.stop()
