@@ -19,6 +19,8 @@
   let allowPrerequisites = $state(false);
   let error = $state('');
   let disposed = false;
+  let loadId = 0;
+  let settingsRevision = 0;
   let timer;
   const autosave = useAutosaveContext();
 
@@ -27,31 +29,50 @@
   });
   onDestroy(() => {
     disposed = true;
-    clearTimeout(timer);
+    stopPolling();
   });
 
-  async function load() {
+  function stopPolling() {
+    loadId++;
     clearTimeout(timer);
+  }
+
+  function showService(next) {
+    if (service?.plan?.id !== next.plan?.id) allowPrerequisites = false;
+    service = next;
+  }
+
+  function commitSettings(next) {
+    settingsRevision++;
+    settings = next;
+  }
+
+  async function load() {
+    if (disposed || applying) return;
+    stopPolling();
+    const id = loadId;
+    const revision = settingsRevision;
     try {
       const [next, configuration] = await Promise.all([
         getManagedService(),
         getSettings(),
       ]);
-      if (disposed) return;
-      if (service?.plan?.id !== next.plan?.id) allowPrerequisites = false;
-      service = next;
-      settings = configuration;
+      if (id !== loadId) return;
+      showService(next);
+      // The Web Search panel can commit a newer snapshot while the service read waits.
+      if (revision === settingsRevision) settings = configuration;
       error = '';
       if (next.state === 'running') timer = setTimeout(load, 1500);
     } catch (failure) {
-      if (!disposed) error = failure.message;
+      if (id === loadId) error = failure.message;
     } finally {
-      if (!disposed) loading = false;
+      if (id === loadId) loading = false;
     }
   }
 
   async function apply(action) {
-    if (applying) return;
+    if (disposed || applying) return;
+    stopPolling();
     applying = true;
     error = '';
     try {
@@ -63,15 +84,15 @@
             }
           : {}),
       });
-      if (!disposed) {
-        service = result;
-        void load();
-      }
+      if (disposed) return;
+      showService(result);
     } catch (failure) {
       if (!disposed) error = failure.message;
+      return;
     } finally {
       if (!disposed) applying = false;
     }
+    void load();
   }
 
   function requestAction(action) {
@@ -160,7 +181,7 @@
       <summary>{t('onboarding.services.other')}</summary>
       <SettingsWebSearchPanel
         {settings}
-        onCommit={(next) => (settings = next)}
+        onCommit={commitSettings}
         onError={(failure) => (error = failure.message ?? String(failure))}
       />
     </details>
