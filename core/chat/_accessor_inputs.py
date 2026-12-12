@@ -182,6 +182,7 @@ class AccessorInputs:
         run_overrides: AgentOverrides | None = None,
         input_source_id: str | None = None,
         automation_id: str | None = None,
+        schedule_scope: str | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
         ssh_directory: SshDirectory | None = None,
         ephemeral: bool = False,
@@ -225,6 +226,7 @@ class AccessorInputs:
                     run_overrides=run_overrides,
                     input_source_id=input_source_id,
                     automation_id=automation_id,
+                    schedule_scope=schedule_scope,
                     working_project_id=working_project_id,
                     ephemeral=ephemeral,
                     ssh_directory=ssh_directory,
@@ -258,6 +260,7 @@ class AccessorInputs:
         run_overrides: AgentOverrides | None,
         input_source_id: str | None,
         automation_id: str | None,
+        schedule_scope: str | None,
         working_project_id: WorkingProjectChoice,
         ssh_directory: SshDirectory | None,
         ephemeral: bool,
@@ -451,6 +454,8 @@ class AccessorInputs:
                 run_overrides=run_overrides,
             )
             payload = _payload(request, working)
+            if schedule_scope is not None:
+                payload["schedule_scope"] = schedule_scope
             if owner is not None:
                 payload["owned_chat"] = [
                     owner.extension,
@@ -496,6 +501,8 @@ class AccessorInputs:
                     admission=RunAdmission(
                         run_kind=run_kind,
                         schedule_id=automation_id,
+                        schedule_scope=schedule_scope,
+                        run_overrides=run_overrides,
                         contributes_to_agent_activity=automation_id is None,
                         working_project_id=working,
                         expected_session_generation_id=session.generation_id,
@@ -566,6 +573,8 @@ class AccessorInputs:
                         steering=bool(record.payload.get("steering")),
                         admission=RunAdmission(
                             schedule_id=request.automation_id,
+                            schedule_scope=record.payload.get("schedule_scope"),
+                            run_overrides=request.run_overrides,
                             contributes_to_agent_activity=request.automation_id is None,
                             run_kind=RunKind.CRON
                             if request.automation_id

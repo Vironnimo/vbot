@@ -143,6 +143,8 @@ class StartupTriggers:
                 return
             self._running_job_ids.add(job_id)
         try:
+            # A manual retry may have started while this group waited for a slot.
+            await self._owner._scheduler.wait_for_resumes(job_id)
             await self._fire(job)
         finally:
             self._active_runs.pop(job_id, None)
@@ -176,6 +178,7 @@ class StartupTriggers:
                     work_id=job.last_work_id,
                     contributes_to_agent_activity=False,
                     schedule_id=None if job.system_owned else job.id,
+                    schedule_scope=None if job.system_owned else job.approval_scope(),
                     completion_activity=delivery.completion_activity(
                         lambda: self._owner._jobs.get(job.id)
                     ),

@@ -11,7 +11,8 @@ from typing import Any, override
 
 import pytest
 
-from core.automation.cron import CronService
+from core.automation import TriggerService
+from core.automation.cron import CronDelivery, CronService
 from core.automation.inputs import DirectInputNotFoundError, credential_key
 from core.computers.ssh import SshDirectory
 from core.projects import AgentOverrides
@@ -21,7 +22,7 @@ from core.secrets import SecretStoreError
 from core.sessions import ChatSession, SessionAddress
 from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
 from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
-from tests.core.automation.cron_test_support import secret_store
+from tests.core.automation.cron_test_support import FakeChats, secret_store
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
@@ -55,7 +56,7 @@ def make_service(tmp_path, runtime, loop, store):
         )
 
     service = CronService(
-        None,
+        runtime.trigger_service,
         tmp_path,
         agent_resolver=runtime.agent_resolver,
         sessions=runtime.chat_sessions,
@@ -79,8 +80,9 @@ async def harness(tmp_path, adapter=None):
     )
     runtime.chat_run_manager = runtime.chat_runs
     loop = build_chat_loop(runtime)
+    runtime.trigger_service = TriggerService(loop, runtime.chat_runs, runtime)
     store = secret_store(tmp_path)
-    service = make_service(tmp_path, runtime, loop, store)
+    service = runtime.cron_service = make_service(tmp_path, runtime, loop, store)
     runtime.chat_runs.add_queue_changed_callback(service.tasks.queue_changed)
     runtime.stop_task_observer = runtime.chat_runs.add_run_started_callback(
         service.tasks.run_started
@@ -88,6 +90,7 @@ async def harness(tmp_path, adapter=None):
     try:
         yield runtime, service, store, loop
     finally:
+        await runtime.trigger_service.aclose()
         await runtime.chat_runs.aclose()
         await service.aclose()
         runtime.chat_sessions.close()
@@ -161,6 +164,41 @@ async def test_tasks_queue_continue_and_use_run_overrides_without_changing_defau
         third = await inputs.submit(identity, {"prompt": "Independent"}, request_id="three")
         assert third["session_id"] != first["session_id"]
         await inputs.wait(identity, "three", 2)
+
+
+@pytest.mark.asyncio
+async def test_manual_retry_keeps_the_program_request_and_its_receipt_separate(tmp_path):
+    adapter = StubAdapter([RuntimeError("provider unavailable"), {"content": "finished"}])
+    async with harness(tmp_path, adapter) as (runtime, service, _store, _loop):
+        chats = FakeChats(owners={"tg-main": "coder"})
+        service.set_chat_delivery(chats)
+        job = await service.create_job(
+            name="Build",
+            agent_id="coder",
+            schedule_type="task",
+            remaining_runs=1,
+            working_project_id=None,
+            delivery=CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat"),
+        )
+        await service.tasks.submit(
+            job.id,
+            {"prompt": "Build", "run_overrides": {"model": "openai/request"}},
+            request_id="one",
+        )
+        failed = await service.tasks.wait(job.id, "one", 2)
+        assert failed["status"] == "failed"
+        address = SessionAddress(None, "coder", failed["session_id"])
+        session = await runtime.chat_sessions.get_async(address)
+        retry = await runtime.trigger_service.retry_run(
+            address, run_id=failed["run_id"], generation_id=session.generation_id
+        )
+        assert (await retry.wait()).content == "finished"
+        assert retry.schedule_id == job.id and retry.accessor_input_id is None
+        assert [request["model_id"] for request in adapter.requests] == ["request", "request"]
+        assert await service.tasks.result(job.id, "one") == failed
+        assert service.get_job(job.id).last_run_id == failed["run_id"]
+        assert service.get_job(job.id).remaining_runs == 0
+        assert not any(n.text == "finished" for n in service.get_job(job.id).notifications)
 
 
 @pytest.mark.asyncio

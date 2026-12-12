@@ -42,8 +42,9 @@ from weakref import WeakValueDictionary
 from core.agents import is_builtin_agent
 from core.chat.content_blocks import ContentBlock, TextBlock
 from core.prompts.briefs import ReflectionScope, reflection_brief
-from core.runs import RunKind, RunNotFoundError
+from core.runs import RunKind, RunNotFoundError, RunStatus
 from core.sessions import (
+    FORK_SOURCE_META_KEY,
     SESSION_EPHEMERAL_META_KEY,
     SUBAGENT_SESSION_META_KEY,
     SessionAddress,
@@ -128,7 +129,7 @@ class _AdvancedCounters(_Counters):
 
 
 class ReflectionUnavailableError(RuntimeError):
-    """Raised before forking when the Agent can review no requested dimension."""
+    """The requested review cannot start or continue under its original scope."""
 
 
 async def _no_librarian_pass(_agent_id: str) -> None:
@@ -153,7 +154,8 @@ class ReflectionService:
         self._runtime = runtime
         self._librarian_running = librarian_running
         self._librarian_wait = librarian_wait
-        self._skill_reviews: dict[str, int] = {}
+        self._review_counts: dict[str, int] = {}
+        self._retrying: set[str] = set()
         self._skill_review_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._background_tasks: set[asyncio.Task[None]] = set()
         self._agents_in_review: set[str] = set()
@@ -162,7 +164,11 @@ class ReflectionService:
 
     def reviewing(self, agent_id: str) -> bool:
         """Whether a review reserves this Agent's learning state."""
-        return agent_id in self._agents_in_review or agent_id in self._skill_reviews
+        return (
+            agent_id in self._agents_in_review
+            or agent_id in self._review_counts
+            or agent_id in self._retrying
+        )
 
     @asynccontextmanager
     async def _coordinate_review(
@@ -170,26 +176,28 @@ class ReflectionService:
     ) -> AsyncIterator[None]:
         if self._closed:
             raise ReflectionUnavailableError("Reflection is shutting down")
-        if scope == "memory":
-            yield
-            return
+        if agent_id in self._retrying:
+            raise ReflectionUnavailableError("A Reflection retry is already running")
         # Register before yielding: Librarian admission rechecks reviewing()
         # immediately before claiming the Agent. An existing pass can finish,
         # but a later pass cannot overtake this review's wait or initial reads.
-        self._skill_reviews[agent_id] = self._skill_reviews.get(agent_id, 0) + 1
-        lock = self._skill_review_locks.setdefault(agent_id, asyncio.Lock())
+        self._review_counts[agent_id] = self._review_counts.get(agent_id, 0) + 1
         try:
+            if scope == "memory":
+                yield
+                return
+            lock = self._skill_review_locks.setdefault(agent_id, asyncio.Lock())
             async with lock:
                 await self._librarian_wait(agent_id)
                 if self._closed:
                     raise ReflectionUnavailableError("Reflection is shutting down")
                 yield
         finally:
-            remaining = self._skill_reviews[agent_id] - 1
+            remaining = self._review_counts[agent_id] - 1
             if remaining:
-                self._skill_reviews[agent_id] = remaining
+                self._review_counts[agent_id] = remaining
             else:
-                del self._skill_reviews[agent_id]
+                del self._review_counts[agent_id]
 
     # -- background trigger ----------------------------------------------------
 
@@ -299,6 +307,7 @@ class ReflectionService:
             or not count_run
             or scope is None
             or agent_id in self._agents_in_review
+            or agent_id in self._retrying
         ):
             return
 
@@ -544,19 +553,13 @@ class ReflectionService:
             # The fork is fresh and never busy — start directly, no queueing needed.
             # Streaming loop so an accessor watching the fork sees the live timeline.
             run_manager = self._runtime.chat_run_manager
-            review_run = await self._runtime.chat_loop.start_run(
-                agent_id,
+            review_run = await self._start_review(
+                SessionAddress(project_id, agent_id, fork.id),
                 instruction,
-                session_id=fork.id,
-                internal=True,
+                scope=scope,
                 reply_surface=reply_surface,
-                project_id=project_id,
-                tool_restriction=REFLECTION_TOOL_RESTRICTIONS[scope],
-                tool_denial_resolver=_review_tool_denial_resolver(scope),
-                run_kind=run_kind,
-                contributes_to_agent_activity=False,
                 source_session_id=session_id,
-                expected_session_generation_id=fork.generation_id,
+                generation_id=fork.generation_id,
             )
             try:
                 final_message = await review_run.wait()
@@ -588,6 +591,90 @@ class ReflectionService:
             return ReflectionResult(
                 session_id=fork.id, summary=_final_text(final_message.content), scope=scope
             )
+
+    async def retry_review(
+        self,
+        address: SessionAddress,
+        *,
+        generation_id: str,
+        run_id: str,
+        run_kind: RunKind,
+        message: str,
+    ) -> Run:
+        """Continue the review in its existing fork, without counting later source activity."""
+        scope = next((s for s, kind in REFLECTION_RUN_KINDS.items() if kind == run_kind), None)
+        if scope is None:
+            raise ReflectionUnavailableError("This Run is not a Reflection")
+        _, metadata = await self._runtime.chat_sessions.get_with_metadata_async(
+            address, expected_generation_id=generation_id
+        )
+        source = metadata.get(FORK_SOURCE_META_KEY)
+        if not source or run_kind.value not in metadata.get("run_kinds", ()):
+            raise ReflectionUnavailableError("The original review fork is unavailable")
+        agent_id = address.agent_id
+        agent = await self._runtime.agent_resolver.resolve_agent_async(
+            address.project_id, agent_id, session_id=address.session_id
+        )
+        # A retry keeps the original brief in its History. Narrowing or widening
+        # the scope independently of that brief would change the job.
+        if not agent.workspace or self.available_review_scope(agent, scope) != scope:
+            raise ReflectionUnavailableError("The original Reflection Tools are unavailable")
+        if self._closed:
+            raise ReflectionUnavailableError("Reflection is shutting down")
+        if self.reviewing(agent_id) or (scope != "memory" and self._librarian_running(agent_id)):
+            raise ReflectionUnavailableError("A review or Librarian pass is already running")
+
+        # Reject competing starts instead of queueing a retry of an old failure.
+        # The Run owns this reservation after admission, including on RPC disconnect.
+        self._retrying.add(agent_id)
+
+        async def release(_status: RunStatus) -> None:
+            self._retrying.discard(agent_id)
+
+        try:
+            run = await self._start_review(
+                address,
+                message,
+                scope=scope,
+                source_session_id=source["session_id"],
+                generation_id=generation_id,
+                retry_of=run_id,
+            )
+        except BaseException:
+            self._retrying.discard(agent_id)
+            raise
+        if run.status == RunStatus.RUNNING:
+            run.add_completion_observer(release)
+        else:
+            self._retrying.discard(agent_id)
+        return run
+
+    async def _start_review(
+        self,
+        address: SessionAddress,
+        message: str,
+        *,
+        scope: ReflectionScope,
+        source_session_id: str,
+        generation_id: str | None,
+        reply_surface: ReplySurface | None = None,
+        retry_of: str | None = None,
+    ) -> Run:
+        return await self._runtime.chat_loop.start_run(
+            address.agent_id,
+            message,
+            session_id=address.session_id,
+            internal=True,
+            reply_surface=reply_surface,
+            project_id=address.project_id,
+            tool_restriction=REFLECTION_TOOL_RESTRICTIONS[scope],
+            tool_denial_resolver=_review_tool_denial_resolver(scope),
+            run_kind=REFLECTION_RUN_KINDS[scope],
+            contributes_to_agent_activity=False,
+            source_session_id=source_session_id,
+            expected_session_generation_id=generation_id,
+            retry_of=retry_of,
+        )
 
     def available_review_scope(
         self, agent: Any, requested: ReflectionScope = "combined"

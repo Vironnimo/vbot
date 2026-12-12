@@ -243,6 +243,8 @@ export function ensureSessionState(state, agentId, sessionId) {
       historySnapshotVersion: 0,
       historyEditVersion: 0,
       historyGeneration: '',
+      retryRunId: null,
+      retryPending: false,
       ownedInput: null,
       historyRuns: {},
       historyAfter: '',

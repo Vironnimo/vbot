@@ -15,11 +15,19 @@ from core.chat.commands import CommandDispatcher
 from core.database import write_bootstrap_marker
 from core.extensions import ExtensionRegistrationIdentity
 from core.extensions.services import ExtensionServiceCatalog, ExtensionServiceError
-from core.runs import ChatRunManager, Run, RunExecutionOwner
+from core.runs import (
+    ChatRunManager,
+    Run,
+    RunAdmission,
+    RunExecutionOwner,
+    RunInterruptedError,
+    RunKind,
+)
 from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 from core.subagents.links import link_session
 from core.tools import ToolContext, tool_success
 from core.tools.process_tree import RunningProcess
+from server.access import Principal, bound_principal
 from server.extension_services import bind_application_services
 from server.file_delivery import FileDelivery
 from server.rpc.errors import (
@@ -70,6 +78,90 @@ async def _service_call(state: Any, method: str, **params: Any) -> JsonObject:
         return {"ok": False, "error": {"code": error.code}}
     finally:
         close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delegated", [False, True], ids=["failed", "interrupted-subagent"])
+async def test_retry_continues_the_latest_unanswered_input_once_in_its_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delegated: bool
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    adapter = StubAdapter(block=True)
+    state = make_state(tmp_path, adapter)
+    sessions = state.runtime.chat_sessions
+    session = sessions.create("coder", session_id="session-one")
+    parent_source = None
+    if delegated:
+        parent = sessions.create("coder", session_id="parent")
+        link_session(
+            sessions,
+            ADDRESS,
+            subagent_id="sub-1",
+            parent=parent.address,
+            run_id="parent-run",
+            tool_call_id="delegate",
+            tool_call_index=0,
+        )
+        parent_source = Run(
+            run_id="parent-run",
+            agent_id="coder",
+            session_id=parent.id,
+            expected_session_generation_id=parent.generation_id,
+        ).capture_continuation_source()
+
+    async def fail(run: Run) -> None:
+        await session.for_run(run.id).append_many_async(
+            [ChatMessage.user("Original task")],
+            subagent_reply_target="parent" if delegated else None,
+        )
+        if delegated:
+            raise RunInterruptedError("network")
+        raise RuntimeError("unavailable")
+
+    original = await state.chat_runs.start(
+        ADDRESS,
+        fail,
+        admission=RunAdmission(
+            run_kind=RunKind.SUBAGENT if delegated else RunKind.USER, parent_source=parent_source
+        ),
+    )
+    await original.wait_settled()
+    target = {"agent_id": "coder", "session_id": session.id}
+    params = {**target, "expected_generation_id": session.generation_id, "run_id": original.id}
+
+    async def click() -> JsonObject:
+        with bound_principal(Principal("host")):
+            return await call(state, "chat.retry", **params)
+
+    with bound_principal(Principal("host"), agent_cli=True):
+        assert not (await call(state, "chat.retry", **params))["ok"]
+    with bound_principal(Principal("host")):
+        page = (await call(state, "chat.timeline", **target))["result"]
+        assert page["retry_run_id"] == original.id
+        delta = await call(state, "chat.timeline", **target, after=page["next_after"])
+        assert delta["result"]["retry_run_id"] == original.id
+        stale = {**params, "expected_generation_id": "replaced"}
+        assert not (await call(state, "chat.retry", **stale))["ok"]
+        try:
+            attempts = await asyncio.gather(click(), click())
+            accepted = [item["result"] for item in attempts if item["ok"]]
+            assert len(accepted) == 1, attempts
+            retry = state.chat_runs.get(accepted[0]["run_id"])
+            assert retry.run_kind == (RunKind.SUBAGENT if delegated else RunKind.SYSTEM)
+            assert (retry.parent_source is not None) == delegated
+        finally:
+            adapter.release.set()
+        await retry.wait()
+        assert not (await call(state, "chat.retry", **params))["ok"]
+        assert (await call(state, "chat.timeline", **target))["result"]["retry_run_id"] is None
+    messages = session.load()
+    assert [m.content for m in messages if m.role == "user"] == ["Original task"]
+    assert len(adapter.requests) == 1
+    assert "Original task" in str(adapter.requests[0]["messages"])
+    assert "Try again" in str(adapter.requests[0]["messages"])
+    (answer,) = [m for m in messages if m.role == "assistant"]
+    assert answer.content == "OK"
+    assert answer.subagent_reply_target == ("parent" if delegated else None)
 
 
 @pytest.mark.asyncio
@@ -147,6 +239,9 @@ async def test_cancel_stops_the_run_during_a_tool_and_ignores_its_late_output(
     assert [message.role for message in messages] == ["note", "user", "assistant", "run_summary"]
     assert str(messages[0].content).startswith('[reply-surface] {"kind":"webui"}')
     assert messages[-1].status == "cancelled"
+    with bound_principal(Principal("host")):
+        page = await call(state, "chat.timeline", agent_id="coder", session_id="session-one")
+        assert page["result"]["retry_run_id"] is None
     assert messages[-1].timing is not None
     assert tool_results == []
     assert len(adapter.stream_requests) == 1

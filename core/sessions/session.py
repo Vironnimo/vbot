@@ -38,6 +38,7 @@ from core.utils.timestamps import utc_now_timestamp
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage, GoalEvent, ModelFallback, SubAgentMessage
+    from core.runs import RunContinuationSource
 
 
 @dataclass
@@ -117,6 +118,7 @@ class ChatSession:
         subagent_reply_target: str | None = None,
         since: SessionReadCursor | None = None,
         accessor_input_ids: Sequence[str] = (),
+        steering_source: RunContinuationSource | None = None,
         metadata_update: JsonObject | None = None,
         assistant_message_id: str | None = None,
         expected_generation_id: str | None = None,
@@ -132,6 +134,7 @@ class ChatSession:
             subagent_reply_target=subagent_reply_target,
             since=since,
             accessor_input_ids=accessor_input_ids,
+            steering_source=steering_source,
             metadata_update=metadata_update,
             expected_generation_id=expected_generation_id,
         )
@@ -246,6 +249,7 @@ class ChatSession:
         subagent_reply_target: str | None = None,
         since: SessionReadCursor | None = None,
         accessor_input_ids: Sequence[str] = (),
+        steering_source: RunContinuationSource | None = None,
         metadata_update: JsonObject | None = None,
         assistant_message_id: str | None = None,
         expected_generation_id: str | None = None,
@@ -265,6 +269,7 @@ class ChatSession:
                 subagent_reply_target=subagent_reply_target,
                 since=since,
                 accessor_input_ids=accessor_input_ids,
+                steering_source=steering_source,
                 metadata_update=metadata_update,
                 assistant_message_id=assistant_message_id,
                 expected_generation_id=expected_generation_id,

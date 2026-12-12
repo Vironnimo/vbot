@@ -115,6 +115,7 @@ async def test_service_binding_reuses_handlers_errors_and_clears_request_authori
         "session.set_execution",
         "chat.queue_update",
         "chat.cancel_tool_call",
+        "chat.retry",
     ):
         with pytest.raises(ExtensionServiceError) as unknown:
             await services.execute(private)

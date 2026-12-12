@@ -1611,10 +1611,13 @@ class ChatRunManager:
             expected_session_generation_id=admission.expected_session_generation_id,
             completion_activity=admission.completion_activity,
             schedule_id=admission.schedule_id,
+            schedule_scope=admission.schedule_scope,
+            run_overrides=admission.run_overrides,
             notification_policy=admission.notification_policy,
             event_retention_limit=self._run_event_retention_limit,
             history_edit=admission.history_edit,
             auto_resume_of=admission.auto_resume_of,
+            retry_of=admission.retry_of,
         )
         run._started_from_queue_item_id = queue_item_id  # noqa: SLF001 - run carries its own start origin.
         # Create the task before registering the Run: a failure here leaves no

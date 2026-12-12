@@ -35,7 +35,8 @@ from core.runs import (
     RunStatus,
     WaitingWorkLimitError,
 )
-from core.sessions import AGENT_DEFAULT_PROJECT, SessionNotFoundError
+from core.sessions import AGENT_DEFAULT_PROJECT, SessionAddress, SessionNotFoundError
+from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import ssh_work_scope
 from core.utils.workers import settle_before_cancelling
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
     from core.automation._cron_inbox import CronInbox, InboxBatch
     from core.automation._cron_watch import WatchChange
     from core.automation.cron import CronService
+    from core.runs import Run, RunContinuationSource
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,14 @@ class _EventFireInvalidatedError(RunAdmissionBlockedError):
     """An unadmitted occurrence changed or expired while its Run waited."""
 
 
+_RETRY_WORK_ID_PREFIX = "cron_retry"
+
+
+def is_manual_retry(work_id: str | None) -> bool:
+    """An Auto-Resume of this Run must also leave fire accounting alone."""
+    return work_id is not None and work_id.startswith(f"{_RETRY_WORK_ID_PREFIX}_")
+
+
 class CronExecution:
     def __init__(self, owner: CronService) -> None:
         self._owner = owner
@@ -108,6 +118,109 @@ class CronExecution:
         """After edit rollback, an admitted fire stays consumed."""
         if job.schedule_type == "once" and job.run_at == self._admitted_once_runs.get(job.id):
             job.remaining_runs = 0
+
+    async def retry_run(
+        self,
+        address: SessionAddress,
+        *,
+        run_id: str,
+        run_kind: RunKind,
+        source: RunContinuationSource,
+        message: str,
+    ) -> Run:
+        owner = self._owner
+        job_id = source.schedule_id
+        if (
+            not job_id
+            or not source.generation_id
+            or run_kind not in (RunKind.CRON, RunKind.SYSTEM)
+            or not owner.can_retry_run(address, job_id, source.schedule_scope)
+        ):
+            raise RunAdmissionBlockedError("The original automation is no longer available")
+
+        def check_target() -> None:
+            if not owner.can_retry_run(address, job_id, source.schedule_scope):
+                raise RunAdmissionBlockedError("The automation changed before the retry started")
+
+        # Share the scheduler's capacity and per-job exclusion. Never queue a
+        # manual retry behind another fire or repeat its trigger or Task receipt.
+        if job_id in owner._executing_jobs or owner._run_slots.locked():
+            raise RunAdmissionBlockedError("The automation is busy")
+        owner.startup.require_idle(job_id)
+        await owner._run_slots.acquire()
+        release_job = owner._scheduler.hold_for_resume(job_id)
+        job = owner._jobs[job_id]
+        retry_kind = RunKind.SYSTEM if job.schedule_type == "task" else run_kind
+        deliver = retry_kind is RunKind.CRON and _delivery.delivery_kind(job) == "chat"
+        answer: str | None = ""
+
+        def completion(status: RunStatus, result: object) -> bool:
+            nonlocal answer
+            # A background follow-up may inherit this callback. Only retain
+            # the retry's own answer until its terminal commit.
+            if answer is not None and status is RunStatus.COMPLETED:
+                answer = _delivery.final_answer_text(result)
+            return source.completion_activity is not None and source.completion_activity(
+                status, result
+            )
+
+        def release() -> None:
+            owner._run_slots.release()
+            release_job()
+
+        async def finished(status: RunStatus) -> None:
+            nonlocal answer
+            try:
+                if answer and status is RunStatus.COMPLETED:
+                    await self.deliver_retry(run, answer)
+            finally:
+                answer = None
+                release()
+
+        try:
+            with ssh_work_scope(job.ssh_target or False):
+                await owner.verify_run_directory(job, address.session_id)
+                run = await owner._trigger_service.trigger_run(
+                    address.agent_id,
+                    message,
+                    session_id=address.session_id,
+                    project_id=address.project_id,
+                    internal=True,
+                    run_kind=retry_kind,
+                    work_id=new_id(_RETRY_WORK_ID_PREFIX) if retry_kind is RunKind.CRON else None,
+                    schedule_id=job_id,
+                    schedule_scope=source.schedule_scope,
+                    expected_session_generation_id=source.generation_id,
+                    continuation_source=source,
+                    retry_of=run_id,
+                    start_guard=check_target,
+                    notification_policy=source.notification_policy,
+                    contributes_to_agent_activity=False,
+                    completion_activity=completion if deliver else source.completion_activity,
+                    run_overrides=source.run_overrides,
+                    **_ceiling_kwargs(job),
+                )
+            run.add_completion_observer(finished)
+            return run
+        except BaseException:
+            release()
+            raise
+
+    async def deliver_retry(self, run: Run, answer: str) -> None:
+        """Stage a missing answer without changing the original fire's outcome."""
+        job_id = run.schedule_id
+        address = SessionAddress(run.project_id, run.agent_id, run.session_id)
+        if (
+            not job_id
+            or _delivery.is_silent(answer)
+            or not self._owner.can_retry_run(address, job_id, run.schedule_scope)
+        ):
+            return
+        job = self._owner._jobs[job_id]
+        if _delivery.delivery_kind(job) == "chat":
+            self._owner._notifications.stage(job, answer, session_id=run.session_id)
+            await self._save_jobs_after_fire(job_id)
+            self._owner._notifications.wake()
 
     async def _trigger_job_run(
         self,
@@ -136,6 +249,7 @@ class CronExecution:
         batch: InboxBatch[Any] | None = None
         event_claim: tuple[CronJob, CronJob] | None = None
         scheduled_zone = self._owner._timezone
+        await self._owner._scheduler.wait_for_resumes(job.id)
         self._owner._executing_jobs.add(job.id)
         try:
             async with self._owner._run_slots:
@@ -307,6 +421,7 @@ class CronExecution:
                             project_id=latest.project_id,
                             run_kind=RunKind.CRON,
                             schedule_id=latest.id,
+                            schedule_scope=latest.approval_scope(),
                             notification_policy=lambda: (
                                 self._owner.get_job(job.id).notification_policy
                                 if job.id in self._owner._jobs

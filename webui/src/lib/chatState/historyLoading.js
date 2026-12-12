@@ -33,6 +33,7 @@ function historyLoadOptions(history) {
     nextBefore: history?.next_before,
     nextAfter: history?.next_after,
     generation: history?.history_generation,
+    retryRunId: history?.retry_run_id,
     ownedInput: history?.owned_input,
     runs: history?.runs,
     incremental: history?.incremental,

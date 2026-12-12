@@ -448,6 +448,16 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
         if active_run is not None and child_limit:
             active_run["timeline_url"] += f"?child_limit={child_limit}"
         response.update(projection.timeline)
+        if before is None:
+            retry = history.retry
+            response["retry_run_id"] = (
+                retry.run_id
+                if retry is not None
+                and active_run is None
+                and is_ssh_operator()
+                and state.runtime.trigger_service.can_retry_run(address, retry)
+                else None
+            )
     return response
 
 

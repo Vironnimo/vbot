@@ -107,6 +107,11 @@ export function startChatRun(params = {}, options = {}) {
   return rpc('chat.stream', params, options);
 }
 
+export function retryChatRun(params, options = {}) {
+  requirePlainObject(params, 'Chat retry must be an object', 'chat.retry');
+  return rpc('chat.retry', params, options);
+}
+
 export function createAppChat(profile, sessionId) {
   return rpc('session.create_app_chat', { profile, session_id: sessionId });
 }

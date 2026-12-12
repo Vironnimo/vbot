@@ -17,6 +17,7 @@ from core.sessions import (
     _store_accessor_inputs,
     _store_auto_resume,
     _store_commands,
+    _store_continuation,
     _store_extension_results,
     _store_external_notes,
     _store_history,
@@ -31,6 +32,7 @@ from core.sessions._types import (
     JsonObject,
     OwnedRunRecord,
     RecoveredRun,
+    RunRetryCandidate,
     SessionToolInvocationBatch,
     SubagentAnswerHandoff,
 )
@@ -38,6 +40,7 @@ from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
+    from core.runs import RunContinuationSource
     from core.sessions._types import (
         BootstrapRunReceipt,
         DeliveryReceipt,
@@ -176,6 +179,13 @@ class SessionExecutionStore:
             lambda connection: _store_accessor_inputs.remove(
                 connection, address, input_id, admission_failed=admission_failed
             )
+        )
+
+    def continuation_source(
+        self, address: SessionAddress, generation_id: str, run_id: str
+    ) -> RunContinuationSource:
+        return self._store._read(
+            lambda connection: _store_continuation.read(connection, address, generation_id, run_id)
         )
 
     def admit_run(self, address: SessionAddress, admission: SessionRunAdmission) -> list[str]:
@@ -538,6 +548,17 @@ class SessionExecutionStore:
             lambda connection: _store_owned.owned_run_by_input(connection, address, input_id)
         )
 
+    def retry_candidate(
+        self, address: SessionAddress, generation_id: str
+    ) -> RunRetryCandidate | None:
+        def read(connection: sqlite3.Connection) -> RunRetryCandidate | None:
+            state, _ = _store_history.current_view(
+                connection, address, expected_generation_id=generation_id
+            )
+            return _store_auto_resume.retry_candidate(connection, address, state["session_key"])
+
+        return self._store._read(read)
+
     def pending_subagent_answers(self) -> list[SubagentAnswerHandoff]:
         from core.sessions._types import SessionAddress
 
@@ -545,6 +566,9 @@ class SessionExecutionStore:
             rows = connection.execute(
                 "SELECT c.project_id, c.agent_id, c.session_id, c.generation_id, "
                 "r.run_id, r.run_kind, r.status, r.completion_reason, "
+                "EXISTS (SELECT 1 FROM runs successor WHERE successor.session_key = r.session_key "
+                "AND successor.start_seq > r.start_seq AND successor.inherited = 0 "
+                "AND successor.auto_resume_of = r.run_id) AS resumed, "
                 "p.generation_id AS parent_generation FROM "
                 "subagent_answer_handoffs h JOIN runs r ON r.run_key = h.run_key "
                 "JOIN sessions c ON c.session_key = r.session_key "
@@ -561,6 +585,7 @@ class SessionExecutionStore:
                     row["parent_generation"],
                     status=row["status"],
                     completion_reason=row["completion_reason"],
+                    resumed=bool(row["resumed"]),
                 )
                 for row in rows
             ]

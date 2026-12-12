@@ -63,6 +63,7 @@ export function loadHistory(sessionState, messages, options = {}) {
   }
   sessionState.historyGeneration =
     options.generation ?? sessionState.historyGeneration;
+  sessionState.retryRunId = options.retryRunId ?? null;
   if (options.ownedInput !== undefined || !incremental)
     sessionState.ownedInput = options.ownedInput ?? null;
   sessionState.historyAfter = options.nextAfter ?? '';

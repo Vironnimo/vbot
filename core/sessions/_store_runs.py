@@ -12,7 +12,9 @@ from core.chat.errors import ChatError, ChatSessionError
 from core.runs.run import FORWARDED_RUN_KINDS
 from core.sessions import (
     _store_accessor_inputs,
+    _store_auto_resume,
     _store_codec,
+    _store_continuation,
     _store_lineage,
     _store_mutations,
     _store_notifications,
@@ -161,6 +163,12 @@ def admit_run(
             ):
                 raise ChatSessionError("This Run did not start with the supplied Accessor input")
         return []
+    if admission.auto_resume_of is not None:
+        _store_auto_resume.claim_resumed_run(connection, session_key, admission.auto_resume_of)
+    if admission.retry_of is not None:
+        candidate = _store_auto_resume.retry_candidate(connection, address, session_key)
+        if candidate is None or candidate.run_id != admission.retry_of:
+            raise ChatSessionError("This Run can no longer be retried.")
     if _store_lineage.inherited_run_key(connection, session_key, admission.run_id) is not None:
         raise ChatSessionError("A settled or inherited Run cannot be admitted again")
     if owner is not None:
@@ -192,8 +200,8 @@ def admit_run(
         state = _store_values._require_live(connection, address)
     cursor = connection.execute(
         "INSERT INTO runs (session_key, run_id, work_id, run_kind, contributes_to_activity, "
-        "status, started_at, start_seq, history_edit, auto_resume_of) "
-        "VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)",
+        "status, started_at, start_seq, history_edit, auto_resume_of, auto_resume_checked) "
+        "VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)",
         (
             session_key,
             admission.run_id,
@@ -204,6 +212,9 @@ def admit_run(
             int(state["next_seq"]),
             int(admission.history_edit),
             admission.auto_resume_of,
+            # A Channel retry depends on live ingress authority and an exact
+            # delivery plan that a new process cannot reconstruct.
+            int(admission.retry_of is not None and admission.run_kind == "channel"),
         ),
     )
     run_key = int(cursor.lastrowid or 0)
@@ -229,6 +240,10 @@ def admit_run(
                 "VALUES (?, ?, ?, ?, 'running')",
                 (admission.work_id, admission.run_id, state["generation_id"], address.session_id),
             )
+    if owner is None and (
+        admission.schedule_id or admission.parent_source or state["subagent_parent_id"]
+    ):
+        _store_continuation.record(connection, run_key, str(state["generation_id"]), admission)
     if admission.schedule_id is not None:
         connection.execute(
             "INSERT INTO run_notifications (run_key, session_key, schedule_id, policy, eligible) "
@@ -355,45 +370,39 @@ def finish_run(
             run_key,
         ),
     )
-    host_stopped = (
-        completion.status == "cancelled" and completion.completion_reason == "shutdown"
-    ) or (completion.status == "interrupted" and completion.completion_reason == "process_restart")
     if (
-        (completion.status == "completed" or host_stopped)
-        and state["subagent_parent_generation_id"]
+        state["subagent_parent_generation_id"]
         and run["run_kind"] in FORWARDED_RUN_KINDS
+        and (
+            completion.status in {"completed", "failed", "interrupted"}
+            or (
+                completion.status == "cancelled"
+                and completion.completion_reason in {"shutdown", "update"}
+            )
+        )
     ):
-        # A temporary Extension owner ends with its process. Ordinary completed
-        # answers and host-stopped Parent-directed turns survive restart.
-        if host_stopped and summary.subagent_reply_target == "parent":
-            connection.execute(
-                "INSERT INTO subagent_answer_handoffs (run_key, parent_key, child_run_id) "
-                "SELECT ?, p.session_key, ? FROM sessions p WHERE p.generation_id = ? "
-                "AND p.state = 'live' AND NOT EXISTS "
-                "(SELECT 1 FROM run_execution_owners WHERE run_key = ?)",
-                (
-                    run_key,
-                    completion.run_id,
-                    state["subagent_parent_generation_id"],
-                    run_key,
-                ),
-            )
-        else:
-            connection.execute(
-                "INSERT INTO subagent_answer_handoffs (run_key, parent_key, child_run_id) "
-                "SELECT ?, p.session_key, ? FROM sessions p WHERE p.generation_id = ? "
-                "AND p.state = 'live' AND NOT EXISTS "
-                "(SELECT 1 FROM run_execution_owners WHERE run_key = ?) AND EXISTS "
-                "(SELECT 1 FROM entries WHERE run_key = ? AND role = 'assistant' "
-                "AND subagent_reply_target = 'parent')",
-                (
-                    run_key,
-                    completion.run_id,
-                    state["subagent_parent_generation_id"],
-                    run_key,
-                    run_key,
-                ),
-            )
+        # An unfinished turn can owe the Parent an outcome even before any
+        # Assistant output. Earlier answers keep their own recipient across a
+        # redirect. A temporary Extension owner ends with its process.
+        owes_outcome = (
+            completion.status != "completed" and summary.subagent_reply_target == "parent"
+        )
+        connection.execute(
+            "INSERT INTO subagent_answer_handoffs (run_key, parent_key, child_run_id) "
+            "SELECT ?, p.session_key, ? FROM sessions p WHERE p.generation_id = ? "
+            "AND p.state = 'live' AND NOT EXISTS "
+            "(SELECT 1 FROM run_execution_owners WHERE run_key = ?) AND (? OR EXISTS "
+            "(SELECT 1 FROM entries WHERE run_key = ? AND role = 'assistant' "
+            "AND subagent_reply_target = 'parent'))",
+            (
+                run_key,
+                completion.run_id,
+                state["subagent_parent_generation_id"],
+                run_key,
+                owes_outcome,
+                run_key,
+            ),
+        )
     # Without final statistics (a Run a restart interrupted) the Run keeps the
     # statistics it recorded while running.
     if summary.change_stats is not None:

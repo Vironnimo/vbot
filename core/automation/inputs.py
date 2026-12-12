@@ -375,6 +375,7 @@ class ProgramTasks:
                     input_source_id=key,
                     expected_generation_id=generation,
                     automation_id=job.id,
+                    schedule_scope=job.approval_scope(),
                     context_note=_task_input_note(job.name),
                 )
             if claimed:

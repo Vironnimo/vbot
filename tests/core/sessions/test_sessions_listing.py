@@ -96,7 +96,10 @@ async def test_reflection_runs_restore_only_own_review_summaries(
     )
     # A classified fork with only inherited summaries must not fabricate a result.
     assert source.reflection_runs() == []
-    review = await run(fork, "review", RunKind.MEMORY_REFLECTION, status)
+    reviews = [await run(fork, "review", RunKind.MEMORY_REFLECTION, status)]
+    if status == "interrupted":
+        # Both attempts can own learning changes and need a row for undo.
+        reviews.append(await run(fork, "retry", RunKind.MEMORY_REFLECTION, "completed"))
     # Later user work inside the review Session must not replace its review result.
     await run(fork, "later-user", RunKind.USER, "completed")
     other = manager.create("coder", session_id="other", project_id=project_id)
@@ -121,11 +124,12 @@ async def test_reflection_runs_restore_only_own_review_summaries(
             "session_id": fork.id,
             "agent_id": "coder",
             "project_id": project_id,
-            "run_id": "review",
-            "status": status,
+            "run_id": review.id,
+            "status": status if review.id == "review" else "completed",
             "started_at": canonical_timestamp(review.created_at),
             "run_kind": "memory_reflection",
         }
+        for review in sorted(reviews, key=lambda run: (run.created_at, run.id))
     ]
     assert other_scope.reflection_runs() == []
     await manager.archive(fork.address)

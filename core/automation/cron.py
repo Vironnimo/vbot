@@ -136,6 +136,7 @@ if TYPE_CHECKING:
     from core.channels import InboundMail
     from core.computers.ssh import SshDirectory
     from core.projects import AgentResolver
+    from core.runs import Run, RunContinuationSource, RunKind
     from core.secrets import SecretStore
     from core.sessions import ChatSessionManager
 
@@ -693,6 +694,40 @@ class CronService:
         """Include vBot-owned startup work when protecting its Agent, Project and Session."""
         self._ensure_jobs_loaded(allow_degraded=True)
         return [self._clone_job(job) for job in self._jobs.values() if job.owner is None]
+
+    def can_retry_run(
+        self, address: SessionAddress, schedule_id: str, approval_scope: str | None
+    ) -> bool:
+        """Check the captured configuration against the live, in-memory catalog.
+
+        A continuation uses the original Session even for jobs that normally
+        create a new one. The digest identifies a configuration, never authority.
+        """
+        job = self._jobs.get(schedule_id)
+        return (
+            approval_scope is not None
+            and job is not None
+            and job.owner is None
+            and not job.system_owned
+            and (job.agent_id, job.project_id) == (address.agent_id, address.project_id)
+            and job.session_id in (None, address.session_id)
+            and approval_scope == job.approval_scope()
+        )
+
+    async def retry_run(
+        self,
+        address: SessionAddress,
+        *,
+        run_id: str,
+        run_kind: RunKind,
+        source: RunContinuationSource,
+        message: str,
+    ) -> Run:
+        """Continue one failed Automation Run without consuming another fire."""
+        await self.load_projection(allow_degraded=False)
+        return await self._execution.retry_run(
+            address, run_id=run_id, run_kind=run_kind, source=source, message=message
+        )
 
     async def session_for_run(self, job: CronJob) -> str | None:
         if job.session_rule != "same" or job.same_session_id is None:

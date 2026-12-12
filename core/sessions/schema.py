@@ -322,6 +322,19 @@ CREATE TABLE subagent_answer_handoffs (
   UNIQUE (parent_key, child_run_id)
 ) STRICT;
 
+-- Run-local Model settings and delegation chain at the last accepted input.
+-- A deleted ancestor leaves its generation id as evidence of a broken chain.
+CREATE TABLE run_continuation_sources (
+  run_key INTEGER NOT NULL REFERENCES runs (run_key) ON DELETE CASCADE,
+  depth INTEGER NOT NULL CHECK (depth >= 0),
+  generation_id TEXT NOT NULL,
+  schedule_id TEXT,
+  schedule_scope TEXT,
+  model TEXT,
+  thinking_effort TEXT,
+  PRIMARY KEY (run_key, depth)
+) STRICT, WITHOUT ROWID;
+
 -- Runs of one Session in start order (Run boundaries, reflection Runs, recovery).
 CREATE INDEX runs_by_session ON runs (session_key, start_seq);
 

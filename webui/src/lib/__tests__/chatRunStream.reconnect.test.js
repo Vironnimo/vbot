@@ -3,6 +3,7 @@ import { loadHistory } from '../chatState.js';
 import {
   activeRun,
   makeStreamHarness,
+  serverRunEvent,
   timelineSnapshot,
   timelinePatch,
 } from './chatRunStream.support.js';
@@ -27,6 +28,33 @@ afterEach(() => {
 });
 
 describe('timeline stream recovery', () => {
+  it('reads the final retry decision once when both terminal events overtake recovery', async () => {
+    const stale = Promise.withResolvers();
+    const reconcileRunSession = vi
+      .fn(async (session, runId) => {
+        session.retryRunId = runId;
+        return true;
+      })
+      .mockReturnValueOnce(stale.promise);
+    const h = setup({ reconcileRunSession });
+    h.subscriptions[0].handlers.onError();
+    await vi.advanceTimersByTimeAsync(500);
+    h.sse(timelineSnapshot('run-one', 10));
+    h.ws(
+      serverRunEvent(
+        'run_failed',
+        11,
+        activeRun('run-one', { status: 'failed' }),
+      ),
+    );
+    h.sse(timelinePatch('run-one', 10, { status: 'failed' }));
+    expect(reconcileRunSession).toHaveBeenCalledOnce();
+    stale.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconcileRunSession).toHaveBeenCalledTimes(2);
+    expect(h.displayedSession().retryRunId).toBe('run-one');
+  });
+
   it('reconnects from an authoritative snapshot, never replaying suffixes over the old base', async () => {
     const h = setup();
     h.sse(timelineSnapshot('run-one'), timelinePatch('run-one', 10));

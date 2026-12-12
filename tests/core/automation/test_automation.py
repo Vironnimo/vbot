@@ -135,16 +135,24 @@ async def test_trigger_run_starts_existing_idle_session_immediately() -> None:
     assert run.id == "run-one"
 
 
-async def test_blocked_trigger_releases_its_reservation_without_queueing() -> None:
-    blocked = RunAdmissionBlockedError("occurrence expired")
+@pytest.mark.parametrize("retry", [False, True])
+async def test_blocked_trigger_releases_its_reservation_without_queueing(retry: bool) -> None:
+    blocked = (
+        ActiveRunError("already busy") if retry else RunAdmissionBlockedError("occurrence expired")
+    )
     chat_loop = SimpleNamespace(start_run=AsyncMock(side_effect=blocked), queue_run=AsyncMock())
     manager = ChatRunManager(waiting_work_limit=1)
     service = TriggerService(cast(Any, chat_loop), manager, cast(Any, Mock()))
     reservation = service.reserve_waiting_work(scope="producer", scope_limit=1)
     try:
-        with pytest.raises(RunAdmissionBlockedError) as failure:
+        with pytest.raises(type(blocked)) as failure:
             await service.trigger_run(
-                "coder", "Work", session_id="one", waiting_work_admission=reservation
+                "coder",
+                "Work",
+                session_id="one",
+                waiting_work_admission=reservation,
+                internal=retry,
+                retry_of="failed" if retry else None,
             )
         assert failure.value is blocked
         chat_loop.queue_run.assert_not_awaited()

@@ -10,11 +10,18 @@ from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
-from core.sessions import _store_codec, _store_history, _store_lineage, _store_values
+from core.sessions import (
+    _store_auto_resume,
+    _store_codec,
+    _store_history,
+    _store_lineage,
+    _store_values,
+)
 from core.sessions._io import _encode_chat_history_cursor
 from core.sessions._store_compression import decode_payload
 from core.sessions._types import (
     JsonObject,
+    RunRetryCandidate,
     SessionBackgroundRecord,
     SessionChatHistorySnapshot,
     SessionMessagePage,
@@ -370,7 +377,7 @@ def chat_history_snapshot(
     """Read one WebUI history projection of the current view from a single snapshot.
 
     With ``skip_unchanged``, an ``after`` cursor already at the Session's end
-    reads only the Session row and returns an empty ``unchanged`` snapshot.
+    returns an empty ``unchanged`` snapshot, retaining the current retry decision.
     """
     if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0):
         raise ChatSessionError("message page limit must be a positive integer")
@@ -380,8 +387,13 @@ def chat_history_snapshot(
     generation = str(state["generation_id"])
     incremental = _can_append(state, after) and after is not None and after[1] >= floor
     through = int(state["next_seq"])
+    retry = (
+        _store_auto_resume.retry_candidate(connection, address, state["session_key"])
+        if complete_runs and before_message_id is None and before_sequence is None
+        else None
+    )
     if skip_unchanged and incremental and after is not None and after[1] == through:
-        unchanged = _unchanged_history_snapshot(generation, through)
+        unchanged = _unchanged_history_snapshot(generation, through, retry)
         return lambda: unchanged
     if incremental:
         assert after is not None
@@ -527,6 +539,7 @@ def chat_history_snapshot(
             incremental=incremental,
             has_newer=has_newer,
             runs=runs,
+            retry=retry if not has_newer else None,
             output_speed=output.get("output_speed"),
             output_latency=output.get("output_latency"),
         )
@@ -534,7 +547,9 @@ def chat_history_snapshot(
     return decode
 
 
-def _unchanged_history_snapshot(generation: str, through: int) -> SessionChatHistorySnapshot:
+def _unchanged_history_snapshot(
+    generation: str, through: int, retry: RunRetryCandidate | None
+) -> SessionChatHistorySnapshot:
     return SessionChatHistorySnapshot(
         page=SessionMessagePage(messages=(), has_more=False),
         session_usage={},
@@ -544,4 +559,5 @@ def _unchanged_history_snapshot(generation: str, through: int) -> SessionChatHis
         after_cursor=_encode_chat_history_cursor(generation, through),
         incremental=True,
         unchanged=True,
+        retry=retry,
     )

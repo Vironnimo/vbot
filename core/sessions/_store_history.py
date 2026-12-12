@@ -819,7 +819,7 @@ def run_records(
 
 
 def reflection_runs(connection: sqlite3.Connection, address: SessionAddress) -> list[JsonObject]:
-    """Read the first finished own Run of each live review fork of this Session.
+    """Read each settled review attempt, including retries in the same live fork.
 
     Review ownership was captured in the original Agent scope. Return the
     review's own address so callers retain that attribution after source moves.
@@ -828,19 +828,13 @@ def reflection_runs(connection: sqlite3.Connection, address: SessionAddress) -> 
     rows = connection.execute(
         f"""
         SELECT s.session_id, s.agent_id, NULLIF(s.project_id, '') AS project_id,
-          r.run_id, r.status, r.started_at,
-          (SELECT k.run_kind FROM session_run_kinds AS k
-           WHERE k.session_key = s.session_key
-             AND k.run_kind IN {_store_values._REFLECTION_RUN_KINDS_SQL}
-           ORDER BY k.run_kind LIMIT 1) AS run_kind
+          r.run_id, r.status, r.started_at, r.run_kind
         FROM sessions AS p
         JOIN sessions AS s ON {_store_values._review_fork_of("s", "p")}
-        JOIN runs AS r ON r.run_key = (
-          SELECT run_key FROM runs
-          WHERE session_key = s.session_key AND status <> 'running' AND inherited = 0
-          ORDER BY start_seq, run_key LIMIT 1
-        )
+        JOIN runs AS r ON r.session_key = s.session_key
         WHERE p.session_key = ? AND s.state = 'live'
+          AND r.status <> 'running' AND r.inherited = 0
+          AND r.run_kind IN {_store_values._REFLECTION_RUN_KINDS_SQL}
         ORDER BY r.started_at, r.run_id
         """,
         (source["session_key"],),

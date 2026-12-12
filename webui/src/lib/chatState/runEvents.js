@@ -25,6 +25,7 @@ export function startRun(sessionState, run) {
     appendRunEvents(sessionState, run.events ?? []);
     return current;
   }
+  sessionState.retryRunId = null;
   sessionState.currentRun = {
     runId: run.run_id,
     controls: run.controls ?? {},
@@ -233,6 +234,7 @@ function beginRunFromEvent(sessionState, event) {
   const currentRun = sessionState.currentRun;
   const isSameRun = currentRun?.runId === event.run_id;
   const currentSseUrl = isSameRun ? currentRun.sseUrl : '';
+  sessionState.retryRunId = null;
   sessionState.currentRun = {
     runId: event.run_id,
     controls: isSameRun ? currentRun.controls : {},

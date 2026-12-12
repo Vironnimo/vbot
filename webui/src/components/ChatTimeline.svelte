@@ -50,6 +50,7 @@
     // The displayed Session's current Run; while it runs, its Tool rows offer
     // the server-advertised Move to background action.
     currentRun = null,
+    runRetry = null,
     agentName = '',
     chatWorkingMode = 'normal',
     presentation = 'full',
@@ -118,9 +119,12 @@
     timelineRowsForViewport(presentedItems, workingMode),
   );
   // Keyed by source item id: every viewport part of a Run carries its Run's.
-  const latestRunItemId = $derived(
-    sourceTimelineItems.findLast((item) => item.type === 'assistant_run')?.id ??
-      null,
+  const latestRun = $derived(
+    sourceTimelineItems.findLast((item) => item.type === 'assistant_run'),
+  );
+  const latestRunItemId = $derived(latestRun?.id ?? null);
+  const retryItemId = $derived(
+    runRetry && latestRun?.runId === runRetry.runId ? latestRunItemId : null,
   );
   const firstRunWithOlderHistory = $derived(
     hasOlderHistory
@@ -756,6 +760,19 @@
 
 <ContextMenu menu={subAgentMenu} onClose={() => (subAgentMenu = null)} />
 
+{#snippet retryButton()}
+  {#if runRetry}
+    <Button
+      variant="secondary"
+      tooltip={t('chat.retryRunHint')}
+      loading={runRetry.pending}
+      onClick={runRetry.submit}
+    >
+      {t('chat.retryRun')}
+    </Button>
+  {/if}
+{/snippet}
+
 {#snippet timelineRow(item, itemIndex)}
   <div class="timeline-item" data-timeline-item-id={item.id}>
     {#if shouldRenderTimelineDateSeparator(itemIndex)}
@@ -768,6 +785,9 @@
         {item.status === 'running'
           ? t('chat.working.active')
           : labelForEvent({ type: `run_${item.status}` })}
+        {#if item.id === retryItemId}
+          {@render retryButton()}
+        {/if}
       </div>
     {:else if item.type === 'history_gap'}
       <div
@@ -787,6 +807,9 @@
         {backgroundCommandStatuses}
         {commandStatuses}
         sessionWaiting={showsWaitingFooter(item)}
+        retryButton={(item.sourceItemId ?? item.id) === retryItemId
+          ? retryButton
+          : null}
         sessionWorkStartedAt={(item.sourceItemId ?? item.id) === latestRunItemId
           ? sessionWorkStartedAt
           : null}

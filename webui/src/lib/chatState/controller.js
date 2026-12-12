@@ -15,6 +15,7 @@ import {
   selectedAgent,
   sessionKey,
   ensureSessionState,
+  isRunActive,
   renameAgentInState,
   isRecord,
 } from './sessionState.js';
@@ -97,7 +98,7 @@ export function createChatController({
     chatState,
     operations,
     isDisplayedSession,
-    refreshOwnedSession: (agentId, sessionId) =>
+    refreshSessionHistory: (agentId, sessionId) =>
       loadHistoryForSession(agentId, sessionId, { background: true }),
     errorMessage,
     onRestartQueueDiscarded,
@@ -476,6 +477,46 @@ export function createChatController({
     return { kind: 'started', runId: run.run_id ?? '' };
   }
 
+  // Continue the selected Run in place. No composer input, attachment or
+  // pending ordinary-send receipt belongs to this request.
+  async function retryRun(session, runId, generation) {
+    if (
+      !runId ||
+      session.retryRunId !== runId ||
+      !generation ||
+      generation !== session.historyGeneration ||
+      isRunActive(session) ||
+      session.queue.length
+    )
+      return;
+    session.actionError = '';
+    try {
+      const run = await operations.retryChatRun({
+        agent_id: session.agentId,
+        session_id: session.sessionId,
+        run_id: runId,
+        expected_generation_id: generation,
+      });
+      if (
+        session.historyGeneration === generation &&
+        !session.historyRuns[run.run_id]?.complete
+      )
+        await admitSend(session, run, runId);
+    } catch (error) {
+      if (
+        session.historyGeneration !== generation ||
+        session.retryRunId !== runId
+      )
+        return;
+      session.actionError = `${t('chat.retryRunError')} ${errorMessage(error)}`;
+      // Another window may have started work, or admission may have
+      // succeeded despite a lost response. Reconcile before offering it again.
+      await loadHistoryForSession(session.agentId, session.sessionId, {
+        background: true,
+      });
+    }
+  }
+
   async function editMessage(sessionState, messageId, content) {
     if (!sessionState || !messageId) {
       return { kind: 'ignored' };
@@ -824,6 +865,7 @@ export function createChatController({
     refreshSessionQueue,
     removeQueued,
     renameAgent,
+    retryRun,
     steerQueued,
     sendMessage,
     setSessionAgentOverrides: (...args) =>

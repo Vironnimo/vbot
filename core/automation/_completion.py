@@ -312,6 +312,8 @@ class _CompletionDeliveryCoordinator:
                         "contributes_to_agent_activity": False,
                     }
                 )
+                if source.schedule_scope is not None:
+                    schedule_options["schedule_scope"] = source.schedule_scope
                 if source.run_overrides is not None and not source.run_overrides.is_empty:
                     schedule_options["run_overrides"] = source.run_overrides
         if expected_session_generation_id is None and source is not None:
@@ -570,10 +572,14 @@ class _CompletionDeliveryCoordinator:
                     await hold.wait()
                     continue
 
+                # A Schedule owns its destination. A Channel used elsewhere in
+                # this Session cannot take delivery of its background results.
+                first = pending[0]
                 try:
                     reply_surface = (
                         await self._latest_reply_surface(address)
                         if self._run_relay is not None
+                        and first.schedule_options.get("schedule_id") is None
                         else None
                     )
                 except Exception:
@@ -590,9 +596,10 @@ class _CompletionDeliveryCoordinator:
                     )
                     continue
                 surface_retry_delay = _COMPLETION_RETRY_INITIAL_SECONDS
-                # Results withdrawn meanwhile stay out of the message.
+                # Reconsider the next source if the first notice was withdrawn
+                # during lookup, since it may have a different destination.
                 pending = self._still_pending(bucket, pending)
-                if not pending:
+                if not pending or pending[0] is not first:
                     continue
                 if any(notice.suppress_run for notice in pending):
                     # Stop all can cross the reply-surface lookup above.

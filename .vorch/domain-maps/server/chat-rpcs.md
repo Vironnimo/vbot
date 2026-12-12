@@ -42,6 +42,8 @@ A new Session target may also carry Boolean `fast_mode` (default false), capture
 
 ## History, edit and timeline
 
+`chat.timeline` supplies `retry_run_id` (or null) on the current Session's latest page, including unchanged incremental reads. Older pages and nested child projections cannot grant a retry. The operator can call `chat.retry` with `agent_id`, `session_id`, `expected_generation_id` and that `run_id`. Agent CLI and Extension calls are excluded. The server rechecks eligibility and returns the ordinary streaming Run response only after admission. Stale and competing attempts fail without entering the Queue. See `automation/auto-resume.md`.
+
 `chat.run_result` also accepts `include_live: true` for a read-only follow. A matching retained Run at the exact Agent and Session address returns its event snapshot, SSE path and retained final message when present. Otherwise a saved result adds the persisted terminal status, timing, Model and completion reason to the bounded answer excerpt. Ordinary excerpt reads keep their original shape.
 
 - `chat.search` (`_chat_search.py`) takes an exact Session address and a query and returns up to 200 User and Assistant matches in newest-first order. It accepts the same `include_inherited` scope as `chat.timeline`. Each hit includes the Message id, History sequence, Run id, timestamp, role and a short snippet with half-open Unicode code point ranges. `complete` reports whether the count covers every match.

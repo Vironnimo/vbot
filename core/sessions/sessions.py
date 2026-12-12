@@ -34,6 +34,7 @@ from core.sessions._types import (
     OwnedSessionSummary,
     PromptPinCandidate,
     PromptStateSnapshot,
+    RunRetryCandidate,
     SeenSkillsUpdate,
     SessionAddress,
     SessionConversationPage,
@@ -67,7 +68,7 @@ if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
     from core.computers.ssh import SshDirectory
     from core.database import Database
-    from core.runs import Run
+    from core.runs import Run, RunContinuationSource
     from core.secrets.store import SecretStore
     from core.sessions._live_generations import LiveSessionGenerations
     from core.sessions._types import BootstrapRunReceipt
@@ -721,6 +722,14 @@ class ChatSessionManager:
             self._store.execution.remove_accessor_input, address, input_id, admission_failed=True
         )
 
+    async def continuation_source(
+        self, address: SessionAddress, generation_id: str, run_id: str
+    ) -> RunContinuationSource:
+        """Read the exact delegation chain and Model settings, without live callbacks."""
+        return await self._store.run_async(
+            self._store.execution.continuation_source, address, generation_id, run_id
+        )
+
     async def start_run(self, run: Run) -> None:
         return await self._runs.start_run(run)
 
@@ -854,6 +863,12 @@ class ChatSessionManager:
     def open_terminal_delete(self, terminal_id: str) -> None:
         """Remove a closed or detached Terminal from restart recovery tracking."""
         self._store.execution.open_terminal_delete(terminal_id)
+
+    def retry_candidate(
+        self, address: SessionAddress, generation_id: str
+    ) -> RunRetryCandidate | None:
+        """Return the unfinished tail eligible for manual continuation, if any."""
+        return self._store.execution.retry_candidate(address, generation_id)
 
     def claim_auto_resume_candidates(
         self,

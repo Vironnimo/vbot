@@ -39,7 +39,7 @@ class CronScheduler:
         self._resume_holds: dict[str, set[asyncio.Event]] = {}
 
     def hold_for_resume(self, job_id: str) -> Callable[[], None]:
-        """Reserve this job before scheduler startup. Release after its Run checkpoint or skip."""
+        """Reserve this job until an automatic or manual continuation settles."""
         finished = asyncio.Event()
         holds = self._resume_holds.setdefault(job_id, set())
         holds.add(finished)
@@ -55,14 +55,16 @@ class CronScheduler:
             if job_id in self._owner._pending_restarts:
                 self._owner._pending_restarts.discard(job_id)
                 job = self._owner._jobs.get(job_id)
-                if self._owner._started and job is not None:
-                    self._start_job_task(job)
+                if job is None:
+                    self._cancel_job_task(job_id)
+                elif self._owner._started:
+                    self._restart_job_task(job)
 
         return release
 
     async def wait_for_resumes(self, job_id: str) -> None:
-        for finished in tuple(self._resume_holds.get(job_id, ())):
-            await finished.wait()
+        while holds := self._resume_holds.get(job_id):
+            await next(iter(holds)).wait()
 
     def start(self) -> asyncio.Task[None]:
         """Begin loading the catalog; the returned Task settles after the initial attempt."""

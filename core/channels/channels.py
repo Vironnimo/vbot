@@ -53,6 +53,7 @@ from core.config_validation import (
 )
 from core.database import DatabaseError
 from core.extensions import InteractionButton, InteractionEvent, InteractionResponder
+from core.runs import RunAdmissionBlockedError
 from core.utils.ids import is_reserved_name, reserved_name_message
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
@@ -61,11 +62,12 @@ from core.utils.workers import settle_before_cancelling
 if TYPE_CHECKING:
     from core.agents.agents import AgentStore
     from core.automation.automation import TriggerService
+    from core.channels._conversation_replies import ChannelRetry
     from core.channels._telegram_actions import TelegramAction, TelegramReceipt
     from core.chat.commands import CommandDispatcher
     from core.database import Database
     from core.runs import Run
-    from core.sessions import ChatSessionManager
+    from core.sessions import ChatSessionManager, SessionAddress
 
 _LOGGER = get_logger("channels")
 _RETENTION_SWEEP_SECONDS = 60 * 60
@@ -424,6 +426,47 @@ class ChannelService:
                 "Choose a WhatsApp account in Channel settings before linking a destination"
             )
         return route
+
+    def _retry_target(
+        self, address: SessionAddress, run_id: str, reply_surface: ReplySurface | None
+    ) -> ChannelRetry | None:
+        if reply_surface is None or not reply_surface.channel_id:
+            return None
+        engine = self._current_engine(reply_surface.channel_id)
+        if engine is None:
+            return None
+        target = engine.retry_target(address, run_id)
+        return target if target is not None and target.surface == reply_surface else None
+
+    def can_retry_run(
+        self, address: SessionAddress, run_id: str, reply_surface: ReplySurface | None
+    ) -> bool:
+        """Only live, uniquely bound Channel turns can supplement a durable retry."""
+        return self._retry_target(address, run_id, reply_surface) is not None
+
+    async def retry_run(
+        self,
+        address: SessionAddress,
+        *,
+        generation_id: str,
+        run_id: str,
+        message: str,
+        reply_surface: ReplySurface,
+    ) -> Run:
+        """Continue with the original turn's delivery plan and Tool ceiling."""
+        target = self._retry_target(address, run_id, reply_surface)
+        if target is None or target.generation_id != generation_id:
+            raise RunAdmissionBlockedError("The Channel's original route is no longer available")
+
+        def guard() -> None:
+            if self._retry_target(address, run_id, reply_surface) is not target:
+                raise RunAdmissionBlockedError(
+                    "The Channel's original route is no longer available"
+                )
+
+        return await target.replies.retry_run(
+            target, run_id=run_id, message=message, start_guard=guard
+        )
 
     async def relay_completion_run(self, run: Run, reply_surface: ReplySurface) -> None:
         """Relay a background completion Run to its Session's latest Channel target."""

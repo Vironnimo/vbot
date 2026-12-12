@@ -4,16 +4,30 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from core.automation import _cron_delivery as cron_delivery
-from core.automation._cron_execution import _ceiling_kwargs
-from core.automation._cron_jobs import CronStorageError
+from core.automation._cron_execution import _ceiling_kwargs, is_manual_retry
+from core.automation._cron_jobs import (
+    CronJob,
+    CronJobNotFoundError,
+    CronJobValidationError,
+    CronStorageError,
+)
 from core.chat import ChatLoop, ReplySurface, reply_surface_from_note
 from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX
 from core.database import DatabaseError
-from core.runs import ActiveRunError, Run, RunCancelledError, RunKind, RunStatus
+from core.projects import AgentOverrides
+from core.runs import (
+    ActiveRunError,
+    Run,
+    RunCancelledError,
+    RunContinuationSource,
+    RunKind,
+    RunStatus,
+)
 from core.sessions import (
     AutoResumeCandidate,
     AutoResumeRecoverySnapshot,
@@ -168,6 +182,59 @@ def build_plan(snapshot: AutoResumeRecoverySnapshot) -> AutoResumePlan:
     )
 
 
+async def restore_continuation_source(
+    sessions: ChatSessionManager,
+    cron: CronService | None,
+    address: SessionAddress,
+    generation_id: str,
+    run_id: str,
+) -> RunContinuationSource:
+    """Bind the saved Run and ancestor settings to live Automation policy."""
+    source = await sessions.continuation_source(address, generation_id, run_id)
+    return _bind_source(source, cron)
+
+
+def _bind_source(source: RunContinuationSource, cron: CronService | None) -> RunContinuationSource:
+    if source.parent_source is not None:
+        source = replace(source, parent_source=_bind_source(source.parent_source, cron))
+    if source.schedule_id is None:
+        return source
+    if cron is None:
+        raise CronJobNotFoundError("The original Automation is unavailable.")
+    job = cron.get_job(source.schedule_id)
+    if (
+        (job.agent_id, job.project_id) != (source.agent_id, source.project_id)
+        or (job.session_id is not None and job.session_id != source.session_id)
+        or (source.schedule_scope is not None and source.schedule_scope != job.approval_scope())
+    ):
+        raise CronJobValidationError("The original Automation has changed.")
+    # Only Model choices are historical (a program may have supplied its own).
+    # Get all permission inputs and notification behavior from the current job.
+    settings = job.run_settings()
+    if source.run_overrides is not None:
+        settings = replace(
+            settings or AgentOverrides(),
+            model=source.run_overrides.model,
+            thinking_effort=source.run_overrides.thinking_effort,
+        )
+    return replace(
+        source,
+        run_overrides=settings,
+        completion_activity=cron_delivery.completion_activity(lambda: cron._jobs.get(job.id)),
+        notification_policy=lambda: cron._jobs.get(job.id, job).notification_policy,
+    )
+
+
+def _current_fire(cron: CronService, run: Run) -> CronJob | None:
+    """Only checkpoint a resumed scheduler fire against its original configuration."""
+    if run.schedule_id is None or is_manual_retry(run.work_id):
+        return None
+    job = cron._jobs.get(run.schedule_id)
+    if job is None or job.approval_scope() != run.schedule_scope:
+        return None
+    return job
+
+
 class AutoResumeCoordinator:
     """Resume interrupted working Sessions once the server lifespan is ready."""
 
@@ -197,6 +264,7 @@ class AutoResumeCoordinator:
         self._activation_task: asyncio.Task[None] | None = None
         self._watchers: set[asyncio.Task[Any]] = set()
         self._pending_cron_holds: dict[str, Callable[[], None]] = {}
+        self._recover_answers: Callable[[], None] | None = None
 
     @property
     def plan(self) -> AutoResumePlan:
@@ -251,6 +319,18 @@ class AutoResumeCoordinator:
             self._trigger_service.hold_completion_wakes(self._plan.resuming_addresses)
         return self._plan
 
+    def coordinate_answer_recovery(self, recover: Callable[[], None]) -> None:
+        """At bootstrap, defer the handoff scan only for pending Sub-Agent resumes."""
+        if self._plan.resuming_children_by_parent:
+            self._recover_answers = recover
+        else:
+            recover()
+
+    def _release_answer_recovery(self) -> None:
+        recover, self._recover_answers = self._recover_answers, None
+        if recover is not None and not self._closed:
+            recover()
+
     def activate(self) -> None:
         """Start resuming prepared Sessions and reporting closed Terminals once server is ready."""
         if self._closed or self._activated:
@@ -269,6 +349,7 @@ class AutoResumeCoordinator:
 
     def stop(self) -> None:
         self._closed = True
+        self._recover_answers = None
         self._release_pending_cron_holds()
         self._trigger_service.release_completion_wakes(self._plan.resuming_addresses)
         if self._activation_task is not None and not self._activation_task.done():
@@ -307,19 +388,28 @@ class AutoResumeCoordinator:
                     continue
                 await self._persist_closed_terminals_note(address, terminals)
 
-            # Start Sub-Agents before Parents so a resuming Parent sees live Sub-Agents.
-            subagents = [c for c in candidates if c.subagent_parent_id is not None]
+            # Start children before their Parents, including nested delegations.
+            # Only admitted children can promise a later answer.
+            pending = {c.address: c for c in candidates if c.subagent_parent_id is not None}
             others = [c for c in candidates if c.subagent_parent_id is None]
+            admitted: set[SessionAddress] = set()
             semaphore = asyncio.Semaphore(self._concurrency)
 
             async def run_one(candidate: AutoResumeCandidate) -> None:
                 async with semaphore:
-                    if self._closed:
-                        return
-                    await self._resume_candidate(candidate, plan)
+                    if not self._closed and await self._resume_candidate(candidate, plan, admitted):
+                        admitted.add(candidate.address)
 
-            if subagents:
-                await asyncio.gather(*(run_one(candidate) for candidate in subagents))
+            while pending:
+                parents = {c.parent_address for c in pending.values()}
+                # Even malformed cyclic links cannot block startup.
+                ready = [c for c in pending.values() if c.address not in parents] or list(
+                    pending.values()
+                )
+                await asyncio.gather(*(run_one(c) for c in ready))
+                for child in ready:
+                    del pending[child.address]
+            self._release_answer_recovery()
             if others:
                 await asyncio.gather(*(run_one(candidate) for candidate in others))
 
@@ -339,6 +429,7 @@ class AutoResumeCoordinator:
                         )
         finally:
             # Excluded candidates and failed admissions have no Run to wait for.
+            self._release_answer_recovery()
             self._release_pending_cron_holds()
             self._trigger_service.release_completion_wakes(plan.resuming_addresses)
 
@@ -382,29 +473,41 @@ class AutoResumeCoordinator:
                 exc_info=True,
             )
 
-    async def _resume_candidate(self, candidate: AutoResumeCandidate, plan: AutoResumePlan) -> None:
+    async def _resume_candidate(
+        self, candidate: AutoResumeCandidate, plan: AutoResumePlan, admitted: set[SessionAddress]
+    ) -> bool:
         address = candidate.address
+        resuming = []
+        skipped = [
+            child
+            for child in plan.skipped_children_by_parent.get(address, ())
+            if child.parent_generation_id in (None, candidate.generation_id)
+        ]
+        for child in plan.resuming_children_by_parent.get(address, ()):
+            if child.parent_generation_id not in (None, candidate.generation_id):
+                continue
+            if child.address in admitted:
+                resuming.append(child)
+            elif child.subagent_parent_id is not None:
+                skipped.append(
+                    SkippedSubAgentResume(
+                        child.subagent_parent_id,
+                        child.subagent_title,
+                        child.address,
+                        address,
+                        child.parent_generation_id,
+                    )
+                )
         message = build_auto_resume_message(
-            resuming_children=plan.resuming_children_by_parent.get(address, ()),
-            skipped_children=plan.skipped_children_by_parent.get(address, ()),
+            resuming_children=tuple(resuming),
+            skipped_children=tuple(skipped),
             closed_terminals=plan.closed_terminals_by_session.get(address, ()),
         )
         try:
             if candidate.run_kind == RunKind.CRON.value and candidate.schedule_id is not None:
                 run = await self._start_cron_resume(candidate, message)
             elif candidate.run_kind == RunKind.SUBAGENT.value:
-                run = await self._chat_loop.start_run(
-                    address.agent_id,
-                    message,
-                    session_id=address.session_id,
-                    project_id=address.project_id,
-                    internal=True,
-                    run_kind=RunKind.SUBAGENT,
-                    work_id=candidate.work_id,
-                    contributes_to_agent_activity=candidate.contributes_to_activity,
-                    expected_session_generation_id=candidate.generation_id,
-                    auto_resume_of=candidate.run_id,
-                )
+                run = await self._start_resume(candidate, message, RunKind.SUBAGENT)
             else:
                 run = await self._start_session_resume(candidate, message)
         except ActiveRunError:
@@ -414,7 +517,7 @@ class AutoResumeCoordinator:
                 address.session_id,
                 candidate.run_id,
             )
-            return
+            return False
         except Exception:
             _LOGGER.warning(
                 "Auto-Resume failed to start Run (agent=%s session=%s run=%s)",
@@ -425,7 +528,7 @@ class AutoResumeCoordinator:
             )
             if candidate.has_active_goal and self._goal_service is not None:
                 await self._goal_service.pause_after_failed_resume(address)
-            return
+            return False
         finally:
             if release := self._pending_cron_holds.pop(candidate.run_id, None):
                 release()
@@ -442,22 +545,80 @@ class AutoResumeCoordinator:
                 f" project={address.project_id}" if address.project_id else "",
                 run.run_kind.value,
             )
+        return run is not None
+
+    async def _start_resume(
+        self,
+        candidate: AutoResumeCandidate,
+        message: str,
+        kind: RunKind,
+        reply_surface: ReplySurface | None = None,
+    ) -> Run:
+        address = candidate.address
+        cron = self._cron_service
+        source = await restore_continuation_source(
+            self._sessions, cron, address, candidate.generation_id, candidate.run_id
+        )
+        job = cron.get_job(source.schedule_id) if cron and source.schedule_id else None
+        scope = job.approval_scope() if job else None
+
+        def check_target() -> None:
+            if (
+                cron is not None
+                and job is not None
+                and cron.get_job(job.id).approval_scope() != scope
+            ):
+                raise CronJobValidationError("The original Automation has changed.")
+
+        with ssh_work_scope(job.ssh_target or False) if job else nullcontext():
+            if cron is not None and job is not None:
+                await cron.verify_run_directory(job, address.session_id)
+            run = await self._chat_loop.start_run(
+                address.agent_id,
+                message,
+                session_id=address.session_id,
+                project_id=address.project_id,
+                internal=True,
+                reply_surface=reply_surface,
+                run_kind=kind,
+                work_id=candidate.work_id if kind is not RunKind.SYSTEM else None,
+                contributes_to_agent_activity=False if job else candidate.contributes_to_activity,
+                expected_session_generation_id=candidate.generation_id,
+                auto_resume_of=candidate.run_id,
+                continuation_source=source,
+                schedule_id=source.schedule_id,
+                schedule_scope=scope,
+                start_guard=check_target if job else None,
+                completion_activity=source.completion_activity,
+                notification_policy=source.notification_policy,
+                run_overrides=source.run_overrides,
+                cron_approval_scope=(
+                    job.operator_approval
+                    if job
+                    and kind is RunKind.CRON
+                    and job.operator_approved
+                    and not is_manual_retry(candidate.work_id)
+                    else None
+                ),
+                **(_ceiling_kwargs(job) if job else {}),
+            )
+            await run.wait_admitted()
+            return run
 
     async def _start_session_resume(self, candidate: AutoResumeCandidate, message: str) -> Run:
-        address = candidate.address
-        reply_surface = await self._latest_reply_surface(address)
-        run = await self._chat_loop.start_run(
-            address.agent_id,
-            message,
-            session_id=address.session_id,
-            project_id=address.project_id,
-            internal=True,
-            reply_surface=reply_surface,
-            run_kind=RunKind.SYSTEM,
-            contributes_to_agent_activity=candidate.contributes_to_activity,
-            expected_session_generation_id=candidate.generation_id,
-            auto_resume_of=candidate.run_id,
+        # A scheduled follow-up has its own delivery policy. Never reuse
+        # a Channel destination from an unrelated earlier conversational turn.
+        reply_surface = (
+            None if candidate.schedule_id else await self._latest_reply_surface(candidate.address)
         )
+        if (
+            candidate.run_kind == RunKind.CHANNEL
+            and (reply_surface is None or reply_surface.kind != "channel")
+        ) or (reply_surface is not None and reply_surface.conversation_kind == "group"):
+            # A generic internal Run has no Channel group sender's Tool
+            # restrictions. Never infer direct-message access after restart.
+            raise RuntimeError("The original Channel access cannot be restored")
+        run = await self._start_resume(candidate, message, RunKind.SYSTEM, reply_surface)
         if reply_surface is not None and self._run_relay is not None:
             relay = self._run_relay
 
@@ -468,42 +629,16 @@ class AutoResumeCoordinator:
         return run
 
     async def _start_cron_resume(self, candidate: AutoResumeCandidate, message: str) -> Run:
-        address = candidate.address
         cron = self._cron_service
         if cron is None or candidate.schedule_id is None:
             raise RuntimeError("Cron is unavailable for this interrupted Run")
         await cron._run_slots.acquire()
         try:
-            job = cron.get_job(candidate.schedule_id)
-            with ssh_work_scope(job.ssh_target or False):
-                run = await self._chat_loop.start_run(
-                    address.agent_id,
-                    message,
-                    session_id=address.session_id,
-                    project_id=address.project_id,
-                    internal=True,
-                    run_kind=RunKind.CRON,
-                    work_id=candidate.work_id,
-                    contributes_to_agent_activity=False,
-                    schedule_id=job.id,
-                    completion_activity=cron_delivery.completion_activity(
-                        lambda: cron._jobs.get(job.id)
-                    ),
-                    notification_policy=lambda: (
-                        cron._jobs[job.id].notification_policy
-                        if job.id in cron._jobs
-                        else job.notification_policy
-                    ),
-                    cron_approval_scope=job.operator_approval if job.operator_approved else None,
-                    expected_session_generation_id=candidate.generation_id,
-                    auto_resume_of=candidate.run_id,
-                    **_ceiling_kwargs(job),
-                    run_overrides=job.run_settings(),
-                )
-            if latest := cron._jobs.get(job.id):
+            run = await self._start_resume(candidate, message, RunKind.CRON)
+            if latest := _current_fire(cron, run):
                 latest.last_run_id, latest.last_session_id = run.id, run.session_id
             watcher = self._track(
-                self._observe_cron_resume(cron, job.id, run),
+                self._observe_cron_resume(cron, run),
                 name=f"auto-resume-cron:{run.id}",
             )
         except BaseException:
@@ -514,7 +649,7 @@ class AutoResumeCoordinator:
             watcher.add_done_callback(lambda _: release())
         return run
 
-    async def _observe_cron_resume(self, cron: CronService, job_id: str, run: Run) -> None:
+    async def _observe_cron_resume(self, cron: CronService, run: Run) -> None:
         try:
             result = await run.wait()
         except asyncio.CancelledError:
@@ -522,17 +657,16 @@ class AutoResumeCoordinator:
         except RunCancelledError as error:
             if run.cancel_reason in {"shutdown", "update"}:
                 return
-            latest = cron._jobs.get(job_id)
-            if latest is not None:
+            if latest := _current_fire(cron, run):
                 await cron._execution.record_failure(latest, RunStatus.CANCELLED, error)
             return
         except Exception as error:
-            latest = cron._jobs.get(job_id)
-            if latest is not None:
+            if latest := _current_fire(cron, run):
                 await cron._execution.record_failure(latest, run.status, error)
             return
-        latest = cron._jobs.get(job_id)
-        if latest is not None:
+        if is_manual_retry(run.work_id):
+            await cron._execution.deliver_retry(run, cron_delivery.final_answer_text(result))
+        elif latest := _current_fire(cron, run):
             await cron._execution.record_success(latest, result, run.id, run.session_id)
 
     async def _latest_reply_surface(self, address: SessionAddress) -> ReplySurface | None:
@@ -543,8 +677,7 @@ class AutoResumeCoordinator:
             return None
         except DatabaseError, OSError:
             _LOGGER.warning(
-                "Auto-Resume could not read the reply surface; resuming without a Channel relay "
-                "(agent=%s session=%s)",
+                "Auto-Resume could not read the reply surface (agent=%s session=%s)",
                 address.agent_id,
                 address.session_id,
                 exc_info=True,

@@ -29,7 +29,7 @@ from core.channels.telegram import TelegramChannelAdapter
 from core.chat import ReplySurface
 from core.database import DatabaseUnavailableError
 from core.extensions import InteractionButton
-from core.runs import ASSISTANT_OUTPUT_EVENT, Run
+from core.runs import ASSISTANT_OUTPUT_EVENT, Run, RunAdmissionBlockedError, RunKind, RunStatus
 from core.sessions import ChatSessionManager, SessionAddress
 from tests.core.channels.channels_test_support import (
     BlockingAdapter,
@@ -40,7 +40,14 @@ from tests.core.channels.channels_test_support import (
 from tests.core.channels.channels_test_support import (
     saved_run_button_ids as _saved_run_button_ids,
 )
-from tests.core.channels.engine_test_support import connect, settle_replies
+from tests.core.channels.engine_test_support import (
+    CHANNEL_GROUP_REPLY_SURFACE,
+    connect,
+    drain,
+    make_conversation,
+    make_trigger_service,
+    settle_replies,
+)
 from tests.core.channels.telegram_test_support import make_bot
 
 pytestmark = pytest.mark.usefixtures("current_format_data_directory")
@@ -150,6 +157,113 @@ async def test_unconfirmed_extension_send_is_not_repeated_or_propagated_to_anoth
         assert len(attempts) == 1
     finally:
         release.set()
+        await service.aclose()
+        service.close()
+
+
+@pytest.mark.asyncio
+async def test_channel_retry_keeps_the_original_topic_and_member_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = make_config(allowed_chat_ids=["12345"])
+    ChannelStorage(tmp_path).save(config)
+    sessions = ChatSessionManager(tmp_path)
+    service = make_service(tmp_path, chat_sessions=sessions)
+    adapter = BlockingAdapter()
+    monkeypatch.setattr(adapter, "bot_id", 42, raising=False)
+    monkeypatch.setattr(service, "_create_adapter", lambda _config: adapter)
+    trigger = AsyncMock()
+    monkeypatch.setattr(service, "_trigger_service", make_trigger_service(trigger))
+    conversation = replace(
+        make_conversation(kind="group", message_id="11", thread_id="7", mentioned_bot=True),
+        telegram_bot_id=42,
+    )
+    try:
+        service.start_channel(config.id)
+        await adapter.started.wait()
+        engine = service._connections.active_engine(config.id)
+        connect(engine, adapter)
+        route = await engine.ensure_channel_session(conversation)
+        address = SessionAddress(None, route.agent_id, route.session_id)
+        generation = (await sessions.get_async(address)).generation_id
+        assert generation is not None
+
+        def attempt(run_id: str, *, admitted: bool = True) -> Run:
+            run = Run(
+                run_id=run_id,
+                agent_id=address.agent_id,
+                session_id=address.session_id,
+                expected_session_generation_id=generation,
+                run_kind=RunKind.CHANNEL,
+            )
+            if admitted:
+                run._mark_admitted()
+            return run
+
+        async def retry(previous: Run, *, generation_id: str = generation) -> Run:
+            return await service.retry_run(
+                address,
+                generation_id=generation_id,
+                run_id=previous.id,
+                message="Continue",
+                reply_surface=CHANNEL_GROUP_REPLY_SURFACE,
+            )
+
+        original, failed, final = attempt("first"), attempt("second"), attempt("third")
+        conflict = attempt("conflict", admitted=False)
+        conflict.mark_failed(RunAdmissionBlockedError("superseded"))
+        original.mark_failed(RuntimeError("first"))
+        final.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": "Done."}})
+        final.mark_completed("Done.")
+        trigger.return_value = original
+        assert await engine.handle_inbound_text(conversation, "Question")
+        await drain(engine, conversation.chat_id)
+        surface = CHANNEL_GROUP_REPLY_SURFACE
+        assert service.can_retry_run(address, original.id, surface)
+        assert not service.can_retry_run(address, original.id, None)
+        assert not service.can_retry_run(
+            address, original.id, replace(surface, conversation_kind="direct")
+        )
+        assert not service.can_retry_run(replace(address, agent_id="other"), original.id, surface)
+        with pytest.raises(RunAdmissionBlockedError):
+            await retry(original, generation_id="replaced")
+
+        def replace_bot(*args: Any, **kwargs: Any) -> None:
+            monkeypatch.setattr(adapter, "bot_id", 43)
+            kwargs["start_guard"]()
+
+        trigger.side_effect = replace_bot
+        with pytest.raises(RunAdmissionBlockedError):
+            await retry(original)
+        assert not service.can_retry_run(address, original.id, surface)
+        monkeypatch.setattr(adapter, "bot_id", 42)
+        trigger.side_effect = [conflict, failed, final]
+        with pytest.raises(RunAdmissionBlockedError):
+            await retry(original)
+        await settle_replies(engine)
+        assert len(adapter.replies) == 1
+
+        # A later route update in this shared Session cannot retarget either
+        # the automatic answer or the retry's Tools.
+        await engine.ensure_channel_session(replace(conversation, thread_id="8"))
+        for previous in (original, failed):
+            if await retry(previous) is failed:
+                await failed.notify_completion(RunStatus.FAILED)
+                failed.mark_failed(RuntimeError("second"))
+            await settle_replies(engine)
+            assert not service.can_retry_run(address, previous.id, surface)
+            first = trigger.await_args_list[0].kwargs
+            current = trigger.await_args_list[-1].kwargs
+            assert current["retry_of"] == previous.id
+            assert current["internal"] and current["run_kind"] == RunKind.CHANNEL
+            assert current["expected_session_generation_id"] == generation
+            assert current["reply_surface"] is first["reply_surface"]
+            assert current["reply_surface"].message_id == "11"
+            assert current["tool_restriction"] == first["tool_restriction"] is not None
+            assert current["tool_denial_resolver"] is first["tool_denial_resolver"]
+        assert adapter.replies[-1] == ("12345", "7", "Done.")
+        assert not service.can_retry_run(address, final.id, surface)
+    finally:
         await service.aclose()
         service.close()
 

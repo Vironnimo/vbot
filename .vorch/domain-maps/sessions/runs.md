@@ -2,7 +2,7 @@
 
 Task-gated detail for `sessions.md`: how Runs, Tool calls and their result payloads, Stream drafts, change statistics and completion activity are stored, admitted, settled and recovered. Source: `core/sessions/_store_runs.py`, `_store_codec.py`, `_store_tool_invocations.py`, `_store_values.py`, `_store_queries.py`, `session.py`, `sessions.py`. Tests: `tests/core/sessions/test_sessions_runs.py`, `test_tool_result_payloads.py`, `test_tool_invocations.py`.
 
-A completed ordinary Sub-Agent Run with Parent-directed output records a pending handoff for its live Parent generation in the same transaction. A Parent completion Note acknowledges that Run in the transaction that appends the actual content. Server recovery delivers outstanding results without replaying past Runs. See `subagents/forwarding.md`.
+An ordinary Sub-Agent Run records a pending handoff for its live Parent generation in the settlement transaction if it owes an answer or an unfinished outcome. A Parent completion Note acknowledges that Run in the transaction that appends the actual content. Server recovery delivers outstanding results without replaying past Runs. See `subagents/forwarding.md`.
 
 ## Runs and Tool calls
 
@@ -19,6 +19,8 @@ The ledger is an own-audit fact: history edits retain it, moves and archive/rest
 The bounded migration `sessions.0009_tool_invocations` imports only existing linked Results of own calls as dispatch evidence. It decodes valid historical envelopes when scalar outcome facts are absent, preserves malformed outcomes as unknown, excludes synthetic `tool_stopped` carriers, and never reconstructs resultless historical starts from Assistant declarations or cancellation status. Older writers are refused after migration because they cannot maintain this ledger; downgrading requires a compatible runtime or restoring a pre-migration snapshot.
 
 ## Admission and settlement
+
+Try again uses `_store_auto_resume.retry_candidate` for both the latest timeline snapshot and the admission transaction. Only the latest own failed or interrupted Run with persisted input and no complete final answer qualifies. A newer conversation entry, a queued input, a pending approval, a startup receipt, Extension ownership or a missing original target blocks the retry. `retry_of` binds admission to that exact predecessor in the expected live Session generation. A second attempt therefore loses even if the first already finished and failed again. See `automation/auto-resume.md` for live target checks and continuation behavior.
 
 If Session storage is temporarily unavailable during admission, Sessions retries once with the same Run id, owner and input receipt before the executor starts. This also covers a lost acknowledgement after the original commit.
 
@@ -69,4 +71,4 @@ Schedule History uses descending Run keys and bounded keyset pages (default five
 ## Run reads
 
 - `ChatSession.run_records(expected_generation_id=None)` returns the Session's own Runs (`inherited = 0`) in start order as `SessionRunRecord`s with status and completion facts; it raises `SessionNotFoundError` for a missing Session or another live generation. Statistics reads it after `load_since`.
-- `ChatSession.reflection_runs()` selects, for each live direct review fork of this generation (`sessions.md` -> Terms -> Review fork), its first settled own Run by start sequence, including the review's own Agent/Project for opening and learning outcomes after source moves. Inherited (copied) Runs never count, so they cannot masquerade as review results.
+- `ChatSession.reflection_runs()` selects every settled Reflection Run of each live direct review fork of this generation (`sessions.md` -> Terms -> Review fork). Attempts in the same fork retain their own Run ids for learning outcomes and undo, and the fork's Agent/Project for opening after source moves. Inherited Runs and later user work stay out.
