@@ -441,6 +441,13 @@ describe('UI primitive guard', () => {
     expect(APP_CSS).toMatch(
       /\.input-wrap\s*\{[^}]*background:\s*var\(--composer-surface\);/s,
     );
+    // Popup and Extension drafts sit directly on their host's surface.
+    const composer = readStyleSheet(
+      join(SRC_DIR, 'components', 'composer', 'composer.css'),
+    );
+    expect(composer).not.toMatch(
+      /^\s*\.input-area\s*\{[^}]*background(?:-color)?:\s*var\(--bg\)/m,
+    );
     expect(SYSTEM_PROMPT_SOURCE).toMatch(
       /\.sp-block\s*\{[^}]*background:\s*var\(--prompt-content-surface\);/s,
     );

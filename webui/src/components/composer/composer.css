@@ -9,7 +9,6 @@
   min-width: 0;
   flex-shrink: 0;
   padding: 14px var(--composer-pad-x);
-  background: var(--bg);
 }
 
 .input-area .msg-input {

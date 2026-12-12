@@ -165,6 +165,11 @@
   position: relative;
 }
 
+/* Only a composer above a scrolling timeline needs an opaque backdrop. */
+.chat-view__composer-shell > .input-area {
+  background: var(--bg);
+}
+
 .chat-view__command-toast {
   position: absolute;
   bottom: calc(100% + 10px);
