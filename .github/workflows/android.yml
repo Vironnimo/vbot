@@ -1,0 +1,70 @@
+name: Android
+
+on:
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+    inputs:
+      sign_upload:
+        description: Sign the app bundle with the Play upload key (main only)
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Require main for upload signing
+        if: ${{ inputs.sign_upload && github.ref != 'refs/heads/main' }}
+        working-directory: .
+        run: |
+          echo '::error::Select main when requesting an upload signature.'
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Check Gradle wrapper
+        run: echo '621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
+      - name: Check the app
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+      - name: Verify the release build
+        if: ${{ !inputs.sign_upload }}
+        run: ./gradlew --no-daemon bundleRelease
+      - name: Build a signed bundle for Google Play
+        if: ${{ inputs.sign_upload && github.ref == 'refs/heads/main' }}
+        env:
+          UPLOAD_KEY_BASE64: ${{ secrets.VBOT_ANDROID_KEYSTORE_BASE64 }}
+          VBOT_ANDROID_STORE_PASSWORD: ${{ secrets.VBOT_ANDROID_STORE_PASSWORD }}
+          VBOT_ANDROID_KEY_ALIAS: ${{ secrets.VBOT_ANDROID_KEY_ALIAS }}
+          VBOT_ANDROID_KEY_PASSWORD: ${{ secrets.VBOT_ANDROID_KEY_PASSWORD }}
+        run: |
+          umask 077
+          export VBOT_ANDROID_KEYSTORE="$RUNNER_TEMP/upload.jks"
+          trap 'rm -f -- "$VBOT_ANDROID_KEYSTORE"' EXIT
+          printf %s "${UPLOAD_KEY_BASE64:?Missing Android upload key}" | base64 --decode > "$VBOT_ANDROID_KEYSTORE"
+          unset UPLOAD_KEY_BASE64
+          ./gradlew --no-daemon bundleRelease
+          jarsigner -verify app/build/outputs/bundle/release/app-release.aab
+      - name: Save Play upload and shrinker mapping
+        if: ${{ inputs.sign_upload && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vbot-android-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            android/app/build/outputs/bundle/release/app-release.aab
+            android/app/build/outputs/mapping/release/mapping.txt

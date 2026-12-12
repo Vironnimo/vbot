@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">vBot</string>
+    <color name="background">#15130F</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/background</item>
+        <item name="android:colorAccent">#F3BB68</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:statusBarColor">@color/background</item>
+        <item name="android:navigationBarColor">@color/background</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
