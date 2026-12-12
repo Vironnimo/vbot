@@ -862,6 +862,17 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             ),
         ),
         case(
+            "Get-Content -Raw changes.json | ConvertFrom-Json | ForEach-Object { "
+            "$_.old.Substring(0,7) + '..' + $_.new.Substring(0,7) }; '..'",
+            id="printed range separators do not read the parent",
+            paths=("read w/p/changes.json",),
+        ),
+        case(
+            "$parent = '..'; Get-Content -LiteralPath $parent",
+            id="parent references used as paths stay reads",
+            paths=("read w",),
+        ),
+        case(
             "rg -n needle src --type-add 'demo:note.txt' -t demo; "
             "rg --type-clear demo --type-add 'demo:*.txt' --type-not py needle server",
             id="ripgrep type options preserve the pattern and path operands",
