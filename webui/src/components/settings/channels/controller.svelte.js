@@ -10,6 +10,7 @@ import {
   listAgents,
   listChannels,
   listTools,
+  revokeTelegramChat,
   setChannelMemberTools,
   revokeChannelAdmin,
   setChannelIdentity,
@@ -83,6 +84,7 @@ export function createChannelsSettings(context) {
   // The channel awaiting delete confirmation (null = dialog closed). The delete
   // only runs once the confirm dialog resolves.
   let deleteConfirmChannel = $state(null);
+  let telegramDialog = $state(null);
   let lastChannelsRefreshToken = $state(null);
   let lastAgentsRefreshToken = null;
   // Agent list reads are numbered; a response older than the shown Agents is
@@ -284,6 +286,42 @@ export function createChannelsSettings(context) {
     channelFormValues = createChannelFormValues();
     channelFormVisible = false;
     clearChannelFeedback();
+  }
+
+  function openTelegramDialog(mode, channel, chat) {
+    return autosaveContext.requestTransition(() => {
+      if (disposed || telegramDialog) return;
+      telegramDialog = {
+        mode,
+        channelId: channel?.id,
+        chat,
+        bot: channel?.telegram_username
+          ? '@' + channel.telegram_username
+          : channel?.id,
+      };
+    });
+  }
+
+  function closeTelegramDialog() {
+    telegramDialog = null;
+  }
+
+  async function completeTelegramSetup() {
+    closeTelegramDialog();
+    if (creatingChannel) cancelChannelFormNow();
+    await loadChannelsPanel();
+  }
+
+  async function confirmRevokeTelegramChat() {
+    const { channelId, chat } = telegramDialog;
+    await runChannelAction(channelId, async () => {
+      await revokeTelegramChat({ id: channelId, chat_id: chat.chat_id });
+      context.onToast({
+        title: t('settings.telegram.revoked', { chat: chat.label }),
+        variant: 'success',
+      });
+    });
+    closeTelegramDialog();
   }
 
   // An action outside the form saved the edited Channel: fields the user has
@@ -918,8 +956,8 @@ export function createChannelsSettings(context) {
     get channelAgents() {
       return channelAgents;
     },
-    get channelFormVisible() {
-      return channelFormVisible;
+    get creatingChannel() {
+      return creatingChannel;
     },
     get channelFormMode() {
       return channelFormMode;
@@ -945,6 +983,13 @@ export function createChannelsSettings(context) {
     get deleteConfirmChannel() {
       return deleteConfirmChannel;
     },
+    get telegramDialog() {
+      return telegramDialog;
+    },
+    openTelegramDialog,
+    closeTelegramDialog,
+    completeTelegramSetup,
+    confirmRevokeTelegramChat,
     participant: autosave.participant,
     get channelSettingsSchema() {
       return (

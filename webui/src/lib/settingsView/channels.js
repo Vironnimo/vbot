@@ -126,6 +126,7 @@ export function getAgentItems(result) {
       return {
         id,
         name: textOrFallback(agent?.name, id),
+        ...(agent?.placement ? { placement: agent.placement } : {}),
       };
     })
     .filter((agent) => agent !== null)
@@ -170,6 +171,9 @@ export function mergeChannelStatuses(channels, statusResults) {
       ...channel,
       running,
       failure_reason: status.failure_reason || '',
+      ...(status.telegram_username
+        ? { telegram_username: status.telegram_username }
+        : {}),
       enabled,
       denied_chats: deniedChats,
       access: normalizeChannelAccess(status.access),

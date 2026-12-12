@@ -1487,17 +1487,34 @@ describe('App Run events', () => {
   const streamedRuns = () =>
     subscribeRunEventsMock.mock.calls.map(([url]) => url);
 
-  it('only reloads pending Chat Secrets for relevant resource events', async () => {
+  it('only reloads pending Chat requests for their own resource events', async () => {
     const read = vi.fn(() => ({ requests: [] }));
+    let setupId = null;
+    const pending = vi.fn(() => ({ setup_id: setupId }));
+    const cancel = vi.fn(() => {
+      setupId = null;
+      return { phase: 'cancelled' };
+    });
     await mountChat(
       createAppRpcMock({
         agents: ALPHA,
-        methods: { 'agent_secrets.list': read },
+        methods: {
+          'agent_secrets.list': read,
+          'channel.telegram.pending': pending,
+          'channel.telegram.step': cancel,
+        },
       }),
     );
     await sendConnectionReady();
     await waitForCondition(() => expect(read).toHaveBeenCalled());
+    await waitForCondition(() =>
+      expect(pending).toHaveBeenCalledWith({
+        agent_id: 'alpha',
+        session_id: 'session-parent',
+      }),
+    );
     const initial = read.mock.calls.length;
+    const initialPending = pending.mock.calls.length;
     for (let sequence = 1; sequence <= 4; sequence++) {
       await handlers.onEvent({
         type: 'provider_usage_observed',
@@ -1519,6 +1536,24 @@ describe('App Run events', () => {
     await waitForCondition(() =>
       expect(read).toHaveBeenCalledTimes(initial + 1),
     );
+    expect(pending).toHaveBeenCalledTimes(initialPending);
+    setupId = 'telegram-draft';
+    await handlers.onEvent({
+      type: 'resource_changed',
+      sequence: 6,
+      payload: { kind: 'channels' },
+    });
+    const tray = () =>
+      document.querySelector('.composer-tray [data-telegram-setup]');
+    await waitForCondition(() => expect(tray()).toBeTruthy());
+    expect(read).toHaveBeenCalledTimes(initial + 1);
+    expect(pending).toHaveBeenCalledTimes(initialPending + 1);
+    tray().querySelector('.btn-tertiary').click();
+    await waitForCondition(() => expect(tray()).toBeNull());
+    expect(cancel).toHaveBeenCalledWith({
+      setup_id: 'telegram-draft',
+      action: 'cancel',
+    });
   });
 
   it('keeps a rapidly completed Run output across its timeline and History handoff', async () => {

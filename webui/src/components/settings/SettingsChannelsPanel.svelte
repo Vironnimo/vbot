@@ -1,8 +1,13 @@
+<script module>
+  const loadTelegramSetup = () => import('../telegram/TelegramSetup.svelte');
+</script>
+
 <script>
   import ChannelGroupAccess from './ChannelGroupAccess.svelte';
-  import { CHANNEL_FORM_MODE_CREATE } from '$lib/settingsView.js';
   import { createChannelsSettings } from './channels/controller.svelte.js';
   import ChannelSettingsForm from './ChannelSettingsForm.svelte';
+  import TelegramChats from './channels/TelegramChats.svelte';
+  import { createTelegramDirectory } from './channels/telegramDirectory.svelte.js';
 
   import WhatsAppSetup from './WhatsAppSetup.svelte';
   import Banner from '../ui/Banner.svelte';
@@ -10,6 +15,7 @@
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
+  import LazyContent from '../ui/LazyContent.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import StatusChip from '../ui/StatusChip.svelte';
 
@@ -44,12 +50,38 @@
       return agentsRefreshToken;
     },
   });
+  let hasTelegram = $derived(
+    channels.channelPanelState.channels.some(
+      (channel) => channel.platform === 'telegram',
+    ),
+  );
+  const directory = createTelegramDirectory(
+    () =>
+      active &&
+      channels.channelPanelState.channels.find(
+        (channel) =>
+          channel.platform === 'telegram' && channels.isEditingChannel(channel),
+      ),
+  );
 </script>
 
-{#snippet addChannelButton()}
+{#snippet addChannelButtons()}
+  {#if !channels.creatingChannel && hasTelegram}
+    <Button
+      variant="secondary"
+      data-search-label={t('telegram.setup.connect')}
+      disabled={channels.channelPanelBusy}
+      onClick={() => channels.openTelegramDialog('connect')}
+      >{t('telegram.setup.connect')}</Button
+    >
+  {/if}
   <Button
     variant="secondary"
-    disabled={channels.channelPanelBusy}
+    data-search-label={!channels.creatingChannel && !hasTelegram
+      ? t('settings.channels.add')
+      : undefined}
+    data-search-terms={t('settings.channels.platform.telegram')}
+    disabled={channels.channelPanelBusy || channels.creatingChannel}
     onClick={channels.startCreateChannel}
   >
     {t('settings.channels.add')}
@@ -77,14 +109,14 @@
   {/if}
 
   {#if !channels.channelPanelState.error && channels.channelPanelState.channels.length === 0}
-    {#if !(channels.channelFormVisible && channels.channelFormMode === CHANNEL_FORM_MODE_CREATE)}
+    {#if !channels.creatingChannel}
       <EmptyState
         density="compact"
         title={t('settings.channels.empty')}
         description={t('settings.channels.emptyHint')}
       >
         {#snippet actions()}
-          {@render addChannelButton()}
+          {@render addChannelButtons()}
         {/snippet}
       </EmptyState>
     {/if}
@@ -98,13 +130,13 @@
         </span>
       {/if}
       <div class="s-group-toolbar__actions s-list-toolbar__end">
-        {@render addChannelButton()}
+        {@render addChannelButtons()}
       </div>
     </div>
   {/if}
 {/if}
 
-{#if channels.channelFormVisible && channels.channelFormMode === CHANNEL_FORM_MODE_CREATE}
+{#if channels.creatingChannel}
   <form class="s-channel-form s-group" onsubmit={channels.submitChannelForm}>
     <div class="s-channel-form-body">
       <h3 class="s-channel-form-title">{t('settings.channels.add')}</h3>
@@ -120,15 +152,33 @@
         channelDmScopeOptions={channels.channelDmScopeOptions}
         channelSmtpSecurityOptions={channels.channelSmtpSecurityOptions}
         setChannelFormField={channels.setChannelFormField}
-      />
-      <div class="s-channel-form-actions">
-        <Button variant="secondary" onClick={channels.cancelChannelForm}>
-          {t('common.cancel')}
-        </Button>
-        <Button variant="primary" type="submit" disabled={channels.channelBusy}>
-          {channels.channelBusy ? t('common.saving') : t('common.create')}
-        </Button>
-      </div>
+      >
+        {#snippet createActions(guided)}
+          <div class="s-channel-form-actions">
+            <Button variant="secondary" onClick={channels.cancelChannelForm}>
+              {t('common.cancel')}
+            </Button>
+            {#if guided}
+              <Button
+                variant="primary"
+                data-search-label={t('telegram.setup.connect')}
+                disabled={channels.channelBusy}
+                onClick={() => channels.openTelegramDialog('connect')}
+              >
+                {t('telegram.setup.connect')}
+              </Button>
+            {:else}
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={channels.channelBusy}
+              >
+                {channels.channelBusy ? t('common.saving') : t('common.create')}
+              </Button>
+            {/if}
+          </div>
+        {/snippet}
+      </ChannelSettingsForm>
     </div>
   </form>
 {/if}
@@ -143,6 +193,8 @@
       {@const rowBusy =
         channels.channelBusy || channels.channelActionChannelId === channel.id}
       {@const expanded = channels.isEditingChannel(channel)}
+      {@const username =
+        channel.telegram_username || (expanded && directory.username)}
       {@const statusChip = channels.channelStatusChip(channel)}
       <div class="s-channel-card s-entity">
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (pointer shortcut for the row; the details button is the keyboard control) -->
@@ -152,11 +204,15 @@
             channels.handleChannelHeadClick(event, channel, rowBusy)}
         >
           <div class="s-row-info">
-            <div class="s-row-label">{channel.id}</div>
+            <div class="s-row-label">
+              {username ? '@' + username : channel.id}
+            </div>
             <div class="s-row-desc">
               {channels.channelPlatformLabel(channel.platform)} · {channels.channelAgentName(
                 channel.agent_id,
               )}
+              {#if username}
+                · {channel.id}{/if}
             </div>
             {#if channel.failure_reason}
               <div class="s-row-desc s-channel-failure">
@@ -252,6 +308,14 @@
           hidden={!expanded}
         >
           {#if expanded}
+            {#if channel.platform === 'telegram'}
+              <TelegramChats
+                {channel}
+                {directory}
+                busy={channels.channelPanelBusy}
+                onOpen={channels.openTelegramDialog}
+              />
+            {/if}
             <form class="s-channel-form" onsubmit={channels.submitChannelForm}>
               <ChannelSettingsForm
                 channelFormMode={channels.channelFormMode}
@@ -267,6 +331,7 @@
                 mailboxGrantAvailable={channels.mailboxGrantAvailable}
                 telegramGrantsAvailable={channel.platform === 'telegram'}
                 telegramGrantsBasis={channels.telegramGrantsBasis}
+                telegramNames={directory.names}
                 setChannelFormField={channels.setChannelFormField}
               />
             </form>
@@ -274,6 +339,7 @@
 
           <ChannelGroupAccess
             {channel}
+            names={expanded ? directory.names : {}}
             {rowBusy}
             setOwnIdentity={channels.setOwnIdentity}
             toggleParticipantRole={channels.toggleParticipantRole}
@@ -293,6 +359,15 @@
             >
               {t('common.delete')}
             </Button>
+            {#if expanded && channel.platform === 'telegram'}
+              <Button
+                variant="secondary"
+                disabled={rowBusy}
+                onClick={() => channels.openTelegramDialog('rotate', channel)}
+              >
+                {t('telegram.setup.rotate')}
+              </Button>
+            {/if}
             {#if expanded}
               <SaveStatus
                 saving={channels.channelBusy}
@@ -319,7 +394,7 @@
       data-search-label={t('settings.channels.allowed_chat_ids')}
       data-search-terms={t('settings.channels.allowed_chat_ids.help')}
     ></span>
-    {#if channels.channelPanelState.channels.some((channel) => channel.platform === 'telegram')}
+    {#if hasTelegram}
       <span
         hidden
         data-search-label={t('settings.channels.telegram.grants')}
@@ -364,4 +439,30 @@
     onConfirm={channels.confirmDeleteChannel}
     onCancel={channels.cancelDeleteChannel}
   />
+{/if}
+
+{#if channels.telegramDialog}
+  {@const dialog = channels.telegramDialog}
+  {#if dialog.mode === 'revoke'}
+    <ConfirmDialog
+      title={t('settings.telegram.revokeTitle', { chat: dialog.chat.label })}
+      body={t('settings.telegram.revokeBody', { bot: dialog.bot })}
+      confirmLabel={t('common.remove')}
+      busy={channels.channelActionChannelId === dialog.channelId}
+      onConfirm={channels.confirmRevokeTelegramChat}
+      onCancel={channels.closeTelegramDialog}
+    />
+  {:else}
+    <LazyContent load={loadTelegramSetup}>
+      {#snippet children(TelegramSetup)}
+        <TelegramSetup
+          mode={dialog.mode}
+          channelId={dialog.channelId}
+          refreshToken={agentsRefreshToken}
+          onClose={channels.closeTelegramDialog}
+          onDone={channels.completeTelegramSetup}
+        />
+      {/snippet}
+    </LazyContent>
+  {/if}
 {/if}

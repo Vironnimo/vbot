@@ -36,6 +36,7 @@
   import ComposerSessionSettings from './chat/ComposerSessionSettings.svelte';
   import SecretGiveForm from './chat/SecretGiveForm.svelte';
   import SecretRequests from './chat/SecretRequests.svelte';
+  import TelegramSetupRequest from './chat/TelegramSetupRequest.svelte';
   import {
     applySessionCompletionActivity,
     ownedSessionDraftKey,
@@ -174,6 +175,7 @@
     // Bumped when Agent Secrets or Secret requests change; the displayed
     // Session's pending requests are read again.
     agentSecretsRefreshToken = 0,
+    channelsRefreshToken = 0,
     connectionSnapshot = null,
     providers = [],
     providerObservations = [],
@@ -625,11 +627,12 @@
           target.activeSessionState?.historyGeneration),
     ),
   );
+  const awaitingSessionAccess = $derived(
+    (boundSession || pinnedGeneration) &&
+      !target.activeSessionState?.historyLoaded,
+  );
   let composerDisabled = $derived(
-    !target.activeAgent ||
-      chatState.loadingHistory ||
-      ((boundSession || pinnedGeneration) &&
-        !target.activeSessionState?.historyLoaded),
+    !target.activeAgent || chatState.loadingHistory || awaitingSessionAccess,
   );
   // A Session of a Live voice call is written only by the call, so it shows a
   // notice in place of the composer.
@@ -744,7 +747,7 @@
       send: sessionState ? null : composerSendMessage,
     };
   }
-  let displayedSecretAddress = $derived(
+  let displayedAgentAddress = $derived(
     parseAgentAddress(target.activeSessionState?.agentId ?? ''),
   );
   let composerListFiles = $derived.by(() => {
@@ -1401,11 +1404,21 @@
                   </Banner>
                 {/if}
                 <SecretRequests
-                  agentId={displayedSecretAddress.agentId}
-                  projectId={displayedSecretAddress.projectId}
+                  agentId={displayedAgentAddress.agentId}
+                  projectId={displayedAgentAddress.projectId}
                   sessionId={target.activeSessionState?.sessionId ?? ''}
                   refreshToken={agentSecretsRefreshToken}
                 />
+                {#if active && composerAvailable && !liveCallSession && !awaitingSessionAccess && !ownedInputBlocked && target.activeSessionState?.sessionId}
+                  {#key composerDraftKey}
+                    <TelegramSetupRequest
+                      agentId={displayedAgentAddress.agentId}
+                      projectId={displayedAgentAddress.projectId}
+                      sessionId={target.activeSessionState.sessionId}
+                      refreshToken={channelsRefreshToken}
+                    />
+                  {/key}
+                {/if}
                 <QueuedMessages
                   scopeKey={composerDraftKey}
                   {subscribeAgentRenames}

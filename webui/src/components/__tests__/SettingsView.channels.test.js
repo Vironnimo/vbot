@@ -62,6 +62,166 @@ describe('SettingsView Channels', () => {
     await openChannelsPanel();
   }
 
+  function openManualTelegramForm() {
+    buttonByText('Add channel').click();
+    flushSync();
+    buttonByAriaLabel(t('settings.telegram.manual')).click();
+    flushSync();
+  }
+
+  it('starts guided Telegram setup without requiring a Channel ID, Agent or variable', async () => {
+    const backend = createSettingsRpcMock({});
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'channel.telegram.setup') {
+        return { setup_id: 'setup', mode: params.mode, phase: 'token' };
+      }
+      if (method === 'channel.telegram.step' && params.action === 'cancel') {
+        return { phase: 'cancelled' };
+      }
+      if (method === 'channel.telegram.step' && params.action === 'token') {
+        await backend('channel.create', channelConfig('existing'));
+        return {
+          phase: 'done',
+          channel_id: 'existing',
+          result: 'already_connected',
+        };
+      }
+      return backend(method, params);
+    });
+    mountedComponent = mount(SettingsView, { target: document.body });
+    flushSync();
+    await openChannelsPanel();
+    buttonByText('Add channel').click();
+    flushSync();
+    expect(document.getElementById('channel-id-input')).toBeNull();
+    expect(document.getElementById('channel-agent-select')).toBeNull();
+    expect(document.getElementById('channel-token-env-input')).toBeNull();
+    buttonByText(t('telegram.setup.connect')).click();
+    await vi.dynamicImportSettled();
+    await waitForCondition(() =>
+      document.querySelector('.modal-body input[type="password"]'),
+    );
+    expect(callsTo('channel.telegram.setup')[0][1]).toEqual({
+      mode: 'connect',
+    });
+    confirmChannelDialog(t('common.cancel'));
+    await waitForCondition(() => !document.querySelector('.modal-footer'));
+    expect(buttonByAriaLabel(t('settings.telegram.manual'))).toBeTruthy();
+
+    // Completing a new attempt refreshes the list and closes the create form.
+    buttonByText(t('telegram.setup.connect')).click();
+    const token = '.modal-body input[type="password"]';
+    await waitForCondition(() => document.querySelector(token));
+    setInputValue(token, 'test-only');
+    confirmChannelDialog(t('telegram.setup.checkToken'));
+    await waitForCondition(() => buttonByText(t('common.close')));
+    confirmChannelDialog(t('common.close'));
+    await waitForCondition(() => buttonByAriaLabel('Edit channel existing'));
+    expect(buttonByAriaLabel(t('settings.telegram.manual'))).toBeUndefined();
+    expect(callsTo('channel.create')).toHaveLength(0);
+  });
+
+  it('manages the selected bot by name and removes only a confirmed chat by ID', async () => {
+    const group = '-1009007199254740993';
+    const previousDirectory = Promise.withResolvers();
+    const backend = createSettingsRpcMock({
+      channels: [
+        channelConfig('first', { allowed_chat_ids: ['10'] }),
+        channelConfig('work', {
+          telegram_username: 'WorkBot',
+          allowed_chat_ids: ['10', group],
+          telegram_grants: { 'assistant-work': [group] },
+        }),
+      ],
+      channelStatuses: { work: { running: true } },
+      channelAccess: {
+        work: { groups: [{ access_scope_id: group, participants: [] }] },
+      },
+    });
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'channel.telegram.directory') {
+        if (params.id === 'first') return previousDirectory.promise;
+        return {
+          id: params.id,
+          chats: [
+            { chat_id: '10', kind: 'direct', name: 'Alice', username: 'alice' },
+            { chat_id: group, kind: 'group', name: 'Team' },
+          ],
+        };
+      }
+      if (method === 'channel.telegram.setup') {
+        return { setup_id: 'setup', mode: params.mode, phase: 'expired' };
+      }
+      if (method === 'channel.telegram.revoke') {
+        await backend('channel.update', {
+          id: params.id,
+          allowed_chat_ids: [group],
+        });
+        return { ...params, removed: true };
+      }
+      return backend(method, params);
+    });
+    mountedComponent = mount(SettingsView, { target: document.body });
+    flushSync();
+    await openChannelsPanel();
+    expect(document.body.textContent).toContain('@WorkBot');
+    expect(callsTo('channel.telegram.directory')).toHaveLength(0);
+    buttonByAriaLabel('Edit channel first').click();
+    await waitForCall('channel.telegram.directory', { id: 'first' });
+    expect(buttonByText(t('telegram.setup.invite')).disabled).toBe(true);
+    buttonByAriaLabel('Edit channel work').click();
+    const removeAlice = () =>
+      buttonByAriaLabel(
+        t('settings.telegram.revokeAria', { chat: 'Alice · @alice' }),
+      );
+    await waitForCondition(removeAlice);
+    previousDirectory.resolve({ chats: [{ chat_id: '10', name: 'Old name' }] });
+    expect(callsTo('channel.telegram.directory').map(([, p]) => p)).toEqual([
+      { id: 'first' },
+      { id: 'work' },
+    ]);
+    expect(
+      document.querySelector('.s-channel-access-group-title').textContent,
+    ).toContain('Team');
+    expect(
+      buttonByAriaLabel(
+        t('settings.channels.telegram.grants.chat', {
+          agent: 'Assistant Work',
+          chatId: 'Team',
+        }),
+      ),
+    ).toBeTruthy();
+    for (const mode of ['invite', 'group', 'rotate', 'connect']) {
+      buttonByText(t('telegram.setup.' + mode)).click();
+      await vi.dynamicImportSettled();
+      await waitForCondition(() => document.querySelector('.modal-footer'));
+      expect(callsTo('channel.telegram.setup').at(-1)[1]).toEqual(
+        mode === 'connect' ? { mode } : { mode, id: 'work' },
+      );
+      confirmChannelDialog(t('common.close'));
+      await waitForCondition(() => !document.querySelector('.modal-footer'));
+    }
+    removeAlice().click();
+    await waitForCondition(() => document.querySelector('.modal-footer'));
+    expect(document.querySelector('.modal-body').textContent).toContain(
+      '@WorkBot',
+    );
+    expect(callsTo('channel.telegram.revoke')).toHaveLength(0);
+    confirmChannelDialog(t('common.remove'));
+    await waitForCondition(() => !document.querySelector('.modal-footer'));
+    expect(callsTo('channel.telegram.revoke')[0][1]).toEqual({
+      id: 'work',
+      chat_id: '10',
+    });
+    expect(
+      document.getElementById('channel-allowed-chat-ids-input').value,
+    ).toBe(group);
+    expect(document.querySelector('.telegram-chats').textContent).toContain(
+      'Team',
+    );
+    expect(removeAlice()).toBeUndefined();
+  });
+
   it('retries a failed channel list and shows row status without per-channel reads until disclosure', async () => {
     let listFailure = new Error('channels offline');
     const backend = createSettingsRpcMock({
@@ -176,6 +336,7 @@ describe('SettingsView Channels', () => {
 
     buttonByAriaLabel('Edit channel tg-assistant').click();
     await waitForCall('channel.access.get', { id: 'tg-assistant' });
+    buttonByAriaLabel(t('settings.channels.access.title')).click();
     await waitForCondition(() =>
       document.querySelector('.s-channel-access-group-title'),
     );
@@ -245,6 +406,8 @@ describe('SettingsView Channels', () => {
       },
     });
     buttonByAriaLabel('Edit channel tg-assistant').click();
+    flushSync();
+    buttonByAriaLabel(t('settings.channels.access.title')).click();
     const editor = (scope) =>
       document.querySelector(`[data-member-tools-scope="${scope}"]`);
     await waitForCondition(() => editor('-100'));
@@ -464,8 +627,7 @@ describe('SettingsView Channels', () => {
     );
     const initialListCalls = callsTo('channel.list').length;
 
-    buttonByText('Add channel').click();
-    flushSync();
+    openManualTelegramForm();
     setInputValue('#channel-id-input', 'tg-new');
     // A stray click on a row keeps the new Channel form.
     document.querySelector('.s-channel-card .s-entity__head').click();
@@ -586,8 +748,7 @@ describe('SettingsView Channels', () => {
       { channels: [channelConfig('tg-assistant')], agents },
       props,
     );
-    buttonByText('Add channel').click();
-    flushSync();
+    openManualTelegramForm();
     setInputValue('#channel-id-input', 'tg-new');
     openSimpleDropdown('channel-agent-select');
     selectSimpleOption('channel-agent-select', 'Assistant');
@@ -972,12 +1133,12 @@ describe('SettingsView Channels', () => {
       buttonByAriaLabel(t('settings.channels.email.mailbox_access'));
     expect(mailboxAccess()).toBeUndefined();
 
-    setInputValue('#channel-id-input', 'mail');
     openSimpleDropdown('channel-platform-select');
     selectSimpleOption(
       'channel-platform-select',
       t('settings.channels.platform.email'),
     );
+    setInputValue('#channel-id-input', 'mail');
     openSimpleDropdown('channel-agent-select');
     selectSimpleOption('channel-agent-select', 'Assistant');
     setInputValue('#channel-email_address-input', 'bot@example.com');
@@ -1041,8 +1202,7 @@ describe('SettingsView Channels', () => {
   it('creates a channel from the inline form', async () => {
     await openChannels({ channels: [] });
 
-    buttonByText('Add channel').click();
-    flushSync();
+    openManualTelegramForm();
     setInputValue('#channel-id-input', 'tg-new');
     openSimpleDropdown('channel-agent-select');
     selectSimpleOption('channel-agent-select', 'Assistant');

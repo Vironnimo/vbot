@@ -75,6 +75,7 @@
 .s-channel-details-footer {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 10px;
 }
@@ -127,6 +128,7 @@
 
 .s-channel-access-group-title,
 .s-channel-access-name {
+  overflow-wrap: anywhere;
   color: var(--text-hi);
   font-size: var(--fs-body-sm);
   font-weight: 600;

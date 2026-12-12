@@ -120,6 +120,11 @@ describe('SettingsView Telegram grants', () => {
   }
 
   function chooseAgent() {
+    const grants = buttonByAriaLabel(t('settings.channels.telegram.grants'));
+    if (grants.getAttribute('aria-expanded') === 'false') {
+      grants.click();
+      flushSync();
+    }
     openSimpleDropdown('channel-telegram-add-agent');
     selectSimpleOption('channel-telegram-add-agent', AGENT);
   }
@@ -226,6 +231,8 @@ describe('SettingsView Telegram grants', () => {
   it('creates a Telegram Channel with only the chats explicitly selected for the extra Agent', async () => {
     await openSettings(makeTelegramBackend());
     buttonByText('Add channel').click();
+    flushSync();
+    buttonByAriaLabel(t('settings.telegram.manual')).click();
     flushSync();
     setInputValue('#channel-id-input', 'new-test-bot');
     openSimpleDropdown('channel-agent-select');

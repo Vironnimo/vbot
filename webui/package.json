@@ -36,6 +36,7 @@
     "lucide": "^1.85.0",
     "markdown-it": "^15.0.0",
     "mermaid": "^12.4.1",
+    "qrcode-generator": "^2.0.4",
     "tldts": "^7.4.11",
     "vega": "^6.4.0",
     "vega-interpreter": "^2.3.2",

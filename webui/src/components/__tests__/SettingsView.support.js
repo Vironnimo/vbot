@@ -581,6 +581,10 @@ export function createSettingsRpcMock(options = {}) {
       };
     }
 
+    if (method === 'channel.telegram.directory') {
+      return { id: params.id, bot: null, chats: [], error: '' };
+    }
+
     if (method === 'channel.access.get') {
       const access = channelAccess.get(params.id);
       if (!access) {

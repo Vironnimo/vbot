@@ -377,6 +377,14 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
     listProviderRoutingOptions: (params) =>
       call('provider.routing_options', params),
     listChannels: () => call('channel.list'),
+    startTelegramSetup: (params = {}) => call('channel.telegram.setup', params),
+    getPendingTelegramSetup: (params) =>
+      call('channel.telegram.pending', params),
+    getTelegramSetup: (params) => call('channel.telegram.status', params),
+    advanceTelegramSetup: (params) => call('channel.telegram.step', params),
+    getTelegramDirectory: (params) =>
+      call('channel.telegram.directory', params),
+    revokeTelegramChat: (params) => call('channel.telegram.revoke', params),
     getChannelStatus: (id) => call('channel.status', { id }),
     getChannelAccess: (id) => call('channel.access.get', { id }),
     setChannelMemberTools: (id, accessScopeId, policy) =>

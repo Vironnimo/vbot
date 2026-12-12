@@ -636,6 +636,30 @@ export function listChannels(options = {}) {
   return rpc('channel.list', {}, options);
 }
 
+export function startTelegramSetup(params = {}, options = {}) {
+  return rpc('channel.telegram.setup', params, options);
+}
+
+export function getPendingTelegramSetup(params, options = {}) {
+  return rpc('channel.telegram.pending', params, options);
+}
+
+export function getTelegramSetup(params, options = {}) {
+  return rpc('channel.telegram.status', params, options);
+}
+
+export function advanceTelegramSetup(params, options = {}) {
+  return rpc('channel.telegram.step', params, options);
+}
+
+export function getTelegramDirectory(params, options = {}) {
+  return rpc('channel.telegram.directory', params, options);
+}
+
+export function revokeTelegramChat(params, options = {}) {
+  return rpc('channel.telegram.revoke', params, options);
+}
+
 export function getWhatsAppStatus(id, options = {}) {
   return rpc('channel.whatsapp.status', { id }, options);
 }

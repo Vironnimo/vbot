@@ -5,6 +5,8 @@ import permissions from './permissions.js';
 import computers from './computers.js';
 import contributions from './contributions.js';
 import shell from './shell.js';
+import telegramSetup from './telegramSetup.js';
+import telegramSettings from './telegramSettings.js';
 
 export default [
   common,
@@ -14,4 +16,6 @@ export default [
   computers,
   contributions,
   shell,
+  telegramSetup,
+  telegramSettings,
 ];
