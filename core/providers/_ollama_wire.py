@@ -255,10 +255,14 @@ def _ollama_stream_tool_calls(raw_tool_calls: Any, *, start_index: int = 0) -> l
 
 def _extract_ollama_usage(response: Mapping[str, Any]) -> dict[str, Any] | None:
     input_tokens = request_token_count(response.get("prompt_eval_count"))
+    cached_tokens = request_token_count(response.get("prompt_eval_cached_count"))
     output_tokens = request_token_count(response.get("eval_count"))
     usage: dict[str, Any] = {}
     if input_tokens is not None:
         usage["input_tokens"] = input_tokens
+    if cached_tokens is not None:
+        # Ollama includes cache reads in prompt_eval_count.
+        usage["cache_read_tokens"] = cached_tokens
     if output_tokens is not None:
         usage["output_tokens"] = output_tokens
         # Ollama measures generation itself: eval_duration in nanoseconds.

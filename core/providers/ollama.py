@@ -5,14 +5,15 @@ chat uses Ollama's OpenAI-compatible ``/v1/chat/completions`` wire because that
 route reliably returns model reasoning and accepts the documented
 ``reasoning_effort`` control. Both Providers still share Ollama's native
 ``/api/tags`` and ``/api/show`` discovery contract, and account usage remains a
-separate native ``/api/usage`` concern.
+separate native ``/api/balance`` concern.
 
 Key wire facts (verified live against Ollama 0.24.0 on 2026-07-07):
 
 - Non-streaming: ``POST /api/chat`` with ``"stream": false`` returns one JSON
   object with ``message`` (``content``, optional ``thinking``, optional
   ``tool_calls``), ``done_reason``, and usage counters
-  ``prompt_eval_count``/``eval_count``.
+  ``prompt_eval_count``/``eval_count``. When present, ``prompt_eval_cached_count``
+  is the cached subset of the input.
 - Streaming: ``"stream": true`` returns **NDJSON lines** (one JSON object per
   line, not SSE); the final line has ``"done": true`` plus usage counters.
 - Tool-call ``function.arguments`` is a JSON **object**, not a string (unlike
@@ -83,7 +84,12 @@ from core.providers.adapter import (
     ModelLookup,
     ProviderAdapter,
 )
-from core.providers.errors import NetworkError, ProviderError, ProviderInBandError
+from core.providers.errors import (
+    NetworkError,
+    ProviderError,
+    ProviderInBandError,
+    context_overflow_error,
+)
 from core.providers.http import (
     PreparedRequest,
     RequestPlan,
@@ -133,6 +139,14 @@ def _is_non_loopback_host(host: str) -> bool:
     except ValueError:
         address = parse_ipv4(host)
     return address is None or not (address.is_loopback or address.is_unspecified)
+
+
+def _native_reply_error(error: Any) -> ProviderError:
+    """Ollama can report the same prompt rejection in JSON, NDJSON or HTTP 400."""
+    detail = str(error)
+    if isinstance(error, str) and (overflow := context_overflow_error(detail)):
+        return overflow
+    return ProviderInBandError(detail, retryable=False)
 
 
 class OllamaAdapter(ProviderAdapter):
@@ -580,7 +594,7 @@ class OllamaAdapter(ProviderAdapter):
                 wrap_transport_error=self._wrap_transport_error,
             )
             if error := parsed.get("error"):
-                raise ProviderInBandError(str(error), retryable=False)
+                raise _native_reply_error(error)
             message = parsed.get("message")
             found = (
                 _find_ollama_reasoning(message, reasoning_fields)
@@ -663,7 +677,7 @@ class OllamaAdapter(ProviderAdapter):
                     continue
                 error_message = parsed.get("error")
                 if error_message:
-                    raise ProviderInBandError(str(error_message), retryable=False)
+                    raise _native_reply_error(error_message)
 
                 message = parsed.get("message")
                 if isinstance(message, dict):

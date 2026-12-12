@@ -893,12 +893,13 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         model_id: str,
         build: Callable[[], dict[str, Any]],
     ) -> RequestPlan:
-        platform = self._config.id == "openai" and self._connection_mode != CODEX_RESPONSES_MODE
+        first_party = self._config.id == "openai"
+        platform = first_party and self._connection_mode != CODEX_RESPONSES_MODE
         return replace(
             self._request_plan(messages, model_id, build),
             compression=self._request_body_compression(
                 model_id,
-                default_encoding="zstd",
+                default_encoding="zstd" if first_party else None,
                 max_ratio=_PLATFORM_ZSTD_MAX_RATIO if platform else None,
                 max_input_bytes=_PLATFORM_ZSTD_MAX_BYTES if platform else None,
                 retry_uncompressed_header="x-openai-retry-uncompressed",

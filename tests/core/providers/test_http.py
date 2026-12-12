@@ -225,6 +225,15 @@ def test_unusable_provider_json_is_a_fatal_error_naming_the_provider(
             400,
             False,
             None,
+            "400: the prompt is longer than the context length currently available to the model",
+            ProviderContextOverflowError,
+            False,
+            None,
+        ),
+        (
+            400,
+            False,
+            None,
             '400 {"error":{"code":["context_length_exceeded"]}}',
             ProviderError,
             False,
@@ -264,6 +273,7 @@ def test_unusable_provider_json_is_a_fatal_error_naming_the_provider(
         "context-overflow-structured-code",
         "context-overflow-compatible-type",
         "context-overflow-explicit-prompt-length",
+        "context-overflow-ollama",
         "malformed-error-code-stays-generic",
         "token-quota-is-not-context-overflow",
         "explicit-refusal-beats-context-wording",
@@ -389,7 +399,11 @@ async def test_establishment_retries_with_headers_rebuilt_for_every_attempt(
 @_ESTABLISHERS
 @pytest.mark.parametrize(
     ("status", "detail"),
-    [(415, ""), (400, "Unsupported Content-Encoding: gzip")],
+    [
+        (415, ""),
+        (415, "Unsupported Media Type. Supported types: application/json, image/png."),
+        (400, "Unsupported Content-Encoding: gzip"),
+    ],
 )
 @pytest.mark.asyncio
 async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_connection(

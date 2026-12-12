@@ -17,8 +17,8 @@
     },
     {
       "when": {"prefix": "gpt-oss:"},
-      "set": {"reasoning": {"off": "omit"}},
-      "note": "GPT-OSS ignores Boolean think and cannot disable its trace, so off sends nothing."
+      "set": {"reasoning": {"off": "lowest"}},
+      "note": "GPT-OSS cannot disable thinking. Omitting think selects medium, so request the lowest supported level explicitly."
     }
   ]
 }

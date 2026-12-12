@@ -255,6 +255,13 @@ _OFF = ReasoningIntent(REASONING_INTENT_OFF)
             id="xhigh-snaps-onto-a-ladder-without-max",
         ),
         pytest.param(
+            "gpt-oss:20b",
+            "none",
+            "low",
+            ReasoningIntent(_EFFORT, effort_level="low"),
+            id="gpt-oss-off-uses-lowest-level",
+        ),
+        pytest.param(
             "thinking-model",
             "high",
             "high",
@@ -310,11 +317,13 @@ async def test_reasoning_effort_renders_only_confirmed_cloud_vocabulary(
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("delta", [-1, 0, 1])
 async def test_request_body_limit_counts_exact_wire_bytes_before_io(
-    streaming: bool, delta: int
+    streaming: bool, delta: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     adapter = cloud_adapter()
-    limit = adapter.request_body_limit("glm-5.3-flash")
-    assert limit == 16 * 1024 * 1024
+    assert adapter.request_body_limit("glm-5.3-flash") == 32 * 1024 * 1024
+    # Exercise exact byte boundaries without allocating six full Cloud requests.
+    limit = 4096
+    monkeypatch.setattr(adapter, "request_body_limit", lambda model_id: limit)
     messages: list[dict[str, Any]] = [
         {
             "role": "user",
@@ -410,6 +419,20 @@ async def test_stream_surfaces_reasoning_and_omits_zero_input_usage() -> None:
             {"choices": [], "usage": {"prompt_tokens": 0}},
             {
                 "choices": [],
+                "usage": {
+                    "prompt_tokens": 0,
+                    "prompt_tokens_details": {"cached_tokens": 8, "cache_write_tokens": 2},
+                },
+            },
+            {
+                "choices": [],
+                "usage": {
+                    "completion_tokens": True,
+                    "completion_tokens_details": {"reasoning_tokens": 5},
+                },
+            },
+            {
+                "choices": [],
                 "usage": {"prompt_tokens": 0, "completion_tokens": 22, "total_tokens": 0},
             },
         )
@@ -426,7 +449,9 @@ async def test_stream_surfaces_reasoning_and_omits_zero_input_usage() -> None:
     assert {"type": "reasoning_delta", "text": "Check."} in deltas
     assert {"type": "content_delta", "text": "OK"} in deltas
     assert [delta for delta in deltas if delta["type"] == "usage"] == [
-        {"type": "usage", "output_tokens": 22}
+        {"type": "usage", "cache_read_tokens": 8, "cache_write_tokens": 2},
+        {"type": "usage", "reasoning_tokens": 5},
+        {"type": "usage", "output_tokens": 22},
     ]
     payload = sent_body(route)
     assert payload["stream"] is True
@@ -630,6 +655,8 @@ async def test_cloud_models_replay_persisted_reasoning_on_fresh_adapter(
             ("beam", "none"): "low",
             ("glm-5.4", "none"): "low",
             ("minimax-m3.1-flash", "none"): "low",
+            ("minimax-m3.1-flash", "xhigh"): "xhigh",
+            ("beam", "xhigh"): "xhigh",
             ("muse-spark-open", "xhigh"): "xhigh",
         }.get((model_id, effort), wire_effort)
         assert payload["reasoning_effort"] == expected_effort

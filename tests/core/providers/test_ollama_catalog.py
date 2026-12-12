@@ -98,12 +98,14 @@ def test_direct_cloud_connection_is_authoritative_remote_scope() -> None:
     assert model.metadata["ollama"] == {"remote": True}
 
 
-def test_current_tags_facts_are_used_before_show_enrichment() -> None:
+@pytest.mark.asyncio
+async def test_current_tags_facts_survive_partial_show_enrichment() -> None:
     model = OllamaAdapter.normalize_catalog_entry(
         {
             "model": "ministral-3:8b",
             "details": {"family": "mistral3", "context_length": 262144},
-            "capabilities": ["vision", "completion", "tools"],
+            "capabilities": ["vision", "completion", "tools", "thinking"],
+            "thinking": {"values": ["low", "high"]},
         }
     )
 
@@ -111,6 +113,23 @@ def test_current_tags_facts_are_used_before_show_enrichment() -> None:
     assert model.capabilities.vision is True
     assert model.capabilities.tools is True
     assert model.capabilities.input_modalities == ("text", "image")
+    assert model.capabilities.reasoning.levels == ("low", "high")
+
+    partial = {
+        "capabilities": ["vision", "completion", "tools", "thinking"],
+        "model_info": {"general.architecture": "mistral3", "mistral3.context_length": True},
+    }
+    enriched = await OllamaAdapter.enrich_discovered_models({model.model_id: model}, _show(partial))
+    assert enriched[model.model_id] == model
+
+    controls = {"thinking": {"values": [False]}}
+    enriched = await OllamaAdapter.enrich_discovered_models(
+        {model.model_id: model}, _show(controls)
+    )
+    updated = enriched[model.model_id]
+    assert updated.capabilities.reasoning == ReasoningCapabilities(supported=False)
+    assert updated.capabilities.vision and updated.capabilities.tools
+    assert updated.context_window == model.context_window
 
 
 @pytest.mark.parametrize(
@@ -174,7 +193,7 @@ async def test_decision_capability_selects_native_scoring_in_both_catalog_paths(
     baseline = OllamaAdapter.normalize_catalog_entry({"model": model_id})
     enriched = await OllamaAdapter.enrich_discovered_models({model_id: baseline}, _show(show))
     incomplete = await OllamaAdapter.enrich_discovered_models(
-        {model_id: tagged}, _show({"model_info": {}})
+        {model_id: tagged}, _show({"model_info": {}, "thinking": {"values": [True]}})
     )
 
     for model in (tagged, enriched[model_id], incomplete[model_id]):
@@ -194,7 +213,7 @@ def test_tags_entry_without_model_id_raises() -> None:
 @pytest.mark.asyncio
 async def test_show_fills_capabilities_and_the_exact_architecture_window() -> None:
     base = OllamaAdapter.normalize_catalog_entry(
-        {"model": "ministral-3:8b", "details": {"family": "mistral3"}}
+        {"model": "ministral-3:8b", "details": {"family": "mistral3", "context_length": 4096}}
     )
     posted: list[tuple[str, dict[str, Any]]] = []
 
