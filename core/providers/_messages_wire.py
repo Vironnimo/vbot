@@ -14,7 +14,7 @@ from core.providers._messages_constants import (
     TEXT_BLOCK_TYPE,
     THINKING_BLOCK_TYPE,
 )
-from core.providers._opencode_usage import opencode_usage
+from core.providers._opencode_usage import apply_opencode_tokens, opencode_usage
 from core.providers.adapter import (
     canonical_tool_result_is_error,
     normalize_tool_call_candidates,
@@ -509,6 +509,7 @@ def extract_anthropic_usage(response: dict[str, Any]) -> dict[str, Any] | None:
             normalized[key] = count
     apply_anthropic_cache_usage(normalized, usage)
     apply_anthropic_reasoning_usage(normalized, usage)
+    apply_opencode_tokens(normalized, usage, prompt_style="messages")
     return normalize_request_usage(normalized) or None
 
 
@@ -532,8 +533,8 @@ def apply_anthropic_cache_usage(normalized: dict[str, Any], usage: dict[str, Any
         ("cache_read_input_tokens", "cache_read_tokens"),
         ("cache_creation_input_tokens", "cache_write_tokens"),
     ):
-        count = usage.get(raw_key)
-        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        count = request_token_count(usage.get(raw_key))
+        if count is None:
             continue
         normalized[field] = count
         if input_tokens is not None:

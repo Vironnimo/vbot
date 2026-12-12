@@ -17,6 +17,8 @@ from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
     ProviderError,
+    ProviderRateLimitError,
+    ProviderRequestTooLargeError,
 )
 from core.providers.openai_compatible import OpenAICompatibleAdapter
 from core.providers.opencode_go import OPENCODE_SESSION_HEADER, OpenCodeGoAdapter
@@ -55,7 +57,7 @@ UPSTREAM_FAILURES = {
     "403-invalid-json": (403, UPSTREAM_JSON_FAILURE),
     "400-thinking-endpoint": (400, UPSTREAM_THINKING_FAILURE),
 }
-REGION_RESTRICTION = {
+REGION_RESTRICTION: dict[str, Any] = {
     "type": "error",
     "error": {"type": "RegionError", "message": "This model is not available in your country"},
 }
@@ -149,31 +151,37 @@ async def test_responses_wire_leaves_upstream_json_retries_to_the_retry_owner(
     assert route.call_count == attempts
 
 
-@pytest.mark.parametrize("streaming", [False, True], ids=["send", "stream"])
 @pytest.mark.parametrize("region_restricted", [False, True], ids=["auth", "region"])
 @pytest.mark.parametrize(
-    ("wire", "code"),
-    [
-        ("chat", "authentication_error"),
-        ("messages", "permission_denied"),
-        ("responses", "authentication_error"),
-        ("gemini", "authentication_error"),
-    ],
+    ("wire", "delivery"),
+    [(wire, delivery) for wire in _WIRE_IDS for delivery in ("send", "stream")]
+    + [("gemini", "stream-event"), ("responses", "stream-event")],
 )
 @pytest.mark.asyncio
 async def test_forbidden_response_preserves_the_access_failure_scope(
-    wire: str, code: str, streaming: bool, region_restricted: bool
+    wire: str, delivery: str, region_restricted: bool
 ) -> None:
     model_id, url = WIRES[wire]
+    streaming = delivery != "send"
+    code = "permission_denied" if wire == "messages" else "authentication_error"
     body = (
         REGION_RESTRICTION
         if region_restricted
         else {"error": {"type": code, "code": code, "message": "Access denied"}}
     )
+    if delivery == "stream-event":
+        event = (
+            {"type": "error", "status": 403, **body}
+            if wire == "responses"
+            else {"error": {**body["error"], "code": 403}}
+        )
+        response = httpx.Response(200, text=f"data: {json.dumps(event)}\n\n")
+    else:
+        response = httpx.Response(403, json=body)
 
     with respx.mock:
         route = respx.post(GEMINI_STREAM_URL if wire == "gemini" and streaming else url).mock(
-            return_value=httpx.Response(403, json=body)
+            return_value=response
         )
         with pytest.raises(ProviderError) as failure:
             await go_request(go_adapter(), model_id, streaming=streaming)
@@ -185,7 +193,27 @@ async def test_forbidden_response_preserves_the_access_failure_scope(
     assert route.call_count == 1
 
 
-def _upstream_error(failure: dict[str, Any], **changes: str) -> str:
+@pytest.mark.parametrize(
+    ("status", "error"), [(413, ProviderRequestTooLargeError), (429, ProviderRateLimitError)]
+)
+@pytest.mark.asyncio
+async def test_responses_error_event_preserves_http_recovery(
+    status: int,
+    error: type[ProviderError],
+) -> None:
+    event = {"type": "error", "status": status, "headers": {"retry-after": "5"}}
+    with respx.mock, caller_owns_retries():
+        respx.post(RESPONSES_URL).mock(
+            return_value=httpx.Response(200, text=f"data: {json.dumps(event)}\n\n")
+        )
+        with pytest.raises(error) as failure:
+            await go_request(go_adapter(), RESPONSES_MODEL, streaming=True)
+    assert failure.value.status_code == status
+    if status == 429:
+        assert failure.value.retry_after == 5
+
+
+def _upstream_error(failure: dict[str, Any], **changes: object) -> str:
     return json.dumps({"error": {**failure["error"], **changes}})
 
 
@@ -204,6 +232,18 @@ _THINKING_MESSAGE = UPSTREAM_THINKING_FAILURE["error"]["message"]
         pytest.param(403, "Forbidden", ProviderAuthError, id="plain-text"),
         pytest.param(403, "[]", ProviderAuthError, id="non-object-json"),
         pytest.param(403, '{"error":"server_error"}', ProviderAuthError, id="non-object-error"),
+        pytest.param(
+            403, '{"error":' + "1" * 5_000 + "}", ProviderAuthError, id="oversized-integer"
+        ),
+        pytest.param(
+            403, _upstream_error(UPSTREAM_JSON_FAILURE, code=[]), ProviderAuthError, id="list-code"
+        ),
+        pytest.param(
+            400,
+            _upstream_error(UPSTREAM_THINKING_FAILURE, message={}),
+            ProviderError,
+            id="object-message",
+        ),
         pytest.param(
             403,
             _upstream_error(UPSTREAM_JSON_FAILURE, code="invalid_api_key"),
@@ -314,6 +354,7 @@ async def test_subscription_exhaustion_429_is_never_retried(
 
     assert type(failure.value) is ProviderError
     assert failure.value.retryable is False
+    assert failure.value.status_code == 429
     assert route.call_count == 1
 
 

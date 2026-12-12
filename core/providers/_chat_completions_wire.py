@@ -23,7 +23,7 @@ from core.providers._chat_completions_constants import (
     OPENAI_TOOL_FINISH_REASONS,
     OPENAI_TRUNCATED_FINISH_REASONS,
 )
-from core.providers._opencode_usage import opencode_usage
+from core.providers._opencode_usage import apply_opencode_tokens, opencode_usage
 from core.providers.adapter import (
     TERMINAL_OUTCOME_CONTENT_FILTERED,
     TERMINAL_OUTCOME_ERROR,
@@ -552,6 +552,8 @@ def _extract_openai_usage(response: dict[str, Any]) -> dict[str, Any] | None:
             duration_ms = _optional_positive_finite_number(timings.get("predicted_ms"))
             if duration_ms is not None:
                 normalized["reported_output_duration_ms"] = duration_ms
+    if usage is not None:
+        apply_opencode_tokens(normalized, usage, prompt_style="chat")
     return normalized or None
 
 

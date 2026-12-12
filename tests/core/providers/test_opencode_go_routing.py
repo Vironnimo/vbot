@@ -11,10 +11,13 @@ from unittest.mock import AsyncMock
 import pytest
 import respx
 
+import core.providers._responses_websocket as websocket_module
 from core.models import Model
+from core.providers._responses_websocket import ResponsesTransports
 from core.providers._responses_wire import estimate_responses_input_tokens
 from core.providers.adapter import IMAGE_WIRE_MEDIA_TYPES
 from core.providers.anthropic_compatible import ANTHROPIC_VERSION
+from core.providers.errors import NetworkError, ProviderError
 from core.providers.openai_compatible import OpenAICompatibleAdapter
 from core.providers.opencode_go import (
     OPENCODE_SESSION_HEADER,
@@ -26,6 +29,7 @@ from core.providers.wire_observations import WireObservations
 from core.providers.wire_profiles import WireProfiles, bundled_wire_profile_files
 
 from .adapter_test_support import request_json
+from .openai_test_support import FakeCodexWebSocket, FakeCodexWebSocketConnector
 from .opencode_go_test_support import (
     API_KEY,
     CHAT_MODEL,
@@ -39,6 +43,7 @@ from .opencode_go_test_support import (
     MESSAGES_MODEL,
     MESSAGES_URL,
     RESPONSES_COMPLETED,
+    RESPONSES_MODEL,
     RESPONSES_URL,
     bundled_go,
     catalog_lookup,
@@ -694,3 +699,165 @@ async def test_responses_wire_streams_content_replay_state_usage_and_finish() ->
         "usage",
         "finish",
     ]
+
+
+@pytest.mark.asyncio
+async def test_go_chat_reuses_the_exact_responses_checkpoint_across_runs() -> None:
+    event = {"type": "response.completed", "response": RESPONSES_COMPLETED}
+    original = FakeCodexWebSocket([[event], [event]])
+    fork = FakeCodexWebSocket([[event]])
+    recreated = FakeCodexWebSocket([[event]])
+    connector = FakeCodexWebSocketConnector([original, fork, recreated])
+    pool = ResponsesTransports()
+    history: list[dict[str, Any]] = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "inspect"},
+                {"type": "media", "media_type": "image/png", "base64": "aW1hZ2U="},
+            ],
+        }
+    ]
+
+    async def turn(session: str, generation: str, budget: int) -> list[dict[str, Any]]:
+        adapter = OpenCodeGoAdapter(
+            go_config(),
+            API_KEY,
+            model_lookup=catalog_lookup,
+            responses_transports=pool,
+            responses_websocket_connect=connector,
+        )
+        try:
+            return await go_request(
+                adapter,
+                RESPONSES_MODEL,
+                streaming=True,
+                messages=history,
+                tools=[CLOSED_TOOL],
+                max_tokens=budget,
+                **adapter.request_context_kwargs(
+                    agent_id="agent",
+                    session_id=session,
+                    session_generation_id=generation,
+                    prompt_cache_affinity_id="shared",
+                ),
+            )
+        finally:
+            await adapter.aclose()
+
+    try:
+        first = await turn("original", "one", 200)
+        meta = next(d["reasoning_meta"] for d in first if d["type"] == "reasoning_meta")
+        history.extend(
+            [
+                {"role": "assistant", "content": "Done", "reasoning_meta": meta},
+                {"role": "user", "content": "again"},
+            ]
+        )
+        await turn("original", "one", 150)
+        await turn("fork", "one", 150)
+        await turn("original", "two", 150)
+    finally:
+        await pool.aclose()
+
+    assert connector.calls[0][0] == RESPONSES_URL.replace("https:", "wss:")
+    assert connector.headers("Authorization") == [f"Bearer {API_KEY}"] * 3
+    assert connector.headers("User-Agent") == ["vBot"] * 3
+    assert connector.headers(OPENCODE_SESSION_HEADER) == ["vbot-shared"] * 3
+    full, delta = original.sent_payloads
+    for frame in (full, fork.sent_payloads[0], recreated.sent_payloads[0]):
+        assert frame["tools"] and frame["store"] is False
+        assert "input_image" in json.dumps(frame["input"])
+        assert "previous_response_id" not in frame
+        assert "_go_" not in json.dumps(frame)
+    assert delta == {
+        "type": "response.create",
+        "previous_response_id": "resp_1",
+        "max_output_tokens": 150,
+        "input": [fork.sent_payloads[0]["input"][-1]],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", ["handshake", "oversize", "disconnected", "exhausted", "started"]
+)
+async def test_go_responses_http_fallback_only_for_known_non_delivery(
+    failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = {"type": "error", "status": 429, "error": {"code": "GoUsageLimitError"}}
+    socket = FakeCodexWebSocket([[event if failure == "exhausted" else OSError("closed")]])
+    if failure == "started":
+        socket = FakeCodexWebSocket(
+            [
+                [
+                    {"type": "response.created"},
+                    {
+                        "type": "response.failed",
+                        "response": {
+                            "error": {"code": "websocket_connection_limit_reached"},
+                            "usage": {"input_tokens": 900, "output_tokens": 4},
+                        },
+                    },
+                ]
+            ]
+        )
+    connector = FakeCodexWebSocketConnector(
+        [OSError("unavailable"), OSError("unavailable")] if failure == "handshake" else [socket]
+    )
+    pool = ResponsesTransports()
+    adapter = OpenCodeGoAdapter(
+        go_config(),
+        API_KEY,
+        model_lookup=catalog_lookup,
+        responses_transports=pool,
+        responses_websocket_connect=connector,
+    )
+    context = adapter.request_context_kwargs(
+        agent_id="agent", session_id="session", session_generation_id="generation"
+    )
+    try:
+        with respx.mock:
+            route = respx.post(RESPONSES_URL).mock(
+                return_value=success_response("responses", streaming=True)
+            )
+            if failure == "started":
+                deltas = []
+                with pytest.raises(ProviderError):
+                    async for delta in adapter.stream(HELLO, model_id=RESPONSES_MODEL, **context):
+                        deltas.append(delta)
+                assert deltas == [{"type": "usage", "input_tokens": 900, "output_tokens": 4}]
+                assert not route.called and len(connector.calls) == 1
+                return
+            if failure == "oversize":
+                monkeypatch.setattr(websocket_module, "_GO_FRAME_LIMIT", 1024)
+            call = go_request(
+                adapter,
+                RESPONSES_MODEL,
+                streaming=True,
+                messages=[{"role": "user", "content": "x" * 2048}],
+                **context,
+            )
+            if failure in ("handshake", "oversize"):
+                assert (await call)[-1]["type"] == "finish"
+                if failure == "oversize":
+                    assert not connector.calls
+                assert route.call_count == 1
+                assert (
+                    route.calls.last.request.headers[OPENCODE_SESSION_HEADER]
+                    == context[OPENCODE_SESSION_ID_KWARG]
+                )
+                assert "previous_response_id" not in request_json(route.calls.last.request)
+            elif failure == "exhausted":
+                with pytest.raises(ProviderError) as caught:
+                    await call
+                assert caught.value.status_code == 429 and not caught.value.retryable
+                assert not route.called
+            else:
+                with pytest.raises(NetworkError):
+                    await call
+                assert not route.called
+                assert len(connector.calls) == 1
+    finally:
+        await adapter.aclose()
+        await pool.aclose()

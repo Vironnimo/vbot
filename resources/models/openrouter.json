@@ -4441,7 +4441,7 @@
           "Zara",
           "Zendaya",
           "Zoe",
-          "\uc9c0\ud6c8"
+          "지훈"
         ],
         "task_options": {
           "text_to_speech": {
@@ -7912,9 +7912,9 @@
       "name": "DeepSeek: DeepSeek V4 Flash 0731",
       "pricing": {
         "rates": {
-          "cache_read": 0.035,
-          "input": 0.0458,
-          "output": 0.27
+          "cache_read": 0.015,
+          "input": 0.06,
+          "output": 0.18
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4-flash-0731"
       }
@@ -8053,8 +8053,8 @@
       "pricing": {
         "rates": {
           "cache_read": 0.2,
-          "input": 0.8688,
-          "output": 1.5217
+          "input": 0.89,
+          "output": 1.5069
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4-pro"
       }
@@ -8122,9 +8122,9 @@
       "name": "DeepSeek: DeepSeek V4 Pro 0813",
       "pricing": {
         "rates": {
-          "cache_read": 0.18,
-          "input": 0.1805,
-          "output": 4.4
+          "cache_read": 0.3,
+          "input": 0.55,
+          "output": 2.0
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4-pro-0813"
       }
@@ -8196,8 +8196,8 @@
       "name": "DeepSeek: DeepSeek V4.1 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.0024,
-          "input": 0.12,
+          "cache_read": 0.018,
+          "input": 0.05,
           "output": 0.48
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4.1-flash"
@@ -8272,9 +8272,9 @@
       "name": "DeepSeek: DeepSeek V4.1 Flash 1017",
       "pricing": {
         "rates": {
-          "cache_read": 0.001,
-          "input": 0.02,
-          "output": 0.2
+          "cache_read": 0.003,
+          "input": 0.15,
+          "output": 0.6
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4.1-flash-1017"
       }
@@ -12745,9 +12745,9 @@
       "name": "Google: Gemma 4 26B A4B ",
       "pricing": {
         "rates": {
-          "cache_read": 0.045,
-          "input": 0.09,
-          "output": 0.27
+          "cache_read": 0.03375,
+          "input": 0.0675,
+          "output": 0.2025
         },
         "source": "models.dev:openrouter/google/gemma-4-26b-a4b-it"
       }
@@ -12870,9 +12870,9 @@
       "name": "Google: Gemma 4 26B A4B  (TEE)",
       "pricing": {
         "rates": {
-          "cache_read": 0.011691,
-          "input": 0.0433,
-          "output": 0.159
+          "cache_read": 0.00864,
+          "input": 0.032,
+          "output": 0.117
         },
         "source": "models.dev:openrouter/google/gemma-4-26b-a4b-it:tee"
       }
@@ -20336,9 +20336,9 @@
       "name": "MoonshotAI: Kimi K2.6",
       "pricing": {
         "rates": {
-          "cache_read": 0.16,
-          "input": 0.95,
-          "output": 4.0
+          "cache_read": 0.15,
+          "input": 0.65,
+          "output": 3.41
         },
         "source": "models.dev:openrouter/moonshotai/kimi-k2.6"
       }
@@ -21228,9 +21228,9 @@
       "name": "NVIDIA: Nemotron 3 Ultra",
       "pricing": {
         "rates": {
-          "cache_read": 0.12,
-          "input": 0.6,
-          "output": 2.4
+          "cache_read": 0.06,
+          "input": 0.3,
+          "output": 1.2
         },
         "source": "models.dev:openrouter/nvidia/nemotron-3-ultra-550b-a55b"
       }
@@ -21464,8 +21464,8 @@
       "name": "NVIDIA: Nemotron 3.5 Lightning",
       "pricing": {
         "rates": {
-          "cache_read": 0.03,
-          "input": 0.06,
+          "cache_read": 0.01,
+          "input": 0.05,
           "output": 0.16
         },
         "source": "models.dev:openrouter/nvidia/nemotron-3.5-lightning"
@@ -22610,7 +22610,7 @@
       "name": "OpenAI: GPT-5 Mini",
       "pricing": {
         "rates": {
-          "cache_read": 0.025,
+          "cache_read": 0.03,
           "input": 0.25,
           "output": 2.0
         },
@@ -22670,7 +22670,7 @@
       "name": "OpenAI: GPT-5 Nano",
       "pricing": {
         "rates": {
-          "cache_read": 0.005,
+          "cache_read": 0.01,
           "input": 0.05,
           "output": 0.4
         },
@@ -29891,8 +29891,7 @@
       "name": "Qwen: Qwen3 Next 80B A3B Instruct",
       "pricing": {
         "rates": {
-          "cache_read": 0.07,
-          "input": 0.1,
+          "input": 0.09,
           "output": 1.1
         },
         "source": "models.dev:openrouter/qwen/qwen3-next-80b-a3b-instruct"
@@ -30276,7 +30275,7 @@
       "name": "Qwen: Qwen3.5-27B (TEE)",
       "pricing": {
         "rates": {
-          "cache_read": 0.018,
+          "cache_read": 0.045,
           "input": 0.18,
           "output": 1.5
         },
@@ -30414,9 +30413,9 @@
       "name": "Qwen: Qwen3.5 397B A17B",
       "pricing": {
         "rates": {
-          "cache_read": 0.3,
-          "input": 0.5,
-          "output": 3.6
+          "cache_read": 0.22,
+          "input": 0.45,
+          "output": 3.0
         },
         "source": "models.dev:openrouter/qwen/qwen3.5-397b-a17b"
       }
@@ -30907,7 +30906,7 @@
         "rates": {
           "cache_read": 0.104,
           "input": 0.116,
-          "output": 0.867
+          "output": 0.869
         },
         "source": "models.dev:openrouter/qwen/qwen3.6-35b-a3b"
       }
@@ -31505,7 +31504,7 @@
       "pricing": {
         "rates": {
           "cache_read": 0.01632,
-          "input": 0.034,
+          "input": 0.06,
           "output": 1.25
         },
         "source": "models.dev:openrouter/qwen/qwen3.8-27b:tee"
@@ -31570,10 +31569,10 @@
       "name": "Qwen: Qwen3.8 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.014,
-          "cache_write": 0.177,
-          "input": 0.113,
-          "output": 0.382
+          "cache_read": 0.016,
+          "cache_write": 0.2,
+          "input": 0.15,
+          "output": 0.47
         },
         "source": "models.dev:openrouter/qwen/qwen3.8-flash"
       }
@@ -31647,6 +31646,7 @@
       "pricing": {
         "rates": {
           "cache_read": 0.25,
+          "cache_write": 2.5,
           "input": 2.0,
           "output": 6.0
         },
@@ -35857,9 +35857,9 @@
       "name": "Tencent: Hy4",
       "pricing": {
         "rates": {
-          "cache_read": 0.042,
-          "input": 0.834,
-          "output": 2.501
+          "cache_read": 0.021,
+          "input": 0.417,
+          "output": 1.2505
         },
         "source": "models.dev:openrouter/tencent/hy4"
       }
@@ -36239,9 +36239,9 @@
       "name": "Thinking Machines: Inkling",
       "pricing": {
         "rates": {
-          "cache_read": 0.17,
-          "input": 1.0,
-          "output": 4.05
+          "cache_read": 0.27,
+          "input": 1.2,
+          "output": 5.0
         },
         "source": "models.dev:openrouter/thinkingmachines/inkling"
       }
@@ -36389,7 +36389,7 @@
       "name": "Thinking Machines: Inkling 2 Mini (TEE)",
       "pricing": {
         "rates": {
-          "cache_read": 0.006989,
+          "cache_read": 0.011399,
           "input": 0.0241,
           "output": 0.0965
         },
@@ -36466,8 +36466,8 @@
       "pricing": {
         "rates": {
           "cache_read": 0.03,
-          "input": 0.15,
-          "output": 0.5
+          "input": 0.3,
+          "output": 1.0
         },
         "source": "models.dev:openrouter/thinkingmachines/inkling-2-small"
       }
@@ -38941,7 +38941,7 @@
       "name": "Z.ai: GLM 5.1 (TEE)",
       "pricing": {
         "rates": {
-          "cache_read": 0.141,
+          "cache_read": 0.17014,
           "input": 0.94,
           "output": 2.95
         },
@@ -39160,9 +39160,9 @@
       "name": "Z.ai: GLM 5.3 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.041,
-          "input": 0.042,
-          "output": 0.184
+          "cache_read": 0.02,
+          "input": 0.074,
+          "output": 0.24
         },
         "source": "models.dev:openrouter/z-ai/glm-5.3-flash"
       }
@@ -39940,9 +39940,9 @@
       "name": "DeepSeek: DeepSeek Flash Latest",
       "pricing": {
         "rates": {
-          "cache_read": 0.001,
-          "input": 0.02,
-          "output": 0.2
+          "cache_read": 0.0013,
+          "input": 0.026,
+          "output": 0.26
         },
         "source": "models.dev:openrouter/~deepseek/deepseek-flash-latest"
       }
@@ -40073,9 +40073,9 @@
       "name": "DeepSeek: DeepSeek Pro Latest",
       "pricing": {
         "rates": {
-          "cache_read": 0.18,
-          "input": 0.1805,
-          "output": 4.4
+          "cache_read": 0.017472,
+          "input": 0.54912,
+          "output": 1.64736
         },
         "source": "models.dev:openrouter/~deepseek/deepseek-pro-latest"
       }
@@ -40698,9 +40698,9 @@
       "name": "MoonshotAI: Kimi Latest",
       "pricing": {
         "rates": {
-          "cache_read": 0.14,
-          "input": 0.1453,
-          "output": 12.2894
+          "cache_read": 0.182,
+          "input": 0.192,
+          "output": 15.9
         },
         "source": "models.dev:openrouter/~moonshotai/kimi-latest"
       }
@@ -41585,7 +41585,7 @@
       "pricing": {
         "rates": {
           "cache_read": 0.03,
-          "input": 0.0399,
+          "input": 0.0356,
           "output": 0.0784
         },
         "source": "models.dev:openrouter/~z-ai/glm-flash-latest"

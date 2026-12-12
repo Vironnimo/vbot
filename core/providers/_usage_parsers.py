@@ -249,7 +249,7 @@ def _parse_opencode_go_usage(
     *,
     account: str = DEFAULT_ACCOUNT_ID,
 ) -> ProviderUsageSnapshot:
-    """Project OpenCode Go's ``/usage`` answer (undocumented; strict).
+    """Project OpenCode Go's ``/usage`` answer into the three documented windows.
 
     Each window's ``percent`` is cost-weighted across Models, so it carries no
     request or money units. The month follows the subscription anniversary.

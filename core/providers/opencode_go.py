@@ -5,11 +5,15 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import aclosing
-from typing import TYPE_CHECKING, Any, ClassVar, override
+from dataclasses import replace
+from functools import partial
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, override
 
 import httpx
+from websockets.asyncio.client import connect as websocket_connect
 
 from core.models.models import Model
+from core.providers._openai_constants import ResponsesWebSocketConnector
 from core.providers._opencode_catalog import catalog_model, opencode_api_base
 from core.providers._opencode_session import (
     OPENCODE_SESSION_HEADER,
@@ -21,6 +25,16 @@ from core.providers._responses_profile import (
     RESPONSES_REASONING_FIELDS,
     profile_responses_policy,
     take_reasoning_renderer,
+)
+from core.providers._responses_websocket import (
+    ResponsesConnectionKey,
+    ResponsesRequestDigest,
+    ResponsesStringDigests,
+    ResponsesTransports,
+    ResponsesWebSocket,
+    _ResponsesWebSocketTransportError,
+    opencode_go_request_digest,
+    responses_conversation_id,
 )
 from core.providers._responses_wire import (
     ResponsesStreamState,
@@ -55,6 +69,7 @@ from core.providers.token_getter import TokenGetter
 from core.providers.wire_profile import Protocol
 from core.providers.wire_profiles import WireBinding
 from core.utils.http_status import parse_retry_after
+from core.utils.retry import request_attempt_restarted
 
 if TYPE_CHECKING:
     from core.debug import ProviderDebugRecorder
@@ -69,6 +84,8 @@ __all__ = [
 ]
 
 OPENCODE_GO_RESPONSES_ENDPOINT = "/responses"
+_GO_CONVERSATION = "_go_conversation"
+_GO_GENERATION = "_go_generation"
 
 # OpenCode returns account/subscription exhaustion through the same HTTP 429
 # status as transient throttling. These stable error identifiers and phrases
@@ -95,10 +112,12 @@ def _raise_if_permanent_rate_limit(status_code: int, detail: str) -> None:
     normalized_detail = detail.casefold()
     if not any(marker in normalized_detail for marker in _PERMANENT_RATE_LIMIT_MARKERS):
         return
-    raise ProviderError(
+    exhausted = ProviderError(
         f"OpenCode Go subscription limit reached: {detail}",
         retryable=False,
     )
+    exhausted.status_code = status_code
+    raise exhausted
 
 
 # Observed gateway failures of one upstream behind Go, as (status, error.code,
@@ -108,20 +127,19 @@ def _raise_if_permanent_rate_limit(status_code: int, detail: str) -> None:
 # - 403, 2026-09-20 (Swarm): the upstream answered with invalid JSON.
 # - 400, 2026-10-16 (deepseek-v4.1-flash, thinking effort high): one upstream
 #   endpoint refused the thinking field the Model otherwise accepts.
-_RECOVERABLE_UPSTREAM_FAILURES = frozenset(
-    {
-        (
-            403,
-            "server_error",
-            "Upstream request failed: [server_error] Upstream response was not valid JSON",
-        ),
-        (
-            400,
-            None,
-            "Upstream request failed: [unsupported_request] "
-            "The thinking request field is not enabled for this endpoint.",
-        ),
-    }
+# Compare by equality: unrecognized JSON codes and messages can be lists or objects.
+_RECOVERABLE_UPSTREAM_FAILURES = (
+    (
+        403,
+        "server_error",
+        "Upstream request failed: [server_error] Upstream response was not valid JSON",
+    ),
+    (
+        400,
+        None,
+        "Upstream request failed: [unsupported_request] "
+        "The thinking request field is not enabled for this endpoint.",
+    ),
 )
 _RECOVERABLE_UPSTREAM_STATUSES = frozenset(
     status for status, _, _ in _RECOVERABLE_UPSTREAM_FAILURES
@@ -141,7 +159,7 @@ def _raise_if_go_gateway_error(
         return
     try:
         body = json.loads(detail.removeprefix(f"{status_code} "))
-    except json.JSONDecodeError:
+    except ValueError, RecursionError:
         return
     error = body.get("error") if isinstance(body, dict) else None
     if not isinstance(error, dict):
@@ -208,7 +226,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
     The wire profile (``resources/wire/opencode-go.json``) routes each Model to
     Chat Completions (the inherited codec), Anthropic Messages (an inner
     Messages adapter sharing this Adapter's client and wire profiles), native
-    Gemini (another shared-client adapter), or stateless Responses (``/responses``),
+    Gemini (another shared-client adapter), or Responses (``/responses``),
     and shapes its reasoning, parameters, media and replay. Every wire carries
     the ``x-opencode-session`` prompt-cache
     affinity header and the gateway's error classification, and resolves this
@@ -257,6 +275,9 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         *,
         connection_mode: str | None = None,
         http_transport: ProviderHTTPTransportScope | None = None,
+        responses_transports: ResponsesTransports | None = None,
+        responses_connection: ResponsesConnectionKey | None = None,
+        responses_websocket_connect: ResponsesWebSocketConnector | None = None,
     ) -> None:
         # ``connection_mode`` is accepted for parity with the unified
         # ``get_adapter`` call site but is not used by the OpenCode Go
@@ -274,6 +295,27 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
             http_transport=http_transport,
         )
         selected_auth_config = auth_config or config.connections[0].auth
+        # Only the Runtime's Session pool can carry a continuation across Runs.
+        # A custom gateway may support HTTP without Go's option inheritance.
+        self._responses_transports = responses_transports
+        self._responses_connection = responses_connection or (config.id, config.connections[0].id)
+        self._responses_string_digests = ResponsesStringDigests()
+        self._responses_socket = None
+        if responses_transports is not None and (
+            self.openai_compatible_base_url(gateway)
+            == self.openai_compatible_base_url(config.base_url)
+        ):
+            self._responses_socket = ResponsesWebSocket(
+                base_url=str(self._client.base_url),
+                endpoint_path=OPENCODE_GO_RESPONSES_ENDPOINT,
+                connect=responses_websocket_connect
+                or cast(ResponsesWebSocketConnector, websocket_connect),
+                debug_recorder=self._debug_recorder,
+                transports=responses_transports,
+                connection=self._responses_connection,
+                turn_state_for=lambda _conversation, _generation: None,
+                opencode_go=True,
+            )
         # The inner adapter shares the same recorder, client and wire profiles,
         # so the debug context and the Model's profile are the same whichever
         # wire handles the request.
@@ -315,9 +357,35 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
 
     @override
     async def aclose(self) -> None:
+        self._responses_string_digests.close()
         await self._messages.aclose()
         await self._gemini.aclose()
         await super().aclose()
+
+    @override
+    def request_context_kwargs(
+        self,
+        *,
+        agent_id: str,
+        session_id: str,
+        project_id: str | None = None,
+        prompt_cache_affinity_id: str | None = None,
+        session_generation_id: str | None = None,
+        request_kind: Literal["chat", "compaction", "utility"] = "chat",
+    ) -> dict[str, Any]:
+        context = super().request_context_kwargs(
+            agent_id=agent_id,
+            session_id=session_id,
+            project_id=project_id,
+            prompt_cache_affinity_id=prompt_cache_affinity_id,
+            session_generation_id=session_generation_id,
+            request_kind=request_kind,
+        )
+        if self._responses_socket and request_kind == "chat" and session_generation_id:
+            # Forks share cache routing, never a socket. These stay local.
+            context[_GO_CONVERSATION] = responses_conversation_id(agent_id, session_id)
+            context[_GO_GENERATION] = session_generation_id
+        return context
 
     @override
     def estimate_request_input_tokens(
@@ -361,6 +429,8 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         model_id: str,
         **kwargs: Any,
     ) -> dict[str, Any]:
+        kwargs.pop(_GO_CONVERSATION, None)
+        kwargs.pop(_GO_GENERATION, None)
         protocol = self._chat_protocol(model_id)
         if protocol == "gemini":
             return await self._gemini.send(messages, model_id=model_id, **kwargs)
@@ -394,6 +464,8 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         model_id: str,
         **kwargs: Any,
     ) -> AsyncIterator[dict[str, Any]]:
+        conversation = kwargs.pop(_GO_CONVERSATION, None)
+        generation = kwargs.pop(_GO_GENERATION, None)
         protocol = self._chat_protocol(model_id)
         if protocol == "gemini":
             return self._gemini.stream(messages, model_id=model_id, **kwargs)
@@ -410,9 +482,27 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
                     **self._request_kwargs_with_defaults(kwargs),
                 )
 
+            plan = self._request_plan(messages, model_id, build)
+            route = None
+            if (
+                conversation
+                and generation
+                and self._responses_transports is not None
+                and self._responses_transports.websocket_available(self._responses_connection)
+            ):
+                route = (conversation, model_id, generation)
+                plan = replace(
+                    plan,
+                    lazy_body=True,
+                    digest=partial(
+                        opencode_go_request_digest, string_digests=self._responses_string_digests
+                    ),
+                )
             return stream_learning_from_rejections(
-                lambda request: self._stream_responses(request, request_headers=request_headers),
-                self._request_plan(messages, model_id, build),
+                lambda request: self._stream_responses(
+                    request, request_headers=request_headers, route=route
+                ),
+                plan,
                 wire=self.wire,
                 model_id=model_id,
                 provider_label=self._config.id,
@@ -550,12 +640,38 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         request: PreparedRequest,
         *,
         request_headers: Mapping[str, str],
+        route: tuple[str, str, str] | None,
     ) -> AsyncGenerator[dict[str, Any]]:
+        if (
+            route is not None
+            and self._responses_socket is not None
+            and isinstance(request.digest, ResponsesRequestDigest)
+            and self._responses_transports is not None
+            and self._responses_transports.websocket_available(self._responses_connection)
+        ):
+            headers = await self._responses_attempt_headers(request, request_headers)
+            try:
+                async with aclosing(
+                    self._responses_socket.stream(
+                        request.payload,
+                        digest=request.digest,
+                        headers=headers,
+                        route=route,
+                        state=ResponsesStreamState(on_error_status=_raise_if_go_gateway_error),
+                    )
+                ) as deltas:
+                    async for delta in deltas:
+                        yield delta
+                return
+            except _ResponsesWebSocketTransportError as exc:
+                if exc.events_received or exc.delivery_uncertain:
+                    raise
+                request_attempt_restarted()
         response = await self._connect_responses_stream(
             request,
             request_headers=request_headers,
         )
-        state = ResponsesStreamState()
+        state = ResponsesStreamState(on_error_status=_raise_if_go_gateway_error)
         async with aclosing(stream_responses_sse(response, state)) as deltas:
             async for delta in deltas:
                 yield delta

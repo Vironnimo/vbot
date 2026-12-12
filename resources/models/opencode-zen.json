@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-09T15:57:18.655557+00:00",
+  "fetched_at": "2026-12-12T16:17:55.872186+00:00",
   "models": {
     "amazon-ergo-1.0": {
       "capabilities": {
@@ -1691,28 +1691,19 @@
         "source": "models.dev:opencode/deepseek-v4.1-flash-ultra-fast"
       }
     },
-    "flint-40b-free": {
+    "flint-v1.1-free": {
       "capabilities": {
         "input_modalities": [
           "text"
         ],
-        "json_mode": true,
+        "json_mode": false,
         "output_modalities": [
           "text"
         ],
         "reasoning": {
-          "control": "levels",
-          "levels": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ],
           "supported": true
         },
         "supported_parameters": [
-          "response_format",
           "temperature",
           "tools",
           "top_k",
@@ -1732,7 +1723,7 @@
       ],
       "context_window": 262144,
       "family": "flint-free",
-      "max_output_tokens": 65536,
+      "max_output_tokens": 262144,
       "metadata": {
         "opencode_zen": {
           "catalog_protocol": "chat_completions",
@@ -1749,18 +1740,17 @@
             "temperature": true,
             "top_k": true,
             "top_p": true
-          },
-          "structured_output": true
+          }
         }
       },
-      "name": "Flint 40B Free",
+      "name": "Flint 1.1 Free",
       "pricing": {
         "rates": {
           "cache_read": 0.0,
           "input": 0.0,
           "output": 0.0
         },
-        "source": "models.dev:opencode/flint-40b-free"
+        "source": "models.dev:opencode/flint-v1.1-free"
       }
     },
     "gemini-3.5-flash": {
@@ -2885,6 +2875,40 @@
       },
       "name": "Nano Banana 2.1"
     },
+    "gemini-nano-banana-3": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "image"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "image_generation"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 131072,
+      "max_output_tokens": 65536,
+      "metadata": {
+        "opencode_zen": {
+          "image_sdk": "@ai-sdk/google"
+        }
+      },
+      "name": "Nano Banana 3"
+    },
     "glm-5.3": {
       "capabilities": {
         "input_modalities": [
@@ -3107,82 +3131,6 @@
           "output": 8.5
         },
         "source": "models.dev:opencode/gpt-5"
-      }
-    },
-    "gpt-5-nano": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "image"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high"
-          ],
-          "supported": true
-        },
-        "supported_parameters": [
-          "response_format",
-          "tools"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "connections": [
-        "api-key",
-        "account"
-      ],
-      "context_window": 400000,
-      "family": "gpt-nano",
-      "max_output_tokens": 128000,
-      "metadata": {
-        "opencode_zen": {
-          "catalog_protocol": "responses",
-          "max_input_tokens": 272000,
-          "npm": "@ai-sdk/openai",
-          "reported_modalities": {
-            "input_modalities": [
-              "text",
-              "image/jpeg",
-              "image/png",
-              "image/gif",
-              "image/webp"
-            ],
-            "output_modalities": [
-              "text"
-            ]
-          },
-          "sampling": {
-            "temperature": false,
-            "top_k": false,
-            "top_p": false
-          },
-          "structured_output": true
-        }
-      },
-      "name": "GPT-5 Nano",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.005,
-          "input": 0.05,
-          "output": 0.4
-        },
-        "source": "models.dev:opencode/gpt-5-nano"
       }
     },
     "gpt-5.1": {
@@ -4869,6 +4817,103 @@
           ]
         },
         "source": "models.dev:opencode/gpt-6.2-sol"
+      }
+    },
+    "gpt-6.3-astra": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "response_format",
+          "tools"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key",
+        "account"
+      ],
+      "context_window": 1050000,
+      "family": "gpt-astra",
+      "max_output_tokens": 128000,
+      "metadata": {
+        "opencode_zen": {
+          "catalog_protocol": "responses",
+          "max_input_tokens": 922000,
+          "npm": "@ai-sdk/openai",
+          "reported_modalities": {
+            "input_modalities": [
+              "text",
+              "image/jpeg",
+              "image/png",
+              "image/gif",
+              "image/webp",
+              "application/pdf",
+              "audio/wav",
+              "audio/mpeg",
+              "audio/mp4",
+              "audio/webm",
+              "audio/ogg",
+              "audio/pcm"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "sampling": {
+            "temperature": false,
+            "top_k": false,
+            "top_p": false
+          },
+          "structured_output": true
+        }
+      },
+      "name": "GPT-6.3 Astra",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.4,
+          "cache_write": 10.0,
+          "input": 8.0,
+          "output": 40.0,
+          "tiers": [
+            {
+              "cache_read": 0.8,
+              "cache_write": 20.0,
+              "input": 16.0,
+              "output": 60.0,
+              "tier": {
+                "size": 272000,
+                "type": "context"
+              }
+            }
+          ]
+        },
+        "source": "models.dev:opencode/gpt-6.3-astra"
       }
     },
     "gpt-image-2.5-sunburst": {
@@ -6926,72 +6971,6 @@
           "output": 0.382
         },
         "source": "models.dev:opencode/qwen3.8-omni-flash"
-      }
-    },
-    "seaglass-alpha-free": {
-      "capabilities": {
-        "input_modalities": [
-          "text"
-        ],
-        "json_mode": false,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ],
-          "supported": true
-        },
-        "supported_parameters": [
-          "temperature",
-          "tools"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output"
-        ],
-        "tools": true,
-        "vision": false
-      },
-      "connections": [
-        "api-key",
-        "account"
-      ],
-      "context_window": 1048576,
-      "max_output_tokens": 131072,
-      "metadata": {
-        "opencode_zen": {
-          "catalog_protocol": "chat_completions",
-          "interleaved_field": "reasoning_content",
-          "reported_modalities": {
-            "input_modalities": [
-              "text"
-            ],
-            "output_modalities": [
-              "text"
-            ]
-          },
-          "sampling": {
-            "temperature": true
-          }
-        }
-      },
-      "name": "Seaglass Alpha Free",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.0,
-          "input": 0.0,
-          "output": 0.0
-        },
-        "source": "models.dev:opencode/seaglass-alpha-free"
       }
     },
     "subq-savant-1.4-free": {

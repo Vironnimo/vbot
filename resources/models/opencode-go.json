@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-09T15:57:18.655029+00:00",
+  "fetched_at": "2026-12-12T16:17:55.861679+00:00",
   "models": {
     "beam-contributor": {
       "capabilities": {
@@ -2521,15 +2521,27 @@
           "text",
           "image"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
         "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
           "supported": true
         },
         "supported_parameters": [
-          "tools"
+          "response_format",
+          "temperature",
+          "tools",
+          "top_k",
+          "top_p"
         ],
         "supported_voices": [],
         "task_types": [
@@ -2566,7 +2578,13 @@
             "output_modalities": [
               "text"
             ]
-          }
+          },
+          "sampling": {
+            "temperature": true,
+            "top_k": true,
+            "top_p": true
+          },
+          "structured_output": true
         }
       },
       "name": "Step 5",

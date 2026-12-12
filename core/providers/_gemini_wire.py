@@ -7,7 +7,7 @@ import json
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
-from core.providers._opencode_usage import opencode_usage
+from core.providers._opencode_usage import apply_opencode_tokens, opencode_usage
 from core.providers.adapter import (
     TERMINAL_OUTCOME_CONTENT_FILTERED,
     TERMINAL_OUTCOME_ERROR,
@@ -327,7 +327,7 @@ class GeminiStreamDecoder:
         self._sent_parts = 0
         self._last_plain_thought: bool | None = None
         self._text_suffix: list[str] = []
-        self._cache_read_tokens = 0
+        self._input_counts: dict[str, int] = {}
         self._output_counts: dict[str, int] = {}
 
     def normalize(self, chunk: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -422,7 +422,6 @@ class GeminiStreamDecoder:
             )
         usage = self._stream_usage(chunk.get("usageMetadata"))
         if usage is not None:
-            self._cache_read_tokens = usage.get("cache_read_tokens", self._cache_read_tokens)
             deltas.append({"type": "usage", **usage})
         return deltas
 
@@ -450,15 +449,24 @@ class GeminiStreamDecoder:
         # Candidate and thought counts are cumulative but can arrive in separate
         # chunks. Recompute their sum from the latest measurement of each.
         if isinstance(raw, Mapping):
+            for field in ("promptTokenCount", "cachedContentTokenCount"):
+                if (count := request_token_count(raw.get(field))) is not None:
+                    self._input_counts[field] = count
             counts = {
                 field: count
                 for field in ("candidatesTokenCount", "thoughtsTokenCount")
                 if (count := request_token_count(raw.get(field))) is not None
             }
-            if counts:
-                self._output_counts.update(counts)
+            self._output_counts.update(counts)
+            if "opencode" in raw:
+                # Console may send its billing breakdown in a final chunk
+                # without repeating Gemini's native measurements.
+                raw = {**raw, **self._input_counts, **self._output_counts}
+            elif counts:
                 raw = {**raw, **self._output_counts}
-        return _normalize_gemini_usage(raw, prior_cache_read=self._cache_read_tokens)
+        return _normalize_gemini_usage(
+            raw, prior_cache_read=self._input_counts.get("cachedContentTokenCount", 0)
+        )
 
     def pending_replay(self) -> dict[str, Any] | None:
         """Return the replay snapshot delta when parts arrived since the last one, else ``None``."""
@@ -476,25 +484,41 @@ class GeminiStreamDecoder:
 def _normalize_gemini_usage(raw: Any, *, prior_cache_read: int = 0) -> dict[str, Any] | None:
     if not isinstance(raw, Mapping):
         return None
-    input_tokens = _nonnegative_int(raw.get("promptTokenCount"))
-    visible_output = _nonnegative_int(raw.get("candidatesTokenCount"))
-    reasoning_tokens = _nonnegative_int(raw.get("thoughtsTokenCount"))
+    input_tokens = request_token_count(raw.get("promptTokenCount"))
+    visible_output = request_token_count(raw.get("candidatesTokenCount"))
+    reasoning_tokens = request_token_count(raw.get("thoughtsTokenCount"))
     cache_read = request_token_count(raw.get("cachedContentTokenCount"))
     usage = opencode_usage(raw)
     if input_tokens is not None:
         usage["input_tokens"] = input_tokens
-    # Thoughts count separately from candidates, and Gemini omits a zero
-    # candidate count (a turn that only thought), so either makes the output.
-    if visible_output is not None or reasoning_tokens is not None:
-        usage["output_tokens"] = (visible_output or 0) + (reasoning_tokens or 0)
-    if reasoning_tokens is not None:
-        usage["reasoning_tokens"] = reasoning_tokens
     if cache_read is not None:
         usage["cache_read_tokens"] = cache_read
-    elif "cachedContentTokenCount" not in raw and request_token_count(input_tokens) is not None:
+    apply_opencode_tokens(usage, raw)
+    if visible_output is not None or reasoning_tokens is not None:
+        # Gemini counts candidates and thoughts separately, while Console
+        # includes reasoning in output. Trust a missing component only when
+        # the other one agrees exactly with the complete billed breakdown.
+        billed_output = usage.get("output_tokens")
+        billed_reasoning = usage.pop("reasoning_tokens", None)
+        if billed_output is not None and billed_reasoning is not None:
+            billed_visible = billed_output - billed_reasoning
+            # A corrupt aggregate must not hide a valid billed total or
+            # override a separately measured native reasoning count.
+            if reasoning_tokens == billed_reasoning and (
+                visible_output is None
+                or request_token_count(visible_output + billed_reasoning) is None
+            ):
+                visible_output = billed_visible
+            elif reasoning_tokens is None and visible_output == billed_visible:
+                reasoning_tokens = billed_reasoning
+        # Gemini can omit zero candidates on a turn that only thought.
+        usage["output_tokens"] = (visible_output or 0) + (reasoning_tokens or 0)
+        if reasoning_tokens is not None:
+            usage["reasoning_tokens"] = reasoning_tokens
+    if "cachedContentTokenCount" not in raw and input_tokens is not None:
         # A prompt with no cache count implies a miss unless this same
         # physical request already reported the cached share in an earlier chunk.
-        usage["cache_read_tokens"] = prior_cache_read
+        usage.setdefault("cache_read_tokens", prior_cache_read)
     return normalize_request_usage(usage) or None
 
 
@@ -623,7 +647,3 @@ def _move_integer(
 
 def _content_text(value: Any) -> str:
     return value if isinstance(value, str) else "" if value is None else str(value)
-
-
-def _nonnegative_int(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None

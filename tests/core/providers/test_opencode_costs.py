@@ -20,10 +20,29 @@ async def test_completed_and_streamed_requests_keep_go_allowance_separate(wire: 
     model, url = WIRES[wire]
     adapter = go_adapter()
     complete = success_response(wire, streaming=False).json()
-    usage = complete.setdefault("usageMetadata" if wire == "gemini" else "usage", {})
-    usage.update(
-        {"cost": 0, "opencode": {"billing_source": "go", "list_cost": 0.02, "allowance": 0.006}}
-    )
+    # Console's Chat example reports the uncached prompt as prompt_tokens.
+    # Responses and Gemini already include cached tokens in their totals.
+    native = {
+        "chat": {"prompt_tokens": 1200, "completion_tokens": 300},
+        "messages": {"input_tokens": 1200, "cache_read_input_tokens": 8000, "output_tokens": 300},
+        "responses": {"input_tokens": 9500},
+        "gemini": {
+            "promptTokenCount": 9500,
+            "candidatesTokenCount": 180,
+            "thoughtsTokenCount": 120,
+        },
+    }[wire]
+    billed = {
+        "input": 1200,
+        "output": 300,
+        "reasoning": 120,
+        "cache_read": 8000,
+        "cache_write_5m": 200,
+        "cache_write_1h": 100,
+    }
+    extension = {"billing_source": "go", "list_cost": 0.02, "allowance": 0.006, "tokens": billed}
+    usage = {**native, "cost": 0, "opencode": extension}
+    complete["usageMetadata" if wire == "gemini" else "usage"] = usage
     if wire == "messages":
         event = {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": usage}
         stream = (
@@ -35,7 +54,19 @@ async def test_completed_and_streamed_requests_keep_go_allowance_separate(wire: 
     elif wire == "chat":
         stream = f"data: {json.dumps({'choices': [], 'usage': usage})}\n\ndata: [DONE]\n\n"
     else:
-        stream = f"data: {json.dumps(complete)}\n\n"
+        # A final billing-only chunk must respect earlier native measurements.
+        first = {"usageMetadata": native}
+        last = {
+            **complete,
+            "usageMetadata": {
+                "cost": 0,
+                "opencode": {
+                    **extension,
+                    "tokens": {**billed, "output": 0, "reasoning": 0},
+                },
+            },
+        }
+        stream = f"data: {json.dumps(first)}\n\ndata: {json.dumps(last)}\n\n"
     with respx.mock:
         respx.post(url).respond(200, json=complete)
         result = adapter.normalize_response(
@@ -52,6 +83,11 @@ async def test_completed_and_streamed_requests_keep_go_allowance_separate(wire: 
     ]
     for observed in observations:
         assert observed and observed["reported_cost_usd"] == 0
+        assert observed["input_tokens"] == 9500
+        assert observed["cache_read_tokens"] == 8000
+        assert observed["cache_write_tokens"] == 300
+        assert observed["output_tokens"] == 300
+        assert observed["reasoning_tokens"] == 120
         assert observed["cost"] == {
             "amount_usd": 0,
             "source": "provider",
@@ -59,6 +95,159 @@ async def test_completed_and_streamed_requests_keep_go_allowance_separate(wire: 
             "list_cost_usd": 0.02,
             "allowance_usd": 0.006,
         }
+
+
+@pytest.mark.parametrize(
+    ("native", "billed", "expected"),
+    [
+        pytest.param(
+            {
+                "prompt_tokens": 12,
+                "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                "completion_tokens": 2,
+                "completion_tokens_details": {"reasoning_tokens": 0},
+            },
+            {
+                "input": 12,
+                "output": 8,
+                "reasoning": 4,
+                "cache_read": 7,
+                "cache_write_5m": 2,
+                "cache_write_1h": 1,
+            },
+            {
+                "input_tokens": 12,
+                "output_tokens": 2,
+                "reasoning_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+            },
+            id="native-even-zero-wins",
+        ),
+        pytest.param(
+            {"prompt_tokens": 15, "completion_tokens": 10},
+            {
+                "input": 3,
+                "output": 8,
+                "reasoning": 4,
+                "cache_read": 7,
+                "cache_write_5m": 0,
+                "cache_write_1h": 0,
+            },
+            {"input_tokens": 15, "output_tokens": 10},
+            id="different-billing-totals-cannot-establish-native-subsets",
+        ),
+        pytest.param(
+            {},
+            {"input": 12, "output": 3, "reasoning": 4, "cache_read": 0, "cache_write_5m": 2},
+            {"output_tokens": 3, "cache_read_tokens": 0},
+            id="missing-write-lifetime-is-unknown",
+        ),
+        pytest.param(
+            {},
+            {
+                "input": 12,
+                "output": False,
+                "reasoning": -1,
+                "cache_read": 1,
+                "cache_write_5m": 1_000_000_000,
+                "cache_write_1h": 1,
+            },
+            {"cache_read_tokens": 1},
+            id="guard-invalid-counters-and-oversized-sums",
+        ),
+    ],
+)
+def test_console_billed_tokens_supplement_only_compatible_measurements(
+    native: dict[str, Any],
+    billed: dict[str, Any],
+    expected: dict[str, int],
+) -> None:
+    complete = success_response("chat", streaming=False).json()
+    complete["usage"] = {**native, "opencode": {"tokens": billed}}
+    result = go_adapter().normalize_response(complete, model_id=WIRES["chat"][0])
+    assert result.get("usage") == expected
+
+
+@pytest.mark.parametrize(
+    "billed",
+    [
+        {"input": 100, "cache_read": 95, "cache_write_5m": 10},
+        {"input": 6, "cache_read": 95},
+        {"cache_read": 95, "cache_write_5m": 6},
+        {"cache_read": 95, "cache_write_1h": 6},
+    ],
+)
+def test_responses_rejects_partial_billing_that_already_exceeds_total_input(
+    billed: dict[str, int],
+) -> None:
+    complete = success_response("responses", streaming=False).json()
+    complete["usage"] = {"input_tokens": 100, "opencode": {"tokens": billed}}
+    result = go_adapter().normalize_response(complete, model_id=WIRES["responses"][0])
+    assert result.get("usage") == {"input_tokens": 100}
+
+
+@pytest.mark.parametrize(
+    ("wire", "native"),
+    [
+        ("messages", {"input_tokens": 10, "cache_read_input_tokens": 1_000_000_001}),
+        ("messages", {"input_tokens": 999_999_999, "cache_read_input_tokens": 50}),
+        ("gemini", {"promptTokenCount": 1_000_000_001}),
+    ],
+)
+def test_oversized_native_measurements_do_not_block_valid_console_input(
+    wire: str,
+    native: dict[str, int],
+) -> None:
+    complete = success_response(wire, streaming=False).json()
+    billed = {"input": 10, "cache_read": 50, "cache_write_5m": 0, "cache_write_1h": 0}
+    complete["usageMetadata" if wire == "gemini" else "usage"] = {
+        **native,
+        "opencode": {"tokens": billed},
+    }
+    result = go_adapter().normalize_response(complete, model_id=WIRES[wire][0])
+    assert result.get("usage") == {
+        "input_tokens": 60,
+        "cache_read_tokens": 50,
+        "cache_write_tokens": 0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("native", "expected"),
+    [
+        ({"candidatesTokenCount": 180}, {"output_tokens": 300, "reasoning_tokens": 120}),
+        ({"thoughtsTokenCount": 120}, {"output_tokens": 300, "reasoning_tokens": 120}),
+        ({"candidatesTokenCount": 300}, {"output_tokens": 300}),
+        ({"thoughtsTokenCount": 0}, {"output_tokens": 0, "reasoning_tokens": 0}),
+        (
+            {"candidatesTokenCount": 1_000_000_001, "thoughtsTokenCount": 120},
+            {"output_tokens": 300, "reasoning_tokens": 120},
+        ),
+        (
+            {"candidatesTokenCount": 999_999_999, "thoughtsTokenCount": 120},
+            {"output_tokens": 300, "reasoning_tokens": 120},
+        ),
+        (
+            {"candidatesTokenCount": 999_999_999, "thoughtsTokenCount": 2},
+            {"reasoning_tokens": 2},
+        ),
+        (
+            {"candidatesTokenCount": 0, "thoughtsTokenCount": 120},
+            {"output_tokens": 120, "reasoning_tokens": 120},
+        ),
+    ],
+)
+def test_gemini_fills_only_missing_output_components_that_match_console(
+    native: dict[str, int], expected: dict[str, int]
+) -> None:
+    complete = success_response("gemini", streaming=False).json()
+    complete["usageMetadata"] = {
+        **native,
+        "opencode": {"tokens": {"output": 300, "reasoning": 120}},
+    }
+    result = go_adapter().normalize_response(complete, model_id=WIRES["gemini"][0])
+    assert result.get("usage") == expected
 
 
 @pytest.mark.asyncio
