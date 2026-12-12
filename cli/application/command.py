@@ -97,6 +97,15 @@ def _add_access_parsers(commands) -> None:
         ),
     )
     add_access_arguments(setter)
+    setter.add_argument(
+        "--generate-certificate",
+        action="store_true",
+        help=(
+            "authenticated: create a self-signed certificate for the --public-url host "
+            "(e.g. https://192.168.1.25:22332). Reuses a matching generated certificate "
+            "while it is current and valid"
+        ),
+    )
 
 
 # Commands that manage an installed application, and what a development checkout,
@@ -601,6 +610,8 @@ def _dispatch_installed(
 
 def _access_command(args: argparse.Namespace, install: Installation) -> int:
     from cli.application.install import access_from_arguments
+    from cli.application.state import load_installation
+    from cli.application.state import operations as saved_operations
     from core.access.config import (
         AccessConfigError,
         check_bind_host,
@@ -624,22 +635,33 @@ def _access_command(args: argparse.Namespace, install: Installation) -> int:
     refusal = run_refusal("application access set", "change the access mode yourself in a terminal")
     if refusal is not None:
         raise ApplicationError(refusal)
-    selected = access_from_arguments(args.mode, args)
-    keeps_transport = selected.mode == current.mode and selected.direct_tls == current.direct_tls
-    host = args.bind_host or (
-        install.server_host if keeps_transport and install.server_host else default_host(selected)
-    )
-    try:
-        check_bind_host(selected, host)
-        if selected.tls_cert is not None and selected.tls_key is not None:
-            load_tls_context(selected.tls_cert, selected.tls_key)
-    except AccessConfigError as exc:
-        raise ApplicationError(str(exc)) from exc
-    from cli.application.state import operations as saved_operations
-
     with exclusive(install.root, "dispatch"), exclusive(install.root):
+        # A concurrent access command may have just recorded a new certificate.
+        install = load_installation(install.root)
+        current = install.access
+        assert current is not None
         if any(not item.terminal for item in saved_operations(install)):
             raise ApplicationError("Wait for the pending update before changing the access mode")
+        if args.generate_certificate:
+            from cli.application.certificate import generated_access
+
+            selected = generated_access(install.root, current, args)
+        else:
+            selected = access_from_arguments(args.mode, args)
+        keeps_transport = (
+            selected.mode == current.mode and selected.direct_tls == current.direct_tls
+        )
+        host = args.bind_host or (
+            install.server_host
+            if keeps_transport and install.server_host
+            else default_host(selected)
+        )
+        try:
+            check_bind_host(selected, host)
+            if selected.tls_cert is not None and selected.tls_key is not None:
+                load_tls_context(selected.tls_cert, selected.tls_key)
+        except AccessConfigError as exc:
+            raise ApplicationError(str(exc)) from exc
         changed = dataclasses.replace(install, server_host=host, server_access=selected)
         changed.save()
         logging.getLogger("vbot.application.integration").info(

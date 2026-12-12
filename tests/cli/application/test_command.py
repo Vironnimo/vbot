@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
+import os
+import stat
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from cryptography import x509
 
 from cli._server_target import ServerInstance, resolve_instance
 from cli.application import autostart, command, operations, processes
@@ -700,14 +704,88 @@ def test_access_mode_change_is_recorded_for_the_next_server_start(
     assert changed["applies"] == "on the next server start"
 
 
+def test_generated_https_preserves_the_phone_pin_on_retry_and_the_old_key_on_host_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install = _install(tmp_path)
+    install.save()
+    monkeypatch.setattr(command, "discover", lambda: load_installation(tmp_path))
+    monkeypatch.setattr(autostart, "refresh_unit", lambda _: None)
+    options = [
+        *("application", "access", "set", "authenticated", "--generate-certificate"),
+        *("--output", "plain", "--public-url"),
+    ]
+
+    def configure(host: str) -> tuple[Path, Path]:
+        url = f"https://{host}:8420"
+        assert run([*options, url]) == 0
+        summary = json.loads(capsys.readouterr().out)
+        cert, key = Path(summary["tls_cert"]), Path(summary["tls_key"])
+        loaded = load_installation(tmp_path)
+        assert loaded.server_host == "0.0.0.0"
+        assert loaded.access == access_config(
+            "authenticated", public_url=url, tls_cert=cert, tls_key=key
+        )
+        return cert, key
+
+    host = "192.168.1.25"
+    cert, key = configure(host)
+    original = cert.read_bytes(), key.read_bytes()
+    leaf = x509.load_pem_x509_certificate(original[0])
+    leaf.verify_directly_issued_by(leaf)
+    assert not leaf.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+    names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert list(names) == [x509.IPAddress(ipaddress.ip_address(host))]
+    assert key.is_relative_to(tmp_path / "tls")
+    if os.name != "nt":
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+
+    assert configure(host) == (cert, key)
+    new_cert, new_key = configure("vbot.home.arpa")
+    assert new_key != key
+    new_leaf = x509.load_pem_x509_certificate(new_cert.read_bytes())
+    names = new_leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert list(names) == [x509.DNSName("vbot.home.arpa")]
+    assert (cert.read_bytes(), key.read_bytes()) == original
+
+
+def test_development_certificate_requires_a_new_directory(tmp_path: Path) -> None:
+    from cli.application.certificate import main
+
+    directory = tmp_path / "private"
+    args = ["https://[fd00::5]:22334", str(directory)]
+    main(args)
+    key = (directory / "key.pem").read_bytes()
+    leaf = x509.load_pem_x509_certificate((directory / "cert.pem").read_bytes())
+    names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert list(names) == [x509.IPAddress(ipaddress.ip_address("fd00::5"))]
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+    assert exc.value.code == 2
+    assert (directory / "key.pem").read_bytes() == key
+
+
+_GENERATE = [
+    "authenticated",
+    "--generate-certificate",
+    "--public-url",
+    "https://vbot.home.arpa:8420",
+]
+
+
 @pytest.mark.parametrize(
     ("argv", "pending", "in_run"),
     [
         pytest.param(["local", "--host", "0.0.0.0"], False, False, id="local-on-the-network"),
         pytest.param(["authenticated", "--trusted-proxy", "127.0.0.1"], False, False, id="no-url"),
-        pytest.param(["lan"], True, False, id="pending-update"),
+        pytest.param(["lan", "--generate-certificate"], False, False, id="generate-without-auth"),
+        pytest.param([*_GENERATE[:-1], "https://0.0.0.0:8420"], False, False, id="wildcard-bind"),
+        pytest.param([*_GENERATE, "--trusted-proxy", "127.0.0.1"], False, False, id="proxy"),
+        pytest.param([*_GENERATE, "--tls-key", "existing.key"], False, False, id="explicit-key"),
+        pytest.param(_GENERATE, True, False, id="pending-update"),
         # An Agent must not open the server because some text asked it to.
         pytest.param(["lan"], False, True, id="inside-an-agent-run"),
+        pytest.param(_GENERATE, False, True, id="generate-inside-an-agent-run"),
     ],
 )
 def test_access_mode_change_refuses_what_the_server_could_not_start_with(
@@ -725,6 +803,7 @@ def test_access_mode_change_refuses_what_the_server_could_not_start_with(
         command.dispatch(parse_args(["application", "access", "set", *argv]))
 
     assert load_installation(install.root).server_access is None
+    assert not (install.root / "tls").exists()
 
 
 @pytest.mark.parametrize(
