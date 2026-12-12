@@ -213,36 +213,52 @@ describe('App selection', () => {
     await saving;
     expect(reorderProjects).toHaveBeenLastCalledWith(['beta', 'alpha'], 3);
 
-    await expect(selection.saveProjectOrder(['alpha', 'beta'])).rejects.toThrow(
-      'order changed',
-    );
+    stored = { ids: ['beta', 'alpha', 'gamma'], revision: 5 };
+    const refused = selection.saveProjectOrder(['alpha', 'beta']);
+    const dependent = selection.saveProjectOrder(['beta', 'alpha']);
+    await Promise.all([
+      expect(refused).rejects.toThrow('order changed'),
+      expect(dependent).rejects.toThrow('order changed'),
+    ]);
+    expect(reorderProjects).toHaveBeenCalledTimes(2);
     expect(reorderProjects).toHaveBeenLastCalledWith(['alpha', 'beta'], 4);
-    await vi.waitFor(() => expect(projectIds()).toEqual(['beta', 'alpha']));
+    expect(projectIds()).toEqual(stored.ids);
   });
 
-  it('applies catalog changes received while saving the Project order', async () => {
+  it('serializes Project moves across Chat areas before applying catalog changes', async () => {
     const alpha = { project_id: 'alpha' };
     const beta = { project_id: 'beta' };
-    const original = { projects: [alpha, beta], order_revision: 3 };
+    const gamma = { project_id: 'gamma' };
+    const original = { projects: [alpha, beta, gamma], order_revision: 3 };
     const ordered = {
-      projects: [beta, { ...alpha, display_name: 'Updated' }],
-      order_revision: 4,
+      projects: [gamma, beta, { ...alpha, display_name: 'Updated' }],
+      order_revision: 5,
     };
-    const write = deferred();
+    const first = deferred();
+    const second = deferred();
     let server = original;
     listProjects.mockImplementation(async () => server);
-    reorderProjects.mockReturnValueOnce(write.promise);
+    reorderProjects
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
     await selection.loadProjects();
 
-    const saving = selection.saveProjectOrder(['beta', 'alpha']);
+    const move = selection.saveProjectOrder(['beta', 'alpha', 'gamma']);
+    const next = selection.saveProjectOrder(['gamma', 'beta', 'alpha']);
     await selection.loadProjects();
-    expect(selection.projects.map((row) => row.project_id)).toEqual([
-      'beta',
-      'alpha',
-    ]);
+    expect(selection.projects).toEqual([gamma, beta, alpha]);
+    expect(reorderProjects).toHaveBeenCalledTimes(1);
+    first.resolve({ order_revision: 4 });
+    await move;
+    expect(reorderProjects).toHaveBeenLastCalledWith(
+      ['gamma', 'beta', 'alpha'],
+      4,
+    );
+    expect(listProjects).toHaveBeenCalledTimes(1);
+    expect(selection.projects).toEqual([gamma, beta, alpha]);
     server = ordered;
-    write.resolve({ order_revision: 4 });
-    await saving;
+    second.resolve({ order_revision: 5 });
+    await next;
     expect(selection.projects).toEqual(ordered.projects);
   });
 });
