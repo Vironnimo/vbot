@@ -213,9 +213,31 @@ describe('server Timeline projection', () => {
     expect(partOf(compact, 'step-75')).not.toBe(partOf(compact, 'step-74'));
     expect(compact.flatMap((part) => part.items)).toEqual(children);
     expect(compact.every((part) => part.runItems === children)).toBe(true);
-    // Normal Work details show every row, so plain position buckets suffice.
+    // Independent rows use plain position buckets in normal mode.
     const normal = timelineRowsForViewport([run]);
     expect(partOf(normal, 'step-30')).not.toBe(partOf(normal, 'step-29'));
+
+    // A program near the boundary owns one disclosure for all its calls.
+    const withProgram = [...children];
+    withProgram[29] = toolItem({
+      id: 'program',
+      name: 'code_mode',
+      position: 29,
+    });
+    withProgram[30] = toolItem({
+      id: 'nested',
+      parentToolCallId: 'program',
+      programmatic: true,
+      position: 30,
+    });
+    for (const mode of ['normal', 'compact']) {
+      const parts = timelineRowsForViewport(
+        [assistantRun('one', withProgram)],
+        mode,
+      );
+      expect(partOf(parts, 'program')).toBe(partOf(parts, 'nested'));
+      expect(parts.flatMap((part) => part.items)).toEqual(withProgram);
+    }
   });
 
   it('replaces only the selected Run in place and keeps unrelated rows unchanged', () => {

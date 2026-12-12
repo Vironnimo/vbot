@@ -342,6 +342,22 @@
       : t('chat.working.thoughtCount', { count });
   }
 
+  function toolCallCountLabel(count) {
+    return count === 1
+      ? t('chat.working.toolCallOne')
+      : t('chat.working.toolCallCount', { count });
+  }
+
+  function codeCallsLabel(calls) {
+    const count = toolCallCountLabel(calls.length);
+    const failed = calls.filter(
+      (call) => toolRowStatus(call) === 'failed',
+    ).length;
+    return failed
+      ? `${count} · ${t('chat.working.failedCount', { count: failed })}`
+      : count;
+  }
+
   function summarizeWorkingGroup(group) {
     const active = workingGroupIsActive(group);
     const ticking =
@@ -390,7 +406,8 @@
     </div>
   {/if}
   <div class="msg-content assistant-run-content">
-    {#snippet runChild(child)}
+    {#snippet runChild(row)}
+      {@const child = row.child}
       {#if child.type === 'tool_call' && child.parentToolCallId && !child.proxied}
         <div
           class="programmatic-tool"
@@ -398,10 +415,57 @@
           aria-label={t('chat.toolCalledFromCode')}
           data-parent-tool-call-id={child.parentToolCallId}
         >
-          {@render runChildContent(child)}
+          {@render runChildContent(child, row.calls)}
         </div>
       {:else}
-        {@render runChildContent(child)}
+        {@render runChildContent(child, row.calls)}
+      {/if}
+      {#if child.type === 'tool_call'}
+        {@render approvalCards(child)}
+        {@render toolOutput(child)}
+        <!-- Approval requests and user-facing output stay outside the program. -->
+        {#if pendingApprovals.length}
+          {#each row.calls as call (call.id)}
+            {@render approvalCards(call)}
+          {/each}
+        {/if}
+        {#each row.outputs as call (call.id)}
+          {@render toolOutput(call)}
+        {/each}
+      {/if}
+    {/snippet}
+    {#snippet toolOutput(child)}
+      {#if isTextToSpeechTool(child)}
+        {@const speechArtifact = speechArtifactFromTool(child)}
+        {@const playback = ['running', 'success'].includes(child.status)
+          ? child.speechPlayback
+          : ''}
+        {#if speechArtifact || playback}
+          <!-- App owns speech across navigation. The autoplay claim is a
+               fallback for this renderer without an App speech context. -->
+          <AudioPlayer
+            class="speech-audio-player"
+            speechKey={`${item.runId ?? item.id}:${child.toolCallId ?? child.id}`}
+            src={speechArtifact?.url ?? ''}
+            {playback}
+            cancelled={item.status === 'cancelled'}
+            autoplay={!viewState.readOnly &&
+              speechArtifact?.autoplay !== false &&
+              item.source === 'live' &&
+              item.status !== 'cancelled' &&
+              viewState.claimAutoplay(
+                `${item.runId ?? item.id}:${child.toolCallId ?? child.id}`,
+              )}
+          />
+        {/if}
+      {/if}
+      {@const shownWidget = showWidgetFromTool(child)}
+      {#if shownWidget}
+        <ChatWidget widget={shownWidget} />
+      {/if}
+      {@const shownPortal = portalFromTool(child)}
+      {#if shownPortal}
+        <ChatPortal portal={shownPortal} />
       {/if}
     {/snippet}
     {#snippet approvalCards(child)}
@@ -432,7 +496,7 @@
         {/if}
       {/if}
     {/snippet}
-    {#snippet runChildContent(child)}
+    {#snippet runChildContent(child, calls = [])}
       {#if child.type === 'history_gap'}
         <!-- The timeline's scroll controller loads the omitted steps once
              this marker comes near the visible area. -->
@@ -589,7 +653,6 @@
               loadRaw={rawCallLoader(child)}
             />
           </details>
-          {@render approvalCards(child)}
         {:else if isSubAgentSendTool(child)}
           {@const sendStatus = toolStatus(child)}
           {@const sendTimeLabel = toolStatusLabel(child, nowMs)}
@@ -684,6 +747,7 @@
           })}
           {@const preparing = isToolPreparing(child)}
           {@const rowPresentation = toolRowPresentation(child)}
+          {@const callsLabel = calls.length ? codeCallsLabel(calls) : ''}
           {@const commandRowState = backgroundCommandRowState(
             child,
             backgroundCommandStatuses,
@@ -728,6 +792,9 @@
                 />
               {/if}
               {@render toolFacts(rowPresentation.facts)}
+              {#if callsLabel}
+                <span class="te-fact te-code-calls">{callsLabel}</span>
+              {/if}
               <ToolSecretsUsed uses={rowPresentation.secretsUsed} />
               <ToolRowStatus
                 status={rowDotStatus}
@@ -808,7 +875,11 @@
                   </svg>
                 </Button>
               {/if}
-              <ToolMedia items={toolRowMedia(child)} />
+              <ToolMedia
+                items={calls.length
+                  ? workingGroupMedia([child, ...calls])
+                  : toolRowMedia(child)}
+              />
             </summary>
             <ToolDetails
               tool={child}
@@ -820,41 +891,15 @@
               live={toolStatus(child) === 'running'}
               viewKey={toolDisclosureKey(child)}
               loadRaw={rawCallLoader(child)}
-            />
+              {callsLabel}
+            >
+              {#snippet nestedCalls()}
+                {#each calls as call (call.id)}
+                  {@render runChildContent(call)}
+                {/each}
+              {/snippet}
+            </ToolDetails>
           </details>
-          {@render approvalCards(child)}
-          {#if isTextToSpeechTool(child)}
-            {@const speechArtifact = speechArtifactFromTool(child)}
-            {@const playback = ['running', 'success'].includes(child.status)
-              ? child.speechPlayback
-              : ''}
-            {#if speechArtifact || playback}
-              <!-- App owns speech across navigation. The autoplay claim is a
-                   fallback for this renderer without an App speech context. -->
-              <AudioPlayer
-                class="speech-audio-player"
-                speechKey={`${item.runId ?? item.id}:${child.toolCallId ?? child.id}`}
-                src={speechArtifact?.url ?? ''}
-                {playback}
-                cancelled={item.status === 'cancelled'}
-                autoplay={!viewState.readOnly &&
-                  speechArtifact?.autoplay !== false &&
-                  item.source === 'live' &&
-                  item.status !== 'cancelled' &&
-                  viewState.claimAutoplay(
-                    `${item.runId ?? item.id}:${child.toolCallId ?? child.id}`,
-                  )}
-              />
-            {/if}
-          {/if}
-          {@const shownWidget = showWidgetFromTool(child)}
-          {#if shownWidget}
-            <ChatWidget widget={shownWidget} />
-          {/if}
-          {@const shownPortal = portalFromTool(child)}
-          {#if shownPortal}
-            <ChatPortal portal={shownPortal} />
-          {/if}
         {/if}
       {:else if child.type === 'user_message'}
         <ChatTimelineEntry
@@ -1000,11 +1045,7 @@
             <span class="working-block__facts">
               <span class="working-block__fact working-block__count">
                 {#if summary.toolCount > 0}
-                  {summary.toolCount === 1
-                    ? t('chat.working.toolCallOne')
-                    : t('chat.working.toolCallCount', {
-                        count: summary.toolCount,
-                      })}
+                  {toolCallCountLabel(summary.toolCount)}
                 {:else}
                   {thoughtsLabel(summary.thoughtCount)}
                 {/if}
@@ -1052,9 +1093,9 @@
           </summary>
           <div class="working-block__body collapse-host">
             <CollapseRail />
-            {#each group.children as child (child.id)}
+            {#each group.rows as row (row.id)}
               {#if groupOpen || revealedWorkingGroups[group.id]}
-                {@render runChild(child)}
+                {@render runChild(row)}
               {/if}
             {/each}
           </div>
@@ -1066,7 +1107,7 @@
           {/each}
         {/if}
       {:else}
-        {@render runChild(group.child)}
+        {@render runChild(group)}
       {/if}
     {/each}
     {#if item.segment_tail !== false}

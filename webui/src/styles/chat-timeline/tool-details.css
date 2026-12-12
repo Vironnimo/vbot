@@ -556,9 +556,8 @@
   white-space: pre-wrap;
 }
 
-/* The raw call and result behind a Tool's user-facing details: a quiet
-   disclosure whose sections keep the rail of the details above. */
-.tool-raw-call__summary {
+/* Nested Tool calls and the raw call share a quiet disclosure. */
+.tool-disclosure-summary {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -570,27 +569,31 @@
   list-style: none;
 }
 
-.tool-raw-call__summary::-webkit-details-marker {
+.tool-disclosure-summary::-webkit-details-marker {
   display: none;
 }
 
-.tool-raw-call__summary::before {
+.tool-disclosure-summary::before {
   display: inline-block;
   content: '▸';
   transition: transform 120ms ease;
 }
 
-.tool-raw-call[open] > .tool-raw-call__summary::before {
+details[open] > .tool-disclosure-summary::before {
   transform: rotate(90deg);
 }
 
-.tool-raw-call__summary:hover {
+.tool-disclosure-summary:hover {
   color: var(--text-hi);
 }
 
-.tool-raw-call__summary:focus-visible {
+.tool-disclosure-summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.tool-code-calls > .programmatic-tool {
+  margin-top: 6px;
 }
 
 .tool-raw-call__body {

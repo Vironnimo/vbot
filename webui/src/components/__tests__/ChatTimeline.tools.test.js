@@ -6,6 +6,7 @@ import {
   detailText,
   flushAsync,
   flushSync,
+  follows,
   openDisclosures,
   setupChatTimelineSuite,
   stubClipboard,
@@ -41,7 +42,7 @@ describe('ChatTimeline Tools', () => {
   const timeline = setupChatTimelineSuite();
 
   it.each(['normal', 'compact'])(
-    'keeps programmatic calls visible and clickable as their parent arrives in %s mode',
+    'retains an open call when its program arrives and folds it in %s mode',
     (chatWorkingMode) => {
       const child = toolItem({
         id: 'programmatic-read',
@@ -72,7 +73,14 @@ describe('ChatTimeline Tools', () => {
         timelineItems: [assistantRun('run-tool', [parent, child])],
       };
       flushSync();
-      openDisclosures('.working-block');
+      // One program needs no additional Working disclosure around it.
+      expect(document.querySelector('.working-block')).toBeNull();
+      expect(nested()).toBeNull();
+      expect(document.querySelector('.te-code-calls').textContent).toBe(
+        t('chat.working.toolCallOne'),
+      );
+      openDisclosures('.tool-event');
+      openDisclosures('.tool-code-calls');
       expect(
         [...document.querySelectorAll('.tool-event-line .te-fn')].map(
           (name) => name.textContent,
@@ -82,6 +90,69 @@ describe('ChatTimeline Tools', () => {
       expect(document.querySelectorAll('.msg.assistant')).toHaveLength(1);
       expect(nested().querySelector('.tool-event').open).toBe(true);
       expect(nested().textContent).toContain('Nested contents');
+    },
+  );
+
+  it.each(['normal', 'compact'])(
+    'folds calls between code and output without hiding failures in %s mode',
+    (chatWorkingMode) => {
+      const program = toolItem({
+        id: 'program-row',
+        toolCallId: 'program',
+        name: 'code_mode',
+        proxied: true,
+        programmatic: true,
+        parentToolCallId: 'proxy',
+        result: { ok: true },
+        display: structuredDisplay({
+          details: [
+            { type: 'text', label: 'input', text: 'print(report)' },
+            { type: 'text', label: 'output', text: 'Report ready' },
+          ],
+        }),
+      });
+      const call = (id, status) =>
+        toolItem({
+          id,
+          name: 'cron',
+          parentToolCallId: 'program',
+          programmatic: true,
+          status,
+          result: { ok: status === 'success' },
+        });
+      const sibling = toolItem({ id: 'sibling', name: 'bash' });
+      timeline.render(
+        sessionWithTool([
+          program,
+          call('first', 'success'),
+          call('second', 'failed'),
+          sibling,
+        ]),
+        { chatWorkingMode },
+      );
+      if (chatWorkingMode === 'compact') {
+        expect(
+          document.querySelector('.working-block__count').textContent,
+        ).toContain(t('chat.working.toolCallCount', { count: 4 }));
+        openDisclosures('.working-block');
+      }
+      const names = () =>
+        Array.from(document.querySelectorAll('.te-fn'), (el) => el.textContent);
+      expect(names()).toEqual(['code_mode', 'bash']);
+      const label = document.querySelector('.te-code-calls').textContent;
+      expect(label).toContain(t('chat.working.toolCallCount', { count: 2 }));
+      expect(label).toContain(t('chat.working.failedCount', { count: 1 }));
+      openDisclosures('.tool-event:first-of-type');
+      const list = document.querySelector('.tool-code-calls');
+      expect(list.open).toBe(false);
+      expect(names()).toEqual(['code_mode', 'bash']);
+      expect(follows(detailRow('chat.toolDetailLabel.input'), list)).toBe(true);
+      expect(follows(list, detailRow('chat.toolDetailLabel.output'))).toBe(
+        true,
+      );
+      openDisclosures('.tool-code-calls');
+      expect(names()).toEqual(['code_mode', 'cron', 'cron', 'bash']);
+      expect(list.querySelector('.te-time.failed')).not.toBeNull();
     },
   );
 

@@ -33,36 +33,48 @@ function showWidget(options = {}) {
 describe('ChatTimeline Agent widgets', () => {
   const timeline = setupChatTimelineSuite();
 
-  it('shows a finished widget after its Tool row, outside the collapsed Working group', () => {
-    const sessionState = timelineSession();
-    sessionState.timelineItems = [
-      assistantRun(
-        'run-widget',
-        [
-          reasoningItem('Offer controls'),
-          toolItem({
-            id: 'call-read',
-            name: 'read',
-            arguments: { path: 'notes.md' },
-            result: { ok: true },
-          }),
-          showWidget(),
-          outputItem('Adjust the values above.'),
-        ],
-        { status: 'completed' },
-      ),
-    ];
-    timeline.render(sessionState, { chatWorkingMode: 'compact' });
+  it.each([
+    ['show_widget', [showWidget()]],
+    [
+      'code_mode',
+      [
+        toolItem({ id: 'program', name: 'code_mode', result: { ok: true } }),
+        showWidget({ programmatic: true, parentToolCallId: 'program' }),
+      ],
+    ],
+  ])(
+    'shows a finished widget after %s, outside the collapsed Working group',
+    (name, calls) => {
+      const sessionState = timelineSession();
+      sessionState.timelineItems = [
+        assistantRun(
+          'run-widget',
+          [
+            reasoningItem('Offer controls'),
+            toolItem({
+              id: 'call-read',
+              name: 'read',
+              arguments: { path: 'notes.md' },
+              result: { ok: true },
+            }),
+            ...calls,
+            outputItem('Adjust the values above.'),
+          ],
+          { status: 'completed' },
+        ),
+      ];
+      timeline.render(sessionState, { chatWorkingMode: 'compact' });
 
-    expect(document.querySelector('.working-block').open).toBe(false);
-    const frame = document.querySelector('.chat-widget iframe');
-    expect(frame?.getAttribute('src')).toBe(WIDGET.url);
-    expect(frame.closest('.working-block')).toBeNull();
-    const toolRow = frame
-      .closest('.chat-widget')
-      .previousElementSibling.querySelector('.te-fn');
-    expect(toolRow.textContent).toBe('show_widget');
-  });
+      expect(document.querySelector('.working-block').open).toBe(false);
+      const frame = document.querySelector('.chat-widget iframe');
+      expect(frame?.getAttribute('src')).toBe(WIDGET.url);
+      expect(frame.closest('.working-block')).toBeNull();
+      const toolRow = frame
+        .closest('.chat-widget')
+        .previousElementSibling.querySelector('.te-fn');
+      expect(toolRow.textContent).toBe(name);
+    },
+  );
 
   it('shows no widget while its call runs', () => {
     const sessionState = timelineSession();
