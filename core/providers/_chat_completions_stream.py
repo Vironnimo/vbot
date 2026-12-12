@@ -358,6 +358,7 @@ def _redirect_reused_tool_call_index(
 @dataclass
 class _StreamReasoningDetails:
     items: list[Any] = field(default_factory=list)
+    last_batch: list[Any] | None = None
     slots: dict[str, int] = field(default_factory=dict)
     suffix: list[str] = field(default_factory=list)
     needs_snapshot: bool = False
@@ -399,6 +400,8 @@ def _reasoning_meta_delta(
         if tracked is None:
             tracked = _StreamReasoningDetails()
             state[_OPENAI_STREAM_REASONING_DETAILS_STATE_KEY] = tracked
+        if details:
+            tracked.last_batch = details
         only_appends = bool(details)
         for detail in details:
             if not tracked.add(detail):
@@ -421,6 +424,18 @@ def _reasoning_meta_delta(
         elif tracked.suffix and not tracked.needs_snapshot:
             meta = {**meta, "reasoning_details": tracked.snapshot()}
     return {"type": "reasoning_meta", "reasoning_meta": meta}
+
+
+def new_reasoning_details(state: dict[str, Any], details: list[Any]) -> list[Any]:
+    """Skip a repeated terminal frame's exact echo of the last batch or snapshot."""
+    tracked: _StreamReasoningDetails | None = state.get(_OPENAI_STREAM_REASONING_DETAILS_STATE_KEY)
+    if tracked is None or tracked.needs_snapshot:
+        return details
+    echoed = 0
+    for previous in (tracked.last_batch, None if tracked.suffix else tracked.items):
+        if previous and len(previous) > echoed and details[: len(previous)] == previous:
+            echoed = len(previous)
+    return details[echoed:] if echoed else details
 
 
 def flush_reasoning_details(state: dict[str, Any]) -> list[dict[str, Any]]:

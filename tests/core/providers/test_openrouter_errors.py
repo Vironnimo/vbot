@@ -10,6 +10,7 @@ import pytest
 import respx
 
 from core.providers.errors import (
+    NetworkError,
     ProviderAuthError,
     ProviderError,
     ProviderImageLimitError,
@@ -94,6 +95,36 @@ async def test_chat_stream_in_band_error_uses_router_leniency(
         {"type": "usage", "reported_cost_usd": 0.02},
     ]
     assert caught.value.retryable is retryable
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize("native", [False, True])
+@respx.mock
+@pytest.mark.asyncio
+async def test_chat_error_with_first_answer_delta_preserves_the_partial_only(native: bool) -> None:
+    choice: dict[str, Any] = {
+        "delta": {
+            "content": "partial answer",
+            "tool_calls": [{"id": "t1", "function": {"name": "lookup", "arguments": "{}"}}],
+        },
+    }
+    frame: dict[str, Any] = {"choices": [choice]}
+    if native:
+        choice.update(finish_reason="stop", native_finish_reason="network_error")
+    else:
+        choice.update(finish_reason="error", error={"code": 502, "message": "upstream unavailable"})
+        frame["usage"] = {"cost": 0.02}
+    route = respx.post(CHAT_URL).mock(return_value=chat_sse(frame))
+    deltas = []
+    with pytest.raises(NetworkError if native else ProviderError) as caught:
+        async for delta in openrouter_adapter().stream(HELLO, model_id="anthropic/claude-haiku"):
+            deltas.append(delta)
+    expected: list[dict[str, Any]] = [{"type": "content_delta", "text": "partial answer"}]
+    if not native:
+        expected.append({"type": "usage", "reported_cost_usd": 0.02})
+    assert deltas == expected
+    assert isinstance(caught.value, NetworkError | ProviderError) and caught.value.retryable
+    assert "partial answer" not in str(caught.value)
     assert route.call_count == 1
 
 

@@ -55,6 +55,7 @@ from core.providers._openrouter_policy import (
     _collapse_reasoning_newline_runs,
     _openrouter_accounting_chunk,
     _openrouter_error,
+    _openrouter_partial_chunk,
     _openrouter_provider_preferences,
     _openrouter_rejection,
     _openrouter_routing_options,
@@ -83,7 +84,12 @@ from core.providers._wire_learning import (
     execute_learning_from_rejections,
     stream_learning_from_rejections,
 )
-from core.providers.errors import CatalogEntrySkipped, NetworkError, ProviderPartialResponseError
+from core.providers.errors import (
+    CatalogEntrySkipped,
+    NetworkError,
+    ProviderError,
+    ProviderPartialResponseError,
+)
 from core.providers.http import (
     PreparedRequest,
     classify_http_status,
@@ -288,12 +294,8 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         normalization_state: dict[str, Any] | None = None,
     ) -> Iterator[dict[str, Any]]:
         error = _openrouter_error(raw_chunk)
-        if error is not None and not raw_chunk.get("usage"):
-            raise error
-        # A failed frame may still report a charge. Its empty choice is
-        # not a terminal success, even when it carries a finish reason.
         chunk = (
-            {"usage": raw_chunk["usage"]}
+            _openrouter_partial_chunk(raw_chunk)
             if error is not None
             else _openrouter_accounting_chunk(raw_chunk, normalization_state)
         )
@@ -312,12 +314,14 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
                     break
             else:
                 deltas.append({"type": "usage", **extras})
+        for delta in deltas:
+            # Only Provider errors can be intercepted by rejection learning.
+            if delta["type"] == "usage" and isinstance(error, ProviderError):
+                yield FailureUsageDelta(delta)
+            else:
+                yield delta
         if error is not None:
-            for delta in deltas:
-                # Only Provider errors can be intercepted by rejection learning.
-                yield delta if isinstance(error, NetworkError) else FailureUsageDelta(delta)
             raise error
-        yield from deltas
 
     @override
     def _classify_http_status(

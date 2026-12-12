@@ -11,6 +11,7 @@ import httpx
 import pytest
 import respx
 
+from core.chat.streaming import StreamingAccumulator
 from core.models.models import ModelRegistry
 from tests.core.providers.openrouter_test_support import (
     CHAT_SUCCESS,
@@ -227,6 +228,52 @@ async def test_streamed_reasoning_collapses_newline_runs_and_leaves_content(
         [reasoning] = [d for d in deltas if d["type"] == "reasoning_delta"]
         assert reasoning["streamed"] is False
         assert reasoning["defer_tool_calls"] is True
+
+
+@pytest.mark.parametrize(
+    ("final_text", "expected", "with_signature"),
+    [
+        pytest.param("B", "AB", False, id="repeated-fragment"),
+        pytest.param("AB", "AB", False, id="repeated-snapshot"),
+        pytest.param("C", "ABC", False, id="fresh-details"),
+        pytest.param("B", "AB", True, id="repeated-fragment-then-signature"),
+        pytest.param("AB", "AB", True, id="repeated-snapshot-then-signature"),
+    ],
+)
+@respx.mock
+@pytest.mark.asyncio
+async def test_repeated_finish_keeps_only_new_reasoning_details(
+    final_text: str, expected: str, with_signature: bool
+) -> None:
+    def details(text: str, signed: bool = False) -> dict[str, Any]:
+        items = [{"type": "reasoning.text", "text": text, "index": 0}]
+        if signed:
+            items.append({"type": "reasoning.encrypted", "data": "signed", "index": 1})
+        return {"reasoning_details": items}
+
+    respx.post(CHAT_URL).mock(
+        return_value=chat_sse(
+            {"choices": [{"delta": details("A")}]},
+            {"choices": [{"delta": {"content": "OK", **details("B")}, "finish_reason": "stop"}]},
+            {
+                "choices": [
+                    {"delta": details(final_text, with_signature), "finish_reason": "stop"}
+                ],
+                "usage": {"cost": 0.02},
+            },
+        )
+    )
+    accumulator = StreamingAccumulator()
+    finishes = 0
+    async for delta in openrouter_adapter().stream(HELLO, model_id="anthropic/claude-haiku"):
+        accumulator.add_delta(delta)
+        if delta["type"] == "finish":
+            finishes += 1
+    result = accumulator.finalize_assistant_fields()
+    assert finishes == 1
+    assert result.content == "OK"
+    assert result.reasoning_meta == details(expected, with_signature)
+    assert result.usage == {"reported_cost_usd": 0.02}
 
 
 def test_completed_response_collapses_reasoning_newline_runs() -> None:

@@ -6,6 +6,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from core.providers._chat_completions_stream import new_reasoning_details
 from core.providers._chat_completions_wire import _openai_transport_failure
 from core.providers._messages_wire import has_explicit_cache_control, mark_recent_cache_turns
 from core.providers._openrouter_constants import (
@@ -111,12 +112,16 @@ def _openrouter_rejection(
     return None
 
 
-def _openrouter_error(payload: Mapping[str, Any]) -> ProviderError | NetworkError | None:
-    """Read Chat errors or a failed Responses object without persisting partial output."""
+def _first_choice(payload: Mapping[str, Any]) -> dict[str, Any]:
     choices = payload.get("choices")
-    choice = (
+    return (
         choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
     )
+
+
+def _openrouter_error(payload: Mapping[str, Any]) -> ProviderError | NetworkError | None:
+    """Classify errors without embedding partial output in the diagnostic."""
+    choice = _first_choice(payload)
     error = payload.get("error")
     if error is None:
         error = choice.get("error")
@@ -155,19 +160,32 @@ def _openrouter_error(payload: Mapping[str, Any]) -> ProviderError | NetworkErro
     return classified
 
 
+def _openrouter_partial_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
+    """Keep the last text and Usage for Chat's interrupted-answer recovery.
+
+    An error can share a frame with the first answer delta. Deliver it before
+    raising the original error, without a successful finish or executable Tool.
+    """
+    delta = _first_choice(chunk).get("delta")
+    partial: dict[str, Any] = {"usage": chunk.get("usage")}
+    if isinstance(delta, dict):
+        partial["choices"] = [{"delta": {k: v for k, v in delta.items() if k != "tool_calls"}}]
+    return partial
+
+
 def _openrouter_accounting_chunk(
     chunk: dict[str, Any], state: dict[str, Any] | None
 ) -> dict[str, Any]:
-    """Skip only a repeated, content-free finish on the final Chat usage frame."""
+    """Skip a repeated finish and repeated Reasoning on the final Chat usage frame."""
     choices = chunk.get("choices")
     if state is None or not isinstance(choices, list) or len(choices) != 1:
         return chunk
     choice = choices[0]
     if not isinstance(choice, Mapping) or choice.get("finish_reason") is None:
         return chunk
+    delta = choice.get("delta")
     finish = (choice["finish_reason"], choice.get("native_finish_reason"))
     previous = state.get("openrouter_last_finish")
-    delta = choice.get("delta")
     if (
         isinstance(chunk.get("usage"), Mapping)
         and previous is not None
@@ -176,10 +194,18 @@ def _openrouter_accounting_chunk(
         and (
             delta is None
             or isinstance(delta, Mapping)
-            and not any(value for key, value in delta.items() if key != "role")
+            and not any(
+                value for key, value in delta.items() if key not in {"role", "reasoning_details"}
+            )
         )
     ):
-        # Replaying this choice would also duplicate typed reasoning metadata.
+        # A fresh signature can follow repeated details. Keep it without
+        # repeating the finish (which also re-emits typed content metadata).
+        details = delta.get("reasoning_details") if delta else None
+        if isinstance(details, list):
+            details = new_reasoning_details(state, details)
+        if details:
+            return {**chunk, "choices": [{"delta": {"reasoning_details": details}}]}
         return {**chunk, "choices": []}
     state["openrouter_last_finish"] = finish
     return chunk
