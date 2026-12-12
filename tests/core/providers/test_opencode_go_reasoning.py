@@ -59,6 +59,7 @@ def _sent_payload(route: respx.Route) -> dict[str, Any]:
         # Existing older V4 Models keep their established effort-only controls.
         ("deepseek-v4-flash", None, None, None, ("default", None)),
         ("deepseek-v4-flash", "high", None, "high", ("effort", "high")),
+        ("deepseek-v4-pro", "none", None, "none", ("off", "none")),
         ("kimi-k99", "none", None, "none", ("off", "none")),
         ("kimi-k99", "max", None, "max", ("effort", "max")),
         ("kimi-k3", "none", None, "max", ("effort", "max")),
@@ -66,6 +67,9 @@ def _sent_payload(route: respx.Route) -> dict[str, Any]:
         ("kimi-k3.1-pro", "max", None, "max", ("effort", "max")),
         ("glm-99", "medium", None, "low", ("effort", "low")),
         ("glm-99", "max", None, "max", ("effort", "max")),
+        ("glm-5.3", "none", None, "low", ("effort", "low")),
+        ("glm-5.3-flash", "none", None, "low", ("effort", "low")),
+        ("glm-5.4", "none", None, "low", ("effort", "low")),
         ("mimo-v99", "none", {"type": "disabled"}, None, ("off", None)),
         ("mimo-v99", "high", {"type": "enabled"}, None, ("on", None)),
         ("longcat-99", None, {"type": "enabled"}, None, ("on", None)),
@@ -84,6 +88,8 @@ def _sent_payload(route: respx.Route) -> dict[str, Any]:
         ("minimax-m3.1-flash", None, None, None, ("default", None)),
         ("minimax-m3.1-flash", "none", None, "low", ("effort", "low")),
         ("minimax-m3.1-flash", "max", None, "max", ("effort", "max")),
+        ("minimax-m4", "none", None, "low", ("effort", "low")),
+        ("minimax-m4", None, None, None, ("default", None)),
         ("step-5-preview-free", "none", None, "low", ("effort", "low")),
         ("step-5-preview", "none", None, "low", ("effort", "low")),
         ("step-5", "none", None, "none", ("off", "none")),
@@ -165,7 +171,10 @@ async def test_profile_thinking_controls_replace_the_effort_ladder(
         pytest.param(
             "gpt-future", "max", {"effort": "max", "summary": "auto"}, id="future-gpt-latest-ladder"
         ),
-        pytest.param("muse-spark-1.3-contributor", "none", None, id="no-off-rung-omits"),
+        pytest.param("muse-future", "none", None, id="no-off-rung-omits"),
+        ("muse-spark-1.2-contributor", "none", {"effort": "minimal", "summary": "auto"}),
+        ("muse-spark-1.3-contributor", "none", {"effort": "minimal", "summary": "auto"}),
+        ("muse-ember-1.1-free", "none", {"effort": "minimal", "summary": "auto"}),
         pytest.param("grok-4.6", "none", {"effort": "low", "summary": "auto"}, id="minimum-rung"),
         pytest.param(
             "grok-future", "none", {"effort": "low", "summary": "auto"}, id="future-minimum-rung"

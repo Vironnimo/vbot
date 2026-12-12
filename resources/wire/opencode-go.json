@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "_comment": "OpenCode Go gateway. One API key reaches four wires. Exact catalog protocol hints override inferred family defaults; unfamiliar families use Chat Completions. Every wire carries the x-opencode-session prompt-cache affinity header (Adapter code). Chat defaults to readable reasoning_content; Iceman alone replays its encrypted reasoning_details. The default Chat profile gives every historical Tool Call a reasoning_content carrier, empty when the call had no readable Reasoning: DeepSeek's thinking mode rejects a Tool Call without it. Responses is stateless (store false), takes only max_output_tokens (max_tokens maps onto it) and top_p, and structured output on every Model; its default ladder has no none rung because the gateway rejected an explicit none (live 2026-08-25), so only a Model whose ladder lists none sends it. Models that cannot stop reasoning get their cheapest rung for none. Replay scope is full_history, also where an upstream preserved-thinking contract is stronger than a particular gateway measurement; only Qwen replays tool_turns.",
+  "_comment": "OpenCode Go gateway. One API key reaches four wires. Exact catalog protocol hints override inferred family defaults; unfamiliar families use Chat Completions. Every wire carries the x-opencode-session prompt-cache affinity header (Adapter code). Chat defaults to readable reasoning_content; Iceman alone replays its encrypted reasoning_details. The default Chat profile gives every historical Tool Call a reasoning_content carrier, empty when the call had no readable Reasoning: DeepSeek's thinking mode rejects a Tool Call without it. Responses uses store false (streamed Chat can continue on a live socket), takes only max_output_tokens (max_tokens maps onto it) and top_p, and structured output on every Model; its default ladder has no none rung because the gateway rejected an explicit none (live 2026-08-25), so only a Model whose ladder lists none sends it. Models that cannot stop reasoning get their cheapest rung for none. Replay scope is full_history, also where an upstream preserved-thinking contract is stronger than a particular gateway measurement; only Qwen replays tool_turns.",
   "defaults": {
     "protocol": "chat_completions",
     "decision": {"protocol": "system_one", "endpoint": "/inference/go/systemone/v1/systemone"},
@@ -222,6 +222,11 @@
       "note": "Preserve the existing effort-only controls of these older Go V4 Models. The inferred current-family switch is for new versions, not a re-verification of legacy routes."
     },
     {
+      "when": {"ids": ["deepseek-v4-pro"]},
+      "set": {"reasoning": {"off": "none"}},
+      "note": "Go accepts reasoning_effort none and returned zero reasoning tokens (2026-12-12). Omitting the field enables thinking by default."
+    },
+    {
       "when": {"ids": ["mimo-v2.5", "mimo-v2.5-pro", "longcat-2.0"]},
       "set": {"reasoning": {"dialect": "reasoning_effort", "unset": "omit"}},
       "note": "Preserve these earlier Go Models' existing effort-only rendering; the current family default does not re-verify legacy controls."
@@ -276,6 +281,21 @@
       "when": {"ids": ["kimi-k3"]},
       "set": {"reasoning": {"off": "lowest"}},
       "note": "K3 always reasons. Use the lowest effort its current catalog advertises, including a max-only ladder."
+    },
+    {
+      "when": {
+        "ids": [
+          "glm-5.3",
+          "glm-5.3-flash",
+          "glm-5.4",
+          "minimax-m4",
+          "muse-spark-1.2-contributor",
+          "muse-spark-1.3-contributor",
+          "muse-ember-1.1-free"
+        ]
+      },
+      "set": {"reasoning": {"off": "lowest"}},
+      "note": "These Models require reasoning. For an explicit off selection, Go accepted low on GLM and MiniMax and minimal on Muse (2026-12-12). Leave the Provider default intact when no effort is selected."
     },
     {
       "when": {"ids": ["grok-4.6", "grok-4.7", "space-bunny", "step-5-preview-free", "cat-jam-free"]},
