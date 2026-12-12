@@ -476,6 +476,63 @@ describe('ChatTimeline Runs', () => {
     expect(toolTime.textContent).toBe('3.0s');
   });
 
+  it('ticks a new Working block in tenths during a long Run, through Tool argument streaming', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-05T18:01:02.000Z'));
+    const session = timelineSession();
+    const thought = reasoningItem('Next step', {
+      timestamp: '2026-08-05T18:01:01.000Z',
+      streaming: true,
+      durationEstimateMs: 900,
+    });
+    const steps = [
+      toolItem({
+        result: { ok: true },
+        startedAt: '2026-08-05T18:01:00.000Z',
+        finishedAt: '2026-08-05T18:01:00.500Z',
+      }),
+      thought,
+    ];
+    const run = (items) =>
+      assistantRun('long', items, {
+        startTimestamp: '2026-08-05T18:00:00.000Z',
+      });
+    session.timelineItems = [run(steps)];
+    timeline.render(session, { chatWorkingMode: 'compact' });
+    openDisclosures('.working-block');
+    const elapsed = () =>
+      document.querySelector('.working-block__time').textContent.trim();
+    const advance = () => {
+      vi.advanceTimersByTime(100);
+      flushSync();
+    };
+    expect(elapsed()).toBe('2.0s');
+    advance();
+    expect(elapsed()).toBe('2.1s');
+
+    session.timelineItems = [
+      run([
+        ...steps,
+        toolItem({
+          id: 'preview',
+          timestamp: new Date().toISOString(),
+          status: 'preparing',
+          streaming: true,
+          started: false,
+        }),
+      ]),
+    ];
+    flushSync();
+    advance();
+    expect(elapsed()).toBe('2.2s');
+    expect(document.querySelector('.reasoning-duration').textContent).toBe(
+      '0.9s',
+    );
+    expect(document.querySelector('.run-footer').textContent).toContain(
+      '1m 2s',
+    );
+  });
+
   it('shows one ticking footer for the Runs of a waiting work span', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-05T18:00:15.000Z'));

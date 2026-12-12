@@ -343,9 +343,12 @@
   }
 
   function summarizeWorkingGroup(group) {
+    const active = workingGroupIsActive(group);
+    const ticking =
+      active || (item.status === 'running' && group.timing.pendingTool);
     return workingGroupSummary(group, {
-      active: workingGroupIsActive(group),
-      nowMs,
+      active,
+      nowMs: ticking ? nowMs : null,
       rowStatus: toolRowStatus,
       toolName: runToolName,
     });

@@ -215,8 +215,12 @@
   // and user-scroll classification. Created once the scroll container binds.
   let controller = null;
 
+  function showsWaitingFooter(item) {
+    return sessionWaiting && (item.sourceItemId ?? item.id) === latestRunItemId;
+  }
+
   // Only mounted rows can display a clock. A completed Run may still own
-  // a running Sub-Agent or background command.
+  // a waiting footer, a running Sub-Agent or a background command.
   const clockStarts = $derived(
     Object.fromEntries(
       renderEntries.flatMap(({ item }) => {
@@ -226,6 +230,10 @@
           subAgentStatuses,
           backgroundCommandStatuses,
           commandStatuses,
+          {
+            waiting: showsWaitingFooter(item),
+            workStartedAt: sessionWorkStartedAt,
+          },
         );
         return start === null ? [] : [[item.id, start]];
       }),
@@ -237,7 +245,7 @@
   });
   $effect(() => {
     const latestStart = clockStart;
-    if (latestStart === null && !sessionWaiting) return;
+    if (latestStart === null) return;
 
     let timeoutId = null;
     let disposed = false;
@@ -252,8 +260,11 @@
       if (disposed || document.hidden) {
         return;
       }
-      const delay =
-        latestStart !== null && Date.now() - latestStart < 10_000 ? 100 : 1000;
+      // Match formatDurationMs's precision. Align to the time being shown
+      // so callback delays never accumulate into missed tenths or seconds.
+      const elapsed = Math.max(0, Date.now() - latestStart);
+      const interval = elapsed < 10_000 ? 100 : 1000;
+      const delay = interval - (elapsed % interval);
       timeoutId = setTimeout(() => {
         timeoutId = null;
         nowMs = Date.now();
@@ -760,8 +771,7 @@
         {subAgentStatuses}
         {backgroundCommandStatuses}
         {commandStatuses}
-        sessionWaiting={sessionWaiting &&
-          (item.sourceItemId ?? item.id) === latestRunItemId}
+        sessionWaiting={showsWaitingFooter(item)}
         sessionWorkStartedAt={(item.sourceItemId ?? item.id) === latestRunItemId
           ? sessionWorkStartedAt
           : null}
@@ -770,11 +780,7 @@
         headerRuns={runSpanFor(item.sourceItemId ?? item.id)?.headerRuns ??
           null}
         {firstRunWithOlderHistory}
-        nowMs={item.status === 'running' ||
-        Object.hasOwn(clockStarts, item.id) ||
-        (sessionWaiting && (item.sourceItemId ?? item.id) === latestRunItemId)
-          ? nowMs
-          : undefined}
+        nowMs={Object.hasOwn(clockStarts, item.id) ? nowMs : undefined}
         {isReasoningOpen}
         onReasoningOpenChange={setReasoningOpen}
         {onNavigateToSubAgent}

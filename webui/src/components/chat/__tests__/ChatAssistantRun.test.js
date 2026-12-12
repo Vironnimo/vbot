@@ -682,6 +682,22 @@ describe('ChatAssistantRun', () => {
         },
         null,
       ],
+      [
+        'a parallel Tool still running beneath separate speech output',
+        {
+          items: [
+            readChild({
+              status: 'success',
+              startedAt: '2026-06-09T12:00:00Z',
+              durationMs: 1000,
+            }),
+            bashChild({ startedAt: '2026-06-09T12:00:00Z' }),
+            toolChild('generate_speech', { text: 'Progress.' }),
+          ],
+        },
+        null,
+        '5.0s',
+      ],
       // One viewport part of a long Run: its last group is not the Run's
       // latest activity when a later part holds newer children.
       [
@@ -701,12 +717,14 @@ describe('ChatAssistantRun', () => {
       ],
     ])(
       'labels a running Run’s group with %s as working or thinking only while it holds the latest activity',
-      (_case, fields, label) => {
+      (_case, fields, label, elapsed) => {
         run.mount({
           item: assistantRun({ status: 'running', ...fields }),
           chatWorkingMode: 'compact',
+          nowMs: Date.parse('2026-06-09T12:00:05Z'),
         });
 
+        if (elapsed) expect(summaryText('.working-block__time')).toBe(elapsed);
         expect(summaryText('.working-block__label')).toBe(
           label ? t(label) : null,
         );
@@ -756,13 +774,14 @@ describe('ChatAssistantRun', () => {
         },
       ],
       [
-        'the span from the first start to the last end',
+        'the span from the first Tool preview to the last parallel completion',
         [
           readChild({
             status: 'success',
             timing: {
+              preview_started_at: '2026-06-09T11:59:58Z',
               started_at: '2026-06-09T12:00:00Z',
-              completed_at: '2026-06-09T12:00:02Z',
+              completed_at: '2026-06-09T12:00:07Z',
             },
           }),
           bashChild({
@@ -773,12 +792,20 @@ describe('ChatAssistantRun', () => {
             },
           }),
         ],
-        { tools: 'read, bash', count: '2 Tool calls', time: '5.0s' },
+        { tools: 'read, bash', count: '2 Tool calls', time: '9.0s' },
       ],
       [
-        'Thinking before and after a near-instant Tool call',
+        'the measured Thinking endpoints from History, including Model waits',
         [
-          { ...reasoningItem('Plan.', { id: 'before' }), durationMs: 1700 },
+          {
+            ...reasoningItem('Plan.', { id: 'before' }),
+            timestamp: '2026-06-09T12:00:02Z',
+            timing: {
+              started_at: '2026-06-09T12:00:00Z',
+              completed_at: '2026-06-09T12:00:01.700Z',
+            },
+            durationMs: 1700,
+          },
           readChild({
             status: 'success',
             timing: {
@@ -786,16 +813,24 @@ describe('ChatAssistantRun', () => {
               completed_at: '2026-06-09T12:00:02.010Z',
             },
           }),
-          { ...reasoningItem('Check.', { id: 'after' }), durationMs: 1000 },
+          {
+            ...reasoningItem('Check.', { id: 'after' }),
+            timestamp: '2026-06-09T12:00:12Z',
+            timing: {
+              started_at: '2026-06-09T12:00:06Z',
+              completed_at: '2026-06-09T12:00:07Z',
+            },
+            durationMs: 1000,
+          },
         ],
         {
           tools: 'read',
           count: '1 Tool call',
-          time: '2.7s',
+          time: '7.0s',
         },
       ],
       [
-        'Thinking between Tool batches counted only once',
+        'gaps on both sides of Thinking between Tool calls',
         [
           readChild({
             status: 'success',
@@ -804,19 +839,23 @@ describe('ChatAssistantRun', () => {
               completed_at: '2026-06-09T12:00:02Z',
             },
           }),
-          { ...reasoningItem('Check.'), durationEstimateMs: 1000 },
+          {
+            ...reasoningItem('Check.'),
+            timestamp: '2026-06-09T12:00:03Z',
+            durationEstimateMs: 1000,
+          },
           bashChild({
             status: 'success',
             timing: {
-              started_at: '2026-06-09T12:00:03Z',
-              completed_at: '2026-06-09T12:00:05Z',
+              started_at: '2026-06-09T12:00:08Z',
+              completed_at: '2026-06-09T12:00:09Z',
             },
           }),
         ],
         {
           tools: 'read, bash',
           count: '2 Tool calls',
-          time: '5.0s',
+          time: '9.0s',
         },
       ],
       [
@@ -864,18 +903,23 @@ describe('ChatAssistantRun', () => {
     });
 
     it.each(['reasoning', 'tool_call'])(
-      'includes live %s time in the group duration',
+      'ticks continuously from the first fragment through live %s',
       (latestType) => {
         const thought = {
           ...reasoningItem('Plan.', { streaming: latestType === 'reasoning' }),
           ...(latestType === 'reasoning'
-            ? { timestamp: '2026-06-09T12:00:02Z' }
-            : { durationMs: 1700 }),
+            ? { timestamp: '2026-06-09T12:04:00Z', durationEstimateMs: 500 }
+            : { timestamp: '2026-06-09T12:00:03Z', durationMs: 12000 }),
         };
         const tool = readChild({
           status: latestType === 'tool_call' ? 'running' : 'success',
-          startedAt: '2026-06-09T12:00:02Z',
-          ...(latestType === 'reasoning' ? { durationMs: 1700 } : {}),
+          ...(latestType === 'reasoning'
+            ? {
+                timestamp: '2026-06-09T12:00:03Z',
+                startedAt: '2026-06-09T12:00:08Z',
+                durationMs: 1700,
+              }
+            : { startedAt: '2026-06-09T12:04:00Z' }),
         });
         run.mount({
           item: assistantRun({
@@ -883,10 +927,13 @@ describe('ChatAssistantRun', () => {
             items:
               latestType === 'reasoning' ? [tool, thought] : [thought, tool],
           }),
-          nowMs: Date.parse('2026-06-09T12:00:03Z'),
+          nowMs: Date.parse('2026-06-09T12:04:01Z'),
           chatWorkingMode: 'compact',
         });
-        expect(summaryText('.working-block__time')).toBe('2.7s');
+        expect(summaryText('.working-block__time')).toBe('3m 58s');
+        expect(document.querySelector('.run-footer').textContent).toContain(
+          '4m 1s',
+        );
       },
     );
 
@@ -930,11 +977,31 @@ describe('ChatAssistantRun', () => {
       run.mount({
         item: assistantRun({
           items: [
-            reasoningItem('First pass.'),
-            readChild({ id: 'read-before', status: 'success' }),
+            {
+              ...reasoningItem('First pass.'),
+              timestamp: '2026-06-09T12:00:01Z',
+              durationMs: 500,
+            },
+            readChild({
+              id: 'read-before',
+              status: 'success',
+              startedAt: '2026-06-09T12:00:02Z',
+              durationMs: 1000,
+            }),
             outputItem('I found the responsible module.'),
-            bashChild({ id: 'after', status: 'success', withResult: true }),
-            readChild({ id: 'read-after', status: 'success' }),
+            bashChild({
+              id: 'after',
+              status: 'success',
+              withResult: true,
+              startedAt: '2026-06-09T12:01:00Z',
+              durationMs: 500,
+            }),
+            readChild({
+              id: 'read-after',
+              status: 'success',
+              startedAt: '2026-06-09T12:01:03Z',
+              durationMs: 1000,
+            }),
           ],
         }),
         chatWorkingMode: 'compact',
@@ -943,6 +1010,11 @@ describe('ChatAssistantRun', () => {
       const blocks = document.querySelectorAll('.working-block');
       const output = document.querySelector('.msg-markdown');
       expect(blocks).toHaveLength(2);
+      expect(
+        Array.from(blocks, (block) =>
+          block.querySelector('.working-block__time').textContent.trim(),
+        ),
+      ).toEqual(['2.0s', '4.0s']);
       expect(output.textContent).toContain('I found the responsible module.');
       expect(blocks[0].compareDocumentPosition(output)).toBe(
         Node.DOCUMENT_POSITION_FOLLOWING,

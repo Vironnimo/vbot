@@ -48,6 +48,7 @@ export function groupRunChildren(
         id: `working:${span[0].id}`,
         type: 'working',
         children: span,
+        timing: workingGroupTiming(span),
       });
     }
     span = [];
@@ -85,12 +86,13 @@ export function workingSpanStarts(run) {
 
 // What one Working line says about its rows. `rowStatus(child)` is the state
 // the Tool row itself shows and `toolName(child)` its displayed name; `active`
-// marks the group holding a running Run's latest activity, whose duration
-// keeps ticking with `nowMs`, and `thinking` that this activity is Thinking.
+// marks the group holding a running Run's latest activity and `thinking`
+// that this activity is Thinking. A separate output can take the spinner
+// while a Tool is still running, so the clock is independent of the label.
 // `toolKinds` lists the Tools used, most used first, for the tooltip.
 export function workingGroupSummary(
   group,
-  { active = false, nowMs = Date.now(), rowStatus, toolName },
+  { active = false, nowMs = active ? Date.now() : null, rowStatus, toolName },
 ) {
   const tools = group.children.filter((child) => child.type === 'tool_call');
   const statuses = tools.map((tool) => rowStatus(tool));
@@ -103,7 +105,12 @@ export function workingGroupSummary(
   const kinds = [...callsByName]
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count);
-  const durationMs = workingGroupDurationMs(group.children, active, nowMs);
+  const { start, end, durationOnly } = group.timing;
+  const until = nowMs ?? end;
+  const durationMs =
+    start !== null && until !== null
+      ? Math.max(0, until - start)
+      : durationOnly;
   return {
     active,
     thinking: active && group.children.at(-1)?.type === 'reasoning',
@@ -155,48 +162,55 @@ export function workingGroupDetails(summary) {
   };
 }
 
-// Add Thinking and the elapsed span of each consecutive batch of Tools.
-// Parallel calls count once; Thinking between batches is not counted again
-// as a gap between Tools. History does not retain a Thinking start time,
-// so use the same measured/frozen/live duration as each Thinking row.
-function workingGroupDurationMs(children, active, nowMs) {
-  let total = null;
-  let tools = [];
-  const add = (duration) => {
-    if (duration !== null) total = (total ?? 0) + duration;
-  };
-  for (const child of children) {
-    if (child.type === 'tool_call') {
-      tools.push(child);
-    } else {
-      add(toolBatchDurationMs(tools, false, nowMs));
-      tools = [];
-      add(reasoningDurationMs(child, nowMs));
-    }
-  }
-  add(toolBatchDurationMs(tools, active, nowMs));
-  return total;
-}
-
-function toolBatchDurationMs(tools, active, nowMs) {
+// One continuous interval, including Model waits and argument streaming.
+// Parallel Tools can finish out of order. Resolve the endpoints when the
+// rows change, so the shared clock never has to parse them again on a tick.
+function workingGroupTiming(children) {
   let start = null;
   let end = null;
-  let longestDuration = null;
-  for (const tool of tools) {
-    const duration = toolDurationMs(tool);
-    if (duration !== null) {
-      longestDuration = Math.max(longestDuration ?? 0, duration);
+  let pendingTool = false;
+  let thoughts = null;
+  let longestTool = null;
+  for (const child of children) {
+    const tool = child.type === 'tool_call';
+    // Only the foreground call extends the interval. Its spawned work can
+    // remain active after the call itself has returned.
+    if (tool && (child.status === 'running' || child.status === 'preparing')) {
+      pendingTool = true;
     }
-    const from = timestampToMs(toolStartedTimestamp(tool));
-    if (from === null) continue;
-    start = start === null ? from : Math.min(start, from);
-    if (duration !== null) {
-      const to = from + duration;
-      end = end === null ? to : Math.max(end, to);
+    const timing = child.timing;
+    const from = timestampToMs(
+      timing?.preview_started_at ??
+        timing?.started_at ??
+        child.timestamp ??
+        child.startedAt,
+    );
+    if (from !== null) start = Math.min(start ?? from, from);
+    let to = timestampToMs(
+      timing?.completed_at ?? child.finishedAt ?? child.endTimestamp,
+    );
+    if (to === null) {
+      const duration = tool
+        ? toolDurationMs(child)
+        : reasoningDurationMs(child);
+      if (duration === null) continue;
+      const began = tool
+        ? (timestampToMs(toolStartedTimestamp(child)) ?? from)
+        : from;
+      if (began !== null) {
+        to = began + duration;
+      } else {
+        // Duration-only records cannot locate gaps or parallel calls.
+        if (tool) longestTool = Math.max(longestTool ?? 0, duration);
+        else thoughts = (thoughts ?? 0) + duration;
+        continue;
+      }
     }
+    end = Math.max(end ?? to, to);
   }
-  if (start === null) return longestDuration;
-  if (active) end = Math.max(end ?? start, nowMs);
-  if (end === null) return longestDuration;
-  return Math.max(longestDuration ?? 0, end - start);
+  const durationOnly =
+    thoughts === null && longestTool === null
+      ? null
+      : (thoughts ?? 0) + (longestTool ?? 0);
+  return { start, end, durationOnly, pendingTool };
 }
