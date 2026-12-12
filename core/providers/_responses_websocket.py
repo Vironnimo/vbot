@@ -1176,19 +1176,26 @@ class ResponsesWebSocket:
                 )
                 capture.record_response_head(*_websocket_response_head(pooled.websocket))
             # Bytes go out as one text frame: no UTF-8 encoding on the Event Loop.
-            request_payload_dispatched(
+            observe = request_payload_dispatched(
                 transport="websocket",
                 encoding="deflate" if isinstance(message.data, _DeflatedText) else "identity",
                 json_bytes=message_size,
                 payload_bytes=len(message.data),
                 continued=continued,
             )
+            sending = time.perf_counter()
             send_result = pooled.websocket.send(message.data, text=True)
             if inspect.isawaitable(send_result):
                 await send_result
+            waiting = time.perf_counter()
+            if observe is not None:
+                observe("websocket_send", sending, waiting)
             while True:
                 raw_frame = await pooled.websocket.recv()
                 stream_packet_received()
+                if observe is not None:
+                    observe("websocket_wait", waiting, time.perf_counter())
+                    observe = None
                 if isinstance(raw_frame, bytes):
                     frame_text = raw_frame.decode("utf-8", errors="replace")
                 elif isinstance(raw_frame, str):

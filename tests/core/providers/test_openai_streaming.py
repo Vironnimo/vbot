@@ -509,8 +509,13 @@ async def test_another_error_of_a_zstd_request_stays_that_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_platform_sends_plain_json_when_zstd_would_exceed_its_expansion_limit() -> None:
-    text = "x" * COMPRESSED_BODY_MIN_BYTES
+@pytest.mark.parametrize("limit", ["ratio", "bytes"])
+async def test_platform_sends_plain_json_outside_zstd_limits(
+    limit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "x" * 32768 if limit == "ratio" else _LARGE_TEXT
+    if limit == "bytes":
+        monkeypatch.setattr("core.providers.openai._PLATFORM_ZSTD_MAX_BYTES", len(text))
     async with platform_adapter() as adapter:
         with respx.mock as router:
             route = router.post(PLATFORM_RESPONSES_URL).mock(
@@ -520,7 +525,8 @@ async def test_platform_sends_plain_json_when_zstd_would_exceed_its_expansion_li
 
     request = route.calls.last.request
     assert "content-encoding" not in request.headers
-    assert len(request.content) > 100 * len(zstd.compress(request.content, level=3))
+    exceeds_ratio = len(request.content) > 100 * len(zstd.compress(request.content, level=3))
+    assert exceeds_ratio == (limit == "ratio")
     assert json.loads(request.content)["input"][-1]["content"][0]["text"] == text
 
 

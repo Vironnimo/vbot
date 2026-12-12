@@ -348,6 +348,26 @@ async def test_declared_body_limit_counts_the_exact_wire_bytes_before_io(
     assert exc_info.value.retryable is False
 
 
+@pytest.mark.asyncio
+async def test_lazy_http_fallback_checks_limits_without_encoding_obviously_small_bodies() -> None:
+    payload = {"input": [*_MESSAGES, "\x00" * 2048, True, None, -(2**63), 1.5e-16]}
+    expected = _httpx_json_bytes(payload)
+
+    def plan(limit: int) -> http.RequestPlan:
+        return http.RequestPlan(lambda: payload, body_limit=limit, lazy_body=True)
+
+    prepared = await http.prepare_request(plan(512_000_000))
+    with pytest.raises(RuntimeError, match="not encoded"):
+        _ = prepared.body
+    assert await prepared.encode_body() == expected
+
+    size = len(expected)
+    assert (await http.prepare_request(plan(size))).body == expected
+    with pytest.raises(ProviderRequestTooLargeError) as rejected:
+        await http.prepare_request(plan(size - 1))
+    assert rejected.value.size_bytes == size
+
+
 @pytest.mark.parametrize(
     ("path", "error_reply"),
     [

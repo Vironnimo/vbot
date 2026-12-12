@@ -66,7 +66,7 @@ from core.runs import (
 )
 from core.sessions import SessionAddress
 from core.utils.logging import get_logger
-from core.utils.retry import RetryNotice, caller_owns_retries
+from core.utils.retry import PayloadObserver, RetryNotice, caller_owns_retries
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
@@ -176,7 +176,7 @@ class WireRequestRunner:
         connection_id: str = "",
         recovery: RecoveryBudget | None = None,
         message_id: str | None = None,
-        on_payload: Callable[[dict[str, int | str]], None] | None = None,
+        on_payload: PayloadObserver | None = None,
         on_tool_calls: ToolCallSink | None = None,
         on_tool_preview: ToolPreviewSink | None = None,
         effort: EffortState | None = None,

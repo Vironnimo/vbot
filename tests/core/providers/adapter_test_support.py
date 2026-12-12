@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from collections.abc import AsyncIterator, Callable, Mapping
+from compression import zstd
 from typing import Any
+
+import httpx
 
 from core.models.models import Capabilities, Model, ReasoningCapabilities
 from core.providers.adapter import ProviderAdapter
@@ -13,6 +17,21 @@ from core.providers.reasoning import ReasoningIntent, normalize_thinking_effort
 from core.providers.wire_profiles import standalone_wire_binding
 
 TOKEN = "test-token"
+
+
+def request_json(request: httpx.Request) -> dict[str, Any]:
+    """Read the JSON tested by wire assertions across HTTP body encodings."""
+    data = request.content
+    encoding = request.headers.get("content-encoding")
+    if encoding == "gzip":
+        data = gzip.decompress(data)
+    elif encoding == "zstd":
+        data = zstd.decompress(data)
+    else:
+        assert encoding is None
+    body = json.loads(data)
+    assert isinstance(body, dict)
+    return body
 
 
 class AdapterHookDefaults:

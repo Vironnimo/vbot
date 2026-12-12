@@ -20,6 +20,8 @@ from core.providers.anthropic_compatible import AnthropicCompatibleAdapter
 from core.providers.http import COMPRESSED_BODY_MIN_BYTES
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 
+from .adapter_test_support import request_json
+
 MODEL_ID = "claude-sonnet-4-20250219"
 API_KEY = "test-anthropic-key-12345"
 
@@ -254,7 +256,7 @@ async def sent_payload(
     """The JSON body of one ``send()`` without prompt-cache markers."""
 
     request = await send_request(adapter, messages, **kwargs)
-    return strip_cache_control(json.loads(request.content))
+    return strip_cache_control(request_json(request))
 
 
 def sse(*events: dict[str, Any] | str, stop: bool = True) -> str:

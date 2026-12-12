@@ -12,10 +12,12 @@ import codecs
 import contextvars
 import gzip
 import json
+import math
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from compression import zstd
 from dataclasses import dataclass
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal, override
 
 import httpx
@@ -107,6 +109,35 @@ def provider_streaming_timeout() -> httpx.Timeout:
 # ---------------------------------------------------------------------------
 
 
+_UPLOAD_CHUNK_BYTES = 256 * 1024
+
+
+class _BufferedUpload(httpx.AsyncByteStream):
+    """Replay the same bytes in bounded pieces, keeping the original Content-Length."""
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    @override
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for start in range(0, len(self._body), _UPLOAD_CHUNK_BYTES):
+            yield self._body[start : start + _UPLOAD_CHUNK_BYTES]
+
+
+async def _bound_buffered_upload(request: httpx.Request) -> None:
+    # httpcore 1.0.9 slices the remaining input for every HTTP/2 DATA frame.
+    # Bound those copies before TLS negotiates the protocol. Leave streaming
+    # uploads alone and retain request.content for capture and retries.
+    if request.url.scheme != "https" or not isinstance(request.stream, httpx.ByteStream):
+        return
+    try:
+        body = request.content
+    except httpx.RequestNotRead:
+        return
+    if len(body) > _UPLOAD_CHUNK_BYTES:
+        request.stream = _BufferedUpload(body)
+
+
 def build_async_client(
     *,
     base_url: str,
@@ -139,6 +170,7 @@ def build_async_client(
         verify=shared_ssl_context(http2=True),
         http2=True,
         transport=transport,
+        event_hooks={"request": [_bound_buffered_upload]},
     )
 
 
@@ -385,6 +417,35 @@ def _encode_json_body(payload: dict[str, Any]) -> bytes:
     return httpx.Request("POST", "https://request.invalid", json=payload).content
 
 
+def _json_size_bound(value: Any) -> int | float:
+    """Upper bound for compact UTF-8 JSON, used only to prove a lazy body fits.
+
+    A code point takes at most six bytes including any JSON escaping. Count
+    one separator per item (even the last) and a colon per mapping entry.
+    Defer unusual values to the real encoder, as for any inconclusive bound.
+    """
+    if type(value) is str:
+        return 2 + 6 * len(value)
+    if type(value) is list or type(value) is tuple:
+        return 2 + len(value) + sum(map(_json_size_bound, value))
+    if type(value) is dict:
+        if not all(type(key) is str for key in value):
+            return math.inf
+        return (
+            2
+            + 2 * len(value)
+            + sum(map(_json_size_bound, value))
+            + sum(map(_json_size_bound, value.values()))
+        )
+    if value is None or type(value) is bool:
+        return 5
+    if type(value) is int and value.bit_length() <= 64:
+        return 21
+    if type(value) is float and math.isfinite(value):
+        return 32
+    return math.inf
+
+
 def json_body_headers(headers: Mapping[str, str]) -> httpx.Headers:
     """Return one attempt's headers for an encoded JSON body.
 
@@ -406,8 +467,8 @@ class RequestPlan:
     and may refuse it with a ``ProviderError``; it runs once per payload, not
     once per attempt. ``lazy_body`` defers the JSON body to its first use
     (:meth:`PreparedRequest.encode_body`) for a wire that may send something
-    else, such as a WebSocket continuation; a ``body_limit`` needs the body to
-    check it, so it keeps the encoding in the preparation hop. ``digest``
+    else, such as a WebSocket continuation. A ``body_limit`` forces encoding
+    only when a conservative upper bound cannot prove the body fits. ``digest``
     summarizes the finished payload in the same hop for a wire that compares
     each request with what it sent before (:attr:`PreparedRequest.digest`).
     """
@@ -428,7 +489,7 @@ class RequestPlan:
 ZSTD_BODY_LEVEL = 3
 """The zstd level of a compressed request body; OpenAI's Codex client uses it too."""
 GZIP_BODY_LEVEL = 3
-COMPRESSED_BODY_MIN_BYTES = 32 * 1024
+COMPRESSED_BODY_MIN_BYTES = 4 * 1024
 type RequestBodyEncoding = Literal["gzip", "zstd"]
 
 
@@ -440,6 +501,15 @@ class RequestBodyCompression:
     scope: ProviderHTTPTransportScope
     max_ratio: int | None = None
     retry_uncompressed_header: str | None = None
+    max_input_bytes: int | None = None
+
+    def eligible(self, body: bytes) -> bool:
+        """Check size and current Connection policy before doing compression work."""
+        return (
+            len(body) >= COMPRESSED_BODY_MIN_BYTES
+            and (self.max_input_bytes is None or len(body) <= self.max_input_bytes)
+            and self.scope.allows_request_encoding(self.encoding)
+        )
 
 
 class PreparedRequest:
@@ -563,8 +633,8 @@ async def estimate_local_request_floor(estimate: Callable[[], int | None]) -> in
 async def prepare_request(plan: RequestPlan) -> PreparedRequest:
     """Build, encode, check and digest one request in a single request-body worker hop.
 
-    A ``plan.lazy_body`` request without a ``body_limit`` is built and checked
-    but not encoded. The build runs in a copy of the caller's context, so a
+    A ``plan.lazy_body`` request defers encoding unless needed to check its
+    size. The build runs in a copy of the caller's context, so a
     scoped Chat input budget decides the same output limit it would on the
     Event Loop. A cancelled caller waits until a started hop settles and sends
     nothing.
@@ -611,7 +681,10 @@ def _render_request(
     payload = context.run(plan.build)
     if revise is not None and not revise(payload):
         return None
-    body = None if plan.lazy_body and plan.body_limit is None else _encode_json_body(payload)
+    defer = plan.lazy_body and (
+        plan.body_limit is None or _json_size_bound(payload) <= plan.body_limit
+    )
+    body = None if defer else _encode_json_body(payload)
     if body is not None and plan.body_limit is not None and len(body) > plan.body_limit:
         raise ProviderRequestTooLargeError(len(body), plan.body_limit)
     headers = context.run(plan.payload_headers, payload) if plan.payload_headers is not None else {}
@@ -623,8 +696,7 @@ def _render_request(
         and not plan.lazy_body
         and revise is None
         and compression is not None
-        and len(body) >= COMPRESSED_BODY_MIN_BYTES
-        and compression.scope.allows_request_encoding(compression.encoding)
+        and compression.eligible(body)
     ):
         prepared._compressed_bodies[compression.encoding] = _body_compressor(compression.encoding)(
             body
@@ -653,6 +725,7 @@ _ENCODING_REJECTION = re.compile(
     r"\b(?:gzip|zstd|decompress\w*|(?:request|body) compression)\b",
     re.IGNORECASE,
 )
+_IMAGE_MEDIA_TYPE = re.compile(r"\bimage/[a-z0-9.+-]+", re.IGNORECASE)
 
 
 class _RequestEncodingRejectedError(Exception):
@@ -670,9 +743,11 @@ def _check_encoding_rejection(
     if compression is None:
         return
     hint = compression.retry_uncompressed_header
+    # A 415 naming an image format can be repaired by wire learning. Replaying
+    # the identical image without HTTP compression only repeats that upload.
     if (
-        status_code == 415
-        or (status_code == 400 and _ENCODING_REJECTION.search(error_body))
+        (status_code == 415 and not _IMAGE_MEDIA_TYPE.search(error_body))
+        or (status_code in {400, 415} and _ENCODING_REJECTION.search(error_body))
         or (hint is not None and headers.get(hint, "").strip().lower() == "true")
     ):
         raise _RequestEncodingRejectedError(status_code)
@@ -718,11 +793,7 @@ async def _send_request_body[T: httpx.Response | dict[str, Any]](
 
     body = await request.encode_body()
     compression = request.compression
-    if (
-        compression is not None
-        and len(body) >= COMPRESSED_BODY_MIN_BYTES
-        and compression.scope.allows_request_encoding(compression.encoding)
-    ):
+    if compression is not None and compression.eligible(body):
         encoded = await request.compressed_body(compression.encoding)
         if (
             len(encoded) < len(body)
@@ -741,15 +812,47 @@ async def _send_request_body[T: httpx.Response | dict[str, Any]](
     return await attempt(body, None)
 
 
-def _record_dispatch(
+def _dispatch_extensions(
     request: bytes | PreparedRequest, body: bytes, compression: RequestBodyCompression | None
-) -> None:
-    request_payload_dispatched(
+) -> dict[str, Any]:
+    """Time one HTTP POST through response headers, including pooled transports."""
+    observe = request_payload_dispatched(
         transport="http",
         encoding=compression.encoding if compression else "identity",
         json_bytes=len(request.body) if isinstance(request, PreparedRequest) else len(request),
         payload_bytes=len(body),
     )
+    if observe is None:
+        return {}
+    dispatched = perf_counter()
+    uploading: float | None = None
+    waiting: float | None = None
+
+    async def trace(event: str, info: dict[str, Any]) -> None:
+        nonlocal uploading, waiting
+        # httpcore also traces proxy CONNECT on this exchange. Keep only the
+        # POST phase boundaries, never the request, headers or response data.
+        if event in {"http11.send_request_body.started", "http2.send_request_body.started"}:
+            if getattr(info.get("request"), "method", None) == b"POST":
+                uploading = perf_counter()
+                observe("http_prepare_upload", dispatched, uploading)
+        elif event in {"http11.send_request_body.complete", "http2.send_request_body.complete"}:
+            if uploading is not None:
+                waiting = perf_counter()
+                observe("http_upload", uploading, waiting)
+                uploading = None
+        elif (
+            event
+            in {
+                "http11.receive_response_headers.complete",
+                "http2.receive_response_headers.complete",
+            }
+            and waiting is not None
+        ):
+            observe("http_wait_headers", waiting, perf_counter())
+            waiting = None
+
+    return {"trace": trace}
 
 
 async def connect_streaming_with_retry(
@@ -784,7 +887,7 @@ async def connect_streaming_with_retry(
             content=body_bytes,
             headers=headers,
         )
-        _record_dispatch(body, body_bytes, compression)
+        request.extensions.update(_dispatch_extensions(body, body_bytes, compression))
         try:
             response = await client.send(request, stream=True)
         except httpx.TransportError as exc:
@@ -838,9 +941,11 @@ async def post_json_with_retry(
         body_bytes: bytes, compression: RequestBodyCompression | None
     ) -> dict[str, Any]:
         headers = _attempt_body_headers(await build_headers(), body_bytes, compression)
-        _record_dispatch(body, body_bytes, compression)
+        extensions = _dispatch_extensions(body, body_bytes, compression)
         try:
-            response = await client.post(endpoint_path, content=body_bytes, headers=headers)
+            response = await client.post(
+                endpoint_path, content=body_bytes, headers=headers, extensions=extensions
+            )
         except httpx.TransportError as exc:
             raise wrap_transport_error(exc) from exc
 

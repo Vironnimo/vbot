@@ -44,7 +44,7 @@ from core.providers.errors import (
     ProviderUsageLimitError,
 )
 from core.providers.openai import CODEX_WEBSOCKET_BETA, OpenAIAdapter, ResponsesTransports
-from core.utils.retry import caller_owns_retries
+from core.utils.retry import TransportObserver, caller_owns_retries
 from core.utils.tls import shared_ssl_context
 
 from .openai_test_support import (
@@ -1602,10 +1602,17 @@ async def test_codex_websocket_messages_arrive_deflated_from_the_request_worker(
     adapter = codex_adapter(responses_websocket_connect=connector)
 
     payloads: list[dict[str, int | str]] = []
-    with caller_owns_retries(on_payload=payloads.append):
+    phases: list[str] = []
+
+    def dispatched(payload: dict[str, int | str]) -> TransportObserver:
+        payloads.append(payload)
+        return lambda phase, start, end: phases.append(phase)
+
+    with caller_owns_retries(on_payload=dispatched):
         turn = await _send(adapter, tools=CODEX_TOOLS)
         await _send(adapter, _messages_with_tool_result(turn), tools=CODEX_TOOLS)
 
+    assert phases == ["websocket_send", "websocket_wait"] * 2
     [(_url, connect_kwargs)] = connector.calls
     assert connect_kwargs["compression"] is None
     [offer] = connect_kwargs["extensions"]

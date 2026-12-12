@@ -158,6 +158,9 @@ _LOGGER = get_logger("providers.openai")
 _PLATFORM_ZSTD_MAX_RATIO = 100
 """Platform Responses rejects a zstd body expanding to more than 100 times its size."""
 
+_PLATFORM_ZSTD_MAX_BYTES = 128 * 1024 * 1024
+"""The compressed and decompressed Platform Responses request must both fit this limit."""
+
 
 class OpenAIAdapter(OpenAICompatibleAdapter):
     """Adapter for the unified ``openai`` provider.
@@ -890,17 +893,14 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         model_id: str,
         build: Callable[[], dict[str, Any]],
     ) -> RequestPlan:
-        max_ratio = (
-            _PLATFORM_ZSTD_MAX_RATIO
-            if self._config.id == "openai" and self._connection_mode != CODEX_RESPONSES_MODE
-            else None
-        )
+        platform = self._config.id == "openai" and self._connection_mode != CODEX_RESPONSES_MODE
         return replace(
             self._request_plan(messages, model_id, build),
             compression=self._request_body_compression(
                 model_id,
                 default_encoding="zstd",
-                max_ratio=max_ratio,
+                max_ratio=_PLATFORM_ZSTD_MAX_RATIO if platform else None,
+                max_input_bytes=_PLATFORM_ZSTD_MAX_BYTES if platform else None,
                 retry_uncompressed_header="x-openai-retry-uncompressed",
             ),
         )

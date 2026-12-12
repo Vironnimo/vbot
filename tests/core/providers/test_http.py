@@ -58,6 +58,28 @@ from .adapter_test_support import TOKEN, bearer_config
 
 
 @pytest.mark.asyncio
+async def test_large_https_uploads_bound_frame_copying_and_preserve_buffered_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = bytes(range(256)) * 3001
+
+    async def handle(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        assert request.content == body
+        assert request.headers["content-length"] == str(len(body))
+        assert "transfer-encoding" not in request.headers
+        assert isinstance(request.stream, httpx.AsyncByteStream)
+        for _ in range(2):
+            chunks = [chunk async for chunk in request.stream]
+            assert max(map(len, chunks)) <= 256 * 1024
+            assert b"".join(chunks) == body
+        return httpx.Response(200)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    async with build_async_client(base_url="https://example.com") as client:
+        await client.post("/", content=body)
+
+
+@pytest.mark.asyncio
 async def test_non_streaming_reads_are_bounded_and_stream_reads_are_left_to_chat_clocks() -> None:
     chat = provider_chat_timeout()
     streaming = provider_streaming_timeout()
