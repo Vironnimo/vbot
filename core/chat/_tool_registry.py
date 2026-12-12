@@ -625,8 +625,9 @@ class _EmittingToolRegistry(ToolRegistry):
                     context.tool_call_id, context.tool_name, format_canonical_timestamp(started_at)
                 )
             masker = self.secret_masker_for(context)
-            self._run.tool_call_count += 1
-            self._run.tool_call_names.add(context.tool_name)
+            self._run.record_tool_call(
+                context.tool_name, programmatic=self._parent_tool_call_id is not None
+            )
             if context.tool_name == MEMORY_TOOL_NAME and not is_memory_read_action(
                 events.arguments
             ):

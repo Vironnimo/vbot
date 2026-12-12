@@ -108,7 +108,10 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
     assert [message.role for message in children] == ["assistant", "tool", "assistant", "tool"]
     assert all(message.parent_tool_call_id == "program" for message in children)
     invocations = runtime.chat_sessions.get(_ADDRESS).tool_invocations_since().invocations
-    assert len(invocations) == 3
+    assert len(invocations) == run.tool_call_count == 3
+    assert run.top_level_tool_call_count == 1
+    history = runtime.chat_sessions.get(_ADDRESS).read_chat_history_snapshot(limit=1)
+    assert history.runs[0]["tool_call_count"] == 1
     assert len({item.invocation_key for item in invocations}) == 3
     assert [item.result_ok for item in invocations if item.name == "probe"] == [True, False]
     # Build from reloaded canonical history, including normal Tools in the same Run.
@@ -193,6 +196,7 @@ async def test_cancelled_program_keeps_completed_children_and_settles_unfinished
         ("completed", True),
         ("cancelled", None),
     ]
+    assert session.read_chat_history_snapshot(limit=1).runs[0]["tool_call_count"] == 1
     assert "pcall_" not in json.dumps(_embed_notes_into_request(session.load()))
 
 

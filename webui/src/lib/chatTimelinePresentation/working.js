@@ -56,9 +56,13 @@ function codeModeRows(children) {
 }
 
 // Keep a program producing speech, a widget or a Portal outside Working
-// so its output stays visible even with both disclosures closed.
+// so its output stays visible even with both disclosures closed. A child
+// awaiting its parent cannot represent a separate outer call. A proxy's
+// direct target takes the place of its outer call.
 const isWorkingRow = ({ child, outputs }) =>
-  isWorkingChild(child) && !outputs.length;
+  isWorkingChild(child) &&
+  !outputs.length &&
+  (!child.programmatic || child.proxied);
 
 // Compact Work details fold each contiguous span of at least two Thinking or
 // Tool rows into one Working line; Assistant output, speech, widgets, Portal cards,
@@ -79,7 +83,8 @@ export function groupRunChildren(
     if (span.length === 1 && !summarizeSingleSteps) {
       groups.push(span[0]);
     } else if (span.length) {
-      // The summary counts and times every call, even inside a closed program.
+      // Keep all activity for the clock, approvals and media. Only the
+      // outer rows contribute to the Tool count and name breakdown.
       const members = span.flatMap(({ child, calls }) => [child, ...calls]);
       groups.push({
         id: `working:${span[0].child.id}`,
@@ -133,8 +138,10 @@ export function workingGroupSummary(
   group,
   { active = false, nowMs = active ? Date.now() : null, rowStatus, toolName },
 ) {
-  const tools = group.children.filter((child) => child.type === 'tool_call');
-  const statuses = tools.map((tool) => rowStatus(tool));
+  const tools = group.rows
+    .map(({ child }) => child)
+    .filter((child) => child.type === 'tool_call');
+  const activity = group.children.filter((child) => child.type === 'tool_call');
   const callsByName = new Map();
   for (const tool of tools) {
     const name = toolName(tool);
@@ -155,15 +162,15 @@ export function workingGroupSummary(
     thinking: active && group.children.at(-1)?.type === 'reasoning',
     toolKinds: kinds,
     toolCount: tools.length,
-    thoughtCount: group.children.length - tools.length,
+    thoughtCount: group.rows.length - tools.length,
     // Sub-Agents the group started; messages to existing ones do not count.
-    subAgentCount: tools.filter(isSubAgentSpawnTool).length,
-    failedCount: statuses.filter((status) => status === 'failed').length,
+    subAgentCount: activity.filter(isSubAgentSpawnTool).length,
+    failedCount: tools.filter((tool) => rowStatus(tool) === 'failed').length,
     // Work still running in a finished group: Sub-Agents and background
     // commands that outlive the step that started them.
     runningCount: active
       ? 0
-      : statuses.filter((status) => status === 'running').length,
+      : activity.filter((tool) => rowStatus(tool) === 'running').length,
     durationLabel: durationMs === null ? '' : formatDurationMs(durationMs),
   };
 }

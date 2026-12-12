@@ -303,7 +303,16 @@ def _page_runs(
     runs = connection.execute(
         "SELECT r.run_key, r.run_id, r.status, r.start_seq, t.seq AS terminal_seq, "
         "CASE WHEN r.inherited = 0 AND t.seq < ? THEN "
-        "(SELECT COUNT(*) FROM tool_invocations AS i WHERE i.run_key = r.run_key) "
+        # A proxy and its target count once. Use the exact Result when linked.
+        # Even a child stopped before its Result has a declaration persisted
+        # before dispatch. An outer call can start before its declaration.
+        "(SELECT COUNT(*) FROM tool_invocations AS i "
+        "LEFT JOIN entries AS result ON result.entry_key = i.result_entry_key "
+        "WHERE i.run_key = r.run_key AND CASE WHEN i.result_entry_key IS NOT NULL "
+        "THEN result.programmatic = 0 ELSE NOT EXISTS ("
+        "SELECT 1 FROM tool_calls AS c JOIN entries AS a ON a.entry_key = c.entry_key "
+        "WHERE a.run_key = i.run_key AND a.programmatic = 1 AND c.result_entry_key IS NULL "
+        "AND c.call_id = i.call_id AND c.name = i.name) END) "
         "END AS tool_call_count, "
         f"{_store_values.RUN_HISTORY_SCHEDULE_ID} AS schedule_id, "
         f"{_store_values.RUN_HISTORY_TASK_INPUT_ID} AS task_input_id "

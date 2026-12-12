@@ -509,6 +509,7 @@ class Run:
         # line cares about magnitude; Statistics owns real-vs-estimated rigor).
         self.iteration_count = 0
         self.tool_call_count = 0
+        self.top_level_tool_call_count = 0
         self.tool_call_names: set[str] = set()
         self.memory_write_called = False
         self.input_token_total = 0
@@ -594,6 +595,13 @@ class Run:
             self.set_compaction_state("pending")
             _LOGGER.debug("Compaction requested (run=%s session=%s)", self.id, self.session_id)
         return True
+
+    def record_tool_call(self, name: str, *, programmatic: bool = False) -> None:
+        """Track all admissions for execution and just the outer calls for Chat."""
+        self.tool_call_names.add(name)
+        self.tool_call_count += 1
+        if not programmatic:
+            self.top_level_tool_call_count += 1
 
     def register_tool_background(self, tool_call_id: str, callback: Callable[[], bool]) -> None:
         if (
