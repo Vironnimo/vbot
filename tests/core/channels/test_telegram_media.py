@@ -263,8 +263,9 @@ async def test_a_failed_download_is_retried_or_explained_to_the_sender(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caption", ["Sunset", "/start@MyBot vbot_private"])
 async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caption: str
 ) -> None:
     trigger = AsyncMock(
         return_value=make_completed_run(output_text="ok", session_id=_GROUP_SESSION)
@@ -284,7 +285,7 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
     quoted_photo = SimpleNamespace(
         from_user=SimpleNamespace(id=77, full_name="Juan", username="juan"),
         text=None,
-        caption="Sunset",
+        caption=caption,
         photo=photo("juan-1"),
     )
 
@@ -298,6 +299,13 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
         None,
     )
     await drain_chat_queue(adapter, -10001)
+
+    if caption.startswith("/start"):
+        bot.get_file.assert_not_awaited()
+        assert trigger.await_args is not None
+        assert trigger.await_args.args[1] == "@MyBot, what do you think?"
+        await adapter.stop()
+        return
 
     # The quoted photo is only downloaded because the reply addresses the bot.
     bot.get_file.assert_awaited_once()

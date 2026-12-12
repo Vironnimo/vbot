@@ -12,14 +12,17 @@ from core.channels.adapter import TELEGRAM_UPDATE_OFFSET_TTL_SECONDS
 from core.channels.config import ChannelError
 from core.utils.logging import get_logger
 
-from ._telegram_api import _load_telegram_error, _PollingHealth, _telegram_error_boundary
+from ._telegram_api import (
+    TELEGRAM_UPDATE_LIMIT,
+    _load_telegram_error,
+    _PollingHealth,
+    _read_updates,
+    _telegram_error_boundary,
+)
 from ._telegram_inbox import TelegramInbox, TelegramInboxClaim, TelegramInput
 
-# Bot API limit per response. Stop fetching while a full response is still
-# buffered locally (for example a continuous stream extending an album timer).
 _LOGGER = get_logger("channels.telegram")
-_BATCH_SIZE = 100
-_ALLOWED_UPDATES = ("message", "callback_query")
+_ALLOWED_UPDATES = ("message", "callback_query", "managed_bot")
 
 
 class TelegramPoller:
@@ -67,10 +70,10 @@ class TelegramPoller:
                 last_received = time.monotonic()
             try:
                 with _telegram_error_boundary(self.inbox.channel):
-                    updates = await self.bot.get_updates(
+                    updates = await _read_updates(
+                        self.bot,
                         offset=offset + 1 if offset else 0,
                         timeout=10,
-                        limit=_BATCH_SIZE,
                         allowed_updates=list(_ALLOWED_UPDATES),
                     )
             except ChannelError as error:
@@ -119,7 +122,8 @@ class TelegramPoller:
                     break
                 protected |= payload is None
                 await self._deliver(update)
-            if protected or len(self.inflight) >= _BATCH_SIZE:
+            # Stop fetching while a full response is still buffered locally.
+            if protected or len(self.inflight) >= TELEGRAM_UPDATE_LIMIT:
                 await self.drain()
             if offered:
                 await db.run_writer_async(self.inbox.checkpoint, tuple(offered))

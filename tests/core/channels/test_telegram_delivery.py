@@ -50,11 +50,11 @@ async def delivery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
     bot.bot = SimpleNamespace(id=_BOT_ID, username="example_bot", full_name="Example Bot")
     polling = asyncio.Event()
 
-    async def get_updates(**_kwargs: Any) -> None:
+    async def get_updates(*_args: Any, **_kwargs: Any) -> None:
         polling.set()
         await asyncio.Future()
 
-    bot.get_updates.side_effect = get_updates
+    bot._post.side_effect = get_updates
     application = SimpleNamespace(bot=bot, initialize=AsyncMock(), shutdown=AsyncMock())
     monkeypatch.setattr(TelegramChannelAdapter, "_build_application", lambda *_: application)
     sessions = ChatSessionManager(tmp_path)

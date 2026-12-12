@@ -18,6 +18,7 @@ from core.channels._adapters import create_adapter
 from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
 from core.channels._connections import ChannelConnections
 from core.channels._observations import ChannelObservationInbox
+from core.channels._telegram_setup import TelegramSetup
 from core.channels.adapter import (
     ChannelAdapter,
     DeniedChatFacts,
@@ -156,6 +157,14 @@ class ChannelService:
             recover_observations=self._recover_observations,
         )
         self._tool_registration_lock = asyncio.Lock()
+        self.telegram_setup = TelegramSetup(
+            self._storage,
+            self._connections.adapter,
+            self._credential_resolver,
+            self.update_channel,
+            self._telegram_agent_identity,
+            self._state.database,
+        )
         self._notify_tool_registration_changed_hook: Callable[[frozenset[str]], None] | None = None
         self._mail_sink: InboundMailSink | None = None
 
@@ -257,6 +266,7 @@ class ChannelService:
             task.cancel()
 
     def _stop_adapters(self) -> None:
+        self.telegram_setup.stop()
         for setup_task in self._whatsapp_setup_tasks.values():
             setup_task.cancel()
         self._connections.stop()
@@ -303,6 +313,7 @@ class ChannelService:
 
     def close(self) -> None:
         """Close the Channel state database after the adapters stopped. Idempotent."""
+        self.telegram_setup.stop()
         for task in self._retention_tasks:
             task.cancel()
         self._state.close()
@@ -312,6 +323,7 @@ class ChannelService:
         tasks = self._connections.pending_tasks()
         tasks.extend(self._retention_tasks)
         tasks.extend(self._whatsapp_setup_tasks.values())
+        tasks.extend(self.telegram_setup.tasks)
         self._stop_adapters()
         for task in self._retention_tasks:
             task.cancel()
@@ -689,6 +701,7 @@ class ChannelService:
                     updated.platform != config.platform
                     or updated.agent_id != config.agent_id
                     or updated.token_env_var != config.token_env_var
+                    or updated.allowed_chat_ids != config.allowed_chat_ids
                 ):
                     raise ChannelTelegramGrantsConflictError(
                         "This change now affects Telegram access. "
@@ -1013,6 +1026,7 @@ class ChannelService:
             channel_root=self._channel_root,
             chat_migration_persister=self.record_chat_id_migration,
             migration_account_is_current=self._telegram_migration_account_is_current,
+            telegram_setup=self.telegram_setup,
             interaction_dispatcher=self._interaction_dispatcher,
             mail_sink=lambda: self._mail_sink,
         )

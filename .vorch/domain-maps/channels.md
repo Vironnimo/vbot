@@ -69,14 +69,14 @@ This domain owns interaction Run notes (`_format_interaction_note` in `_conversa
 
 Read these only when your task matches - not by default.
 
-- Changing Channel CRUD or config reads, platform registration/factories, token or Agent changes, the Identity Agent rename retarget, adapter supervision or health logging -> `channels/config-lifecycle.md`
+- Changing Channel CRUD, config reads, Telegram setup, platform registration/factories, token or Agent changes, the Identity Agent rename retarget, adapter supervision or health logging -> `channels/config-lifecycle.md`
 - Changing Session routing, conversation pointers, the per-conversation FIFO or capacity, ingress entry points, Commands and `/new` navigation, or chat-id migration -> `channels/conversation-routing.md`
 - Changing group response gating, group roles and access, the group Tool ceiling, or observed or quoted context -> `channels/groups.md`
 - Changing how Run answers and other replies reach the platform: Run relay, owed replies and restart recovery, reply threading, send retries or `possibly_delivered` -> `channels/reply-delivery.md`
 - Changing buttons, Run-button bindings, taps or checklists -> `channels/interactive-messages.md`
 - Changing Slack Socket Mode, Mattermost, WhatsApp pairing/bridge, their shared transport I/O, or the socket receipt window -> `channels/network-platforms.md`
 - Changing the Discord Gateway adapter (message-content intent, history backfill, thread routing, attachments, typing, replies, send limits) -> `channels/discord.md`
-- Changing the Telegram platform-I/O adapter (long polling and its inbox, update parsing, media ingestion, typing indicator, button-tap completion, Telegram send behavior) -> `channels/telegram.md`
+- Changing the Telegram adapter (setup links, polling and its inbox, update parsing, media ingestion, typing indicator, button-tap completion, Telegram send behavior) -> `channels/telegram.md`
 - Writing or changing an adapter's outbound text splitting or inbound attachment classification -> `channels/adapter-io.md`
 - Changing the email adapter: IMAP watermarks, mail routing and sender authentication, the inbound mail sink, SMTP sends and threading -> `channels/email.md`
 - Choosing how to surface information to the Model (notes vs reminders vs quoted context) -> `model-communication.md`

@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -26,6 +26,8 @@ import core.channels.telegram as telegram_module
 from core.attachments import AttachmentStore
 from core.channels import ChannelConfigError, ChannelError
 from core.channels._telegram_inbox import TelegramInbox, TelegramInboxClaim, TelegramInput
+from core.channels._telegram_setup import TelegramSetup
+from core.channels._telegram_setup_api import TelegramBotInfo, TelegramContact
 from core.channels.telegram import TelegramChannelAdapter
 from core.chat.content_blocks import TextBlock
 from core.utils.timestamps import format_canonical_timestamp
@@ -66,12 +68,16 @@ class _FakeApplication:
             assert not drop_pending_updates
             self.events.append("delete_webhook")
 
-        async def get_updates(**options: Any) -> list[telegram.Update]:
+        async def post(
+            endpoint: str, options: dict[str, Any], *, read_timeout: int
+        ) -> list[dict[str, Any]]:
+            assert endpoint == "getUpdates"
+            assert read_timeout > options["timeout"]
             self.requests.put_nowait(options)
             self.polling.set()
-            return await self.responses.get()
+            return [update.to_dict() for update in await self.responses.get()]
 
-        bot.get_updates = get_updates
+        bot._post = post
         bot.delete_webhook = delete_webhook
 
         async def shutdown_bot() -> None:
@@ -254,7 +260,7 @@ async def test_start_polls_as_the_resolved_bot_and_stop_drains_before_shutdown(
     polling = await _start(adapter, application)
     options = await application.next_poll()
     assert options["offset"] == 8
-    assert set(options["allowed_updates"]) == {"message", "callback_query"}
+    assert set(options["allowed_updates"]) == {"message", "callback_query", "managed_bot"}
     application.responses.put_nowait(
         [_text_update(7, "already answered"), _text_update(8, "hello")]
     )
@@ -503,6 +509,107 @@ async def test_a_rejected_token_never_reaches_the_start_error(
     logged = "".join(traceback.format_exception(raised.value))
     assert "InvalidToken" in logged
     assert "secret-token-value" not in logged
+
+
+@pytest.mark.asyncio
+async def test_setup_updates_are_reserved_before_chat_access_or_agent_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = Mock(spec=TelegramSetup)
+    setup.receive_start.return_value = False
+    adapter, _, trigger, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[50],
+        running=False,
+        setup=setup,
+    )
+    application = _FakeApplication(bot, _IDENTITY)
+    _install_ptb(monkeypatch, application)
+    task = await _start(adapter, application)
+    try:
+        await application.next_poll()
+        assert adapter.bot_info == TelegramBotInfo(str(_BOT), "MyBot", "Helpful Bot", False, False)
+        adapter.set_management_enabled(True)
+        assert adapter.bot_info == TelegramBotInfo(str(_BOT), "MyBot", "Helpful Bot", True, False)
+        actor = telegram.User(50, "Alice", False)
+        child = telegram.User(_OTHER_BOT, "Another Bot", True, username="AnotherBot")
+        application.responses.put_nowait(
+            [
+                _text_update(1, "/start vbot_invite", chat_id=50),
+                _text_update(2, "/start@MYBOT vbot_group", chat_id=-200),
+                _text_update(3, "/start@AnotherBot vbot_group", chat_id=-200),
+                _text_update(4, "/start vbot_mismatched_sender", chat_id=55),
+                _text_update(5, "/start vbot_expired extras", chat_id=50),
+                telegram.Update(6, managed_bot=telegram.ManagedBotUpdated(actor, child)),
+                telegram.Update(
+                    7, message=_message(50, managed_bot_created=telegram.ManagedBotCreated(child))
+                ),
+            ]
+        )
+        assert (await application.next_poll())["offset"] == 8
+        assert [call.args[2:] for call in setup.receive_start.call_args_list] == [
+            ("vbot_invite", TelegramContact("50", "Alice", "", "direct", "50")),
+            ("vbot_group", TelegramContact("-200", "-200", "", "group", "50")),
+        ]
+        setup.receive_managed.assert_called_once()
+        assert setup.receive_managed.call_args.args[2:] == ("50", str(_OTHER_BOT), "AnotherBot")
+        assert adapter.denied_chats() == []
+        trigger.assert_not_awaited()
+        bot.send_message.assert_not_awaited()
+    finally:
+        await adapter.stop()
+        await task
+
+
+@pytest.mark.asyncio
+async def test_only_a_confirmed_allowed_private_setup_greets_without_the_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = Mock(spec=TelegramSetup)
+    setup.greeting_pending.return_value = True
+    setup.receive_start.side_effect = lambda _id, _token, payload, _contact: payload == "vbot_pair"
+    trigger = AsyncMock(side_effect=lambda *_args, **_kwargs: make_completed_run(output_text="Hi"))
+    adapter, _, _, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[50, -100],
+        running=False,
+        setup=setup,
+        trigger_run=trigger,
+    )
+    application = _FakeApplication(bot, _IDENTITY)
+    _install_ptb(monkeypatch, application)
+    polling = await _start(adapter, application)
+    try:
+        await application.next_poll()
+        application.responses.put_nowait(
+            [
+                _text_update(1, "/start", chat_id=50),
+                _text_update(2, "/start@MyBot vbot_pair", chat_id=-100),
+                _text_update(3, "/start vbot_pair", chat_id=50),
+                telegram.Update(
+                    4,
+                    message=telegram.Message(
+                        message_id=4,
+                        date=datetime.now(UTC),
+                        chat=telegram.Chat(60, "private"),
+                        from_user=telegram.User(60, "Bob", False),
+                        text="/start vbot_pair",
+                    ),
+                ),
+            ]
+        )
+        assert (await application.next_poll())["offset"] == 5
+        await drain_chat_queue(adapter, 50)
+        trigger.assert_awaited_once()
+        assert trigger.await_args is not None
+        assert trigger.await_args.kwargs["internal"] is True
+        assert "vbot_pair" not in trigger.await_args.args[1]
+        bot.send_message.assert_awaited_once_with(chat_id=50, text="Hi")
+    finally:
+        await adapter.stop()
+        await polling
 
 
 @pytest.mark.asyncio
@@ -778,18 +885,23 @@ async def test_sensitive_updates_stay_unconfirmed_until_admission(
     try:
         await application.next_poll()
         key = "ghp_" + ("AbCdEf0123456789" * 3)[:36]
-        application.responses.put_nowait([_text_update(38, key, chat_id=-12345)])
+        application.responses.put_nowait(
+            [
+                _text_update(38, key, chat_id=-12345),
+                _text_update(39, "/start@MyBot vbot_private", chat_id=-12345),
+            ]
+        )
         await asyncio.wait_for(entered.wait(), QUEUE_DRAIN_TIMEOUT_SECONDS)
         store = channel_state(tmp_path)
         with store.database.read() as connection:
-            row = connection.execute(
+            rows = connection.execute(
                 "SELECT payload, handled FROM channel_telegram_inbox"
-            ).fetchone()
-        assert tuple(row) == (None, 0)
+            ).fetchall()
+        assert [tuple(row) for row in rows] == [(None, 0), (None, 0)]
         assert store.load_update_offset("tg-assistant", _BOT) == 0
         assert application.requests.empty()
         release.set()
-        assert (await application.next_poll())["offset"] == 39
+        assert (await application.next_poll())["offset"] == 40
         trigger.assert_not_awaited()
         assert bot.delete_message.await_count == 1
     finally:
