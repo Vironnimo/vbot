@@ -91,6 +91,7 @@ from core.sessions import (
 from core.tools import model_tool_name
 from core.usage import last_request_usage, request_token_count
 from core.utils.logging import get_logger
+from core.utils.retry import TransportObserver, TransportPhase
 from core.utils.ssh_authority import matches_working_directory, restrict_ssh_work
 
 if TYPE_CHECKING:
@@ -104,17 +105,23 @@ if TYPE_CHECKING:
 _LOGGER = get_logger("chat")
 
 
-def _record_image_payload(
-    track: str, run_id: str, iteration: int, payload: dict[str, int | str]
-) -> None:
+def _record_payload(
+    track: str, run_id: str, iteration: int, has_images: bool, payload: dict[str, int | str]
+) -> TransportObserver:
+    args = {"run_id": run_id, "iteration": iteration}
     count(
-        "provider.image_request",
+        "provider.image_request" if has_images else "provider.request_without_images",
         track=track,
-        args={"run_id": run_id, "iteration": iteration, **payload},
+        args={**args, **payload},
     )
 
+    def observe(phase: TransportPhase, started: float, ended: float) -> None:
+        record_span(f"provider.{phase}", started, ended=ended, track=track, args=args)
 
-def _image_response_metrics(message: ChatMessage) -> dict[str, int]:
+    return observe
+
+
+def _response_metrics(message: ChatMessage) -> dict[str, int]:
     """Report Chat's first-output latency and only measured input and cache counters."""
     usage = last_request_usage(message.usage)
     counters = {
@@ -637,14 +644,10 @@ class AgenticProgression:
                             args={**run_args, "iteration": request_iteration_number},
                         ) as response,
                     ):
-                        on_payload = None
                         if request_estimate.has_images:
                             response.annotate(
                                 image_count=request_estimate.image_count,
                                 image_base64_bytes=request_estimate.image_base64_bytes,
-                            )
-                            on_payload = partial(
-                                _record_image_payload, track, run.id, request_iteration_number
                             )
                         assistant_step = await self._wire_requests.send_assistant_request(
                             agent,
@@ -682,7 +685,13 @@ class AgenticProgression:
                             connection_id=target.connection_id,
                             recovery=context.recovery,
                             message_id=assistant_message_id,
-                            on_payload=on_payload,
+                            on_payload=partial(
+                                _record_payload,
+                                track,
+                                run.id,
+                                request_iteration_number,
+                                request_estimate.has_images,
+                            ),
                             on_tool_calls=start_tool_calls if tool_round is not None else None,
                             on_tool_preview=tool_round.preview if tool_round is not None else None,
                             effort=state.effort,
@@ -699,8 +708,7 @@ class AgenticProgression:
                             if context.owner_binding is not None
                             else None,
                         )
-                        if request_estimate.has_images:
-                            response.annotate(**_image_response_metrics(assistant_step.message))
+                        response.annotate(**_response_metrics(assistant_step.message))
                 except ProviderContextOverflowError:
                     # Only establishment failures reach here. A fatal break after
                     # visible output or started Tools returns a step for persistence.

@@ -56,6 +56,13 @@ class RetryNotice:
     waiting: bool
 
 
+type TransportPhase = Literal[
+    "http_prepare_upload", "http_upload", "http_wait_headers", "websocket_send", "websocket_wait"
+]
+type TransportObserver = Callable[[TransportPhase, float, float], None]
+type PayloadObserver = Callable[[dict[str, int | str]], TransportObserver | None]
+
+
 @dataclass
 class _RetryOwner:
     # A Tool or long-lived native process can inherit the calling context. Only
@@ -63,7 +70,7 @@ class _RetryOwner:
     task: asyncio.Task[Any] | None
     on_restart: Callable[[], None] | None
     on_packet: Callable[[], None] | None
-    on_payload: Callable[[dict[str, int | str]], None] | None
+    on_payload: PayloadObserver | None
 
 
 _retry_owner: ContextVar[_RetryOwner | None] = ContextVar("retry_owner", default=None)
@@ -90,11 +97,11 @@ def request_payload_dispatched(
     json_bytes: int,
     payload_bytes: int,
     continued: bool = False,
-) -> None:
-    """Report each body handed to the transport, including transparent resends."""
+) -> TransportObserver | None:
+    """Report a dispatch and bind its timing observer before any transport task handoff."""
     scope = _retry_owner.get()
     if scope is not None and scope.on_payload is not None and scope.task is asyncio.current_task():
-        scope.on_payload(
+        return scope.on_payload(
             {
                 "transport": transport,
                 "encoding": encoding,
@@ -103,6 +110,7 @@ def request_payload_dispatched(
                 "payload_bytes": payload_bytes,
             }
         )
+    return None
 
 
 @contextmanager
@@ -110,7 +118,7 @@ def caller_owns_retries(
     on_restart: Callable[[], None] | None = None,
     *,
     on_packet: Callable[[], None] | None = None,
-    on_payload: Callable[[dict[str, int | str]], None] | None = None,
+    on_payload: PayloadObserver | None = None,
 ) -> Iterator[None]:
     """Use one operation attempt when the caller owns end-to-end recovery.
 

@@ -17,6 +17,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from compression import zstd
 from dataclasses import dataclass
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal, override
 
 import httpx
@@ -811,15 +812,47 @@ async def _send_request_body[T: httpx.Response | dict[str, Any]](
     return await attempt(body, None)
 
 
-def _record_dispatch(
+def _dispatch_extensions(
     request: bytes | PreparedRequest, body: bytes, compression: RequestBodyCompression | None
-) -> None:
-    request_payload_dispatched(
+) -> dict[str, Any]:
+    """Time one HTTP POST through response headers, including pooled transports."""
+    observe = request_payload_dispatched(
         transport="http",
         encoding=compression.encoding if compression else "identity",
         json_bytes=len(request.body) if isinstance(request, PreparedRequest) else len(request),
         payload_bytes=len(body),
     )
+    if observe is None:
+        return {}
+    dispatched = perf_counter()
+    uploading: float | None = None
+    waiting: float | None = None
+
+    async def trace(event: str, info: dict[str, Any]) -> None:
+        nonlocal uploading, waiting
+        # httpcore also traces proxy CONNECT on this exchange. Keep only the
+        # POST phase boundaries, never the request, headers or response data.
+        if event in {"http11.send_request_body.started", "http2.send_request_body.started"}:
+            if getattr(info.get("request"), "method", None) == b"POST":
+                uploading = perf_counter()
+                observe("http_prepare_upload", dispatched, uploading)
+        elif event in {"http11.send_request_body.complete", "http2.send_request_body.complete"}:
+            if uploading is not None:
+                waiting = perf_counter()
+                observe("http_upload", uploading, waiting)
+                uploading = None
+        elif (
+            event
+            in {
+                "http11.receive_response_headers.complete",
+                "http2.receive_response_headers.complete",
+            }
+            and waiting is not None
+        ):
+            observe("http_wait_headers", waiting, perf_counter())
+            waiting = None
+
+    return {"trace": trace}
 
 
 async def connect_streaming_with_retry(
@@ -854,7 +887,7 @@ async def connect_streaming_with_retry(
             content=body_bytes,
             headers=headers,
         )
-        _record_dispatch(body, body_bytes, compression)
+        request.extensions.update(_dispatch_extensions(body, body_bytes, compression))
         try:
             response = await client.send(request, stream=True)
         except httpx.TransportError as exc:
@@ -908,9 +941,11 @@ async def post_json_with_retry(
         body_bytes: bytes, compression: RequestBodyCompression | None
     ) -> dict[str, Any]:
         headers = _attempt_body_headers(await build_headers(), body_bytes, compression)
-        _record_dispatch(body, body_bytes, compression)
+        extensions = _dispatch_extensions(body, body_bytes, compression)
         try:
-            response = await client.post(endpoint_path, content=body_bytes, headers=headers)
+            response = await client.post(
+                endpoint_path, content=body_bytes, headers=headers, extensions=extensions
+            )
         except httpx.TransportError as exc:
             raise wrap_transport_error(exc) from exc
 

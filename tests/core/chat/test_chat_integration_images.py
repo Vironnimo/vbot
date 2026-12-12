@@ -14,6 +14,7 @@ import json
 import random
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, override
 
 import httpx
@@ -75,12 +76,24 @@ async def test_image_recording_correlates_preparation_transport_latency_and_cach
 
     read = {"name": "read", "arguments": '{"path":"diagram.png"}'}
     calls = [{"index": 0, "id": "call_1", "type": "function", "function": read}]
-    route = respx_mock.post(url__regex=r".*/chat/completions").mock(
-        side_effect=[
+    replies = iter(
+        [
             reply({"tool_calls": calls}, "tool_calls", 0),
             reply({"content": "done"}, "stop", 2048),
         ]
     )
+
+    async def exchange(request: httpx.Request) -> httpx.Response:
+        trace = request.extensions["trace"]
+        for protocol, method in (("http11", b"CONNECT"), ("http2", b"POST")):
+            await trace(
+                f"{protocol}.send_request_body.started", {"request": SimpleNamespace(method=method)}
+            )
+            await trace(f"{protocol}.send_request_body.complete", {})
+            await trace(f"{protocol}.receive_response_headers.complete", {})
+        return next(replies)
+
+    route = respx_mock.post(url__regex=r".*/chat/completions").mock(side_effect=exchange)
     with start_runtime() as runtime:
         agent = runtime.agents.create("coder", "Coder", model="fake-provider/fake-model-vision")
         Path(agent.workspace, "diagram.png").write_bytes(_PNG_BYTES)
@@ -103,6 +116,10 @@ async def test_image_recording_correlates_preparation_transport_latency_and_cach
     responses = [e for e in events if e["name"] == "provider response"]
     first_tokens = [e for e in events if e["name"] == "first token"]
     assert len(route.calls) == 2
+    for phase in ("http_prepare_upload", "http_upload", "http_wait_headers"):
+        spans = [e for e in events if e["name"] == f"provider.{phase}"]
+        assert [e["args"]["iteration"] for e in spans] == [1, 2]
+        assert all(e["pid"] == prepare["pid"] and e["dur"] >= 0 for e in spans)
     for call, dispatch, response, first in zip(
         route.calls, dispatches, responses, first_tokens, strict=True
     ):
