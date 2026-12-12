@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw, PngImagePlugin
 
 from core.chat.streaming import StreamingAccumulator
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
-from core.providers.errors import NetworkError, ProviderError
+from core.providers.errors import NetworkError, ProviderContextOverflowError, ProviderError
 from core.tools import tool_success
 from core.utils.retry import caller_owns_retries
 from tests.core.providers.ollama_test_support import (
@@ -514,6 +514,16 @@ async def test_native_stream_idless_calls_survive_chat_accumulation(batched: boo
     [
         pytest.param(
             {"error": "model not found"}, ProviderError, False, id="in-band-error-is-fatal"
+        ),
+        pytest.param(
+            {
+                "error": (
+                    "the prompt is longer than the context length currently available to the model"
+                )
+            },
+            ProviderContextOverflowError,
+            False,
+            id="native-prompt-too-long",
         ),
         pytest.param(
             {"message": {"content": "partial"}, "done": False},

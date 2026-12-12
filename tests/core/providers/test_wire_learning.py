@@ -31,6 +31,7 @@ from core.providers.providers import REQUEST_ESTIMATE_MIN_MARGIN_TOKENS, Request
 from core.utils.retry import caller_owns_retries
 
 from . import anthropic_test_support as anthropic
+from . import ollama_test_support as ollama
 from . import openai_compatible_test_support as compatible
 from . import openai_test_support as openai
 from . import opencode_go_test_support as go
@@ -1215,11 +1216,21 @@ async def test_learned_image_format_preserves_pixels_animation_and_source_messag
             id="chat-generic-image-rejection",
         ),
         pytest.param(
+            paths.RequestPath(
+                ollama.cloud_adapter, ollama.CLOUD_CHAT_URL, "vision-cloud", paths.chat_sse, True
+            ),
+            False,
+            ("messages", 0, "content", 0, "image_url", "url"),
+            400,
+            "invalid image input (ref: cb96fb04-5ead-42b8-ad48-6ac91b175412)",
+            id="ollama-cloud-invalid-image-input",
+        ),
+        pytest.param(
             paths.PLATFORM,
             True,
             ("input", 1, "output", 1, "image_url"),
             415,
-            "Unsupported image format: image/webp",
+            'Unsupported image format: "image/webp"',
             id="responses-tool-image",
         ),
         pytest.param(

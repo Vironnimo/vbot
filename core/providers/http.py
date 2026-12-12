@@ -39,6 +39,7 @@ from core.providers.errors import (
     ProviderRequestTooLargeError,
     ProviderTimeoutError,
     context_overflow_error,
+    provider_rejection_message,
     rejected_image_media_types,
 )
 from core.utils.http_status import (
@@ -748,7 +749,10 @@ def _check_encoding_rejection(
     # A 415 naming an image format can be repaired by wire learning. Replaying
     # the identical image without HTTP compression only repeats that upload.
     if (
-        (status_code == 415 and not rejected_image_media_types(error_body))
+        (
+            status_code == 415
+            and not rejected_image_media_types(provider_rejection_message(error_body))
+        )
         or (status_code in {400, 415} and _ENCODING_REJECTION.search(error_body))
         or (hint is not None and headers.get(hint, "").strip().lower() == "true")
     ):

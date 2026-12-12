@@ -25,6 +25,25 @@ _IMAGE_MEDIA_REJECTION = re.compile(
 )
 
 
+def provider_rejection_message(detail: str) -> str:
+    """Decode a JSON error message or strip a status prefix for rejection matching."""
+    start = detail.find("{")
+    if start >= 0:
+        try:
+            body = json.loads(detail[start:])
+        except ValueError, RecursionError:
+            body = None
+        if isinstance(body, dict):
+            item = body.get("error", body)
+            if isinstance(item, dict):
+                item = item.get("message")
+            if isinstance(item, str):
+                return item.strip().lower()
+    return re.sub(
+        r"^(?:(?:provider|authentication) error: )?(?:http )?\d{3}[: ]+", "", detail.lower().strip()
+    )
+
+
 def rejected_image_media_types(detail: str) -> set[str]:
     """Return explicitly refused image formats, ignoring lists of supported types."""
     return {(before or after).lower() for before, after in _IMAGE_MEDIA_REJECTION.findall(detail)}
@@ -174,6 +193,7 @@ _GENERIC_REQUEST_ERROR_CODES = frozenset(
 )
 _CONTEXT_OVERFLOW_TEXT = re.compile(
     r"prompt is too long: \d+ tokens > \d+ maximum"
+    r"|the prompt is longer than the context length currently available to the model\b"
     r"|exceed context limit: \d+ \+ \d+ > \d+"
     r"|exceeds the model's maximum context length of \d+ tokens"
     r"|this (?:model|endpoint)'s maximum context length is \d+ tokens[^\r\n]*requested"

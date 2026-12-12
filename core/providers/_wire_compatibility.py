@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import json
 import re
 from collections.abc import Collection, Iterator, Mapping
 from functools import cache
@@ -16,6 +15,7 @@ from core.providers.errors import (
     ProviderRequestTooLargeError,
     ProviderRouteStreamingUnsupportedError,
     ProviderStreamingUnsupportedError,
+    provider_rejection_message,
     rejected_image_media_types,
 )
 from core.providers.wire_profiles import WireBinding
@@ -37,7 +37,8 @@ _IMAGE_FORMATS = ("image/webp", "image/gif")
 _OLLAMA_PNG = "ollama_png"
 _WEBP_SUBSTITUTION = "webp_substitution"
 _GENERIC_IMAGE_REJECTION = re.compile(
-    r"(?:invalid|unsupported) (?:input )?image(?: (?:format|type))?[.!]?"
+    r"(?:(?:invalid|unsupported) (?:input )?image(?: (?:format|type))?|invalid image input)"
+    r"[.!]?(?: \(ref: [0-9a-f-]+\))?"
 )
 
 
@@ -49,25 +50,6 @@ def _field_rejected(detail: str, field: str) -> bool:
             rf"|{token} (?:parameter )?{_REJECTION}",
             detail,
         )
-    )
-
-
-def _error_message(error: ProviderError) -> str:
-    detail = str(error)
-    start = detail.find("{")
-    if start >= 0:
-        try:
-            body = json.loads(detail[start:])
-        except ValueError, RecursionError:
-            body = None
-        if isinstance(body, dict):
-            item = body.get("error", body)
-            if isinstance(item, dict):
-                item = item.get("message")
-            if isinstance(item, str):
-                return item.strip().lower()
-    return re.sub(
-        r"^(?:(?:provider|authentication) error: )?(?:http )?\d{3}[: ]+", "", detail.lower().strip()
     )
 
 
@@ -92,7 +74,8 @@ def rejected_shape(
         repacked_png
         and protocol == "ollama_chat"
         and (error.status_code in {400, 422, 500} or isinstance(error, ProviderInBandError))
-        and _error_message(error).rstrip(".") == "failed to load image or audio file"
+        and provider_rejection_message(str(error)).rstrip(".")
+        == "failed to load image or audio file"
     ):
         # A rebuild sends the original PNGs. The learner skips an unchanged
         # rebuild and remembers the rejection only after a successful retry.
@@ -103,7 +86,7 @@ def rejected_shape(
         and not error._in_band_request_rejection
     ):
         return None
-    detail = _error_message(error)
+    detail = provider_rejection_message(str(error))
     if (
         plain_available
         and payload.get("stream") is True
