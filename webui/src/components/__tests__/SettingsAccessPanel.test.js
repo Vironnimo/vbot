@@ -27,6 +27,8 @@ vi.mock('$lib/api.js', () => ({
   ...api,
   ACCESS_LOSS_AUTH_REQUIRED: 'auth_required',
 }));
+const writeClipboardText = vi.hoisted(() => vi.fn());
+vi.mock('$lib/clipboard.js', () => ({ writeClipboardText }));
 const qrImage = vi.hoisted(() =>
   vi.fn(async () => 'data:image/gif;base64,AA=='),
 );
@@ -313,6 +315,10 @@ describe('Settings access panel', () => {
     await click(t('settings.access.add.android'));
     expect(qrImage).toHaveBeenCalledExactlyOnceWith(JSON.stringify(setup));
     expect(document.body.textContent).toContain(setup.url);
+    await click(t('settings.access.add.copySetup'));
+    expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith(
+      JSON.stringify(setup),
+    );
     expect(api.getPendingPairing).not.toHaveBeenCalled();
     await type('add-device-code', 'k7qm-4xpa');
     await submit('add-device-form');

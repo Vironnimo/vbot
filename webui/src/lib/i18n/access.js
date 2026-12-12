@@ -131,6 +131,7 @@ export default Object.freeze({
   'settings.access.add.intro':
     'Open vBot on the new device. Enter its pairing code below.',
   'settings.access.add.android': 'Show Android setup QR code',
+  'settings.access.add.copySetup': 'Copy Android setup code',
   'settings.access.add.scan':
     'Scan this code in the vBot Android app, then enter the pairing code from your phone below.',
   'settings.access.add.qr': 'Android setup QR code',

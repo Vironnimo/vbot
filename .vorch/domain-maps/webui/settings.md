@@ -75,7 +75,7 @@ While App's `secretStore` projection (`data_store.status` `secrets`, `webui/app-
 
 ## Access and devices
 
-In Add device, **Show Android setup QR code** requests `devices.android_setup` on demand. The browser generates the image locally (`lib/qrImage.js`) from only the server's HTTPS URL and optional `certificate_sha256`. Pairing still requires code review and approval. The Android app also offers a link from this section to native connection and sharing settings.
+In Add device, **Show Android setup QR code** requests `devices.android_setup` on demand. The browser generates the image locally (`lib/qrImage.js`) from only the server's HTTPS URL and optional `certificate_sha256`. Copy Android setup code copies the same payload for manual entry. Pairing still requires code review and approval. The Android app also offers a link from this section to native connection and sharing settings.
 
 The System page's Computers section (`settings/SettingsComputersPanel.svelte`) offers Agent access for registered Android phones, including offline phones and phones with nothing currently shared. `PhoneAgentsDialog.svelte` reads `computers.phone_agents` on open and when either the Agent roster or the computer catalog refreshes. Allow and Revoke immediately call `computers.set_phone_agent` with the Agent id and creation timestamp. Tool access and the phone's own sharing choices still apply. `lib/computers.svelte.js` excludes Android from Session and Terminal computer choices.
 

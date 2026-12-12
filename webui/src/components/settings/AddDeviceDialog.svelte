@@ -4,6 +4,7 @@
   // approves or denies it. The new device then signs in on its own.
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
+  import CopyButton from '../ui/CopyButton.svelte';
   import FormField from '../ui/FormField.svelte';
   import Modal from '../ui/Modal.svelte';
   import TextField from '../ui/TextField.svelte';
@@ -54,10 +55,8 @@
     ) {
       throw new Error(t('settings.access.add.qrFailed'));
     }
-    return {
-      url,
-      image: await qrImage(JSON.stringify({ url, certificate_sha256 })),
-    };
+    const payload = JSON.stringify({ url, certificate_sha256 });
+    return { url, payload, image: await qrImage(payload) };
   }
 
   async function lookUp(event) {
@@ -128,6 +127,13 @@
                 <span>{t('settings.access.add.scan')}</span>
                 <img src={result.image} alt={t('settings.access.add.qr')} />
                 <span class="add-device__mono">{result.url}</span>
+                <div class="add-device__copy">
+                  {t('settings.access.add.copySetup')}
+                  <CopyButton
+                    text={result.payload}
+                    label={t('settings.access.add.copySetup')}
+                  />
+                </div>
               </div>
             {:catch}
               <Banner variant="error" role="alert">
@@ -236,6 +242,12 @@
     justify-items: center;
     gap: 8px;
     overflow-wrap: anywhere;
+  }
+
+  .add-device__copy {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
 
   .add-device__setup img {
