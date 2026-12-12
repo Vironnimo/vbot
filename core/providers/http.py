@@ -107,6 +107,35 @@ def provider_streaming_timeout() -> httpx.Timeout:
 # ---------------------------------------------------------------------------
 
 
+_UPLOAD_CHUNK_BYTES = 256 * 1024
+
+
+class _BufferedUpload(httpx.AsyncByteStream):
+    """Replay the same bytes in bounded pieces, keeping the original Content-Length."""
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    @override
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for start in range(0, len(self._body), _UPLOAD_CHUNK_BYTES):
+            yield self._body[start : start + _UPLOAD_CHUNK_BYTES]
+
+
+async def _bound_buffered_upload(request: httpx.Request) -> None:
+    # httpcore 1.0.9 slices the remaining input for every HTTP/2 DATA frame.
+    # Bound those copies before TLS negotiates the protocol. Leave streaming
+    # uploads alone and retain request.content for capture and retries.
+    if request.url.scheme != "https" or not isinstance(request.stream, httpx.ByteStream):
+        return
+    try:
+        body = request.content
+    except httpx.RequestNotRead:
+        return
+    if len(body) > _UPLOAD_CHUNK_BYTES:
+        request.stream = _BufferedUpload(body)
+
+
 def build_async_client(
     *,
     base_url: str,
@@ -139,6 +168,7 @@ def build_async_client(
         verify=shared_ssl_context(http2=True),
         http2=True,
         transport=transport,
+        event_hooks={"request": [_bound_buffered_upload]},
     )
 
 
