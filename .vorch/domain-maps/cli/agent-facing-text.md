@@ -608,6 +608,8 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | `The server returned an invalid event stream path for this Run` | An inconsistent Run response cannot supply events for a different Run or destination. |
 | `Continue: vbot chat ...` after `new_session` navigation omits the old Session | Copying the continuation after `/new` must create the next Session on the chosen Agent. |
 | TUI `The retry was not sent. The earlier submission is still unconfirmed.` / `Your draft is retained. The earlier submission is still unconfirmed.` | The retry's failed checkpoint or request leaves the earlier outcome unknown; the existing draft can still be reconciled. |
+| TUI `Local drafts could not be loaded.` and the instruction to restore access before saving or sending | A broken local file still allows reading Sessions. Sending a message requires a successful local checkpoint. |
+| TUI `Warning: Local drafts could not be saved.` | When the terminal closes without a successful detach, the operator needs to know which local state did not persist. |
 
 ## Devices and installation commands
 

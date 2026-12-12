@@ -6,8 +6,11 @@ Textual or its terminal drivers.
 
 from __future__ import annotations
 
+import sys
 from contextlib import closing
 from typing import TYPE_CHECKING
+
+from cli.formatting import inline_text
 
 if TYPE_CHECKING:
     from cli.server_management import ServerInstance
@@ -33,7 +36,10 @@ async def run_tui(
             restored = await store.load_async()
         except (JsonConfigValidationError, OSError) as exc:
             restored = {}
-            draft_error = f"Local drafts could not be loaded. {exc}"
+            draft_error = (
+                "Local drafts could not be loaded. Restore access to the draft file "
+                f"before saving drafts or sending messages. {exc}"
+            )
         async with TerminalClient(target) as client:
             app = ConversationApp(
                 client,
@@ -49,4 +55,12 @@ async def run_tui(
             try:
                 return await app.run_async() or 0
             finally:
-                await app.submissions.persist()
+                try:
+                    await app.submissions.persist()
+                except (JsonConfigValidationError, OSError) as exc:
+                    # Ctrl+Q stays open on save failure. A terminal closed by
+                    # other means can only report drafts that did not persist.
+                    print(
+                        f"Warning: Local drafts could not be saved. {inline_text(exc)}",
+                        file=sys.stderr,
+                    )

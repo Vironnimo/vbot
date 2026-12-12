@@ -336,7 +336,7 @@ def test_unreadable_drafts_are_never_replaced(tmp_path: Path, invalid: str) -> N
 
 @pytest.mark.asyncio
 async def test_invalid_local_draft_store_allows_the_tui_to_open(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from cli.tui import drafts
 
@@ -350,11 +350,14 @@ async def test_invalid_local_draft_store_allows_the_tui_to_open(
         nonlocal opened
         opened = True
         assert app.submissions.draft_store is store
+        view = Conversation("main", draft="unsaved")
+        app.navigation.views[view.key] = view
         return 0
 
     monkeypatch.setattr(ConversationApp, "run_async", inspect)
     assert await run_tui(target=instance) == 0
     assert opened and store.path.read_text() == "{"
+    assert str(store.path) in capsys.readouterr().err
 
 
 @pytest.mark.asyncio
