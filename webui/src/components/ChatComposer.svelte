@@ -23,6 +23,7 @@
   import ContextUsageRing from './chat/ContextUsageRing.svelte';
   import AttachmentHoverPreview from './chat/AttachmentHoverPreview.svelte';
   import { createComposerMedia } from './composer/media.svelte.js';
+  import { isAndroidAccessor } from '$lib/clientIdentity.js';
   import { createComposerPicker } from './composer/picker.svelte.js';
   import { createComposerSubmission } from './composer/submission.svelte.js';
   import ComposerWidgetStates from './composer/ComposerWidgetStates.svelte';
@@ -30,6 +31,7 @@
 
   let {
     disabled = false,
+    receiveAndroidShares = false,
     isRunning = false,
     cancelling = false,
     availableSkills = [],
@@ -402,6 +404,54 @@
       setDraft(draftKey, content);
     }
   };
+
+  // Only the active main Chat receives a share, never a hidden or embedded
+  // composer. Append to the live draft even while browsing input history.
+  $effect(() => {
+    if (
+      !receiveAndroidShares ||
+      !isAndroidAccessor() ||
+      !draftKey ||
+      disabled ||
+      submission.inFlight ||
+      media.voiceBusy ||
+      media.isRecording
+    )
+      return;
+    function receive({ detail }) {
+      const { text = '', files = [] } = detail ?? {};
+      if (
+        typeof text !== 'string' ||
+        !Array.isArray(files) ||
+        !files.every((file) => file instanceof File) ||
+        (!text && !files.length)
+      )
+        return;
+      if (historyCursor !== -1) {
+        historyCursor = -1;
+        content = getDraft(draftKey);
+      }
+      if (text) content = content ? content + '\n' + text : text;
+      inputOrigin = '';
+      noteContentEdited();
+      picker.triggerContext = null;
+      void media.addFiles(files);
+      void tick().then(resizeInput);
+    }
+    // The WebView checks this identity again after reading shared files. A
+    // change of conversation during a transfer must not redirect that share.
+    const target = Symbol();
+    window.addEventListener('vbot-android-share', receive);
+    window.vbotAndroidTarget = target;
+    window.vbotAndroidReady = true;
+    return () => {
+      window.removeEventListener('vbot-android-share', receive);
+      if (window.vbotAndroidTarget === target) {
+        delete window.vbotAndroidReady;
+        delete window.vbotAndroidTarget;
+      }
+    };
+  });
 
   // History starts beyond the text's ends, never within a logical line that
   // may wrap onto several visible lines. A selection belongs to native editing.

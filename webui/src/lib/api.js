@@ -346,6 +346,7 @@ export {
   revokeDevice,
   revokeOtherDevices,
   logOutDevice,
+  getAndroidSetup,
   getPendingPairing,
   approvePairing,
   denyPairing,
@@ -353,6 +354,8 @@ export {
 export { reportClientMetrics } from './api/performance.js';
 export {
   listComputers,
+  getPhoneAgents,
+  setPhoneAgent,
   checkSshDirectory,
   removeComputer,
   setSessionExecution,

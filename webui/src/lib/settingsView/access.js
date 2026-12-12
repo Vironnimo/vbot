@@ -20,6 +20,9 @@ export function accessModeDescription(mode) {
 }
 
 export function deviceKindLabel(kind) {
+  if (kind === 'android') {
+    return t('settings.access.kind.android');
+  }
   if (kind === 'browser') {
     return t('settings.access.kind.browser');
   }

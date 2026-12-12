@@ -1,5 +1,5 @@
 <script>
-  // Desktop computers registered with this server. A registration outlives its
+  // Computers registered with this server. A registration outlives its
   // connection, so an offline computer the user no longer uses can be removed;
   // its installation registers again when it shares with this server again.
   import { onMount } from 'svelte';
@@ -8,6 +8,7 @@
   import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import StatusChip from '../ui/StatusChip.svelte';
+  import PhoneAgentsDialog from './PhoneAgentsDialog.svelte';
   import { removeComputer } from '$lib/api.js';
   import {
     computerDescription,
@@ -16,13 +17,19 @@
   } from '$lib/computers.svelte.js';
   import { t } from '$lib/i18n.js';
 
-  let { onToast = () => {} } = $props();
+  let { agentsRefreshToken = 0, onToast = () => {} } = $props();
 
   const catalog = useComputers();
   const computers = $derived(
     (catalog?.computers ?? []).filter((computer) => computer.id !== 'server'),
   );
   let removeTarget = $state(null);
+  let phoneId = $state(null);
+  const phone = $derived(
+    computers.find(
+      (item) => item.id === phoneId && item.platform === 'android',
+    ),
+  );
   let busy = $state(false);
   let error = $state('');
 
@@ -70,7 +77,11 @@
 {:else}
   <div class="s-group" role="list" aria-label={t('computers.settingsTitle')}>
     {#each computers as computer (computer.id)}
-      <div class="s-row s-row--compact" role="listitem">
+      <div
+        class="s-row"
+        class:s-row--compact={computer.platform !== 'android'}
+        role="listitem"
+      >
         <div class="s-row-info">
           <div class="computer-row__head">
             <span class="s-row-label">{computerName(computer)}</span>
@@ -80,20 +91,32 @@
           </div>
           <div class="s-row-desc">{computerDescription(computer)}</div>
         </div>
-        {#if !computer.online}
-          <div class="s-row-control">
-            <Button
-              variant="secondary"
-              ariaLabel={t('computers.remove.aria', {
-                name: computerName(computer),
-              })}
-              onClick={() => {
-                error = '';
-                removeTarget = computer;
-              }}
-            >
-              {t('computers.remove.button')}
-            </Button>
+        {#if computer.platform === 'android' || !computer.online}
+          <div class="s-row-control computer-row__actions">
+            {#if computer.platform === 'android'}
+              <Button
+                ariaLabel={t('computers.phone.manageAria', {
+                  name: computerName(computer),
+                })}
+                onClick={() => (phoneId = computer.id)}
+              >
+                {t('computers.phone.manage')}
+              </Button>
+            {/if}
+            {#if !computer.online}
+              <Button
+                variant="secondary"
+                ariaLabel={t('computers.remove.aria', {
+                  name: computerName(computer),
+                })}
+                onClick={() => {
+                  error = '';
+                  removeTarget = computer;
+                }}
+              >
+                {t('computers.remove.button')}
+              </Button>
+            {/if}
           </div>
         {/if}
       </div>
@@ -101,10 +124,20 @@
   </div>
 {/if}
 
+{#if phone}
+  <PhoneAgentsDialog
+    computer={phone}
+    {agentsRefreshToken}
+    onClose={() => (phoneId = null)}
+  />
+{/if}
+
 {#if removeTarget}
   <ConfirmDialog
     title={t('computers.remove.title', { name: computerName(removeTarget) })}
-    body={t('computers.remove.body')}
+    body={removeTarget.platform === 'android'
+      ? t('computers.phone.remove')
+      : t('computers.remove.body')}
     confirmLabel={t('computers.remove.confirm')}
     {busy}
     {error}
@@ -114,6 +147,11 @@
 {/if}
 
 <style>
+  .computer-row__actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
   .computer-row__head {
     display: flex;
     flex-wrap: wrap;

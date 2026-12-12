@@ -651,6 +651,51 @@ describe('ChatComposer', () => {
       },
     );
 
+    it('appends Android shares to the active draft without sending or replacing it', async () => {
+      const userAgent = vi
+        .spyOn(navigator, 'userAgent', 'get')
+        .mockReturnValue('WebView vBotAndroid/1');
+      try {
+        const draftKey = 'agent::one';
+        const onSendMessage = vi.fn();
+        const props = reactiveProps({
+          draftKey,
+          onSendMessage,
+          receiveAndroidShares: false,
+        });
+        composer.mount(props);
+        typeInComposer('draft');
+        const file = new File(['data'], 'sample.txt', { type: 'text/plain' });
+        uploadAttachment.mockResolvedValue(
+          uploaded('attachment-1', file.name, file.type),
+        );
+        const share = () =>
+          window.dispatchEvent(
+            new CustomEvent('vbot-android-share', {
+              detail: { text: 'shared', files: [file] },
+            }),
+          );
+        share();
+        expect(window.vbotAndroidReady).toBeUndefined();
+        expect(uploadAttachment).not.toHaveBeenCalled();
+        props.receiveAndroidShares = true;
+        flushSync();
+        expect(window.vbotAndroidReady).toBe(true);
+        share();
+        await settle();
+        expect(getDraft(draftKey)).toBe('draft\nshared');
+        expect(composerInput().value).toBe('draft\nshared');
+        expect(uploadAttachment.mock.calls[0][0]).toBe(file);
+        expect(attachments()).toHaveLength(1);
+        expect(onSendMessage).not.toHaveBeenCalled();
+        props.disabled = true;
+        flushSync();
+        expect(window.vbotAndroidReady).toBeUndefined();
+      } finally {
+        userAgent.mockRestore();
+      }
+    });
+
     it('leaves dragged text to the input and accepts dropped files', async () => {
       composer.mount();
       const drag = (type, types, files = []) => {

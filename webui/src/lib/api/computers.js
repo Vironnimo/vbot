@@ -4,6 +4,23 @@ export function listComputers(options = {}) {
   return rpc('computers.list', {}, options);
 }
 
+export function getPhoneAgents(computerId, options = {}) {
+  return rpc('computers.phone_agents', { id: computerId }, options);
+}
+
+export function setPhoneAgent(computerId, agent, allowed, options = {}) {
+  return rpc(
+    'computers.set_phone_agent',
+    {
+      id: computerId,
+      agent_id: agent.id,
+      created_at: agent.created_at,
+      allowed,
+    },
+    options,
+  );
+}
+
 export function checkSshDirectory(directory, options = {}) {
   const method = 'computers.check_ssh_directory';
   requirePlainObject(directory, 'SSH directory must be an object', method);

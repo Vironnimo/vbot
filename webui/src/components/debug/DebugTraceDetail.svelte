@@ -1,5 +1,8 @@
 <script>
+  import { onDestroy } from 'svelte';
+  import { isAndroidAccessor } from '$lib/clientIdentity.js';
   import { t, activeLocaleTag } from '$lib/i18n.js';
+  import { tooltip } from '$lib/tooltip.js';
   import { formatDateTimeInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
   import {
     formatHeadersForDisplay,
@@ -33,6 +36,7 @@
   let headers = $derived(formatHeadersForDisplay(exchange?.headers));
   let label = $derived(traceLabel(trace));
   let traceJson = $derived(JSON.stringify(trace, null, 2));
+  const downloadName = $derived(`trace-${trace?.trace_id}.json`);
   let requestBody = $derived(inspectDebugBody(trace?.request?.body));
   let responseBody = $derived(inspectDebugBody(trace?.response?.body));
   let timestamp = $derived(
@@ -55,11 +59,51 @@
     );
     const link = document.createElement('a');
     link.href = url;
-    link.download = `trace-${trace.trace_id}.json`;
+    link.download = downloadName;
     link.click();
     URL.revokeObjectURL(url);
   }
+
+  // The Android WebView handles the link after the click. Keep the payload
+  // out of the URI and make only this export available to the native picker.
+  let clearAndroidExport = () => {};
+  onDestroy(() => clearAndroidExport());
+
+  function prepareAndroidExport(event) {
+    if (!(navigator.userActivation?.isActive ?? event.isTrusted)) {
+      event.preventDefault();
+      return;
+    }
+    clearAndroidExport();
+    let payload = { name: downloadName, text: traceJson };
+    function take() {
+      const result = payload;
+      clear();
+      return result;
+    }
+    function clear() {
+      clearTimeout(timer);
+      payload = null;
+      if (window.vbotAndroidTakeTrace === take)
+        delete window.vbotAndroidTakeTrace;
+    }
+    const timer = setTimeout(clear, 10_000);
+    clearAndroidExport = clear;
+    window.vbotAndroidTakeTrace = take;
+  }
 </script>
+
+{#snippet downloadIcon()}
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.7"
+    aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 16v5h14v-5" /></svg
+  >
+{/snippet}
 
 <section class="debug-view__detail-panel" aria-label={t('debug.traceDetail')}>
   <div class="detail-back" hidden={!trace && !loading && !error}>
@@ -86,24 +130,27 @@
           {label.text}
         </h3>
         <CopyButton text={() => traceJson} label={t('debug.copyTrace')} />
-        <Button
-          variant="tertiary"
-          icon
-          ariaLabel={t('debug.downloadTrace')}
-          tooltip={t('debug.downloadTrace')}
-          onClick={downloadTrace}
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            aria-hidden="true"
-            ><path d="M12 3v12m-5-5 5 5 5-5M5 16v5h14v-5" /></svg
+        {#if isAndroidAccessor()}
+          <a
+            href="vbot://save-trace"
+            class="btn-tertiary btn-icon"
+            aria-label={t('debug.downloadTrace')}
+            use:tooltip={t('debug.downloadTrace')}
+            onclick={prepareAndroidExport}
           >
-        </Button>
+            {@render downloadIcon()}
+          </a>
+        {:else}
+          <Button
+            variant="tertiary"
+            icon
+            ariaLabel={t('debug.downloadTrace')}
+            tooltip={t('debug.downloadTrace')}
+            onClick={downloadTrace}
+          >
+            {@render downloadIcon()}
+          </Button>
+        {/if}
       </div>
       <div class="detail-facts">
         <span class="detail-provider">{trace.provider_id || '—'}</span><time

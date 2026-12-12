@@ -761,6 +761,7 @@ describe('AppShell mobile More sheet', () => {
 
   it('marks sheet-only destinations and opens the sheet with focus on the current one', async () => {
     const more = mountSheet();
+    expect(document.querySelector('a[href="vbot://settings"]')).toBeNull();
     const settingsItem = navItem(SETTINGS);
 
     expect(
@@ -779,6 +780,24 @@ describe('AppShell mobile More sheet', () => {
     expect(document.activeElement).toBe(settingsItem);
     // The phone keeps its destinations only; Recent Sessions live in Chat.
     expect(recents()).toBeNull();
+  });
+
+  it('keeps native settings reachable in the Android app after the startup query is gone', () => {
+    const userAgent = vi
+      .spyOn(navigator, 'userAgent', 'get')
+      .mockReturnValue('WebView vBotAndroid/1');
+    try {
+      const more = mountSheet();
+      more.click();
+      flushSync();
+      expect(
+        document.querySelector(
+          '.app-shell__navigation a[href="vbot://settings"]',
+        )?.textContent,
+      ).toContain(t('settings.access.androidSettings'));
+    } finally {
+      userAgent.mockRestore();
+    }
   });
 
   it('closes on Escape, restores focus to More and releases the content', () => {

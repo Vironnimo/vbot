@@ -1456,6 +1456,12 @@
                 <ChatComposer
                   {providerLimits}
                   bind:this={composer}
+                  receiveAndroidShares={active &&
+                    interactive &&
+                    !boundSession &&
+                    !readOnly &&
+                    !ownedInput &&
+                    Boolean(composerSendMessage)}
                   uiContext={contributionContext}
                   disabled={composerDisabled}
                   isRunning={isRunActive(target.activeSessionState)}

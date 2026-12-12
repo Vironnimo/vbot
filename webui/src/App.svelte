@@ -95,6 +95,7 @@
   import NewToolsDialog from './components/tools/NewToolsDialog.svelte';
   import LiveVoice from './components/voice/LiveVoiceHost.svelte';
   import ChatWorkspace from './components/ChatWorkspace.svelte';
+  import { isAndroidAccessor } from '$lib/clientIdentity.js';
   import RecentSessions from './components/sessions/RecentSessions.svelte';
   import { createAppChats, provideAppChats } from '$lib/appChats.svelte.js';
   import { qualifyAgentAddress } from '$lib/agentAddress.js';
@@ -790,6 +791,18 @@
   });
   setContext('sessionViewEvents', () => sessionViewEvents);
   navigator.start();
+
+  onMount(() => {
+    if (!isAndroidAccessor()) return;
+    window.vbotAndroidCloseLayer = navigator.closeTopLayer;
+    window.vbotAndroidOpenChat = () => {
+      if (!setup.onboardingActive) void openView('chat');
+    };
+    return () => {
+      delete window.vbotAndroidCloseLayer;
+      delete window.vbotAndroidOpenChat;
+    };
+  });
 
   onMount(() => {
     if (navigator.takeChangelogLink()) openChangelog();

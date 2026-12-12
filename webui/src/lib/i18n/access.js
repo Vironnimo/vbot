@@ -84,6 +84,10 @@ export default Object.freeze({
   'settings.access.devices.lastUsed': 'last used {time}',
   'settings.access.devices.lastClient': 'from {address}',
   'settings.access.kind.browser': 'Browser',
+  'settings.access.kind.android': 'Android app',
+  'settings.access.androidSettings': 'Android app settings',
+  'settings.access.androidHelp':
+    'Manage this phone’s connection and shared capabilities.',
   'settings.access.kind.desktop': 'Desktop app',
   'settings.access.kind.cli': 'Command line',
   'settings.access.kind.unknown': 'Device',
@@ -125,7 +129,13 @@ export default Object.freeze({
   'settings.access.add.button': 'Add device…',
   'settings.access.add.title': 'Add device',
   'settings.access.add.intro':
-    'Open vBot on the new device. It shows a pairing code; enter that code here.',
+    'Open vBot on the new device. Enter its pairing code below.',
+  'settings.access.add.android': 'Show Android setup QR code',
+  'settings.access.add.scan':
+    'Scan this code in the vBot Android app, then enter the pairing code from your phone below.',
+  'settings.access.add.qr': 'Android setup QR code',
+  'settings.access.add.qrFailed':
+    'Could not create the setup code. Check that the server has an HTTPS address your phone can reach.',
   'settings.access.add.codeLabel': 'Pairing code',
   'settings.access.add.codeHelp':
     'Eight letters and digits, for example K7QM-4XPA.',

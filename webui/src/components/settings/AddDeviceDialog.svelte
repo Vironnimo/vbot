@@ -7,7 +7,13 @@
   import FormField from '../ui/FormField.svelte';
   import Modal from '../ui/Modal.svelte';
   import TextField from '../ui/TextField.svelte';
-  import { approvePairing, denyPairing, getPendingPairing } from '$lib/api.js';
+  import {
+    approvePairing,
+    denyPairing,
+    getAndroidSetup,
+    getPendingPairing,
+  } from '$lib/api.js';
+  import { qrImage } from '$lib/qrImage.js';
   import { deviceKindLabel, pairingErrorMessage } from '$lib/settingsView.js';
   import { activeLocaleTag, t } from '$lib/i18n.js';
   import { formatDateTimeInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
@@ -17,6 +23,7 @@
   let { onClose = noop, onDecided = noop } = $props();
 
   let code = $state('');
+  let setup = $state(null);
   // The request the typed code names, once the server confirmed it waits.
   let pending = $state(null);
   let busy = $state('');
@@ -31,6 +38,27 @@
           timeStyle: 'short',
         });
   });
+
+  async function androidSetup() {
+    // This QR code supplies only the network address and optional trust pin.
+    // The operator must still review and approve the Device below.
+    const { url, certificate_sha256 } = await getAndroidSetup();
+    const address = new URL(url);
+    if (
+      address.protocol !== 'https:' ||
+      address.pathname !== '/' ||
+      address.username ||
+      address.password ||
+      address.search ||
+      address.hash
+    ) {
+      throw new Error(t('settings.access.add.qrFailed'));
+    }
+    return {
+      url,
+      image: await qrImage(JSON.stringify({ url, certificate_sha256 })),
+    };
+  }
 
   async function lookUp(event) {
     event.preventDefault();
@@ -85,6 +113,31 @@
     {#if !pending}
       <form id="add-device-form" onsubmit={lookUp}>
         <div class="modal-body">
+          {#if !setup}
+            <Button
+              variant="secondary"
+              onClick={() => (setup = androidSetup())}
+            >
+              {t('settings.access.add.android')}
+            </Button>
+          {:else}
+            {#await setup}
+              <Banner variant="neutral">{t('common.loading')}</Banner>
+            {:then result}
+              <div class="add-device__setup">
+                <span>{t('settings.access.add.scan')}</span>
+                <img src={result.image} alt={t('settings.access.add.qr')} />
+                <span class="add-device__mono">{result.url}</span>
+              </div>
+            {:catch}
+              <Banner variant="error" role="alert">
+                {t('settings.access.add.qrFailed')}
+                <Button onClick={() => (setup = androidSetup())}
+                  >{t('common.retry')}</Button
+                >
+              </Banner>
+            {/await}
+          {/if}
           <FormField
             controlId="add-device-code"
             label={t('settings.access.add.codeLabel')}
@@ -178,6 +231,18 @@
 </Modal>
 
 <style>
+  .add-device__setup {
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .add-device__setup img {
+    max-width: min(100%, 16rem);
+    image-rendering: pixelated;
+  }
+
   .add-device__facts {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr);

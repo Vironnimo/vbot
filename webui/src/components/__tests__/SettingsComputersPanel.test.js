@@ -4,8 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 
 import { init, t } from '../../lib/i18n.js';
+import { reactiveProps } from './reactiveProps.support.svelte.js';
 
-const api = vi.hoisted(() => ({ removeComputer: vi.fn() }));
+const api = vi.hoisted(() => ({
+  removeComputer: vi.fn(),
+  getPhoneAgents: vi.fn(),
+  setPhoneAgent: vi.fn(),
+}));
 vi.mock(
   'svelte',
   async () => import('../../../node_modules/svelte/src/index-client.js'),
@@ -78,6 +83,75 @@ it('loads the reconnected catalog while the previous connection still has a pend
   flushSync();
   expect(document.body.textContent).toContain('Laptop');
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('manages Android access by Agent identity, including when nothing is shared', async () => {
+  const phone = {
+    id: 'pc_pixel',
+    name: 'Pixel',
+    platform: 'android',
+    online: true,
+    capabilities: [],
+  };
+  const agent = {
+    id: 'alex',
+    name: 'Alex',
+    created_at: '2026-10-21T09:00:00Z',
+  };
+  let allowed = false;
+  const componentProps = reactiveProps({ agentsRefreshToken: 0 });
+  const current = () => ({ agents: [{ ...agent, allowed }] });
+  api.getPhoneAgents.mockImplementation(async () => current());
+  api.setPhoneAgent.mockImplementation(async (_id, _agent, next) => {
+    allowed = next;
+    return current();
+  });
+  let catalog;
+  component = mount(Host, {
+    target: document.body,
+    props: {
+      component: Panel,
+      componentProps,
+      readComputers: async () => ({ computers: [...listed, { ...phone }] }),
+      onCatalog: (value) => (catalog = value),
+    },
+  });
+  const action = (label, name = 'Alex') =>
+    document.querySelector(`button[aria-label="${t(label, { name })}"]`);
+  await waitForCondition(() => action('computers.phone.manageAria', 'Pixel'));
+  expect(document.body.textContent).toContain('Android');
+  action('computers.phone.manageAria', 'Pixel').click();
+  await waitForCondition(() => action('computers.phone.allowAria'));
+  expect(api.getPhoneAgents).toHaveBeenCalledWith(phone.id, expect.anything());
+  action('computers.phone.allowAria').click();
+  await waitForCondition(() => action('computers.phone.revokeAria'));
+  expect(api.setPhoneAgent).toHaveBeenLastCalledWith(
+    phone.id,
+    { ...agent, allowed: false },
+    true,
+  );
+  action('computers.phone.revokeAria').click();
+  await waitForCondition(() => action('computers.phone.allowAria'));
+  expect(api.setPhoneAgent).toHaveBeenLastCalledWith(
+    phone.id,
+    { ...agent, allowed: true },
+    false,
+  );
+
+  allowed = true;
+  phone.online = false;
+  phone.capabilities = ['extension:android:contacts'];
+  await catalog.refresh();
+  await waitForCondition(() => action('computers.phone.revokeAria'));
+  expect(document.body.textContent).toContain('Android · Contacts enabled');
+  expect(removeButton('Pixel')).toBeTruthy();
+
+  api.getPhoneAgents.mockResolvedValue({ agents: [] });
+  componentProps.agentsRefreshToken++;
+  await waitForCondition(() =>
+    document.body.textContent.includes(t('computers.phone.empty')),
+  );
+  expect(action('computers.phone.revokeAria')).toBeNull();
 });
 
 it('removes only offline Desktop computers after confirmation', async () => {

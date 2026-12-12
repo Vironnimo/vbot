@@ -5,6 +5,7 @@
     openDesktopExternalUrl,
   } from '$lib/desktopBridge.js';
   import { formatAbsoluteTime } from '$lib/timeText.js';
+  import { qrImage } from '$lib/qrImage.js';
   import Banner from '../ui/Banner.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
 
@@ -21,15 +22,6 @@
   );
   let image = $derived(href && !botFather ? qrImage(href) : null);
 
-  // The link contains a single-use credential. Generate the image in this
-  // document so neither the credential nor the image leaves this browser.
-  async function qrImage(value) {
-    const { default: createCode } = await import('qrcode-generator');
-    const code = createCode(0, 'M');
-    code.addData(value);
-    code.make();
-    return code.createDataURL(5);
-  }
   function open(event) {
     if (!isDesktopAccessor()) return;
     event.preventDefault();

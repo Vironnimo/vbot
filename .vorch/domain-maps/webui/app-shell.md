@@ -86,6 +86,8 @@ The App skips unusable or duplicate keys in Agent, Project, Extension page and C
 
 ## Navigation
 
+The Android WebView appends `vBotAndroid/1` to its user agent. `lib/clientIdentity.js` uses that hint for the Android accessor and native UI affordances, never authorization. The More sheet and Access & devices link to `vbot://settings`. While App is mounted, Android Back first calls `window.vbotAndroidCloseLayer()` to dismiss the top navigation layer before WebView history. Android shares can call `window.vbotAndroidOpenChat()` to enter Chat through normal navigation and autosave (see `webui/chat.md` -> Composer and inputs).
+
 Reload ignores invalid stored Locations and uses the current URL when the browser's history state is unusable. The navigation mirror stores known entries by index and each view's last place separately. Reload preserves the last visit even after Back, a hidden Chat correction or a forgotten destination.
 
 When browser policy denies access to sessionStorage, the navigator starts and keeps its in-memory stack for the current document.

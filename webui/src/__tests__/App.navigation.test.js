@@ -1646,6 +1646,9 @@ describe('App navigation', () => {
   });
 
   it('keeps Chat initialized while another main view is active', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'WebView vBotAndroid/1',
+    );
     const loadComponent = lazyContent.loadComponent;
     let requestedView;
     let finishImport;
@@ -1679,6 +1682,8 @@ describe('App navigation', () => {
     const composer = document.querySelector('.msg-input');
     const chatView = document.querySelector('.chat-view');
     const timeline = document.querySelector('.messages');
+    expect(window.vbotAndroidReady).toBe(true);
+    const target = window.vbotAndroidTarget;
     typeInto(composer, 'Draft kept across views');
     timeline.scrollTop = 137;
 
@@ -1694,12 +1699,15 @@ describe('App navigation', () => {
       document.querySelector('.lazy-content-feedback[aria-busy]'),
     ).toBeTruthy();
     expect(chatView.hidden).toBe(true);
-    sidebarNavButton('chat').click();
+    expect(window.vbotAndroidReady).toBeUndefined();
+    window.vbotAndroidOpenChat();
     flushSync();
     finishImport(await loadComponent(requestedView));
     await tick();
     expect(insightsShown()).toBe(false);
     expect(chatView.hidden).toBe(false);
+    expect(window.vbotAndroidReady).toBe(true);
+    expect(window.vbotAndroidTarget).not.toBe(target);
     expect(document.querySelector('.msg-input')).toBe(composer);
     load.mockRestore();
 

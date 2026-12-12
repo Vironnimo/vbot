@@ -36,6 +36,7 @@
     deviceRevocationNotice,
   } from '$lib/settingsView.js';
   import { t } from '$lib/i18n.js';
+  import { isAndroidAccessor } from '$lib/clientIdentity.js';
 
   const noop = () => {};
   const SHOW_COMMAND = 'vbot application access show';
@@ -226,6 +227,17 @@
 {/if}
 
 <div class="s-group">
+  {#if isAndroidAccessor()}
+    <div class="s-row">
+      <div class="s-row-info">
+        <div class="s-row-label">{t('settings.access.kind.android')}</div>
+        <div class="s-row-desc">{t('settings.access.androidHelp')}</div>
+      </div>
+      <div class="s-row-control">
+        <a href="vbot://settings">{t('settings.access.androidSettings')}</a>
+      </div>
+    </div>
+  {/if}
   <div class="s-row">
     <div class="s-row-info">
       <div class="s-row-label">

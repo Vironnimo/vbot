@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   revokeOtherDevices: vi.fn(),
   logOutDevice: vi.fn(),
   getPendingPairing: vi.fn(),
+  getAndroidSetup: vi.fn(),
   approvePairing: vi.fn(),
   denyPairing: vi.fn(),
   signalAccessLoss: vi.fn(),
@@ -26,6 +27,10 @@ vi.mock('$lib/api.js', () => ({
   ...api,
   ACCESS_LOSS_AUTH_REQUIRED: 'auth_required',
 }));
+const qrImage = vi.hoisted(() =>
+  vi.fn(async () => 'data:image/gif;base64,AA=='),
+);
+vi.mock('$lib/qrImage.js', () => ({ qrImage }));
 const { default: Panel } =
   await import('../settings/SettingsAccessPanel.svelte');
 
@@ -283,23 +288,39 @@ describe('Settings access panel', () => {
     );
   });
 
-  it('approves a new device by its pairing code after showing its details', async () => {
+  it('shares only Android setup data and still requires the pairing code and approval', async () => {
+    const setup = {
+      url: 'https://vbot.lan:8383/',
+      certificate_sha256: 'ab'.repeat(32),
+    };
+    api.getAndroidSetup.mockResolvedValue({
+      ...setup,
+      token: 'must-stay-private',
+    });
     api.getPendingPairing.mockResolvedValue({
       code: 'K7QM-4XPA',
-      name: 'Safari on iOS',
-      kind: 'browser',
+      name: 'Pixel',
+      kind: 'android',
       client: '203.0.113.7',
       requested_at: '2026-10-17T09:59:00Z',
       expires_in: 540,
     });
-    api.approvePairing.mockResolvedValue({ name: 'Safari on iOS' });
+    api.approvePairing.mockResolvedValue({ name: 'Pixel' });
     await render();
 
     await click(t('settings.access.add.button'));
+    expect(api.getAndroidSetup).not.toHaveBeenCalled();
+    await click(t('settings.access.add.android'));
+    expect(qrImage).toHaveBeenCalledExactlyOnceWith(JSON.stringify(setup));
+    expect(document.body.textContent).toContain(setup.url);
+    expect(api.getPendingPairing).not.toHaveBeenCalled();
     await type('add-device-code', 'k7qm-4xpa');
     await submit('add-device-form');
     expect(api.getPendingPairing).toHaveBeenCalledExactlyOnceWith('K7QM-4XPA');
-    expect(document.body.textContent).toContain('Safari on iOS');
+    expect(document.body.textContent).toContain('Pixel');
+    expect(document.body.textContent).toContain(
+      t('settings.access.kind.android'),
+    );
     expect(document.body.textContent).toContain('203.0.113.7');
     expect(api.approvePairing).not.toHaveBeenCalled();
 
@@ -307,7 +328,7 @@ describe('Settings access panel', () => {
     expect(api.approvePairing).toHaveBeenCalledExactlyOnceWith('K7QM-4XPA');
     expect(onToast).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: t('settings.access.add.approved', { name: 'Safari on iOS' }),
+        title: t('settings.access.add.approved', { name: 'Pixel' }),
       }),
     );
     expect(document.getElementById('add-device-code')).toBeNull();
