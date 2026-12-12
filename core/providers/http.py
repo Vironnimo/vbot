@@ -39,6 +39,7 @@ from core.providers.errors import (
     ProviderRequestTooLargeError,
     ProviderTimeoutError,
     context_overflow_error,
+    rejected_image_media_types,
 )
 from core.utils.http_status import (
     is_retryable_status,
@@ -424,8 +425,10 @@ def _json_size_bound(value: Any) -> int | float:
     one separator per item (even the last) and a colon per mapping entry.
     Defer unusual values to the real encoder, as for any inconclusive bound.
     """
-    if type(value) is str:
-        return 2 + 6 * len(value)
+    if isinstance(value, str):
+        # Image URLs may carry a pixel policy on a str subclass. The JSON
+        # encoder reads the underlying string, independent of overrides.
+        return 2 + 6 * str.__len__(value)
     if type(value) is list or type(value) is tuple:
         return 2 + len(value) + sum(map(_json_size_bound, value))
     if type(value) is dict:
@@ -725,7 +728,6 @@ _ENCODING_REJECTION = re.compile(
     r"\b(?:gzip|zstd|decompress\w*|(?:request|body) compression)\b",
     re.IGNORECASE,
 )
-_IMAGE_MEDIA_TYPE = re.compile(r"\bimage/[a-z0-9.+-]+", re.IGNORECASE)
 
 
 class _RequestEncodingRejectedError(Exception):
@@ -746,7 +748,7 @@ def _check_encoding_rejection(
     # A 415 naming an image format can be repaired by wire learning. Replaying
     # the identical image without HTTP compression only repeats that upload.
     if (
-        (status_code == 415 and not _IMAGE_MEDIA_TYPE.search(error_body))
+        (status_code == 415 and not rejected_image_media_types(error_body))
         or (status_code in {400, 415} and _ENCODING_REJECTION.search(error_body))
         or (hint is not None and headers.get(hint, "").strip().lower() == "true")
     ):

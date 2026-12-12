@@ -18,6 +18,7 @@ import httpx._content
 import pytest
 import respx
 
+from core.attachments.images import PixelExactImageData
 from core.providers import http
 from core.providers.adapter import request_input_budget, resolve_request_input_budget
 from core.providers.errors import ProviderRequestTooLargeError
@@ -350,7 +351,8 @@ async def test_declared_body_limit_counts_the_exact_wire_bytes_before_io(
 
 @pytest.mark.asyncio
 async def test_lazy_http_fallback_checks_limits_without_encoding_obviously_small_bodies() -> None:
-    payload = {"input": [*_MESSAGES, "\x00" * 2048, True, None, -(2**63), 1.5e-16]}
+    screenshot = {"image_url": PixelExactImageData("data:image/png;base64,AAAA")}
+    payload = {"input": [*_MESSAGES, screenshot, "\x00" * 2048, True, None, -(2**63), 1.5e-16]}
     expected = _httpx_json_bytes(payload)
 
     def plan(limit: int) -> http.RequestPlan:

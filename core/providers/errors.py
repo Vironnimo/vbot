@@ -17,6 +17,18 @@ from typing import Any, Literal
 from core.utils.errors import ProviderError, VBotError
 from core.utils.retry import MAX_RETRY_AFTER_SECONDS
 
+_IMAGE_MEDIA_REJECTION = re.compile(
+    r"""(?:unsupported|unrecognized) (?:image |media |mime )?(?:format|type)[ :='"]+"""
+    r"(image/[a-z0-9.+-]+)\b"
+    r"""|\b(image/[a-z0-9.+-]+)[`'"]? (?:is )?(?:not supported|unsupported)\b""",
+    re.IGNORECASE,
+)
+
+
+def rejected_image_media_types(detail: str) -> set[str]:
+    """Return explicitly refused image formats, ignoring lists of supported types."""
+    return {(before or after).lower() for before, after in _IMAGE_MEDIA_REJECTION.findall(detail)}
+
 
 class NetworkError(VBotError):
     """Network-level error (dropped connection, DNS failure, etc.).

@@ -389,7 +389,11 @@ async def test_establishment_retries_with_headers_rebuilt_for_every_attempt(
 @_ESTABLISHERS
 @pytest.mark.parametrize(
     ("status", "detail"),
-    [(415, ""), (400, "Unsupported Content-Encoding: gzip")],
+    [
+        (415, ""),
+        (415, "Unsupported Media Type. Supported types: application/json, image/png."),
+        (400, "Unsupported Content-Encoding: gzip"),
+    ],
 )
 @pytest.mark.asyncio
 async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_connection(

@@ -16,6 +16,7 @@ from core.providers.errors import (
     ProviderRequestTooLargeError,
     ProviderRouteStreamingUnsupportedError,
     ProviderStreamingUnsupportedError,
+    rejected_image_media_types,
 )
 from core.providers.wire_profiles import WireBinding
 
@@ -155,14 +156,11 @@ def rejected_shape(
     ):
         # A Model without thinking already satisfies Off without a switch.
         return "think", 1
+    rejected_formats = rejected_image_media_types(detail)
     for kind in _IMAGE_FORMATS:
-        escaped = re.escape(kind)
-        if re.search(
-            rf"(?:unsupported|unrecognized) (?:image |media |mime )?(?:format|type)["
-            rf" :='\"]+{escaped}\b"
-            rf"|{escaped}[`'\"]? (?:is )?(?:not supported|unsupported)\b",
-            detail,
-        ) and any(source == kind for _, _, source, _, _ in _image_parts(payload, protocol)):
+        if kind in rejected_formats and any(
+            source == kind for _, _, source, _, _ in _image_parts(payload, protocol)
+        ):
             return kind, 1
     if substituted_webp and _GENERIC_IMAGE_REJECTION.fullmatch(detail):
         # The request changed a PNG to WebP. A generic rejection proves

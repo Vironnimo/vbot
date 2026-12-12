@@ -140,6 +140,7 @@ async def _sent_body(
         )
         await adapter.send(messages, **kwargs)
     body = request_json(route.calls.last.request)
+    assert "content-encoding" not in route.calls.last.request.headers
     assert route.calls.last.request.headers["authorization"] == "Bearer xai-secret"
     assert body["store"] is False
     return body
