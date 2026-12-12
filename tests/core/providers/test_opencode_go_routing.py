@@ -25,6 +25,7 @@ from core.providers.providers import REQUEST_OUTPUT_ALLOWANCE_CAP, AuthConfig
 from core.providers.wire_observations import WireObservations
 from core.providers.wire_profiles import WireProfiles, bundled_wire_profile_files
 
+from .adapter_test_support import request_json
 from .opencode_go_test_support import (
     API_KEY,
     CHAT_MODEL,
@@ -410,7 +411,7 @@ async def test_no_wire_enables_strict_tool_schemas(wire: str, model_id: str, url
         route = respx.post(url).mock(return_value=success_response(wire, streaming=False))
         await go_adapter().send(HELLO, model_id=model_id, tools=tools)
 
-    rendered = json.loads(route.calls.last.request.content)["tools"]
+    rendered = request_json(route.calls.last.request)["tools"]
     if wire == "gemini":
         rendered = rendered[0]["functionDeclarations"]
     assert len(rendered) == 21
@@ -593,7 +594,7 @@ async def test_output_limit_uses_the_catalog_ceiling_within_the_remaining_contex
         route = respx.post(CHAT_URL).mock(return_value=success_response("chat", streaming=False))
         await adapter.send([{"role": "user", "content": prompt}], model_id=model_id, **kwargs)
 
-    max_tokens = json.loads(route.calls.last.request.content)["max_tokens"]
+    max_tokens = request_json(route.calls.last.request)["max_tokens"]
     assert bounds[0] <= max_tokens <= bounds[1]
 
 

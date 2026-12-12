@@ -458,7 +458,7 @@ class RequestPlan:
 ZSTD_BODY_LEVEL = 3
 """The zstd level of a compressed request body; OpenAI's Codex client uses it too."""
 GZIP_BODY_LEVEL = 3
-COMPRESSED_BODY_MIN_BYTES = 32 * 1024
+COMPRESSED_BODY_MIN_BYTES = 4 * 1024
 type RequestBodyEncoding = Literal["gzip", "zstd"]
 
 
@@ -470,6 +470,15 @@ class RequestBodyCompression:
     scope: ProviderHTTPTransportScope
     max_ratio: int | None = None
     retry_uncompressed_header: str | None = None
+    max_input_bytes: int | None = None
+
+    def eligible(self, body: bytes) -> bool:
+        """Check size and current Connection policy before doing compression work."""
+        return (
+            len(body) >= COMPRESSED_BODY_MIN_BYTES
+            and (self.max_input_bytes is None or len(body) <= self.max_input_bytes)
+            and self.scope.allows_request_encoding(self.encoding)
+        )
 
 
 class PreparedRequest:
@@ -653,8 +662,7 @@ def _render_request(
         and not plan.lazy_body
         and revise is None
         and compression is not None
-        and len(body) >= COMPRESSED_BODY_MIN_BYTES
-        and compression.scope.allows_request_encoding(compression.encoding)
+        and compression.eligible(body)
     ):
         prepared._compressed_bodies[compression.encoding] = _body_compressor(compression.encoding)(
             body
@@ -683,6 +691,7 @@ _ENCODING_REJECTION = re.compile(
     r"\b(?:gzip|zstd|decompress\w*|(?:request|body) compression)\b",
     re.IGNORECASE,
 )
+_IMAGE_MEDIA_TYPE = re.compile(r"\bimage/[a-z0-9.+-]+", re.IGNORECASE)
 
 
 class _RequestEncodingRejectedError(Exception):
@@ -700,9 +709,11 @@ def _check_encoding_rejection(
     if compression is None:
         return
     hint = compression.retry_uncompressed_header
+    # A 415 naming an image format can be repaired by wire learning. Replaying
+    # the identical image without HTTP compression only repeats that upload.
     if (
-        status_code == 415
-        or (status_code == 400 and _ENCODING_REJECTION.search(error_body))
+        (status_code == 415 and not _IMAGE_MEDIA_TYPE.search(error_body))
+        or (status_code in {400, 415} and _ENCODING_REJECTION.search(error_body))
         or (hint is not None and headers.get(hint, "").strip().lower() == "true")
     ):
         raise _RequestEncodingRejectedError(status_code)
@@ -748,11 +759,7 @@ async def _send_request_body[T: httpx.Response | dict[str, Any]](
 
     body = await request.encode_body()
     compression = request.compression
-    if (
-        compression is not None
-        and len(body) >= COMPRESSED_BODY_MIN_BYTES
-        and compression.scope.allows_request_encoding(compression.encoding)
-    ):
+    if compression is not None and compression.eligible(body):
         encoded = await request.compressed_body(compression.encoding)
         if (
             len(encoded) < len(body)

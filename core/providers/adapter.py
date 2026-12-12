@@ -538,6 +538,7 @@ class ProviderAdapter(ABC):
         *,
         default_encoding: RequestBodyEncoding | None = None,
         max_ratio: int | None = None,
+        max_input_bytes: int | None = None,
         retry_uncompressed_header: str | None = None,
     ) -> RequestBodyCompression | None:
         profile = self.wire_profile(model_id)
@@ -556,7 +557,13 @@ class ProviderAdapter(ABC):
             )
         if not scope.allows_request_encoding(encoding):
             return None
-        return RequestBodyCompression(encoding, scope, max_ratio, retry_uncompressed_header)
+        return RequestBodyCompression(
+            encoding,
+            scope,
+            max_ratio=max_ratio,
+            max_input_bytes=max_input_bytes,
+            retry_uncompressed_header=retry_uncompressed_header,
+        )
 
     @classmethod
     def _standalone_wire_binding(

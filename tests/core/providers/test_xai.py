@@ -28,6 +28,7 @@ from core.providers.token_store import OAuthToken, TokenStore
 from core.providers.xai import XAIAdapter
 from core.secrets import SecretStore
 from core.utils.retry import caller_owns_retries
+from tests.core.providers.adapter_test_support import request_json
 from tests.core.providers.openai_test_support import codex_sse, codex_sse_response, sse_response
 
 RESOURCES = Path(__file__).resolve().parents[3] / "resources"
@@ -138,7 +139,7 @@ async def _sent_body(
             return_value=httpx.Response(200, json=SUCCESS_RESPONSE)
         )
         await adapter.send(messages, **kwargs)
-    body: dict[str, Any] = json.loads(route.calls.last.request.content)
+    body = request_json(route.calls.last.request)
     assert route.calls.last.request.headers["authorization"] == "Bearer xai-secret"
     assert body["store"] is False
     return body

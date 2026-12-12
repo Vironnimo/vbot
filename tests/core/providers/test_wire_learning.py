@@ -36,12 +36,13 @@ from . import openai_test_support as openai
 from . import opencode_go_test_support as go
 from . import openrouter_test_support as openrouter
 from . import wire_paths_test_support as paths
+from .adapter_test_support import request_json
 
 ABSENT = object()
 
 
 def _sent(request: httpx.Request, field: tuple[str | int, ...]) -> Any:
-    value: Any = json.loads(request.content)
+    value: Any = request_json(request)
     try:
         for segment in field:
             value = value[segment]
