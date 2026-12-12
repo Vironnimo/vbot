@@ -432,7 +432,8 @@ async def test_shared_telegram_relay_follows_its_origin_and_live_grant_after_res
     monkeypatch.setattr(replacement, "record_reply_origin", recorded, raising=False)
     monkeypatch.setattr(service, "_create_adapter", lambda _config, **kwargs: initial)
     try:
-        service.start_channel(config.id)
+        # Only a running service queues a replacement while the old adapter drains.
+        service.start()
         await initial.started.wait()
         engine = service._connections.active_engine(config.id)
         engine.attach(cast(Any, initial))
