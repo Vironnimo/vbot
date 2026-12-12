@@ -16,8 +16,8 @@ export const autofocusRename = (node) => {
   node.select();
 };
 
-// Details card beside a Session row: to its right, so sweeping the list
-// never puts the card over the neighbouring rows. The row already shows the
+// Session details prefer the right of the list and can fall back above or
+// below the row on narrow screens. The row already shows the
 // name (and the Agent in the all-Agents list); the card adds when the Session
 // was active and created, its Channel and the Session it descends from. A
 // parent or fork source leads with its name when the loaded list knows it,

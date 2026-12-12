@@ -417,7 +417,7 @@ describe('SessionListDrawer list', () => {
     // Moments are absolute and relative; creation differs from activity.
     expect(child.rows[lastActive]).toContain(' · ');
     expect(child.rows[created]).toContain(' · ');
-    // Beside the row, so the card never covers the neighbouring Sessions.
+    // The card sits beside the list when there is room.
     expect(child.tooltipElement.dataset.floatingSide).toBe('right');
 
     // A listed fork source is named instead of identified.

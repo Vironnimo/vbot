@@ -39,18 +39,8 @@ function fits(side, rect, beside, width, height) {
   }
 }
 
-// The preferred side, its opposite, then above and below; an anchor too tall
-// for either (a full-height separator) still gets a side before clamping.
-function chooseSide(preferred, rect, beside, width, height) {
-  const candidates = new Set([
-    preferred,
-    OPPOSITE[preferred],
-    'top',
-    'bottom',
-    'right',
-    'left',
-  ]);
-  const side = [...candidates].find((candidate) =>
+function chooseSide(candidates, rect, beside, width, height) {
+  const side = candidates.find((candidate) =>
     fits(candidate, rect, beside, width, height),
   );
   if (side) {
@@ -60,12 +50,22 @@ function chooseSide(preferred, rect, beside, width, height) {
   return rect.top >= window.innerHeight - rect.bottom ? 'top' : 'bottom';
 }
 
-// A sidebar (any ancestor marked `data-floating-beside`, such as a Secondary
-// pane or the Session list) keeps side placements of its rows outside it, so
-// a row's details never cover the list itself.
-function besideBox(anchor, rect) {
-  const sidebar = anchor.closest?.('[data-floating-beside]');
-  return sidebar ? sidebar.getBoundingClientRect() : rect;
+// On a short screen the card can cover neighbours, but never its own row.
+// Hide it if the remaining space cannot show even one line of text.
+function fitRowDetails(element, height, space) {
+  const available = Math.max(
+    0,
+    Math.floor(space - EDGE_PADDING - ANCHOR_OFFSET),
+  );
+  if (height <= available) return height;
+  element.style.maxHeight = `${available}px`;
+  const style = getComputedStyle(element);
+  const line =
+    parseFloat(style.paddingTop) +
+    parseFloat(style.lineHeight) +
+    parseFloat(style.paddingBottom);
+  if (element.clientHeight < line) element.style.visibility = 'hidden';
+  return available;
 }
 
 /**
@@ -74,21 +74,25 @@ function besideBox(anchor, rect) {
  * when it does not fit, always clamped to the viewport. Top and bottom
  * placements center horizontally on the anchor, side placements vertically;
  * inside a `data-floating-beside` sidebar a side placement starts beyond the
- * sidebar's edge instead of the anchor's. The chosen side is exposed as
+ * sidebar's edge instead of the anchor's. Row details go directly from
+ * right to above/below so they stay near the row. The chosen side is exposed as
  * `data-floating-side` so the entry motion starts from the anchor.
  */
 export function positionFloating(anchor, element, placement) {
   const rect = anchor.getBoundingClientRect();
-  const beside = besideBox(anchor, rect);
+  const sidebar = anchor.closest?.('[data-floating-beside]');
+  const beside = sidebar?.getBoundingClientRect() ?? rect;
   const width = element.offsetWidth;
-  const height = element.offsetHeight;
-  const side = chooseSide(
-    normalizePlacement(placement),
-    rect,
-    beside,
-    width,
-    height,
-  );
+  let height = element.offsetHeight;
+  const preferred = normalizePlacement(placement);
+  const rowDetails =
+    sidebar &&
+    preferred === 'right' &&
+    element.classList.contains('floating-tooltip');
+  const candidates = rowDetails
+    ? ['right', 'top', 'bottom']
+    : [preferred, OPPOSITE[preferred], 'top', 'bottom', 'right', 'left'];
+  const side = chooseSide(candidates, rect, beside, width, height);
 
   let left;
   let top;
@@ -103,6 +107,11 @@ export function positionFloating(anchor, element, placement) {
       window.innerHeight - height - EDGE_PADDING,
     );
   } else {
+    if (rowDetails) {
+      const space =
+        side === 'top' ? rect.top : window.innerHeight - rect.bottom;
+      height = fitRowDetails(element, height, space);
+    }
     left = clamp(
       rect.left + rect.width / 2 - width / 2,
       EDGE_PADDING,

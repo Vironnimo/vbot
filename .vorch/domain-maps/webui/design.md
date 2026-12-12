@@ -18,7 +18,7 @@ User requirement (2026-11-04): new or changed sidebar lists and expandable group
 
 User requirement (2026-11-30): every sidebar list is resizable and each view remembers its own width - the Session list and every Secondary pane, including those of Extension pages. Views render a Secondary pane through `components/ui/SecondaryPane.svelte` (Extension pages import it from the SDK); `uiPrimitives.guard.test.js` reserves the raw `secondary-pane` class for it.
 
-User requirement (2026-12-02): every sidebar presents its rows' details the same way, as the Session list and Automations do: a details card (`placement: 'right'`, no `alignTo`) to the right of the sidebar, level with the row, never over the list; `SecondaryPane` and the Session list mark themselves for this (`source-map.md` -> Floating-layer system). A card leads with what the row does not show and leaves out what the list already says (an Agent's placement, a count beside the name). The resize separator's hint appears at the pointer along the edge, not at the window's top.
+Sidebar row details (2026-12-12): the card normally opens to the right of the sidebar, level with the row (`placement: 'right'`, no `alignTo`). If the card does not fit on the right, it can cover neighbouring rows above or below. The row it describes stays visible. `SecondaryPane` and the Session list mark themselves for this (`source-map.md` -> Floating-layer system). A card leads with what the row does not show and leaves out what the list already says (an Agent's placement, a count beside the name). The resize separator's hint appears at the pointer along the edge, not at the window's top.
 
 ## Configuration page design requirement
 

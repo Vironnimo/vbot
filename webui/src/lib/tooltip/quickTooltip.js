@@ -393,10 +393,24 @@ function registerAnchor(node, handlers) {
 // The node the bubble is placed against: the anchor, or the element inside it
 // that `alignTo` selects (a list row's name).
 function positionAnchor() {
-  if (!activeAnchor || !activeContent.alignTo) {
-    return activeAnchor;
+  if (!activeAnchor) return null;
+  if (activeContent.alignTo) {
+    return activeAnchor.querySelector(activeContent.alignTo) ?? activeAnchor;
   }
-  return activeAnchor.querySelector(activeContent.alignTo) ?? activeAnchor;
+  // A Session status dot owns its own tooltip, but its whole row must stay clear.
+  if (activeContent.placement === 'right') {
+    const sidebar = activeAnchor.closest('[data-floating-beside]');
+    if (sidebar) {
+      for (
+        let parent = activeAnchor.parentElement;
+        parent && parent !== sidebar;
+        parent = parent.parentElement
+      ) {
+        if (anchorEntries.has(parent)) return parent;
+      }
+    }
+  }
+  return activeAnchor;
 }
 
 const tooltipLayer = createFloatingLayer({
@@ -520,11 +534,6 @@ function renderActiveContent(content) {
   activeContentKey = key;
   tooltipElement.scrollTop = 0;
   renderContent(tooltipElement, content);
-  // The pointer cannot scroll a pass-through tooltip, so clipped content
-  // fades out instead of showing an unreachable scrollbar.
-  tooltipElement.dataset.clipped = String(
-    tooltipElement.scrollHeight > tooltipElement.clientHeight + 1,
-  );
 }
 
 function showTooltip(anchor, content, { instant = false } = {}) {

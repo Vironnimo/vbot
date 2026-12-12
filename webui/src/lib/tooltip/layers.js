@@ -243,6 +243,12 @@ export function createFloatingLayer({
     if (!anchorNode || !elementNode) {
       return;
     }
+    // Measure the shared tooltip afresh after a sidebar fallback, including
+    // when the next anchor uses pointer placement.
+    if (kind === 'tooltip' && elementNode.style.maxHeight) {
+      elementNode.style.maxHeight = '';
+      elementNode.style.visibility = '';
+    }
     const side = placement();
     const point = side === 'pointer' ? pointer() : null;
     if (point) {
@@ -254,6 +260,13 @@ export function createFloatingLayer({
         anchorNode,
         elementNode,
         side === 'pointer' ? 'bottom' : normalizePlacement(side),
+      );
+    }
+    if (kind === 'tooltip') {
+      // The pointer cannot scroll a pass-through tooltip. Fade clipped text
+      // after placement, when the available height is known.
+      elementNode.dataset.clipped = String(
+        elementNode.scrollHeight > elementNode.clientHeight + 1,
       );
     }
   }

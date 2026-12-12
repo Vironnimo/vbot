@@ -266,14 +266,32 @@ describe('tooltip action', () => {
   });
 
   it('hands the tooltip back to the enclosing anchor when leaving a nested one', () => {
+    const sidebar = document.createElement('aside');
+    sidebar.dataset.floatingBeside = '';
+    document.body.append(sidebar);
+    sidebar.append(node);
+    placeAt(sidebar, {
+      left: 0,
+      top: 0,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    placeAt(node, { left: 8, top: 300, width: 280, height: 32 });
     const marker = document.createElement('span');
     node.appendChild(marker);
-    action = tooltip(node, 'Session details');
-    const markerAction = tooltip(marker, 'Running');
+    placeAt(marker, { left: 14, top: 312, width: 7, height: 7 });
+    action = tooltip(node, { text: 'Session details', placement: 'right' });
+    const markerAction = tooltip(marker, {
+      text: 'Running',
+      placement: 'right',
+    });
 
     hover(node);
+    const rowTop = tooltipElement().style.top;
     marker.dispatchEvent(new Event('pointerenter'));
     expect(tooltipElement().textContent).toBe('Running');
+    expect(tooltipElement().style.top).toBe(rowTop);
+    expect(marker.getAttribute('aria-describedby')).toBe('app-tooltip');
 
     marker.dispatchEvent(
       pointerAt('pointerleave', 12, 8, { relatedTarget: node }),
@@ -585,7 +603,11 @@ describe('tooltip placement', () => {
     // jsdom has no layout: give the shared tooltip a measurable size.
     const measure = (dimension) =>
       function () {
-        return this.id === 'app-tooltip' ? tooltipSize[dimension] : 0;
+        if (this.id !== 'app-tooltip') return 0;
+        if (dimension === 'height' && this.style.maxHeight) {
+          return Math.min(tooltipSize.height, parseFloat(this.style.maxHeight));
+        }
+        return tooltipSize[dimension];
       };
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(
       measure('width'),
@@ -692,7 +714,7 @@ describe('tooltip placement', () => {
     expect(element.dataset.floatingSide).toBe('right');
   });
 
-  it('places the side tooltip of a sidebar row beyond the sidebar edge, centered on the row', () => {
+  it('keeps sidebar details beside the list when possible and clear of their row on resize', () => {
     tooltipSize = { width: 100, height: 24 };
     const sidebar = document.createElement('aside');
     sidebar.dataset.floatingBeside = '';
@@ -708,6 +730,36 @@ describe('tooltip placement', () => {
     expect(element.style.left).toBe('426px');
     expect(element.style.top).toBe('308px');
     expect(element.dataset.floatingSide).toBe('right');
+
+    // Even when there is space on the left, the fallback stays at the row.
+    window.innerWidth = 450;
+    window.dispatchEvent(new Event('resize'));
+    expect(element.dataset.floatingSide).toBe('top');
+    expect(element.style.top).toBe('270px');
+
+    // The pane fills the narrow window. Neither vertical gap fits a full
+    // tooltip, so honour its height limit as a browser would.
+    window.innerWidth = 420;
+    window.innerHeight = 400;
+    placeAt(sidebar, { left: 0, top: 0, width: 420, height: 400 });
+    tooltipSize.height = 200;
+    placeAt(row, { left: 12, top: 180, width: 390, height: 40 });
+    window.dispatchEvent(new Event('resize'));
+    expect(element.dataset.floatingSide).toBe('top');
+    expect(element.style.top).toBe('8px');
+    expect(element.offsetHeight).toBe(166);
+
+    placeAt(row, { left: 12, top: 170, width: 390, height: 40 });
+    window.dispatchEvent(new Event('scroll'));
+    expect(element.dataset.floatingSide).toBe('bottom');
+    expect(element.style.top).toBe('216px');
+    expect(element.offsetHeight).toBe(176);
+
+    window.innerWidth = 1200;
+    window.dispatchEvent(new Event('resize'));
+    expect(element.dataset.floatingSide).toBe('right');
+    expect(element.offsetHeight).toBe(200);
+    expect(element.style.top).toBe('90px');
   });
 
   it('sticks a pointer placement to the cursor and falls back below the aligned element on keyboard focus', () => {
