@@ -42,7 +42,7 @@ _NAMED_PLACES = 5
 # first outside a quoted string, holds code that was meant as lines of its own: one
 # write put about 220 lines of Python behind a comment on one line (Sessions,
 # 2026-10-13). Data files escape line breaks in strings as a rule.
-_ESCAPED_BREAK = re.compile(r"\\n(?:\\n)*[ \t]{2,}\S")
+_ESCAPED_BREAK = re.compile(r"(?<!\\n)((?:\\n)+)(?=[ \t]{2,}\S)")
 _ESCAPED_BREAKS = 5
 _ESCAPED_BREAK_SUFFIXES = frozenset({".json", ".jsonl", ".ipynb"})
 _ESCAPED_BREAK_LINES = 3
@@ -131,19 +131,29 @@ def _changed_places(change: TextLineDiff) -> tuple[str, bool]:
     """
     if not change.after.lines:
         return "now empty", False
-    changed: list[list[int]] = []
-    removed: list[list[int]] = []
-    for tag, i1, i2, j1, j2 in change.opcodes:
-        if tag == "equal":
-            continue
-        spans, first, last = (removed, i1 + 1, i2) if tag == "delete" else (changed, j1 + 1, j2)
+
+    def add(spans: list[list[int]], first: int, last: int) -> None:
         if spans and first <= spans[-1][1] + 1:
             spans[-1][1] = max(spans[-1][1], last)
         else:
             spans.append([first, last])
+
+    changed: list[list[int]] = []
+    removed: list[list[int]] = []
+    shortened: list[list[int]] = []
+    for tag, i1, i2, j1, j2 in change.opcodes:
+        if tag == "equal":
+            continue
+        if tag == "delete":
+            add(removed, i1 + 1, i2)
+            continue
+        add(changed, j1 + 1, j2)
+        if i2 - i1 > j2 - j1:
+            # A rewrite cannot tell us which of its old lines became the new ones.
+            add(shortened, i1 + 1, i2)
     named = 0
     parts: list[str] = []
-    for lead, spans in (("", changed), ("removed ", removed)):
+    for lead, spans in (("", changed), ("removed ", removed), ("replaced ", shortened)):
         shown = spans[: _NAMED_PLACES - named]
         if not shown:
             continue
@@ -152,9 +162,10 @@ def _changed_places(change: TextLineDiff) -> tuple[str, bool]:
         numbers = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in shown)
         parts.append(lead + ("line " if single else "lines ") + numbers)
     text = "; ".join(parts)
-    if len(changed) + len(removed) > named:
-        text += f" and {len(changed) + len(removed) - named} more places"
-    return text, bool(removed)
+    omitted = len(changed) + len(removed) + len(shortened) - named
+    if omitted:
+        text += f" and {omitted} more places"
+    return text, bool(removed or shortened)
 
 
 def file_report(
@@ -212,12 +223,14 @@ def _escaped_breaks(lines: Iterable[tuple[int, str]]) -> list[str]:
     """
     found: list[tuple[int, int]] = []
     for number, line in lines:
-        breaks = list(_ESCAPED_BREAK.finditer(line))
-        if len(breaks) < _ESCAPED_BREAKS:
+        breaks = _ESCAPED_BREAK.finditer(line)
+        first = next(breaks, None)
+        if first is None or _in_string(line[: first.start()]):
             continue
-        if _in_string(line[: breaks[0].start()]):
-            continue
-        found.append((number, len(breaks)))
+        # A run of blank lines counts once per literal \n, not once per match.
+        count = (len(first[1]) + sum(len(match[1]) for match in breaks)) // 2
+        if count >= _ESCAPED_BREAKS:
+            found.append((number, count))
     if not found:
         return []
     numbers = [str(number) for number, _ in found[:_ESCAPED_BREAK_LINES]]
@@ -650,8 +663,8 @@ def _partial_lead(entries: list[JsonObject], failed: list[JsonObject]) -> str:
     if unchanged:
         counts += f"; {unchanged} already satisfied"
     return (
-        f"{counts}. The applied changes stay in place: resend only the changes listed "
-        "below as not done, based on the current text shown here."
+        f"{counts}. The applied changes stay in place. Resend only the changes listed "
+        "below as not done."
     )
 
 

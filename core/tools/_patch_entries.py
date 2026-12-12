@@ -14,7 +14,7 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core.tools._patch_syntax import _PatchError
+from core.tools._patch_syntax import _PatchError, quoted
 from core.tools._ssh_files import FileStamp, FileTarget, SshFile, SshFiles, content_stamp
 from core.tools._tool_context import PathResolveAccess, UnusablePathError, is_link_entry
 from core.tools.tools import ToolContext
@@ -77,9 +77,9 @@ def _resolve(
     follow_final_link: bool = True,
     ssh: SshFiles | None = None,
 ) -> FileTarget:
+    if "\x00" in path:
+        raise _PatchError("invalid_path", template="nul_path", where=quoted(path))
     try:
-        if "\x00" in path:
-            raise ValueError(path)
         if ssh is not None:
             return ssh.resolve(path, access=access, follow_final_link=follow_final_link)
         if context.ssh_directory is not None:

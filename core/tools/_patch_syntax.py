@@ -32,11 +32,14 @@ _MESSAGES = {
     "empty_path": (
         "Patch line {line} has no usable file path: {text}. Put the file name after the header."
     ),
+    "nul_path": (
+        "{where} contains a NUL character (U+0000) in the file path. Remove that character."
+    ),
     "before_header": (
         "Patch line {line} comes before any file header: {text}\n"
-        "A patch names each file in a header before its changes, like this:\n"
-        "*** Begin Patch\n*** Update File: <path>\n@@\n-old line\n+new line\n*** End Patch\n"
-        f"The file headers are {_HEADERS_HELP}."
+        f"File headers are {_HEADERS_HELP}.\n"
+        "Name each file before its changes, like this:\n"
+        "*** Begin Patch\n*** Update File: <path>\n@@\n-old line\n+new line\n*** End Patch"
     ),
     "after_end": (
         "Patch line {line} follows *** End Patch: {text}\nMove it above *** End Patch or remove it."
@@ -49,9 +52,13 @@ _MESSAGES = {
         "Patch line {line} follows *** {action} File, which takes no lines: {text}. "
         "Put content changes under *** Update File: <path>."
     ),
+    "before_eof": (
+        "Patch line {line} has *** End of File before the changes it ends. "
+        "Put it after the lines that change the end of the file or omit it."
+    ),
     "after_eof": (
-        "Patch line {line} follows the end-of-file marker of its @@ block: {text}\n"
-        "Start a new @@ block for further changes."
+        "Patch line {line} follows {marker}: {text}\n"
+        "Put the marker after the last line of the file."
     ),
     "move_syntax": (
         "Patch line {line} needs a source and a destination: *** Move File: <from> -> <to>."
@@ -371,6 +378,16 @@ def _clean_path(text: str) -> str:
     return text
 
 
+def _check_header_path(path: str, line: str, number: int) -> None:
+    # A Move header can also have a NUL in the destination.
+    if "\x00" in line:
+        raise _PatchError(
+            "invalid_patch", template="nul_path", where=f"Patch line {number} {quoted(_clip(line))}"
+        )
+    if not path:
+        raise _PatchError("invalid_patch", template="empty_path", line=number, text=_clip(line))
+
+
 def _move_paths(text: str, line: int) -> tuple[str, str]:
     """Split separately quoted paths before unquoting the entire move expression."""
     if match := _QUOTED_MOVE.fullmatch(text):
@@ -517,10 +534,7 @@ def _parse_v4a(lines: list[str], default_path: str | None) -> list[_Operation]:
                 path, destination = _move_paths(header[2], number)
             else:
                 path = _clean_path(header[2])
-            if not path or "\x00" in path or (destination and "\x00" in destination):
-                raise _PatchError(
-                    "invalid_patch", template="empty_path", line=number, text=_clip(line)
-                )
+            _check_header_path(path, line, number)
             repeated = duplicate if duplicate is not None else current
             duplicate = None
             # A repeated header before any body adds no operation.
@@ -543,10 +557,7 @@ def _parse_v4a(lines: list[str], default_path: str | None) -> list[_Operation]:
         move_to = _MOVE_TO.fullmatch(line)
         if move_to and current and current.action in {"update", "move"}:
             destination = _clean_path(move_to[1])
-            if not destination or "\x00" in destination:
-                raise _PatchError(
-                    "invalid_patch", template="empty_path", line=number, text=_clip(line)
-                )
+            _check_header_path(destination, line, number)
             if current.destination is not None and current.destination != destination:
                 raise _PatchError(
                     "conflicting_move", line=number, first=current.destination, second=destination
@@ -555,7 +566,9 @@ def _parse_v4a(lines: list[str], default_path: str | None) -> list[_Operation]:
             # the same destination adds no effect; conflicting targets never win.
             current.destination = destination
             continue
-        if _END_OF_FILE.fullmatch(line) and hunk is not None:
+        if _END_OF_FILE.fullmatch(line):
+            if hunk is None:
+                raise _PatchError("invalid_patch", template="before_eof", line=number)
             hunk.eof = True
             hunk.closing_eof = index - 1 == closing
             continue
@@ -622,7 +635,13 @@ def _parse_v4a(lines: list[str], default_path: str | None) -> list[_Operation]:
             hunk = _Hunk()
             current.hunks.append(hunk)
         if hunk.eof or hunk.no_newline:
-            raise _PatchError("invalid_patch", template="after_eof", line=number, text=_clip(line))
+            raise _PatchError(
+                "invalid_patch",
+                template="after_eof",
+                line=number,
+                text=_clip(line),
+                marker=_NO_NEWLINE if hunk.no_newline else "*** End of File",
+            )
         if current.action == "add":
             if line.startswith("@@"):
                 raise _PatchError(

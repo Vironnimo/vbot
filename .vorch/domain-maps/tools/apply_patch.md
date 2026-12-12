@@ -149,6 +149,9 @@ Every parsed source and destination is preflighted together before the first ope
   numbers before the call (`line 13`, `lines 4, 12-13; removed line 7`, `removed
   lines 2, 5-6`, `now empty`, five places at most and then `and N more places`).
   Removals name their earlier numbers because no current line shows them.
+  A shorter replacement names its whole original range (`line 2; replaced
+  lines 2-4`) and shows the new region, since the diff cannot identify which
+  individual lines were dropped.
   Coverage:
   `test_apply_patch_reports.py::test_a_clean_change_names_its_places_and_shows_only_removals`.
 - The changed regions as they are now, with `read`-style gutters (touching
@@ -929,6 +932,13 @@ replacements still went through Delete File plus Add File (agent-eval
 
 | Text | Reason |
 |---|---|
+| `instruction is not applied by this Tool.` / `Express the intended changes in patch and omit instruction.` | The field can constrain a change. Merely dropping it could apply edits the Agent explicitly ruled out. |
+| `Patch line ... comes before any file header` / `File headers are ...` / `Name each file before its changes, like this` | Places the header choices before the example so a copied patch ends at its closing marker. |
+| `Patch line ... has *** End of File before the changes it ends.` / `Put it after the lines that change the end of the file or omit it.` | A misplaced valid marker needs placement guidance, not the list of file headers. |
+| `Patch line ... follows ...` / `Put the marker after the last line of the file.` | Names the actual marker. A new @@ block would fail again for an Add File body with a no-newline marker. |
+| `... contains a NUL character (U+0000) in the file path.` / `Remove that character.` | Shows the invisible character in a header or replacement path so the Agent can correct the name. |
+| `The applied changes stay in place.` / `Resend only the changes listed below as not done.` | Prevents replay of completed edits without assuming the failed steps show current text, e.g. for missing files. |
+| `replaced lines 2-4` | Names the original range of a shortened block so the Agent can locate what disappeared. |
 | `X: this rewrite cannot preserve the file's typography safely. Send a smaller old_string and new_string, or copy the file's exact characters into old_string.` (with the file/edit label) | An over-budget or unaligned typography projection must not silently flatten unchanged copied glyphs. Both retries remove the uncertain mapping while preserving deliberate new text. |
 | `X uses UTF-16 with a byte order mark; text edits require UTF-8.` (`UTF-32` likewise; shared with `edit`) | A BOM identifies text that the NUL check otherwise called binary; names the known encoding without guessing for unmarked bytes. |
 | `Use an editor that preserves UTF-16 to change this file.` (`UTF-32` likewise) | Applies to a targeted edit and to full replacement. The recovery is valid even when the read Tool is unavailable. |
