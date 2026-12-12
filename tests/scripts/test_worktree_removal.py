@@ -50,6 +50,42 @@ def _make_checkout(worktree_path: Path, monkeypatch, *, branch=None, removed=Fal
     return worktree_path
 
 
+@pytest.mark.parametrize("reason", ["unregistered", "branch", "busy", "recreated"])
+def test_private_sweep_preserves_unconfirmed_leftovers(tmp_path, monkeypatch, reason):
+    module = _worktree_manager()
+    _patch_repo_globals(monkeypatch, module, tmp_path)
+    worktrees = module.context.worktrees_dir
+    worktrees.mkdir()
+    checkout = worktrees / ".push-123456abcdef-0123abcd"
+    lock = worktrees / f"{checkout.name}.lock"
+    lock.touch()
+
+    reads = 0
+
+    def registrations(repo):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return {checkout: None}
+        if reason == "unregistered":
+            return {}
+        if reason == "recreated":
+            checkout.mkdir()
+            (checkout / "notes").write_text("keep", encoding="utf-8")
+        return {checkout: "main" if reason == "branch" else None}
+
+    monkeypatch.setattr(worktree_records, "_read_worktree_registrations", registrations)
+    monkeypatch.setattr(module.context, "run_command", lambda command: pytest.fail(str(command)))
+    if reason == "busy":
+        with worktree_removal._held_file_lock(lock):
+            module.removal.sweep_private_checkouts(worktrees)
+    else:
+        module.removal.sweep_private_checkouts(worktrees)
+    assert lock.is_file()
+    if reason == "recreated":
+        assert (checkout / "notes").read_text(encoding="utf-8") == "keep"
+
+
 def test_parse_args_accepts_create_delete_and_list():
 
     assert worktree_args.parse_args(["create", "task"]).command == "create"

@@ -179,6 +179,10 @@ def _read_worktree_registrations(repo_root: Path) -> dict[Path, str | None] | No
     for field in result.stdout.split("\0"):
         if field.startswith("worktree "):
             current = Path(field.removeprefix("worktree "))
+            # An absent branch alone does not prove a detached HEAD (e.g. bare
+            # repositories). Keep the path registered but its branch unknown.
+            registrations[current] = ""
+        elif current is not None and field == "detached":
             registrations[current] = None
         elif current is not None and field.startswith("branch " + BRANCH_REF_PREFIX):
             registrations[current] = field.removeprefix("branch " + BRANCH_REF_PREFIX)

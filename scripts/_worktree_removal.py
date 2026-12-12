@@ -298,34 +298,64 @@ class WorktreeRemoval:
     def sweep_private_checkouts(self, worktrees_dir: Path) -> None:
         """Remove registered private checkouts left by interrupted merges and pushes.
 
-        A running merge or push holds its checkout's lock; the OS frees it when the
-        process dies, however it ends.
+        A running merge or push holds its checkout's lock. A crash may leave only
+        the lock and the detached registration, after the directory is gone.
         """
-        if not worktrees_dir.exists():
+        if not worktrees_dir.exists() or not any(
+            path.name.startswith(PRIVATE_CHECKOUT_PREFIXES) for path in worktrees_dir.iterdir()
+        ):
             return
-
-        registrations = None
-        for candidate in list(worktrees_dir.iterdir()):
-            if not candidate.name.startswith(PRIVATE_CHECKOUT_PREFIXES) or not candidate.is_dir():
-                continue
-            if registrations is None:
-                registrations = worktree_records._read_worktree_registrations(
-                    self.context.project_root
-                )
-                if registrations is None:
-                    return
-            if candidate not in registrations or registrations[candidate] is not None:
+        registrations = worktree_records._read_worktree_registrations(self.context.project_root)
+        if registrations is None:
+            return
+        for candidate, branch in registrations.items():
+            if (
+                branch is not None
+                or candidate.parent != worktrees_dir
+                or not candidate.name.startswith(PRIVATE_CHECKOUT_PREFIXES)
+            ):
                 continue
             lock_path = self._private_checkout_lock_path(candidate)
-            with lock_path.open("a+b") as lock_file:
-                if not _acquire_file_lock(lock_file):
-                    continue
-                try:
-                    self._remove_checkout(candidate)
-                finally:
-                    _release_file_lock(lock_file)
             with suppress(OSError):
-                lock_path.unlink()
+                before = stat_or_none(candidate, follow_symlinks=False)
+                # A missing checkout needs its surviving lock. Never invent one.
+                with lock_path.open("r+b" if before is None else "a+b") as lock_file:
+                    lock = os.fstat(lock_file.fileno())
+                    if (
+                        not stat.S_ISREG(lock.st_mode)
+                        or lock.st_size
+                        or not _acquire_file_lock(lock_file)
+                    ):
+                        continue
+                    try:
+                        current = worktree_records._read_worktree_registrations(
+                            self.context.project_root
+                        )
+                        if (
+                            current is None
+                            or candidate not in current
+                            or current[candidate] is not None
+                        ):
+                            continue
+                        if not os.path.samestat(lock, lock_path.lstat()):
+                            continue
+                        if before is None:
+                            # Never remove files that reappeared since the sweep began.
+                            if stat_or_none(candidate, follow_symlinks=False) is not None:
+                                continue
+                            result, _ = self.context.run_command(
+                                ["git", "worktree", "remove", str(candidate)]
+                            )
+                            if result != 0:
+                                continue
+                        elif os.path.samestat(before, candidate.lstat()):
+                            self._remove_checkout(candidate)
+                        else:
+                            continue
+                    finally:
+                        _release_file_lock(lock_file)
+                if os.path.samestat(lock, lock_path.lstat()):
+                    lock_path.unlink()
 
     def sweep_trash_directories(self, worktrees_dir: Path) -> None:
         """Best-effort removal of trash directories left by earlier deletes."""
