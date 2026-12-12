@@ -55,9 +55,9 @@ The hourly sampler isolates each automatic attempt. An unexpected collection fai
 - `ollama-cloud:api-key`: Ollama Cloud session/weekly limits or monthly included credits with exact reset times, plus purchased USD credits, from the documented `/api/balance`; details in `providers/ollama.md`.
 - `minimax:api-key`: MiniMax token-plan remains projection; details in `providers/minimax.md`.
 - `openrouter:api-key`: account credits balance (USD) plus an optional API-key spending-cap window; a failed `/key` probe degrades to a credits-only snapshot. Verified endpoint details in `providers/openrouter.md`.
-- `opencode-go:api-key`: OpenCode Go 5-hour, weekly and monthly percentages with reset times from an undocumented endpoint; details in `providers/opencode-go.md`. OpenCode Zen exposes no usage to an API key.
+- `opencode-go:api-key`: OpenCode Go 5-hour, weekly and monthly percentages with reset times from the [Go usage endpoint](https://opencode.ai/docs/console/go/#usage); details in `providers/opencode-go.md`. OpenCode Zen exposes no usage to an API key.
 
-OpenAI, Ollama Cloud and OpenCode Go are live-verified as documented in their maps. OpenCode Go's endpoint is not publicly documented, and Ollama Cloud replaced its earlier undocumented one without notice on 2026-10-07; both parsers stay strict and fail open. Copilot and MiniMax parsing is intentionally fail-open against inferred upstream shapes; a mismatch must remain an error snapshot, not break the report. OpenRouter's `/credits` shape is live-verified; the spending-cap window path is unit-tested only (the probe key had no cap set).
+OpenAI, Ollama Cloud and OpenCode Go are live-verified as documented in their maps. Ollama Cloud replaced its earlier undocumented endpoint without notice on 2026-10-07. The Ollama Cloud and OpenCode Go parsers remain strict and fail open. Copilot and MiniMax parsing is intentionally fail-open against inferred upstream shapes; a mismatch must remain an error snapshot, not break the report. OpenRouter's `/credits` shape is live-verified; the spending-cap window path is unit-tested only (the probe key had no cap set).
 
 ## Source and tests
 

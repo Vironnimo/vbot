@@ -9,7 +9,7 @@ from core.providers._chat_completions_wire import (
     _openai_cache_write_tokens,
     _openai_cached_prompt_tokens,
 )
-from core.providers._opencode_usage import opencode_usage
+from core.providers._opencode_usage import apply_opencode_tokens, opencode_usage
 from core.providers._responses_values import (
     RESPONSES_RESPONSE_OUTPUT_META_KEY,
     _function_call_arguments,
@@ -223,6 +223,7 @@ def _extract_responses_usage(
                 normalized[field] = count
     if (reasoning := reasoning_token_count(usage)) is not None:
         normalized["reasoning_tokens"] = reasoning
+    apply_opencode_tokens(normalized, usage)
     return normalized or None
 
 
