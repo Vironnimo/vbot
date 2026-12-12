@@ -172,6 +172,10 @@ async def test_remote_calls_keep_policy_images_and_input_on_the_selected_compute
         assert remote_image.format == "PNG"
         assert remote_image.size == local_image.size
         assert remote_image.tobytes() == local_image.tobytes()
+        assert (
+            remote.result_media[-1]["screenshot_target"]
+            != server_context.result_media[-1]["screenshot_target"]
+        )
         assert "Ignored computer_id" not in result["data"]["content"]
         filtered_release = await computer.call(
             "computer_apps",

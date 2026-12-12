@@ -6,6 +6,7 @@ import base64
 import io
 import logging
 import random
+import re
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -264,6 +265,10 @@ async def test_screenshots_carry_the_captured_pixels_as_compact_lossless_png(
     assert result["ok"], result
     [media] = context.result_media
     assert media["preserve_pixels"] is True
+    assert media["screenshot_id"] == screenshot_id(context)
+    assert media["screenshot_id"] in model_text(result)
+    assert re.fullmatch(r"[a-f0-9]{64}", media["screenshot_target"])
+    assert media["screenshot_target"] not in model_text(result)
     sent = base64.b64decode(media["base64"])
     assert media["media_type"] == "image/png" and media["filename"].endswith(".png")
     # The Model, the displayed file and Chat's Attachment copy get the same bytes.
@@ -288,6 +293,8 @@ async def test_zoom_is_for_looking_only(computer: Harness) -> None:
     # The region spans 400x200 screen pixels and is shown at screen resolution, never enlarged.
     assert [image.size for image in images(context)] == [(400, 200)]
     assert context.result_media[0]["preserve_pixels"] is True
+    assert "screenshot_target" not in context.result_media[0]
+    assert "screenshot_id" not in context.result_media[0]
     assert model_text(result).endswith("Coordinates still refer to the latest screenshot.")
     assert "pixels" not in model_text(result) and "screenshot_id" not in model_text(result)
     zoom_file = screenshot_id(context)
@@ -299,6 +306,35 @@ async def test_zoom_is_for_looking_only(computer: Harness) -> None:
         action="left_click", coordinate=[50, 50], screenshot_id=zoom_file
     )
     assert result["error"]["code"] == "invalid_arguments"
+
+
+async def test_screenshot_targets_track_the_mapping_even_with_identical_pixels(
+    computer: Harness,
+) -> None:
+    async def capture() -> dict[str, Any]:
+        context = computer.context_for("computer")
+        result = await computer.call("computer", {"action": "screenshot"}, context)
+        assert result["ok"]
+        [media] = context.result_media
+        return media
+
+    window = computer.target.windows_[0]
+    first = await capture()
+    computer.target.windows_[0] = replace(window, title="Another title")
+    repeated = await capture()
+    assert repeated["screenshot_id"] != first["screenshot_id"]
+    assert repeated["screenshot_target"] == first["screenshot_target"]
+
+    computer.target.windows_[0] = replace(window, process_id=17)
+    replaced = await capture()
+    computer.target.windows_[0] = replace(window, left=window.left + 1, right=window.right + 1)
+    moved = await capture()
+    computer.target.windows_[0] = window
+    computer.service.sessions.clear()
+    restarted = await capture()
+    for changed in (replaced, moved, restarted):
+        assert changed["base64"] == first["base64"]
+        assert changed["screenshot_target"] != first["screenshot_target"]
 
 
 async def test_window_view_includes_owned_popups_and_spans_displays(

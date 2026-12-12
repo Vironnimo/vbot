@@ -186,7 +186,7 @@ def describe_displays(displays: Sequence[Display], current: Display | None) -> s
     return "\n".join(lines)
 
 
-def publish_image(context: ToolContext, image: Image.Image) -> Path:
+def publish_image(context: ToolContext, image: Image.Image, screenshot_target: str | None) -> Path:
     """Attach *image* to the Tool Result for the Model and show it to the user.
 
     The file lies in the calling Session's own temporary-file folder, which a
@@ -198,15 +198,16 @@ def publish_image(context: ToolContext, image: Image.Image) -> Path:
     owner = artifact_owner(context.project_id, context.agent_id, context.session_id)
     directory = DataDirectoryLayout(context.data_root).temporary / IMAGE_CATEGORY / owner
     path = write_id_file(directory, "shot", ".png", raw)
-    context.result_media.append(
-        {
-            "path": path.as_posix(),
-            "filename": path.name,
-            "media_type": "image/png",
-            "base64": base64.b64encode(raw).decode("ascii"),
-            "preserve_pixels": True,
-        }
-    )
+    media = {
+        "path": path.as_posix(),
+        "filename": path.name,
+        "media_type": "image/png",
+        "base64": base64.b64encode(raw).decode("ascii"),
+        "preserve_pixels": True,
+    }
+    if screenshot_target is not None:
+        media.update(screenshot_id=path.stem, screenshot_target=screenshot_target)
+    context.result_media.append(media)
     context.add_display_media(path, "image/png")
     return path
 
