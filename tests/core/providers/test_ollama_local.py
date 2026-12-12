@@ -172,7 +172,7 @@ async def test_options_carry_only_set_values_and_the_enforced_local_window(
         pytest.param("plain-model", "high", None, id="non-thinking-model-rejects-think"),
         pytest.param("unknown-model", "high", None, id="unknown-support-omits-think"),
         pytest.param("gpt-oss:20b", "xhigh", "high", id="levels-send-snapped-level-string"),
-        pytest.param("gpt-oss:20b", "none", None, id="gpt-oss-cannot-accept-boolean-off"),
+        pytest.param("gpt-oss:20b", "none", "low", id="gpt-oss-off-uses-lowest-level"),
         pytest.param("deepseek-v4-flash", "none", False, id="levels-off-uses-boolean-switch"),
     ],
 )

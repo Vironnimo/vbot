@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "_comment": "Direct Ollama Cloud on its OpenAI-compatible /v1/chat/completions wire. Reasoning controls go only to Models the catalog marks as reasoning; the effort vocabulary is none|low|medium|high|max (vBot xhigh is spelled max) and off is the explicit 'none' effort even for on/off thinkers. Readable reasoning replays as text in the Model's own response field; the reviewed Cloud Models answer and replay in reasoning (audited 2026-09-02). Replay scope is full_history except where live replay audits showed a Model ignores earlier Reasoning across Runs (current_run) or always (none). Bodies above 16 MiB are rejected (verified 2026-09-11). The prompt cache was measured gone after an hour of inactivity (2026-12-10 Usage data; it often expires after 10-20 min).",
+  "_comment": "Direct Ollama Cloud on its OpenAI-compatible /v1/chat/completions wire. Reasoning controls go only to Models the catalog marks as reasoning; the effort vocabulary is none|low|medium|high|xhigh|max (see per-Model rules for aliases) and off is the explicit 'none' effort even for on/off thinkers. Readable reasoning replays as text in the Model's own response field; the reviewed Cloud Models answer and replay in reasoning (audited 2026-09-02). Replay scope is full_history except where live replay audits showed a Model ignores earlier Reasoning across Runs (current_run) or always (none). Bodies above 32 MiB are rejected (verified 2026-12-12). The prompt cache was measured gone after an hour of inactivity (2026-12-10 Usage data; it often expires after 10-20 min).",
   "defaults": {
     "decision": {"protocol": "system_one", "endpoint": "/v1/systemone"},
     "reasoning": {
@@ -13,10 +13,20 @@
     "request": {"prompt_cache_retention_seconds": 3600},
     "media": {
       "types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
-      "request_max_bytes": 16777216
+      "request_max_bytes": 33554432
     }
   },
   "rules": [
+    {
+      "when": {"ids": ["beam", "minimax-m3.1-flash"]},
+      "set": {"reasoning": {"effort_map": {"xhigh": "xhigh"}}},
+      "note": "The Cloud catalog lists xhigh and max separately. Keep the requested level."
+    },
+    {
+      "when": {"ids": ["gpt-oss:20b", "gpt-oss:120b"]},
+      "set": {"reasoning": {"off": "low"}},
+      "note": "GPT-OSS cannot disable thinking. The compatibility API resolves none to low."
+    },
     {
       "when": {"ids": ["minimax-m3.1-flash", "beam", "glm-5.4"]},
       "set": {"reasoning": {"off": "low"}},
