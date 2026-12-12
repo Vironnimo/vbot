@@ -395,6 +395,19 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             hosts=("h.example",),
         ),
         case(
+            "wget -O ../a https://ok.example; wget -r -qO../b=1 https://ok.example; "
+            "wget -O- https://ok.example",
+            id="wget output files are not URLs and stdout is not a file",
+            paths=("write w/a", "write w/b=1"),
+            urls=("https://ok.example",),
+        ),
+        case(
+            "curl -O https://ok.example/file",
+            id="curl remote name still writes to the working directory",
+            paths=("write w/p",),
+            urls=("https://ok.example/file",),
+        ),
+        case(
             "rg --iglob '!Secrets' foo; rg foo src",
             id="recursive searches and their exact exclusions",
             paths=("read w/p/** !secrets", "read w/p/src/**"),

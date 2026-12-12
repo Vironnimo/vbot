@@ -283,7 +283,8 @@ def _handle_download(
     program = name.lower()
     writes = _CURL_WRITES if program == "curl" else _WGET_WRITES
     reads = _CURL_READS if program == "curl" else _WGET_READS
-    remote_name = False
+    options = _CURL_VALUES if program == "curl" else _WGET_VALUES
+    remote_name = program == "wget"
     operands: list[Word] = []
     connections: list[tuple[str, str | None, str]] = []
     ended = False
@@ -298,26 +299,28 @@ def _handle_download(
         if ended or text is None or not text.startswith("-"):
             operands.append(word)
             continue
-        option, equals, attached = text.partition("=")
+        option, equals, attached = text.partition("=") if text.startswith("--") else (text, "", "")
         if not option.startswith("--") and len(option) > 2:
             for position, letter in enumerate(option[1:], start=1):
                 short = "-" + letter
                 if program == "curl" and short in ("-O", "-J"):
                     remote_name = True
-                if short in writes | reads | _DOWNLOAD_VALUES:
+                if short in writes or short in reads or short in options:
                     attached = option[position + 1 :]
                     option, equals = short, "=" if attached else ""
                     break
             else:
                 continue
-        if option in ("-O", "--remote-name", "--remote-name-all", "-J"):
+        if program == "curl" and option in ("-O", "--remote-name", "--remote-name-all", "-J"):
             remote_name = True
             continue
+        if program == "wget" and option in ("-O", "--output-document", "-P", "--directory-prefix"):
+            remote_name = False
         kind: AccessKind | None = (
             "write" if option in writes else "read" if option in reads else None
         )
         network_option = program == "curl" and option in _CURL_NETWORK_OPTIONS
-        if option in _DOWNLOAD_VALUES or kind is not None or network_option or option == "--url":
+        if option in options or kind is not None or network_option or option == "--url":
             value = (
                 word.part(attached)
                 if equals
@@ -352,13 +355,6 @@ def _handle_download(
                 text_value = text_value.split("@", 1)[1].split(";", 1)[0]
                 value = value.part(text_value)
             analysis.access(context, raw, kind, value, glob=False, tier="a")
-    if program == "wget" and not any(
-        (analysis.value(context, word, location).text or "").startswith(
-            ("-O", "--output-document", "-P", "--directory-prefix")
-        )
-        for word in arguments
-    ):
-        remote_name = True
     if remote_name:
         analysis.access(
             context, raw, "write", Word.literal(".", source=raw.source), glob=False, tier="a"
@@ -561,7 +557,16 @@ _WGET_WRITES = frozenset(
 _WGET_READS = frozenset(
     {"-i", "--input-file", "--load-cookies", "--post-file", "--body-file", "--ca-certificate"}
 )
-_DOWNLOAD_VALUES = frozenset(
+# Short options differ even when both programs accept them: wget -r is
+# recursive (no value), curl -r consumes a range, and wget -O consumes a path.
+_WGET_VALUES = frozenset(
+    {
+        "-A", "-B", "-D", "-e", "-I", "-l", "-Q", "-R", "-t", "-T", "-U", "-w", "-X",
+        "--header", "--method", "--user", "--user-agent", "--referer", "--wait",
+        "--connect-timeout", "--tries", "--timeout", "--password", "--quota", "--level",
+    }
+)  # fmt: skip
+_CURL_VALUES = frozenset(
     {
         "-H",
         "--header",
