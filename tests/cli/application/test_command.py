@@ -704,7 +704,7 @@ def test_access_mode_change_is_recorded_for_the_next_server_start(
     assert changed["applies"] == "on the next server start"
 
 
-def test_generated_https_preserves_the_phone_pin_on_retry_and_the_old_key_on_host_change(
+def test_generated_https_reuses_only_a_valid_pair_and_preserves_previous_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     install = _install(tmp_path)
@@ -743,10 +743,18 @@ def test_generated_https_preserves_the_phone_pin_on_retry_and_the_old_key_on_hos
     assert configure(host) == (cert, key)
     new_cert, new_key = configure("vbot.home.arpa")
     assert new_key != key
-    new_leaf = x509.load_pem_x509_certificate(new_cert.read_bytes())
+    new_cert_bytes = new_cert.read_bytes()
+    new_leaf = x509.load_pem_x509_certificate(new_cert_bytes)
     names = new_leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert list(names) == [x509.DNSName("vbot.home.arpa")]
     assert (cert.read_bytes(), key.read_bytes()) == original
+
+    # A readable key from a different pair cannot serve this certificate.
+    new_key.write_bytes(original[1])
+    replacement = configure("vbot.home.arpa")
+    assert replacement[0].parent != new_cert.parent
+    assert (new_cert.read_bytes(), new_key.read_bytes()) == (new_cert_bytes, original[1])
+    assert configure("vbot.home.arpa") == replacement
 
 
 def test_development_certificate_requires_a_new_directory(tmp_path: Path) -> None:

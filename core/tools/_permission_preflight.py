@@ -146,6 +146,7 @@ async def authorize_command(
     refuse_command: Any = None,
     workdir_parameter: bool = False,
     allows_instance_cli: Callable[[], Awaitable[bool]] | None = None,
+    validate_plan: Callable[[CommandPlan], None] | None = None,
 ) -> CommandPlan | None:
     """Authorize a whole analyzed command; recheck the prepared plan after waiting."""
     if (command is None) == (argv is None) or (command is not None and shell is None):
@@ -176,6 +177,7 @@ async def authorize_command(
                 workdir_parameter=workdir_parameter,
                 computer_id=computer,
                 allows_instance_cli=allows_instance_cli,
+                validate_plan=validate_plan,
             )
         else:
             plan, decision = await checker.prepare_argv(

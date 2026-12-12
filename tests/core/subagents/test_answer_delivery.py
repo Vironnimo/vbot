@@ -368,6 +368,7 @@ async def test_steered_answers_arrive_once_in_order_and_later_runs_do_not_replay
     coordinator = SubAgentCoordinator(runtime, service)
     coordinator.install(manager)
     activity = SessionActivity(
+        sessions=sessions,
         runs=manager,
         commands=SimpleNamespace(
             add_changed_callback=lambda callback: lambda: None,

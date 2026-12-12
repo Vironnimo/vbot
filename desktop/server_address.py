@@ -118,10 +118,13 @@ def is_loopback_host(host: str) -> bool:
 
 def validate_port(value: Any, *, source: str = "port") -> int:
     """Validate a TCP port value."""
+    invalid = f"{source} must be an integer port"
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(invalid)
     try:
         port = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{source} must be an integer port") from exc
+    except ValueError as exc:
+        raise ValueError(invalid) from exc
     if port < 1 or port > 65535:
         raise ValueError(f"{source} must be between 1 and 65535")
     return port

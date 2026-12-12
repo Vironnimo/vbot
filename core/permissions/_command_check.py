@@ -550,6 +550,7 @@ class CommandChecker:
         computer_id: str = "server",
         analysis: CommandAnalysisCache | None = None,
         allows_instance_cli: Callable[[], Awaitable[bool]] | None = None,
+        validate_plan: Callable[[CommandPlan], None] | None = None,
     ) -> tuple[CommandPlan | None, CommandDecision]:
         """Return the exact plan, refusals and paired grants for Tool preflight."""
         if not boundary.restricted:
@@ -562,6 +563,8 @@ class CommandChecker:
         )
         if isinstance(plan, PermissionRefusal):
             return None, CommandDecision(((plan, None),))
+        if validate_plan is not None:
+            validate_plan(plan)
         allow_instance_cli = (
             allows_instance_cli is not None
             and any(command.instance_cli for command in plan.commands)

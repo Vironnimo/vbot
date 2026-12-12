@@ -52,11 +52,12 @@ describe('TimeField', () => {
     flushSync();
   }
 
-  function press(target, key) {
+  function press(target, key, options = {}) {
     const event = new KeyboardEvent('keydown', {
       key,
       bubbles: true,
       cancelable: true,
+      ...options,
     });
     target.dispatchEvent(event);
     flushSync();
@@ -121,7 +122,8 @@ describe('TimeField', () => {
   });
 
   it('picks from the list with the keyboard, starting at its own time', async () => {
-    const input = render();
+    const onkeydown = vi.fn();
+    const input = render({ onkeydown });
     input.focus();
 
     press(input, 'ArrowDown');
@@ -132,6 +134,14 @@ describe('TimeField', () => {
 
     press(input, 'ArrowDown');
     expect(spaced(activeOption(input).textContent)).toBe('9:30 AM');
+
+    expect(press(input, 'Enter', { keyCode: 229 }).defaultPrevented).toBe(
+      false,
+    );
+    press(input, 'Escape', { isComposing: true });
+    expect(onkeydown).not.toHaveBeenCalled();
+    expect(changes).toEqual([]);
+    expect(list()).toBeTruthy();
 
     const enter = press(input, 'Enter');
     expect(enter.defaultPrevented).toBe(true);

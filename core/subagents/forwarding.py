@@ -748,6 +748,10 @@ async def _turn_outcome(
         return None
     messages = await session.load_run_messages_async(run.id)
     progression = [m for m in messages if m.role in {"user", "assistant", "tool", "error"}]
+    # A dedicated /compact Run returns the checkpoint itself. Merely storing
+    # one must not hide an ordinary turn's returned or persisted answer.
+    if not progression and getattr(result, "role", None) == "compaction_checkpoint":
+        return None
     ended_silent = bool(progression) and _is_silent_answer(progression[-1])
     if run.status == RunStatus.CANCELLED and (
         ended_silent or (progression and _is_complete_answer(progression[-1]))

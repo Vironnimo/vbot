@@ -1140,6 +1140,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             prompt_blocks=runtime._tool_prompt_blocks,
         )
         runtime._session_activity = SessionActivity(
+            sessions=runtime._chat_sessions,
             runs=runtime._chat_run_manager,
             commands=runtime._command_manager,
             completions=runtime._trigger_service,

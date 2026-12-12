@@ -334,6 +334,7 @@ describe('OnboardingView', () => {
     }
     document.body.innerHTML = '';
     rpcMock.mockReset();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -1060,6 +1061,78 @@ describe('OnboardingView', () => {
     );
     byText('button', t('onboarding.dismiss')).click();
     await waitFor(() => expect(onDismiss).toHaveBeenCalledOnce());
+  });
+
+  it('keeps only the latest service poll and stops polling after leaving setup', async () => {
+    vi.useFakeTimers();
+    server.state.setup.step = 'services';
+    const old = Promise.withResolvers();
+    const latest = Promise.withResolvers();
+    const read = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('retry-sentinel'))
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(latest.promise);
+    rpcMock.mockImplementation((method, params) =>
+      method === 'managed_service.get' ? read() : server.rpc(method, params),
+    );
+    mountedComponent = mount(OnboardingView, { target: document.body });
+    await vi.advanceTimersByTimeAsync(0);
+    const retry = byText('.onboarding-services button', t('onboarding.retry'));
+    retry.click();
+    retry.click();
+    latest.resolve({ state: 'running', phase: 'latest-phase' });
+    await vi.advanceTimersByTimeAsync(0);
+    old.resolve({ state: 'running', phase: 'old-phase' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.body.textContent).toContain('latest-phase');
+    expect(vi.getTimerCount()).toBe(1);
+
+    await unmount(mountedComponent);
+    mountedComponent = null;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps Web Search saves made while a service poll is waiting', async () => {
+    vi.useFakeTimers();
+    server.state.setup.step = 'services';
+    const poll = Promise.withResolvers();
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ state: 'running', phase: 'initial-phase' })
+      .mockReturnValueOnce(poll.promise)
+      .mockResolvedValueOnce({ state: 'idle', message: 'service-ready' });
+    let settings = {
+      ...settingsPayload(false),
+      web_search: { default_count: 8 },
+    };
+    rpcMock.mockImplementation((method, params) => {
+      if (method === 'managed_service.get') return read();
+      if (method === 'settings.get')
+        return Promise.resolve(structuredClone(settings));
+      if (method === 'settings.update') {
+        settings = { ...settings, web_search: params.web_search };
+        return Promise.resolve(settings);
+      }
+      return server.rpc(method, params);
+    });
+    mountedComponent = mount(OnboardingView, { target: document.body });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(read).toHaveBeenCalledTimes(2);
+    const count = document.getElementById('settings-web-search-default-count');
+    count.value = '15';
+    count.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(850);
+    expect(settings.web_search.default_count).toBe(15);
+
+    poll.resolve({ state: 'running', phase: 'next-phase' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.body.textContent).toContain('next-phase');
+    expect(count.value).toBe('15');
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(document.body.textContent).toContain('service-ready');
   });
 
   it('follows shared progress without resetting a completed setup', async () => {

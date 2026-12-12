@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -60,7 +60,7 @@ class _Clock:
         return self.seconds
 
     async def sleep(self, delay: float) -> None:
-        assert delay == IDLE_SETTLE_SECONDS
+        assert 0 < delay <= IDLE_SETTLE_SECONDS
         future = asyncio.get_running_loop().create_future()
         self.sleepers.append(future)
         await future
@@ -123,9 +123,24 @@ class _SubAgents:
     links: dict[SessionAddress, SubAgentLink] = field(default_factory=dict)
     forwarding: set[SessionAddress] = field(default_factory=set)
     callbacks: Callbacks = field(default_factory=list)
+    moved_callbacks: Callbacks = field(default_factory=list)
 
     def link(self, child: SessionAddress, parent: SessionAddress, reply_target: str) -> None:
         self.links[child] = SubAgentLink(child.session_id, child, parent, "", reply_target)
+
+    def add_moved_callback(
+        self, callback: Callable[[SessionAddress, SessionAddress], None]
+    ) -> Callable[[], None]:
+        return _subscribe(self.moved_callbacks, callback)
+
+    def move(self, source: SessionAddress, target: SessionAddress) -> None:
+        if source in self.links:
+            self.links[target] = replace(self.links.pop(source), session=target)
+        for child, link in self.links.items():
+            if link.parent == source:
+                self.links[child] = replace(link, parent=target)
+        for callback in list(self.moved_callbacks):
+            callback(source, target)
 
     def add_forwarded_callback(
         self, callback: Callable[[SessionAddress], None]
@@ -206,6 +221,7 @@ async def world() -> AsyncIterator[_World]:
     runs = ChatRunManager()
     commands, completions, subagents, clock = _Commands(), _Completions(), _SubAgents(), _Clock()
     activity = SessionActivity(
+        sessions=subagents,
         runs=runs,
         commands=commands,
         completions=completions,
@@ -448,6 +464,73 @@ async def test_a_parent_waits_for_sub_agents_answering_it_until_their_answers_ar
     assert world.states(PARENT)[-1] == "idle"
 
 
+async def test_a_waiting_subagent_moves_with_its_active_children(world: _World) -> None:
+    moved = SessionAddress(None, "new-owner", CHILD.session_id)
+    world.subagents.link(CHILD, PARENT, "parent")
+    world.subagents.link(GRANDCHILD, CHILD, "parent")
+    work = await world.start(GRANDCHILD)
+    assert world.activity.state(PARENT).waiting_for == WaitingFor(subagents=1)
+
+    world.clock.seconds = 120
+    world.subagents.move(CHILD, moved)
+    await _turns()
+    await world.clock.settle()
+    assert world.activity.state(CHILD) == IDLE
+    assert world.activity.state(moved) == SessionActivityState(
+        "waiting", START, WaitingFor(subagents=1)
+    )
+    assert all(finished is None for _, _, finished in world.changes)
+    assert world.states(PARENT) == ["waiting"]
+
+    await world.finish(work)
+    await world.clock.settle()
+    await world.clock.settle()
+    await world.clock.settle()
+    assert world.activity.state(moved) == IDLE
+    [finished] = [work for address, _, work in world.changes if address == moved and work]
+    assert finished.started_at == START
+    assert world.states(PARENT) == ["waiting", "idle"]
+
+
+async def test_move_during_idle_confirmation_preserves_the_original_finish(world: _World) -> None:
+    moved = SessionAddress(None, "new-owner", CHILD.session_id)
+    run = await world.start(CHILD)
+    world.clock.seconds = 10
+    await world.finish(run)
+    world.clock.seconds = 11
+    world.subagents.move(CHILD, moved)
+    await _turns()
+    await world.clock.settle()
+    assert [(address, work) for address, _, work in world.changes if work] == [
+        (moved, FinishedWork(START, START + timedelta(seconds=10), 10_000))
+    ]
+
+
+async def test_move_during_first_child_lookup_discards_the_old_parent(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved = SessionAddress(None, "new-owner", PARENT.session_id)
+    world.subagents.link(CHILD, PARENT, "parent")
+    entered, release = asyncio.Event(), asyncio.Event()
+    read = world.subagents.parent_link
+
+    async def blocked_link(address: SessionAddress) -> SubAgentLink | None:
+        link = await read(address)
+        if address == CHILD:
+            entered.set()
+            await release.wait()
+        return link
+
+    monkeypatch.setattr(world.subagents, "parent_link", blocked_link)
+    await world.start(CHILD, publish=False)
+    await entered.wait()
+    world.subagents.move(PARENT, moved)
+    release.set()
+    await _turns()
+    assert world.activity.state(PARENT) == IDLE
+    assert world.activity.state(moved).waiting_for == WaitingFor(subagents=1)
+
+
 async def test_slow_child_discovery_does_not_end_the_parents_span(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -569,6 +652,25 @@ async def test_pending_wakes_rechecks_related_changes_during_link_reads(
     await world.finish(child_run)
     release.set()
     assert not await pending
+
+
+async def test_fresh_wakes_follow_a_child_moved_during_discovery(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved = SessionAddress(None, "new-owner", CHILD.session_id)
+    world.subagents.link(CHILD, PARENT, "parent")
+    world.subagents.link(GRANDCHILD, CHILD, "parent")
+    await world.start(GRANDCHILD, publish=False)
+    children = world.subagents.child_sessions
+
+    async def move_after_read(address: SessionAddress) -> list[SessionAddress]:
+        result = await children(address)
+        if result == [CHILD]:
+            world.subagents.move(CHILD, moved)
+        return result
+
+    monkeypatch.setattr(world.subagents, "child_sessions", move_after_read)
+    assert await world.activity.pending_wakes(PARENT) == WaitingFor(subagents=1)
 
 
 async def test_pending_wakes_ignores_unrelated_activity_and_propagates_unreadable_links(

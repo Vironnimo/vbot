@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 
 from core.permissions.commands import _git_files, _git_metadata, _paths
 from core.permissions.commands._docker import handle_docker
+from core.permissions.commands._nesting import nested_program
+from core.permissions.commands._remote import add_network_target, handle_remote_shell, is_local
 from core.permissions.commands._specs import (
     ATTACHED_OUTPUT_OPTIONS,
     OUTPUT_OPTIONS,
@@ -26,13 +28,97 @@ from core.permissions.commands._specs import (
     AccessKind,
 )
 from core.permissions.commands._state import Context, relative_to
-from core.permissions.commands._syntax import RawCommand, Word
+from core.permissions.commands._syntax import CallTarget, Part, RawCommand, Word
 
 if TYPE_CHECKING:
     from core.permissions.commands._analysis import Analysis
 
 # (analysis, context, raw, program name, arguments, fed by xargs)
 type Handler = Callable[[Analysis, Context, RawCommand, str, Sequence[Word], bool], None]
+
+
+_FD_PLACEHOLDER = re.compile(r"\{(?:/|//|\.|/\.)?\}")
+
+
+def handle_fd_exec(
+    analysis: Analysis,
+    context: Context,
+    raw: RawCommand,
+    command: Sequence[Word],
+    roots: Sequence[Word],
+) -> None:
+    """Bind {} to the matching files, including fd's implicit final argument."""
+    listing = CallTarget(
+        "paths", arguments=tuple(roots) or (Word.literal(".", source=raw.source),), recursive=True
+    )
+    match = Word((Part("dynamic", "{}"),), "{}", target=listing)
+    words = []
+    placeholder = False
+    for word in command:
+        text = analysis.literal_of(context, raw, word)
+        if text is not None and _FD_PLACEHOLDER.search(text):
+            placeholder = True
+            # Only {} itself stays within the search roots. A template can change
+            # the directory, command name or shell code depending on the match.
+            if text != "{}":
+                analysis.unresolve(
+                    "command", word.source, "fd runs a command computed when it runs"
+                )
+                return
+            word = match
+        words.append(word)
+    if not placeholder:
+        words.append(match)
+    nested_program(analysis, context, raw, words)
+
+
+def _handle_certutil(
+    analysis: Analysis,
+    context: Context,
+    raw: RawCommand,
+    name: str,
+    arguments: Sequence[Word],
+    fed: bool,
+) -> None:
+    """The conversion verbs take an input, an output, then an optional numeric format."""
+    operands: list[Word] = []
+    conversion = ""
+    words = iter(arguments)
+    for word in words:
+        text = (analysis.literal_of(context, raw, word) or "").lower()
+        switch = text[1:] if text.startswith(("-", "/")) else ""
+        if switch in ("pin", "sid"):
+            next(words, None)
+        elif switch in ("decode", "encode", "decodehex", "encodehex"):
+            conversion = switch
+        elif not conversion or switch in (
+            "f",
+            "unicode",
+            "gmt",
+            "seconds",
+            "v",
+            "privatekey",
+            "nocr",
+            "nocrlf",
+            "unicodetext",
+        ):
+            continue
+        elif text.startswith("-"):
+            analysis.unresolve(
+                "path_write", word.source, "the certutil options do not identify one output file"
+            )
+        else:
+            operands.append(word)
+    if not conversion:
+        analysis.apply_spec(context, raw, name, PROGRAMS[name], arguments, fed=fed)
+        return
+    if len(operands) > 2 and not (len(operands) == 3 and conversion.endswith("hex")):
+        analysis.unresolve(
+            "path_write", raw.source, "the certutil options do not identify one output file"
+        )
+        return
+    for index, word in enumerate(operands[:2]):
+        analysis.access(context, raw, "write" if index else "read", word, glob=False, tier="a")
 
 
 def _handle_find(
@@ -283,7 +369,8 @@ def _handle_download(
     program = name.lower()
     writes = _CURL_WRITES if program == "curl" else _WGET_WRITES
     reads = _CURL_READS if program == "curl" else _WGET_READS
-    remote_name = False
+    options = _CURL_VALUES if program == "curl" else _WGET_VALUES
+    remote_name = program == "wget"
     operands: list[Word] = []
     connections: list[tuple[str, str | None, str]] = []
     ended = False
@@ -298,26 +385,28 @@ def _handle_download(
         if ended or text is None or not text.startswith("-"):
             operands.append(word)
             continue
-        option, equals, attached = text.partition("=")
+        option, equals, attached = text.partition("=") if text.startswith("--") else (text, "", "")
         if not option.startswith("--") and len(option) > 2:
             for position, letter in enumerate(option[1:], start=1):
                 short = "-" + letter
                 if program == "curl" and short in ("-O", "-J"):
                     remote_name = True
-                if short in writes | reads | _DOWNLOAD_VALUES:
+                if short in writes or short in reads or short in options:
                     attached = option[position + 1 :]
                     option, equals = short, "=" if attached else ""
                     break
             else:
                 continue
-        if option in ("-O", "--remote-name", "--remote-name-all", "-J"):
+        if program == "curl" and option in ("-O", "--remote-name", "--remote-name-all", "-J"):
             remote_name = True
             continue
+        if program == "wget" and option in ("-O", "--output-document", "-P", "--directory-prefix"):
+            remote_name = False
         kind: AccessKind | None = (
             "write" if option in writes else "read" if option in reads else None
         )
         network_option = program == "curl" and option in _CURL_NETWORK_OPTIONS
-        if option in _DOWNLOAD_VALUES or kind is not None or network_option or option == "--url":
+        if option in options or kind is not None or network_option or option == "--url":
             value = (
                 word.part(attached)
                 if equals
@@ -352,13 +441,6 @@ def _handle_download(
                 text_value = text_value.split("@", 1)[1].split(";", 1)[0]
                 value = value.part(text_value)
             analysis.access(context, raw, kind, value, glob=False, tier="a")
-    if program == "wget" and not any(
-        (analysis.value(context, word, location).text or "").startswith(
-            ("-O", "--output-document", "-P", "--directory-prefix")
-        )
-        for word in arguments
-    ):
-        remote_name = True
     if remote_name:
         analysis.access(
             context, raw, "write", Word.literal(".", source=raw.source), glob=False, tier="a"
@@ -561,7 +643,16 @@ _WGET_WRITES = frozenset(
 _WGET_READS = frozenset(
     {"-i", "--input-file", "--load-cookies", "--post-file", "--body-file", "--ca-certificate"}
 )
-_DOWNLOAD_VALUES = frozenset(
+# Short options differ even when both programs accept them: wget -r is
+# recursive (no value), curl -r consumes a range, and wget -O consumes a path.
+_WGET_VALUES = frozenset(
+    {
+        "-A", "-B", "-D", "-e", "-I", "-l", "-Q", "-R", "-t", "-T", "-U", "-w", "-X",
+        "--header", "--method", "--user", "--user-agent", "--referer", "--wait",
+        "--connect-timeout", "--tries", "--timeout", "--password", "--quota", "--level",
+    }
+)  # fmt: skip
+_CURL_VALUES = frozenset(
     {
         "-H",
         "--header",
@@ -686,13 +777,6 @@ _GIT_INIT_VALUES = frozenset(
     }
 )
 _GIT_OUTPUTS = frozenset({"-o", "--output", "--output-directory"})
-# [user@]host:path, as git, scp and rsync name a remote.
-_SCP_TARGET = re.compile(r"^(?:[^@/\\\s:]+@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][\w.-]*):(?!//)")
-_NETWORK_URL = re.compile(
-    r"^(?!file://)[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/]+@)?"
-    r"(\[[0-9A-Fa-f:.]+\]|[^:/?#]+)",
-    re.IGNORECASE,
-)
 
 
 def handle_git(
@@ -739,7 +823,7 @@ def handle_git(
                 tier="a",
                 subtree=folder is not None,
             )
-        if remote is not None and remote[1] is not None and _is_local(remote[1]):
+        if remote is not None and remote[1] is not None and is_local(remote[1]):
             analysis.access(context, raw, "read", remote[0], glob=False, tier="a", subtree=True)
             consumed.add(id(remote[0]))
     elif subcommand == "init":
@@ -772,84 +856,6 @@ def _repository_name(remote: str | None) -> str | None:
     name = re.split(r"[\\/:]", remote.rstrip("\\/"))[-1]
     name = name.removesuffix(".git")
     return name if name and name not in (".", "..") else None
-
-
-def _is_local(text: str) -> bool:
-    if "://" in text:
-        return False
-    return _SCP_TARGET.match(text) is None or re.match(r"^[A-Za-z]:", text) is not None
-
-
-# Programs that reach other hosts ----------------------------------------------
-
-_SSH_VALUES = frozenset(
-    {
-        "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o",
-        "-p", "-P", "-Q", "-R", "-S", "-W", "-w", "-B",
-    }
-)  # fmt: skip
-_SSH_READS = frozenset({"-F", "-i"})
-
-
-def handle_remote_shell(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
-    """ssh, sftp, telnet, mosh: the host is the first operand; key and config files are reads."""
-    location = analysis.first(context, raw)
-    index = 0
-    consumed: set[int] = set()
-    while index < len(arguments):
-        word = arguments[index]
-        text = analysis.value(context, word, location).text
-        index += 1
-        if text is None:
-            continue
-        if text.startswith("-") and len(text) >= 2:
-            option = text[:2]
-            if option in _SSH_VALUES:
-                value = (
-                    word.part(text[2:])
-                    if len(text) > 2
-                    else (arguments[index] if index < len(arguments) else None)
-                )
-                if len(text) == 2:
-                    index += 1
-                if value is not None:
-                    consumed.add(id(value))
-                    if option in _SSH_READS:
-                        analysis.access(context, raw, "read", value, glob=False, tier="a")
-                    elif option == "-J":
-                        for hop in (analysis.value(context, value, location).text or "").split(","):
-                            add_network_target(analysis, hop, word.source, bare=True)
-            continue
-        add_network_target(analysis, text, word.source, bare=True)
-        consumed.add(id(word))
-        break
-    analysis.tier_b(context, raw, [word for word in arguments if id(word) not in consumed])
-
-
-def add_network_target(analysis: Analysis, text: str, source: str, *, bare: bool = False) -> bool:
-    """Record the host *text* reaches (``user@host:path``, ``ssh://host``; with *bare* a
-    plain ``[user@]host[:port]``); False when it names no remote host."""
-    if text.lower().startswith(("http://", "https://")):
-        analysis.add_url(text, source)
-        return True
-    match = _NETWORK_URL.match(text) or _SCP_TARGET.match(text)
-    if match is not None and not re.match(r"^[A-Za-z]:[\\/]", text):
-        analysis.add_host(match.group(1), source)
-        return True
-    if bare:
-        host = text.rsplit("@", 1)[-1]
-        host = re.sub(r":\d+$", "", host)
-        if re.fullmatch(r"(?:\[[0-9A-Fa-f:.]+\]|[^\W_][\w.-]*)", host):
-            analysis.add_host(host, source)
-            return True
-    return False
 
 
 # Programs that write where an option says -----------------------------------
@@ -1447,6 +1453,7 @@ HANDLERS: Mapping[str, Handler] = {
     "icacls": _handle_acl,
     "attrib": _handle_acl,
     "find": _handle_find,
+    "certutil": _handle_certutil,
     "tar": _handle_tar,
     "bsdtar": _handle_tar,
     "dd": _handle_dd,

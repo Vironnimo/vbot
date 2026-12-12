@@ -509,6 +509,11 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             paths=("write o.txt",),
         ),
         case(
+            "git diff --no-index /dev/null new.txt; Get-Content /dev/null",
+            id="only git diff treats the exact no-index operand as empty",
+            paths=("read w/p/new.txt/**", "read dev/null"),
+        ),
+        case(
             "git diff ..\\o --stat; icacls.exe C:\\x /grant Everyone:F; "
             "Invoke-WebRequest https://e.example/f -OutFile f.bin",
             id="programs, tier B and URLs",
@@ -931,6 +936,25 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
 )
 async def test_powershell_plan(analyzer: CommandAnalyzer, line: str, expected: Expected) -> None:
     check(await analyzer.analyze(line, shell="powershell", cwd=CWD, env=_ENV, home=HOME), expected)
+
+
+@pytest.mark.skipif(sys.platform != "win32" or _PWSH is None, reason="PowerShell 7 on Windows")
+@pytest.mark.asyncio
+async def test_literal_redirects_belong_to_the_submitted_shell(analyzer: CommandAnalyzer) -> None:
+    line = (
+        "echo a >/dev/null; echo b 2> '/dev/errors'; echo c *>\"/dev/all\"; 'd' >> log; "
+        'echo "$(echo e 2>/dev/nested)"; '
+        "echo '2>/dev/string' foo>/dev/argument; bash -c 'echo f >/dev/other'; "
+        "echo ok 2>$null # >/dev/comment"
+    )
+    plan = await analyzer.analyze(line, shell="powershell", cwd=CWD, env=_ENV, home=HOME)
+    assert plan.literal_output_redirects == {
+        "/dev/null",
+        "/dev/errors",
+        "/dev/all",
+        "log",
+        "/dev/nested",
+    }
 
 
 @pytest.mark.asyncio

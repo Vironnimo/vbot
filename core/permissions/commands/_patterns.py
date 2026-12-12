@@ -40,7 +40,10 @@ def matches(
     text = command.name + "".join(
         " " + (word.text if word.static else _HOLE) for word in command.words
     )
-    for alternative in _alternatives(pattern, command.shell == "powershell"):
+    # The PowerShell parser already resolved cmdlet aliases. A canonical name
+    # still spelled "rm" is a program (rm.exe or an argv child such as fd -x rm).
+    aliases = command.shell == "powershell" and command.name.lower() not in POWERSHELL_ALIASES
+    for alternative in _alternatives(pattern, aliases):
         if _HOLE in text and dynamic_matches_any:
             if _intersects(alternative, text, fold=fold):
                 return True

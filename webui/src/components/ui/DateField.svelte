@@ -29,6 +29,7 @@
   } from '$lib/dateTimeFields.js';
   import { computePanelPosition, portal } from '$lib/dropdownPanel.js';
   import { t } from '$lib/i18n.js';
+  import { isImeComposing } from '$lib/keyboard.js';
   import Button from './Button.svelte';
   import TextField from './TextField.svelte';
 
@@ -159,6 +160,7 @@
   }
 
   function handleGridKeydown(event) {
+    if (isImeComposing(event)) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const weekday = (days.findIndex((day) => day.value === focusDay) + 7) % 7;
     const moves = {
@@ -210,12 +212,8 @@
   }
 
   function handleKeydown(event) {
-    if (
-      event.key === 'ArrowDown' &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.isComposing
-    ) {
+    if (isImeComposing(event)) return;
+    if (event.key === 'ArrowDown' && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       void openPicker({ focusGrid: true });
       return;

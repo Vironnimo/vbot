@@ -40,6 +40,7 @@ from core.tools._shell_arguments import (
 )
 from core.tools._shell_call_result import background_result, shell_result, waited_hint
 from core.tools._shell_display import shell_detail_blocks
+from core.tools._shell_hint_common import _DEV_NULL_HINT
 from core.tools._shell_launch import (
     HostShellMissingError,
     HostShellStart,
@@ -118,6 +119,7 @@ from ._shell_definition import (
 
 if TYPE_CHECKING:
     from core.channels import ChannelConfig
+    from core.permissions.commands.commands import CommandPlan
     from core.subagents import SubAgentTree
     from core.tools.shell_cli import ShellCliAccess, ShellCliGrant
 
@@ -167,6 +169,11 @@ class _ShellPermissionEnvironment:
             for key, value in environment.complete().items()
             if environment_name(key) not in self.opaque
         )
+
+
+def _check_powershell_redirects(plan: CommandPlan) -> None:
+    if "/dev/null" in plan.literal_output_redirects:
+        raise ToolContractError(f"{SHELL_MODEL_NAME} was not run: {_DEV_NULL_HINT}")
 
 
 def _check_environment_names(variables: Mapping[str, str], opaque_names: set[str]) -> None:
@@ -523,6 +530,7 @@ class ShellTool:
             cwd=call.local_workdir,
             env=visible_env,
             workdir_parameter=True,
+            validate_plan=_check_powershell_redirects if HOST_SHELL_KIND == "powershell" else None,
             allows_instance_cli=partial(self._shell_cli.allows, context)
             if self._shell_cli
             else None,

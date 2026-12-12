@@ -271,6 +271,39 @@ async def test_restricted_calls_the_rules_refuse_launch_nothing(
 
 
 @pytest.mark.asyncio
+async def test_restricted_powershell_rejects_dev_null_redirects_before_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shell_module, "HOST_SHELL_KIND", "powershell")
+    command = "echo ok 2>/dev/null"
+    analyzer = FakeAnalyzer(
+        replace(
+            plan(command, writes=[tmp_path.parent / "dev" / "null"]),
+            literal_output_redirects=frozenset({"/dev/null"}),
+        )
+    )
+    approve = AsyncMock(return_value=False)
+    async with started_shell(
+        tmp_path, analyzer=analyzer, permissions=restricted(tmp_path)
+    ) as shell:
+        context = replace(shell.context(), approval_hook=approve)
+        refused = await dispatch_as_executor(
+            shell.registry, context, {"command": command, "run_in_background": True}
+        )
+        assert refused["error"]["code"] == "invalid_arguments"
+        assert "2>$null" in refused["error"]["message"]
+        approve.assert_not_awaited()
+        assert not shell.launcher.processes
+
+        diff = "git diff --no-index /dev/null new.txt"
+        analyzer.result = plan(diff, reads=[tmp_path / "new.txt"])
+        call = shell.call({"command": diff})
+        (await shell.started()).exit(1)
+        assert data(await shell.returned(call))["exit_code"] == 1
+        assert launched(shell.launcher)[0] == diff
+
+
+@pytest.mark.asyncio
 async def test_restricted_shell_keeps_cli_grant_through_review_and_releases_it_after_exit(
     tmp_path: Path,
 ) -> None:

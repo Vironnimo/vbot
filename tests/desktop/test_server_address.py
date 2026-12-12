@@ -167,7 +167,7 @@ def test_validate_host_rejects_non_host_values_naming_their_source(host: object)
         validate_host(host, source="settings.host")
 
 
-@pytest.mark.parametrize("port", [0, 65536, "not-a-port", None])
-def test_validate_port_rejects_out_of_range_and_non_numeric(port: object) -> None:
+@pytest.mark.parametrize("port", [0, 65536, "not-a-port", None, True, 443.9])
+def test_validate_port_rejects_out_of_range_and_non_integer_values(port: object) -> None:
     with pytest.raises(ValueError):
         validate_port(port)

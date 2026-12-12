@@ -177,6 +177,9 @@ class CommandPlan:
     hosts: tuple[str, ...] = ()
     mentions: tuple[PlannedPathAccess, ...] = ()
     literal_cli_syntax: bool = False
+    # Literal output targets in the submitted script, before path resolution.
+    # A nested shell parses its own redirections under different rules.
+    literal_output_redirects: frozenset[str] = frozenset()
 
     @property
     def instance_cli_only(self) -> bool:

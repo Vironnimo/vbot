@@ -677,6 +677,7 @@
   const saveProjectOrder = (projectIds) =>
     selection.saveProjectOrder(projectIds).catch((error) => {
       desktop.showToast({
+        key: 'project-order-error',
         title: t('projects.order.saveError'),
         message: error?.message,
         variant: 'error',

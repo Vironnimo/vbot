@@ -52,6 +52,7 @@ class SessionLifecycle:
         self._notify_archive_changed = notify_archive_changed
         self.agent_default_project: Callable[[str], str | None] | None = None
         self.title_changed_callbacks: list[Callable[[SessionAddress], None]] = []
+        self.moved_callbacks: list[Callable[[SessionAddress, SessionAddress], None]] = []
 
     def _new_working_project(
         self, address: SessionAddress, choice: WorkingProjectChoice
@@ -195,6 +196,7 @@ class SessionLifecycle:
                 finalize_metadata=finalize_metadata,
                 expected_generation_id=expected_generation_id,
             )
+            self._notify_callbacks("moved", self.moved_callbacks, source, target)
         return ChatSession(self._store, target, generation_id=generation)
 
     async def fork(

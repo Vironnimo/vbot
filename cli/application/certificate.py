@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -92,10 +93,12 @@ def _reusable(root: Path, current: AccessConfig, identity: x509.GeneralName) -> 
             leaf.not_valid_before_utc <= datetime.now(UTC) < leaf.not_valid_after_utc
         ):
             return False
-        read_owner_only_text(key)
-    except FileNotFoundError, ValueError, x509.ExtensionNotFound:
+        private_key = serialization.load_pem_private_key(
+            read_owner_only_text(key).encode(), password=None
+        )
+        return private_key.public_key() == leaf.public_key()
+    except FileNotFoundError, ValueError, TypeError, UnsupportedAlgorithm, x509.ExtensionNotFound:
         return False
-    return True
 
 
 def generated_access(root: Path, current: AccessConfig, args: argparse.Namespace) -> AccessConfig:

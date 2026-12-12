@@ -86,10 +86,10 @@ export function createAppSelection() {
 
   let projectsLoadRequestId = 0;
   let projectOrderVersion = 0;
-  let pendingProjectOrders = 0;
+  let pendingProjectOrder = null;
   let refreshAfterProjectOrder = false;
   let active = true;
-  // The revision of the Project order in `projects`, which a reorder names.
+  // The last confirmed revision, even while `projects` shows pending moves.
   let projectOrderRevision = 0;
 
   let selectedProjectId = $state(initialSelectedProjectId);
@@ -185,7 +185,7 @@ export function createAppSelection() {
   };
 
   const loadProjects = async () => {
-    if (pendingProjectOrders) {
+    if (pendingProjectOrder) {
       refreshAfterProjectOrder = true;
       return false;
     }
@@ -234,11 +234,10 @@ export function createAppSelection() {
     }
   };
 
-  // Store the user's Project order (every Project id, in the new order).
-  // `projects` shows it at once; a refused order restores the previous list,
-  // reloads it and rethrows for the caller to report.
+  // Both Chat areas can move Projects. Show each move immediately, but write
+  // it only once the preceding move has supplied its revision. On refusal the
+  // dependent moves are stale too, so roll back at the failed write only.
   const saveProjectOrder = async (projectIds) => {
-    pendingProjectOrders += 1;
     const previous = projects;
     projects = [
       ...projectIds
@@ -248,22 +247,34 @@ export function createAppSelection() {
     ];
     // A read in flight still carries the previous order.
     projectOrderVersion += 1;
+    const write = async () => {
+      if (!active) return;
+      try {
+        const result = await reorderProjects(projectIds, projectOrderRevision);
+        if (active && Number.isInteger(result?.order_revision)) {
+          projectOrderRevision = result.order_revision;
+        }
+      } catch (error) {
+        if (active) {
+          projects = previous;
+          refreshAfterProjectOrder = true;
+        }
+        throw error;
+      }
+    };
+    const pending = pendingProjectOrder
+      ? pendingProjectOrder.then(write)
+      : write();
+    pendingProjectOrder = pending;
     try {
-      const result = await reorderProjects(projectIds, projectOrderRevision);
-      if (active && Number.isInteger(result?.order_revision)) {
-        projectOrderRevision = result.order_revision;
-      }
-    } catch (error) {
-      if (active) {
-        projects = previous;
-        refreshAfterProjectOrder = true;
-      }
-      throw error;
+      await pending;
     } finally {
-      pendingProjectOrders -= 1;
-      if (active && !pendingProjectOrders && refreshAfterProjectOrder) {
-        refreshAfterProjectOrder = false;
-        await loadProjects();
+      if (pendingProjectOrder === pending) {
+        pendingProjectOrder = null;
+        if (active && refreshAfterProjectOrder) {
+          refreshAfterProjectOrder = false;
+          await loadProjects();
+        }
       }
     }
   };

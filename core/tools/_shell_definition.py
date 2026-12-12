@@ -57,8 +57,8 @@ def _culture_sentence(culture: PowerShellCulture | None) -> str:
         # String expansion and casts use the invariant culture, these do not.
         sentence += (
             " Numbers from -f, -join, .ToString(), Export-Csv and file output use it too; for "
-            'data that programs read, use "$x" or [cultureinfo]::InvariantCulture, which give '
-            "3.14."
+            'data that programs read, use "$x" or $x.ToString([cultureinfo]::InvariantCulture), '
+            "which give 3.14."
         )
     return sentence
 

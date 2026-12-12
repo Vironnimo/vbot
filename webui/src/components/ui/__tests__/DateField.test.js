@@ -126,9 +126,24 @@ describe('DateField', () => {
   });
 
   it('picks a day with the keyboard and returns to the field', async () => {
-    const input = render({ min: '2026-09-22' });
+    const onkeydown = vi.fn();
+    const input = render({ min: '2026-09-22', onkeydown });
     input.focus();
 
+    press(input, 'ArrowDown', { keyCode: 229 });
+    expect(panel()).toBeNull();
+    input.click();
+    type(input, 'pending');
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      expect(press(input, 'Enter', composing).defaultPrevented).toBe(false);
+      expect(press(input, 'Escape', composing).defaultPrevented).toBe(false);
+      expect(input.value).toBe('pending');
+      expect(panel()).toBeTruthy();
+    }
+    expect(onkeydown).not.toHaveBeenCalled();
+
+    press(input, 'Escape');
+    expect(panel()).toBeNull();
     press(input, 'ArrowDown');
     await settle();
     expect(input.getAttribute('aria-expanded')).toBe('true');
@@ -152,6 +167,8 @@ describe('DateField', () => {
     await settle();
     expect(document.activeElement).toBe(day('Sunday, November 1, 2026'));
 
+    press(document.activeElement, 'Enter', { isComposing: true });
+    expect(changes).toEqual([]);
     press(document.activeElement, 'Enter');
     await settle();
     expect(changes).toEqual(['2026-11-01']);
