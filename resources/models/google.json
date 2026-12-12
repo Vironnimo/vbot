@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-09T15:57:18.657630+00:00",
+  "fetched_at": "2026-12-12T16:38:05.227597+00:00",
   "models": {
     "gemini-2.5-computer-use-preview-10-2025": {
       "canonical": "google/gemini-2.5-computer-use-preview-10-2025",
@@ -2979,6 +2979,156 @@
       "context_window": 131072,
       "max_output_tokens": 65536,
       "name": "Gemini Robotics-ER 2 Preview"
+    },
+    "gemini-transcribe-1": {
+      "capabilities": {
+        "input_modalities": [
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "transcription"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "context_bias",
+          "diarize",
+          "language",
+          "mode",
+          "word_timestamps"
+        ],
+        "supported_voices": [],
+        "task_options": {
+          "speech_to_text": {
+            "parameters": {
+              "context_bias": {
+                "type": "string"
+              },
+              "diarize": {
+                "default": false,
+                "type": "boolean"
+              },
+              "language": {
+                "default": "auto",
+                "type": "enum",
+                "values": [
+                  "auto",
+                  "af-ZA",
+                  "am-ET",
+                  "ar-EG",
+                  "hy-AM",
+                  "as-IN",
+                  "az-AZ",
+                  "be-BY",
+                  "bn-BD",
+                  "bn-IN",
+                  "bs-BA",
+                  "bg-BG",
+                  "rup-BG",
+                  "my-MM",
+                  "yue-Hant-HK",
+                  "ca-ES",
+                  "ceb",
+                  "km-KH",
+                  "hr-HR",
+                  "cs-CZ",
+                  "da-DK",
+                  "nl-NL",
+                  "en-GB",
+                  "en-IN",
+                  "en-US",
+                  "et-EE",
+                  "fa-IR",
+                  "fil-PH",
+                  "fi-FI",
+                  "fr-FR",
+                  "gl-ES",
+                  "ka-GE",
+                  "de-DE",
+                  "el-GR",
+                  "gu-IN",
+                  "ha-NG",
+                  "he-IL",
+                  "hi-IN",
+                  "hu-HU",
+                  "is-IS",
+                  "id-ID",
+                  "it-IT",
+                  "ja-JP",
+                  "jv-ID",
+                  "kea-CV",
+                  "kn-IN",
+                  "kk-KZ",
+                  "ko-KR",
+                  "ky-KG",
+                  "lv-LV",
+                  "ln-CD",
+                  "lt-LT",
+                  "mk-MK",
+                  "ms-MY",
+                  "ml-IN",
+                  "mt-MT",
+                  "cmn-Hans-CN",
+                  "mr-IN",
+                  "mn-MN",
+                  "ne-NP",
+                  "nb-NO",
+                  "or-IN",
+                  "pl-PL",
+                  "pt-BR",
+                  "pt-PT",
+                  "pa-IN",
+                  "pa-Guru-IN",
+                  "ro-RO",
+                  "ru-RU",
+                  "sr-RS",
+                  "sd-Arab-IN",
+                  "sk-SK",
+                  "sl-SI",
+                  "es-419",
+                  "es-US",
+                  "sw-KE",
+                  "sv-SE",
+                  "tg-TJ",
+                  "te-IN",
+                  "th-TH",
+                  "tr-TR",
+                  "uk-UA",
+                  "uz-UZ",
+                  "vi-VN"
+                ]
+              },
+              "mode": {
+                "default": "verbatim",
+                "type": "enum",
+                "values": [
+                  "verbatim",
+                  "smart"
+                ]
+              },
+              "word_timestamps": {
+                "default": false,
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "task_types": [
+          "text_output",
+          "audio_input",
+          "speech_to_text"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 262144,
+      "name": "Gemini Transcribe 1"
     },
     "gemma-4-26b-a4b-it": {
       "canonical": "google/gemma-4-26b-a4b-it",

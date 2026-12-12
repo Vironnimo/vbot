@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-06T20:07:53.314768+00:00",
+  "fetched_at": "2026-12-12T16:38:05.246964+00:00",
   "models": {
     "gpt-5.2": {
       "capabilities": {
@@ -493,6 +493,65 @@
           ]
         },
         "source": "models.dev:openai/gpt-6.2-sol"
+      }
+    },
+    "gpt-6.3-astra": {
+      "canonical": "openai/gpt-6.3-astra",
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf",
+          "audio"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "supported_parameters": [
+          "parallel_tool_calls",
+          "reasoning",
+          "response_format",
+          "tools"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "audio_input"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "subscription"
+      ],
+      "context_window": 272000,
+      "family": "gpt-astra",
+      "max_output_tokens": 128000,
+      "name": "GPT-6.3-Astra",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.4,
+          "cache_write": 10.0,
+          "input": 8.0,
+          "output": 40.0,
+          "tiers": [
+            {
+              "cache_read": 0.8,
+              "cache_write": 20.0,
+              "input": 16.0,
+              "output": 60.0,
+              "tier": {
+                "size": 272000,
+                "type": "context"
+              }
+            }
+          ]
+        },
+        "source": "models.dev:openai/gpt-6.3-astra"
       }
     }
   },
