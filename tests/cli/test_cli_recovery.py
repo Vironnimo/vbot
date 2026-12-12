@@ -65,6 +65,8 @@ def test_every_published_leaf_example_has_valid_read_or_help_recovery(tmp_path, 
                     "custom-show",
                     "custom-list",
                     "whatsapp-status",
+                    "telegram-status",
+                    "telegram-chats",
                 }
                 if args.area == "channel" and args.command == "whatsapp-account":
                     assert (followup.area, followup.command, followup.id) == (

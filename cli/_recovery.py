@@ -171,7 +171,14 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
             "A resource with this identifier already exists. Inspect it before "
             "choosing another id or updating the existing resource."
         )
-    if area == "wakeword" and code == "session_not_found":
+    if (
+        area == "channel"
+        and args.command == "telegram-invite"
+        and isinstance(result.data, Mapping)
+        and (setup_id := result.data.get("setup_id"))
+    ):
+        inspection = ["channel", "telegram", "status", setup_id]
+    elif area == "wakeword" and code == "session_not_found":
         inspection = ["session", "list", *(["--agent", args.agent] if args.agent else [])]
     elif area == "wakeword" and code == "agent_not_found":
         explanation = "Choose an Identity Agent from the Agent list."
@@ -344,6 +351,11 @@ def _inspection(args: argparse.Namespace) -> list[str] | None:
         return ["wakeword", "show", *(["--computer", args.computer] if args.computer else [])]
     if area == "channel" and args.command == "whatsapp-account":
         return ["channel", "whatsapp", "status", args.id]
+    if area == "channel" and args.command.startswith("telegram-"):
+        if args.command == "telegram-revoke":
+            return ["channel", "telegram", "chats", args.id]
+        if args.command != "telegram-status" and getattr(args, "setup_id", None):
+            return ["channel", "telegram", "status", args.setup_id]
     if area == "chat":
         if args.session:
             return ["session", "show", args.session, "--agent", args.agent, "--summary"]

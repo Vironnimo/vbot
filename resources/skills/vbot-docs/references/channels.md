@@ -1,6 +1,37 @@
 # Messaging Channels
 
-A Channel connects an Agent to a messaging platform, including platforms supplied by Extensions. For a first Telegram setup, follow "Set up Telegram" below.
+A Channel connects one Identity Agent to a messaging platform, including platforms supplied by Extensions. Project Agents cannot own Channels.
+
+## Set up Telegram
+
+1. Run `vbot channel telegram setup` to connect or create a bot. Add `--agent <agent-id>` when the user named the answering Agent or wants to reach you and you are a Chat Agent. Otherwise leave the choice to the setup form.
+2. Ask the user to open Telegram setup in this Session in vBot. They enter the token in the protected field, follow the Telegram link and confirm access. Never ask for a token or pairing link in a message.
+3. If the user needs a new bot, they can send `/newbot` to `@BotFather` or use `Create a bot` when offered. With `Create a bot` the existing bot can retrieve and replace tokens for bots it creates. Enabling this permission lasts beyond cancellation. The user opens the link with an account already allowed to chat privately with that bot and keeps the suggested username in Telegram so vBot can match the new bot.
+4. After the user acts, check `vbot channel telegram status <setup-id>`. At `done` check `vbot channel status <channel-id>`. Only a message and reply prove delivery. To stop a pending setup, use `vbot channel telegram cancel <setup-id>`.
+
+### Existing bots
+
+Each bot serves one Channel because Telegram delivers its messages to one receiver. Repeat setup for each additional bot. For another Agent to send to specific chats through the same bot, the user can grant access in Settings > Integrations > Channels > Additional agents.
+
+- To replace a token for the same bot, run `vbot channel telegram rotate <channel-id>`.
+- To add one person, run `vbot channel telegram invite <channel-id>`. Add `--group` for a group. For both invitations and token changes, direct the user to Telegram setup in this Session as above.
+- To remove access for one chat, find its exact id with `vbot channel telegram chats <channel-id>` and run `vbot channel telegram revoke <channel-id> <chat-id>`. This also removes additional Agents' grants for that chat.
+
+### Telegram groups and troubleshooting
+
+For a group where the bot reacts to its name, wake words or `--observe-unaddressed true`, the bot must receive plain group messages. The user sends `/setprivacy` to BotFather, chooses the bot and `Disable`, then removes the bot from the group and adds it again. A bot that is a group administrator receives all messages anyway.
+
+Once the relevant people have written in the group, check the roles with `vbot channel access <channel-id> --group <group-id>`. Set the user's own account with `vbot channel identity <channel-id> --user <telegram-user-id>` only when requested.
+
+When a group becomes a supergroup, its chat id changes; vBot moves the allowlist entry itself.
+
+- No reply in a direct chat: check `channel status` for a failure or a denied chat; when neither explains it, check the Agent's effective Model and the logs.
+- The bot ignores its name or plain group messages: privacy mode is still on, or the text matched no wake word. Test with a command addressed to the bot.
+- Group commands are ignored: they need the sender's `admin` role; check `channel identity` and `channel access`.
+
+## General Channel commands
+
+Read `channel list` for the saved configuration and `channel status <channel-id>` for the connection before you change an existing Channel, and use its exact id.
 
 ```bash
 vbot channel add <channel-id> --platform <platform-id> --agent <agent-id> [--token-stdin | --token-env <ENV_VAR>] [--settings-file <path>] [--dm-scope <scope>] [--allow <chat-id>...] [--disabled] [group flags]
@@ -18,15 +49,13 @@ vbot channel disable <channel-id>
 vbot channel remove <channel-id>
 ```
 
-Read `channel list` for the saved configuration and `channel status <channel-id>` for the connection before you change a Channel, and use its exact id.
-
 ## Extension platforms
 
 `vbot channel list` also prints the available platform ids, labels and `settings_schema` from the current platform catalog. To configure an Extension platform, read its schema and declared usage guide, write the non-secret settings as a JSON object, then run `vbot channel add <channel-id> --platform <returned-platform-id> --agent <agent-id> --settings-file <path>` with the requested access flags. Token flags are required only when that platform uses the standard token credential; follow its guide for other credential references.
 
 On update, `--settings-file` replaces the entire platform settings object; repeat every value to keep, or pass a file containing `{}` to clear it. When a platform's Extension is disabled or unavailable, the saved Channel stays configured but cannot connect; restore the platform before expecting it to run.
 
-## Tokens
+## Tokens for other platforms
 
 - Create a Channel with `--token-stdin` and pipe the token in: vBot saves it in the Secret Store and starts the Channel without a server restart. `channel token set <channel-id> --stdin` replaces it later and restarts only that Channel when the token changed. Never pass the token as an argument.
 - `--token-env <ENV_VAR>` instead reads the token from a variable that already exists in the server's process environment. Such a variable wins over the stored token: `token set` then reports `applied=no` and restarts nothing.
@@ -35,7 +64,7 @@ On update, `--settings-file` replaces the entire platform settings object; repea
 ## Allowed chats
 
 - An empty `--allow`, also an omitted one on `add`, denies every inbound chat. On `update`, `--allow` replaces the whole list: pass every id that stays allowed.
-- To find a chat's id, have the user send the bot a message, then read the denied chats (id, kind, name, last seen) from `channel status` and allow the id with `update --allow`. The denied list holds the last 20 chats and is cleared when the Channel restarts, which every `channel update` does.
+- For Telegram, use the invitation above. For other platforms, have the user send the bot a message, then read the denied chat's id from `channel status` and allow it with `update --allow`. The denied list holds the last 20 chats and is cleared when the Channel restarts, which every `channel update` does.
 - Telegram entries are chat ids: direct chats positive, groups negative (`-100123456789`). Discord entries are channel or thread ids, not server ids, and the bot needs the Message Content Intent in the Discord Developer Portal. Slack and Mattermost entries are conversation ids, not user, team or workspace ids. Email entries are sender addresses. Keep ids as strings.
 - `--dm-scope` decides which direct messages share a Session: `per_conversation` (default), `main`, `per_peer` or `per_account_channel_peer`.
 
@@ -48,25 +77,8 @@ On update, `--settings-file` replaces the entire platform settings object; repea
 
 ```bash
 vbot channel add dc-main --platform discord --agent assistant --token-env DISCORD_BOT_TOKEN --allow 123456789012345678
-vbot channel update tg-main --allow 12345 67890
 vbot channel admin grant tg-main --group -100123456789 --user 51
 ```
-
-## Set up Telegram
-
-The user does the steps in Telegram; you run the vBot commands and guide them. Each Agent the user wants to reach through Telegram needs its own Channel with its own bot: a bot token serves one Channel, because Telegram delivers a bot's messages to one receiver only.
-
-1. The user opens a chat with `@BotFather`, sends `/newbot`, chooses a display name and a username ending in `bot`, and receives the bot token (`123456789:AA...`). Done when the user has the token.
-2. Create the Channel with the token on stdin: `vbot channel add tg-main --platform telegram --agent <agent-id> --token-stdin`. When the user has not given you the token, give them that command to run in their terminal. Done when `vbot channel status tg-main` reports `running=yes`.
-3. Find and allow the chat: the user opens the bot and presses Start or sends a message; in a group, they add the bot and send a command addressed to it, such as `/start@<bot_username>`. Read the denied chat's id from `channel status` and allow it with `vbot channel update tg-main --allow <chat-id>`, listing every id that stays allowed. Done when the user's next message gets an answer.
-4. For a group where the bot reacts to its name, wake words or `--observe-unaddressed true`, the bot must receive plain group messages: the user sends `/setprivacy` to BotFather, chooses the bot and `Disable`, then removes the bot from the group and adds it again. Without that, Telegram delivers only commands addressed to the bot and replies to it. A bot that is a group administrator receives all messages anyway.
-5. Once the relevant people have written in the group, set the user's own account with `vbot channel identity tg-main --user <telegram-user-id>` and check the roles with `vbot channel access tg-main --group <group-id>`.
-
-When a group becomes a supergroup, its chat id changes; vBot moves the allowlist entry itself.
-
-- No reply in a direct chat: check `channel status` for a failure or a denied chat; when neither explains it, check the Agent's effective Model and the logs.
-- The bot ignores its name or plain group messages: privacy mode is still on, or the text matched no wake word. Test with a command addressed to the bot.
-- Group commands are ignored: they need the sender's `admin` role; check `channel identity` and `channel access`.
 
 ## WhatsApp: the user's account, self chat only
 

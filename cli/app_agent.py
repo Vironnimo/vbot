@@ -16,6 +16,8 @@ from core.access.local_token import read_local_access
 def changes_agent_access(args: argparse.Namespace, instance: ServerInstance) -> bool:
     """Classify a parsed command before any command handler or mutation runs."""
     if args.area == "channel":
+        if args.command == "telegram-revoke":
+            return True
         if args.command in {"add", "update"} and (
             args.mailbox_access is not None or (args.platform or "").strip() == "telegram"
         ):
@@ -119,7 +121,7 @@ def changes_agent_access(args: argparse.Namespace, instance: ServerInstance) -> 
 
 
 def _reviewed_channel_write(args: argparse.Namespace) -> bool:
-    return args.area == "channel" and args.command in {"enable", "update"}
+    return args.area == "channel" and args.command in {"enable", "update", "telegram-revoke"}
 
 
 def prepare_channel_review(args: argparse.Namespace, instance: ServerInstance) -> str | None:
@@ -154,7 +156,7 @@ def _changes_channel_binding(args: argparse.Namespace) -> bool:
         args.area == "channel"
         and args.command == "update"
         and args.platform is None
-        and (args.agent is not None or args.token_env is not None)
+        and (args.agent is not None or args.token_env is not None or args.allow is not None)
     )
 
 

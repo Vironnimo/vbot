@@ -1161,7 +1161,48 @@ Background work such as Subagents, Channel replies and reflections never notifie
 
 Telegram, Discord, Slack, Mattermost, WhatsApp and email Channels route inbound messages to one Identity Agent. Project Agents cannot own a Channel. A Channel names its bot credentials by variable name rather than holding the token itself, for example `TELEGRAM_BOT_TOKEN_MAIN` or `DISCORD_BOT_TOKEN_MAIN`. The value comes from the server's process environment or from the data directory's Secret Store, where `vbot channel token set <channel-id> --stdin` saves it.
 
-Create and manage a Channel in Settings or with positional Channel ids in the CLI:
+### Connect Telegram
+
+Ask an Agent in vBot to connect Telegram and open the setup in that Session. You can also choose **Add Telegram bot** in Settings > Integrations > Channels. The setup runs on your vBot server. Keep tokens and private links out of chat messages.
+
+1. Use an existing bot token or send `/newbot` to `@BotFather` in Telegram to get one. Enter it in the protected field. If **Create a bot** is available, you can use an existing bot instead, as described below.
+2. Open the private link or scan the QR code. Tap **Start** in Telegram.
+3. Check the bot and your Telegram account in vBot. Choose the replying Agent here if needed. If you have one Chat Agent, vBot selects it for you. Confirm, then send a message in Telegram to check the reply.
+
+Repeat for each new bot. Each bot gets a separate Channel. Entering the same token again shows the existing Channel. A replacement token for that bot requires confirmation and keeps the Agent and chat access. Update externally managed credentials at their source.
+
+**Create a bot** is available with a connected bot that has an allowed private chat. That bot can retrieve and replace tokens for the bots it creates. Enabling this permission takes effect immediately and lasts even if you cancel setup. Open the creation link with an account allowed to chat privately with the existing bot. Keep the suggested username in Telegram so vBot can match the new bot. Then open the new bot and tap **Start** with the same account.
+
+### Telegram in the CLI
+
+Run `vbot channel telegram setup` and follow the printed commands. Add `--agent <agent-id>` to suggest the replying Agent up front. The setup id identifies a pending request and expires after 15 minutes. Use `vbot channel list` for saved Channel ids.
+
+```bash
+vbot channel telegram setup
+vbot channel telegram token <setup-id>
+vbot channel telegram status <setup-id>
+vbot channel telegram confirm <setup-id> --confirmation=<confirmation>
+```
+
+Enter the token at the hidden prompt or pipe it on UTF-8 stdin. After opening the link in Telegram, read `status` and check the bot, chat and Agent before using the confirmation from that output. For a new Channel, add `--agent <agent-id>` to `confirm` to choose or change the Agent. If the wrong account opened a new bot, use `vbot channel telegram relink <setup-id> --confirmation=<confirmation>` to get a new link without entering the token again. Use `reset <setup-id>` to start over or `cancel <setup-id>` to stop.
+
+For managed creation, use `vbot channel telegram create <setup-id> <manager-channel-id>` in place of `token`. Choose a Channel listed by setup. The CLI suggests the name vBot and a random username. To supply your own, add `--name Finance --username finance_bot`. Add `--enable-management` only if you want to grant the permission described above. Read `status` after creating the bot for the next private link.
+
+```bash
+vbot channel telegram rotate <channel-id>
+vbot channel telegram invite <channel-id>
+vbot channel telegram invite <channel-id> --group
+vbot channel telegram chats <channel-id>
+vbot channel telegram revoke <channel-id> <chat-id>
+```
+
+`rotate` starts a token change for the same bot. An invitation adds one person or one group after confirmation. Send the private invitation only to the intended person. People in private chats can ask the replying Agent to use any of its Tools. For a group, open the link yourself and choose the group. To remove one chat and its additional Agent grants, use the exact id from `chats`.
+
+An Agent can start setup, rotation or invitations, check status, cancel, list chats and request revocation. Entering a token, creating a bot, getting private links, resetting and confirming are user steps in vBot or in your terminal.
+
+### General Channel commands
+
+To configure a Channel manually, use Settings or positional Channel ids in the CLI:
 
 ```bash
 vbot channel add tg-main --platform telegram --agent assistant --token-env TELEGRAM_BOT_TOKEN_MAIN
@@ -1415,7 +1456,7 @@ Installed commands use `vbot`. From a development checkout, `python cli/main.py`
 | Devices | `devices list`, `devices approve`, `devices deny`, `devices rename`, `devices revoke`, `devices pair <url>`, `devices logout <url>` |
 | Chat | `chat [<prompt>] [--agent ...] [-c \| --session ...] [--model ...] [--thinking-effort ...] [--temperature ...] [--json]` |
 | Data store | `data-store status`, `data-store snapshot list|create|verify|restore`, `data-store config-backup list|show|restore`, `data-store incident acknowledge`, `data-store unregister` |
-| Channels | `channel add`, `channel list`, `channel update`, `channel token set`, `channel enable`, `channel disable`, `channel status`, `channel identity`, `channel access`, `channel admin grant`, `channel admin revoke`, `channel whatsapp setup/status/pair/account`, `channel remove` |
+| Channels | `channel add`, `channel list`, `channel update`, `channel token set`, `channel enable`, `channel disable`, `channel status`, `channel identity`, `channel access`, `channel admin grant`, `channel admin revoke`, `channel telegram setup/token/create/status/confirm/relink/reset/cancel/rotate/invite/chats/revoke`, `channel whatsapp setup/status/pair/account`, `channel remove` |
 | Tools and Skills | `tool list`, `skill list`, `skill inventory`, `skill inspect`, `skill install`, `skill read`, `skill enable`, `skill disable`, `skill share`, `skill unshare`, `skill create`, `skill update`, `skill delete`, `skill file write`, `skill file remove` |
 | Memory | `memory list`, `memory add`, `memory replace`, `memory remove` |
 | System Prompt | `prompt list`, `prompt show`, `prompt update`, `prompt reset`, `prompt create`, `prompt remove`, `prompt layout set`, `prompt layout reset`, `prompt preview` |
