@@ -187,7 +187,8 @@ def optional_execution(
         if execution["computer_id"] not in execution["allowed_computer_ids"]:
             raise ValueError("The default computer must be included in allowed_computer_ids.")
         for computer_id in execution["allowed_computer_ids"]:
-            state.runtime.computers.get(computer_id)
+            if state.runtime.computers.get(computer_id).platform == "android":
+                raise ValueError("Grant phone access to an Agent in Settings.")
     except (ValueError, ComputerError) as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
     return execution

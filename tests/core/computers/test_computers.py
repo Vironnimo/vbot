@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, override
 
 import pytest
 
+from core.agents import AgentNotFoundError, AgentStore
 from core.computers import ComputerError, ComputerRegistry, normalize_execution
 from core.computers import computers as computers_module
 from core.computers._store import COMPUTERS_PATH, MAX_COMPUTERS, validate_computers_file
@@ -18,6 +20,8 @@ from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.tools.tools import ToolContext
 from core.utils import native_capabilities
+from tests.core.agents.agents_test_support import store as store
+from tests.core.agents.agents_test_support import template_dir as template_dir
 
 
 def hello(computer: str = "pc_laptop", **values: Any) -> dict[str, Any]:
@@ -48,6 +52,136 @@ def context(path: Path, **policy: Any) -> ToolContext:
         permissions=PermissionBoundary.UNRESTRICTED,
         execution=normalize_execution(policy or None),
     )
+
+
+_FILES = "extension:android:files"
+_DEVICE = "dev_1234567890abcdef"
+
+
+@pytest.mark.asyncio
+async def test_phone_access_follows_the_agent_across_sessions_and_requires_live_sharing(
+    store: AgentStore,
+) -> None:
+    agent = store.create("agent")
+    store.create("other")
+    registry = ComputerRegistry(store.data_dir, agents=store)
+    phone = hello("pc_phone", platform="android", name="Pixel", capabilities=[])
+    conn = await registry.connect(phone, actor=_DEVICE)
+    phone_id = conn.info.id
+    caller = context(store.data_dir, computer_id=phone_id, allowed_computer_ids=[phone_id])
+    assert not registry.has_phone_grant(agent.id, None)
+    with pytest.raises(ComputerError) as refused:
+        await registry.call_phone(caller, None, _FILES, "read", {})
+    assert refused.value.code == "phone_not_allowed"
+    await registry.set_phone_agent(phone_id, agent.id, agent.created_at, True)
+    assert not registry.phone_ready(_FILES)
+    with pytest.raises(ComputerError) as unavailable:
+        await registry.call_phone(caller, None, _FILES, "read", {})
+    assert unavailable.value.code == "computer_capability_unavailable"
+    with pytest.raises(ValueError):
+        registry.receive(conn, {"type": "capabilities", "capabilities": ["terminal"]})
+    registry.receive(conn, {"type": "capabilities", "capabilities": [_FILES]})
+    assert registry.phone_ready(_FILES)
+    assert registry.has_phone_grant(agent.id, None, _FILES)
+    assert not registry.has_phone_grant("other", None, _FILES)
+    for denied in (replace(caller, project_id="project"), replace(caller, agent_id="other")):
+        with pytest.raises(ComputerError) as refused:
+            await registry.call_phone(denied, phone_id, _FILES, "read", {})
+        assert refused.value.code == "phone_not_allowed"
+    with pytest.raises(ComputerError) as refused:
+        registry.resolve(caller, None, _FILES)
+    assert refused.value.code == "computer_not_allowed"
+    with pytest.raises(ComputerError) as refused:
+        await registry.call(phone_id, _FILES, "read", {})
+    assert refused.value.code == "computer_not_allowed"
+    assert conn.outgoing.empty()
+    another_session = replace(context(store.data_dir), session_id="second")
+    call = asyncio.create_task(registry.call_phone(another_session, "PIXEL", _FILES, "read", {}))
+    outgoing = await asyncio.wait_for(conn.outgoing.get(), 2)
+    assert outgoing is not None
+    registry.receive(
+        conn, {"type": "result", "id": outgoing[0], "ok": True, "result": {"text": "Hi"}}
+    )
+    assert await call == {"text": "Hi"}
+    pending = asyncio.create_task(registry.call_phone(caller, None, _FILES, "read", {}))
+    assert await asyncio.wait_for(conn.outgoing.get(), 2)
+    await registry.set_phone_agent(phone_id, agent.id, agent.created_at, False)
+    with pytest.raises(ComputerError) as revoked:
+        await pending
+    assert revoked.value.code == "phone_access_revoked"
+    assert not registry.phone_ready(_FILES) and conn.info.online
+    registry.close()
+    assert not ComputerRegistry(store.data_dir, agents=store).has_phone_grant(agent.id, None)
+
+
+@pytest.mark.asyncio
+async def test_phone_selection_never_falls_back_to_another_phone(store: AgentStore) -> None:
+    agent = store.create("agent")
+    registry = ComputerRegistry(agents=store)
+    phone = hello("pc_phone", platform="android", name="Pixel", capabilities=[_FILES])
+    first = await registry.connect(phone, actor=_DEVICE)
+    other = await registry.connect(
+        {**phone, "name": "Tablet", "computer_id": "pc_tablet", "key": "z" * 43},
+        actor="dev_0123456789abcdef",
+    )
+    caller = context(store.data_dir)
+    await registry.set_phone_agent(first.info.id, agent.id, agent.created_at, True)
+    with pytest.raises(ComputerError) as refused:
+        await registry.call_phone(caller, other.info.id, _FILES, "read", {})
+    assert refused.value.code == "phone_not_allowed"
+    assert first.info.id in refused.value.message and other.info.id not in refused.value.message
+    await registry.set_phone_agent(other.info.id, agent.id, agent.created_at, True)
+    registry.disconnect(other)
+    with pytest.raises(ComputerError) as ambiguous:
+        await registry.call_phone(caller, None, _FILES, "read", {})
+    assert ambiguous.value.code == "phone_required"
+    with pytest.raises(ComputerError) as offline:
+        await registry.call_phone(caller, "Tablet", _FILES, "read", {})
+    assert offline.value.code == "computer_offline"
+    assert first.outgoing.empty()
+    pending = asyncio.create_task(registry.call_phone(caller, first.info.id, _FILES, "read", {}))
+    assert await asyncio.wait_for(first.outgoing.get(), 2)
+    registry.receive(first, {"type": "capabilities", "capabilities": []})
+    with pytest.raises(ComputerError) as revoked:
+        await pending
+    assert revoked.value.code == "phone_access_revoked"
+    registry.close()
+
+
+@pytest.mark.asyncio
+async def test_phone_grant_survives_restart_but_never_transfers_to_reused_id_or_new_pairing(
+    store: AgentStore,
+) -> None:
+    agent = store.create("agent")
+    registry = ComputerRegistry(store.data_dir, agents=store)
+    phone = hello("pc_phone", platform="android", name="Pixel", capabilities=[_FILES])
+    conn = await registry.connect(phone, actor=_DEVICE)
+    phone_id = conn.info.id
+    await registry.set_phone_agent(phone_id, agent.id, agent.created_at, True)
+    registry.close()
+    document = json.loads((store.data_dir / COMPUTERS_PATH).read_text())
+    assert document["computers"][0]["platform"] == "linux"
+    restarted = ComputerRegistry(store.data_dir, agents=store)
+    assert restarted.get(phone_id).platform == "android"
+    assert restarted.has_phone_grant(agent.id, None)
+    assert not restarted.has_phone_grant(agent.id, None, _FILES)
+    assert (await restarted.connect(phone, actor=_DEVICE)).info.id == phone_id
+    assert restarted.has_phone_grant(agent.id, None, _FILES)
+    with pytest.raises(ComputerError) as conflict:
+        await restarted.connect(hello(phone_id), actor="host")
+    assert conflict.value.code == "computer_identity_conflict"
+    renamed = store.rename(agent.id, "renamed")
+    store.finish_rename(renamed.rename)
+    replacement = store.create(agent.id)
+    assert not restarted.has_phone_grant("renamed", None)
+    assert not restarted.has_phone_grant(replacement.id, None)
+    with pytest.raises(AgentNotFoundError):
+        await restarted.set_phone_agent(phone_id, agent.id, agent.created_at, True)
+    await restarted.set_phone_agent(phone_id, replacement.id, replacement.created_at, True)
+    assert restarted.has_phone_grant(replacement.id, None)
+    assert (await restarted.connect(phone, actor="dev_0123456789abcdef")).info.id == phone_id
+    assert not restarted.has_phone_grant(replacement.id, None)
+    restarted.close()
 
 
 def test_policy_preserves_a_narrowed_selection_and_never_defaults_invalid_input() -> None:

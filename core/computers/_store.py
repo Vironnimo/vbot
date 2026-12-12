@@ -1,4 +1,4 @@
-"""Durable ownership of Desktop computer identities, separate from live connections."""
+"""Durable ownership of native app identities, separate from live connections."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from core.access.devices import normalize_device_name
+from core.access.devices import is_device_id, normalize_device_name
 from core.config_validation import (
     JsonDiagnostic,
     JsonValidationReport,
@@ -17,24 +17,62 @@ from core.config_validation import (
     validate_json_file,
 )
 from core.json_documents import (
+    OPAQUE,
     JsonDocumentFormat,
     json_document,
     json_list,
+    json_map,
     json_object,
     strip_unknown_fields,
     validate_collection_root,
     warn_unknown_fields,
     write_json_document,
 )
+from core.settings import is_valid_agent_id
 from core.utils.ids import is_safe_id, new_id
 from core.utils.native_capabilities import validate_capability_ids
+from core.utils.timestamps import parse_timestamp
 
 COMPUTERS_PATH = "access/computers.json"
 MAX_COMPUTERS = 32
 # The local execution target's display name; a Desktop cannot pose as it.
 _RESERVED_NAMES = frozenset({"server"})
-_FIELDS = {"id", "registration_id", "name", "platform", "capabilities", "actor", "key_hash"}
-_SHAPE = json_document({"computers"}, {"computers": json_list(json_object(_FIELDS), key="id")})
+_FIELDS = {
+    "id",
+    "registration_id",
+    "name",
+    "platform",
+    "capabilities",
+    "actor",
+    "key_hash",
+    "android_agents",
+}
+_ENTRY = json_object(_FIELDS, {"android_agents": json_map(OPAQUE)})
+_SHAPE = json_document({"computers"}, {"computers": json_list(_ENTRY, key="id")})
+_PHONE_CAPABILITIES = frozenset(
+    {"extension:android:files", "extension:android:calendar", "extension:android:contacts"}
+)
+
+
+def _read_entry(item: dict[str, Any]) -> dict[str, Any]:
+    # Keep the closed Generation 1 platform enum readable on downgrade. The
+    # Android-only grant map distinguishes a phone even before its first grant.
+    if "android_agents" not in item:
+        if item.get("platform") == "android":
+            raise ValueError("missing Android metadata")
+        return item
+    grants = item["android_agents"]
+    if (
+        item.get("platform") != "linux"
+        or not is_device_id(item.get("actor"))
+        or not isinstance(grants, dict)
+    ):
+        raise ValueError("invalid Android metadata")
+    for agent_id, created_at in grants.items():
+        if not is_valid_agent_id(agent_id):
+            raise ValueError("invalid Agent id")
+        parse_timestamp(created_at)
+    return {**item, "platform": "android"}
 
 
 def validate_computers_data(data: Any) -> list[JsonDiagnostic]:
@@ -51,9 +89,9 @@ def validate_computers_data(data: Any) -> list[JsonDiagnostic]:
         if not isinstance(item, dict):
             add_error(diagnostics, path, "must be an object")
             continue
-        warn_unknown_fields(diagnostics, path, item, json_object(_FIELDS))
+        warn_unknown_fields(diagnostics, path, item, _ENTRY)
         try:
-            validate_description(item)
+            validate_description(_read_entry(item))
             if item["id"] in ids:
                 raise ValueError("computer id is duplicated")
             ids.add(item["id"])
@@ -90,9 +128,15 @@ def validate_description(value: dict[str, Any]) -> None:
     ):
         raise ValueError("Computer id must be a pc_ identity")
     normalize_device_name(value.get("name"))
-    if value.get("platform") not in {"win32", "linux", "darwin"}:
+    if value.get("platform") not in {"win32", "linux", "darwin", "android"}:
         raise ValueError("Computer platform is invalid")
-    validate_capability_ids(value.get("capabilities"))
+    validate_capabilities(value["platform"], value.get("capabilities"))
+
+
+def validate_capabilities(platform: str, capabilities: Any) -> None:
+    validate_capability_ids(capabilities)
+    if platform == "android" and not _PHONE_CAPABILITIES.issuperset(capabilities):
+        raise ValueError("Invalid Android capability")
 
 
 class ComputerClaimError(Exception):
@@ -112,7 +156,8 @@ class ComputerStore:
             raw = load_validated_json_file(path, validate_computers_data, missing_ok=True)
             if raw is not None:
                 self.entries = {
-                    item["id"]: item for item in strip_unknown_fields(raw, _SHAPE)["computers"]
+                    item["id"]: _read_entry(item)
+                    for item in strip_unknown_fields(raw, _SHAPE)["computers"]
                 }
 
     def claim(self, description: dict[str, Any], key: str, actor: str) -> str:
@@ -123,6 +168,9 @@ class ComputerStore:
         take over a registration made with one.
         """
         validate_description(description)
+        android = description["platform"] == "android"
+        if android and not is_device_id(actor):
+            raise PermissionError("Android requires a paired Device")
         if not isinstance(key, str) or not 32 <= len(key) <= 256:
             raise ValueError("Computer registration key is invalid")
         digest = hashlib.sha256(key.encode()).hexdigest()
@@ -141,7 +189,9 @@ class ComputerStore:
                 None,
             )
         if existing is not None:
-            if not hmac.compare_digest(existing["key_hash"], digest):
+            if not hmac.compare_digest(existing["key_hash"], digest) or (
+                (existing["platform"] == "android") != android
+            ):
                 raise PermissionError("Computer identity belongs to another installation")
             if actor == "open" and existing["actor"] != "open":
                 raise ComputerClaimError(
@@ -172,9 +222,26 @@ class ComputerStore:
             if "registration_id" in existing:
                 identity["registration_id"] = existing["registration_id"]
         candidate = {**description, **identity, "actor": actor, "key_hash": digest}
+        if android:
+            # A fresh pairing needs fresh consent even with the same installation key.
+            candidate["android_agents"] = (
+                existing["android_agents"] if existing and existing["actor"] == actor else {}
+            )
         if existing != candidate:
             self._write({**self.entries, computer_id: candidate})
         return computer_id
+
+    def set_phone_agent(
+        self, computer_id: str, agent_id: str, created_at: str, allowed: bool
+    ) -> None:
+        entry = self.entries[computer_id]
+        grants = dict(entry["android_agents"])
+        if allowed:
+            grants[agent_id] = created_at
+        else:
+            grants.pop(agent_id, None)
+        if grants != entry["android_agents"]:
+            self._write({**self.entries, computer_id: {**entry, "android_agents": grants}})
 
     def forget(self, computer_id: str) -> None:
         """Remove a registration; its installation can register again as new."""
@@ -187,7 +254,7 @@ class ComputerStore:
             raise ComputerClaimError(
                 "computer_name_reserved",
                 f"The name {name!r} is reserved for the server itself. Choose another "
-                "name for this computer in its Desktop app.",
+                "name for this computer in its app.",
             )
         if any(
             other_id != computer_id and normalize_device_name(entry["name"]).casefold() == folded
@@ -196,14 +263,19 @@ class ComputerStore:
             raise ComputerClaimError(
                 "computer_name_taken",
                 f"Another computer on this server is already named {name!r}. Choose "
-                "another name for this computer in its Desktop app.",
+                "another name for this computer in its app.",
             )
 
     def _write(self, entries: dict[str, dict[str, Any]]) -> None:
         if self.path is not None:
             write_json_document(
                 self.path,
-                {"computers": list(entries.values())},
+                {
+                    "computers": [
+                        {**entry, "platform": "linux"} if entry["platform"] == "android" else entry
+                        for entry in entries.values()
+                    ]
+                },
                 JsonDocumentFormat("computers", 1, _SHAPE, validate_computers_data),
                 owner_only=True,
             )

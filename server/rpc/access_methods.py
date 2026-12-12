@@ -40,6 +40,12 @@ def _list_devices(state: Any, params: JsonObject) -> JsonObject:
     return _answer(lambda: service.list_devices(principal))
 
 
+async def _android_setup(state: Any, params: JsonObject) -> JsonObject:
+    _accept(params, "devices.android_setup", set())
+    service, principal = _context(state)
+    return await _answer_async(lambda: service.android_setup(principal))
+
+
 async def _rename_device(state: Any, params: JsonObject) -> JsonObject:
     _accept(params, "devices.rename", {"id", "name"})
     service, principal = _context(state)
@@ -100,6 +106,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
     return {
         "auth.login_ticket": _login_ticket,
         "devices.list": _list_devices,
+        "devices.android_setup": _android_setup,
         "devices.rename": _rename_device,
         "devices.revoke": _revoke_device,
         "devices.revoke_others": _revoke_other_devices,

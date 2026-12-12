@@ -1,6 +1,6 @@
 """In-memory presence registry of connected app clients.
 
-Only ``/ws`` connections register here — browser tabs, the Desktop shell,
+Only ``/ws`` connections register here — browser tabs, Android, the Desktop shell,
 the terminal TUI and the Windows tray. Other CLI commands hold no persistent
 ``/ws`` connection (they are request/response RPC) and channels (Telegram/Discord)
 are not app clients, so
@@ -24,11 +24,14 @@ JsonObject = dict[str, Any]
 LOGGER_NAME = "vbot.server.clients"
 
 ACCESSOR_BROWSER = "browser"
+ACCESSOR_ANDROID = "android"
 ACCESSOR_DESKTOP = "desktop"
 ACCESSOR_TRAY = "tray"
 ACCESSOR_TUI = "tui"
 ACCESSOR_UNKNOWN = "unknown"
-_ALLOWED_ACCESSORS = frozenset({ACCESSOR_BROWSER, ACCESSOR_DESKTOP, ACCESSOR_TRAY, ACCESSOR_TUI})
+_ALLOWED_ACCESSORS = frozenset(
+    {ACCESSOR_BROWSER, ACCESSOR_ANDROID, ACCESSOR_DESKTOP, ACCESSOR_TRAY, ACCESSOR_TUI}
+)
 
 UNKNOWN_LABEL = "Unknown"
 CLIENT_LOG_ID_LENGTH = 8
@@ -175,6 +178,8 @@ def _short_client_id(entry: ClientEntry) -> str:
 def _accessor_label(accessor: str) -> str:
     if accessor == ACCESSOR_BROWSER:
         return "Browser"
+    if accessor == ACCESSOR_ANDROID:
+        return "Android"
     if accessor == ACCESSOR_DESKTOP:
         return "Desktop"
     if accessor == ACCESSOR_TRAY:

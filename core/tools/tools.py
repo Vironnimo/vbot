@@ -150,6 +150,7 @@ BUILTIN_TOOL_FAMILY_LABELS = {
     "web": "Web",
     "sessions": "Sessions & Agents",
     "planning": "Planning",
+    "phone": "Android",
     "skills": "Skills",
     "media": "Media",
     "vbot": "vBot",

@@ -1,8 +1,9 @@
-"""Exact computer selection and bounded request routing to live Desktop installations."""
+"""Exact computer selection and bounded request routing to live native apps."""
 
 from __future__ import annotations
 
 import asyncio
+import builtins
 import json
 import sys
 from collections.abc import Callable, Coroutine, Mapping
@@ -13,13 +14,20 @@ from typing import TYPE_CHECKING, Any
 from core.config_validation import JsonConfigValidationError
 from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
-from core.utils.native_capabilities import MAX_FRAME_BYTES, validate_capability_ids
+from core.utils.native_capabilities import MAX_FRAME_BYTES
 from core.utils.workers import BoundedWorkerPool
 
-from ._store import COMPUTERS_PATH, ComputerClaimError, ComputerStore, validate_description
+from ._store import (
+    COMPUTERS_PATH,
+    ComputerClaimError,
+    ComputerStore,
+    validate_capabilities,
+    validate_description,
+)
 from .policy import normalize_execution
 
 if TYPE_CHECKING:
+    from core.agents import AgentStore
     from core.tools.tools import ToolContext
 
 _LOGGER = get_logger("computers")
@@ -60,11 +68,28 @@ class ComputerConnection:
         default_factory=lambda: asyncio.Queue(maxsize=128)
     )
     pending: dict[str, asyncio.Future[dict[str, Any]]] = field(default_factory=dict)
+    phone_calls: dict[str, tuple[str, str]] = field(default_factory=dict)
     ended: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
     def closed(self) -> bool:
         return self.ended.is_set()
+
+    def withdraw_phone_calls(self, *, agent_id: str | None = None) -> None:
+        """Stop queued calls and withhold pending replies when either grant is withdrawn."""
+        for request_id, (caller, capability) in self.phone_calls.items():
+            if caller == agent_id or capability not in self.info.capabilities:
+                future = self.pending[request_id]
+                if not future.done():
+                    future.set_exception(_phone_access_revoked())
+
+
+def _phone_access_revoked() -> ComputerError:
+    return ComputerError(
+        "phone_access_revoked",
+        "Phone access was withdrawn. The operation might have run. "
+        "Check its effects before repeating it.",
+    )
 
 
 def _call_frame_fits(frame: str, request: dict[str, Any]) -> bool:
@@ -95,8 +120,9 @@ class ComputerRegistry:
     reference or application state is interpreted by this owner.
     """
 
-    def __init__(self, data_dir: Path | None = None) -> None:
+    def __init__(self, data_dir: Path | None = None, *, agents: AgentStore | None = None) -> None:
         self.server_instance = new_id("srv")
+        self._agents = agents
         self._store: ComputerStore | None
         try:
             self._store = ComputerStore(data_dir / COMPUTERS_PATH if data_dir else None)
@@ -156,7 +182,11 @@ class ComputerRegistry:
                 target = matches[0]
         info = self._infos.get(target)
         if info is None:
-            enabled = [item.id for item in self.list() if item.id in policy["allowed_computer_ids"]]
+            enabled = [
+                item.id
+                for item in self.list()
+                if item.platform != "android" and item.id in policy["allowed_computer_ids"]
+            ]
             choices = (
                 f"Enabled computer IDs: {', '.join(enabled)}. Use the intended computer's ID."
                 if enabled
@@ -166,6 +196,7 @@ class ComputerRegistry:
                 "computer_not_found",
                 f"No request was sent. Computer {target!r} is not registered. {choices}",
             )
+        self._require_computer(info)
         if info.id not in policy["allowed_computer_ids"]:
             selected = self._infos.get(policy["computer_id"])
             alternative = (
@@ -186,6 +217,14 @@ class ComputerRegistry:
         return info
 
     @staticmethod
+    def _require_computer(info: ComputerInfo) -> None:
+        if info.platform == "android":
+            raise ComputerError(
+                "computer_not_allowed",
+                "No request was sent. Only phone Tools can use an Android phone.",
+            )
+
+    @staticmethod
     def _available(info: ComputerInfo, capability: str) -> None:
         if not info.online:
             raise ComputerError(
@@ -199,6 +238,172 @@ class ComputerRegistry:
                 f"No request was sent. Computer {info.name!r} does not share {capability}. "
                 "Ask the user to enable that function in its Desktop app.",
             )
+
+    def _phone_owners(self, computer_id: str) -> tuple[ComputerStore, AgentStore]:
+        if self.get(computer_id).platform != "android":
+            raise ComputerError("phone_required", "Choose an Android phone.")
+        if self._closed or self._store is None or self._agents is None:
+            raise ComputerError(
+                "computer_store_unavailable", "Phone access settings are unavailable."
+            )
+        return self._store, self._agents
+
+    async def phone_agents(self, computer_id: str) -> builtins.list[dict[str, Any]]:
+        """Return operator choices with a durable identity for each editable grant."""
+        async with self._registration_lock:
+            store, agents = self._phone_owners(computer_id)
+            grants = store.entries[computer_id]["android_agents"]
+
+            def choices() -> builtins.list[dict[str, Any]]:
+                rows = []
+                for agent in agents.list():
+                    if agent.incarnation is None:
+                        agent = agents.identify(agent.id)
+                    stamp = agent.incarnation
+                    if stamp is not None and agent.builtin is None:
+                        rows.append(
+                            {
+                                "id": agent.id,
+                                "name": agent.name,
+                                "created_at": stamp,
+                                "allowed": grants.get(agent.id) == stamp,
+                            }
+                        )
+                return rows
+
+            return await _STORE_WORKER.run(choices)
+
+    async def set_phone_agent(
+        self, computer_id: str, agent_id: str, created_at: str, allowed: bool
+    ) -> None:
+        """Apply an operator's decision to exactly the Agent they saw in Settings."""
+        async with self._registration_lock:
+            store, agents = self._phone_owners(computer_id)
+            saved = False
+
+            def change() -> None:
+                nonlocal saved
+                with agents.incarnation_guard(agent_id, created_at):
+                    if self._agent_stamp(agent_id) != created_at:
+                        raise ComputerError("agent_not_found", "Choose an existing Agent.")
+                    store.set_phone_agent(computer_id, agent_id, created_at, allowed)
+                    saved = True
+
+            try:
+                await _STORE_WORKER.run(change)
+            except OSError as error:
+                raise ComputerError(
+                    "computer_registration_failed", "Phone access settings could not be saved."
+                ) from error
+            finally:
+                # Even a cancelled HTTP request can have completed its durable write.
+                if saved:
+                    connection = self._connections.get(computer_id)
+                    if connection and not allowed:
+                        connection.withdraw_phone_calls(agent_id=agent_id)
+                    self._emit(computer_id, "phone_agents_changed", {})
+
+    def _agent_stamp(self, agent_id: str) -> str | None:
+        agent = self._agents.find(agent_id) if self._agents else None
+        return agent.incarnation if agent is not None and agent.builtin is None else None
+
+    def _phones(
+        self, agent_id: str | None = None, stamp: str | None = None
+    ) -> builtins.list[ComputerInfo]:
+        if self._store is None:
+            return []
+        phones = []
+        for computer_id, entry in self._store.entries.items():
+            grants = entry.get("android_agents")
+            if not grants or (
+                agent_id is not None and (not stamp or grants.get(agent_id) != stamp)
+            ):
+                continue
+            info = self._infos.get(computer_id)
+            if info is not None and info.platform == "android":
+                phones.append(info)
+        return phones
+
+    def phone_ready(self, capability: str) -> bool:
+        """Global readiness checks only the in-memory registration and live offer."""
+        return any(info.online and capability in info.capabilities for info in self._phones())
+
+    def has_phone_grant(
+        self, agent_id: str, project_id: str | None, capability: str | None = None
+    ) -> bool:
+        """Worker-side Tool selection. Project Agents cannot borrow an identity's grant."""
+        if (
+            project_id is not None
+            or not self._store
+            or not any(
+                agent_id in entry.get("android_agents", {})
+                for entry in self._store.entries.values()
+            )
+        ):
+            return False
+        return any(
+            capability is None or (info.online and capability in info.capabilities)
+            for info in self._phones(agent_id, self._agent_stamp(agent_id))
+        )
+
+    async def call_phone(
+        self,
+        context: ToolContext,
+        requested_id: str | None,
+        capability: str,
+        operation: str,
+        params: dict[str, Any],
+        *,
+        timeout: float = 30,
+    ) -> dict[str, Any]:
+        """Only the calling identity's grant and the phone's live offer authorize this call."""
+        agent_id = context.agent_id
+        stamp = (
+            await _STORE_WORKER.run(self._agent_stamp, agent_id)
+            if context.project_id is None
+            else None
+        )
+        await context.revalidate_permissions()
+        granted = self._phones(agent_id, stamp) if stamp else []
+        if not granted:
+            raise ComputerError(
+                "phone_not_allowed",
+                "No request was sent. Ask the user to grant this Agent access "
+                "to the intended phone in Settings.",
+            )
+        if requested_id is None:
+            matches = granted
+        elif requested_id in self._infos:
+            matches = [item for item in granted if item.id == requested_id]
+        else:
+            matches = [item for item in granted if item.name.casefold() == requested_id.casefold()]
+        if len(matches) != 1:
+            names = ", ".join(f"{item.name!r} ({item.id})" for item in granted)
+            raise ComputerError(
+                "phone_required" if matches else "phone_not_allowed",
+                "No request was sent. Set phone to the intended phone's ID. "
+                f"Granted phones: {names}.",
+            )
+        info = matches[0]
+        if not info.online:
+            raise ComputerError(
+                "computer_offline",
+                f"No request was sent. Ask the user to reconnect the Android app on {info.name!r}.",
+            )
+        if capability not in info.capabilities:
+            raise ComputerError(
+                "computer_capability_unavailable",
+                f"No request was sent. Ask the user to enable {capability.rsplit(':', 1)[-1]} "
+                f"on {info.name!r}.",
+            )
+        result = await self._call(
+            info.id, capability, operation, params, timeout=timeout, phone_agent=agent_id
+        )
+        if await _STORE_WORKER.run(self._agent_stamp, agent_id) != stamp or not any(
+            item.id == info.id for item in self._phones(agent_id, stamp)
+        ):
+            raise _phone_access_revoked()
+        return result
 
     def subscribe(self, callback: Callable[[str, str, dict[str, Any]], None]) -> Callable[[], None]:
         self._listeners.append(callback)
@@ -307,7 +512,7 @@ class ComputerRegistry:
             return connection
 
     async def forget(self, computer_id: str) -> None:
-        """Remove an offline Desktop registration; Sessions keep its id, which stops resolving."""
+        """Remove an offline registration. Any saved references stop resolving."""
         async with self._registration_lock:
             if self._closed:
                 raise ComputerError("computers_closed", "The server is shutting down.")
@@ -317,6 +522,11 @@ class ComputerRegistry:
                     "computer_not_removable", "The server's own computer cannot be removed."
                 )
             if info.online:
+                if info.platform == "android":
+                    raise ComputerError(
+                        "computer_online",
+                        f"Disconnect the Android app on {info.name!r} before removing this phone.",
+                    )
                 raise ComputerError(
                     "computer_online",
                     f"Computer {info.name!r} is connected. Turn off its sharing or quit its "
@@ -380,7 +590,7 @@ class ComputerRegistry:
             return
         if message.get("type") == "capabilities":
             capabilities = message.get("capabilities")
-            validate_capability_ids(capabilities)
+            validate_capabilities(connection.info.platform, capabilities)
             assert isinstance(capabilities, list)
             if self._connections.get(connection.info.id) is not connection:
                 return
@@ -388,6 +598,7 @@ class ComputerRegistry:
             # Keep pending requests and the incarnation; the next normal hello
             # refreshes the persisted last-known capability metadata.
             connection.info = replace(connection.info, capabilities=tuple(capabilities))
+            connection.withdraw_phone_calls()
             self._infos[connection.info.id] = connection.info
             self._emit(
                 connection.info.id,
@@ -413,7 +624,7 @@ class ComputerRegistry:
                         else "Computer operation failed; inspect its state before retrying.",
                     )
                 )
-        elif message.get("type") == "event":
+        elif message.get("type") == "event" and connection.info.platform != "android":
             event, capability, data = (
                 message.get("event"),
                 message.get("capability"),
@@ -421,7 +632,14 @@ class ComputerRegistry:
             )
             if (
                 isinstance(event, str)
-                and event not in {"connected", "disconnected", "removed", "capabilities_changed"}
+                and event
+                not in {
+                    "connected",
+                    "disconnected",
+                    "removed",
+                    "capabilities_changed",
+                    "phone_agents_changed",
+                }
                 and capability in connection.info.capabilities
                 and isinstance(data, dict)
             ):
@@ -442,12 +660,25 @@ class ComputerRegistry:
         instance_id: str | None = None,
     ) -> dict[str, Any]:
         info = self.get(computer_id)
+        self._require_computer(info)
         self._available(info, capability)
         if instance_id is not None and info.instance_id != instance_id:
             raise ComputerError(
                 "computer_instance_changed",
                 "The Desktop app restarted. Nothing was sent to the replacement instance.",
             )
+        return await self._call(computer_id, capability, operation, params, timeout=timeout)
+
+    async def _call(
+        self,
+        computer_id: str,
+        capability: str,
+        operation: str,
+        params: dict[str, Any],
+        *,
+        timeout: float,
+        phone_agent: str | None = None,
+    ) -> dict[str, Any]:
         connection = self._connections.get(computer_id)
         if connection is None or connection.closed:
             raise ComputerError(
@@ -475,6 +706,8 @@ class ComputerRegistry:
             )
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         connection.pending[request_id] = future
+        if phone_agent is not None:
+            connection.phone_calls[request_id] = (phone_agent, capability)
         try:
             connection.outgoing.put_nowait((request_id, frame))
             async with asyncio.timeout(timeout):
@@ -491,6 +724,7 @@ class ComputerRegistry:
                 "Inspect its state before repeating it.",
             ) from error
         finally:
+            connection.phone_calls.pop(request_id, None)
             connection.pending.pop(request_id, None)
             if not future.done():
                 future.cancel()

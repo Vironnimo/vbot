@@ -56,7 +56,7 @@ from core.json_documents import (
 from core.utils.ids import new_id
 from core.utils.timestamps import format_canonical_timestamp, parse_canonical_timestamp
 
-DeviceKind = Literal["browser", "desktop", "cli"]
+DeviceKind = Literal["browser", "desktop", "cli", "android"]
 DEVICE_KINDS: tuple[DeviceKind, ...] = get_args(DeviceKind)
 #: How a device came to be: an approved pairing it claimed, or a login ticket.
 DeviceOrigin = Literal["pairing", "ticket"]
@@ -95,7 +95,7 @@ _DEVICE_FIELDS = frozenset(
     )
 )
 #: Fields a record may lack: they came after the first records were written.
-_OPTIONAL_DEVICE_FIELDS = frozenset(("via",))
+_OPTIONAL_DEVICE_FIELDS = frozenset(("via", "native_platform"))
 DEVICES_SHAPE = json_document(
     {"devices"},
     {"devices": json_list(json_object(_DEVICE_FIELDS | _OPTIONAL_DEVICE_FIELDS), key="id")},
@@ -560,8 +560,13 @@ def _parse_device(entry: Any) -> Device:
         raise ValueError(str(error)) from None
     if name != entry["name"]:
         raise ValueError("name must be normalized")
-    if entry["kind"] not in DEVICE_KINDS:
-        raise ValueError(f"kind must be one of {', '.join(DEVICE_KINDS)}")
+    kind = entry["kind"]
+    if kind not in ("browser", "desktop", "cli"):
+        raise ValueError("kind must be one of browser, desktop, cli")
+    if "native_platform" in entry:
+        if kind != "desktop" or entry["native_platform"] != "android":
+            raise ValueError("native_platform must identify an Android app")
+        kind = "android"
     token_hash = entry["token_hash"]
     if not isinstance(token_hash, str) or not _TOKEN_HASH_PATTERN.fullmatch(token_hash):
         raise ValueError("token_hash must be a SHA-256 hex digest")
@@ -582,7 +587,7 @@ def _parse_device(entry: Any) -> Device:
     return Device(
         id=entry["id"],
         name=name,
-        kind=entry["kind"],
+        kind=kind,
         token_hash=token_hash,
         created_at=created_at,
         last_used_at=last_used_at,
@@ -605,6 +610,9 @@ def _device_record(device: Device) -> dict[str, Any]:
     }
     if device.via is not None:
         record["via"] = device.via
+    # Keep Generation 1 readable by releases with a closed set of Device kinds.
+    if device.kind == "android":
+        record.update(kind="desktop", native_platform="android")
     return record
 
 

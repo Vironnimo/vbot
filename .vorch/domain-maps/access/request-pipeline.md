@@ -26,6 +26,8 @@ The access guard's per-request rules in detail: peer and transport checks, forwa
 
 For capability routes in `authenticated` mode, `FileDelivery.access_claims` verifies the signed recipient and any capability-specific request-admission deadline, then `AccessService.principal_for_capability` resolves that issuer. The issuer becomes this request's principal regardless of any cookie or Bearer token. An internal unsigned-for-recipient reference, invalid/expired capability or revoked/expired issuer returns 404; an unavailable Device store returns 503. Another Device's credential cannot revive a capability. File and preview token projection belongs to `server/browser-capabilities.md`.
 
+Android token admission requires `authenticated` mode, secure transport and a Bearer header. A WebView uses its own browser Device (`access/accessor-contracts.md`).
+
 ## Principal
 
 `server/access/_principal.py`: `host` (the local access token), `device` (a paired Device) or `open` (a request admitted in `local`/`lan` without a valid credential). A capability request in `authenticated` mode acts for its signed issuer (above); there an exempt request without a valid credential, and every Cron webhook or Task input request, has no principal (`None`). Logs, a Device's `approved_by` and a ticket's issuer name a principal by its `actor`: the device id, `host` or `open`.
