@@ -307,7 +307,7 @@ def test_upload_budget_follows_the_server_limit_once(make_client: Callable[..., 
 def test_wav_upload_budget_counts_the_header_once_and_honors_small_limits(
     make_client: Callable[..., Any], limit: int, expected: int | None
 ) -> None:
-    client = make_client(ScriptedServer(rpc_ok({"setting": {"value": limit}})))
+    client = make_client(ScriptedServer(*(rpc_ok({"setting": {"value": limit}}) for _ in range(2))))
 
     if expected is None:
         for budget in (client.wav_upload_budget_bytes, client.upload_budget_bytes):

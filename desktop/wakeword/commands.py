@@ -145,6 +145,7 @@ class CommandRecorder:
         on_done: Callable[[RecordingResult], None],
         *,
         finish_requested: threading.Event | None = None,
+        recheck: Callable[[], str | None] | None = None,
     ) -> bool:
         """Record from ``subscription`` seeded with ``pre_roll``; ``False`` while busy.
 
@@ -165,6 +166,7 @@ class CommandRecorder:
                     subscription,
                     on_done,
                     finish_requested or threading.Event(),
+                    recheck,
                 ),
                 name="vbot-voice-recorder",
                 daemon=True,
@@ -189,9 +191,14 @@ class CommandRecorder:
         subscription: CaptureSubscription,
         on_done: Callable[[RecordingResult], None],
         user_stop: threading.Event,
+        recheck: Callable[[], str | None] | None,
     ) -> None:
         try:
-            result = self._record(pre_roll, subscription, user_stop)
+            problem = recheck() if recheck is not None else None
+            if problem is not None:
+                result = RecordingResult(OUTCOME_FAILED, error_code=problem)
+            else:
+                result = self._record(pre_roll, subscription, user_stop)
         except Exception:
             logger.exception("Voice command recording failed unexpectedly")
             result = RecordingResult(OUTCOME_FAILED, error_code=ERROR_PIPELINE_FAILED)

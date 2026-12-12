@@ -21,6 +21,7 @@ from desktop.speech.server_client import (
     SpeechServerError,
 )
 from desktop.wakeword.config import SESSION_BEHAVIOR_FIXED, CommandAction
+from desktop.wakeword.contracts import ERROR_MISSING_TARGET_AGENT
 from desktop.wakeword.server_client import VoiceServerClient
 
 logger = logging.getLogger("vbot.desktop.wakeword.controller")
@@ -39,6 +40,15 @@ class ReadinessResult:
     agent_problems: dict[str, str | None] = field(default_factory=dict)
     budget_bytes: int | None = None
     session_problems: dict[FixedSession, str | None] = field(default_factory=dict)
+
+    def problem(self, action: CommandAction, *, unchecked: str | None = None) -> str | None:
+        if action.agent_id is None:
+            return ERROR_MISSING_TARGET_AGENT
+        problem = self.speech_problem or self.agent_problems.get(action.agent_id, unchecked)
+        if problem is not None:
+            return problem
+        key = fixed_session(action)
+        return self.session_problems.get(key, unchecked) if key is not None else None
 
     @property
     def transient(self) -> bool:
@@ -86,6 +96,8 @@ class ReadinessWorker:
         self._condition = threading.Condition()
         self._actions: tuple[CommandAction, ...] = ()
         self._version = 0
+        self._published_version = 0
+        self._result = ReadinessResult()
         self._running = False
         self._thread: threading.Thread | None = None
 
@@ -103,6 +115,22 @@ class ReadinessWorker:
                 target=self._run, name="vbot-voice-readiness", daemon=True
             )
             self._thread.start()
+
+    def recheck(self, action: CommandAction, timeout: float) -> str | None:
+        """Wait for a fresh check while capture buffers this command locally."""
+        with self._condition:
+            self.request(self._actions)
+            version = self._version
+            self._condition.wait_for(
+                lambda: (
+                    self._published_version >= version or self._stop.is_set() or not self._running
+                ),
+                timeout=timeout,
+            )
+            if self._published_version < version or self._stop.is_set():
+                return ERROR_SPEECH_TO_TEXT_READINESS_FAILED
+            # A change in routing may have superseded the requested check.
+            return self._result.problem(action, unchecked=ERROR_SPEECH_TO_TEXT_READINESS_FAILED)
 
     def join(self, timeout: float) -> bool:
         """Wait for the worker after the stop event; ``True`` once it ended."""
@@ -141,10 +169,14 @@ class ReadinessWorker:
                     logger.exception("Voice readiness check failed")
                 with self._condition:
                     self._running = False
+                    self._condition.notify_all()
                 return
             result = ReadinessResult(speech_problem, agent_problems, budget, session_problems)
             self._publish(result)
             with self._condition:
+                self._published_version = version
+                self._result = result
+                self._condition.notify_all()
                 if version == self._version and result.transient and not self._stop.is_set():
                     # A new request or join() ends the wait early.
                     self._condition.wait(self._recheck_seconds)

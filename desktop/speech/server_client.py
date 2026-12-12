@@ -390,6 +390,8 @@ class SpeechServerClient:
         except SpeechServerUnreachable as exc:
             logger.warning("Speech upload limit unavailable (%s); using the default limit", exc)
             return DEFAULT_SPEECH_UPLOAD_LIMIT_BYTES
+        if limit < _MIN_WAV_UPLOAD_BYTES:
+            return limit  # An unusable limit may be repaired while Voice is listening.
         with self._budget_lock:
             if self._upload_limit_bytes is None:
                 self._upload_limit_bytes = limit
