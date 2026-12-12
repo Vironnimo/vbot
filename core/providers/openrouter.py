@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import replace
 from typing import Any, ClassVar, Literal, cast, override
@@ -53,11 +53,15 @@ from core.providers._openrouter_policy import (
     _apply_openrouter_prompt_caching,
     _collapse_reasoning_delta_texts,
     _collapse_reasoning_newline_runs,
+    _openrouter_accounting_chunk,
+    _openrouter_error,
     _openrouter_provider_preferences,
+    _openrouter_rejection,
     _openrouter_routing_options,
     _openrouter_status_error_payload,
-    openrouter_in_flight_budget_exhausted,
+    openrouter_budget_error,
 )
+from core.providers._responses_output import _extract_responses_usage
 from core.providers._responses_profile import (
     RESPONSES_DOCUMENT_TYPES,
     RESPONSES_REASONING_FIELDS,
@@ -73,14 +77,13 @@ from core.providers._responses_wire import (
     stream_responses_sse,
 )
 from core.providers._wire_learning import (
+    FailureUsageDelta,
+    RepairedResponse,
+    buffered_usage,
     execute_learning_from_rejections,
     stream_learning_from_rejections,
 )
-from core.providers.errors import (
-    CatalogEntrySkipped,
-    ProviderRateLimitError,
-    classify_in_band_provider_error,
-)
+from core.providers.errors import CatalogEntrySkipped, NetworkError, ProviderPartialResponseError
 from core.providers.http import (
     PreparedRequest,
     classify_http_status,
@@ -97,7 +100,6 @@ from core.providers.providers import ConnectionConfig
 from core.providers.wire_profile import Protocol
 from core.settings.settings import parse_openrouter_routing
 from core.usage import request_token_count
-from core.utils.http_status import parse_retry_after
 from core.utils.retry import retry_async
 
 __all__ = [
@@ -236,6 +238,17 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
                 yield delta
 
     @override
+    def _check_buffered_response(self, response: Mapping[str, Any]) -> None:
+        if error := _openrouter_error(response):
+            # The Responses decoder accepts Chat token aliases on gateway wires.
+            usage = _extract_responses_usage(response.get("usage"), _openrouter_usage_extras)
+            if usage and (usage.get("output_tokens") or usage.get("reasoning_tokens")):
+                # Generation started even if the gateway omitted its partial text.
+                error = ProviderPartialResponseError(str(error))
+            error.failure_usage = usage
+            raise error
+
+    @override
     def normalize_response(
         self,
         response: dict[str, Any],
@@ -244,6 +257,7 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
     ) -> dict[str, Any]:
         """Normalize either OpenRouter endpoint family."""
 
+        self._check_buffered_response(response)
         if isinstance(response.get("output"), list):
             normalized = normalize_responses_response(
                 response, usage_extras=_openrouter_usage_extras
@@ -252,6 +266,8 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
             normalized = super().normalize_response(response, model_id=model_id)
             if extras := _openrouter_usage_extras(response.get("usage")):
                 normalized.setdefault("usage", {}).update(extras)
+        if isinstance(response, RepairedResponse):
+            normalized["usage"] = buffered_usage(response.failed_usage, normalized.get("usage"))
         reasoning = normalized.get("reasoning")
         if isinstance(reasoning, str) and reasoning:
             # Non-streaming counterpart of the streamed newline-run collapse:
@@ -270,29 +286,38 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         raw_chunk: dict[str, Any],
         tool_call_slots: set[int],
         normalization_state: dict[str, Any] | None = None,
-    ) -> list[dict[str, Any]]:
-        error = raw_chunk.get("error")
-        if isinstance(error, Mapping):
-            # OpenRouter fronts heterogeneous upstreams behind automatic fallback
-            # routing: the identical request can legitimately succeed through a
-            # different endpoint. Unclassified in-band failures therefore become
-            # retryable so Chat's bounded stream restart can re-route, while the
-            # known-fatal classes (context/token limits, auth, billing, content
-            # policy) stay fatal — see classify_in_band_provider_error.
-            raise classify_in_band_provider_error(error, lenient_unknown=True)
+    ) -> Iterator[dict[str, Any]]:
+        error = _openrouter_error(raw_chunk)
+        if error is not None and not raw_chunk.get("usage"):
+            raise error
+        # A failed frame may still report a charge. Its empty choice is
+        # not a terminal success, even when it carries a finish reason.
+        chunk = (
+            {"usage": raw_chunk["usage"]}
+            if error is not None
+            else _openrouter_accounting_chunk(raw_chunk, normalization_state)
+        )
         normalized = super()._normalize_stream_chunk(
-            raw_chunk,
+            chunk,
             tool_call_slots,
             normalization_state=normalization_state,
         )
-        if extras := _openrouter_usage_extras(raw_chunk.get("usage")):
-            for delta in normalized:
+        deltas = _collapse_reasoning_delta_texts(normalized, normalization_state)
+        if raw_chunk.get("usage") is not None and (
+            extras := _openrouter_usage_extras(raw_chunk["usage"])
+        ):
+            for delta in deltas:
                 if delta.get("type") == "usage":
                     delta.update(extras)
                     break
             else:
-                normalized.append({"type": "usage", **extras})
-        return _collapse_reasoning_delta_texts(normalized, normalization_state)
+                deltas.append({"type": "usage", **extras})
+        if error is not None:
+            for delta in deltas:
+                # Only Provider errors can be intercepted by rejection learning.
+                yield delta if isinstance(error, NetworkError) else FailureUsageDelta(delta)
+            raise error
+        yield from deltas
 
     @override
     def _classify_http_status(
@@ -302,35 +327,20 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         detail: str,
         response_headers: httpx.Headers,
     ) -> None:
-        if status_code < 400 or status_code in _OPENROUTER_SHARED_POLICY_STATUSES:
-            super()._classify_http_status(
-                status_code,
-                detail=detail,
-                response_headers=response_headers,
-            )
-            return
-        error = _openrouter_status_error_payload(detail)
-        if error is None:
-            super()._classify_http_status(
-                status_code,
-                detail=detail,
-                response_headers=response_headers,
-            )
-            return
-        if status_code == 402 and openrouter_in_flight_budget_exhausted(error):
-            throttled = ProviderRateLimitError(
-                f"Rate limited by the in-flight spending budget: {detail}"
-            )
-            throttled.status_code = status_code
-            throttled.retry_after = parse_retry_after(response_headers)
-            raise throttled
-        # Same router leniency as the streaming path: a structured OpenRouter
-        # error body on an otherwise fatal status may still name a transient or
-        # endpoint-specific condition, so classify from its structured fields.
-        # Any other 402 (credits, key limit) needs the user and stays fatal.
-        classified = classify_in_band_provider_error(error, lenient_unknown=status_code != 402)
-        classified.status_code = status_code
-        raise classified
+        if status_code >= 400 and status_code not in _OPENROUTER_SHARED_POLICY_STATUSES:
+            payload = _openrouter_status_error_payload(detail)
+            if payload is not None:
+                if status_code in {402, 403}:
+                    budget_error = openrouter_budget_error(
+                        status_code, payload["error"], detail, response_headers
+                    )
+                    if budget_error is not None:
+                        raise budget_error
+                elif classified := _openrouter_error(payload):
+                    if not isinstance(classified, NetworkError):
+                        classified.status_code = status_code
+                    raise classified
+        super()._classify_http_status(status_code, detail=detail, response_headers=response_headers)
 
     @override
     def estimate_request_input_tokens(
@@ -402,7 +412,7 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         *,
         request_headers: Mapping[str, str],
     ) -> dict[str, Any]:
-        return await post_json_with_retry(
+        response = await post_json_with_retry(
             self._client,
             OPENROUTER_RESPONSES_ENDPOINT,
             request,
@@ -410,6 +420,8 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
             handle_error_status=self._handle_responses_error_status,
             provider_context="OpenRouter Responses",
         )
+        self._check_buffered_response(response)
+        return response
 
     async def _stream_responses(
         self,
@@ -419,7 +431,9 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
     ) -> AsyncGenerator[dict[str, Any]]:
         response = await self._connect_responses_stream(request, request_headers=request_headers)
         state = ResponsesStreamState(
-            lenient_unknown_errors=True, usage_extras=_openrouter_usage_extras
+            lenient_unknown_errors=True,
+            usage_extras=_openrouter_usage_extras,
+            classify_rejection=_openrouter_rejection,
         )
         newline_state: dict[str, Any] = {}
         async with aclosing(stream_responses_sse(response, state)) as deltas:
@@ -697,6 +711,11 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
             metadata=_openrouter_runtime_metadata(architecture),
             pricing=_task_catalog_pricing(model_id, raw, output_modalities),
         )
+
+    @override
+    def _prepare_stream_payload(self, payload: dict[str, Any]) -> None:
+        """OpenRouter always includes Usage and deprecates the opt-in flag."""
+        payload["stream"] = True
 
     @override
     def _build_payload(

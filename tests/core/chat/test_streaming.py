@@ -7,6 +7,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -914,6 +915,16 @@ async def test_stream_model_response_reports_usage_before_a_break() -> None:
     with pytest.raises(NetworkError):
         await streaming_module.stream_model_response(broken, [], model_id="m", on_usage=observe)
     assert reported == [{"input_tokens": 9}, {"input_tokens": 9, "output_tokens": 2}]
+
+    failed = ProviderError("Failed after accepting the request")
+    failed.failure_usage = {"input_tokens": 18, "reported_cost_usd": 0.02}
+    refused = _BreakingStreamAdapter([], ProviderStreamingUnsupportedError("no stream"))
+    fallback = SimpleNamespace(stream=refused.stream, send=AsyncMock(side_effect=failed))
+    reported.clear()
+    with pytest.raises(ProviderError) as caught:
+        await streaming_module.stream_model_response(fallback, [], model_id="m", on_usage=observe)
+    assert caught.value is failed
+    assert reported == [failed.failure_usage]
 
 
 @pytest.mark.asyncio

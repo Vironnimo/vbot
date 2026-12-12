@@ -15,7 +15,7 @@ from core.chat import _run_execution
 from core.chat.messages import ChatMessage
 from core.extensions import ExtensionRegistry
 from core.models.pricing import TokenPricing
-from core.providers.errors import NetworkError, ProviderError
+from core.providers.errors import NetworkError, ProviderError, ProviderStreamingUnsupportedError
 from core.runs import RunCancelledError
 from core.tools import ToolRegistry, tool_success
 from core.usage import UsageRecorder
@@ -750,6 +750,23 @@ async def test_fatal_request_without_counters_records_unknown_usage(
     assert call["failure_class"] == "provider"
     assert call["usage"] == {"usage_call_id": call["id"]}
     assert bool(adapter.stream_requests or adapter.requests) is not fail_projection
+
+
+@pytest.mark.asyncio
+async def test_failed_plain_fallback_records_its_own_charge_once(tmp_path: Path) -> None:
+    failed = ProviderError("Failed after accepting the request")
+    failed.failure_usage = {"input_tokens": 18, "reported_cost_usd": 0.02}
+    adapter = StubAdapter(
+        [failed], stream_responses=[ProviderStreamingUnsupportedError("no stream")]
+    )
+    runtime = _runtime(tmp_path, adapter)
+    recorder = runtime.usage_recorder = RecordingUsageRecorder()
+    with pytest.raises(ProviderError, match="Failed after accepting"):
+        await build_chat_loop(runtime).send("coder", "Work", session_id="session-one")
+    refused, charged = recorder.calls
+    assert "reported_cost_usd" not in refused["usage"]
+    assert charged["status"] == "failed"
+    assert charged["usage"] == {**failed.failure_usage, "usage_call_id": charged["id"]}
 
 
 @pytest.mark.asyncio

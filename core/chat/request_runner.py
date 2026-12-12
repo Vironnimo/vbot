@@ -512,9 +512,12 @@ class WireRequestRunner:
             )
         except BaseException as exc:
             if recorder is not None and call_id is not None:
+                usage = normalized.get("usage") if normalized is not None else None
+                if usage is None and isinstance(exc, ProviderError | NetworkError):
+                    usage = exc.failure_usage
                 await recorder.finish(
                     call_id,
-                    normalized.get("usage") if normalized is not None else None,
+                    usage,
                     status="cancelled" if isinstance(exc, asyncio.CancelledError) else "failed",
                     failure=exc,
                 )

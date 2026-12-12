@@ -9,7 +9,15 @@ import httpx
 import pytest
 import respx
 
-from core.providers.errors import ProviderError, ProviderRateLimitError
+from core.providers.errors import (
+    ProviderAuthError,
+    ProviderError,
+    ProviderImageLimitError,
+    ProviderPartialResponseError,
+    ProviderRateLimitError,
+    ProviderRequestTooLargeError,
+    ProviderUsageLimitError,
+)
 from core.utils.retry import caller_owns_retries
 from tests.core.providers.openrouter_test_support import (
     CHAT_URL,
@@ -41,6 +49,18 @@ from tests.core.providers.openrouter_test_support import (
             id="known-fatal-class-stays-fatal",
         ),
         pytest.param(
+            {"code": 413, "message": "Request payload too large"},
+            ProviderRequestTooLargeError,
+            False,
+            id="in-band-413-keeps-image-recovery",
+        ),
+        pytest.param(
+            {"code": 400, "metadata": {"error_type": "invalid_image"}},
+            ProviderError,
+            False,
+            id="invalid-image-does-not-retry",
+        ),
+        pytest.param(
             {
                 "code": 429,
                 "message": "Rate limit exceeded",
@@ -59,14 +79,20 @@ async def test_chat_stream_in_band_error_uses_router_leniency(
 ) -> None:
     route = respx.post(CHAT_URL).mock(
         return_value=chat_sse(
-            {"id": "chatcmpl-1", "choices": [{"delta": {"content": "Hi"}}]}, {"error": error}
+            {"id": "chatcmpl-1", "choices": [{"delta": {"content": "Hi"}}]},
+            {"error": error, "choices": [{"finish_reason": "error"}], "usage": {"cost": 0.02}},
         )
     )
 
+    deltas = []
     with pytest.raises(error_class) as caught:
-        async for _ in openrouter_adapter().stream(HELLO, model_id="anthropic/claude-haiku"):
-            pass
+        async for delta in openrouter_adapter().stream(HELLO, model_id="anthropic/claude-haiku"):
+            deltas.append(delta)
 
+    assert deltas == [
+        {"type": "content_delta", "text": "Hi"},
+        {"type": "usage", "reported_cost_usd": 0.02},
+    ]
     assert caught.value.retryable is retryable
     assert route.call_count == 1
 
@@ -97,6 +123,52 @@ async def test_chat_stream_in_band_error_uses_router_leniency(
             False,
             None,
             id="unstructured-body-keeps-shared-policy",
+        ),
+        pytest.param(
+            httpx.Response(
+                413, json={"error": {"code": 413, "message": "Request payload too large"}}
+            ),
+            ProviderRequestTooLargeError,
+            False,
+            None,
+            id="structured-413-keeps-image-recovery",
+        ),
+        pytest.param(
+            httpx.Response(
+                403,
+                json={
+                    "error": {
+                        "code": 403,
+                        "metadata": {"limit_source": "openrouter_workspace_budget"},
+                    }
+                },
+            ),
+            ProviderUsageLimitError,
+            False,
+            None,
+            id="spent-workspace-budget",
+        ),
+        pytest.param(
+            httpx.Response(403, json={"error": {"code": 403, "message": "Access denied"}}),
+            ProviderAuthError,
+            False,
+            None,
+            id="non-budget-403-keeps-auth-policy",
+        ),
+        pytest.param(
+            httpx.Response(
+                402,
+                json={
+                    "error": {
+                        "code": 402,
+                        "metadata": {"limit_source": "openrouter_in_flight_budget"},
+                    }
+                },
+            ),
+            ProviderError,
+            False,
+            None,
+            id="402-without-retry-after",
         ),
         pytest.param(
             httpx.Response(429, text="Rate limited", headers={"Retry-After": "7"}),
@@ -161,19 +233,27 @@ async def test_chat_http_error_status_classification(
 
 
 @pytest.mark.parametrize(
-    ("streaming", "error", "retryable"),
+    ("streaming", "payload", "retryable"),
     [
-        (False, {"code": 400, "message": "test upstream failure"}, True),
-        (True, {"code": 400, "message": "test upstream failure"}, True),
-        (True, {"code": "context_length_exceeded", "message": "test limit"}, False),
+        (False, {"error": {"code": 400, "message": "test upstream failure"}}, True),
+        (True, {"error": {"code": 400, "message": "test upstream failure"}}, True),
+        (True, {"error": {"code": "context_length_exceeded", "message": "test limit"}}, False),
+        (
+            True,
+            {
+                "error_type": "invalid_prompt",
+                "error": {"code": "server_error", "metadata": {"error_type": "server"}},
+            },
+            False,
+        ),
     ],
 )
 @respx.mock
 @pytest.mark.asyncio
 async def test_responses_http_uses_router_error_policy(
-    streaming: bool, error: dict[str, Any], retryable: bool
+    streaming: bool, payload: dict[str, Any], retryable: bool
 ) -> None:
-    route = respx.post(RESPONSES_URL).mock(return_value=httpx.Response(400, json={"error": error}))
+    route = respx.post(RESPONSES_URL).mock(return_value=httpx.Response(400, json=payload))
     adapter = openrouter_adapter()
 
     with (
@@ -213,6 +293,13 @@ async def test_responses_http_uses_router_error_policy(
             False,
             None,
             id="fatal-class-beats-availability-hint",
+        ),
+        pytest.param(
+            "response.failed",
+            {"error_type": "image_not_found", "error": {"code": "server_error"}},
+            False,
+            None,
+            id="deterministic-image-rejection",
         ),
         pytest.param(
             "response.failed",
@@ -261,3 +348,75 @@ async def test_responses_stream_uses_router_error_policy(
     assert getattr(caught.value, "retry_after", None) == retry_after
     # The raw upstream payload stays visible in the error message.
     assert error["error"]["code"] in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("url", "payload", "retryable"),
+    [
+        (CHAT_URL, {"error": {"code": 502, "message": "failed"}}, True),
+        (
+            CHAT_URL,
+            {
+                "error_type": "invalid_request",
+                "choices": [{"error": {"code": 413, "message": "failed"}}],
+            },
+            False,
+        ),
+        (
+            CHAT_URL,
+            {
+                "choices": [
+                    {
+                        "message": {"content": "partial output"},
+                        "finish_reason": "error",
+                        "error": {"code": 502, "message": "failed"},
+                    }
+                ]
+            },
+            False,
+        ),
+        (
+            RESPONSES_URL,
+            {
+                "status": "failed",
+                "error_type": "not_found",
+                "error": {"code": "server_error", "message": "failed"},
+            },
+            False,
+        ),
+    ],
+)
+@respx.mock
+@pytest.mark.asyncio
+async def test_completed_http_200_can_carry_a_generation_failure(
+    url: str, payload: dict[str, Any], retryable: bool
+) -> None:
+    route = respx.post(url).mock(return_value=httpx.Response(200, json=payload))
+    model = RESPONSES_MODEL if url == RESPONSES_URL else "anthropic/claude-haiku"
+    with pytest.raises(ProviderError, match="failed") as caught:
+        await openrouter_adapter().send(HELLO, model_id=model)
+    assert caught.value.retryable is retryable
+    assert "partial output" not in str(caught.value)
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize("url", [CHAT_URL, RESPONSES_URL])
+@pytest.mark.parametrize("partial", [False, True])
+@respx.mock
+@pytest.mark.asyncio
+async def test_buffered_rejection_learning_stops_at_first_output(url: str, partial: bool) -> None:
+    error = {"code": 400, "message": "Exceeded maximum number of images (2)"}
+    payload: dict[str, Any] = {"error": error}
+    if url == RESPONSES_URL:
+        payload.update(status="failed", output=[{"type": "function_call"}] if partial else [])
+    elif partial:
+        payload = {"choices": [{"error": error, "message": {"content": "partial"}}]}
+    route = respx.post(url).mock(return_value=httpx.Response(200, json=payload))
+    adapter = openrouter_adapter()
+    model = RESPONSES_MODEL if url == RESPONSES_URL else "anthropic/claude-haiku"
+    image = {"type": "media", "media_type": "image/png", "base64": "aW1hZ2U="}
+    before = adapter.request_image_limit(model)
+    with pytest.raises(ProviderPartialResponseError if partial else ProviderImageLimitError):
+        await adapter.send([{"role": "user", "content": [image] * 3}], model_id=model)
+    assert adapter.request_image_limit(model) == (before if partial else 2)
+    assert route.call_count == 1

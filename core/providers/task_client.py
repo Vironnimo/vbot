@@ -23,7 +23,7 @@ from uuid import uuid4
 import httpx
 
 from core.debug import DebugContext, ProviderDebugRecorder
-from core.providers._openrouter_policy import openrouter_in_flight_budget_exhausted
+from core.providers._openrouter_policy import openrouter_budget_error
 from core.providers.accounts import ConnectionRef
 from core.providers.adapter_types import adapter_type_for_config
 from core.providers.errors import (
@@ -41,7 +41,6 @@ from core.providers.http import (
 )
 from core.providers.token_getter import OAuthRequestRecovery, StaticTokenGetter, TokenGetter
 from core.utils.errors import FailureClass
-from core.utils.http_status import parse_retry_after
 from core.utils.retry import retry_async
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 
@@ -785,37 +784,27 @@ def classify_task_response(
     Callers declare idempotency explicitly so replay-safe reads and billed
     non-idempotent generation cannot share the wrong retry branch: a status
     poll or result download GET may retry HTTP 500, a generation POST may not.
-    OpenRouter's in-flight budget 402 never reached a provider and is a
-    retryable rate limit for every policy. *classify_status* is the Provider's
+    An OpenRouter in-flight budget rejection with an actionable Retry-After
+    never reached a provider and is safe under every policy. *classify_status* is the Provider's
     status policy (``ProviderAdapter.classify_task_http_status``).
     """
 
-    detail = response.text if response.status_code >= 400 else ""
-    if _in_flight_budget_exhausted(response, json_document):
-        throttled = ProviderRateLimitError(
-            f"Rate limited by the in-flight spending budget: {response.status_code} {detail}"
+    detail = str(response.status_code)
+    if response.status_code >= 400:
+        detail = f"{detail} {response.text}".strip()
+    if response.status_code in {402, 403}:
+        budget_error = openrouter_budget_error(
+            response.status_code, _response_error(response, json_document), detail, response.headers
         )
-        throttled.status_code = response.status_code
-        throttled.retry_after = parse_retry_after(response.headers)
-        raise throttled
+        if budget_error is not None:
+            raise budget_error
     classify_status(
         response.status_code,
         idempotent=idempotent,
         extra_retryable=set(extra_retryable_status_codes),
-        detail=f"{response.status_code} {detail}".strip() if detail else str(response.status_code),
+        detail=detail,
         response_headers=response.headers,
     )
-
-
-def _in_flight_budget_exhausted(
-    response: httpx.Response, json_document: _TaskJsonDocument | None
-) -> bool:
-    """Whether a 402 is OpenRouter's in-flight budget, which a later attempt can pass."""
-
-    if response.status_code != 402:
-        return False
-    error = _response_error(response, json_document)
-    return isinstance(error, Mapping) and openrouter_in_flight_budget_exhausted(error)
 
 
 def _response_error(response: httpx.Response, json_document: _TaskJsonDocument | None) -> Any:

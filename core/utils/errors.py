@@ -3,7 +3,7 @@
 Base classes for all vBot-specific errors.
 """
 
-from typing import ClassVar, Literal, Self
+from typing import Any, ClassVar, Literal, Self
 
 # Why a Model attempt failed, as the Usage ledger persists it (``usage.md`` ->
 # Failures). A stable Generation 1 vocabulary: add values, never rename them.
@@ -83,6 +83,9 @@ class ProviderError(VBotError):
     retryable: bool
     retry_after: float | None = None
     status_code: int | None = None
+    # Normalized measurements from a failed buffered response. Streaming
+    # failures report their consumption through Usage deltas instead.
+    failure_usage: dict[str, Any] | None = None
     public_error_kind: str | None = None
     fallback_scope: Literal["route", "connection"] | None = None
     _in_band_request_rejection: bool = False

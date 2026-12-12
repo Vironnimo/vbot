@@ -55,10 +55,12 @@ from core.providers._local_load import learned_window, load_oom
 from core.providers._wire_compatibility import apply_shape, cached_shapes, rejected_shape
 from core.providers.adapter import recoverable_body_limit
 from core.providers.errors import (
+    NetworkError,
     ProviderAuthError,
     ProviderContextOverflowError,
     ProviderError,
     ProviderImageLimitError,
+    ProviderPartialResponseError,
     ProviderRequestTooLargeError,
 )
 from core.providers.http import (
@@ -87,6 +89,23 @@ _LOGGER = get_logger("providers.wire_learning")
 
 class FailureUsageDelta(dict[str, Any]):
     """Usage immediately followed by an in-band error, before learning decides to retry."""
+
+
+class RepairedResponse(dict[str, Any]):
+    """Keep earlier Usage off the wire until the buffered response is normalized."""
+
+    failed_usage: list[dict[str, Any]]
+
+
+def buffered_usage(
+    failed: list[dict[str, Any]], latest: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Combine measured attempts while keeping the final Context measurement separate."""
+    if not failed:
+        return latest
+    total = _failed_attempt_usage([*failed, latest or {}]) or {}
+    total.pop("type", None)
+    return {**(latest or {}), **total, "last_request_usage": latest or {}}
 
 
 _TOKEN_FIELDS = (
@@ -322,14 +341,14 @@ class _Lesson:
         return self.limit - self.counted_input if self.counted_input > 0 else 0
 
 
-async def execute_learning_from_rejections[T](
-    execute_attempt: Callable[[PreparedRequest], Awaitable[T]],
+async def execute_learning_from_rejections(
+    execute_attempt: Callable[[PreparedRequest], Awaitable[dict[str, Any]]],
     plan: RequestPlan,
     *,
     wire: WireBinding,
     model_id: str,
     provider_label: str,
-) -> T:
+) -> dict[str, Any]:
     """Run one request, learning from a rejected parameter, effort or off switch.
 
     The request is rendered from ``plan`` off the Event Loop, and
@@ -372,14 +391,32 @@ async def execute_learning_from_rejections[T](
         _wire_attempts(plan, wire=wire, model_id=model_id, provider_label=provider_label)
     ) as attempts:
         request = await anext(attempts)
+        failed: list[dict[str, Any]] = []
         while True:
             try:
                 result = await execute_attempt(request)
+            except NetworkError as network:
+                # The transport can fail after a billed rejection was repaired.
+                network.failure_usage = buffered_usage(failed, network.failure_usage)
+                raise
             except ProviderError as error:
-                request = await attempts.athrow(error)
+                try:
+                    if isinstance(error, ProviderPartialResponseError):
+                        raise
+                    request = await attempts.athrow(error)
+                except ProviderError as terminal:
+                    # The learner can translate the rejection, e.g. into an image limit.
+                    terminal.failure_usage = buffered_usage(failed, error.failure_usage)
+                    raise
+                if error.failure_usage:
+                    failed.append(error.failure_usage)
             else:
                 await anext(attempts, None)
                 request.confirm_encoding_rejection()
+                if failed:
+                    repaired = RepairedResponse(result)
+                    repaired.failed_usage = failed
+                    return repaired
                 return result
 
 
@@ -793,6 +830,8 @@ def _request_image_count(payload: Mapping[str, Any], protocol: str) -> int:
         if protocol == "ollama_chat" and isinstance(message.get("images"), list):
             count += len(message["images"])
         blocks = message.get("parts" if protocol == "gemini" else "content")
+        if protocol == "responses" and message.get("type") == "function_call_output":
+            blocks = message.get("output")
         pending = list(blocks) if isinstance(blocks, list) else []
         while pending:
             block = pending.pop()

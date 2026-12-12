@@ -164,8 +164,8 @@ _WITHIN_4096 = _Within(4096)
                     },
                 }
             },
-            False,
-            id="openrouter-nested-upstream-error",
+            True,
+            id="openrouter-nested-upstream-error-with-tool-images",
         ),
         pytest.param(
             paths.OPENROUTER.streaming(lambda: paths.responses_sse()),

@@ -7,9 +7,17 @@ import pytest
 import respx
 
 from core.chat.streaming import StreamingAccumulator
+from core.providers.errors import (
+    NetworkError,
+    ProviderImageLimitError,
+    ProviderPartialResponseError,
+)
+from core.utils.retry import caller_owns_retries
 from tests.core.providers.openrouter_test_support import (
+    CHAT_SUCCESS,
     CHAT_URL,
     HELLO,
+    RESPONSES_MODEL,
     RESPONSES_URL,
     chat_sse,
     openrouter_adapter,
@@ -71,19 +79,38 @@ async def test_cost_survives_both_endpoint_families(responses, streaming, cost, 
                 )
                 if responses
                 else chat_sse(
-                    {"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]},
-                    {"choices": [], "usage": usage},
+                    {
+                        "choices": [
+                            {
+                                "delta": {"content": "OK"},
+                                "finish_reason": "stop",
+                                "native_finish_reason": "stop",
+                            }
+                        ]
+                    },
+                    {
+                        "choices": [
+                            {
+                                "delta": None if byok else {"role": "assistant", "content": ""},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": usage,
+                    },
                 )
             )
         )
         accumulator = StreamingAccumulator()
+        finishes = 0
         async for delta in adapter.stream(HELLO, model_id=model):
             accumulator.add_delta(delta)
+            if delta["type"] == "finish":
+                finishes += 1
+        assert finishes == 1
         normalized_usage = accumulator.finalize_assistant_fields().usage
         if not responses:
-            # The Chat Completions usage chunk only arrives when requested.
             body = json.loads(route.calls.last.request.content)
-            assert body["stream_options"] == {"include_usage": True}
+            assert "stream_options" not in body
     else:
         respx.post(url).mock(return_value=httpx.Response(200, json=response))
         raw = await adapter.send(HELLO, model_id=model)
@@ -95,6 +122,87 @@ async def test_cost_survives_both_endpoint_families(responses, streaming, cost, 
     else:
         assert normalized_usage["cache_read_tokens"] == 2
         assert normalized_usage["cache_write_tokens"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("responses", [False, True])
+@respx.mock
+async def test_buffered_generation_cost_stops_replay_even_without_text(responses):
+    usage = {
+        ("input_tokens" if responses else "prompt_tokens"): 14,
+        ("output_tokens" if responses else "completion_tokens"): 2,
+        "cost": 0.0000084,
+        "is_byok": True,
+        "cost_details": {"upstream_inference_cost": UPSTREAM_COST},
+    }
+    route = respx.post(RESPONSES_URL if responses else CHAT_URL).mock(
+        return_value=httpx.Response(200, json={"error": {"code": 502}, "usage": usage})
+    )
+    with pytest.raises(ProviderPartialResponseError) as caught:
+        await openrouter_adapter().send(
+            HELLO, model_id=RESPONSES_MODEL if responses else "anthropic/claude-haiku"
+        )
+    assert caught.value.failure_usage == {
+        "input_tokens": 14,
+        "output_tokens": 2,
+        "reported_cost_usd": pytest.approx(0.0000084 + UPSTREAM_COST),
+    }
+    assert "cost_details" not in str(caught.value)
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", [None, ProviderImageLimitError, NetworkError, ProviderPartialResponseError]
+)
+@respx.mock
+async def test_buffered_repair_preserves_each_reported_charge_once(failure):
+    first = {
+        "error": {"code": 400, "message": "This model supports at most 4000 completion tokens."},
+        "usage": {"prompt_tokens": 8, "cost": 0.01},
+    }
+    last = CHAT_SUCCESS
+    if failure is ProviderImageLimitError:
+        last = {"error": {"code": 400, "message": "Exceeded maximum number of images (2)"}}
+    elif failure is ProviderPartialResponseError:
+        last = {
+            "choices": [
+                {
+                    "message": {"content": "partial"},
+                    "finish_reason": "stop",
+                    "native_finish_reason": "network_error",
+                }
+            ]
+        }
+    route = respx.post(CHAT_URL).mock(
+        side_effect=[
+            httpx.Response(200, json=first),
+            httpx.ReadError("transport lost")
+            if failure is NetworkError
+            else httpx.Response(200, json={**last, "usage": {"prompt_tokens": 9, "cost": 0.03}}),
+        ]
+    )
+    adapter = openrouter_adapter()
+    model = "meta-llama/llama-4-scout"
+    image = {"type": "media", "media_type": "image/png", "base64": "aW1hZ2U="}
+    request = adapter.send(
+        [{"role": "user", "content": [image] * 3}], model_id=model, max_tokens=9000
+    )
+    if failure:
+        with caller_owns_retries(), pytest.raises(failure) as caught:
+            await request
+        usage = caught.value.failure_usage
+    else:
+        usage = adapter.normalize_response(await request, model_id=model)["usage"]
+    if failure is NetworkError:
+        assert usage == {"input_tokens": 8, "reported_cost_usd": 0.01, "last_request_usage": {}}
+    else:
+        assert usage == {
+            "input_tokens": 17,
+            "reported_cost_usd": pytest.approx(0.04),
+            "last_request_usage": {"input_tokens": 9, "reported_cost_usd": 0.03},
+        }
+    assert route.call_count == 2
 
 
 # The full invalid-money vocabulary is owned by test_pricing.py.

@@ -21,7 +21,7 @@ import respx
 from core.attachments.images import PixelExactImageData
 from core.providers import http
 from core.providers.adapter import request_input_budget, resolve_request_input_budget
-from core.providers.errors import ProviderRequestTooLargeError
+from core.providers.errors import ProviderError, ProviderRequestTooLargeError
 from core.providers.http import PreparedRequest
 from core.providers.openai_compatible import OpenAICompatibleAdapter
 from core.providers.providers import RequestInput
@@ -437,8 +437,16 @@ async def test_encoding_fallback_confirms_only_an_accepted_json_reply(
                     path.success(),
                 ]
             )
-            reply = await adapter.send(messages, model_id=path.model_id)
-            assert reply == expected_reply
+            if error_reply is not None and path.url in {
+                router_support.CHAT_URL,
+                router_support.RESPONSES_URL,
+            }:
+                # OpenRouter can return a failed generation with HTTP 200.
+                with pytest.raises(ProviderError):
+                    await adapter.send(messages, model_id=path.model_id)
+            else:
+                reply = await adapter.send(messages, model_id=path.model_id)
+                assert reply == expected_reply
             await adapter.send(messages, model_id=path.model_id)
 
     sent = [call.request for call in route.calls]

@@ -26,6 +26,7 @@ from core.providers.account_catalogs import ModelAccountRoutes
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.providers.errors import (
     ProviderAuthError,
+    ProviderPartialResponseError,
     ProviderRateLimitError,
     ProviderTimeoutError,
     ProviderUsageLimitError,
@@ -335,16 +336,22 @@ async def test_only_account_waits_for_reset_until_credentials_change(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "detail", ["context_length_exceeded", "Previous response id does not exist"]
+    "failure",
+    [
+        ProviderError("context_length_exceeded", retryable=False),
+        ProviderError("Previous response id does not exist", retryable=False),
+        ProviderPartialResponseError("model not found"),
+        ProviderPartialResponseError("insufficient credits"),
+    ],
 )
 async def test_failure_no_route_can_fix_never_advances_the_fallback_chain(
-    tmp_path: Path, detail: str
+    tmp_path: Path, failure: ProviderError
 ) -> None:
-    primary = StubAdapter([ProviderError(detail, retryable=False)])
+    primary = StubAdapter([failure])
     fallback = StubAdapter([{"content": "Should not be used", "tool_calls": None}])
     runtime = _fallback_runtime(tmp_path, primary, fallback)
 
-    with pytest.raises(ProviderError, match=detail):
+    with pytest.raises(ProviderError, match=str(failure)):
         await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
 
     run = last_run(runtime)
