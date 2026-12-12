@@ -8,7 +8,7 @@ Every request of a prompt epoch resends the same prefix so the Provider cache ho
 
 ## When it runs
 
-`ChatCompactionHost.soft_compact` (`core/chat/compaction_host.py`) is evaluated by `CompactionRunCoordinator.maybe_auto_compact_state(..., allow_soft=True)`, which only the pre-request boundary of the Agentic progression passes, and only on a Run's first request (`run.iteration_count == 0`). It runs when no token Compaction runs, also with automatic Compaction disabled. Overflow recovery and the end of a Run never soft-compact. A failure logs a warning and keeps the current request.
+`ChatCompactionHost.soft_compact` (`core/chat/compaction_host.py`) is evaluated by `CompactionRunCoordinator.maybe_auto_compact_state(..., allow_soft=True)`, which only the pre-request boundary of the Agentic progression passes, and only on a Run's first request (`run.iteration_count == 0`). It runs when no token Compaction runs, including when automatic Compaction is disabled or the Context window is unknown. Overflow recovery and the end of a Run never soft-compact. A failure logs a warning and keeps the current request.
 
 `cache_state` (`core/chat/_soft_compaction.py`) scans the Session back to the latest checkpoint for the last Assistant message with a Model and Usage:
 - its Model differs from the current route's `public_model`: reason `route_changed` (the other route never cached this prefix);
@@ -31,7 +31,7 @@ A rule implements `SoftCompactionRule`: `name` and `edits(messages, budget, fact
 
 ## Commit
 
-If no rule changes anything, nothing is written and the cache stays intact. Otherwise the host refreshes the prompt like a Compaction (System Prompt, Memory, Skill catalog, Tool list, thinking effort), projects the new epoch with a fresh image budget, and commits all pins with `ChatSession.start_prompt_epoch_async` under the write lock (`sessions/history-api.md`). Only after commit does the Run adopt the new image budget and reset its Context usage. A temporary Agent whose prompt changed skips the soft compaction; a failed prompt refresh logs a warning and keeps the previous prompt pins, but the new image and Tool pins still commit. The INFO log `Soft compaction started a new prompt epoch` names Run, Session, reason, pause and retired images. The chat shows nothing.
+If no rule changes anything, nothing is written and the cache stays intact. Otherwise the host refreshes the prompt like a Compaction (System Prompt, Memory, Skill catalog, Tool list, thinking effort), projects the new epoch with a fresh image budget, and commits all pins with `ChatSession.start_prompt_epoch_async` under the write lock (`sessions/history-api.md`). Only after commit does the Run adopt the new image budget and reset its Context usage. Unstable permissions across refresh attempts skip soft compaction for any Agent. Temporary Agents keep their admitted configuration. Other prompt refresh failures log a warning and keep the previous prompt pins, but the new image and Tool pins still commit. The INFO log `Soft compaction started a new prompt epoch` names Run, Session, reason, pause and retired images. The chat shows nothing.
 
 ## Tests
 

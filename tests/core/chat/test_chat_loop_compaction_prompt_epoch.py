@@ -225,14 +225,21 @@ async def test_compaction_image_epoch_matches_its_reload(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("pause", "fixed_retention", "previous_model", "soft"),
+    ("pause", "fixed_retention", "previous_model", "context_window", "soft"),
     [
-        (timedelta(hours=25), None, None, True),
-        (timedelta(minutes=20), 600, None, True),
-        (timedelta(minutes=20), None, None, False),
-        (timedelta(minutes=1), None, "other/model", True),
+        (timedelta(hours=25), None, None, 100, True),
+        (timedelta(hours=25), None, None, None, True),
+        (timedelta(minutes=20), 600, None, 100, True),
+        (timedelta(minutes=20), None, None, 100, False),
+        (timedelta(minutes=1), None, "other/model", 100, True),
     ],
-    ids=["default-retention-passed", "stated-retention-passed", "cache-warm", "route-changed"],
+    ids=[
+        "default-retention-passed",
+        "window-unknown",
+        "stated-retention-passed",
+        "cache-warm",
+        "route-changed",
+    ],
 )
 async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
     tmp_path: Path,
@@ -240,6 +247,7 @@ async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
     pause: timedelta,
     fixed_retention: int | None,
     previous_model: str | None,
+    context_window: int | None,
     soft: bool,
 ) -> None:
     class ImageResolver:
@@ -271,7 +279,7 @@ async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
             for block in message["content"]
         )
 
-    runtime = compaction_runtime(tmp_path)
+    runtime = compaction_runtime(tmp_path, context_window=context_window)
     session = runtime.chat_sessions.create("coder", session_id="soft")
     session.append(
         ChatMessage.user(
