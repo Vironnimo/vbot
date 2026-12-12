@@ -163,15 +163,15 @@
   </dl>
 {/snippet}
 
-{#snippet alternativesList(items, chooseEnabled)}
+{#snippet alternativesList(items, chooseEnabled, resultRevision)}
   <div class="options">
     {#each items as item (item.id)}
       <article>
         <header class="action-row">
           <h4>{item.title}</h4>
-          {#if item.revision}
+          {#if resultRevision}
             <span class="factory-subtle"
-              >{t('factory.result.version', { revision: item.revision })}</span
+              >{t('factory.result.version', { revision: resultRevision })}</span
             >
           {/if}
         </header>
@@ -279,7 +279,7 @@
 
       {#if alternatives.length}
         {#key selected?.id || result?.revision}
-          {@render alternativesList(alternatives, pending)}
+          {@render alternativesList(alternatives, pending, result?.revision)}
         {/key}
       {/if}
       {#if feedback}
@@ -368,7 +368,11 @@
               t('factory.result.recommendation'),
               other.recommendation,
             )}
-            {@render alternativesList(other.options ?? [], false)}
+            {@render alternativesList(
+              other.options ?? [],
+              false,
+              other.revision,
+            )}
             {@render findings(other)}
           </details>
         {/if}

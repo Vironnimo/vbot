@@ -341,6 +341,7 @@ async def test_superseded_decisions_and_stopped_work_cannot_be_revived(team: Any
     detail = await _operator(h, "assignment.get", assignment_id=aid)
     assert detail["assignment"]["brief_revision"] == 1
     assert detail["decisions"][0]["state"] == "open"
+    assert detail["decisions"][0]["options"][0]["revision"] == 0
     revised = await h.call({"action": "revise", "brief": "Preview only"}, context=context)
     assert revised["ok"], revised
     with pytest.raises(FactoryError) as stale:

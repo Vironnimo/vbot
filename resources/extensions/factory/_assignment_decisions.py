@@ -256,17 +256,18 @@ def publish(
         progress(db, assignment_id)
         current = assignment(db, assignment_id)
     else:
-        options = _options(args, revision or current["brief_revision"])
+        row = None
         if opening and revision:
             row = db.execute(
                 "SELECT body_json FROM factory_results WHERE assignment_id=? AND revision=? "
                 "AND brief_revision=?",
                 (assignment_id, revision, current["brief_revision"]),
             ).fetchone()
-            if row and not options:
-                options = json.loads(row[0])["options"]
-            elif row is None:
+            if row is None:
                 current["result_revision"] = 0
+        options = _options(args, current["result_revision"])
+        if row and not options:
+            options = json.loads(row[0])["options"]
 
     if opening:
         result = _open_decision(db, current, args, options)

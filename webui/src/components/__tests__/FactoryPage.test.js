@@ -156,6 +156,18 @@ describe('FactoryPage', () => {
     expect(button(choice)).toBeUndefined();
   });
 
+  it('shows no result version on a question about the brief alone', async () => {
+    const { bridge, detail } = withAssignment();
+    detail.results = [];
+    detail.assignment.result_revision = 0;
+    detail.decisions[0].result_revision = 0;
+    detail.decisions[0].options[0].revision = 1;
+    await render(bridge, '/assignment/a/decision/d');
+    expect(
+      document.querySelector('.options article').textContent,
+    ).not.toContain(t('factory.result.version', { revision: 1 }));
+  });
+
   it('shows reviewed refs as a manual handoff and keeps other options selectable', async () => {
     const { bridge, detail, respond } = withAssignment();
     const merge = {
