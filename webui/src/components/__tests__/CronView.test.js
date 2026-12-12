@@ -602,6 +602,17 @@ describe('CronView', () => {
   it('suspends Overview reads while hidden and catches up on return', async () => {
     vi.useFakeTimers();
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    const oldCost = Promise.withResolvers();
+    const costs = vi
+      .fn()
+      .mockReturnValueOnce(oldCost.promise)
+      .mockResolvedValue({
+        runs: { by_origin: [{ origin: 'automation', cost_usd: 42 }] },
+      });
+    const fallback = createAgentListRpcMock();
+    rpcMock.mockImplementation((method, params) =>
+      method === 'statistics.report' ? costs() : fallback(method, params),
+    );
     mountView();
     await vi.advanceTimersByTimeAsync(301000);
     expect(
@@ -621,6 +632,61 @@ describe('CronView', () => {
     expect(
       rpcMock.mock.calls.filter(([name]) => name === 'automation.overview'),
     ).toHaveLength(1);
+    expect(costs).toHaveBeenCalledOnce();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    await vi.advanceTimersByTimeAsync(200);
+    oldCost.resolve({ runs: { by_origin: [] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      document.querySelector('.tile--cost .tile__value').textContent,
+    ).toContain('42');
+  });
+
+  it('keeps the expanded Runs after switching filters during an Overview refresh', async () => {
+    vi.useFakeTimers();
+    const job = cronJob();
+    listCronJobsMock.mockResolvedValue({ jobs: [job] });
+    const runs = Array.from({ length: 21 }, (_, index) => ({
+      schedule_id: job.id,
+      run_key: 21 - index,
+      started_at: job.last_fired_at,
+      status: 'completed',
+    }));
+    const fallback = createAgentListRpcMock();
+    const slow = Promise.withResolvers();
+    let holdRefresh = false;
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method !== 'automation.recent_runs') return fallback(method, params);
+      if (holdRefresh) return slow.promise;
+      if (params.failed_only) return { runs: [], next_before: null };
+      return {
+        runs: runs.slice(0, params.limit),
+        next_before: params.limit < runs.length ? 2 : null,
+      };
+    });
+    mountView();
+    await vi.advanceTimersByTimeAsync(200);
+    const recent = document.querySelector('.cron-dashboard .recent');
+    expect(recent.querySelectorAll('.entry')).toHaveLength(20);
+
+    holdRefresh = true;
+    await vi.advanceTimersByTimeAsync(5 * 60000);
+    expect(recent.getAttribute('aria-busy')).toBe('true');
+    holdRefresh = false;
+    document.getElementById('cron-recent-tab-failed').click();
+    await vi.advanceTimersByTimeAsync(0);
+    document.getElementById('cron-recent-tab-all').click();
+    await vi.advanceTimersByTimeAsync(0);
+    buttonByText(t('cron.runs.more')).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recent.querySelectorAll('.entry')).toHaveLength(21);
+
+    slow.resolve({ runs: runs.slice(0, 20), next_before: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recent.querySelectorAll('.entry')).toHaveLength(21);
+    expect(recent.textContent).not.toContain(t('cron.runs.more'));
   });
 
   it('opens Overview with its numbers, timeline, week ahead and paged Runs', async () => {

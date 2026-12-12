@@ -54,6 +54,7 @@
   let overviewError = $state('');
   // The week's Automation cost: undefined while it loads, null when unknown.
   let cost = $state(remembered ? remembered.cost : undefined);
+  let costRequest = 0;
   // Server time minus local time at the last fetch, so the timeline's now
   // follows the server's clock between fetches.
   let skew = remembered?.skew ?? 0;
@@ -65,6 +66,7 @@
   let runsError = $state('');
   let filter = $state('all');
   let wanted = PAGE;
+  let runsRequest = 0;
   let disposed = false;
   let initialized = false;
 
@@ -141,19 +143,25 @@
   }
 
   async function loadCost() {
+    const request = ++costRequest;
     try {
       const report = await getStatisticsReport({
         since: weekAgoHour(now).toISOString(),
         sections: ['runs'],
       });
-      if (!disposed) cost = automationCost(report?.runs);
+      if (!disposed && request === costRequest)
+        cost = automationCost(report?.runs);
     } catch {
-      if (!disposed) cost = null;
+      if (!disposed && request === costRequest) cost = null;
     }
   }
 
   async function loadRuns() {
+    // A user action can overtake an Overview refresh, even on the same filter.
+    const request = ++runsRequest;
+    const current = () => !disposed && request === runsRequest;
     runsLoading = true;
+    runsError = '';
     try {
       const count = wanted;
       const failedOnly = filter === 'failed';
@@ -165,17 +173,16 @@
           limit: Math.min(50, count - loaded.length),
           failedOnly,
         });
+        if (!current()) return;
         loaded.push(...page.runs);
         before = page.next_before;
-      } while (!disposed && before && loaded.length < count);
-      if (disposed || failedOnly !== (filter === 'failed')) return;
+      } while (before && loaded.length < count);
       runs = loaded;
       nextBefore = before;
-      runsError = '';
     } catch (failure) {
-      if (!disposed) runsError = failure.message;
+      if (current()) runsError = failure.message;
     } finally {
-      if (!disposed) runsLoading = false;
+      if (current()) runsLoading = false;
     }
   }
 
@@ -183,7 +190,6 @@
   const refresh = createCoalescedRefresh(() => {
     if (visibility.visible) return Promise.all([loadOverview(), loadRuns()]);
   });
-  const runsRefresh = createCoalescedRefresh(loadRuns);
 
   $effect(() => {
     if (!visibility.visible) return;
@@ -219,7 +225,6 @@
   onDestroy(() => {
     disposed = true;
     refresh.destroy();
-    runsRefresh.destroy();
   });
 
   function chooseFilter(id) {
@@ -227,12 +232,12 @@
     wanted = PAGE;
     runs = [];
     nextBefore = null;
-    void runsRefresh.run();
+    void loadRuns();
   }
 
   function more() {
     wanted += PAGE;
-    void runsRefresh.run();
+    void loadRuns();
   }
 
   function openRun(run) {
@@ -351,7 +356,7 @@
         >
           {#if runsError}
             <Banner variant="error">{runsError}</Banner>
-            <Button variant="tertiary" onClick={() => runsRefresh.run()}
+            <Button variant="tertiary" onClick={loadRuns}
               >{t('common.retry')}</Button
             >
           {/if}
