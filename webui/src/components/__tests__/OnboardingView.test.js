@@ -1110,7 +1110,8 @@ describe('OnboardingView', () => {
     };
     rpcMock.mockImplementation((method, params) => {
       if (method === 'managed_service.get') return read();
-      if (method === 'settings.get') return Promise.resolve(settings);
+      if (method === 'settings.get')
+        return Promise.resolve(structuredClone(settings));
       if (method === 'settings.update') {
         settings = { ...settings, web_search: params.web_search };
         return Promise.resolve(settings);
