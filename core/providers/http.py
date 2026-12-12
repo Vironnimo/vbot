@@ -12,6 +12,7 @@ import codecs
 import contextvars
 import gzip
 import json
+import math
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from compression import zstd
@@ -415,6 +416,35 @@ def _encode_json_body(payload: dict[str, Any]) -> bytes:
     return httpx.Request("POST", "https://request.invalid", json=payload).content
 
 
+def _json_size_bound(value: Any) -> int | float:
+    """Upper bound for compact UTF-8 JSON, used only to prove a lazy body fits.
+
+    A code point takes at most six bytes including any JSON escaping. Count
+    one separator per item (even the last) and a colon per mapping entry.
+    Defer unusual values to the real encoder, as for any inconclusive bound.
+    """
+    if type(value) is str:
+        return 2 + 6 * len(value)
+    if type(value) is list or type(value) is tuple:
+        return 2 + len(value) + sum(map(_json_size_bound, value))
+    if type(value) is dict:
+        if not all(type(key) is str for key in value):
+            return math.inf
+        return (
+            2
+            + 2 * len(value)
+            + sum(map(_json_size_bound, value))
+            + sum(map(_json_size_bound, value.values()))
+        )
+    if value is None or type(value) is bool:
+        return 5
+    if type(value) is int and value.bit_length() <= 64:
+        return 21
+    if type(value) is float and math.isfinite(value):
+        return 32
+    return math.inf
+
+
 def json_body_headers(headers: Mapping[str, str]) -> httpx.Headers:
     """Return one attempt's headers for an encoded JSON body.
 
@@ -436,8 +466,8 @@ class RequestPlan:
     and may refuse it with a ``ProviderError``; it runs once per payload, not
     once per attempt. ``lazy_body`` defers the JSON body to its first use
     (:meth:`PreparedRequest.encode_body`) for a wire that may send something
-    else, such as a WebSocket continuation; a ``body_limit`` needs the body to
-    check it, so it keeps the encoding in the preparation hop. ``digest``
+    else, such as a WebSocket continuation. A ``body_limit`` forces encoding
+    only when a conservative upper bound cannot prove the body fits. ``digest``
     summarizes the finished payload in the same hop for a wire that compares
     each request with what it sent before (:attr:`PreparedRequest.digest`).
     """
@@ -602,8 +632,8 @@ async def estimate_local_request_floor(estimate: Callable[[], int | None]) -> in
 async def prepare_request(plan: RequestPlan) -> PreparedRequest:
     """Build, encode, check and digest one request in a single request-body worker hop.
 
-    A ``plan.lazy_body`` request without a ``body_limit`` is built and checked
-    but not encoded. The build runs in a copy of the caller's context, so a
+    A ``plan.lazy_body`` request defers encoding unless needed to check its
+    size. The build runs in a copy of the caller's context, so a
     scoped Chat input budget decides the same output limit it would on the
     Event Loop. A cancelled caller waits until a started hop settles and sends
     nothing.
@@ -650,7 +680,10 @@ def _render_request(
     payload = context.run(plan.build)
     if revise is not None and not revise(payload):
         return None
-    body = None if plan.lazy_body and plan.body_limit is None else _encode_json_body(payload)
+    defer = plan.lazy_body and (
+        plan.body_limit is None or _json_size_bound(payload) <= plan.body_limit
+    )
+    body = None if defer else _encode_json_body(payload)
     if body is not None and plan.body_limit is not None and len(body) > plan.body_limit:
         raise ProviderRequestTooLargeError(len(body), plan.body_limit)
     headers = context.run(plan.payload_headers, payload) if plan.payload_headers is not None else {}
