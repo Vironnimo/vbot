@@ -126,6 +126,7 @@ class Analysis:
         self._powershell = powershell
         self._commands: list[SimpleCommand] = []
         self._literal_cli_syntax = False
+        self._literal_output_redirects: set[str] = set()
         self._paths: dict[tuple[object, ...], PlannedPathAccess] = {}
         self._mentions: dict[tuple[object, ...], PlannedPathAccess] = {}
         self._unresolved: dict[tuple[str, str, str], UnresolvedElement] = {}
@@ -146,6 +147,7 @@ class Analysis:
             tuple(self._hosts),
             tuple(self._mentions.values()),
             self._literal_cli_syntax,
+            frozenset(self._literal_output_redirects),
         )
 
     # Scripts ----------------------------------------------------------------
@@ -389,6 +391,10 @@ class Analysis:
             else:
                 self._program_command(context, raw)
         for redirect in raw.redirects:
+            if context.depth == 0 and redirect.kind == "write":
+                parts = redirect.target.parts
+                if len(parts) == 1 and parts[0].kind == "text":
+                    self._literal_output_redirects.add(parts[0].value)
             if (
                 redirect.target.parts == (Part("variable", "null"),)
                 and context.shell == "powershell"

@@ -198,6 +198,10 @@ def read_files(
         paths = [(Word.literal(".", source=raw.source), ".")]
     listing = subcommand not in _GIT_CONTENT_READS and "--no-index" not in options
     for word, text in paths:
+        # Git itself treats this exact operand as an empty file, even on Windows.
+        if subcommand == "diff" and "--no-index" in options and text == "/dev/null":
+            consumed.add(id(word))
+            continue
         target = word
         git = listing
         if text is not None and _paths.has_glob(text):
