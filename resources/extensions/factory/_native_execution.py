@@ -11,6 +11,7 @@ from typing import Any, cast
 
 from core.chat import parse_bare_model
 from core.tools import ToolContext
+from core.utils.logging import get_logger
 from core.utils.timestamps import parse_canonical_timestamp, utc_now_timestamp
 
 from ._native_sessions import NativeSessions
@@ -19,6 +20,7 @@ from .store import FactoryError
 type Json = dict[str, Any]
 
 
+_LOGGER = get_logger("extensions.factory")
 _TERMINAL = frozenset({"closed", "failed", "cancelled"})
 
 
@@ -265,6 +267,7 @@ class NativeFactoryExecution:
             posts = await self.store.recent_posts(execution["scope_id"], limit=1)
             runtime["failed_sequence"] = posts[-1]["sequence"] if posts else 0
         saved = await self.store.change_execution(execution["id"], {"runtime": runtime})
+        _LOGGER.warning("Factory Session blocked (execution=%s reason=%s)", saved["id"], reason)
         await self.service.native_settled(saved, "error")
         await self.sessions.drain(saved, final_state="failed")
         await self.publish_scope(saved)

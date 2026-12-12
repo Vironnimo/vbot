@@ -8,6 +8,7 @@ from core.agents import AgentError
 from core.chat import parse_bare_model
 from core.runs import RunNotFoundError
 from core.settings import ALLOWED_THINKING_EFFORTS
+from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
 
 from ._assignment_decisions import respond
@@ -20,6 +21,7 @@ from .store import FactoryError
 if TYPE_CHECKING:
     from .extension import FactoryExtension
 
+_LOGGER = get_logger("extensions.factory")
 _ID = {"assignment_id": S}
 OPERATION_SCHEMAS = {
     "assignment.create": schema(
@@ -117,6 +119,7 @@ class AssignmentManagement:
         run_id = reference.get("run_id")
         query: Json = {"limit": 50}
         candidate: Json | None = None
+        reason = "input_missing"
         if run_id and reference.get("generation_id"):
             while True:
                 try:
@@ -124,15 +127,18 @@ class AssignmentManagement:
                         reference["group_id"], reference["participant_id"], query
                     )
                 except RunNotFoundError:
+                    reason = "session_unavailable"
                     break
                 if snapshot.generation_id != reference["generation_id"]:
                     if historical:
+                        reason = "generation_changed"
                         break
                     raise FactoryError("stale_execution", "Reopen the original Leader Session.")
                 page = snapshot.page
                 if not (
                     len(page.record_sequences) == len(page.messages) == len(page.record_run_ids)
                 ):
+                    reason = "inconsistent_page"
                     break
                 rows = list(
                     zip(page.record_sequences, page.record_run_ids, page.messages, strict=True)
@@ -163,6 +169,10 @@ class AssignmentManagement:
                 if not page.before_cursor:
                     break
                 query["before"] = page.before_cursor
+        if historical:
+            _LOGGER.warning(
+                "Factory assignment source unavailable (run=%s reason=%s)", run_id, reason
+            )
         return {
             **reference,
             "text": "",
