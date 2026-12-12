@@ -370,6 +370,7 @@ python scripts/test-env.py start
 `scripts/test-env.py start` resolves the server target before building the frontend, starts or reuses the Settings-declared fake Provider (`scripts/fake-provider.mjs`, needs Node.js), then starts vBot. If the server fails to start, only a newly launched Provider is stopped. Use `python cli/main.py server start` only when intentionally testing vBot without the fake endpoint.
 
 The fake Provider records its PID and creation time under the Worktree data directory. New launches also pass the PID file path to Node and return the PID from `/health`. Older launches are recognized by PID, creation time and the exact Node script invocation.
+An inaccessible process cannot prove ownership. It is never signalled. An occupied port still blocks startup, and a responding fake Provider without a verified owner blocks cleanup.
 
 Start a bare worktree server as `python -m server.main`, never `python server/main.py`: the script form imports `core` through the main repo's editable install, and new RPC methods come back `method_not_found`.
 

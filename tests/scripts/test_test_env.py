@@ -98,6 +98,8 @@ def test_start_rolls_back_only_the_provider_it_launched(
         pytest.param(1234.5, ["node", "{entry}"], True, True, id="legacy-owned-process"),
         pytest.param(1234.5, ["node", "{entry}", "{pid}"], False, True, id="removed-settings"),
         pytest.param(9999.0, ["node", "{entry}"], True, False, id="reused-pid"),
+        pytest.param(1234.5, None, True, False, id="protected-process"),
+        pytest.param(1234.5, None, False, True, id="stale-protected-pid"),
         pytest.param(float("nan"), ["node", "{entry}"], True, False, id="invalid-time"),
         pytest.param(
             1234.5, ["node", "{entry}", "other.pid"], True, False, id="another-data-directory"
@@ -109,7 +111,7 @@ def test_stop_terminates_only_the_fake_provider_process_it_started(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     create_time: float,
-    command: list[str],
+    command: list[str] | None,
     configured: bool,
     stopped: bool,
 ) -> None:
@@ -124,16 +126,20 @@ def test_stop_terminates_only_the_fake_provider_process_it_started(
         json.dumps({"pid": 4321, "create_time": create_time}), encoding="utf-8"
     )
     terminated: list[int] = []
-    arguments = [
-        arg.format(entry=TEST_ENV.FAKE_PROVIDER_ENTRY, pid=provider.pid_path) for arg in command
-    ]
+
+    def arguments() -> list[str]:
+        if command is None:
+            raise TEST_ENV.psutil.AccessDenied(4321)
+        return [
+            arg.format(entry=TEST_ENV.FAKE_PROVIDER_ENTRY, pid=provider.pid_path) for arg in command
+        ]
 
     def wait(*, timeout: float) -> None:
         return None
 
     process: Any = SimpleNamespace(
         create_time=lambda: 1234.5,
-        cmdline=lambda: arguments,
+        cmdline=arguments,
         terminate=lambda: terminated.append(4321),
         wait=wait,
     )
@@ -145,7 +151,7 @@ def test_stop_terminates_only_the_fake_provider_process_it_started(
     monkeypatch.setattr(TEST_ENV, "is_port_bound", lambda _port: True)
 
     assert TEST_ENV.stop_fake_provider(SimpleNamespace(data_dir=tmp_path)) is stopped
-    assert terminated == ([4321] if stopped else [])
+    assert terminated == ([4321] if stopped and command is not None else [])
     assert provider.pid_path.exists() is not stopped
 
 
