@@ -1085,18 +1085,16 @@ async def test_stream_fallback_only_remembers_unconditional_refusals(detail, str
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("path", "carrier", "exact", "provider_cap"),
+    ("path", "carrier", "exact", "capped"),
     [
-        (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), False, None),
-        (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), True, None),
-        (paths.PLATFORM, ("input", 0, "content", 0, "image_url"), True, None),
-        (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), True, 5600),
+        (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), False, False),
+        (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), True, False),
+        (paths.PLATFORM, ("input", 0, "content", 0, "image_url"), True, False),
+        (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), True, True),
     ],
     ids=["ordinary", "exact-chat", "exact-responses", "exact-provider-cap"],
 )
-async def test_webp_rejection_keeps_the_image_policy(
-    monkeypatch, path, carrier, exact, provider_cap
-):
+async def test_webp_rejection_keeps_the_image_policy(monkeypatch, path, carrier, exact, capped):
     import base64
     import io
     import random
@@ -1112,7 +1110,10 @@ async def test_webp_rejection_keeps_the_image_policy(
         image = image.point(lambda value: value // 32 * 32)
     source = io.BytesIO()
     image.save(source, format="WEBP", quality=85, lossless=exact)
-    limit = 5500 if exact else 8000
+    # PNG compression varies by platform. Place both limits at the smaller
+    # WebP size so the exact conversion crosses them on every build.
+    limit = len(source.getvalue()) if exact else 8000
+    provider_cap = limit if capped else None
     assert len(source.getvalue()) <= limit
     monkeypatch.setattr(images, "_CHAT_MAX_BYTES", limit)
     data = images.encode_image_data(source.getvalue(), exact, provider_cap)
