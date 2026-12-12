@@ -212,16 +212,10 @@ describe('extension page client', () => {
     scroller.append(slot);
     Object.defineProperty(scroller, 'clientHeight', { value: 100 });
     vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue({ top: 30 });
-    vi.spyOn(slot, 'getBoundingClientRect').mockReturnValue({
-      x: 10,
-      left: 10,
-      right: 210,
-      width: 200,
-      y: -10,
-      top: -10,
-      bottom: 200,
-      height: 210,
-    });
+    // Fractional origins and sizes must still end at x=210 and y=200.
+    vi.spyOn(slot, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(9.5, -10.5, 200.5, 210.5),
+    );
     const viewport = document.documentElement;
     const width = vi.spyOn(viewport, 'clientWidth', 'get').mockReturnValue(400);
     const height = vi

@@ -43,18 +43,23 @@ function slotBounds(element, header) {
     if (box.bottom - top <= bottom - box.top) top = box.bottom;
     else bottom = box.top;
   }
+  // Snap edges together. Rounding the origin and size independently can
+  // paint over the frame's border when both include half a pixel.
+  const x = Math.round(rect.left);
+  const y = Math.round(rect.top);
+  const endX = Math.round(rect.right);
+  const endY = Math.round(rect.bottom);
+  left = Math.round(left);
+  top = Math.round(top);
+  right = Math.round(right);
+  bottom = Math.round(bottom);
   if (left >= right || top >= bottom) return null;
   return {
-    x: Math.round(rect.x),
-    y: Math.round(rect.y),
-    width: Math.round(rect.width),
-    height: Math.round(rect.height),
-    clip: [
-      top - rect.top,
-      rect.right - right,
-      rect.bottom - bottom,
-      left - rect.left,
-    ].map((inset) => Math.max(0, Math.round(inset))),
+    x,
+    y,
+    width: endX - x,
+    height: endY - y,
+    clip: [top - y, endX - right, endY - bottom, left - x],
   };
 }
 
