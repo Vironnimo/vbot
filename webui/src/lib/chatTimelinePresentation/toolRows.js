@@ -429,7 +429,9 @@ function humanReadableToolLabel(toolName, argumentsValue) {
     return [
       trimmedString(args.action),
       trimmedString(args.channel_id),
-      trimmedString(args.chat_id),
+      Number.isSafeInteger(args.chat_id)
+        ? String(args.chat_id)
+        : trimmedString(args.chat_id),
       detail,
     ]
       .filter(Boolean)
