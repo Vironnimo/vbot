@@ -14,9 +14,62 @@
   import Modal from '../ui/Modal.svelte';
   import TextArea from '../ui/TextArea.svelte';
   import TextField from '../ui/TextField.svelte';
+  import { formatSkillTime } from './skillRecords.js';
   import './skills.css';
 
   let { actions } = $props();
+
+  function revertConfirmation(target) {
+    const together = t('skills.revert.togetherAction');
+    if (target.group === 'reflection')
+      return {
+        title: t('skills.activity.reflectionTitle', {
+          name: target.name,
+          time: formatSkillTime(target.at),
+        }),
+        body: t('skills.activity.reflectionBody'),
+        confirmLabel: together,
+      };
+    if (target.group === 'librarian')
+      return {
+        title: t('skills.revert.passTitle', {
+          name: target.name,
+          time: formatSkillTime(target.startedAt),
+        }),
+        body: t('skills.revert.pass'),
+        confirmLabel: together,
+      };
+    const revisions = target.revisions.join(', ');
+    const confirmLabel =
+      target.later === null ? t('skills.revert.action') : together;
+    if (target.pending)
+      return {
+        title: t('skills.revert.pendingTitle', { revisions }),
+        body: t('skills.revert.pending'),
+        confirmLabel,
+      };
+    if (target.later !== null)
+      return {
+        title: t('skills.revert.togetherTitle', { revisions }),
+        body: t('skills.revert.together', {
+          later: target.later,
+          name: target.name,
+        }),
+        confirmLabel,
+      };
+    return {
+      title: t('skills.revert.title', {
+        revision: target.revisions[0],
+        name: target.name,
+      }),
+      body: target.created
+        ? t('skills.activity.revertCreation')
+        : target.merged
+          ? t('skills.activity.revertMerge')
+          : t('skills.revert.confirm'),
+      confirmLabel,
+    };
+  }
 </script>
 
 {#if actions.showCreateModal}
@@ -167,34 +220,7 @@
 
 {#if actions.revertTarget}
   <ConfirmDialog
-    title={actions.revertTarget.pending
-      ? t('skills.revert.pendingTitle', {
-          revisions: actions.revertTarget.revisions.join(', '),
-        })
-      : actions.revertTarget.later !== null
-        ? t('skills.revert.togetherTitle', {
-            revisions: actions.revertTarget.revisions.join(', '),
-          })
-        : actions.revertTarget.pass
-          ? t('skills.revert.passTitle')
-          : t('skills.revert.title', {
-              revision: actions.revertTarget.revisions[0],
-              name: actions.revertTarget.name,
-            })}
-    body={actions.revertTarget.pending
-      ? t('skills.revert.pending')
-      : actions.revertTarget.later !== null
-        ? t('skills.revert.together', {
-            later: actions.revertTarget.later,
-            name: actions.revertTarget.name,
-          })
-        : actions.revertTarget.pass
-          ? t('skills.revert.pass')
-          : t('skills.revert.confirm')}
-    confirmLabel={actions.revertTarget.later === null &&
-    !actions.revertTarget.pass
-      ? t('skills.revert.action')
-      : t('skills.revert.togetherAction')}
+    {...revertConfirmation(actions.revertTarget)}
     danger={false}
     onConfirm={actions.confirmRevert}
     onCancel={actions.cancelRevert}

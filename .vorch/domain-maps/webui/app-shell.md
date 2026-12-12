@@ -114,7 +114,7 @@ Places per view (details with each view's map):
 | Agents | `[agentId]`; `['~defaults']` or `['~defaults', section]` (section is a scroll target); `['~system-prompt', ...]` (the rest is System Prompt's place) | the shared selected Agent |
 | Projects | `[projectId]` or `[projectId, 'team', agentId]` for a Team member's configuration | the shared managed Project |
 | Terminals | `[groupId]` | the default group |
-| Skills | `[collection]`, `[collection, skillId]`, `['directories']` | `['all']` |
+| Skills | `[collection]`, `[collection, skillId]`, `['directories']` | `['overview']` |
 | Settings | `[pageId]`, `[pageId, sectionId]` (a bare page or section id is corrected), `['archive', entryId]` (an Archive entry), `['debug', traceId]` (a trace) | `['general']` |
 | System Prompt (inside Agents) | `[tab, 'agent:<id>']`, `[tab, 'default', 'agent:<previewAgentId>']` | the default scope previewed with the first Agent |
 | Automations (Cron) | `[jobId]` for Runs, `[jobId, 'settings']` or `['new']`. Older category-prefixed links also resolve. | Overview. Choosing Automations in the Main menu opens Overview. Back/Forward restores the addressed place. |

@@ -22,6 +22,9 @@ export function withSkillUsage(inventory, usage) {
       ...entry,
       uses: row.uses,
       last_used_at: row.last_used_at,
+      uses_30d: row.uses_30d,
+      created_30d: row.created_30d,
+      reused: row.reused,
     };
   });
 }

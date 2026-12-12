@@ -22,6 +22,7 @@
   import SkillDirectoryEditor from './SkillDirectoryEditor.svelte';
   import SkillInstallDialog from './SkillInstallDialog.svelte';
   import SkillLibraryList from './SkillLibraryList.svelte';
+  import SkillOverview from './SkillOverview.svelte';
   import SkillPage from './SkillPage.svelte';
   import SkillSelectionPanel from './SkillSelectionPanel.svelte';
   import { createSkillActions } from './actions.svelte.js';
@@ -41,6 +42,7 @@
     ARCHIVED_COLLECTION,
     filterSkills,
     LIBRARY_SCOPES,
+    OVERVIEW,
     SKILL_PAGE_SIZE,
     skillCollectionText,
     skillCollections,
@@ -90,8 +92,9 @@
   let usage = $state(remembered?.usage ?? null);
   let usageError = $state(false);
 
-  let scope = $state('all');
-  let returnScope = 'all';
+  let scope = $state(OVERVIEW);
+  let returnScope = OVERVIEW;
+  let overviewVersion = $state(0);
   let statusFilter = $state('all');
   let searchQuery = $state('');
   let page = $state(0);
@@ -121,6 +124,7 @@
   let pendingInstallSelection = null;
   // The collection page's scroll offset when a package page replaced it.
   let returnScrollTop = null;
+  let overviewOpener = null;
   // The package opened last from the library, marked when returning.
   let lastOpenedId = $state(null);
   // The open row context menu (components/ui/ContextMenu.svelte), or null.
@@ -150,6 +154,7 @@
   let collection = $derived(collections.find((item) => item.key === scope));
   let collectionText = $derived(skillCollectionText(collection));
   let isLibrary = $derived(LIBRARY_SCOPES.includes(scope));
+  let isOverview = $derived(scope === OVERVIEW);
   let isArchive = $derived(scope === ARCHIVED_COLLECTION);
   let scopeAgent = $derived(
     collection?.section === 'agents'
@@ -232,6 +237,7 @@
   }
 
   function changeScope(next) {
+    overviewOpener = null;
     scope = next;
     page = 0;
     lastOpenedId = null;
@@ -252,7 +258,7 @@
 
   async function applyPlace(collectionKey, skillId, ready) {
     if (!collectionKey) {
-      navigation.replace(['all']);
+      navigation.replace([OVERVIEW]);
       return;
     }
     if (collectionKey !== scope) {
@@ -261,7 +267,7 @@
         ready &&
         !collections.some((item) => item.key === collectionKey)
       ) {
-        navigation.replace(['all']);
+        navigation.replace([OVERVIEW]);
         return;
       }
       const leavingDirectories = scope === 'directories';
@@ -292,6 +298,18 @@
   // collection page.
   function showSkill(entry) {
     navigation.navigate([scope, entry.id]);
+  }
+
+  function openFromOverview(entry, tab) {
+    overviewOpener = document.activeElement;
+    if (tab === 'history') openHistory(entry);
+    else showSkill(entry);
+  }
+
+  function openCollection(next) {
+    changeSearch('');
+    changeStatus('all');
+    selectCollection(next);
   }
 
   function leaveSkill() {
@@ -328,6 +346,8 @@
 
   // The row that opened `entry` on the collection page, if it is still there.
   function collectionRow(entry) {
+    if (isOverview)
+      return resultsElement?.contains(overviewOpener) ? overviewOpener : null;
     const attribute = isLibrary ? 'skillId' : 'itemKey';
     const value = isLibrary ? entry.id : entry.name;
     return [
@@ -436,8 +456,8 @@
     loadError = '';
     usageError = false;
     usageVersion++;
-    // Usage only annotates a package page, so it reads alongside the
-    // inventory and keeps its previous values until the new ones arrive.
+    // Both Overview and the package page use the same per-package counts.
+    // Never block navigation or changes on Statistics.
     void loadUsage(version);
     try {
       const result = await skillInventory();
@@ -449,8 +469,10 @@
       staleShared = result?.stale_shared ?? [];
       policyDiagnostics = result?.policy_diagnostics ?? [];
       loaded = true;
+      overviewVersion = version;
       remember();
-      if (scope !== 'directories' && !collection) navigation.replace(['all']);
+      if (scope !== 'directories' && !collection)
+        navigation.replace([OVERVIEW]);
       const installedEntry =
         pendingInstallSelection &&
         inventory.find(
@@ -484,7 +506,7 @@
     const request = ++usageVersion;
     usageError = false;
     try {
-      const result = await skillUsage();
+      const result = await skillUsage({ includeOverview: true });
       if (disposed || version !== inventoryVersion || request !== usageVersion)
         return;
       if (!Array.isArray(result?.usage))
@@ -526,7 +548,7 @@
     navigation.up([
       collections.some((item) => item.key === returnScope)
         ? returnScope
-        : 'all',
+        : OVERVIEW,
     ]);
   }
 
@@ -657,16 +679,7 @@
   </SecondaryPane>
 
   <div class="skills-main">
-    <div class="skills-mobile-nav">
-      {#if loaded}
-        <SkillCollectionNav
-          variant="dropdown"
-          {collections}
-          {scope}
-          onSelect={selectCollection}
-        />
-      {/if}
-    </div>
+    {#if !isOverview || selected}{@render mobileNav()}{/if}
 
     {#if loadError}
       <Banner variant="error" role="alert"
@@ -714,7 +727,10 @@
     <!-- The collection page stays mounted behind a package page, so its
          filters and list survive the round trip. -->
     <div class="skills-collection-page" hidden={Boolean(selected)}>
-      <header class="view-header skills-header">
+      <header
+        class="view-header skills-header"
+        class:skills-header--overview={isOverview}
+      >
         <div class="view-header__intro">
           <h2
             id="skills-title"
@@ -726,13 +742,16 @@
               ? t('skills.folders.title')
               : collection?.label || t('skills.title')}
           </h2>
-          <p class="view-header__subtitle">
-            {scope === 'directories'
-              ? t('skills.locationsSubtitle')
-              : collectionText.subtitle}
-          </p>
+          {#if !isOverview}<p class="view-header__subtitle">
+              {scope === 'directories'
+                ? t('skills.locationsSubtitle')
+                : collectionText.subtitle}
+            </p>{/if}
         </div>
-        {#if scope === 'directories'}
+        {#if isOverview}
+          {#if !selected}{@render mobileNav()}{/if}
+          {@render addSkills()}
+        {:else if scope === 'directories'}
           <Button variant="secondary" onClick={closeDirectories}
             >← {t('common.back')}</Button
           >
@@ -777,52 +796,70 @@
         {/if}
       </div>
       {#if scope !== 'directories'}
-        <div class="skills-toolbar">
-          <SkillAddMenu
-            bind:this={addMenu}
-            disabled={actions.busy}
-            onInstall={openInstall}
-            onCreate={() => actions.openCreateModal(ownScope())}
-            onFolders={openDirectories}
-          />
-          <div class="skills-search">
-            <svg
-              viewBox="0 0 16 16"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="currentColor"
-              aria-hidden="true"
-              ><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg
-            >
-            <TextField
-              type="search"
-              value={searchQuery}
-              onInput={changeSearch}
-              placeholder={isLibrary || isArchive
-                ? t('skills.searchLibrary')
-                : t('skills.panel.filterPlaceholder')}
-              ariaLabel={isLibrary || isArchive
-                ? t('skills.searchLibrary')
-                : t('skills.panel.filter')}
-            />
+        {#if !isOverview}
+          <div class="skills-toolbar">
+            {@render addSkills()}
+            <div class="skills-search">
+              <svg
+                viewBox="0 0 16 16"
+                width="16"
+                height="16"
+                fill="none"
+                stroke="currentColor"
+                aria-hidden="true"
+                ><circle cx="7" cy="7" r="4.5" /><path
+                  d="m10.5 10.5 3 3"
+                /></svg
+              >
+              <TextField
+                type="search"
+                value={searchQuery}
+                onInput={changeSearch}
+                placeholder={isLibrary || isArchive
+                  ? t('skills.searchLibrary')
+                  : t('skills.panel.filterPlaceholder')}
+                ariaLabel={isLibrary || isArchive
+                  ? t('skills.searchLibrary')
+                  : t('skills.panel.filter')}
+              />
+            </div>
+            {#if isLibrary}
+              <Dropdown
+                value={statusFilter}
+                options={statusOptions}
+                ariaLabel={t('skills.filter.label')}
+                onValueChange={changeStatus}
+              />
+            {/if}
           </div>
-          {#if isLibrary}
-            <Dropdown
-              value={statusFilter}
-              options={statusOptions}
-              ariaLabel={t('skills.filter.label')}
-              onValueChange={changeStatus}
-            />
-          {/if}
-        </div>
+        {/if}
         <section
           class="skills-results"
           aria-label={t('skills.results')}
           aria-busy={actions.busy}
           bind:this={resultsElement}
         >
-          {#if isLibrary}
+          {#if isOverview}
+            {#if loaded}
+              <SkillOverview
+                inventory={inventoryWithUsage}
+                schedule={settings?.librarian}
+                {archived}
+                {agents}
+                {projects}
+                {actions}
+                {onOpenSession}
+                refreshToken={overviewVersion}
+                usagePending={usage === null && !usageError}
+                {usageError}
+                onOpenSkill={openFromOverview}
+                onOpenArchive={openArchived}
+                onOpenCollection={openCollection}
+              />
+            {:else if loading}
+              <p>{t('skills.loading')}</p>
+            {/if}
+          {:else if isLibrary}
             <SkillLibraryList
               bind:this={list}
               entries={visibleSkills}
@@ -929,3 +966,26 @@
 
 <SkillDialogs {actions} />
 <ContextMenu {menu} onClose={() => (menu = null)} />
+
+{#snippet addSkills()}
+  <SkillAddMenu
+    bind:this={addMenu}
+    disabled={actions.busy}
+    onInstall={openInstall}
+    onCreate={() => actions.openCreateModal(ownScope())}
+    onFolders={openDirectories}
+  />
+{/snippet}
+
+{#snippet mobileNav()}
+  <div class="skills-mobile-nav">
+    {#if loaded}
+      <SkillCollectionNav
+        variant="dropdown"
+        {collections}
+        {scope}
+        onSelect={selectCollection}
+      />
+    {/if}
+  </div>
+{/snippet}

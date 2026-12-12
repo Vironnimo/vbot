@@ -524,6 +524,11 @@ describe('RPC wrappers', () => {
       { agent_id: 'coder', run_id: 'run-review' },
     ],
     [
+      'learning.undo_skills',
+      (o) => api.undoLearningSkills('coder', 'run-review', 'revision-set', o),
+      { agent_id: 'coder', run_id: 'run-review', expected: 'revision-set' },
+    ],
+    [
       'agent.rename',
       (o) => api.renameAgent('coder', 'researcher', o),
       { id: 'coder', new_id: 'researcher' },
@@ -1010,6 +1015,12 @@ describe('RPC wrappers', () => {
     ['skill.inventory', (o) => api.skillInventory(o), { include_usage: false }],
     ['skill.usage', (o) => api.skillUsage(o), {}],
     [
+      'skill.usage (overview)',
+      (o) => api.skillUsage({ ...o, includeOverview: true }),
+      { include_overview: true },
+    ],
+    ['skill.activity', (o) => api.skillActivity(o), {}],
+    [
       'skill.history',
       (o) => api.skillHistory('global', 'deploy', 50, o),
       { scope: 'global', name: 'deploy', limit: 50 },
@@ -1018,6 +1029,15 @@ describe('RPC wrappers', () => {
       'skill.revert',
       (o) => api.revertSkillRevisions('global', [7, 9], o),
       { scope: 'global', revisions: [7, 9] },
+    ],
+    [
+      'skill.revert (bound private home)',
+      (o) =>
+        api.revertSkillRevisions('agent:main', [7], {
+          ...o,
+          expected_incarnation: 'stamp',
+        }),
+      { scope: 'agent:main', revisions: [7], expected_incarnation: 'stamp' },
     ],
     [
       'librarian.status',
