@@ -33,18 +33,20 @@ from email.utils import formatdate, make_msgid
 from pathlib import Path
 
 message = EmailMessage(policy=policy.SMTP)
-message['From'] = 'sender@example.org'
-message['To'] = 'recipient@example.org'
-message['Cc'] = 'colleague@example.org'
-message['Bcc'] = 'observer@example.org'
-message['Subject'] = 'Quarterly figures'
-message['Date'] = formatdate(localtime=True)
-message['Message-ID'] = make_msgid(domain='example.org')
-message.set_content('The quarterly report is attached.')
-message.add_alternative('<p>The <strong>quarterly report</strong> is attached.</p>', subtype='html')
-attachment = Path('quarterly.pdf')
-message.add_attachment(attachment.read_bytes(), maintype='application', subtype='pdf', filename=attachment.name)
-Path('quarterly.eml').write_bytes(message.as_bytes())
+message["From"] = "sender@example.org"
+message["To"] = "recipient@example.org"
+message["Cc"] = "colleague@example.org"
+message["Bcc"] = "observer@example.org"
+message["Subject"] = "Quarterly figures"
+message["Date"] = formatdate(localtime=True)
+message["Message-ID"] = make_msgid(domain="example.org")
+message.set_content("The quarterly report is attached.")
+message.add_alternative("<p>The <strong>quarterly report</strong> is attached.</p>", subtype="html")
+attachment = Path("quarterly.pdf")
+message.add_attachment(
+    attachment.read_bytes(), maintype="application", subtype="pdf", filename=attachment.name
+)
+Path("quarterly.eml").write_bytes(message.as_bytes())
 ```
 
 For a rich reply, use `message reply` without send or save to generate its addressing and thread headers. Preserve `In-Reply-To` and `References` in the outgoing MIME and give the reply its own Message-ID. For a rich forward use `message forward` to prepare the headers and attachments before changing the body.
