@@ -113,6 +113,7 @@ BUNDLED_SKILLS = [
     "external-history",
     "fact-check",
     "free-models",
+    "himalaya",
     "home-assistant",
     "pdf",
     "playwright-cli",

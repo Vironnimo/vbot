@@ -271,21 +271,21 @@ def test_credential_reload_updates_existing_skill_registries(
     ):
         _requirement_skill(home, name, key, "Requires a credential.")
     runtime.reload_skills()
-    scopes = [
-        (None, None),
-        (None, "main"),
-        (project.project_id, None),
-        (project.project_id, "main"),
-    ]
-    registries = [runtime.skills_for(*scope) for scope in scopes]
+    scopes = {
+        (None, None): ("global-env",),
+        (None, "main"): ("global-env", "private-env"),
+        (project.project_id, None): ("global-env", "project-env"),
+        (project.project_id, "main"): ("global-env", "private-env", "project-env"),
+    }
+    held = {scope: runtime.skills_for(*scope) for scope in scopes}
 
     def assert_availability(expected: str) -> None:
-        for scope, registry in zip(scopes, registries, strict=True):
-            # Credential reloads update the cached registries in place.
-            assert runtime.skills_for(*scope) is registry
-            for skill in registry.list_all():
-                if skill.name.endswith("-env"):
-                    assert registry.availability_for(skill.name, ["*"]).state == expected
+        for scope, names in scopes.items():
+            # A fresh mailbox visibility view can wrap the same catalog. Both
+            # an active Run and a new lookup must see the current credentials.
+            for registry in (held[scope], runtime.skills_for(*scope)):
+                for name in names:
+                    assert registry.availability_for(name, ["*"]).state == expected
 
     assert_availability("unavailable")
     runtime.storage.set_data_dir_credential(key, "test-value")
