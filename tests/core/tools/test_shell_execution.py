@@ -13,26 +13,30 @@ from pathlib import Path
 
 import pytest
 
+from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
 from core.sessions import SessionAddress
 from core.storage.temp_files import TemporaryFileManager
 from core.tools import _shell_definition as shell_definition
 from core.tools import _shell_launch
 from core.tools import shell as shell_module
-from core.tools._command_launch import PipeLauncher
+from core.tools._command_launch import PipeLauncher, launch_pipe_process
 from core.tools._interpreter_host import InterpreterHost
 from core.tools._powershell import (
     PowerShellCulture,
+    PowerShellRequest,
     powershell_bootstrap,
     powershell_culture,
 )
 from core.tools.command_manager import CommandManager
+from core.tools.process_tree import track_process_tree
 from core.tools.scratch_areas import ScratchAreas
 from core.tools.shell import (
     SHELL_TOOL_DESCRIPTION,
     SHELL_TOOL_NAME,
     SHELL_TOOL_PARAMETERS,
     register_shell_tool,
+    ssh_shell_start,
 )
 from core.tools.shell_environment import CommandEnvironment, terminal_environment
 from core.tools.tools import JsonObject, ToolContext, ToolRegistry
@@ -253,6 +257,89 @@ async def test_a_shell_without_system_ripgrep_searches_ignored_and_hidden_files(
         "source/generated/result.txt",
         *["source/main.py"] * 3,
     ]
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32" or shutil.which("powershell.exe") is None,
+    reason="Windows PowerShell 5.1",
+)
+@pytest.mark.asyncio
+async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
+    tmp_path: Path,
+) -> None:
+    native = shutil.which("powershell.exe")
+    assert native is not None
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    canary = remote / "canary"
+    canary.write_text("preserved", encoding="utf-8")
+    # Exercise the remote side of an actual OpenSSH command without an SSH service.
+    # Select the inbox shell and its modules even when pytest runs from PowerShell 7.
+    target = SshDirectory("devbox", remote.as_posix(), "windows")
+    start = ssh_shell_start(
+        target,
+        "Write-Output ('command-shell-' + $PSVersionTable.PSVersion.Major); "
+        "Get-ChildItem | ForEach-Object { $_.Name }; "
+        "try { Move-Item -LiteralPath (Get-Location).Path -Destination ../moved } "
+        "catch { $_.FullyQualifiedErrorId }; "
+        "[int]'invalid-number'; "
+        "function Invoke-Native { cmd.exe /c exit 13 }; Invoke-Native",
+    )
+    assert isinstance(start.request, PowerShellRequest)
+    # The Windows SSH server's default command interpreter can be cmd.exe.
+    assert len(start.argv[-1]) < 8191
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join(
+            (str(Path(native).parent), str(Path(os.environ["SYSTEMROOT"]) / "System32"))
+        ),
+        "PSModulePath": str(Path(native).parent / "Modules"),
+        # Keep the native shell's caches and compiler files private to this launch.
+        "APPDATA": str(tmp_path),
+        "LOCALAPPDATA": str(tmp_path),
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
+    }
+    assert start.request.ssh_prefix
+    ready = start.request.ssh_prefix + b"R\r\n"
+    output = bytearray()
+
+    async def collect_output() -> None:
+        while chunk := await process.read():
+            output.extend(chunk)
+
+    process = await launch_pipe_process(
+        [native, *start.argv[-1].split()[1:]],
+        tmp_path,
+        env,
+        track_process_tree,
+        request_pipe=True,
+    )
+    try:
+        process.send(start.request.data)  # Keep the raw SSH frames in the output.
+        # Windows PowerShell compiles the guards before accepting the command.
+        # Synchronize on that frame even when it shares a read with the answer.
+        async with asyncio.timeout(20):
+            while len(output) < len(ready):
+                chunk = await process.read()
+                assert chunk, bytes(output)
+                output.extend(chunk)
+        assert output.startswith(ready), bytes(output)
+        # Drain while waiting for the real exit signal. The suite deadline
+        # bounds the whole test, including startup and pipe cleanup.
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(collect_output())
+            exit_code = await process.wait()
+            # An incidental descendant can hold stdout open until its Job closes.
+            process.tree.close()
+    finally:
+        process.kill()
+    assert output.count(b"\x1e" + start.request.ssh_prefix + b"E\r\n") == 1
+    assert exit_code == 13, output
+    assert b"command-shell-5" in output
+    assert b"invalid-number" in output
+    assert b"canary" in output and b"VBotProtectedFolder" in output
+    assert canary.read_text(encoding="utf-8") == "preserved"
 
 
 @pytest.mark.skipif(

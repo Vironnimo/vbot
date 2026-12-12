@@ -305,7 +305,10 @@ def remote_powershell_command(
     # streams out of Windows PowerShell's native pipeline transcoding.
     select = (
         language_check
-        + "$__vbotPwsh = Get-Command pwsh.exe -CommandType Application -TotalCount 1 "
+        # A miss otherwise scans every installed module even with CommandType
+        # Application. Only the selector gets this setting, never the command.
+        + "$PSModuleAutoLoadingPreference = 'None'; "
+        "$__vbotPwsh = Get-Command pwsh.exe -CommandType Application -TotalCount 1 "
         "-ErrorAction SilentlyContinue\n"
         "$__vbotExe = if ($__vbotPwsh) { $__vbotPwsh.Source } else { "
         "[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName }\n"
