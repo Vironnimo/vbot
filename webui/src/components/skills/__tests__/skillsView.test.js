@@ -203,6 +203,7 @@ const snapshot = () => ({
 });
 function defaultRpc(method, params) {
   if (method === 'skill.inventory') return snapshot();
+  if (method === 'skill.activity') return { groups: [], passes: [] };
   if (method === 'skill.usage') return { usage };
   if (method === 'skill.inspect')
     return {
@@ -235,8 +236,9 @@ async function render(props = {}) {
   component = mount(SkillsView, {
     target: document.body,
     props: {
-      ...props,
+      navigation: createStandaloneNavigation(['all']),
       settings: {},
+      ...props,
       onToast,
       get skillsRefreshToken() {
         return refreshState.get('token');
@@ -258,6 +260,113 @@ async function addMenuItem(label) {
 }
 
 describe('Skills manager', () => {
+  it('starts on Overview, ranks by distinct recent sessions and opens the exact package', async () => {
+    inventory[1].created_by = 'reflection';
+    inventory[2].created_by = 'agent';
+    inventory[2].name = 'deploy';
+    usage = inventory.map(({ id }, index) => ({
+      id,
+      uses: index === 0 ? 50 : 2,
+      uses_30d: [0, 1, 2, 0][index],
+      created_30d: index === 1,
+      reused: [null, true, false, null][index],
+    }));
+    const navigation = createStandaloneNavigation();
+    await render({ navigation });
+    expect(navigation.place).toEqual(['overview']);
+    expect(calls('skill.usage')).toEqual([{ include_overview: true }]);
+    expect(texts('.skills-overview__stats dd')).toEqual(['4', '2', '1', '0']);
+    expect(texts('.skills-overview__skill strong')).toEqual([
+      '2 sessions',
+      '1 session',
+    ]);
+    expect(texts('.skills-overview__learning strong')).toEqual(['1 of 2']);
+    expect(document.querySelector('.skills-overview__attention')).toBeNull();
+    const top = document.querySelector('.skills-overview__skill');
+    top.focus();
+    click(top);
+    await settle();
+    expect(navigation.place).toEqual(['overview', 'shared']);
+    click(button('Back to Overview'));
+    await settle();
+    expect(document.activeElement).toBe(top);
+    inventory[1].status = 'invalid';
+    notifySkillsChanged();
+    await settle();
+    click(document.querySelector('.skills-overview__attention button'));
+    expect(navigation.place).toEqual(['overview', 'private']);
+    expect(
+      document.querySelectorAll('.skills-overview__attention button'),
+    ).toHaveLength(1);
+  });
+
+  it('shows cross-Agent pass results, opens the right Session and undoes only the selected pass', async () => {
+    const onOpenSession = vi.fn();
+    const started_at = '2026-10-01T08:00:00.000000Z';
+    const pass = {
+      agent_id: 'main',
+      started_at,
+      finished_at: started_at,
+      changed: 1,
+      outcome: 'failed',
+      session_id: 'report',
+    };
+    let undone = false;
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'librarian.overview')
+        return {
+          settings: { enabled: true, interval_days: 7 },
+          running: 'reviewer',
+          running_session_id: 'current',
+          passes: [pass],
+        };
+      if (method === 'skill.activity')
+        return { groups: [], passes: [{ ...pass, undone, can_undo: !undone }] };
+      if (method === 'librarian.undo') undone = true;
+      return defaultRpc(method, params);
+    });
+    const settings = new SvelteMap();
+    await render({
+      navigation: createStandaloneNavigation(),
+      onOpenSession,
+      settings: {
+        get librarian() {
+          return settings.get('librarian');
+        },
+      },
+    });
+    const section = document.querySelector('.skills-overview__librarian');
+    flushSync(() => settings.set('librarian', { enabled: false }));
+    expect(section.textContent).toContain(t('skills.overview.scheduleOff'));
+    expect(
+      document.querySelector('.skills-overview__attention').textContent,
+    ).toContain('Main');
+    const sessions = section.querySelectorAll(
+      '.skills-overview__pass .btn-tertiary',
+    );
+    click(sessions[0]);
+    click(sessions[1]);
+    expect(onOpenSession.mock.calls).toEqual([
+      ['librarian', 'current'],
+      ['librarian', 'report'],
+    ]);
+    click(sessions[2]);
+    await settle();
+    expect(calls('librarian.undo')).toHaveLength(0);
+    click(
+      button(
+        t('skills.revert.togetherAction'),
+        document.querySelector('[role="dialog"]'),
+      ),
+    );
+    await settle();
+    expect(calls('librarian.undo')).toEqual([{ agent_id: 'main', started_at }]);
+    expect(section.textContent).toContain(t('skills.overview.undone'));
+    expect(
+      section.querySelectorAll('.skills-overview__pass .btn-tertiary'),
+    ).toHaveLength(2);
+  });
+
   it.each([false, true])(
     'opens the installed package even if an event supersedes its refresh (%s)',
     async (superseded) => {
@@ -438,9 +547,10 @@ describe('Skills manager', () => {
     expect(
       [...document.querySelectorAll('.skills-collection')].map((el) => [
         el.querySelector('.skills-collection-name').textContent,
-        el.querySelector('.skills-count').textContent,
+        el.querySelector('.skills-count')?.textContent,
       ]),
     ).toEqual([
+      ['Overview', undefined],
       ['All skills', '4'],
       ['Global', '1'],
       ['Bundled', '1'],
@@ -469,9 +579,12 @@ describe('Skills manager', () => {
     expect(
       options.map((el) => [
         el.querySelector('.dropdown-primitive__option-label').textContent,
-        el.querySelector('.dropdown-primitive__option-meta').textContent.trim(),
+        el
+          .querySelector('.dropdown-primitive__option-meta')
+          ?.textContent.trim(),
       ]),
     ).toEqual([
+      ['Overview', undefined],
       ['All skills', '4'],
       ['Global', '1'],
       ['Bundled', '1'],
@@ -481,12 +594,12 @@ describe('Skills manager', () => {
       ['Reviewer', '1'],
       ['Repo', '0'],
     ]);
-    click(options[1]);
+    click(options[2]);
     expect(rows().map((row) => row.dataset.skillId)).toEqual(['disabled']);
 
     // A collection's card says what its count counts.
     key(document.body, 'Tab');
-    [...document.querySelectorAll('.skills-collection')][5].focus();
+    [...document.querySelectorAll('.skills-collection')][6].focus();
     const card = document.getElementById('app-tooltip');
     expect(card.querySelector('.app-tooltip__title').textContent).toBe('Main');
     expect(card.querySelector('.app-tooltip__text').textContent).toBe(
@@ -1800,7 +1913,12 @@ describe('Skills manager', () => {
         props: {
           component: SkillsView,
           memory,
-          componentProps: { settings: {}, onToast, skillsRefreshToken: 0 },
+          componentProps: {
+            navigation: createStandaloneNavigation(['all']),
+            settings: {},
+            onToast,
+            skillsRefreshToken: 0,
+          },
         },
       });
       flushSync();

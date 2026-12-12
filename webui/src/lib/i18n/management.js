@@ -401,9 +401,10 @@ export default Object.freeze({
   'skills.revert.togetherTitle': 'Revert revisions {revisions} together?',
   'skills.revert.together':
     'Revision {later} later changed the same part of “{name}”, so these revisions can only be reverted together.',
-  'skills.revert.passTitle': 'Revert the last maintenance pass?',
+  'skills.revert.passTitle':
+    'Revert the maintenance pass for “{name}” on {time}?',
   'skills.revert.pass':
-    'This takes back every change from this pass, including changes to shared Skills. If a later edit conflicts, nothing is reverted. Each revert is recorded in its history.',
+    'This reverts the pass’s changes to private and shared Skills together. Shares and Automations moved by a merge stay where they are. If a later edit conflicts, nothing is reverted.',
   'skills.revert.passDone': 'Librarian pass reverted.',
   'skills.revert.pendingTitle': 'Resume reverting revisions {revisions}?',
   'skills.revert.pending':

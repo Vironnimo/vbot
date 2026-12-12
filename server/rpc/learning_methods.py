@@ -67,6 +67,21 @@ async def _learning_changes(state: Any, params: JsonObject) -> JsonObject:
 async def _learning_undo(state: Any, params: JsonObject) -> JsonObject:
     """Take back every change of one Run with the caller's provenance, all or none."""
     _reject_unsupported(params, rpc_request_fields("learning.undo"), "learning.undo")
+    return await _undo(state, params)
+
+
+@_guard_learning_mutation
+async def _learning_undo_skills(state: Any, params: JsonObject) -> JsonObject:
+    """Undo only the Skill revisions in a Reflection group shown in Recent activity."""
+    _reject_unsupported(params, {"agent_id", "run_id", "expected"}, "learning.undo_skills")
+    return await _undo(
+        state, params, expected_reflection_skills=_required_string(params, "expected")
+    )
+
+
+async def _undo(
+    state: Any, params: JsonObject, *, expected_reflection_skills: str | None = None
+) -> JsonObject:
     agent_id = _required_string(params, "agent_id")
     run_id = _required_string(params, "run_id")
     workspace = await _agent_workspace(state, agent_id)
@@ -79,6 +94,7 @@ async def _learning_undo(state: Any, params: JsonObject) -> JsonObject:
                 run_id,
                 workspace=workspace,
                 actor=actor,
+                expected_reflection_skills=expected_reflection_skills,
             )
         )
     except LearningRunActiveError as exc:
@@ -87,8 +103,10 @@ async def _learning_undo(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(RPC_ERROR_LEARNING_UNDO_CONFLICT, str(exc), data=exc.to_dict()) from exc
     except LearningUndoFailedError as exc:
         # It may have written before it failed, so open views refresh.
-        _announce(state, agent_id, memory=True, skills=True, skill_owner_ids=None)
-        publish_resource_changed(state, RESOURCE_KIND_MEMORIES)
+        includes_memory = expected_reflection_skills is None
+        _announce(state, agent_id, memory=includes_memory, skills=True, skill_owner_ids=None)
+        if includes_memory:
+            publish_resource_changed(state, RESOURCE_KIND_MEMORIES)
         raise _map_expected_error(exc) from exc
     except Exception as exc:
         raise _map_expected_error(exc) from exc
@@ -149,4 +167,5 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
     return {
         "learning.changes": _learning_changes,
         "learning.undo": _learning_undo,
+        "learning.undo_skills": _learning_undo_skills,
     }

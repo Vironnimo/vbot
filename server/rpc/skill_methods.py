@@ -27,11 +27,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine, Sequence
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
 from core.agents import AgentNotFoundError
+from core.automation.skill_activity import recent_skill_activity
 from core.projects import ProjectError
 from core.settings import is_valid_agent_id
 from core.skills import (
@@ -41,6 +43,7 @@ from core.skills import (
     SkillRegistry,
     SkillRevertConflictError,
     SkillRevertIncompleteError,
+    SkillRevision,
     SkillWriter,
     SkillWriteResult,
 )
@@ -49,6 +52,11 @@ from core.skills._sources import SkillSource, load_reviewed_source
 from core.skills.policy import SkillPackageRef
 from core.statistics.skills import SkillActivationUse
 from core.utils.logging import get_logger
+from core.utils.timestamps import (
+    format_canonical_timestamp,
+    parse_canonical_timestamp,
+    utc_now_timestamp,
+)
 from core.utils.workers import BoundedWorkerPool, SharedRefresh
 from server.events import RESOURCE_KIND_PROJECTS, RESOURCE_KIND_SKILLS
 from server.extension_services import is_extension_service_call
@@ -403,6 +411,24 @@ async def _skill_set_pinned(state: Any, params: JsonObject) -> JsonObject:
     )
 
 
+async def _skill_activity(state: Any, params: JsonObject) -> JsonObject:
+    """Recent cross-home Skill changes with the operator's undo targets."""
+    _reject_unsupported(params, set(), "skill.activity")
+    runtime = state.runtime
+    try:
+        return await _SKILL_READ_WORKERS.run(
+            recent_skill_activity,
+            agents=runtime.agents,
+            authoring=runtime.skill_authoring,
+            global_root=runtime.global_skills_dir,
+            agent_root=runtime.agent_skills_dir,
+            librarian=runtime.librarian,
+            run_active=runtime.chat_run_manager.is_running,
+        )
+    except (SkillAuthoringError, OSError) as exc:
+        raise RpcError(RPC_ERROR_DOMAIN, str(exc)) from exc
+
+
 async def _skill_history(state: Any, params: JsonObject) -> JsonObject:
     return await _SKILL_READ_WORKERS.run(_read_history, state, params)
 
@@ -453,13 +479,25 @@ async def _skill_revert(state: Any, params: JsonObject) -> JsonObject:
             RPC_ERROR_INVALID_REQUEST,
             "params.revisions must be a non-empty list of positive integers",
         )
-    try:
-        revisions = await _SKILL_READ_WORKERS.run(
-            state.runtime.skill_authoring.revert,
-            _scope_root(state, scope),
-            revision_ids,
-            writer=_writer(),
+    if "expected_incarnation" in params and scope == _GLOBAL_SCOPE:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, "An Agent incarnation requires a private Skill scope."
         )
+    writer = _writer()
+
+    def revert() -> list[SkillRevision]:
+        with agent_profile_guard(
+            state.runtime.agents, scope.removeprefix(_AGENT_SCOPE_PREFIX), params
+        ):
+            revisions: list[SkillRevision] = state.runtime.skill_authoring.revert(
+                _scope_root(state, scope), revision_ids, writer=writer
+            )
+            return revisions
+
+    try:
+        revisions = await _SKILL_READ_WORKERS.run(revert)
+    except AgentNotFoundError as exc:
+        raise RpcError(RPC_ERROR_AGENT_NOT_FOUND, str(exc)) from exc
     except SkillRevertConflictError as exc:
         raise RpcError(
             RPC_ERROR_DOMAIN,
@@ -578,18 +616,21 @@ async def _skill_inventory(state: Any, params: JsonObject) -> JsonObject:
     """
     _reject_unsupported(params, rpc_request_fields("skill.inventory"), "skill.inventory")
     include_usage = _required_bool(params, "include_usage") if "include_usage" in params else True
-    inventory = await _inventory_read(state)
+    inventory = dict(await _inventory_read(state))
+    inventory.pop("_creations", None)
     if not include_usage:
         return inventory
     # The scan is shared by concurrent readers, but usage annotations belong to
     # this response and must not leak into a reader that omitted Statistics.
-    inventory = {**inventory, "skills": [dict(entry) for entry in inventory["skills"]]}
     try:
         usage = await statistics_service(state).skill_package_usage_async()
     except Exception as exc:  # Skill use only annotates the inventory.
         _LOGGER.warning("Skill use is unavailable for the Skill inventory: %s", exc)
     else:
-        _annotate_usage(inventory, usage)
+        rows = await _SKILL_READ_WORKERS.run(_usage_rows, inventory, usage)
+        inventory["skills"] = [
+            {**entry, **row} for entry, row in zip(inventory["skills"], rows, strict=True)
+        ]
     return inventory
 
 
@@ -617,23 +658,23 @@ async def _inventory_read(state: Any) -> JsonObject:
 async def _skill_usage(state: Any, params: JsonObject) -> JsonObject:
     """Return use projected onto the current packages, without exposing Session rows."""
     _reject_unsupported(params, rpc_request_fields("skill.usage"), "skill.usage")
+    overview = _optional_bool(params, "include_overview", default=False)
     inventory = await _inventory_read(state)
-    inventory = {**inventory, "skills": [dict(entry) for entry in inventory["skills"]]}
-    usage = await statistics_service(state).skill_package_usage_async()
-    _annotate_usage(inventory, usage)
-    return {
-        "usage": [
-            {
-                "id": entry["id"],
-                "uses": entry["uses"],
-                "last_used_at": entry["last_used_at"],
-            }
-            for entry in inventory["skills"]
-        ]
-    }
+    creations = inventory.get("_creations", {}) if overview else {}
+    restored_names = frozenset(
+        name
+        for entry in inventory["skills"]
+        if creations.get(entry["id"], {}).get("archived_periods")
+        for name in (entry["name"], entry["package"]["name"])
+    )
+    usage = await statistics_service(state).skill_package_usage_async(restored_names=restored_names)
+    rows = await _SKILL_READ_WORKERS.run(_usage_rows, inventory, usage, overview=overview)
+    return {"usage": rows}
 
 
-def _annotate_usage(inventory: JsonObject, usage: Sequence[SkillActivationUse]) -> None:
+def _usage_rows(
+    inventory: JsonObject, usage: Sequence[SkillActivationUse], *, overview: bool = False
+) -> list[JsonObject]:
     """Count distinct Sessions for the exact package, with conservative legacy use.
 
     Unqualified historical rows retain the former name/ownership projection.
@@ -657,6 +698,10 @@ def _annotate_usage(inventory: JsonObject, usage: Sequence[SkillActivationUse]) 
             by_name.setdefault(use.name, []).append(use)
         else:
             by_package.setdefault(use.package, []).append(use)
+    creations: dict[str, JsonObject] = inventory.get("_creations", {})
+    now = utc_now_timestamp()
+    since = format_canonical_timestamp(parse_canonical_timestamp(now) - timedelta(days=30))
+    rows: list[JsonObject] = []
     for entry in entries:
         name = entry["name"]
         owner = entry.get("owner_id")
@@ -669,9 +714,43 @@ def _annotate_usage(inventory: JsonObject, usage: Sequence[SkillActivationUse]) 
         if entry.get("package") is not None:
             package = SkillPackageRef.from_dict(entry["package"])
             uses.extend(by_package.get(package, ()))
-        entry["uses"] = len({use.session_key for use in uses})
-        # Canonical UTC timestamps order as text.
-        entry["last_used_at"] = max((use.last_activated for use in uses), default=None)
+        row: JsonObject = {
+            "id": entry["id"],
+            "uses": len({use.session_key for use in uses}),
+            "last_used_at": max((use.last_activated for use in uses), default=None),
+        }
+        rows.append(row)
+        if not overview:
+            continue
+        # A recorded create marks a new package even if a predecessor used
+        # that directory. A baseline's file modification time proves neither
+        # creation nor the absence of earlier use.
+        creation = creations.get(entry["id"], {})
+        created_at = entry["created_at"] if creation else None
+        if periods := creation.get("archived_periods"):
+            uses = [
+                use
+                for use in uses
+                if not any(left <= use.last_activated < right for left, right in periods)
+            ]
+        start = max(since, created_at) if created_at else since
+        row["created_30d"] = bool(created_at and since <= created_at < now)
+        row["uses_30d"] = len(
+            {use.session_key for use in uses if start <= use.last_activated < now}
+        )
+        # Reuse needs positive evidence. A legacy name alone cannot show
+        # which same-name Skill another Session activated.
+        creator = creation.get("session_id")
+        row["reused"] = None
+        if creator and created_at and entry["created_by"] in ("agent", "reflection"):
+            row["reused"] = any(
+                use.package is not None
+                and use.session_id is not None
+                and use.session_id != creator
+                and created_at < use.last_activated < now
+                for use in uses
+            )
+    return rows
 
 
 def _required_bool(params: JsonObject, key: str) -> bool:
@@ -800,6 +879,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "skill.remove_file": _serialized_skill_mutation(_skill_remove_file),
         "skill.set_pinned": _serialized_skill_mutation(_skill_set_pinned),
         "skill.history": _skill_history,
+        "skill.activity": _skill_activity,
         "skill.revert": _serialized_skill_mutation(_skill_revert, references_agents=True),
         "skill.archived": _skill_archived,
         "skill.restore": _serialized_skill_mutation(_skill_restore),

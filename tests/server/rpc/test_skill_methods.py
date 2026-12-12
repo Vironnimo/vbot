@@ -112,7 +112,9 @@ class _Statistics:
         self.usage: tuple[SkillActivationUse, ...] = ()
         self.error: Exception | None = None
 
-    async def skill_package_usage_async(self) -> tuple[SkillActivationUse, ...]:
+    async def skill_package_usage_async(
+        self, *, restored_names: frozenset[str] = frozenset()
+    ) -> tuple[SkillActivationUse, ...]:
         if self.error is not None:
             raise self.error
         return self.usage
@@ -562,6 +564,7 @@ async def test_install_preview_writes_and_refreshes_nothing(tmp_path: Path) -> N
         ("skill.inventory", {"scope": "global"}, "invalid_request", "", False),
         ("skill.inventory", {"include_usage": "no"}, "invalid_request", "", False),
         ("skill.usage", {"scope": "global"}, "invalid_request", "", False),
+        ("skill.usage", {"include_overview": "yes"}, "invalid_request", "", False),
         ("skill.history", {"scope": "global", "limit": 0}, "invalid_request", "limit", False),
         ("skill.history", {"scope": "global", "since": 1}, "invalid_request", "since", False),
         (

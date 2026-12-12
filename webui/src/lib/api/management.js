@@ -434,8 +434,16 @@ export function skillInventory(options = {}) {
   return rpc('skill.inventory', { include_usage: false }, options);
 }
 
-export function skillUsage(options = {}) {
-  return rpc('skill.usage', {}, options);
+export function skillUsage({ includeOverview, ...options } = {}) {
+  return rpc(
+    'skill.usage',
+    includeOverview ? { include_overview: true } : {},
+    options,
+  );
+}
+
+export function skillActivity(options = {}) {
+  return rpc('skill.activity', {}, options);
 }
 
 // Turns one Skill package off or on again by its inventory id; a
@@ -513,7 +521,7 @@ export function revertSkillRevisions(scope, revisions, options = {}) {
       { method: 'skill.revert' },
     );
   }
-  return rpc('skill.revert', { scope, revisions }, options);
+  return agentProfileRpc('skill.revert', { scope, revisions }, options);
 }
 
 // An Identity Agent's Librarian settings, its last pass with the Skill

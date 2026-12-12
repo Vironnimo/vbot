@@ -87,6 +87,7 @@ export function activeSkillCount(projection) {
 }
 
 export const LIBRARY_SCOPES = ['all', 'global', 'bundled', 'shared'];
+export const OVERVIEW = 'overview';
 
 // The collection of deleted packages kept in the editable scopes' archives.
 export const ARCHIVED_COLLECTION = 'archived';
@@ -122,6 +123,7 @@ export function skillCollections(
   archived = [],
 ) {
   return [
+    { key: OVERVIEW, label: t('skills.overview.title'), section: 'library' },
     ...LIBRARY_SCOPES.map((key) => ({
       key,
       label: libraryLabel(key),
@@ -171,6 +173,8 @@ export function skillCollectionText(collection) {
       break;
   }
   switch (key) {
+    case OVERVIEW:
+      return { subtitle: '' };
     case 'global':
       return {
         subtitle: t('skills.subtitle.global'),
@@ -367,6 +371,8 @@ export function skillCollectionHint(collection) {
   if (collection?.section === 'projects')
     return t('skills.collectionHint.project');
   switch (collection?.key) {
+    case OVERVIEW:
+      return t('skills.overview.hint');
     case 'global':
       return t('skills.collectionHint.global');
     case 'bundled':

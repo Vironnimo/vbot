@@ -188,7 +188,15 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
     deleteSkill: (scope, name, binding) =>
       call('skill.delete', { scope, name, ...binding }),
     skillInventory: () => call('skill.inventory', { include_usage: false }),
-    skillUsage: () => call('skill.usage'),
+    skillUsage: ({ includeOverview } = {}) =>
+      call('skill.usage', includeOverview ? { include_overview: true } : {}),
+    skillActivity: () => call('skill.activity', {}),
+    undoLearningSkills: (agentId, runId, expected) =>
+      call('learning.undo_skills', {
+        agent_id: agentId,
+        run_id: runId,
+        expected,
+      }),
     inspectSkill: (id, binding) => call('skill.inspect', { id, ...binding }),
     setSkillDisabled: (id, disabled, binding) =>
       call('skill.set_disabled', { id, disabled, ...binding }),
@@ -196,8 +204,8 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
       call('skill.set_pinned', { scope, name, pinned }),
     skillHistory: (scope, name, limit) =>
       call('skill.history', { scope, name, limit }),
-    revertSkillRevisions: (scope, revisions) =>
-      call('skill.revert', { scope, revisions }),
+    revertSkillRevisions: (scope, revisions, binding) =>
+      profileCall('skill.revert', { scope, revisions }, binding),
     librarianStatus: (agentId) =>
       call('librarian.status', { agent_id: agentId }),
     librarianOverview: () => call('librarian.overview', {}),

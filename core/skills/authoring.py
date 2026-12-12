@@ -629,6 +629,10 @@ class SkillAuthoringService:
         """Return the packages in a home's archive, newest first."""
         return self._archives.archived(target_root)
 
+    def recoverable_archive_ids(self, target_root: Path) -> set[str]:
+        """Archive entries still present or being restored by an unfinished undo."""
+        return self._archives.recoverable_archive_ids(target_root)
+
     def archived_skill(self, target_root: Path, skill_name: str) -> ArchivedSkill | None:
         """Return the newest archive entry of *skill_name* in a home, if any.
 

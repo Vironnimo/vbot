@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from core.automation import LearningChanges
+from core.automation.learning import reflection_skill_version
 from core.memory import MemoryService, MemoryWriter
 from core.skills import HUMAN_WRITER, SkillWriter
 from server.extension_services import extension_service_context
@@ -136,6 +137,55 @@ async def test_learning_changes_lists_a_runs_changes_and_undo_takes_them_back(
     again = await rpc_result(state, "learning.undo", agent_id="coder", run_id=REVIEW)
     assert again == undone
     assert len(resource_changes(state)) == (3 if with_project else 2)
+
+
+@pytest.mark.asyncio
+async def test_skill_manager_undo_takes_back_only_the_shown_reflection_skills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, agent_dir = _reviewed_agent(tmp_path, with_project=True, with_shared=True)
+    home = agent_dir / "skills"
+    shared = tmp_path / "agents" / "owner" / "skills"
+    skills = state.runtime.skill_authoring
+    own_write = ("coder", skills.recorded_revisions(home)[-1])
+    shared_write = ("owner", skills.recorded_revisions(shared)[-1])
+    params = {"agent_id": "coder", "run_id": REVIEW}
+    method = "learning.undo_skills"
+    invalidated: list[str | None] = []
+    monkeypatch.setattr(state.runtime, "invalidate_agent_skills", invalidated.append)
+
+    # A missing or stale snapshot cannot include another owner's unseen write.
+    assert (await rpc_error(state, method, **params))["code"] == "invalid_request"
+    stale = await rpc_error(state, method, **params, expected=reflection_skill_version([own_write]))
+    assert stale["code"] == "domain_error"
+    assert (home / "deploy").is_dir()
+    assert (shared / "deploy/references/learned.md").is_file()
+    assert resource_changes(state) == []
+
+    # Skill activity must remain independent even when Memory cannot be read.
+    expected = reflection_skill_version([shared_write, own_write])
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            state.runtime.memory,
+            "recorded_revisions",
+            lambda *args, **kwargs: pytest.fail("Unexpected Memory history read"),
+        )
+        result = await rpc_result(state, method, **params, expected=expected)
+    assert result["summary"] == {"memory": 0, "skills": 2, "undone": True}
+    assert not (home / "deploy").exists()
+    assert not (shared / "deploy/references/learned.md").exists()
+    assert invalidated == ["coder", "owner"]
+    assert resource_changes(state) == [{"kind": "skills"}]
+    outcome = await rpc_result(state, "learning.changes", **params)
+    assert [(change["store"], change["undone"]) for change in outcome["changes"]] == [
+        ("memory", False),
+        ("memory", False),
+        ("skill", True),
+        ("skill", True),
+    ]
+    # Chat can still undo the remaining Memory changes.
+    undo = await rpc_result(state, "learning.undo", **params)
+    assert undo["summary"] == {"memory": 2, "skills": 2, "undone": True}
 
 
 @pytest.mark.asyncio

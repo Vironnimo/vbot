@@ -37,7 +37,7 @@
       section.items.map((item) => ({
         value: item.key,
         label: item.label,
-        secondaryLabel: String(item.count),
+        secondaryLabel: item.count == null ? '' : String(item.count),
         tooltip: skillCollectionHint(item),
         group: section.label,
       })),
@@ -64,7 +64,8 @@
           onclick={() => onSelect(item.key)}
         >
           <span class="skills-collection-name">{item.label}</span>
-          <span class="skills-count">{item.count}</span>
+          {#if item.count != null}<span class="skills-count">{item.count}</span
+            >{/if}
         </button>
       {/each}
     {/each}

@@ -78,6 +78,21 @@ export function undoLearningChanges(agentId, runId, options = {}) {
   return rpc('learning.undo', { agent_id: agentId, run_id: runId }, options);
 }
 
+// Undo only the Skill changes in the displayed Reflection group.
+export function undoLearningSkills(agentId, runId, expected, options = {}) {
+  requireLearningRun(agentId, runId, 'learning.undo_skills');
+  requireNonEmptyString(
+    expected,
+    'Expected Skill changes must be specified',
+    'learning.undo_skills',
+  );
+  return rpc(
+    'learning.undo_skills',
+    { agent_id: agentId, run_id: runId, expected },
+    options,
+  );
+}
+
 export function inspectSubAgentWork(params = {}, options = {}) {
   requirePlainObject(
     params,

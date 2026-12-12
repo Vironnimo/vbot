@@ -1,6 +1,10 @@
 import { t } from '$lib/i18n.js';
 import { reflectionUndoErrorText } from '$lib/chatTimelinePresentation.js';
-import { createSkillDocument, skillDeleteConfirmText } from './skillsView.js';
+import {
+  agentDisplayName,
+  createSkillDocument,
+  skillDeleteConfirmText,
+} from './skillsView.js';
 import {
   accessPatch,
   projectSkillPatch,
@@ -14,6 +18,7 @@ import {
   setSkillPinned,
   revertSkillRevisions,
   undoLibrarianPass,
+  undoLearningSkills,
   restoreSkill,
   purgeSkill,
   shareSkill,
@@ -50,11 +55,9 @@ export function createSkillActions(context) {
   // the confirmation text that says who loses it.
   let deleteTarget = $state(null);
 
-  // The revert awaiting confirmation: `{ scope, name, revisions, later,
-  // pass }`; `later` is the revision the server named as changing the same
-  // part of the Skill `name` afterwards, which the revert then includes (null
-  // at first). A Librarian pass instead captures its Agent and exact start,
-  // because its atomic undo can span several Skill homes and Memory stores.
+  // Capture the exact user selection across refreshes. Only an individual
+  // revision can ask to include a later edit. Group undo stays bound to
+  // the displayed Librarian pass or Reflection's set of Skill changes.
   let revertTarget = $state(null);
 
   // The archived package awaiting permanent-delete confirmation.
@@ -256,24 +259,38 @@ export function createSkillActions(context) {
     );
   }
 
-  function requestRevert(entry, revision) {
-    if (busy || !entry.editable_scope) return;
+  function requestRevert({ editable_scope: scope, name }, revision) {
+    if (busy || !scope) return;
     revertTarget = {
-      scope: entry.editable_scope,
-      name: entry.name,
+      scope,
+      name,
       revisions: [revision.id],
+      expected_incarnation: revision.expected_incarnation,
+      merged: revision.reason === 'absorbed',
+      created: revision.kind === 'create',
       later: null,
-      pass: false,
     };
   }
 
   function requestRevertPass(agentId, startedAt) {
     if (busy || !agentId || !startedAt) return;
     revertTarget = {
+      group: 'librarian',
+      name: agentDisplayName(agentId, context.agents),
       agentId,
       startedAt,
-      later: null,
-      pass: true,
+    };
+  }
+
+  function requestRevertReflection(group) {
+    if (busy || !group.can_undo || !group.expected) return;
+    revertTarget = {
+      group: 'reflection',
+      name: agentDisplayName(group.agent_id, context.agents),
+      agentId: group.agent_id,
+      runId: group.run_id,
+      expected: group.expected,
+      at: group.at,
     };
   }
 
@@ -296,11 +313,18 @@ export function createSkillActions(context) {
     const target = revertTarget;
     revertTarget = null;
     if (!target) return;
-    if (target.pass) {
+    if (target.group) {
+      const reflection = target.group === 'reflection';
       return run(
-        () => undoLibrarianPass(target.agentId, target.startedAt),
+        () =>
+          reflection
+            ? undoLearningSkills(target.agentId, target.runId, target.expected)
+            : undoLibrarianPass(target.agentId, target.startedAt),
         () => t('skills.revert.error'),
-        () => t('skills.revert.passDone'),
+        () =>
+          reflection
+            ? t('skills.activity.reflectionDone')
+            : t('skills.revert.passDone'),
         (error) => {
           context.onToast({
             title: reflectionUndoErrorText({
@@ -319,7 +343,10 @@ export function createSkillActions(context) {
       );
     }
     await run(
-      () => revertSkillRevisions(target.scope, target.revisions),
+      () =>
+        revertSkillRevisions(target.scope, target.revisions, {
+          expected_incarnation: target.expected_incarnation,
+        }),
       () => t('skills.revert.error'),
       () =>
         target.revisions.length === 1
@@ -497,6 +524,7 @@ export function createSkillActions(context) {
     setPinned,
     requestRevert,
     requestRevertPass,
+    requestRevertReflection,
     cancelRevert,
     confirmRevert,
     restoreArchived,

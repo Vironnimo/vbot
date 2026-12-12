@@ -1148,6 +1148,12 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
     },
     "session.list": {"compact": "Accessors can share Compaction Policy across rows."},
     "session.project_groups": {"compact": "Accessors can share Compaction Policy across rows."},
+    "skill.usage": {
+        "include_overview": "The Skill manager combines recent use with operator learning history."
+    },
+    "skill.revert": {
+        "expected_incarnation": "Binds the operator's Skill activity revision to its owner."
+    },
 }
 
 SERVICE_EXCLUSIONS = {
@@ -1158,6 +1164,7 @@ SERVICE_EXCLUSIONS = {
         "Extensions use neutral Run cancellation instead."
     ),
     "skill.set_pinned": "Only a human writer may change Skill pin protection.",
+    "skill.activity": "The Skill manager lists operator actions and their undo bindings.",
     "session.set_execution": "Computer execution grants require an authenticated human principal.",
     "chat.edit": "Replaces human input and submits a human rerun; Extensions use SYSTEM input.",
     "chat.queue_update": "Edits human content while retaining human provenance; accessor-only.",
