@@ -52,9 +52,9 @@
       "note": "These adaptive-only Models reject thinking type disabled, so the Agent effort none sends no thinking field."
     },
     {
-      "when": {"ids": ["claude-opus-5", "claude-opus-5-5", "claude-fable-5-1", "claude-mythos-5-1", "claude-sonnet-5-5", "claude-haiku-5-5"]},
+      "when": {"ids": ["claude-opus-5", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"]},
       "set": {"reasoning": {"effort_updates": true}},
-      "note": "These Models switch the effort mid-conversation with a per-message output_config (beta mid-conversation-output-config-2026-07-01), so an effort change keeps the prompt cache. Live 2026-10-11 on api-key; claude-fable-5, claude-sonnet-5, claude-sonnet-4-6 and claude-opus-4-7 reject it; claude-mythos-5-1 is documented but was not reachable."
+      "note": "These Models switch the effort mid-conversation with a per-message output_config (beta mid-conversation-output-config-2026-07-01), so an effort change keeps the prompt cache. Live 2026-10-11 on api-key; claude-fable-5, claude-sonnet-5, claude-sonnet-4-6 and claude-opus-4-7 reject it; Claude Fable 5.2 and Mythos 5.1/5.2 are documented only (https://platform.claude.com/docs/en/build-with-claude/effort-per-message)."
     }
   ],
   "models": {

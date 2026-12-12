@@ -112,12 +112,15 @@ def _wire_messages(payload: dict[str, Any]) -> list[dict[str, Any]]:
 @pytest.mark.parametrize(
     ("path", "update", "request_effort", "beta"),
     [
-        pytest.param(
-            replace(paths.MESSAGES, model_id="claude-opus-5-5"),
-            {"role": "system", "content": [], "output_config": {"effort": "high"}},
-            ("output_config", "effort"),
-            "mid-conversation-output-config-2026-07-01",
-            id="messages",
+        *(
+            pytest.param(
+                replace(paths.MESSAGES, model_id=model_id),
+                {"role": "system", "content": [], "output_config": {"effort": "high"}},
+                ("output_config", "effort"),
+                "mid-conversation-output-config-2026-07-01",
+                id=model_id,
+            )
+            for model_id in ("claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2")
         ),
         pytest.param(
             paths.PLATFORM,

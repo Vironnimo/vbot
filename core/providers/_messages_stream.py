@@ -80,6 +80,9 @@ class AnthropicMessagesStreamDecoder:
         """Normalize one parsed Messages event while retaining stream state."""
 
         event_type = event.get("type")
+        if event_type == "ping":
+            # Keep the transport alive without acknowledging Model output.
+            return [{"type": "heartbeat"}]
         if event_type == "error":
             raise self._stream_error(event)
         if event_type == "message_start":
