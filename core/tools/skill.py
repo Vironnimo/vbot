@@ -202,7 +202,7 @@ _SKILL_RUNTIME_CONTRACT = compile_tool_contract(
 )
 
 
-def _normalize_skill_arguments(arguments: Any) -> Any:
+def _normalize_skill_arguments(context: ToolContext, arguments: Any) -> Any:
     """Repair Skill addressing before the shared schema checks."""
     repaired = normalize_call_arguments(
         _SKILL_RUNTIME_CONTRACT,
@@ -212,6 +212,14 @@ def _normalize_skill_arguments(arguments: Any) -> Any:
     )
     if not isinstance(repaired, dict):
         return repaired
+    if repaired.get("action") == "create":
+        step = (
+            "To create a Skill, call skill_manage with action=create, name and the complete "
+            "SKILL.md in content."
+            if context.can_call("skill_manage")
+            else "Call skill without arguments to list the Skills you can load."
+        )
+        raise ValueError(f"No Skill was created. skill does not accept action=create. {step}")
     if isinstance(repaired.get("name"), str):
         repaired["name"] = repaired["name"].strip()
         if not repaired["name"]:
@@ -631,7 +639,7 @@ def register_skill_tool(
         make_skill_handler(resolve_registry, refresh_skills, resolve_archived, resolve_protection),
         summary="Load a Skill or read its files.",
         announce_changes=("parameters.offset",),
-        argument_normalizer=_normalize_skill_arguments,
+        contextual_argument_normalizer=_normalize_skill_arguments,
         unadvertised_parameters=_SKILL_UNADVERTISED_PARAMETERS,
         family="skills",
         result_schema={"type": "object"},
