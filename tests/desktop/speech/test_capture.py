@@ -329,6 +329,8 @@ def test_a_failed_read_reopens_the_stream(start_capture: Callable[..., Running])
     assert isinstance(items[0], AudioBlock)
     assert items[1] == CaptureGap("read_failed")
     assert isinstance(items[2], AudioBlock)
+    late = run.capture.subscribe(max_seconds=10, after_index=items[0].index)
+    assert read_items(late, 2) == [CaptureGap("history"), items[2]]
     assert len(sd.streams) == 2
     assert sd.streams[0].closed
     assert run.states()[:2] == [("capturing", None), ("capturing", None)]

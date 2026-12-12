@@ -50,9 +50,9 @@ from desktop.speech.capture import (
 )
 from desktop.speech.server_client import SpeechRequestCancelled, SpeechServerError
 from desktop.wakeword._speech_detection import (
+    ERROR_SPEECH_DETECTOR_UNAVAILABLE,
     SPEECH_HOP_SAMPLES,
     SpeechDetector,
-    frame_is_speech,
 )
 from desktop.wakeword.contracts import EVENT_WAKEWORD_COMPLETED, EVENT_WAKEWORD_FAILED
 from desktop.wakeword.server_client import VoiceServerClient, WakewordResult
@@ -95,7 +95,6 @@ _SILENCE_HOPS = int(SPEECH_END_SILENCE_SECONDS / _HOP_SECONDS)
 _START_TIMEOUT_HOPS = int(SPEECH_START_TIMEOUT_SECONDS / _HOP_SECONDS)
 _READ_TIMEOUT_SECONDS = 0.1
 _VOICE_CANCEL_PHRASES = frozenset(["abbrechen", "vergiss es"])
-_NOT_CREATED = object()
 
 
 def is_voice_cancel_phrase(transcript: str) -> bool:
@@ -121,7 +120,7 @@ class CommandRecorder:
 
     ``budget_bytes`` returns the current upload budget for the recorded audio
     payload without blocking. The speech detector is created on the first
-    recording and reused; without one every frame counts as speech.
+    recording and reused. A failed detector discards the recording.
     """
 
     def __init__(
@@ -137,7 +136,7 @@ class CommandRecorder:
         self._lock = threading.Lock()
         self._busy = False
         self._threads: list[threading.Thread] = []
-        self._detector: Any = _NOT_CREATED
+        self._detector: SpeechDetector | None = None
 
     def start(
         self,
@@ -211,9 +210,12 @@ class CommandRecorder:
         subscription: CaptureSubscription,
         user_stop: threading.Event,
     ) -> RecordingResult:
-        detector = self._speech_detector()
-        if detector is not None:
-            detector.reset()
+        if self._detector is None:
+            self._detector = self._speech_detector_factory()
+        detector = self._detector
+        if detector is None:
+            return RecordingResult(OUTCOME_FAILED, error_code=ERROR_SPEECH_DETECTOR_UNAVAILABLE)
+        detector.reset()
         budget = self._budget_bytes()
         rate = pre_roll[-1].recording_rate if pre_roll else None
         pre_speech: deque[AudioBlock] = deque()
@@ -269,7 +271,14 @@ class CommandRecorder:
             while len(pending) >= _HOP_BYTES:
                 hop = bytes(pending[:_HOP_BYTES])
                 del pending[:_HOP_BYTES]
-                decisions.append(frame_is_speech(hop, detector))
+                try:
+                    decisions.append(detector.is_speech(hop))
+                except Exception:
+                    logger.warning("Command speech detection failed", exc_info=True)
+                    self._detector = None
+                    return RecordingResult(
+                        OUTCOME_FAILED, error_code=ERROR_SPEECH_DETECTOR_UNAVAILABLE
+                    )
             trailing_silence = _trailing_silence(decisions)
 
             if has_speech:
@@ -319,12 +328,6 @@ class CommandRecorder:
             logger.info("Voice recording heard no speech")
             return RecordingResult(OUTCOME_NO_SPEECH)
         return RecordingResult(OUTCOME_AUDIO, wav=encode_wav(b"".join(kept), rate))
-
-    def _speech_detector(self) -> SpeechDetector | None:
-        if self._detector is _NOT_CREATED:
-            self._detector = self._speech_detector_factory()
-        detector: SpeechDetector | None = self._detector
-        return detector
 
 
 def _trailing_silence(decisions: list[bool]) -> int:

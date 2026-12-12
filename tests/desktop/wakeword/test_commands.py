@@ -8,6 +8,7 @@ import wave
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -113,13 +114,13 @@ class RecorderHarness:
 def harness() -> Iterator[Callable[..., RecorderHarness]]:
     created: list[RecorderHarness] = []
 
-    def create(*, detector: Any = None) -> RecorderHarness:
+    def create(*, detector: Any = ...) -> RecorderHarness:
         calls: list[str] = []
         budget = [10_000_000]
 
         def detector_factory() -> Any:
             calls.append("detector")
-            return detector or AmplitudeDetector()
+            return AmplitudeDetector() if detector is ... else detector
 
         stop = threading.Event()
         state = RecorderHarness(
@@ -230,6 +231,20 @@ def test_a_capture_gap_discards_the_recording(
     recording.subscription.push_gap(reason)
 
     assert recording.result() == RecordingResult("failed", error_code=error_code)
+
+
+@pytest.mark.parametrize("available", [False, True], ids=["unavailable", "fails-after-speech"])
+def test_a_failed_speech_detector_discards_the_recording(
+    harness: Callable[..., RecorderHarness], available: bool
+) -> None:
+    detector = Mock() if available else None
+    if detector is not None:
+        detector.is_speech.side_effect = [True, RuntimeError("detector failed")]
+    rig = harness(detector=detector)
+    sub = FakeSubscription()
+    recording = rig.record(sub.blocks(tone(0.16, 16000)), sub)
+    assert recording.result() == RecordingResult("failed", error_code="speech_detector_unavailable")
+    assert recording.subscription.closed
 
 
 def test_a_rate_change_discards_the_recording(harness: Callable[..., RecorderHarness]) -> None:

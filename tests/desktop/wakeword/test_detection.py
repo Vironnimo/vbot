@@ -83,12 +83,12 @@ def start_loop() -> Iterator[Callable[..., Loop]]:
     def start(
         *,
         engine: ScriptedEngine | None = None,
-        detector: Any = None,
+        detector: Any = ...,
         on_detection: Callable[[Detection], None] | None = None,
     ) -> Loop:
         subscription = FakeSubscription()
         stop = threading.Event()
-        speech_detector: Any = detector or AmplitudeDetector()
+        speech_detector: Any = AmplitudeDetector() if detector is ... else detector
         state = Loop(
             loop=cast(DetectionLoop, None),
             subscription=subscription,
@@ -272,6 +272,23 @@ def test_an_engine_that_cannot_start_reports_engine_start_failed(
     assert state.failures == ["engine_start_failed"]
     assert not state.started.is_set()
     assert state.subscription.closed
+
+
+@pytest.mark.parametrize("available", [False, True], ids=["unavailable", "scoring-failed"])
+def test_speech_detector_failure_stops_listening(
+    start_loop: Callable[..., Loop], available: bool
+) -> None:
+    detector = Mock() if available else None
+    if detector is not None:
+        detector.speech_probability.side_effect = RuntimeError("detector failed")
+    state = start_loop(detector=detector)
+    if available:
+        assert state.started.wait(5)
+        state.subscription.push_audio(tone(0.08, 16000))
+    assert state.loop.join(5)
+    assert state.failures == ["speech_detector_unavailable"]
+    assert state.engine.stopped.is_set()
+    assert state.detections == []
 
 
 def test_a_failing_engine_reports_detection_failed(start_loop: Callable[..., Loop]) -> None:

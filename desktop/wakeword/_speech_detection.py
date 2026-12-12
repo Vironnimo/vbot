@@ -2,14 +2,14 @@
 for wakeword scores.
 
 Every consumer (the detection gate, command endpointing) creates its own
-:class:`SpeechDetector` because the model keeps per-stream state. Without a
-working detector every speech decision fails open: all audio counts as speech,
-so a technical failure never mutes Voice. All audio is 16 kHz mono PCM16.
+:class:`SpeechDetector` because the model keeps per-stream state. A failed detector
+must stop listening or discard the current recording. All audio is 16 kHz mono PCM16.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import os
 from collections import deque
 from pathlib import Path
@@ -18,6 +18,8 @@ from typing import Any
 import numpy as np
 
 logger = logging.getLogger("vbot.desktop.wakeword.speech_detection")
+
+ERROR_SPEECH_DETECTOR_UNAVAILABLE = "speech_detector_unavailable"
 
 SPEECH_SAMPLE_RATE = 16000
 """Rate of all audio this module judges."""
@@ -46,8 +48,8 @@ class SpeechDetector:
     amplitude- and noise-robust, which is what keeps the recording channel
     from being held open by continuous noise.
 
-    Loading can fail (onnxruntime or the model file absent); the caller treats
-    the detector factory's ``None`` result as fail-open.
+    Loading can fail (onnxruntime or the model file absent); the factory
+    returns ``None`` and its caller reports that Voice needs attention.
 
     The binary decision applies hysteresis: speech opens at
     ``_SPEECH_PROB_THRESHOLD`` and only closes below ``_SPEECH_PROB_NEG_THRESHOLD``,
@@ -81,7 +83,7 @@ class SpeechDetector:
             return cls(session)
         except Exception:
             logger.warning(
-                "Neural speech detector unavailable; all audio counts as speech",
+                "Neural speech detector unavailable",
                 exc_info=True,
             )
             return None
@@ -153,67 +155,32 @@ class SpeechDetector:
         self._state = np.asarray(state, dtype=np.float32)
         self._context = window[-_SPEECH_VAD_CONTEXT_SAMPLES:]
         probability: float = float(np.asarray(out).item())
+        if not math.isfinite(probability):
+            raise ValueError("Invalid speech probability")
         return probability
-
-
-def frame_is_speech(pcm16: bytes, detector: SpeechDetector | None) -> bool:
-    """Decide whether one 32 ms (512-sample) frame carries speech, with a fail-open bias.
-
-    The neural detector decides (with hysteresis across frames). Without it, or
-    on an unexpected scoring error, the frame counts as speech so a technical
-    failure can never mute recording.
-    """
-    if detector is None:
-        return True
-    try:
-        return detector.is_speech(pcm16)
-    except Exception:
-        logger.warning("Neural speech scoring failed; counting the frame as speech", exc_info=True)
-        return True
-
-
-def chunk_contains_speech(detection_pcm16: bytes, speech_detector: SpeechDetector | None) -> bool:
-    """Whether one detection chunk carries enough speech to trust model scores.
-
-    Uses the neural speech detector: ambient noise must not open the gate, or
-    wakeword scores would accumulate toward false activations in wind and rain.
-    Fails open without a detector or on a scoring error: the gate can never
-    turn into an accidental mute.
-    """
-    if speech_detector is None:
-        return True
-    try:
-        return speech_detector.speech_probability(detection_pcm16) >= _SPEECH_PROB_THRESHOLD
-    except Exception:
-        logger.warning("Neural speech scoring failed; counting the chunk as speech", exc_info=True)
-        return True
 
 
 class SpeechGate:
     """Decides per 80 ms detection chunk whether its wakeword scores count.
 
     Mirrors upstream openWakeWord's VAD threshold: a chunk's scores count when
-    any of the chunks 4 to 6 before it carried speech (see
-    :func:`chunk_contains_speech`), because the heads score a phrase highest
+    any of the chunks 4 to 6 before it carried speech, because the heads score a phrase highest
     0.2-0.5 s after it ended, when the current chunk is already silent. Like
     upstream, the gate stays closed for the first four chunks after creation or
     :meth:`reset`, and the fifth and sixth consult the shorter history they have.
-    Without any speech detector the gate is open, as upstream without VAD.
     """
 
-    def __init__(self, speech_detector: SpeechDetector | None) -> None:
+    def __init__(self, speech_detector: SpeechDetector) -> None:
         self._detector = speech_detector
         self._speech: deque[bool] = deque(maxlen=_GATE_FARTHEST_CHUNK + 1)
 
     def admits(self, detection_pcm16: bytes) -> bool:
         """Record this chunk's speech decision and return whether its scores count."""
-        if self._detector is None:
-            return True
-        self._speech.append(chunk_contains_speech(detection_pcm16, self._detector))
+        probability = self._detector.speech_probability(detection_pcm16)
+        self._speech.append(probability >= _SPEECH_PROB_THRESHOLD)
         return any(list(self._speech)[:-_GATE_NEAREST_CHUNK])
 
     def reset(self) -> None:
         """Forget the speech history, e.g. when the audio around a capture gap does not connect."""
         self._speech.clear()
-        if self._detector is not None:
-            self._detector.reset()
+        self._detector.reset()
