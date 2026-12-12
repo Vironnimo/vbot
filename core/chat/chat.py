@@ -1004,6 +1004,7 @@ class ChatLoop:
                 session = await preparation.create_session(
                     self._dependencies.sessions,
                     actor=new_session.actor,
+                    run_kind=run_kind if run_kind is RunKind.CRON else None,
                     metadata=new_session.metadata(session_agent, permission_ceiling),
                     ssh_directory=new_session.ssh_directory,
                     working_project_id=_stored_working_project(project_id, working_project_id),

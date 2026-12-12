@@ -404,6 +404,7 @@ class AccessorInputs:
                 session = await preparation.create_session(
                     sessions,
                     actor=new.actor,
+                    run_kind=run_kind if run_kind is RunKind.CRON else None,
                     ssh_directory=new.ssh_directory,
                     metadata={
                         **new.metadata(session_agent, None),

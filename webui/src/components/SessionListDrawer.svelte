@@ -32,7 +32,6 @@
     projectGroupKey,
     createSessionListFilters,
     overlayLiveSessionActivity,
-    visibleSessionsForSelection,
   } from '$lib/sessionListView.js';
   import ContextMenu from './ui/ContextMenu.svelte';
   import { contextMenuAnchor, isContextMenuKey } from './ui/contextMenu.js';
@@ -249,10 +248,7 @@
           group.projectId === null
             ? t('sessions.projects.other')
             : projectNames[group.projectId] || group.projectId,
-        sessions: visibleSessionsForSelection(sessions, {
-          filters,
-          selectedSessionId: currentSessionId,
-        }),
+        sessions,
       };
     }),
   );

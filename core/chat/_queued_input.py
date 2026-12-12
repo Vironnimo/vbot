@@ -233,6 +233,14 @@ async def persist_steering_input(
         [*session.take_deferred_notes(), message],
         since=context.session_snapshot.cursor if titles is not None else None,
         subagent_reply_target=reply_target,
+        # A human can Steer even a continuation with no opening User entry.
+        # Record this in the same commit, independently of Accessor receipts.
+        metadata_update={"user_steered": True}
+        if direct_input
+        and item.admission.run_kind == RunKind.USER
+        and request.input_origin != "extension"
+        and context.run.run_kind != RunKind.USER
+        else None,
         accessor_input_ids=(item.admission.accessor_input_id,)
         if item.admission.accessor_input_id is not None
         else (),

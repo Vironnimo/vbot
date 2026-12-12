@@ -610,6 +610,7 @@ export function createChatViewTarget(context) {
           includeMemoryReflections: false,
           includeSkillReflections: false,
           includeCron: false,
+          includeChannels: false,
         });
         // A new draft or Session can supersede this lookup without changing
         // the selected Agent. Its explicit choice wins over the old landing.

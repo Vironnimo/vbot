@@ -10,11 +10,6 @@ import {
   takeSessionInvalidations,
 } from '$lib/sessionInvalidation.js';
 
-// Each read asks for this many rows beyond those shown, so rows the default
-// filters drop (background-only Sessions) still leave enough to show and to
-// tell whether more exist.
-const RECENT_SESSION_READ_MARGIN = 10;
-
 // The Main menu's Recent Sessions: the conversations of the Session list's
 // All agents roster, newest activity first. It lives while the menu shows
 // them, reading on start, when the roster changes, and on the same reloads
@@ -61,7 +56,8 @@ export function createRecentSessions(context) {
     }
     try {
       const result = await listSessions(listed, {
-        limit: limit + RECENT_SESSION_READ_MARGIN,
+        // The server selects personal chats before paging. One extra row reveals More.
+        limit: limit + 1,
         splitPinned: false,
         includeSubagents: false,
         includeMemoryReflections: false,

@@ -6,7 +6,6 @@ import {
   applySessionList,
   createSessionListFilters,
   createSessionListState,
-  isSessionHiddenByDefault,
   loadSessionListFilters,
   loadSessionListOpen,
   overlayLiveSessionActivity,
@@ -453,73 +452,6 @@ describe('sessionListView helpers', () => {
     expect(sessionDisplayName(session)).toBe(name());
   });
 
-  it('hides background-only and sub-agent sessions until their filter is enabled', () => {
-    const next = applySessionList(createSessionListState(), [
-      { id: 'user-session', run_kinds: ['user'] },
-      { id: 'cron-session', run_kinds: ['cron'] },
-      {
-        id: 'schedule-follow-up',
-        run_kinds: ['cron', 'system'],
-        has_schedule_runs: true,
-        has_chat_results: false,
-        latest_completion_run_id: 'scheduled-result',
-      },
-      { id: 'reflection-session', run_kinds: ['reflection'] },
-      { id: 'memory-reflection-session', run_kinds: ['memory_reflection'] },
-      { id: 'skill-reflection-session', run_kinds: ['skill_reflection'] },
-      { id: 'subagent-session', is_subagent_session: true },
-      {
-        id: 'linked-subagent-session',
-        subagent_parent: {
-          agent_id: 'parent-agent',
-          session_id: 'parent-session',
-        },
-      },
-      { id: 'mixed-session', run_kinds: ['cron', 'user'] },
-      // Legacy rows without source metadata retain their earlier presentation.
-      {
-        id: 'reported-cron-session',
-        run_kinds: ['cron'],
-        latest_completion_run_id: 'run-1',
-      },
-      // The server lists a Librarian Session only in the Librarian's own
-      // scope, where it is an ordinary conversation.
-      { id: 'librarian-session', run_kinds: ['librarian'] },
-      {
-        id: 'channel-session',
-        run_kinds: ['cron'],
-        platform: 'telegram',
-        platform_conv_id: '12345',
-      },
-    ]);
-
-    expect(
-      visibleSessionsForSelection(next.sessions).map((session) => session.id),
-    ).toEqual([
-      'librarian-session',
-      'mixed-session',
-      'reported-cron-session',
-      'user-session',
-    ]);
-
-    expect(
-      visibleSessionsForSelection(next.sessions, {
-        filters: createSessionListFilters(),
-      }).map((session) => session.id),
-    ).toEqual([
-      'librarian-session',
-      'mixed-session',
-      'reported-cron-session',
-      'user-session',
-    ]);
-
-    expect(
-      isSessionHiddenByDefault(
-        next.sessions.find((session) => session.id === 'subagent-session'),
-      ),
-    ).toBe(true);
-  });
-
   it('lists recent conversations by activity alone, without pins or hidden kinds', () => {
     const rows = [
       {
@@ -535,27 +467,32 @@ describe('sessionListView helpers', () => {
       },
       {
         id: 'reported-cron',
+        is_personal_chat: false,
         run_kinds: ['cron'],
         latest_completion_run_id: 'run-1',
         last_active_at: '2026-12-05T10:00:00Z',
       },
       {
         id: 'middle',
-        run_kinds: ['user'],
+        run_kinds: ['cron', 'system'],
+        is_personal_chat: true,
         last_active_at: '2026-12-04T10:00:00Z',
       },
       {
         id: 'silent-cron',
+        is_personal_chat: false,
         run_kinds: ['cron'],
         last_active_at: '2026-12-06T11:00:00Z',
       },
       {
         id: 'subagent',
+        is_personal_chat: false,
         is_subagent_session: true,
         last_active_at: '2026-12-06T12:00:00Z',
       },
       {
         id: 'channel',
+        is_personal_chat: false,
         run_kinds: ['user'],
         platform: 'telegram',
         platform_conv_id: '12345',
@@ -565,128 +502,31 @@ describe('sessionListView helpers', () => {
 
     expect(recentSessions(rows, 10).map((session) => session.id)).toEqual([
       'newest',
-      'reported-cron',
       'middle',
       'pinned-old',
     ]);
     expect(recentSessions(rows, 2).map((session) => session.id)).toEqual([
       'newest',
-      'reported-cron',
+      'middle',
     ]);
   });
 
-  it('reveals channels independently and retains the selected channel', () => {
+  it('retains a selection-only row just for its exact owner and selection', () => {
     const { sessions } = applySessionList(createSessionListState(), [
+      { id: 'selection', agent_address: 'a', selection_only: true },
       { id: 'ordinary' },
       {
-        id: 'telegram',
-        platform: 'telegram',
-        platform_conv_id: '1',
-        run_kinds: ['cron'],
+        id: 'pinned',
+        pinned_at: '2026-12-01T10:00:00Z',
+        is_personal_chat: false,
       },
-      { id: 'discord', platform: 'discord', platform_conv_id: '2' },
     ]);
-    const ids = (options) =>
-      visibleSessionsForSelection(sessions, options).map((row) => row.id);
-    expect(ids()).toEqual(['ordinary']);
-    expect(ids({ filters: { channels: true } })).toEqual([
-      'discord',
-      'ordinary',
-      'telegram',
-    ]);
-    expect(ids({ filters: { cron: true } })).toEqual(['ordinary']);
-    expect(ids({ selectedSessionId: 'telegram' })).toEqual([
-      'ordinary',
-      'telegram',
-    ]);
+    const visible = (owner) =>
+      visibleSessionsForSelection(sessions, {
+        selectedAgentAddress: owner,
+        selectedSessionId: 'selection',
+      }).map((row) => row.id);
+    expect(visible('a')).toEqual(['pinned', 'ordinary', 'selection']);
+    expect(visible('b')).toEqual(['pinned', 'ordinary']);
   });
-
-  it('reveals each hidden category through its own filter toggle', () => {
-    const next = applySessionList(createSessionListState(), [
-      { id: 'user-session', run_kinds: ['user'] },
-      { id: 'cron-session', run_kinds: ['cron'] },
-      { id: 'reflection-session', run_kinds: ['reflection'] },
-      { id: 'memory-reflection-session', run_kinds: ['memory_reflection'] },
-      { id: 'skill-reflection-session', run_kinds: ['skill_reflection'] },
-      { id: 'subagent-session', is_subagent_session: true },
-    ]);
-
-    const visibleIds = (filters) =>
-      visibleSessionsForSelection(next.sessions, { filters }).map(
-        (session) => session.id,
-      );
-
-    expect(visibleIds({ ...createSessionListFilters(), cron: true })).toEqual([
-      'cron-session',
-      'user-session',
-    ]);
-    expect(
-      visibleIds({ ...createSessionListFilters(), subagents: true }),
-    ).toEqual(['subagent-session', 'user-session']);
-    // A combined reflection review covers both dimensions, so either
-    // reflection toggle reveals it alongside its specific kind.
-    expect(
-      visibleIds({ ...createSessionListFilters(), memoryReflections: true }),
-    ).toEqual([
-      'memory-reflection-session',
-      'reflection-session',
-      'user-session',
-    ]);
-    expect(
-      visibleIds({ ...createSessionListFilters(), skillReflections: true }),
-    ).toEqual([
-      'reflection-session',
-      'skill-reflection-session',
-      'user-session',
-    ]);
-
-    const everyFilter = {
-      ...createSessionListFilters(),
-      subagents: true,
-      memoryReflections: true,
-      skillReflections: true,
-      cron: true,
-    };
-    expect(visibleIds(everyFilter)).toHaveLength(6);
-  });
-
-  it('requires every hiding category before a mixed background session appears', () => {
-    const next = applySessionList(createSessionListState(), [
-      { id: 'combined-session', run_kinds: ['cron', 'memory_reflection'] },
-    ]);
-
-    expect(
-      visibleSessionsForSelection(next.sessions, {
-        filters: { ...createSessionListFilters(), cron: true },
-      }),
-    ).toHaveLength(0);
-    expect(
-      visibleSessionsForSelection(next.sessions, {
-        filters: {
-          ...createSessionListFilters(),
-          cron: true,
-          memoryReflections: true,
-        },
-      }),
-    ).toHaveLength(1);
-  });
-
-  it.each([
-    ['background', { id: 'cron-session', run_kinds: ['cron'] }],
-    ['sub-agent', { id: 'subagent-session', is_subagent_session: true }],
-  ])(
-    'keeps the selected %s Session visible in the important view',
-    (_label, hidden) => {
-      const next = applySessionList(createSessionListState(), [
-        { id: 'user-session', run_kinds: ['user'] },
-        hidden,
-      ]);
-
-      expect(
-        visibleSessionsForSelection(next.sessions, {
-          selectedSessionId: hidden.id,
-        }).map((session) => session.id),
-      ).toEqual([hidden.id, 'user-session']);
-    },
-  );
 });

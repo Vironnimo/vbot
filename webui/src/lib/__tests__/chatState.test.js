@@ -431,6 +431,7 @@ describe('project addressing', () => {
         userSession,
         {
           id: 'newer-child',
+          is_personal_chat: false,
           last_active_at: '2026-07-20T10:00:00+00:00',
           is_subagent_session: true,
           subagent_parent: {
@@ -440,11 +441,13 @@ describe('project addressing', () => {
         },
         {
           id: 'cron-session',
+          is_personal_chat: false,
           last_active_at: '2026-07-20T11:00:00+00:00',
           run_kinds: ['cron'],
         },
         {
           id: 'reflection-session',
+          is_personal_chat: false,
           last_active_at: '2026-07-20T12:00:00+00:00',
           run_kinds: ['reflection'],
         },
@@ -457,10 +460,12 @@ describe('project addressing', () => {
         {
           id: 'child',
           is_subagent_session: true,
+          is_personal_chat: false,
           last_active_at: '2026-07-20T10:00:00+00:00',
         },
         {
           id: 'cron-session',
+          is_personal_chat: false,
           last_active_at: '2026-07-20T11:00:00+00:00',
           run_kinds: ['cron'],
         },

@@ -225,6 +225,7 @@ SESSION_FORK_ALWAYS_STRIP_META_KEYS = frozenset(
     {
         "source_channel_id",
         "input_source_id",
+        "user_steered",
         "app_chat_launch_id",
         "platform",
         "platform_conv_id",

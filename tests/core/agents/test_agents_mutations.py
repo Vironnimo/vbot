@@ -14,12 +14,14 @@ from core.agents import AgentError, AgentStore
 from core.agents import _workspace as workspace_module
 from core.agents import agents as agents_module
 from core.chat import ChatMessage
+from core.runs import RunKind
 from core.sessions import ChatSessionManager, SessionAddress
 from core.tools.availability import ToolAccess
 from tests.core.agents.agents_test_support import create_with_session, persisted
 from tests.core.agents.agents_test_support import store as store
 from tests.core.agents.agents_test_support import template_dir as template_dir
 from tests.core.database.database_test_support import frozen_members
+from tests.core.sessions.history_fixtures import settle_run
 
 EARLY_TIMESTAMP = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 LATE_TIMESTAMP = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -107,13 +109,15 @@ def test_roster_verifies_every_current_session_in_one_read(
     store.update("librarian", current_session_id="active")
     dangling = store.get("beta").current_session_id
     manager.delete(SessionAddress(None, "beta", dangling))
+    # Older stores may still point to a live background Session.
+    settle_run(manager, SessionAddress(None, "gamma", "first"), "scheduled", run_kind="cron")
     original = manager.existing_addresses
     probes: list[int] = []
     point_probes: list[SessionAddress] = []
 
-    def counted(addresses):
+    def counted(addresses, *, personal_only=False):
         probes.append(len(addresses))
-        return original(addresses)
+        return original(addresses, personal_only=personal_only)
 
     monkeypatch.setattr(manager, "existing_addresses", counted)
     monkeypatch.setattr(manager, "exists", point_probes.append)
@@ -127,7 +131,11 @@ def test_roster_verifies_every_current_session_in_one_read(
     assert agents["beta"].current_session_id == ""
     assert persisted(store, "beta")["current_session_id"] == ""
     assert manager.list_addresses(None, agent_id="beta") == []
-    assert agents["gamma"].current_session_id == "first"
+    assert agents["gamma"].current_session_id == ""
+    assert persisted(store, "gamma")["current_session_id"] == ""
+    assert manager.list_addresses(None, agent_id="gamma") == [
+        SessionAddress(None, "gamma", "first")
+    ]
 
     # Provenance reads return the stored pointer without verifying it.
     alpha = SessionAddress(None, "alpha", agents["alpha"].current_session_id)
@@ -445,6 +453,17 @@ def test_update_points_current_session_id_at_an_existing_session_or_clears_it(
         "session-two"
     )
     assert persisted(store, "coder")["current_session_id"] == "session-two"
+
+    manager = store._session_manager()
+    hidden = (
+        manager.create("coder", metadata={"ephemeral": True}),
+        manager.create("coder", run_kind=RunKind.CRON),
+        manager.create("coder", metadata={"platform": "telegram", "platform_conv_id": "chat"}),
+    )
+    for session in hidden:
+        with pytest.raises(AgentError, match="personal chat"):
+            store.update("coder", current_session_id=session.id)
+    assert store.get("coder").current_session_id == "session-two"
 
     # An empty pointer clears it: the Agent's next message starts a new Session.
     assert store.update("coder", current_session_id="").current_session_id == ""

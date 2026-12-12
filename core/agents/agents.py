@@ -949,13 +949,14 @@ class AgentStore:
     def select_session_after_takeover(
         self, agent_id: str, session_id: str, expected_selection: tuple[str | None, str | None, str]
     ) -> bool:
-        """Select a moved Session only if the recorded Agent revision still matches."""
+        """Select a moved personal chat only if the recorded Agent revision still matches."""
         with self._change():
             agent_path = self._require_agent_path(agent_id)
             data = _validated_agent_data(agent_path)
             if _current_selection(data) != expected_selection:
                 return False
-            self._validate_current_session(agent_id, session_id)
+            if not self._can_be_current(agent_id, session_id):
+                return False
             agent = self._read_agent_config(agent_path)
             self._write_agent(
                 replace(agent, current_session_id=session_id, updated_at=utc_now_timestamp())
@@ -1157,7 +1158,7 @@ class AgentStore:
         return AgentDefaults.from_dict(defaults)
 
     def _load_verified_agent(self, agent_path: Path) -> Agent:
-        """Load a seeded config whose current-Session pointer is empty or names a live Session."""
+        """Load a seeded config whose current pointer is empty or names a live personal chat."""
         with self._write_lock:
             return self._with_live_current_sessions([self._load_seeded_agent(agent_path)])[0]
 
@@ -1204,7 +1205,7 @@ class AgentStore:
         ]
 
     def _live_current_session_agent_ids(self, agents: builtins.list[Agent]) -> set[str]:
-        """Return the ids of *agents* whose current-Session pointer names a live Session.
+        """Return the ids of *agents* whose current-Session pointer names a live personal chat.
 
         The pointer lives in ``agent.json`` and Sessions live in SQLite, with no
         transaction across both. Session removal re-aims it at write time
@@ -1220,7 +1221,9 @@ class AgentStore:
         }
         if not pointers:
             return set()
-        live = self._session_manager().existing_addresses(builtins.list(pointers))
+        live = self._session_manager().existing_addresses(
+            builtins.list(pointers), personal_only=True
+        )
         return {pointers[address] for address in live}
 
     def _clear_current_session(self, agent: Agent) -> Agent:
@@ -1235,12 +1238,15 @@ class AgentStore:
     def _validate_current_session(self, agent_id: str, session_id: Any) -> None:
         if not isinstance(session_id, str) or not session_id:
             raise AgentError("current_session_id must be a non-empty string")
-        if not self._session_exists(agent_id, session_id):
-            raise AgentError(f"current session does not exist: {session_id}")
+        if not self._can_be_current(agent_id, session_id):
+            address = SessionAddress(None, agent_id, session_id)
+            if not self._session_manager().exists(address):
+                raise AgentError(f"current session does not exist: {session_id}")
+            raise AgentError("Only a personal chat can be the current Session.")
 
-    def _session_exists(self, agent_id: str, session_id: str) -> bool:
+    def _can_be_current(self, agent_id: str, session_id: str) -> bool:
         address = SessionAddress(project_id=None, agent_id=agent_id, session_id=session_id)
-        return self._session_manager().exists(address)
+        return bool(self._session_manager().existing_addresses([address], personal_only=True))
 
     def _session_manager(self) -> ChatSessionManager:
         with self._write_lock:

@@ -24,8 +24,9 @@ still resolves `message_session` and `peer_sessions` to `peer_session`.
   Sessions, Cron-only Automation Sessions (mixed user/scheduled conversations stay
   reachable via the canonical `SessionListFilters(include_cron=False)` visibility
   predicate in both `list` and single-Session `summary(..., filters=...)`),
-  Sessions hidden from Recall, Ephemeral Sessions, temporary bindings and built-in
-  Live/Librarian Sessions. Ordering: active Sessions first, then idle ones by
+  Sessions hidden from Recall (including Reflection), Ephemeral Sessions, temporary bindings and built-in
+  Live/Librarian Sessions. A personal follow-up leaves Sub-Agents excluded by flag,
+  Parent link or Recall classification. Ordering: active Sessions first, then idle ones by
   recency; 15 per page.
 - No permission boundary (user decision 2026-12-08: "if an agent has the tool, it
   should be able to use it"). Permission Rules, inherited ceilings, Sub-Agents and

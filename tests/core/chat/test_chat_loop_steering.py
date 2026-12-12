@@ -428,7 +428,7 @@ async def test_steering_reaches_an_internal_system_run(
     )
     agent = StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["probe"])
     runtime: Any = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter, tools=tools)
-    runtime.chat_sessions.create("coder", session_id="one")
+    session = runtime.chat_sessions.create("coder", session_id="one", run_kind=RunKind.CRON)
     loop = build_chat_loop(runtime)
     # Shaped like the automatic delivery of a finished Sub-Agent's result.
     run = await loop.start_run(
@@ -440,6 +440,7 @@ async def test_steering_reaches_an_internal_system_run(
         run_kind=RunKind.SYSTEM,
     )
     await asyncio.wait_for(adapter.entered.wait(), 5)
+    assert runtime.chat_sessions.summary(session.address)["is_personal_chat"] is False
     item = await loop.queue_run("coder", "Also check the tests", session_id="one")
     runtime.chat_run_manager.steer_queued("coder", "one", item.item_id, project_id=None)
     emit_event = run.emit
@@ -454,6 +455,7 @@ async def test_steering_reaches_an_internal_system_run(
     result = await asyncio.wait_for(run.wait(), 10)
     assert result.content == "Adjusted"
     assert tool_inputs == [(RunKind.SYSTEM, True)]
+    assert runtime.chat_sessions.summary(session.address)["is_personal_chat"] is True
     assert item.future.result() is run
     history = runtime.chat_sessions.get(session_address("coder", "one")).load()
     assert [m.content for m in history if m.role == "user"] == ["Also check the tests"]

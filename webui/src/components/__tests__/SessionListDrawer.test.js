@@ -447,24 +447,36 @@ describe('SessionListDrawer list', () => {
   });
 
   it('reveals labelled execution Sessions through the filters and selects them with their sub-agent flag', async () => {
-    api.listSessions.mockResolvedValue({
+    api.listSessions.mockImplementation(async (_owner, query) => ({
       sessions: [
         session('user-session', { run_kinds: ['user'] }),
         // Scheduled and reflection Runs work in forks; a row shows only its
         // most specific kind.
-        ...['cron', 'reflection', 'memory_reflection', 'skill_reflection'].map(
-          (runKind) =>
-            session(`${runKind}-session`, {
-              run_kinds: [runKind],
-              fork_source: { agent_id: 'alpha', session_id: 'user-session' },
-            }),
-        ),
-        session('subagent-session', {
-          is_subagent_session: true,
-          subagent_parent: { agent_id: 'alpha', session_id: 'user-session' },
-        }),
+        ...(query.includeCron
+          ? ['cron', 'reflection', 'memory_reflection', 'skill_reflection'].map(
+              (runKind) =>
+                session(`${runKind}-session`, {
+                  run_kinds: [runKind],
+                  fork_source: {
+                    agent_id: 'alpha',
+                    session_id: 'user-session',
+                  },
+                }),
+            )
+          : []),
+        ...(query.includeSubagents
+          ? [
+              session('subagent-session', {
+                is_subagent_session: true,
+                subagent_parent: {
+                  agent_id: 'alpha',
+                  session_id: 'user-session',
+                },
+              }),
+            ]
+          : []),
       ],
-    });
+    }));
     const onSessionSelected = vi.fn();
     // No current Session: the list shows only what the filters allow.
     drawer.mount({ currentSessionId: '', onSessionSelected });
@@ -506,6 +518,7 @@ describe('SessionListDrawer list', () => {
       sessions: [
         session('subagent-session', {
           is_subagent_session: true,
+          selection_only: true,
           subagent_parent: { agent_id: 'alpha', session_id: 'user-session' },
         }),
       ],
@@ -745,7 +758,10 @@ describe('SessionListDrawer list', () => {
       if (query.requiredSession?.sessionId === 'hidden-selection') {
         return {
           sessions: [
-            session('hidden-selection', { is_subagent_session: true }),
+            session('hidden-selection', {
+              is_subagent_session: true,
+              selection_only: true,
+            }),
           ],
         };
       }

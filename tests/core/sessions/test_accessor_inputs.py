@@ -9,7 +9,7 @@ import pytest
 from core.chat import ChatMessage
 from core.chat.content_blocks import FileBlock
 from core.chat.errors import ChatSessionError
-from core.runs import Run
+from core.runs import Run, RunKind
 from core.sessions import (
     TAKEOVER_TASK_INPUT_PREFIX,
     ChatSessionManager,
@@ -232,7 +232,8 @@ async def test_receipts_follow_generation_moves_and_never_transfer_to_forks_or_r
 @pytest.mark.asyncio
 @pytest.mark.parametrize("written", ["none", "notes", "user"])
 async def test_restart_preserves_accepted_carrier_before_its_first_user_append(manager, written):
-    session = manager.create("coder")
+    session = manager.create("coder", run_kind=RunKind.CRON)
+    assert manager.summary(session.address)["is_personal_chat"] is False
     original = ChatMessage.user("before edit", input_origin="speech_transcription")
     await manager.accept_accessor_input_async(
         session.address,
@@ -243,6 +244,7 @@ async def test_restart_preserves_accepted_carrier_before_its_first_user_append(m
         fallback_input=original,
         fallback_notes=(ChatMessage.note("old form values"),),
     )
+    assert manager.summary(session.address)["is_personal_chat"] is True
     carrier = ChatMessage.user(
         [FileBlock("file", "att_accepted", "accepted.txt", "text/plain")],
         input_origin="speech_transcription",
@@ -274,6 +276,7 @@ async def test_restart_preserves_accepted_carrier_before_its_first_user_append(m
     assert first[0].to_dict() == {**note.to_dict(), "run_id": "interrupted"}
     assert first[1].to_dict() == {**carrier.to_dict(), "run_id": "interrupted"}
     assert first[2].completion_reason == "process_restart"
+    assert manager.summary(session.address)["is_personal_chat"] is True
     assert manager.referenced_attachment_ids() == {"att_accepted"}
     assert (await manager.lookup_accessor_input_async("input")).attachment_ids == ()
     assert (await manager.lookup_accessor_input_async("input")).payload == {}

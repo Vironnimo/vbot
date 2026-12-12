@@ -344,7 +344,7 @@ async def _mark_current_session(state: Any, address: SessionAddress) -> None:
     Skipped when the session is already current: re-marking the same session on
     every message would emit a redundant ``resource_changed(kind="agents")``
     signal that tears down the chat view in every connected window. An
-    Ephemeral Session or a side conversation keeps the user's main Session current.
+    Ephemeral Session, Channel or side conversation keeps the main Session current.
     """
     runtime = state.runtime
     agents = runtime.agents
@@ -360,6 +360,7 @@ async def _mark_current_session(state: Any, address: SessionAddress) -> None:
         if (
             metadata.get(SESSION_EPHEMERAL_META_KEY) is True
             or metadata.get(SESSION_SIDE_CHAT_META_KEY) is True
+            or (metadata.get("platform") and metadata.get("platform_conv_id"))
         ):
             return False
         agents.update(address.agent_id, current_session_id=address.session_id)

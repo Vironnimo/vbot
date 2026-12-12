@@ -360,9 +360,13 @@ class SessionStore:
 
         return self._read(read)
 
-    def existing_addresses(self, addresses: Sequence[SessionAddress]) -> set[SessionAddress]:
+    def existing_addresses(
+        self, addresses: Sequence[SessionAddress], *, personal_only: bool = False
+    ) -> set[SessionAddress]:
         return self._read(
-            lambda connection: _store_queries.existing_addresses(connection, addresses)
+            lambda connection: _store_queries.existing_addresses(
+                connection, addresses, personal_only=personal_only
+            )
         )
 
     def subagent_children(self, parent: SessionAddress) -> list[SessionAddress]:

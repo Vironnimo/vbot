@@ -90,6 +90,27 @@ async def test_peers_span_projects_without_subagents_generation_bound_and_workin
         tool_call_id=None,
         tool_call_index=None,
     )
+    # User follow-ups put these Sessions in Chat without making them peer targets.
+    linked = h.create(
+        "coder",
+        "linked",
+        metadata={
+            "subagent_parent": {
+                "id": "sub_linked",
+                "agent_id": h.caller.address.agent_id,
+                "session_id": h.caller.id,
+            },
+        },
+    )
+    by_kind = h.create("coder", "kind", run_kind=RunKind.SUBAGENT)
+    review = h.create("coder", "review", run_kind=RunKind.REFLECTION)
+    for target in (child, linked, by_kind, review):
+        target.start_run("manual").append_many(
+            [ChatMessage.user("My follow-up")],
+            subagent_reply_target="user" if target in (child, linked) else None,
+        )
+        summary = h.sessions.summary(target.address)
+        assert summary and summary["is_personal_chat"] is True
     h.create("reviewer", "ephemeral", metadata={"ephemeral": True})
     h.create("reviewer", "system", run_kind=RunKind.SYSTEM)
     cron_idle = h.create("scout", "cron-idle", run_kind=RunKind.CRON)
@@ -98,7 +119,7 @@ async def test_peers_span_projects_without_subagents_generation_bound_and_workin
     cron_active.append(ChatMessage.user("Running scheduled sweep"))
     h.activity.states[cron_active.address] = SessionActivityState("working")
     mixed = h.create("helper", "mixed", project=None, run_kind=RunKind.USER)
-    mixed.append(ChatMessage.user("User chat with a scheduled check-in"))
+    mixed.start_run("manual").append(ChatMessage.user("User chat with a scheduled check-in"))
 
     async def _noop(_run):
         return None
@@ -148,7 +169,7 @@ async def test_peers_span_projects_without_subagents_generation_bound_and_workin
     missing_project = await h.call({"action": "list", "project": "no-such-project"})
     assert missing_project["ok"] and missing_project["data"]["items"] == []
     assert "Omit project" in missing_project["data"]["content"]
-    for hidden in (child, cron_idle, cron_active):
+    for hidden in (child, linked, by_kind, review, cron_idle, cron_active):
         refused = await h.call({"action": "read", "id": h.reference(hidden)})
         assert refused["error"]["code"] == "session_unavailable"
         assert "excluded" in refused["error"]["message"]

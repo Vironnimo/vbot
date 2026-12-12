@@ -371,11 +371,23 @@ async def test_secret_catalog_changes_replay_through_a_fork_and_context_hook(
 
 
 @pytest.mark.asyncio
-async def test_cron_approval_belongs_only_to_its_original_input(tmp_path: Path) -> None:
+async def test_cron_approval_belongs_only_to_its_original_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     adapter = BlockingStubAdapter()
     runtime = _runtime(tmp_path, [], adapter=adapter)
     loop = build_chat_loop(runtime)
     trigger = TriggerService(loop, runtime.chat_runs, runtime)
+    # A list read between creation and Run admission must already exclude the fire.
+    create_session = runtime.chat_sessions.create_async
+    created: list[JsonObject] = []
+
+    async def observe_creation(*args, **kwargs):
+        session = await create_session(*args, **kwargs)
+        created.append(runtime.chat_sessions.summary(session.address))
+        return session
+
+    monkeypatch.setattr(runtime.chat_sessions, "create_async", observe_creation)
     prompt = "Inspect {{secret:STATUS}}"
     scope = "e" * 64
     first = await trigger.trigger_run(
@@ -415,6 +427,7 @@ async def test_cron_approval_belongs_only_to_its_original_input(tmp_path: Path) 
     finally:
         adapter.release.set()
     await first.wait()
+    assert len(created) == 1 and created[0]["is_personal_chat"] is False
     await (await queued.future).wait()
     await (await unchanged.future).wait()
     session = runtime.chat_sessions.get(address)

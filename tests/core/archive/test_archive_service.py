@@ -54,6 +54,7 @@ from tests.core.archive.archive_test_support import (
     legacy_agent_entry,
 )
 from tests.core.archive.archive_test_support import world as world
+from tests.core.sessions.history_fixtures import settle_run
 
 
 def _repo(tmp_path: Path, name: str = "repo") -> Path:
@@ -740,6 +741,7 @@ async def test_a_session_archive_takes_its_review_forks_and_moves_the_current_po
     scratch = await world.scratch_areas.folder_for(session)
     review_scratch = await world.scratch_areas.folder_for(review)
     if current.endswith("review-fork"):
+        settle_run(world.sessions, review, "manual", user_input="My follow-up")
         world.agents.update("coder", current_session_id=review.session_id)
     if current == "moved-review-fork":
         agent_with_session(world, "other")
@@ -824,6 +826,7 @@ async def test_scope_archive_carries_moved_reviews_with_their_original_owners(
     ).address
     ordinary = (await sessions.fork(review, target_project_id=review_project)).address
     if review_project is None:
+        settle_run(sessions, review, "manual", user_input="My follow-up")
         world.agents.update("original", current_session_id=review.session_id)
     review_scratch = await world.scratch_areas.folder_for(review)
     archive: Callable[[str], Awaitable[AgentArchiveOutcome | ProjectArchiveOutcome]]

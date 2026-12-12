@@ -520,7 +520,7 @@ def _select_session(
 
 
 def latest_conversation(instance: ServerInstance, agent: str) -> str | None | CommandResult:
-    """The Agent's most recently active conversation, skipping automated and Ephemeral Sessions.
+    """The Agent's most recently active personal chat, selected by Sessions before paging.
 
     ``None`` when it has none; a failed lookup as its result.
     """
