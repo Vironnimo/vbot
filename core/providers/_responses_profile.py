@@ -52,6 +52,11 @@ RESPONSES_REASONING_FIELDS = ("reasoning", "include")
 RESPONSES_DOCUMENT_TYPES = frozenset({"application/pdf"})
 """Document media the Responses codec can carry as ``input_file`` parts."""
 
+_RESPONSES_AUDIO_TYPES = frozenset(
+    {"audio/wav", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/webm"}
+)
+"""Self-describing inline audio formats. Raw PCM additionally requires a sample rate."""
+
 
 class CatalogToolSupport(TypedDict):
     """The Tool and structured-output support of a Model (a request policy's Tool fields)."""
@@ -75,6 +80,7 @@ class ProfileResponsesPolicy:
     supported_request_parameters: frozenset[str]
     developer_prompt: bool = False
     original_image_detail: bool = False
+    audio_media_types: frozenset[str] = frozenset()
 
     def filter_request_kwargs(self, kwargs: Mapping[str, Any]) -> dict[str, Any]:
         filtered = drop_unsupported_request_kwargs(
@@ -141,6 +147,7 @@ def profile_responses_policy(profile: WireProfile, model: Model | None) -> Profi
         supported_request_parameters=_allowed_request_parameters(profile, model),
         developer_prompt=_uses_developer_prompt(profile),
         original_image_detail=profile.request.options.get("original_image_detail") is True,
+        audio_media_types=profile.media.types & _RESPONSES_AUDIO_TYPES,
     )
 
 

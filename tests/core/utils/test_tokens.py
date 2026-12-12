@@ -631,6 +631,7 @@ def _image_payload(width=1024, height=1024, image_format="PNG"):
         ("gpt-6.1-terra", 2048, 2048, "low", 308),
         ("gpt-6.2-sol", 2048, 2048, "high", 3000),
         ("gpt-6.2-astra", 4096, 512, "high", 2458),
+        ("gpt-6.3-astra", 2048, 2048, "auto", 4916),
         ("gpt-6-luna", 2048, 2048, "auto", 4916),
         ("gpt-5.6-sol", 2048, 2048, "auto", 4916),
         ("gpt-5.6-sol", 2048, 2048, "low", 308),

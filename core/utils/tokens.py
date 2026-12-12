@@ -82,7 +82,7 @@ REPORTED_REASONING_TOKENS_FIELD = "reported_reasoning_tokens"
 REPLAYED_REASONING_FRAMING_TOKENS = 3
 # Changes whenever the estimate of the same request changes, so measured
 # anchors and learned calibration of an older estimator are not mixed with it.
-ESTIMATOR_VERSION = 3
+ESTIMATOR_VERSION = 4
 REASONING_TEXT_FIELD = "text"
 # Gateways such as OpenRouter stream ``reasoning.text`` details as one tiny
 # fragment per delta (observed 2026-08-25 on stealth/ox-alpha: ~4-character
@@ -549,6 +549,7 @@ def _image_dimensions(payload: str) -> tuple[int, int] | None:
 # Model ids sharing the same image sizing, detail defaults and multiplier.
 # GPT-6 Subscription measurements are recorded in providers/request-policy.md.
 _OPENAI_PATCH_PROFILES = {
+    "gpt-6.3-astra": "gpt-6-astra",
     "gpt-6.2-astra": "gpt-6-astra",
     "gpt-6.2-sol": "gpt-6-astra",
     "gpt-6.1-sol": "gpt-6-astra",
