@@ -115,6 +115,49 @@
   );
   let canGoBack = $derived(computeCanGoBack(step));
   let filteredProviders = $derived(filterProviders(providers, providerQuery));
+  let providerRange = $state(null);
+
+  // Overlay scrollbars can disappear completely. Keep the visible range
+  // beside Cancel so even a list ending on a whole row signals more choices.
+  function showProviderRange(list) {
+    function measure() {
+      if (!list.clientHeight || list.scrollHeight <= list.clientHeight + 1) {
+        providerRange = null;
+        return;
+      }
+      const top = list.getBoundingClientRect().top + list.clientTop;
+      const bottom = top + list.clientHeight;
+      const rows = Array.from(list.children);
+      // A sliver of the next row does not make its name readable.
+      function middle(row) {
+        const rect = row.getBoundingClientRect();
+        return rect.top + rect.height / 2;
+      }
+      const first = rows.findIndex((row) => middle(row) >= top);
+      const last = rows.findLastIndex((row) => middle(row) <= bottom);
+      providerRange =
+        first >= 0 && last >= first
+          ? { first: first + 1, last: last + 1, total: rows.length }
+          : null;
+    }
+
+    const observer =
+      typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    observer?.observe(list);
+    list.addEventListener('scroll', measure, { passive: true });
+    measure();
+    return {
+      update() {
+        list.scrollTop = 0;
+        measure();
+      },
+      destroy() {
+        observer?.disconnect();
+        list.removeEventListener('scroll', measure);
+        providerRange = null;
+      },
+    };
+  }
   // The step's one-line lead under the title.
   let stepDescription = $derived(describeStep(step));
 
@@ -655,7 +698,11 @@
               })}
             </p>
           {:else}
-            <div class="provider-pick-list" role="list">
+            <div
+              class="provider-pick-list"
+              role="list"
+              use:showProviderRange={filteredProviders}
+            >
               {#each filteredProviders as provider (provider.id)}
                 <div role="listitem">
                   <button
@@ -863,7 +910,15 @@
         >{setupMode ? t('common.next') : t('common.close')}</Button
       >
     {:else}
-      {#if canGoBack}
+      {#if step === 'provider' && providerRange}
+        <span class="modal-footer__start">
+          {t('settings.providers.add.visibleRange', {
+            first: providerRange.first,
+            last: providerRange.last,
+            total: providerRange.total,
+          })}
+        </span>
+      {:else if canGoBack}
         <div class="modal-footer__start">
           <Button variant="tertiary" disabled={saving} onClick={goBack}>
             {t('common.back')}

@@ -385,6 +385,9 @@ describe('SettingsView provider credentials', () => {
     }
 
     it('hides disconnected OAuth providers and offers them in the add modal', async () => {
+      currentSettings.providers.items.push(
+        apiKeyProvider('openai', 'OpenAI', []),
+      );
       await openProviders();
 
       expect(document.body.textContent).not.toContain('GitHub Copilot');
@@ -395,6 +398,26 @@ describe('SettingsView provider credentials', () => {
       flushSync();
       expect(modalRoot().textContent).toContain('GitHub Copilot');
       expect(modalRoot().textContent).not.toContain('OpenRouter');
+
+      // Two visible providers and five pixels of the third.
+      const list = modalRoot().querySelector('[role="list"]');
+      Object.defineProperties(list, {
+        clientHeight: { value: 125 },
+        scrollHeight: { value: 180 },
+      });
+      Array.from(list.children).forEach((row, i) => {
+        row.getBoundingClientRect = () => ({
+          top: i * 60 - list.scrollTop,
+          height: 60,
+        });
+      });
+      list.dispatchEvent(new Event('scroll'));
+      flushSync();
+      expect(modalRoot().textContent).toContain('1–2 of 3 providers');
+      list.scrollTop = 55;
+      list.dispatchEvent(new Event('scroll'));
+      flushSync();
+      expect(modalRoot().textContent).toContain('2–3 of 3 providers');
     });
 
     it.each(['browser', 'desktop'])(
@@ -512,6 +535,9 @@ describe('SettingsView provider credentials', () => {
       expect(
         rpcMock.mock.calls.filter((call) => call[0] === 'settings.get'),
       ).toHaveLength(2);
+      buttonByText('Add provider').click();
+      flushSync();
+      expect(modalRoot().textContent).toContain('GitHub Copilot');
     });
 
     it('validates the account name, then completes only on the account that started the flow', async () => {

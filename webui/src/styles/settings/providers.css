@@ -496,9 +496,13 @@
 .provider-pick-list {
   display: flex;
   flex-direction: column;
+  min-height: 60px;
   border: 1px solid var(--border-2);
   border-radius: var(--r-lg);
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: auto;
+  scrollbar-color: var(--text-lo) transparent;
 }
 
 .provider-pick-list > [role='listitem'] + [role='listitem'] {
