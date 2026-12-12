@@ -410,6 +410,7 @@ class MediaRules:
     image_max_dimension: int | None = None
     many_images_threshold: int | None = None
     many_images_max_dimension: int | None = None
+    image_resolution: Any | None = None
 
 @dataclass(frozen=True)
 class Admission:
