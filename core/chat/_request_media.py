@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -20,6 +21,7 @@ from core.chat.wire_shaping import (
     RequestImageBudget,
     limit_request_images,
 )
+from core.performance import record_span, session_track
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 
 if TYPE_CHECKING:
@@ -51,6 +53,7 @@ class RequestMedia:
         """Resolve the active user/Tool media and apply the Session's image-retirement pin."""
         if self._attachment_resolver is None:
             return request_messages
+        started = time.perf_counter()
         current_user_message, read_media_outputs = await _CHAT_TRANSFORM_WORKERS.run(
             _request_content_resolution_inputs,
             effective_messages,
@@ -104,7 +107,16 @@ class RequestMedia:
                 remember=inputs.image_budget is not None,
             )
 
-        return await _CHAT_TRANSFORM_WORKERS.run(limit_history)
+        resolved = await _CHAT_TRANSFORM_WORKERS.run(limit_history)
+        if current_user_message is not None or read_media_outputs:
+            address = session.address
+            record_span(
+                "chat.media_prepare",
+                started,
+                track=session_track(address.agent_id, address.session_id, address.project_id),
+                name="prepare history media",
+            )
+        return resolved
 
     async def restore_tool_results(
         self,

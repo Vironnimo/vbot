@@ -54,6 +54,71 @@ _PNG_BYTES = _png_stream.getvalue()
 
 
 @pytest.mark.asyncio
+async def test_image_recording_correlates_preparation_transport_latency_and_cache(
+    start_runtime: StartRuntime, respx_mock: respx.MockRouter
+) -> None:
+    def reply(delta: JsonObject, reason: str, cached: int) -> httpx.Response:
+        body = {
+            "choices": [{"delta": delta, "finish_reason": reason}],
+            "usage": {
+                "prompt_tokens": 3000,
+                "completion_tokens": 2,
+                "prompt_tokens_details": {"cached_tokens": cached},
+            },
+        }
+        return httpx.Response(
+            200,
+            text=f"data: {json.dumps(body)}\n\ndata: [DONE]\n\n",
+            headers={"content-type": "text/event-stream"},
+        )
+
+    read = {"name": "read", "arguments": '{"path":"diagram.png"}'}
+    calls = [{"index": 0, "id": "call_1", "type": "function", "function": read}]
+    route = respx_mock.post(url__regex=r".*/chat/completions").mock(
+        side_effect=[
+            reply({"tool_calls": calls}, "tool_calls", 0),
+            reply({"content": "done"}, "stop", 2048),
+        ]
+    )
+    with start_runtime() as runtime:
+        agent = runtime.agents.create("coder", "Coder", model="fake-provider/fake-model-vision")
+        Path(agent.workspace, "diagram.png").write_bytes(_PNG_BYTES)
+        record = runtime.attachment_store.store("private-image.png", _PNG_BYTES)
+        runtime.performance.start_recording()
+        await runtime.chat_loop.send(
+            "coder",
+            [MediaBlock("media", record.id, record.filename, record.media_type)],
+            session_id="image-recording",
+        )
+        result = await runtime.performance.stop_recording()
+
+    encoded = base64.b64encode(_PNG_BYTES).decode()
+    trace = Path(result["trace_path"]).read_text("utf-8")
+    assert encoded not in trace and "private-image.png" not in trace and "test-key" not in trace
+    events = json.loads(trace)["traceEvents"]
+    [prepare] = [e for e in events if e["name"] == "prepare history media"]
+    [tool] = [e for e in events if e["name"] == "prepare Tool media"]
+    dispatches = [e for e in events if e["name"] == "provider.image_request"]
+    responses = [e for e in events if e["name"] == "provider response"]
+    first_tokens = [e for e in events if e["name"] == "first token"]
+    assert len(route.calls) == 2
+    for call, dispatch, response, first in zip(
+        route.calls, dispatches, responses, first_tokens, strict=True
+    ):
+        assert prepare["pid"] == tool["pid"] == dispatch["pid"] == response["pid"] == first["pid"]
+        args = response["args"]
+        assert args["image_count"] == args["iteration"]
+        assert args["image_base64_bytes"] == args["image_count"] * len(encoded)
+        assert args["first_token_ms"] >= 0
+        assert args["input_tokens"] == 3000
+        assert args["cache_read_tokens"] == (0 if args["iteration"] == 1 else 2048)
+        assert "cache_write_tokens" not in args
+        assert dispatch["args"]["payload_bytes"] == len(call.request.content)
+        for key in ("run_id", "iteration"):
+            assert dispatch["args"][key] == args[key] == first["args"][key]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("source", "damaged", "compressible"),
     [

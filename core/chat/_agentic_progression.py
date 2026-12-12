@@ -46,6 +46,7 @@ from core.chat.messages import (
     ChatMessage,
     JsonObject,
     _new_message_id,
+    usage_token_is_estimated,
 )
 from core.chat.output_files import OutputFileScope
 from core.chat.tool_dispatch import (
@@ -64,7 +65,7 @@ from core.chat.wire_shaping import (
 )
 from core.debug import DebugContext
 from core.extensions import SessionRequestContext
-from core.performance import measure, record_span, session_track
+from core.performance import count, measure, record_span, session_track
 from core.providers.adapter import (
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
     TERMINAL_OUTCOME_TOOL_CALLS,
@@ -88,6 +89,7 @@ from core.sessions import (
     SessionWriteLeaseScope,
 )
 from core.tools import model_tool_name
+from core.usage import last_request_usage, request_token_count
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import matches_working_directory, restrict_ssh_work
 
@@ -100,6 +102,32 @@ if TYPE_CHECKING:
 
 
 _LOGGER = get_logger("chat")
+
+
+def _record_image_payload(
+    track: str, run_id: str, iteration: int, payload: dict[str, int | str]
+) -> None:
+    count(
+        "provider.image_request",
+        track=track,
+        args={"run_id": run_id, "iteration": iteration, **payload},
+    )
+
+
+def _image_response_metrics(message: ChatMessage) -> dict[str, int]:
+    """Report Chat's first-output latency and only measured input and cache counters."""
+    usage = last_request_usage(message.usage)
+    counters = {
+        key: value
+        for key in ("input_tokens", "cache_read_tokens", "cache_write_tokens")
+        if (value := request_token_count(usage.get(key))) is not None
+    }
+    if usage_token_is_estimated(usage, "input_tokens"):
+        counters.pop("input_tokens", None)
+    speed = (message.usage or {}).get("speed")
+    if isinstance(speed, dict) and type(first := speed.get("first_token_ms")) is int:
+        counters["first_token_ms"] = first
+    return counters
 
 
 class AgenticProgression:
@@ -607,8 +635,17 @@ class AgenticProgression:
                             track=track,
                             name="provider response",
                             args={**run_args, "iteration": request_iteration_number},
-                        ),
+                        ) as response,
                     ):
+                        on_payload = None
+                        if request_estimate.has_images:
+                            response.annotate(
+                                image_count=request_estimate.image_count,
+                                image_base64_bytes=request_estimate.image_base64_bytes,
+                            )
+                            on_payload = partial(
+                                _record_image_payload, track, run.id, request_iteration_number
+                            )
                         assistant_step = await self._wire_requests.send_assistant_request(
                             agent,
                             target.adapter,
@@ -645,6 +682,7 @@ class AgenticProgression:
                             connection_id=target.connection_id,
                             recovery=context.recovery,
                             message_id=assistant_message_id,
+                            on_payload=on_payload,
                             on_tool_calls=start_tool_calls if tool_round is not None else None,
                             on_tool_preview=tool_round.preview if tool_round is not None else None,
                             effort=state.effort,
@@ -661,6 +699,8 @@ class AgenticProgression:
                             if context.owner_binding is not None
                             else None,
                         )
+                        if request_estimate.has_images:
+                            response.annotate(**_image_response_metrics(assistant_step.message))
                 except ProviderContextOverflowError:
                     # Only establishment failures reach here. A fatal break after
                     # visible output or started Tools returns a step for persistence.
@@ -1068,6 +1108,7 @@ class AgenticProgression:
                     if terminal_error is not None:
                         raise terminal_error
                     if media_outputs:
+                        media_started = time.perf_counter()
                         delivery_id = await session.attachment_delivery_id(
                             full_access=not context.permissions.restricted
                         )
@@ -1079,6 +1120,13 @@ class AgenticProgression:
                             delivery_id=delivery_id,
                             max_image_bytes=target.max_image_bytes,
                             server_files=context.ssh_directory is None,
+                        )
+                        record_span(
+                            "chat.media_prepare",
+                            media_started,
+                            track=track,
+                            name="prepare Tool media",
+                            args=run_args,
                         )
                     if binding is not None:
                         if extension_registry is None:

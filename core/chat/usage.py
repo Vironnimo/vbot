@@ -24,7 +24,7 @@ from core.chat.messages import (
     usage_token_is_estimated,
 )
 from core.chat.wire_shaping import _embed_notes_into_request
-from core.providers.adapter import estimate_wire_request_input_tokens, message_has_image_input
+from core.providers.adapter import estimate_wire_request_input_tokens, message_image_sizes
 from core.providers.providers import RequestInput
 from core.usage import last_request_usage, normalize_request_usage, request_token_count
 from core.utils.tokens import ESTIMATOR_VERSION, estimate_request_input_tokens
@@ -80,7 +80,12 @@ class RequestContextEstimate:
     key: str
     request: str
     tokens: int
-    has_images: bool
+    image_count: int
+    image_base64_bytes: int
+
+    @property
+    def has_images(self) -> bool:
+        return self.image_count > 0
 
     @property
     def calibration_sample(self) -> tuple[str, int] | None:
@@ -141,7 +146,7 @@ class _CountedRequest:
     adapter: Any
     model_id: str
     messages: tuple[Mapping[str, Any], ...]
-    first_image: int | None
+    images: tuple[tuple[int, int], ...]  # (message index, Base64 bytes) per image
     fields: tuple[tuple[Any, ...], ...]
     digests: tuple[bytes, ...]
     system: tuple[int, ...]
@@ -250,7 +255,8 @@ class RequestContextUsage:
             key,
             counted.request,
             counted.tokens,
-            counted.first_image is not None,
+            len(counted.images),
+            sum(size for _, size in counted.images),
         )
 
     def _context_key(
@@ -417,12 +423,13 @@ class RequestContextUsage:
             return counted
 
         new = request[shared:]
-        first_image = counted.first_image if counted is not None else None
-        if first_image is None or first_image >= shared:
-            first_image = next(
-                (i for i, message in enumerate(new, shared) if message_has_image_input(message)),
-                None,
-            )
+        images = (
+            () if counted is None else tuple(item for item in counted.images if item[0] < shared)
+        ) + tuple(
+            (i, size)
+            for i, message in enumerate(new, shared)
+            for size in message_image_sizes(message)
+        )
         fields = (() if counted is None else counted.fields[:shared]) + tuple(map(_fields, new))
         digests = (() if counted is None else counted.digests[:shared]) + tuple(
             map(_message_digest, new)
@@ -450,7 +457,7 @@ class RequestContextUsage:
             target.adapter,
             target.model_id,
             tuple(request),
-            first_image,
+            images,
             fields,
             digests,
             system,

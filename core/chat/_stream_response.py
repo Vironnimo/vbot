@@ -85,7 +85,7 @@ def _record_first_token(run: Run, started: float) -> None:
         started,
         track=session_track(run.agent_id, run.session_id, run.project_id),
         name="first token",
-        args={"run_id": run.id},
+        args={"run_id": run.id, "iteration": run.iteration_count + 1},
     )
 
 

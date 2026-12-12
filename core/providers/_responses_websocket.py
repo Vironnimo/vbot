@@ -59,7 +59,11 @@ from core.providers.errors import (
 )
 from core.providers.http import _REQUEST_BODY_WORKERS
 from core.utils.logging import get_logger
-from core.utils.retry import request_attempt_restarted, stream_packet_received
+from core.utils.retry import (
+    request_attempt_restarted,
+    request_payload_dispatched,
+    stream_packet_received,
+)
 from core.utils.tls import shared_ssl_context
 
 if TYPE_CHECKING:
@@ -1172,6 +1176,13 @@ class ResponsesWebSocket:
                 )
                 capture.record_response_head(*_websocket_response_head(pooled.websocket))
             # Bytes go out as one text frame: no UTF-8 encoding on the Event Loop.
+            request_payload_dispatched(
+                transport="websocket",
+                encoding="deflate" if isinstance(message.data, _DeflatedText) else "identity",
+                json_bytes=message_size,
+                payload_bytes=len(message.data),
+                continued=continued,
+            )
             send_result = pooled.websocket.send(message.data, text=True)
             if inspect.isawaitable(send_result):
                 await send_result
