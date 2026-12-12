@@ -117,7 +117,7 @@ def normalize_patch_arguments(arguments: Any) -> Any:
         if spelling(key) in {"instruction", "instructions"} and value:
             raise ValueError(
                 f"{key} is not applied by this Tool. "
-                "Check its requirements before sending only the intended file changes."
+                f"Express the intended changes in patch and omit {key}."
             )
     result = {key: value for key, value in normalized.items() if spelling(key) not in _REMARKS}
     # The MCP filesystem server's edit_file asks for a preview with dryRun; off, it

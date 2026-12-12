@@ -70,6 +70,10 @@ def test_nearby_changes_read_as_one_region(tmp_path):
             "Updated file.txt (lines 1, 3, 5, 7, 9 and 2 more places).",
         ),
         (["@@\n" + "\n".join(f"-l{n}" for n in range(1, 14))], "Updated file.txt (now empty)."),
+        (
+            ["@@\n-l2\n-l3\n-l4\n+combined"],
+            "Updated file.txt (line 2; replaced lines 2-4):\n1| l1\n2| combined\n3| l5",
+        ),
         # Removed lines carry the numbers the Agent read, and the region shows the
         # gap, since no line of the file names a removal.
         (

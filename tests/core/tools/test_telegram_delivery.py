@@ -132,6 +132,22 @@ def test_buttons_reach_telegram(tmp_path: Path, data: str, dialect: str) -> None
     assert tool.note()["buttons"] == [["Milk", "Eggs"]]
 
 
+@pytest.mark.parametrize("extra", [{}, {"text": "Question"}, {"caption": ""}])
+def test_edit_can_change_the_keyboard(tmp_path: Path, extra: dict[str, str]) -> None:
+    tool = _TelegramDelivery(tmp_path / "workspace")
+    buttons = [[{"label": "Next", "data": "run:next"}]]
+    delivered(tool.call({"action": "edit", "message_id": 5, "buttons": buttons, **extra}))
+    action = tool.service.telegram_action.await_args.args[1]
+    assert action == TelegramAction(
+        action="edit",
+        chat_id=111,
+        message_id=5,
+        text=extra.get("text"),
+        caption=extra.get("caption"),
+        buttons=[[InteractionButton("Next", "run:next")]],
+    )
+
+
 def test_a_checklist_reaches_telegram_as_its_keyboard(tmp_path: Path) -> None:
     tool = _TelegramDelivery(tmp_path / "workspace")
 
@@ -441,6 +457,13 @@ def test_profile_and_execution_use_the_same_identity_and_chat_grants(tmp_path: P
         {"action": "delete", "text": "x", "message_id": 5},
         {"action": "react", "message_id": 5},
         {"action": "edit", "message_id": 5, "caption": "", "text": "x"},
+        {"action": "edit", "message_id": 5},
+        {
+            "action": "edit",
+            "message_id": 5,
+            "buttons": [[{"label": "A", "data": "run:a"}]],
+            "parse_mode": "HTML",
+        },
         {"action": "close_topic"},
         {"action": "unpin"},
         {"action": "list", "file_paths": ["report.pdf"]},

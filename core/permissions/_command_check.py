@@ -99,6 +99,10 @@ _CWD_HINT_WITH_WORKDIR: Final = (
 _UNAVAILABLE_HINT: Final = "Run it again; if this repeats, tell the user."
 # A recursive read over a denied folder: what reads the same files and works.
 _DENIED_BELOW_HINT: Final = "Name only the allowed files or folders the command needs."
+_RG_QUOTE_HINT: Final = (
+    "If this path belongs to an rg search pattern, put the pattern in single quotes "
+    "or escape inner double quotes with a backtick."
+)
 
 
 @dataclass(slots=True)
@@ -458,7 +462,7 @@ class CommandChecker:
                 and windows
                 and kind == "read"
                 and path.parent == path
-                and access.source == "\\"
+                and access.source in ("\\", '\\""')
                 and any(
                     command.shell == "powershell"
                     and command.name.lower() == "rg"
@@ -469,11 +473,8 @@ class CommandChecker:
             ):
                 refused = replace(
                     refused,
-                    hint=(
-                        "PowerShell passed a lone backslash to rg as the drive root. "
-                        "If you intended it as part of the search pattern, "
-                        "check the pattern's quotes."
-                    ),
+                    hint="PowerShell passed a lone backslash to rg as the drive root. "
+                    + _RG_QUOTE_HINT,
                 )
             elif (
                 refused is not None
@@ -492,17 +493,11 @@ class CommandChecker:
                 and any(
                     command.shell == "powershell"
                     and command.name.lower() == "rg"
-                    and access.source in command.source
+                    and _rg_pattern_fragment(command, access.source, text)
                     for command in plan.commands
                 )
             ):
-                refused = replace(
-                    refused,
-                    hint=(
-                        "If this path belongs to an rg search pattern, put the pattern in single "
-                        "quotes or escape inner double quotes with a backtick."
-                    ),
-                )
+                refused = replace(refused, hint=_RG_QUOTE_HINT)
             add(refused, identity)
             if access.enumerated and (refused is None or refused.reason == "not_permitted"):
                 try:
@@ -762,6 +757,18 @@ class CommandChecker:
     @staticmethod
     def _key(path: Path, windows: bool) -> str:
         return path_key(split_lexical(str(path), windows=windows).text, windows=windows)
+
+
+def _rg_pattern_fragment(command: SimpleCommand, source: str, text: str) -> bool:
+    if source in command.source:
+        return True
+    # A mistaken \" can end the quoted pattern just before a regex alternation.
+    # PowerShell then parses the rest as separate stages of the same pipeline.
+    if not command.source.endswith('\\"') or not source.startswith('\\"'):
+        return False
+    _, found, tail = text.partition(command.source)
+    between, sep, _ = tail.partition(source)
+    return bool(found and sep and re.fullmatch(r"""[ \t]*\|[^;"'\r\n&]*""", between))
 
 
 def _vbot_module(command: SimpleCommand) -> bool:

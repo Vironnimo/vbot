@@ -205,6 +205,46 @@ async def test_message_changes_require_tracking_for_the_sending_agent(
 
 
 @pytest.mark.asyncio
+async def test_replacement_run_buttons_follow_the_original_message_topic(
+    delivery: _Delivery,
+) -> None:
+    delivery.bot.send_message.return_value = SimpleNamespace(
+        message_id=43, is_topic_message=True, message_thread_id=17
+    )
+    await delivery.service.telegram_action(
+        _CHANNEL,
+        TelegramAction(action="send", chat_id=_CHAT, topic_id=17, text="Choose"),
+        agent_id=_GUEST,
+        origin=delivery.guest,
+    )
+    edit = TelegramAction(
+        action="edit",
+        chat_id=_CHAT,
+        message_id=43,
+        buttons=[[InteractionButton("Next", "run:next")]],
+    )
+    await delivery.service.telegram_action(_CHANNEL, edit, agent_id=_GUEST, origin=delivery.guest)
+    markup = delivery.bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+    parsed = parse_bound_run_callback_data(markup.inline_keyboard[0][0].callback_data)
+    assert parsed is not None
+    state = delivery.service._state
+    claim = await state.run_async(
+        state.claim_run_button_binding,
+        _CHANNEL,
+        parsed[0],
+        platform_target=str(_CHAT),
+        thread_id="17",
+        bot_id=_BOT_ID,
+    )
+    try:
+        assert claim.status == "claimed" and claim.binding is not None
+        assert claim.binding.origin_generation_id == delivery.guest.generation_id
+        assert claim.binding.original_button_data[parsed[1]] == "run:next"
+    finally:
+        state.finish_run_button_claim(_CHANNEL, parsed[0])
+
+
+@pytest.mark.asyncio
 async def test_shared_forward_requires_access_to_the_source_and_destination(
     delivery: _Delivery,
 ) -> None:

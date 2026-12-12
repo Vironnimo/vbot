@@ -353,6 +353,11 @@ def test_unavailable_skill_fails_with_missing_requirements(tmp_path: Path) -> No
         message = tool.call({"name": "other"}, allowed_tools=allowed)["error"]["message"]
         assert "openai-helper" not in message
         assert ("skill_manage" in message) == ("skill_manage" in allowed)
+        with pytest.raises(ToolContractError) as create:
+            tool.call(
+                {"name": "other", "action": "create", "content": "..."}, allowed_tools=allowed
+            )
+        assert ("skill_manage" in str(create.value)) == ("skill_manage" in allowed)
     result = tool.call({"name": "openai-helper"})
 
     assert result["ok"] is False

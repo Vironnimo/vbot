@@ -50,6 +50,9 @@ Definition: 154 estimated tokens (`python -m scripts.tool_lab definitions --show
 | `Package-relative UTF-8 file to read without activating the Skill.` / `Use 'SKILL.md' to include frontmatter.` / `Omit for the instructions.` | Distinguishes a file read for authoring from loading the instruction body. |
 | `Starting line in the file or instruction body, such as "20".` / `Omit for line 1, or copy the offset from a truncated page.` | A string accommodates line and long-line continuations under the same Provider schema. First reads need no offset. |
 | `skill loads existing Skills. skill_manage creates new ones.` | A Reflection retried a missing Skill nine times while trying to create it. This fact is shown only on a miss without suggestions when the writer is callable. |
+| `No Skill was created.` / `skill does not accept action=create.` | A Session retried a create call six times against the reader. Refuse before activation or writing. |
+| `To create a Skill, call skill_manage with action=create, name and the complete SKILL.md in content.` | Gives the correct Tool and arguments only when that Tool is callable. |
+| `Call skill without arguments to list the Skills you can load.` | Keeps the recovery within the Agent's allowed Tools when the writer is unavailable. |
 | `Did you mean ...? Use skill(...)` / `Read it with skill(...)` | Name and filename corrections keep reads non-activating and retain their range. Directory and extension text alone cannot justify a filename suggestion. |
 | `This Skill has no files besides SKILL.md.` / `Use its instructions where they cover the task.` / `... is a directory.` | Distinguishes a missing reference in an instructions-only package from a directory with resources. |
 | `SSH commands use the remote account's environment.` | An SSH shell refuses server environment-key injection. |

@@ -937,10 +937,9 @@ class ChannelService:
         _LOGGER.info("Channel allowlist migrated (channel=%s)", normalized_id)
         return True
 
-    def has_enabled_channels(self, *, include_email: bool = True) -> bool:
-        """Return whether a valid Agent owns an enabled Channel, optionally excluding email."""
-        platforms = self.enabled_channel_platforms()
-        return bool(platforms if include_email else platforms - {"email"})
+    def has_enabled_channels(self) -> bool:
+        """Return whether a valid Agent owns an enabled Channel."""
+        return bool(self.enabled_channel_platforms())
 
     def enabled_channel_platforms(self) -> frozenset[str]:
         """Return the enabled platforms whose Channels have valid Identity Agents."""

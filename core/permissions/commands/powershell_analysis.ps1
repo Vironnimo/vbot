@@ -533,10 +533,30 @@ function Get-Call($Node) {
     }
 }
 
+function Test-OutputText($Node) {
+    # A literal or a concatenation printed directly, including by a final
+    # ForEach-Object. Keep assignments, method arguments and piped values.
+    while ($Node.Parent -is [System.Management.Automation.Language.BinaryExpressionAst] -and
+        [string]$Node.Parent.Operator -eq 'Plus') { $Node = $Node.Parent }
+    $pipeline = $Node.Parent.Parent
+    if (-not [object]::ReferenceEquals((Get-SoleExpression $pipeline), $Node)) { return $false }
+    if ($pipeline.Parent -isnot [System.Management.Automation.Language.NamedBlockAst]) { return $false }
+    $block = $pipeline.Parent.Parent
+    if ([object]::ReferenceEquals($block, $ast)) { return $true }
+    if ($block.Parent -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { return $false }
+    $command = $block.Parent.Parent
+    return $command -is [System.Management.Automation.Language.CommandAst] -and
+        $command.GetCommandName() -eq 'ForEach-Object' -and -not $functions.Contains('ForEach-Object') -and
+        $command.Parent -is [System.Management.Automation.Language.PipelineAst] -and
+        [object]::ReferenceEquals($command.Parent.PipelineElements[-1], $command) -and
+        [object]::ReferenceEquals($command.Parent.Parent.Parent, $ast)
+}
+
 function Test-ExpressionString($Node) {
     # A string an expression names: not a command word, parameter value, redirection target,
     # member name or hashtable key, which have their own meaning.
     $parent = $Node.Parent
+    if ($Node.Value -eq '..' -and (Test-OutputText $Node)) { return $false }
     while ($parent -is [System.Management.Automation.Language.ArrayLiteralAst]) { $parent = $parent.Parent }
     for ($ancestor = $parent; $null -ne $ancestor; $ancestor = $ancestor.Parent) {
         if ($ancestor -is [System.Management.Automation.Language.AssignmentStatementAst] -or

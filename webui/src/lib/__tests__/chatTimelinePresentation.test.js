@@ -546,10 +546,16 @@ describe('Tool row presentation', () => {
       {
         action: 'poll',
         channel_id: 'tg-team',
-        chat_id: '-1001',
+        chat_id: -1001,
         question: 'Which day?',
       },
       'poll · tg-team · -1001 · Which day?',
+    ],
+    [
+      'a Telegram action with a chat ID supplied as text',
+      'telegram',
+      { action: 'react', chat_id: ' 111 ', emoji: '👍' },
+      'react · 111',
     ],
   ])('summarizes %s', (_label, name, args, summary) => {
     expect(primaryText({ name, arguments: args })).toBe(summary);

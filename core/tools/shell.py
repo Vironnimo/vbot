@@ -323,8 +323,13 @@ class ShellTool:
         mailboxes: tuple[ChannelConfig, ...] = ()
         binary_directory = None
         if himalaya.CONFIG_KEY in call.credential_names:
-            if context.project_id is None:
-                mailboxes = self._mailboxes(context.agent_id)
+            if context.project_id is not None:
+                return _cannot_start(
+                    "Project Agents have no mailbox access. Use a local Session of an "
+                    "Identity Agent with mailbox access.",
+                    tool_name=shell_name,
+                ).result
+            mailboxes = self._mailboxes(context.agent_id)
             if not mailboxes:
                 return _cannot_start(
                     "You have no enabled Email Channel with mailbox access.",

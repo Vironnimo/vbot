@@ -1292,6 +1292,7 @@ ESCAPED_BREAKS = "    # checks" + "\\n    for page in pages:\\n        check(pag
     ("path", "line", "noted"),
     [
         pytest.param("check.py", ESCAPED_BREAKS, True, id="behind-a-comment"),
+        pytest.param("check.py", "# checks" + "\\n\\n    check()" * 3, True, id="blank-lines"),
         pytest.param("check.py", f'SCRIPT = "{ESCAPED_BREAKS}"', False, id="inside-a-string"),
         pytest.param("data.json", ESCAPED_BREAKS, False, id="data-file"),
     ],

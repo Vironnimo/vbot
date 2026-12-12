@@ -510,6 +510,7 @@ class TelegramSetup:
             except ChannelError as error:
                 req.finish("failed")
                 req.error = error.user_message
+                _LOGGER.warning("Telegram setup failed (reason=%s)", type(error).__name__)
             except Exception:
                 req.finish("failed")
                 req.error = "Unable to complete Telegram setup. Try again."

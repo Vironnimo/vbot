@@ -759,7 +759,7 @@ async def test_shell_deny_matches_native_children_and_powershell_aliases(
 
 @pytest.mark.skipif(sys.platform != "win32" or _PWSH is None, reason="PowerShell's own parser")
 @pytest.mark.asyncio
-async def test_ripgrep_drive_root_glob_refusal_distinguishes_misquoted_patterns(
+async def test_ripgrep_refusal_distinguishes_misquoted_patterns(
     real_analyzer: CommandAnalyzer, tmp_path: Path
 ) -> None:
     work = tmp_path / "work"
@@ -775,6 +775,18 @@ async def test_ripgrep_drive_root_glob_refusal_distinguishes_misquoted_patterns(
     misquoted = await assess(r'rg -n "alpha|beta|\"\\*\"" first.txt second.txt')
     assert misquoted is not None and misquoted.reason == "protected_location"
     assert misquoted.hint
+
+    trailing_quote = await assess(r'rg -n "alpha|\"label\.(a|b)\"" src')
+    assert trailing_quote is not None and trailing_quote.reason == "protected_location"
+    assert "backtick" in (trailing_quote.hint or "")
+
+    split = await assess(r'rg -n "start|prefix\"|other|\"label:|description\(\)" src')
+    assert split is not None and split.reason == "unsafe_form"
+    assert "backtick" in (split.hint or "")
+
+    unrelated = await assess(r'rg -n "start|prefix\"|other; \"label:|description\(\)" src')
+    assert unrelated is not None and unrelated.reason == "unsafe_form"
+    assert unrelated.hint is None
 
     assert await assess(r"""rg -n 'alpha|beta|"\\*"' first.txt second.txt""") is None
 
