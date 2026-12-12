@@ -70,6 +70,9 @@ _CUSTOM_MODEL_DIRECTORY_NAME = "wakewords"
 _CUSTOM_MODEL_METADATA_SUFFIX = ".json"
 _CUSTOM_MODEL_FILE_SUFFIX = ".tflite"
 _CUSTOM_MODEL_LABEL_LIMIT = 80
+# The narrow Hey Nabu peak can fall between 80 ms strides. Sample the
+# same classifier at 16 ms intervals without changing its threshold.
+_HEY_NABU_OFFSETS_MS = (16, 32, 48, 64)
 _BUNDLED_HEY_NABU_PATH = Path(__file__).with_name("models") / "hey_nabu_v2.tflite"
 
 
@@ -637,9 +640,17 @@ class MultiWakewordEngine:
         scores: dict[str, float] = {}
         groups_below_threshold = dict.fromkeys(self._armed, True)
         for descriptor, model in self._models:
-            raw_score = max(map(_clamp_score, model.scores(embeddings)), default=0.0)
             threshold = self._thresholds[descriptor.id]
             group = self._arm_groups[descriptor.id]
+            # Multiple alignments still cast only one vote per 80 ms chunk.
+            check_rearm = not self._armed[group] and self._chunk >= self._rearm_at[group]
+            windows = model.scores(
+                embeddings,
+                features=self._features,
+                chunk=audio_chunk,
+                active=speech_present or check_rearm,
+            )
+            raw_score = max(map(_clamp_score, windows), default=0.0)
             if raw_score >= threshold:
                 groups_below_threshold[group] = False
             score = raw_score if speech_present else 0.0
@@ -746,7 +757,8 @@ def _create_phrase_head(descriptor: WakewordModelDescriptor) -> Any:
     try:
         if descriptor.builtin:
             return PhraseHead(builtin_model_path(descriptor.target))
-        return PhraseHead(Path(descriptor.target))
+        offsets = _HEY_NABU_OFFSETS_MS if descriptor.id == "builtin/hey_nabu" else ()
+        return PhraseHead(Path(descriptor.target), offsets_ms=offsets)
     except (OSError, RuntimeError, ValueError) as exc:
         raise WakewordModelError(
             f"Wakeword model is not loadable: {descriptor.label}",
