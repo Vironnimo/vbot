@@ -464,7 +464,7 @@ def print_application_update_result(
         print(
             "End your turn now. The updater will arrange a continuation "
             "in this Session before restarting the server. Do not repeat the update or create "
-            "another Bootstrap."
+            "another startup Automation."
         )
 
 

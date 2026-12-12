@@ -343,9 +343,10 @@ def test_agent_busy_inspects_sessions_unless_the_agent_runs_the_command_itself(
         # Resolver-backed commands receive the precise code for a missing address part.
         (["prompt", "preview", "Builder@VBot"], "project_not_found", ("project", "list")),
         (["session", "list", "Coder"], "agent_not_found", ("agent", "list")),
+        (["session", "delete", "a", "s", "--yes"], "session_in_use", ("automation", "list")),
     ],
 )
-def test_not_found_codes_inspect_the_missing_resource_list(tmp_path, tokens, code, inspection):
+def test_resource_errors_inspect_the_relevant_list(tmp_path, tokens, code, inspection):
     result = CommandResult(
         False,
         "test sentinel",

@@ -230,7 +230,7 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
     update_parser.add_argument("--name", help="Replace the human-readable job name")
     update_prompt = update_parser.add_mutually_exclusive_group()
     update_prompt.add_argument(
-        "--prompt", help="Instruction for the Agent, required except for --task"
+        "--prompt", help="Replace the instruction for the Agent. Omit to keep it."
     )
     _add_text_file_argument(update_prompt, content="prompt text", dest="prompt_file")
     update_schedule_group = update_parser.add_mutually_exclusive_group()
@@ -469,7 +469,7 @@ def _add_cron_execution_arguments(parser: argparse.ArgumentParser, *, update: bo
         metavar="<preset|json-object>",
         help=(
             "Permission Rules for this job's Runs, replacing the Agent's per part: work-dir, "
-            "work-dir-read-only, full-access or a JSON rule set. Cron Runs never ask for "
+            "work-dir-read-only, full-access or a JSON rule set. Automation Runs never ask for "
             "approval, so whatever these rules do not allow is refused. Only the user can set "
             "them. "
             + ("Omit to keep the current rules" if update else "Omit to use the Agent's rules")
