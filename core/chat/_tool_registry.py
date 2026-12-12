@@ -432,7 +432,7 @@ class _EmittingToolRegistry(ToolRegistry):
                     result=result,
                 ),
             )
-            timing = _timing_payload(started_at, started_perf)
+            timing = _timing_payload(self._run, context.tool_call_id, started_at, started_perf)
             self._tool_timings[context.tool_call_id] = timing
             self._tool_displays[context.tool_call_id] = completed_display
             error = result.get("error")
@@ -550,7 +550,7 @@ class _EmittingToolRegistry(ToolRegistry):
         masker = self.secret_masker_for(context)
         result = _leaving_call(masker, result)
         display = _leaving_call(masker, display)
-        timing = _timing_payload(started_at, started_perf)
+        timing = _timing_payload(self._run, context.tool_call_id, started_at, started_perf)
         self._tool_timings[context.tool_call_id] = timing
         self._tool_displays[context.tool_call_id] = display
         fingerprint = _tool_context_schema_fingerprint(self, context)
@@ -596,7 +596,7 @@ class _EmittingToolRegistry(ToolRegistry):
             await self._emit_started(
                 context, events, display=display, fingerprint=fingerprint, started_at=started_at
             )
-        timing = _timing_payload(started_at, started_perf)
+        timing = _timing_payload(self._run, context.tool_call_id, started_at, started_perf)
         self._tool_timings[context.tool_call_id] = timing
         self._tool_displays[context.tool_call_id] = display
         self._emit_result(

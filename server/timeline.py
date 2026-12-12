@@ -717,8 +717,9 @@ class _StreamSnapshot:
         ):
             return None
         preview = None
+        reasoning_duration = None
         if delta := projection.appended_text_since(self.sequence):
-            child_id, kind, value = delta
+            child_id, kind, value, reasoning_duration = delta
             field = "content"
         elif tool_change := projection.streamed_tool_since(self.sequence):
             child_id, field, value, preview = tool_change
@@ -755,6 +756,12 @@ class _StreamSnapshot:
                 self.append_field = field
                 self.sent.append(value)
                 update["append"] = {field: value}
+            if (
+                kind == "reasoning"
+                and self.set_fields.get("durationEstimateMs", child.get("durationEstimateMs"))
+                != reasoning_duration
+            ):
+                fields["durationEstimateMs"] = reasoning_duration
             if field == "partialArgumentsText" and (
                 self.set_fields.get("previewArguments", child.get("previewArguments")) != preview
             ):

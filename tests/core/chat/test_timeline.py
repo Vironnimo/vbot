@@ -73,6 +73,7 @@ def visible_contract(items: list[JsonObject]) -> list[JsonObject]:
         "finalAnswer",
         "reasoningSummary",
         "durationMs",
+        "timing",
         "toolCallId",
         "parentToolCallId",
         "programmatic",
@@ -103,7 +104,11 @@ def test_history_and_live_keep_ordered_phases_steering_tools_and_terminal_identi
             content="Before",
             reasoning="Plan",
             reasoning_summary=["Plan"],
-            reasoning_timing={"duration_ms": 120},
+            reasoning_timing={
+                "started_at": "2026-10-15T10:00:00Z",
+                "completed_at": "2026-10-15T10:00:00.120Z",
+                "duration_ms": 120,
+            },
             model="provider/model",
             thinking_effort="high",
             tool_calls=[call],
@@ -132,6 +137,7 @@ def test_history_and_live_keep_ordered_phases_steering_tools_and_terminal_identi
     assert visible_contract(history) == visible_contract(live)
     assert run_block(live)["source"] == "live"
     assert run_block(history)["source"] == "history"
+    assert run_block(history)["items"][0]["timing"] == messages[1]["reasoning_timing"]
     assert [item["type"] for item in run_block(history)["items"]] == [
         "reasoning",
         "assistant_output",

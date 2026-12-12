@@ -111,7 +111,8 @@ async def test_streaming_mode_emits_deltas_then_final_authoritative_message(
         "run_completed",
     ]
     assert next(event for event in events if event.type == "reasoning_delta").payload == {
-        "reasoning_delta": "Think"
+        "reasoning_delta": "Think",
+        "duration_ms": 0,
     }
     assert next(event for event in events if event.type == "assistant_output_delta").payload == {
         "content_delta": "Hello world"

@@ -484,9 +484,11 @@ def test_reasoning_timing_spans_first_to_last_non_empty_reasoning_delta(
     accumulator.add_delta({"type": "content_delta", "text": "Answer"})
     assert accumulator.reasoning_timing is None
 
-    accumulator.add_delta({"type": "reasoning_delta", "text": "Think"})
-    clock[0] += 0.25
-    accumulator.add_delta({"type": "reasoning_delta", "text": " more"})
+    batcher = StreamingDeltaBatcher(interval_seconds=1.0)
+    for now, text in [(100.0, "Think"), (100.15, " a"), (100.25, " little more")]:
+        clock[0] = now
+        [fragment] = accumulator.add_delta({"type": "reasoning_delta", "text": text})
+        batcher.add(fragment)
     clock[0] += 5
     # Empty reasoning fragments carry no text and must not move the window.
     accumulator.add_delta({"type": "reasoning_delta", "text": ""})
@@ -495,6 +497,8 @@ def test_reasoning_timing_spans_first_to_last_non_empty_reasoning_delta(
     assert timing is not None
     assert set(timing) == {"started_at", "completed_at", "duration_ms"}
     assert timing["duration_ms"] == 250
+    [latest] = batcher.flush()
+    assert latest.payload["duration_ms"] == timing["duration_ms"]
     assert timing["started_at"] <= timing["completed_at"]
     assert accumulator.finalize_assistant_fields().reasoning_timing == timing
 

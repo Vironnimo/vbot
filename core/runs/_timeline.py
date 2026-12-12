@@ -118,8 +118,6 @@ class RunTimeline:
         self._tool_stream: tuple[JsonObject, str, int] | None = None
         self._message_deliveries: set[tuple[str, int | str | bytes]] = set()
         self._note_row_ids: set[str] = set()
-        # Reasoning rows a delta streamed, which `_freeze_reasoning` may time.
-        self._unfrozen_reasoning: dict[str, JsonObject] = {}
 
     def _new_id(self, kind: str) -> str:
         count = self._counts.get(kind, 0)
@@ -211,30 +209,45 @@ class RunTimeline:
             "result": copy.deepcopy(raw.get("result")),
         }
 
-    def append_text_delta(self, kind: str, payload: JsonObject, sequence: int) -> bool:
+    def tool_first_seen_at(self, call_id: str) -> str | None:
+        """When the current Tool row first appeared, including streamed arguments."""
+        if self._live_tools is None:
+            return None
+        key = f"id-{call_id}"
+        row = self._live_tools.find(key, key, None, unfinished=True)
+        return row.get("timestamp") if row else None
+
+    def append_text_delta(
+        self, kind: str, payload: JsonObject, sequence: int, timestamp: str
+    ) -> bool:
         """Fold a known append to an established text row without rebuilding an event."""
         child = self._active_text.get(kind)
         assistant_output = kind == "assistant_output_delta"
-        if child is None or (assistant_output and self._unfrozen_reasoning):
+        if child is None:
             return False
         text = payload.get("content_delta" if assistant_output else "reasoning_delta")
         if not isinstance(text, str) or not text:
             return False
         child_id = child["id"]
-        if len(payload) != 1:
-            if assistant_output or payload.keys() != {
+        fields = (
+            payload.keys() - {"duration_ms"}
+            if not assistant_output and type(payload.get("duration_ms")) is int
+            else payload.keys()
+        )
+        if len(fields) != 1:
+            if assistant_output or fields != {
                 "reasoning_delta",
                 "summary_index",
                 "summary_text",
             }:
                 return False
-            self._append_reasoning_summary(child, payload)
-            self._unfrozen_reasoning[child_id] = child
             # Readers requesting a pure content suffix also need the updated sections.
             self._append_child = None
         elif self._append_child is not child:
             self._append_start = self.sequence
             self._append_child = child
+        if not assistant_output:
+            self._update_reasoning_delta(child, payload, timestamp)
         self.sequence = sequence
         self._snapshot = None
         self._tool_stream = None
@@ -242,8 +255,8 @@ class RunTimeline:
         self._text_parts.setdefault(child_id, []).append(text)
         return True
 
-    def appended_text_since(self, sequence: int) -> tuple[str, str, str] | None:
-        """Return a pure text suffix while its chunks still cover this reader."""
+    def appended_text_since(self, sequence: int) -> tuple[str, str, str, int | None] | None:
+        """Return the text suffix and its latest Reasoning duration, if any."""
         child = self._append_child
         count = self.sequence - sequence
         if child is None or sequence < self._append_start or count <= 0:
@@ -251,7 +264,7 @@ class RunTimeline:
         parts = self._text_parts.get(child["id"])
         if parts is None or len(parts) < count:
             return None
-        return child["id"], child["type"], "".join(parts[-count:])
+        return child["id"], child["type"], "".join(parts[-count:]), child["durationEstimateMs"]
 
     def streamed_tool_since(self, sequence: int) -> tuple[str, str, str, JsonObject | None] | None:
         """Return one established Tool row's argument suffix or latest output."""
@@ -312,20 +325,10 @@ class RunTimeline:
             self.run["changeStats"] = copy.deepcopy(payload["change_stats"])
         if kind == "run_controls_changed":
             self.state.update(controls=copy.deepcopy(payload), controls_sequence=self.sequence)
-        can_stream_tool = kind in {"tool_call_delta", "tool_call_output"} and (
-            not self._unfrozen_reasoning
-            and (
-                kind == "tool_call_output"
-                or not (self.run["providerHeartbeat"] or self.run["providerRequestStatus"])
-            )
+        can_stream_tool = kind == "tool_call_output" or (
+            kind == "tool_call_delta"
+            and not (self.run["providerHeartbeat"] or self.run["providerRequestStatus"])
         )
-        if kind not in {
-            "reasoning_delta",
-            "provider_heartbeat",
-            "provider_request_status",
-            "provider_usage_limit_warning",
-        }:
-            self._freeze_reasoning(timestamp)
         if kind in {
             "reasoning_delta",
             "assistant_output_delta",
@@ -510,7 +513,6 @@ class RunTimeline:
         for child_id in phase_ids - retained_ids:
             self._text_parts.pop(child_id, None)
             self._dirty_children.discard(child_id)
-            self._unfrozen_reasoning.pop(child_id, None)
 
     def _text(self, kind: str, content: Any, event: JsonObject, *, streaming: bool) -> None:
         if not isinstance(content, str) or not content:
@@ -565,8 +567,6 @@ class RunTimeline:
             child["content"] = content
         child["streaming"] = streaming
         child["interrupted"] = bool(message.get("interrupted"))
-        if streaming and kind == "reasoning":
-            self._unfrozen_reasoning[child["id"]] = child
         if message:
             child["messageId"] = message_id
             if kind == "assistant_output":
@@ -591,13 +591,31 @@ class RunTimeline:
         if kind == "reasoning":
             if not streaming:
                 child["reasoningSummary"] = copy.deepcopy(message.get("reasoning_summary"))
-                child["durationMs"] = (message.get("reasoning_timing") or {}).get("duration_ms")
+                child["timing"] = copy.deepcopy(message.get("reasoning_timing"))
+                child["durationMs"] = (child["timing"] or {}).get("duration_ms")
                 child["durationEstimateMs"] = None
             else:
-                self._append_reasoning_summary(child, event.get("payload") or {})
+                self._update_reasoning_delta(
+                    child, event.get("payload") or {}, event.get("timestamp")
+                )
 
     @staticmethod
-    def _append_reasoning_summary(child: JsonObject, payload: JsonObject) -> None:
+    def _update_reasoning_delta(
+        child: JsonObject, payload: JsonObject, timestamp: str | None
+    ) -> None:
+        # Match the canonical first-to-last-delta measurement. A Tool preview
+        # or answer can arrive seconds later, and its wait is not Reasoning.
+        if type(payload.get("duration_ms")) is int:
+            child["durationEstimateMs"] = payload["duration_ms"]
+        elif timestamp and child.get("timestamp"):
+            try:
+                elapsed = datetime.fromisoformat(timestamp) - datetime.fromisoformat(
+                    child["timestamp"]
+                )
+            except ValueError, TypeError:
+                child["durationEstimateMs"] = None
+            else:
+                child["durationEstimateMs"] = max(0, round(elapsed.total_seconds() * 1000))
         index, text = payload.get("summary_index"), payload.get("summary_text")
         sections = child.setdefault("reasoningSummary", [])
         if isinstance(index, int) and isinstance(text, str) and 0 <= index <= len(sections):
@@ -1105,26 +1123,4 @@ class RunTimeline:
         self._argument_parts = {
             key: value for key, value in self._argument_parts.items() if key in retained
         }
-        self._unfrozen_reasoning = {
-            key: value for key, value in self._unfrozen_reasoning.items() if key in retained
-        }
         self._forget_dropped_calls()
-
-    def _freeze_reasoning(self, timestamp: str | None) -> None:
-        if not timestamp:
-            return
-        for child_id, child in list(self._unfrozen_reasoning.items()):
-            if not child.get("streaming") or child.get("durationEstimateMs") is not None:
-                # Only a new delta, which records it again, can make it stream.
-                del self._unfrozen_reasoning[child_id]
-                continue
-            if not child.get("timestamp"):
-                continue
-            try:
-                duration = (
-                    datetime.fromisoformat(timestamp) - datetime.fromisoformat(child["timestamp"])
-                ).total_seconds() * 1000
-            except ValueError, TypeError:
-                continue
-            child["durationEstimateMs"] = max(0, round(duration))
-            self._dirty_children.add(child["id"])

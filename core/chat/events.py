@@ -198,11 +198,21 @@ async def _persist_run_error(run: Run, session: ChatSession, exc: Exception) -> 
     _emit_message_event(run, ERROR_MESSAGE_PERSISTED_EVENT, error_message)
 
 
-def _timing_payload(started_at: datetime, started_perf: float) -> JsonObject:
+def _timing_payload(
+    run: Run, call_id: str, started_at: datetime, started_perf: float
+) -> JsonObject:
     completed_at = datetime.now(UTC)
     duration_ms = max(0, round((time.perf_counter() - started_perf) * 1000))
-    return {
+    timing: JsonObject = {
         "started_at": _format_timestamp(started_at),
         "completed_at": _format_timestamp(completed_at),
         "duration_ms": duration_ms,
     }
+    # Keep a streamed Tool's first appearance across reloads. The timeline
+    # already resolves provisional ids, retries and later uses of the same id.
+    # The Tool's own clock always starts at dispatch.
+    if run.timeline and (first_seen := run.timeline.tool_first_seen_at(call_id)):
+        visible_at = datetime.fromisoformat(first_seen)
+        if visible_at <= started_at:
+            timing["preview_started_at"] = _format_timestamp(visible_at)
+    return timing

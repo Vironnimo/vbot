@@ -78,7 +78,9 @@ def test_canonical_output_settles_streamed_phase_in_place_after_early_tool_compl
     )
     previous = block(timeline)
     ids = [item["id"] for item in previous["items"]]
-    assert previous["items"][0]["durationEstimateMs"] == 2000
+    # Reasoning resumed after the answer started. Its estimate ends at
+    # that last delta, even when other rows keep streaming.
+    assert previous["items"][0]["durationEstimateMs"] == 3000
     message = {
         "id": "assistant-one",
         "role": "assistant",
@@ -769,7 +771,7 @@ def test_summary_deltas_preserve_projection_and_append_boundaries() -> None:
         event = run.emit(kind, payload)
         assert event is not None
         if kind == "reasoning_delta" or not reference.append_text_delta(
-            kind, payload, event.sequence
+            kind, payload, event.sequence, event.timestamp
         ):
             reference.apply(event.to_dict())
         assert timeline.appended_text_since(base) == reference.appended_text_since(base)

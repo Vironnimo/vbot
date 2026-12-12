@@ -535,7 +535,7 @@ async def _fail_tool_calls_without_dispatch(
             },
         )
         result = tool_failure(code, message, retryable=retryable)
-        timing = _timing_payload(started_at, started_perf)
+        timing = _timing_payload(context.run, tool_call.id, started_at, started_perf)
         context.run.emit(
             TOOL_CALL_RESULT_EVENT,
             {

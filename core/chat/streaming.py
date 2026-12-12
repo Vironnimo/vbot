@@ -420,6 +420,8 @@ def _merge_adjacent_visible_deltas(
         if existing.payload.get("summary_index") != incoming.payload.get("summary_index"):
             return None
         merged = _merge_text_visible_delta(existing, incoming, "reasoning_delta")
+        if "duration_ms" in incoming.payload:
+            merged.payload["duration_ms"] = incoming.payload["duration_ms"]
         if "summary_index" in existing.payload:
             merged.payload["summary_index"] = existing.payload["summary_index"]
             merged.payload["summary_text"] = (
@@ -566,7 +568,7 @@ class StreamingAccumulator:
         self._meta_text_field: str | None = None
         self._meta_text_parts: list[str] = []
         self._reasoning_started_perf: float | None = None
-        self._reasoning_ended_perf: float | None = None
+        self._reasoning_duration_ms: int | None = None
         self._reasoning_started_at: datetime | None = None
         self._reasoning_completed_at: datetime | None = None
         self._tool_calls: OrderedDict[str, _ToolCallFragments] = OrderedDict()
@@ -625,16 +627,13 @@ class StreamingAccumulator:
         strings captured at the first and last accepted reasoning delta, matching
         the canonical ``timing`` payload shape used by Tool Calls and Runs.
         """
-        if self._reasoning_started_perf is None or self._reasoning_ended_perf is None:
+        if self._reasoning_duration_ms is None:
             return None
         assert self._reasoning_started_at is not None and self._reasoning_completed_at is not None
         return {
             "started_at": format_canonical_timestamp(self._reasoning_started_at),
             "completed_at": format_canonical_timestamp(self._reasoning_completed_at),
-            "duration_ms": max(
-                0,
-                round((self._reasoning_ended_perf - self._reasoning_started_perf) * 1000),
-            ),
+            "duration_ms": self._reasoning_duration_ms,
         }
 
     def request_sent(self) -> None:
@@ -801,7 +800,9 @@ class StreamingAccumulator:
         self._output_timer.output(text, answer=False, streamed=delta.get("streamed") is not False)
         self._reasoning_parts.append(text)
         self._check_repetition("reasoning", self._reasoning_guard, self._reasoning_parts, text)
-        payload: JsonObject = {"reasoning_delta": text}
+        # Measure before batching. The final visible delta and the saved
+        # Thinking row then agree even at a rounding boundary.
+        payload: JsonObject = {"reasoning_delta": text, "duration_ms": self._reasoning_duration_ms}
         index = delta.get("summary_index")
         summary_text = delta.get("summary_text")
         if isinstance(index, int) and not isinstance(index, bool) and isinstance(summary_text, str):
@@ -853,7 +854,9 @@ class StreamingAccumulator:
         if self._reasoning_started_perf is None:
             self._reasoning_started_perf = now_perf
             self._reasoning_started_at = wall_time
-        self._reasoning_ended_perf = now_perf
+        self._reasoning_duration_ms = max(
+            0, round((now_perf - self._reasoning_started_perf) * 1000)
+        )
         self._reasoning_completed_at = wall_time
 
     def _add_tool_call_delta(self, delta: JsonObject) -> StreamingVisibleDelta | None:
