@@ -514,8 +514,7 @@ async def _fail_tool_calls_without_dispatch(
 
         async def admitted(call: ToolCall = tool_call, began: datetime = started_at) -> None:
             await context.record_tool_started(call.id, call.name, format_canonical_timestamp(began))
-            context.run.tool_call_count += 1
-            context.run.tool_call_names.add(call.name)
+            context.run.record_tool_call(call.name)
             if call.name == MEMORY_TOOL_NAME and not is_memory_read_action(call.arguments):
                 context.run.memory_write_called = True
 

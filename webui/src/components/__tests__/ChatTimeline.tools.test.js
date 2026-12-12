@@ -126,6 +126,7 @@ describe('ChatTimeline Tools', () => {
           program,
           call('first', 'success'),
           call('second', 'failed'),
+          call('third', 'success'),
           sibling,
         ]),
         { chatWorkingMode },
@@ -133,14 +134,20 @@ describe('ChatTimeline Tools', () => {
       if (chatWorkingMode === 'compact') {
         expect(
           document.querySelector('.working-block__count').textContent,
-        ).toContain(t('chat.working.toolCallCount', { count: 4 }));
+        ).toContain(t('chat.working.toolCallCount', { count: 2 }));
+        expect(document.querySelector('.working-block__note')).toBeNull();
+        document.querySelector('.working-block__summary').focus();
+        flushSync();
+        const tooltip = document.querySelector('#app-tooltip').textContent;
+        expect(tooltip).toContain('code_mode, bash');
+        expect(tooltip).not.toContain('cron');
         openDisclosures('.working-block');
       }
       const names = () =>
         Array.from(document.querySelectorAll('.te-fn'), (el) => el.textContent);
       expect(names()).toEqual(['code_mode', 'bash']);
       const label = document.querySelector('.te-code-calls').textContent;
-      expect(label).toContain(t('chat.working.toolCallCount', { count: 2 }));
+      expect(label).toContain(t('chat.working.toolCallCount', { count: 3 }));
       expect(label).toContain(t('chat.working.failedCount', { count: 1 }));
       openDisclosures('.tool-event:first-of-type');
       const list = document.querySelector('.tool-code-calls');
@@ -151,7 +158,7 @@ describe('ChatTimeline Tools', () => {
         true,
       );
       openDisclosures('.tool-code-calls');
-      expect(names()).toEqual(['code_mode', 'cron', 'cron', 'bash']);
+      expect(names()).toEqual(['code_mode', 'cron', 'cron', 'cron', 'bash']);
       expect(list.querySelector('.te-time.failed')).not.toBeNull();
     },
   );

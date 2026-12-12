@@ -135,7 +135,9 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
         )
         for i in range(30)
     ]
-    active.tool_call_count = 5
+    for _ in range(5):
+        active.record_tool_call("code_mode")
+    active.record_tool_call("read", programmatic=True)
     speed = {"output_tokens_per_second": 50, "first_token_ms": 900, "basis": "streaming"}
     latency = {"first_token_ms": 20, "duration_ms": 25}
     messages[0] = replace(messages[0], usage={"speed": speed})
@@ -223,7 +225,8 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
                 "other-generation",
             )
         if live:
-            active.tool_call_count += 1
+            active.record_tool_call("call_tool")
+            active.record_tool_call("cron", programmatic=True)
             active.emit(
                 "assistant_output",
                 {"message": ChatMessage.assistant(model="test/model", content="latest").to_dict()},

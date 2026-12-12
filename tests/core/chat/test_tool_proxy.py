@@ -368,16 +368,19 @@ async def test_stopping_the_proxy_cancels_its_target_without_cancelling_the_run(
             ],
         ),
     )
-    runtime.chat_sessions.create("coder", session_id="session-one")
+    session = runtime.chat_sessions.create("coder", session_id="session-one")
     run = await build_chat_loop(runtime).start_run("coder", "go", session_id="session-one")
     if late_registration is None:
         await run.wait()
+        assert run.tool_call_count == run.top_level_tool_call_count == 1
         assert not entered.is_set() and not run.cancel_requested
         return
     await entered.wait()
+    assert run.tool_call_count == 2 and run.top_level_tool_call_count == 1
     assert run.cancel_tool_call("proxy")
     register.set()
     await run.wait()
+    assert session.read_chat_history_snapshot(limit=1).runs[0]["tool_call_count"] == 1
     assert stopped.is_set() and not run.cancel_requested
 
 

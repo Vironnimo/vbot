@@ -144,7 +144,9 @@ def capture_run_timeline(run: Run, projection: RunTimeline | None = None) -> Jso
     return {
         "run_id": run.id,
         "sequence": run.last_sequence if terminal else projection.sequence,
-        "items": _with_tool_call_counts(projection.snapshot(), {run.id: run.tool_call_count}),
+        "items": _with_tool_call_counts(
+            projection.snapshot(), {run.id: run.top_level_tool_call_count}
+        ),
         "state": _run_state(run, projection),
         "terminal": terminal,
     }
@@ -334,7 +336,7 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
         snapshot = {
             "run_id": run.id,
             "sequence": run.last_sequence,
-            "items": _with_tool_call_counts(items, {run.id: run.tool_call_count}),
+            "items": _with_tool_call_counts(items, {run.id: run.top_level_tool_call_count}),
             "state": {
                 **copy.deepcopy(run.terminal_payload_extras),
                 **output,
@@ -712,7 +714,7 @@ class _StreamSnapshot:
         if (
             run.status != RunStatus.RUNNING
             or run.cancel_requested
-            or self.run.get("toolCallCount") != run.tool_call_count
+            or self.run.get("toolCallCount") != run.top_level_tool_call_count
             or self.snapshot["state"].get("model_reference") != run.model_reference
         ):
             return None
