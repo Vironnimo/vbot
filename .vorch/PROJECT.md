@@ -4,13 +4,13 @@
 
 vBot is a self-hosted environment for working with AI Agents across conversations, Projects, and automated tasks. It brings together persistent Sessions, Agent identity and Memory, project context, and Tools for acting on the host system and connected services. Agents can work directly with the user or carry out tasks independently.
 
-The runtime and shared state live on the server. WebUI, Desktop, CLI, and Channels provide different ways to interact with the same system.
+The runtime and shared state live on the server. WebUI, Desktop, Android, CLI, and Channels provide different ways to interact with the same system.
 
 ## Architecture
 
 **Stack:** Python 3.14 only (hatchling; Development -> Python version), FastAPI + WebSocket + SSE, Svelte (JS, no TypeScript), pywebview. Kernel uses asyncio; threads only where native libraries require them.
 
-**Application:** Every installation is a packaged application owned by `cli/application/`: per-user Windows installations (server, server-desktop, desktop-client; native `vBot.exe` tray facade) and Linux server installations (systemd user unit), installed from the signed packages CI publishes and updated durably from their channel (`release`, or `main` from the rolling `main-build` prerelease). A source checkout is a development checkout updated with git; there is no source installation. Desktop stays an independent accessor. Read `cli.md` and `cli/application.md` before changing this boundary.
+**Application:** Each Windows or Linux installation is a packaged application owned by `cli/application/`: per-user Windows installations (server, server-desktop, desktop-client; native `vBot.exe` tray facade) and Linux server installations (systemd user unit), installed from the signed packages CI publishes and updated durably from their channel (`release`, or `main` from the rolling `main-build` prerelease). A source checkout is a development checkout updated with git; there is no source installation. Desktop stays an independent accessor. Read `cli.md` and `cli/application.md` before changing this boundary.
 
 **Layers:**
 ```
@@ -18,6 +18,7 @@ core/          <- Kernel (async). No HTTP, no UI.
 server/        <- FastAPI + WS + SSE. Imports core/. RPC dispatch lives in server/rpc/.
 webui/         <- Svelte frontend. Own package.json. Talks HTTP/WS/SSE only.
 cli/           <- CLI accessor, including the full-screen `vbot tui`. Server lifecycle locally; conversation and management through server contracts.
+android/       <- Kotlin app for private HTTPS servers. Hosts the WebUI and owns phone permissions, VPN handoff and notifications.
 desktop/       <- pywebview shell and app-lifetime native execution. Server services through HTTP/WS; imports only shared native primitives, never Runtime.
 ```
 
@@ -25,7 +26,7 @@ Bare map references resolve under `.vorch/domain-maps/`. Each `core/<module>/` f
 
 Split an oversized source file into focused internal units behind the owning module and its public contract: a large file costs context on every inspection and edit, and cohesion alone does not justify a multi-thousand-line file. Avoid arbitrary chunks, method-binding tables or compressed formatting that merely obscure the same context.
 
-**Transport:** Accessor commands use `POST /api/rpc`; a Terminal's live operator input and resize travel over its terminal socket, ordered with its output (`tools/terminal.md`). The native `/ws/computers` connection carries server-issued execution requests to a running Desktop app and its results/events (`computers.md`). `/ws` remains app-wide server-push only, SSE streams each Run, logs and terminals use dedicated sockets, and binary transfers dedicated HTTP endpoints (`server.md`). The server runs in one Access Mode chosen by the host at start, enforced by one access guard in front of every route (`access.md`): `local` (this computer only, the default), `lan` (home network without login) or `authenticated` (login from the internet through paired Devices).
+**Transport:** Accessor commands use `POST /api/rpc`; a Terminal's live operator input and resize travel over its terminal socket, ordered with its output (`tools/terminal.md`). The native `/ws/computers` connection carries server-issued execution requests to a running Desktop or Android app and its results/events (`computers.md`). `/ws` remains app-wide server-push only, SSE streams each Run, logs and terminals use dedicated sockets, and binary transfers dedicated HTTP endpoints (`server.md`). The server runs in one Access Mode chosen by the host at start, enforced by one access guard in front of every route (`access.md`): `local` (this computer only, the default), `lan` (home network without login) or `authenticated` (paired Devices over HTTPS, including private networks).
 
 **Flow:** Accessors -> HTTP/WS/SSE -> server RPC handlers -> core (Providers, Models, Tools, Agents) -> external APIs. Agentic-only; one Chat loop, and every text-generating Model request streams (Chat, Compaction, Session titles, image analysis, Extension sampling). Native Task endpoints such as Decisions and embeddings use their own response contracts. A completed `ProviderAdapter.send()` response is the emergency path, allowed only after the Provider refuses to stream (`providers.md` -> Interfaces).
 
@@ -80,6 +81,7 @@ How to read the maps: `AGENTS.md` -> Load context for the task.
 | server.md | `server/` | Transport/RPC boundary, events, source routing |
 | access.md | `core/access/`, `server/access/` | Access Modes, access guard, Devices, pairing and login tickets, local access token, direct TLS |
 | cli.md | `cli/` | Server lifecycle commands, targeting, output contract |
+| android.md | `android/` | Android app, pairing, VPN handoff, WebView, notifications and phone access |
 | desktop.md | `desktop/` | pywebview shell, bridge, server sign-in, Desktop Voice and dictation, Live voice |
 | webui.md | `webui/` | Frontend accessor boundary, shared invariants |
 | logging.md | cross-cutting | What to log at which level, line format, never-log rules, writing pipeline |
@@ -183,6 +185,6 @@ End-to-end testing is an agent-driven sweep of the whole running WebUI against t
 
 Only strategic decisions or global constraints an Agent might otherwise misread belong here.
 
-- **Platforms:** vBot targets Windows and Linux, with Windows currently prioritized. Keep shared components portable and platform integration isolated; server and accessors may run on separate hosts. The commit hook and CI type-check for both platforms on any host: use Windows-only standard-library names (`stat.IO_REPARSE_TAG_*`, `os.stat_result.st_reparse_tag`, `subprocess.CREATE_*`, `ctypes.WinDLL`, `winreg`, ...) only behind a `sys.platform == "win32"` check that mypy understands (an `if` statement or an early exit; not `os.name`, a conditional expression or a function-level `assert`), and check the other platform's view with `python -m mypy --platform linux` (or `win32`).
+- **Platforms:** vBot servers target Windows and Linux, with Windows currently prioritized. Android is a client platform. Keep shared components portable and platform integration isolated; server and accessors may run on separate hosts. The commit hook and CI type-check for both platforms on any host: use Windows-only standard-library names (`stat.IO_REPARSE_TAG_*`, `os.stat_result.st_reparse_tag`, `subprocess.CREATE_*`, `ctypes.WinDLL`, `winreg`, ...) only behind a `sys.platform == "win32"` check that mypy understands (an `if` statement or an early exit; not `os.name`, a conditional expression or a function-level `assert`), and check the other platform's view with `python -m mypy --platform linux` (or `win32`).
 - **Kernel-to-Model notifications:** Only sanctioned channels from `model-communication.md`: persisted notes rendered as System Reminders, System Prompt blocks, Tool definitions/results. Every domain (including Extensions, Channels, Tools, automation) must use these; never invent a channel.
-- **Execution computers:** Agents and shared state stay on the server. An operator can select an SSH directory for a Session or Project (shell and SFTP), or a Desktop sharing native capabilities. `computers.md` owns routing and identity. Desktop owns consent and native lifetime.
+- **Execution computers:** Agents and shared state stay on the server. An operator can select an SSH directory for a Session or Project (shell and SFTP), or a Desktop sharing native capabilities. `computers.md` owns routing and identity. Desktop owns its consent and native lifetime. An Android phone exposes only the phone Tools granted to an Agent, independently of Session execution (`android.md`).

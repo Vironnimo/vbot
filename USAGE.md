@@ -29,6 +29,7 @@ A new installation takes three steps:
 - [First-run setup](#first-run-setup)
 - [Data directory and configuration](#data-directory-and-configuration)
 - [Running the server](#running-the-server)
+- [Android app](#android-app)
 - [WebUI and Desktop](#webui-and-desktop)
 - [Agents, Projects, and Sessions](#agents-projects-and-sessions)
 - [Chat, Queue, and Built-in Commands](#chat-queue-and-built-in-commands)
@@ -212,6 +213,45 @@ server {
 ```
 
 A server started from a development checkout keeps its access mode in its data directory (`access/server.json`): `vbot server start`, `vbot server restart` and restarts the server schedules itself serve what it records. To change it, start the server once with the access options, for example `python -m server.main --access lan --data-dir ~/.vbot-alt`. A server that cannot read the record refuses to start.
+
+### Android app
+
+The app connects to an existing vBot server. It needs Android 8 or later and an up-to-date Android System WebView. The first release is intended for the Google Play internal test track. The [Android build guide](android/README.md) covers development and test releases.
+
+**Connect over your private network**
+
+Use a stable HTTPS address reachable from the phone, such as a private DNS name or a reserved LAN address. The address called `--public-url` may be private. No public DNS, port forwarding or vBot cloud connection is required. The server still needs access to the Providers you use.
+
+If you already use authenticated HTTPS, continue with pairing. For an installed server without a certificate, replace the example address with your own and run these commands on the server computer.
+
+```bash
+vbot application access set authenticated --public-url https://192.168.1.25:22332 --generate-certificate
+vbot server restart
+```
+
+Direct TLS listens on all interfaces by default. Allow access only from the networks you intend to use. The generated self-signed certificate is for this host. Other browsers need to trust it independently. With a reverse proxy use a certificate trusted by Android. The app requires sign-in even on your home Wi-Fi, so the passwordless `local` and `lan` modes cannot pair a phone.
+
+1. In a signed-in vBot window, open **Settings > System > Access & devices > Add device > Show Android setup QR code**. The setup code carries the address and, for direct TLS, a certificate fingerprint. Only scan codes you opened yourself.
+2. On the phone tap **Scan QR code**, check the address and choose a unique name. You can paste the setup code instead, or enter the HTTPS address if Android already trusts the certificate. Allow local network access if Android asks.
+3. Compare the code shown by the phone and approve it in **Add device** on that same server, or run `vbot devices approve <code>` there. This signs you in as an operator. To revoke access, remove the phone in **Access & devices**. If the pinned certificate changes, verify the replacement on the server, forget the old connection and pair again.
+
+**Using the app**
+
+The server supplies the WebUI, including your Chats, Sessions, Projects and Settings. Share text or files from Android to prepare a Chat draft. Confirm the destination before uploading files. You still send the message yourself. Open **More > Android app settings** for server switching, phone permissions, app lock and connections. One server is active at a time.
+
+- **VPN connections** is optional. Configure your VPN in its own app. Any working route to the server is enough. vBot tries a direct connection first. You can add several WireGuard tunnels and Tailscale, choose one for automatic start if the network is unreachable, or leave them all manual. For WireGuard, connect the tunnel once, enable **Allow remote control apps**, enter its exact name and allow control on Android. Include vBot if you use per-app routing. Tailscale needs its own signed-in client. Your phone and other computers can use different routes to the same server address.
+- vBot leaves an active VPN alone. Android or the VPN client may require a tap to finish connecting. Background VPN start is a separate choice. A changed certificate or a refused sign-in requires attention even if a VPN is available.
+- **Background connection** keeps a direct connection open with a visible Stop action. Enable **Session notifications** for replies, approvals and failures. Tap a notification to open its Session. Android may interrupt the connection. There is no push relay to wake a stopped app. **Lock vBot** protects the interface while background access follows its own switch.
+
+**Let an Agent use this phone**
+
+Phone sharing starts off. Enable only the capabilities you need on the phone and allow a specific Agent under **Settings > System > Computers > Agent access**. The Agent's own Tool selection still applies. These permissions also apply when the Agent is working in another Session. Results can reach the server, Session history and the Agent's Model Provider. Use an empty folder for testing.
+
+- **Files** lets `phone_files` list, read, create and edit UTF-8 text files up to 128 KiB in the selected folder and its subfolders. Edits replace one exact match. Deletion is unavailable. Android document providers may interrupt writes, so keep a backup of important files.
+- **Calendar** lets `phone_calendar` read events from visible calendars for up to 31 days per query.
+- **Contacts** lets `phone_contacts` look up phone numbers and email addresses by name. Both lookups are read-only.
+
+Turn a capability off on the phone to withdraw it for all Agents on that server, or revoke a single Agent in **Computers**. A request already in progress may have taken effect. Sharing a phone gives no access to its shell, screen or other apps.
 
 ### Development checkout
 

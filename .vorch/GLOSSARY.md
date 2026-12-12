@@ -64,16 +64,16 @@ Whether a Session's work is finished, as the server reports it to every Accessor
 Moving the current Session, with its id and full history, to another Agent with the `/agent` command; the target owns it from then on (`chat/commands.md`). Not Handoff (`/handoff`), which writes a summary into a fresh Session.
 
 ## Accessor
-A client-facing interface to vBot (WebUI, Desktop, CLI including its TUI, or Channels), communicating with the server (`server.md`), not directly with Providers. Not a Provider or Provider Adapter.
+A client-facing interface to vBot (WebUI, Desktop, Android, CLI including its TUI, or Channels), communicating with the server (`server.md`), not directly with Providers. Not a Provider or Provider Adapter.
 
 ## Access Mode
 Which clients a vBot server admits and whether they must sign in: `local`, `lan` or `authenticated`, chosen by the host for each server start (`access.md`). Not an Agent's Tool access, a Project's Skill selection, or the server's startup mode.
 
 ## Device
-A client installation (browser profile, Desktop or CLI) approved to sign in in Access Mode `authenticated`, with a revocable token (`access.md`). Not an Accessor kind, a Client in the server's presence registry, a Channel, or the computer itself: one computer can hold several Devices.
+A client installation (browser profile, Desktop, Android or CLI) approved to sign in in Access Mode `authenticated`, with a revocable token (`access.md`). Not an Accessor kind, a Client in the server's presence registry, a Channel, or the computer itself: one computer can hold several Devices.
 
 ## Computer
-Where a Session executes: the server, a Desktop sharing native capabilities, or the host of its SSH working directory (`computers.md`).
+A host that executes Session work (the server, Desktop or an SSH host) or an Android phone sharing specific capabilities with an Agent (`computers.md`). A phone cannot be selected as the execution host for a Session.
 
 ## Skill
 A reusable Agent playbook: a `SKILL.md` that teaches a task, domain workflow or convention, optionally with helper files in its directory, which an Agent loads when it needs it (`skills.md`). Not a Tool, which performs an operation, and not a skill of the coding agent's own harness.
