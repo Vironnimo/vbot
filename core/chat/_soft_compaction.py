@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import groupby
 from typing import Protocol
 
 from core.chat._request_images import RequestImageBudget, _ImageKey
@@ -34,16 +35,10 @@ _MIN_PROBE_PAUSE_SECONDS = 300
 
 @dataclass(frozen=True)
 class SoftCompactionFacts:
-    """What the rules know about the Session when a soft compaction runs.
-
-    ``reason`` is ``cache_cold`` or ``route_changed``. ``last_run_identities``
-    holds the message ids and Tool call ids of the Run before the pause and of
-    the Run about to start; empty means the whole Session is that recent.
-    """
+    """A likely cold cache or a change of Model route."""
 
     reason: str
     pause_seconds: float | None = None
-    last_run_identities: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -71,17 +66,12 @@ class SoftCompactionRule(Protocol):
 
 
 @dataclass(frozen=True)
-class LastRunImagesRule:
-    """Keep the user's images and the newest images of the last Run; retire the rest.
+class RecentImagesRule:
+    """Spend the encoded byte budget on recent Tool images across Run boundaries."""
 
-    Tool images age fast: a screenshot shows a state the work has moved past,
-    and the Agent's replies already hold what it saw. Images the user sent are
-    often the subject of the whole Session, so they stay. Images the Model has
-    not received yet are never touched.
-    """
-
-    name: str = "last_run_images"
-    max_last_run_images: int = 10
+    name: str = "recent_images"
+    tool_bytes: int = 2 * 1024 * 1024
+    screenshots: int = 3
 
     def edits(
         self,
@@ -89,19 +79,37 @@ class LastRunImagesRule:
         budget: RequestImageBudget,
         facts: SoftCompactionFacts,
     ) -> list[ContextEdit]:
-        delivered = [key for key, _index in budget.delivered_images(messages)]
-        recent = [
-            key
-            for key in delivered
-            if key[0] != "user"
-            and (not facts.last_run_identities or key[1] in facts.last_run_identities)
-        ]
-        kept = set(recent[-self.max_last_run_images :]) if self.max_last_run_images > 0 else set()
-        retired = tuple(key for key in delivered if key[0] != "user" and key not in kept)
-        return [RetireImages(retired)] if retired else []
+        recent = reversed(budget.delivered_images(messages))
+        screens: set[tuple[str | None, str]] = set()
+        retired: list[_ImageKey] = []
+        remaining = self.tool_bytes
+        for _, batch in groupby(recent, key=lambda item: item.latest.batch):
+            ordinary = []
+            for item in batch:
+                image = item.latest
+                if image.key is None or image.key[0] == "user":
+                    continue
+                if image.screenshot:
+                    state = (image.origin, image.key[3])
+                    if state in screens or len(screens) >= self.screenshots:
+                        retired.extend(item.keys)
+                    else:
+                        screens.add(state)
+                else:
+                    ordinary.append(item)
+            # Keep a batch together if it can fit on its own. For a single
+            # oversized batch, take the newest individual images that fit.
+            size = sum(item.latest.size for item in ordinary)
+            skip_batch = remaining < size <= self.tool_bytes
+            for item in ordinary:
+                if skip_batch or item.latest.size > remaining:
+                    retired.extend(item.keys)
+                else:
+                    remaining -= item.latest.size
+        return [RetireImages(tuple(retired))] if retired else []
 
 
-RULES: tuple[SoftCompactionRule, ...] = (LastRunImagesRule(),)
+RULES: tuple[SoftCompactionRule, ...] = (RecentImagesRule(),)
 
 
 def plan_edits(
@@ -173,10 +181,7 @@ def cache_state(
     if previous is None:
         return CacheState(None, None)
     if previous.model != public_model:
-        return CacheState(
-            SoftCompactionFacts("route_changed", last_run_identities=_last_run(session_messages)),
-            None,
-        )
+        return CacheState(SoftCompactionFacts("route_changed"), None)
     try:
         ended = datetime.fromisoformat(previous.timestamp).timestamp()
     except ValueError:
@@ -190,28 +195,5 @@ def cache_state(
         else None
     )
     if pause > retention_seconds():
-        return CacheState(
-            SoftCompactionFacts("cache_cold", pause, _last_run(session_messages)), probe
-        )
+        return CacheState(SoftCompactionFacts("cache_cold", pause), probe)
     return CacheState(None, probe)
-
-
-def _last_run(session_messages: Sequence[ChatMessage]) -> frozenset[str]:
-    """Message and Tool call ids since the end of the Run before the last one.
-
-    Every Run ends with a ``run_summary``: the messages after the second-to-last
-    one belong to the last Run and to the Run about to start. Empty when the
-    Session has no earlier Run.
-    """
-    identities: set[str] = set()
-    summaries = 0
-    for message in reversed(session_messages):
-        if message.role == "run_summary":
-            summaries += 1
-            if summaries == 2:
-                return frozenset(identities)
-            continue
-        identities.add(message.id)
-        if message.tool_call_id:
-            identities.add(message.tool_call_id)
-    return frozenset()

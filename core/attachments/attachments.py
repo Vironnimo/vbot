@@ -9,6 +9,7 @@ from codecs import utf_8_decode
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from os import stat_result
 
+    from core.attachments._prepared_images import PreparedImages
     from core.sessions import ChatSessionManager
 
 # Storing sniffs the content and fsyncs a blob of up to the size limit: never on
@@ -215,6 +217,13 @@ class AttachmentStore:
         self._attachments_dir = layout.attachments
         self._data_dir = layout.root
         self._max_size_bytes = max_size_bytes
+
+    @cached_property
+    def prepared_images(self) -> PreparedImages:
+        """Prepare request copies only after reading an authorized original."""
+        from core.attachments._prepared_images import PreparedImages
+
+        return PreparedImages(DataDirectoryLayout(self._data_dir))
 
     def collect_session_orphans(self, sessions: ChatSessionManager) -> int:
         """Collect orphaned blobs and ten-day-old unused uploads while quiescent.
@@ -447,6 +456,8 @@ class AttachmentStore:
             raise AttachmentError("Attachment blob does not match its recorded size")
         remove_session_files(copy for copy in copies if copy.name == blob.name)
         blob.unlink(missing_ok=True)
+        if record.media_type.startswith("image/"):
+            self.prepared_images.discard(record.id)
         if not all_generations_listed:
             # Another generation may still hold a copy. Its exact basename must
             # remain available until every copy is removed.

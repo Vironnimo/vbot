@@ -118,6 +118,7 @@ from core.utils.ssh_authority import (
 )
 
 if TYPE_CHECKING:
+    from core.attachments.images import ImageResolution
     from core.chat._context_commands import ContextCommandRunner
     from core.chat._request_builder import RequestBuilder
     from core.chat._request_targets import _ChainRoute
@@ -485,6 +486,7 @@ class _ModelTarget:
     wire_media_types: frozenset[str]
     chunk_timeout_seconds: float | None
     max_image_bytes: int | None = None
+    image_resolution: ImageResolution | None = None
     # Configured or learned image-count limit of one request on this route, if known.
     max_request_images: int | None = None
     # The Model's family from the Model catalog ("" when unknown); on the primary
@@ -929,6 +931,7 @@ class RequestBuildInputs:
     input_modalities: frozenset[str] | None = None
     wire_media_types: frozenset[str] = frozenset()
     max_image_bytes: int | None = None
+    image_resolution: ImageResolution | None = None
     max_request_images: int | None = None
     # The Run's primary route, whose gates decide the Tools a new Tool pin
     # offers, also while a fallback target serves this request. ``None`` uses
@@ -996,6 +999,7 @@ class RequestBuildInputs:
             input_modalities=target.input_modalities,
             wire_media_types=target.wire_media_types,
             max_image_bytes=target.max_image_bytes,
+            image_resolution=target.image_resolution,
             max_request_images=target.max_request_images,
             model_direct_inputs=context.configured_model_inputs,
             tool_route_input_modalities=context.primary_target.input_modalities,

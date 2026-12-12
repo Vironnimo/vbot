@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 from dataclasses import replace
 from typing import Any, Literal
@@ -9,9 +11,12 @@ from typing import Any, Literal
 import httpx
 import pytest
 import respx
+from PIL import Image
 
+from core.attachments.images import ImageResolution
 from core.providers.adapter import (
     IMAGE_WIRE_MEDIA_TYPES,
+    TOOL_RESULT_CONTENT_BLOCKS_FIELD,
     request_input_budget,
     session_request_context,
 )
@@ -23,7 +28,7 @@ from core.providers.openai import (
 )
 from core.providers.providers import RequestInput
 from core.sessions import SessionAddress
-from core.utils.tokens import estimate_structured_tokens
+from core.utils.tokens import estimate_structured_tokens, estimate_tokens
 
 from .openai_test_support import (
     ACCOUNT_ID,
@@ -513,6 +518,68 @@ async def test_responses_sends_and_budgets_the_standing_prompt_as_the_first_deve
         == (estimate_structured_tokens(payload["input"], model_id=model_id)[0])
     )
     await adapter.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_adapter,get_payload,model_id,expected,detail",
+    [
+        (
+            platform_adapter,
+            platform_payload,
+            "gpt-5.4",
+            ImageResolution(6000, 32, 10_000),
+            "original",
+        ),
+        (
+            platform_adapter,
+            platform_payload,
+            "gpt-5.4-mini-2026-03-17",
+            ImageResolution(6000, 32, 10_000),
+            "original",
+        ),
+        (codex_adapter, codex_payload, "gpt-5.5", ImageResolution(6000, 32, 10_000), None),
+        (codex_adapter, codex_payload, "gpt-6.2-sol", ImageResolution(65535, 32, 30_000), None),
+        (platform_adapter, platform_payload, "unknown", None, None),
+    ],
+)
+async def test_responses_budgets_the_selected_image_detail_for_user_and_tool_images(
+    make_adapter, get_payload, model_id, expected, detail
+) -> None:
+    adapter = make_adapter()
+    # Auto would truncate this input to 2048px on GPT-5.4 and undercount it.
+    stream = io.BytesIO()
+    Image.new("RGB", (4096, 8), "blue").save(stream, "PNG")
+    data = base64.b64encode(stream.getvalue()).decode("ascii")
+    image = {"type": "media", "media_type": "image/png", "base64": data}
+    messages = [
+        {"role": "user", "content": [image]},
+        {
+            "role": "tool",
+            "tool_call_id": "read-image",
+            "content": "loaded",
+            TOOL_RESULT_CONTENT_BLOCKS_FIELD: [image],
+        },
+    ]
+    try:
+        assert adapter.image_resolution(model_id) == expected
+        platform = make_adapter is platform_adapter
+        assert adapter.request_body_limit(model_id) == (512_000_000 if platform else None)
+        assert adapter.request_image_limit(model_id) == (1500 if platform else None)
+        if expected and expected.max_patches == 10_000:
+            assert expected.fit((4096, 4096)) == (3200, 3200)
+            assert expected.fit((800, 8000)) == (600, 6000)
+        payload = await get_payload(adapter, messages, model_id=model_id)
+        user, tool = payload["input"]
+        for part in (user["content"][0], tool["output"][-1]):
+            assert part["type"] == "input_image"
+            assert part.get("detail") == detail
+        estimated = estimate_structured_tokens(payload["input"], model_id=model_id)[0]
+        if instructions := payload.get("instructions"):
+            estimated += estimate_tokens(instructions)[0]
+        assert adapter.estimate_request_input_tokens(messages, model_id=model_id) == estimated
+    finally:
+        await adapter.aclose()
 
 
 @pytest.mark.asyncio

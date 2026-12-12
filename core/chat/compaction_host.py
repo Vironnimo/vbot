@@ -15,7 +15,11 @@ from core.chat._request_builder import (
 )
 from core.chat._request_epoch import ActiveWorkSnapshot, _finalize_compaction_checkpoint
 from core.chat._request_images import PINNED_IMAGE_DELIVERY_SLOT, retain_delivery_pin
-from core.chat._request_targets import _resolve_request_image_limit, _resolved_model_reference
+from core.chat._request_targets import (
+    _resolve_image_resolution,
+    _resolve_request_image_limit,
+    _resolved_model_reference,
+)
 from core.chat._run_permissions import (
     RunPermissions,
     live_run_permission_boundary,
@@ -377,6 +381,7 @@ class ChatCompactionHost:
                 wire_media_types=wire_media,
                 model_direct_inputs=direct_inputs_suffix(modalities, wire_media),
                 max_image_bytes=self._requests.targets.image_size_limit(adapter, model_id),
+                image_resolution=_resolve_image_resolution(adapter, model_id),
                 max_request_images=_resolve_request_image_limit(adapter, model_id),
                 agent_body=agent_body,
                 project_context=prompt_context,

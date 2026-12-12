@@ -44,6 +44,11 @@ class SessionState:
     last_used: float = 0.0
     windows: dict[str, WindowInfo] = field(default_factory=dict)
     elements: dict[str, tuple[WindowInfo, dict[str, Any]]] = field(default_factory=dict)
+    # Each Computer has its own Session state. Expired references and a
+    # replacement native desktop must never match an earlier screenshot.
+    screenshot_scope: str = field(
+        default_factory=lambda: new_id("screen"), repr=False, compare=False
+    )
 
     def remember_window(self, window: WindowInfo) -> str:
         for identifier, old in self.windows.items():
@@ -106,7 +111,9 @@ class Sessions:
         for other, state in tuple(self._states.items()):
             if now - state.last_used > self.idle:
                 del self._states[other]
-        state = self._states.setdefault(key, SessionState())
+        if key not in self._states:
+            self._states[key] = SessionState()
+        state = self._states[key]
         state.last_used = now
         return state
 

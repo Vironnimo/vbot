@@ -66,6 +66,7 @@ from core.utils.logging import get_logger
 if TYPE_CHECKING:
     import httpx
 
+    from core.attachments.images import ImageResolution
     from core.debug import DebugContext, ProviderDebugRecorder
     from core.providers.http import ProviderHTTPTransportScope
     from core.providers.providers import ConnectionConfig, ProviderConfig
@@ -102,6 +103,7 @@ __all__ = [
     "estimate_wire_request_input_tokens",
     "is_request_context_message",
     "message_has_image_input",
+    "message_image_sizes",
     "neutralize_system_reminder_tags",
     "normalize_tool_call_candidate",
     "normalize_tool_call_candidates",
@@ -264,24 +266,29 @@ def resolve_request_input_budget(
 
 def message_has_image_input(message: Mapping[str, Any]) -> bool:
     """Whether the request includes an image block in User input or Tool results."""
+    return next(message_image_sizes(message), None) is not None
+
+
+def message_image_sizes(message: Mapping[str, Any]) -> Iterator[int]:
+    """Base64 length of each Chat image, zero for blocks without inline data."""
     role = message.get("role")
     if role == "user":
         blocks = message.get("content")
     elif role == "tool":
         blocks = message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD)
     else:
-        return False
+        return
     if not isinstance(blocks, list):
-        return False
+        return
     for block in blocks:
         if not isinstance(block, Mapping):
             continue
         kind = block.get("type")
-        if kind in ("image", "image_url", "input_image"):
-            return True
-        if kind == "media" and str(block.get("media_type", "")).startswith("image/"):
-            return True
-    return False
+        if kind in ("image", "image_url", "input_image") or (
+            kind == "media" and str(block.get("media_type", "")).startswith("image/")
+        ):
+            data = block.get("base64")
+            yield len(data) if isinstance(data, str) else 0
 
 
 def estimate_wire_request_input_tokens(
@@ -810,6 +817,10 @@ class ProviderAdapter(ABC):
         limits stay absent; request-body and image-count limits remain separate.
         """
         return self.wire_profile(model_id).media.image_max_bytes
+
+    def image_resolution(self, model_id: str) -> ImageResolution | None:
+        """Native image processing budget on this route, before request-level limits."""
+        return self.wire_profile(model_id).media.image_resolution
 
     def request_body_limit(self, model_id: str) -> int | None:
         """Verified maximum serialized request bytes for this Model's wire, if known.

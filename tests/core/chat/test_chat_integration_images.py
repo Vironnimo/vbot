@@ -21,6 +21,7 @@ import pytest
 import respx
 from PIL import Image
 
+from core.attachments.images import ImageResolution
 from core.chat import wire_shaping
 from core.chat._request_history import (
     _restore_in_run_tool_result_content,
@@ -54,6 +55,71 @@ _PNG_BYTES = _png_stream.getvalue()
 
 
 @pytest.mark.asyncio
+async def test_image_recording_correlates_preparation_transport_latency_and_cache(
+    start_runtime: StartRuntime, respx_mock: respx.MockRouter
+) -> None:
+    def reply(delta: JsonObject, reason: str, cached: int) -> httpx.Response:
+        body = {
+            "choices": [{"delta": delta, "finish_reason": reason}],
+            "usage": {
+                "prompt_tokens": 3000,
+                "completion_tokens": 2,
+                "prompt_tokens_details": {"cached_tokens": cached},
+            },
+        }
+        return httpx.Response(
+            200,
+            text=f"data: {json.dumps(body)}\n\ndata: [DONE]\n\n",
+            headers={"content-type": "text/event-stream"},
+        )
+
+    read = {"name": "read", "arguments": '{"path":"diagram.png"}'}
+    calls = [{"index": 0, "id": "call_1", "type": "function", "function": read}]
+    route = respx_mock.post(url__regex=r".*/chat/completions").mock(
+        side_effect=[
+            reply({"tool_calls": calls}, "tool_calls", 0),
+            reply({"content": "done"}, "stop", 2048),
+        ]
+    )
+    with start_runtime() as runtime:
+        agent = runtime.agents.create("coder", "Coder", model="fake-provider/fake-model-vision")
+        Path(agent.workspace, "diagram.png").write_bytes(_PNG_BYTES)
+        record = runtime.attachment_store.store("private-image.png", _PNG_BYTES)
+        runtime.performance.start_recording()
+        await runtime.chat_loop.send(
+            "coder",
+            [MediaBlock("media", record.id, record.filename, record.media_type)],
+            session_id="image-recording",
+        )
+        result = await runtime.performance.stop_recording()
+
+    encoded = base64.b64encode(_PNG_BYTES).decode()
+    trace = Path(result["trace_path"]).read_text("utf-8")
+    assert encoded not in trace and "private-image.png" not in trace and "test-key" not in trace
+    events = json.loads(trace)["traceEvents"]
+    [prepare] = [e for e in events if e["name"] == "prepare history media"]
+    [tool] = [e for e in events if e["name"] == "prepare Tool media"]
+    dispatches = [e for e in events if e["name"] == "provider.image_request"]
+    responses = [e for e in events if e["name"] == "provider response"]
+    first_tokens = [e for e in events if e["name"] == "first token"]
+    assert len(route.calls) == 2
+    for call, dispatch, response, first in zip(
+        route.calls, dispatches, responses, first_tokens, strict=True
+    ):
+        assert prepare["pid"] == tool["pid"] == dispatch["pid"] == response["pid"] == first["pid"]
+        args = response["args"]
+        assert args["image_count"] == args["iteration"]
+        assert args["image_base64_bytes"] == args["image_count"] * len(encoded)
+        assert args["first_token_ms"] >= 0
+        assert args["input_tokens"] == 3000
+        assert args["cache_read_tokens"] == (0 if args["iteration"] == 1 else 2048)
+        assert "cache_write_tokens" not in args
+        assert dispatch["args"]["payload_bytes"] == len(call.request.content)
+        for key in ("run_id", "iteration"):
+            assert dispatch["args"][key] == args[key] == first["args"][key]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("source", "damaged", "compressible"),
     [
@@ -69,6 +135,10 @@ async def test_image_validation_and_known_limits_reach_chat_requests(
     start_runtime: StartRuntime, source: str, damaged: bool, compressible: bool
 ) -> None:
     class LimitedAdapter(FakeAdapter):
+        @override
+        def image_resolution(self, model_id):
+            return ImageResolution(128, 16, 18) if source == "tool" else None
+
         @override
         def image_size_limit(self, model_id):
             return 512
@@ -149,7 +219,10 @@ async def test_image_validation_and_known_limits_reach_chat_requests(
             assert len(delivered) <= 512
             with Image.open(io.BytesIO(delivered)) as image:
                 image.load()
-                if compressible:
+                if compressible and source == "tool":
+                    assert image.size == (96, 48)
+                    assert image.tobytes() == pixels.resize(image.size).tobytes()
+                elif compressible:
                     assert image.size == pixels.size
                     assert image.tobytes() == pixels.tobytes()
                 else:
@@ -579,7 +652,7 @@ async def test_read_image_stays_on_its_tool_result_until_compaction_for_vision_m
 async def test_rereading_overwritten_image_delivers_each_calls_own_pixels(
     tmp_path: Path, start_runtime: StartRuntime, source_format: str
 ) -> None:
-    colors = [(255, 0, 0), (0, 0, 255), (0, 255, 0)]
+    colors = [(255, 0, 0), (255, 0, 0), (0, 0, 255), (0, 255, 0)]
     frames = []
     for color in colors:
         buffer = io.BytesIO()
@@ -590,6 +663,11 @@ async def test_rereading_overwritten_image_delivers_each_calls_own_pixels(
         @override
         async def send(self, messages: list[dict], *, model_id: str, **kwargs: Any) -> dict:
             step = len(self.requests)
+            if step > len(frames):
+                assert not any(
+                    block["type"] == "media" for block in _tool_result_content_parts(messages)
+                )
+                return await super().send(messages, model_id=model_id, **kwargs)
             results = [
                 message
                 for message in messages
@@ -604,6 +682,11 @@ async def test_rereading_overwritten_image_delivers_each_calls_own_pixels(
                     for part in result[TOOL_RESULT_CONTENT_BLOCKS_FIELD]
                     if part.get("type") == "media"
                 ]
+                if index == 1:
+                    # The repeated read keeps its own stored copy and path.
+                    assert not media
+                    assert len(result[TOOL_RESULT_CONTENT_BLOCKS_FIELD]) == 2
+                    continue
                 assert len(media) == 1
                 assert media[0]["media_type"] == "image/png"
                 raw = base64.b64decode(media[0]["base64"])
@@ -670,6 +753,20 @@ async def test_rereading_overwritten_image_delivers_each_calls_own_pixels(
             adapter.requests[-1].messages
         )
 
+        # A context hook must be able to remove the repeated read as well as
+        # its source. No copy can reappear when the request gets projected again.
+        def redact(_context: Any, *, messages: list[JsonObject]) -> list[JsonObject]:
+            for message in messages:
+                blocks = message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD)
+                if blocks:
+                    blocks[:] = [block for block in blocks if block["type"] != "media"]
+            return messages
+
+        assert runtime.extensions is not None
+        runtime.extensions.install_handler("redact", "context", redact)
+        adapter.response = {"content": "done"}
+        await runtime.chat_loop.send("coder", "Continue.", session_id="reread")
+
 
 # About 2 s per case: sixteen durable Model steps on a real Runtime, each re-encoding up
 # to fourteen images, are what exercise the eviction and reopening sequence end to end.
@@ -733,7 +830,7 @@ async def test_long_mixed_image_run_keeps_images_and_can_reopen_originals(
 
         @override
         def request_image_limit(self, model_id: str) -> int | None:
-            # Each retirement goes down to half the limit: the newest two frames.
+            # The next single-frame step should fit after each retirement.
             if learned_count:
                 return wire.request_image_limit(model_id)
             return 4 if count_limit else None
@@ -874,16 +971,15 @@ async def test_long_mixed_image_run_keeps_images_and_can_reopen_originals(
                     if part["type"] == "media"
                 ]
                 expected_indices = list(range(iteration)) if iteration <= 14 else [*range(14), 0]
-                starts = [0, 0, 0, 0, 0, 3, 3, 3, 6, 6, 6, 9, 9, 9, 12, 12]
-                if provider_pressure:
-                    starts = [0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12]
-                expected_indices = expected_indices[starts[iteration] :]
+                first_pressure = 6 if provider_pressure else 5
+                pressure_steps = range(first_pressure, len(adapter.requests), 2)
+                retired = 2 * sum(step <= iteration for step in pressure_steps)
+                expected_indices = expected_indices[retired:]
                 assert [base64.b64decode(part["base64"]) for part in images] == [
                     frames[index] for index in expected_indices
                 ]
                 if count_limit:
                     assert len(images) <= 4
-                pressure_steps = {6, 10, 14} if provider_pressure else {5, 8, 11, 14}
                 if iteration and iteration not in pressure_steps:
                     previous_images = [
                         part
@@ -904,9 +1000,7 @@ async def test_long_mixed_image_run_keeps_images_and_can_reopen_originals(
                 for part in _tool_result_content_parts(rebuilt_requests[0])
                 if part["type"] == "media"
             ]
-            assert [base64.b64decode(part["base64"]) for part in rebuilt_images] == (
-                frames[8:10] if provider_pressure else frames[6:10]
-            )
+            assert [base64.b64decode(part["base64"]) for part in rebuilt_images] == frames[6:10]
             session = runtime.chat_sessions.get(session_address("coder", "session-one"))
             persisted = session.load()
             saved_steps = [message for message in persisted if message.role == "assistant"]
@@ -920,7 +1014,7 @@ async def test_long_mixed_image_run_keeps_images_and_can_reopen_originals(
                 )
             assert persisted[-1].iteration_count == 16
             assert not any(message.role == "error" for message in persisted)
-            assert len(rejected_sizes) == (3 if provider_pressure else 1 if learned_count else 0)
+            assert len(rejected_sizes) == (5 if provider_pressure else 1 if learned_count else 0)
             assert runtime.chat_runs is not None
             assert "base64" not in json.dumps([message.to_dict() for message in persisted])
             assert len([message for message in persisted if message.role == "tool"]) == 15

@@ -1066,6 +1066,10 @@ def _build_media(values: Mapping[str, Any]) -> MediaRules:
     }
     if "types" in values:
         kwargs["types"] = frozenset(values["types"])
+    if resolution := values.get("image_resolution"):
+        from core.attachments.images import ImageResolution
+
+        kwargs["image_resolution"] = ImageResolution(*resolution)
     return MediaRules(**kwargs)
 
 

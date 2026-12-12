@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "_comment": "Native Anthropic Messages. Stable prefixes carry prompt-cache breakpoints, PDFs ride as document blocks, and sampling parameters are not sent while thinking is active (protocol default). Every catalog Model (Claude 4.5 and later) rejects temperature together with top_p, so only temperature is sent then (live 2026-10-03). Models without sampling drop it always; adaptive-only Models cannot disable thinking, so off sends nothing. Documented request limits: 32 MB per body, 600 images (the Adapter caps Models with a context window up to 200k at 100).",
+  "_comment": "Native Anthropic Messages. Stable prefixes carry prompt-cache breakpoints, PDFs ride as document blocks, and sampling parameters are not sent while thinking is active (protocol default). Every catalog Model (Claude 4.5 and later) rejects temperature together with top_p, so only temperature is sent then (live 2026-10-03). Models without sampling drop it always; adaptive-only Models cannot disable thinking, so off sends nothing. Documented request limits: 128 MB per body, 10 MB per Base64 image (7,500,000 raw bytes), 600 images (the Adapter caps Models with a context window up to 200k at 100).",
   "defaults": {
     "request": {
       "prompt_cache": "anthropic_breakpoints",
@@ -9,7 +9,8 @@
     },
     "media": {
       "types": ["image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"],
-      "request_max_bytes": 32000000,
+      "request_max_bytes": 128000000,
+      "image_max_bytes": 7500000,
       "request_max_images": 600,
       "image_max_dimension": 8000,
       "many_images_threshold": 20,
@@ -19,6 +20,18 @@
   "connections": {
     "api-key": {"request": {"options": {"body_encoding": "gzip"}}}
   },
+  "family_defaults": [
+    {
+      "when": {"prefix": ["claude-haiku-4-5", "claude-opus-4-5", "claude-opus-4-6", "claude-sonnet-4-5", "claude-sonnet-4-6"]},
+      "set": {"media": {"image_resolution": [1568, 28, 1568]}},
+      "note": "Standard vision before Claude 4.7. https://platform.claude.com/docs/en/build-with-claude/vision"
+    },
+    {
+      "when": {"prefix": ["claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-fable-5", "claude-mythos-5"]},
+      "set": {"media": {"image_resolution": [2576, 28, 4784]}},
+      "note": "Automatic high resolution on Claude 4.7 and newer. https://platform.claude.com/docs/en/build-with-claude/vision"
+    }
+  ],
   "rules": [
     {
       "when": {"metadata": {"supports_temperature": false}},

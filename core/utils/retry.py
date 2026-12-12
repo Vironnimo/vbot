@@ -26,7 +26,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
@@ -63,6 +63,7 @@ class _RetryOwner:
     task: asyncio.Task[Any] | None
     on_restart: Callable[[], None] | None
     on_packet: Callable[[], None] | None
+    on_payload: Callable[[dict[str, int | str]], None] | None
 
 
 _retry_owner: ContextVar[_RetryOwner | None] = ContextVar("retry_owner", default=None)
@@ -82,22 +83,51 @@ def stream_packet_received() -> None:
         scope.on_packet()
 
 
+def request_payload_dispatched(
+    *,
+    transport: Literal["http", "websocket"],
+    encoding: Literal["identity", "gzip", "zstd", "deflate"],
+    json_bytes: int,
+    payload_bytes: int,
+    continued: bool = False,
+) -> None:
+    """Report each body handed to the transport, including transparent resends."""
+    scope = _retry_owner.get()
+    if scope is not None and scope.on_payload is not None and scope.task is asyncio.current_task():
+        scope.on_payload(
+            {
+                "transport": transport,
+                "encoding": encoding,
+                "continuation": "previous_response_id" if continued else "full",
+                "json_bytes": json_bytes,
+                "payload_bytes": payload_bytes,
+            }
+        )
+
+
 @contextmanager
 def caller_owns_retries(
-    on_restart: Callable[[], None] | None = None, *, on_packet: Callable[[], None] | None = None
+    on_restart: Callable[[], None] | None = None,
+    *,
+    on_packet: Callable[[], None] | None = None,
+    on_payload: Callable[[dict[str, int | str]], None] | None = None,
 ) -> Iterator[None]:
     """Use one operation attempt when the caller owns end-to-end recovery.
 
-    The optional observer sees this task's protocol-specific repairs. Detached
+    The optional observers see this task's protocol-specific repairs and I/O. Detached
     Tasks and other Runs cannot reset its measurement.
     """
     scope = _RetryOwner(
-        asyncio.current_task() if on_restart or on_packet else None, on_restart, on_packet
+        asyncio.current_task() if on_restart or on_packet or on_payload else None,
+        on_restart,
+        on_packet,
+        on_payload,
     )
     with _retry_owner.set(scope):
         try:
             yield
         finally:
+            scope.on_payload = None
             scope.on_packet = None
             scope.on_restart = None
             scope.task = None

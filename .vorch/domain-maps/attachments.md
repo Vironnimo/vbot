@@ -25,7 +25,7 @@ Blob-backed original-file storage, attachment-specific message shaping, and shar
 
 ## Image conversion
 
-`core/attachments/images.py::ImageConverter` prepares an image for an `ImageTarget` carrying accepted MIME types and optional encoded-byte and dimension ceilings; it owns no Provider facts (Chat passes the target Adapter's declaration). Every image is checked and decoded; accepted native PNGs can be repacked without changing pixels or metadata, and original files stay untouched. Details: `attachments/image-conversion.md`.
+`core/attachments/images.py::ImageConverter` prepares an image for an `ImageTarget` carrying accepted MIME types and destination limits. Chat passes the target Adapter's declaration. Every new image is checked and decoded. Accepted native PNGs can be repacked without changing pixels or metadata, and original files stay untouched (`attachments/image-conversion.md`). Chat can reuse a validated preparation across restarts only after reading the authorized original again (`attachments/store-internals.md` -> Prepared images).
 
 ## Constraints & Gotchas
 
@@ -43,6 +43,6 @@ This domain owns the decoder availability error and image-conversion note `Prepa
 Read these only when your task matches - not by default.
 
 - Changing MIME sniffing, signatures, the allowlist, canonical extensions or OOXML detection -> `attachments/sniffing.md`
-- Changing how `store` reserves ids and writes, how `get` validates, Session attachment copies (`get_for_session`, `_session_files.py`) or the redirect and link refusals -> `attachments/store-internals.md`
+- Changing how `store` reserves ids and writes, how `get` validates, Session attachment copies, prepared image caching or the redirect and link refusals -> `attachments/store-internals.md`
 - Changing orphan collection (`collect_session_orphans`, `_collection.py`), the upload lifetime or what retains a blob -> `attachments/collection.md`
 - Changing `ImageConverter` or browser attachment delivery, including previews and download caching -> `attachments/image-conversion.md`

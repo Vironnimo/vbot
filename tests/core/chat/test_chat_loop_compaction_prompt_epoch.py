@@ -204,8 +204,8 @@ async def test_compaction_image_epoch_matches_its_reload(
     else:
         rebuilt = await compact_context(loop, context)
         assert context.image_budget is (old_budget if stale else projected[-1].image_budget)
-        assert image_count(rebuilt.messages) == (2 if stale else 1 if image_limit else 3)
-    expected = 2 if stale else 1 if image_limit else 3
+        assert image_count(rebuilt.messages) == (2 if stale or image_limit else 3)
+    expected = 2 if stale or image_limit else 3
     reloaded = await loop._requests.build_request_state(
         runtime.agents.get("coder"),
         session,
@@ -314,7 +314,7 @@ async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
         name: str = "keep_two"
 
         def edits(self, messages, budget, facts):
-            delivered = [key for key, _index in budget.delivered_images(messages)]
+            delivered = [key for item in budget.delivered_images(messages) for key in item.keys]
             return [RetireImages(tuple(delivered[:-2]))] if len(delivered) > 2 else []
 
     # The epoch mechanics hold for any rule; the image rule has its own test.

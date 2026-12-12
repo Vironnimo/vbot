@@ -7,6 +7,7 @@ thread. Refusals raise ``CallRefusedError`` before any input; the target raises
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 from typing import Any
@@ -321,7 +322,18 @@ class Desktop:
         covered = self.target.capture_region(area, observed, handles, size)
         # Hidden names derive from the same stable observation as the pixels.
         hidden = hidden_apps(size, area, windows, visible)
-        path = publish_image(self.context, covered)
+        target = None
+        if not zoom:
+            # Match WindowInfo.same_window even across title changes. Only the
+            # digest leaves Computer Use, never a native handle or app key.
+            identity = (
+                (window.handle, window.process_id, sorted(window.app.keys))
+                if window is not None
+                else None
+            )
+            mapping = (self.state.screenshot_scope, display.id, identity, area, size)
+            target = hashlib.sha256(json.dumps(mapping).encode()).hexdigest()
+        path = publish_image(self.context, covered, target)
         if zoom:
             # For looking only: a zoom never becomes a coordinate basis, so Agents keep
             # one coordinate system and never convert between images.

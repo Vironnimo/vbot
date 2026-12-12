@@ -401,7 +401,7 @@ async def _wire_attempts(
         nonlocal configured, floor, repacked_png, substituted_webp
         original = original_build()
         payload, substituted_webp = apply_shape(
-            original, profile.protocol, changes, profile.media.types, repack_png=plan.repack_png
+            original, profile.protocol, changes, profile.media, repack_png=plan.repack_png
         )
         repacked_png = plan.repack_png and payload is not original
         options = payload.get("options")

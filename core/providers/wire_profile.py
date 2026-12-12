@@ -53,7 +53,7 @@ import math
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from core.providers.reasoning import (
     DEFAULT_REASONING_REPLAY_FIDELITY,
@@ -72,6 +72,9 @@ from core.providers.reasoning import (
     snap_effort,
 )
 from core.utils.errors import ProviderError
+
+if TYPE_CHECKING:
+    from core.attachments.images import ImageResolution
 
 Protocol = Literal[
     "chat_completions", "messages", "responses", "gemini", "ollama_chat", "claude_agent"
@@ -648,7 +651,7 @@ class ReplayRules:
 
 @dataclass(frozen=True)
 class MediaRules:
-    """Media the wire carries natively and its byte limits."""
+    """Usable Model resolution and the wire's media formats and limits."""
 
     types: frozenset[str] = frozenset()
     image_max_bytes: int | None = None
@@ -657,6 +660,7 @@ class MediaRules:
     image_max_dimension: int | None = None
     many_images_threshold: int | None = None
     many_images_max_dimension: int | None = None
+    image_resolution: ImageResolution | None = None
 
 
 @dataclass(frozen=True)

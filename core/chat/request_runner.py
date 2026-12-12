@@ -176,6 +176,7 @@ class WireRequestRunner:
         connection_id: str = "",
         recovery: RecoveryBudget | None = None,
         message_id: str | None = None,
+        on_payload: Callable[[dict[str, int | str]], None] | None = None,
         on_tool_calls: ToolCallSink | None = None,
         on_tool_preview: ToolPreviewSink | None = None,
         effort: EffortState | None = None,
@@ -334,7 +335,9 @@ class WireRequestRunner:
                     # One Chat budget covers establishment and open-stream
                     # recovery. Standalone Adapter consumers keep their retries.
                     timer = OutputTimer()
-                    with caller_owns_retries(timer.request_sent, on_packet=timer.packet_received):
+                    with caller_owns_retries(
+                        timer.request_sent, on_packet=timer.packet_received, on_payload=on_payload
+                    ):
                         if use_streaming:
                             (
                                 step,

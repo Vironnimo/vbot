@@ -44,7 +44,12 @@ from core.utils.http_status import (
     parse_retry_after,
 )
 from core.utils.logging import get_logger
-from core.utils.retry import request_attempt_restarted, retry_async, stream_packet_received
+from core.utils.retry import (
+    request_attempt_restarted,
+    request_payload_dispatched,
+    retry_async,
+    stream_packet_received,
+)
 from core.utils.tls import shared_ssl_context
 from core.utils.workers import BoundedWorkerPool
 
@@ -736,6 +741,17 @@ async def _send_request_body[T: httpx.Response | dict[str, Any]](
     return await attempt(body, None)
 
 
+def _record_dispatch(
+    request: bytes | PreparedRequest, body: bytes, compression: RequestBodyCompression | None
+) -> None:
+    request_payload_dispatched(
+        transport="http",
+        encoding=compression.encoding if compression else "identity",
+        json_bytes=len(request.body) if isinstance(request, PreparedRequest) else len(request),
+        payload_bytes=len(body),
+    )
+
+
 async def connect_streaming_with_retry(
     client: httpx.AsyncClient,
     endpoint_path: str,
@@ -768,6 +784,7 @@ async def connect_streaming_with_retry(
             content=body_bytes,
             headers=headers,
         )
+        _record_dispatch(body, body_bytes, compression)
         try:
             response = await client.send(request, stream=True)
         except httpx.TransportError as exc:
@@ -821,6 +838,7 @@ async def post_json_with_retry(
         body_bytes: bytes, compression: RequestBodyCompression | None
     ) -> dict[str, Any]:
         headers = _attempt_body_headers(await build_headers(), body_bytes, compression)
+        _record_dispatch(body, body_bytes, compression)
         try:
             response = await client.post(endpoint_path, content=body_bytes, headers=headers)
         except httpx.TransportError as exc:

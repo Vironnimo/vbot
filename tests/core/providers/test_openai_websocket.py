@@ -44,6 +44,7 @@ from core.providers.errors import (
     ProviderUsageLimitError,
 )
 from core.providers.openai import CODEX_WEBSOCKET_BETA, OpenAIAdapter, ResponsesTransports
+from core.utils.retry import caller_owns_retries
 from core.utils.tls import shared_ssl_context
 
 from .openai_test_support import (
@@ -1301,6 +1302,38 @@ async def test_a_later_run_continues_the_session_socket_with_only_new_input(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["screenshot", "output"])
+async def test_overlapping_requests_continue_the_socket_with_the_matching_screenshot_history(
+    changed: str,
+) -> None:
+    """The socket returned last has the same settings but a different input or output."""
+    other = FakeCodexWebSocket(
+        [_tool_call_turn("resp_other") if changed == "screenshot" else _final_turn("resp_other")]
+    )
+    matching = FakeCodexWebSocket([_tool_call_turn("resp_chat"), _final_turn("resp_next")])
+    connector = FakeCodexWebSocketConnector([other, matching])
+    adapter = codex_adapter(responses_websocket_connect=connector)
+    history = _screenshot_history()
+    stream = adapter.stream(
+        _screenshot_history(screenshot="b3RoZXI=") if changed == "screenshot" else history,
+        model_id=MODEL_ID,
+        conversation_id=CONVERSATION_ID,
+        tools=CODEX_TOOLS,
+    )
+    try:
+        await anext(stream)
+        turn = await _send(adapter, history, tools=CODEX_TOOLS)
+        async for _ in stream:
+            pass
+        await _send(adapter, _messages_with_tool_result(turn, history), tools=CODEX_TOOLS)
+        assert len(other.sent_payloads) == 1
+        assert matching.sent_payloads[1]["previous_response_id"] == "resp_chat"
+        assert matching.sent_payloads[1]["input"] == [_TOOL_OUTPUT]
+    finally:
+        await adapter.aclose()
+
+
+@pytest.mark.asyncio
 async def test_auxiliary_developer_prompt_preserves_the_chat_socket() -> None:
     chat = FakeCodexWebSocket([_tool_call_turn("resp_chat"), _final_turn("resp_next")])
     auxiliary = FakeCodexWebSocket([_final_turn("resp_aux")])
@@ -1568,14 +1601,31 @@ async def test_codex_websocket_messages_arrive_deflated_from_the_request_worker(
     connector = FakeCodexWebSocketConnector([websocket])
     adapter = codex_adapter(responses_websocket_connect=connector)
 
-    turn = await _send(adapter, tools=CODEX_TOOLS)
-    await _send(adapter, _messages_with_tool_result(turn), tools=CODEX_TOOLS)
+    payloads: list[dict[str, int | str]] = []
+    with caller_owns_retries(on_payload=payloads.append):
+        turn = await _send(adapter, tools=CODEX_TOOLS)
+        await _send(adapter, _messages_with_tool_result(turn), tools=CODEX_TOOLS)
 
     [(_url, connect_kwargs)] = connector.calls
     assert connect_kwargs["compression"] is None
     [offer] = connect_kwargs["extensions"]
     assert offer.name == "permessage-deflate"
     assert websocket.sent_payloads[1]["previous_response_id"] == "resp_1"
+    assert payloads == [
+        {
+            "transport": "websocket",
+            "encoding": "deflate",
+            "continuation": continuation,
+            "json_bytes": len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()),
+            "payload_bytes": len(frame.data),
+        }
+        for continuation, data, frame in zip(
+            ("full", "previous_response_id"),
+            websocket.sent_payloads,
+            websocket.sent_frames,
+            strict=True,
+        )
+    ]
     assert len(thread_names) == 2
     assert all(name.startswith("vbot-provider-request-body") for name in thread_names)
     for sent, frame in zip(websocket.sent_data, websocket.sent_frames, strict=True):

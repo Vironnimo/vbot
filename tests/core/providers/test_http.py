@@ -394,6 +394,7 @@ async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_c
     async def build_headers() -> dict[str, str]:
         return {"Authorization": f"Bearer t{len(sent) + 1}"}
 
+    payloads: list[dict[str, int | str]] = []
     async with _mock_client(handle) as client:
         for connection, account in [("api", "a"), ("api", "b"), ("other-api", "a")]:
             expected_compressions = len(compression_threads) + (account != "b")
@@ -406,12 +407,13 @@ async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_c
                 )
             )
             assert len(compression_threads) == expected_compressions
-            assert await establish(
-                client,
-                body=prepared,
-                build_headers=build_headers,
-                handle_error_status=_never_expected_error_status,
-            ) == {"ok": True}
+            with caller_owns_retries(on_payload=payloads.append):
+                assert await establish(
+                    client,
+                    body=prepared,
+                    build_headers=build_headers,
+                    handle_error_status=_never_expected_error_status,
+                ) == {"ok": True}
             prepared.confirm_encoding_rejection()
             assert len(compression_threads) == expected_compressions
 
@@ -424,6 +426,16 @@ async def test_rejected_gzip_replays_exact_bytes_and_disables_encoding_for_the_c
         "gzip",
     ]
     assert gzip.decompress(rejected.content) == gzip.decompress(other.content) == expected_body
+    assert payloads == [
+        {
+            "transport": "http",
+            "encoding": request.headers.get("content-encoding", "identity"),
+            "continuation": "full",
+            "json_bytes": len(expected_body),
+            "payload_bytes": len(request.content),
+        }
+        for request in sent
+    ]
     assert all(name.startswith("vbot-provider-request-body") for name in compression_threads)
     assert plain.content == later.content == expected_body
     assert all(int(request.headers["content-length"]) == len(request.content) for request in sent)

@@ -133,6 +133,7 @@ def test_invalid_values_are_reported_and_omitted_individually() -> None:
                     "extra_body": {"stream": False, "store": False},
                 },
                 "reasoning": {"levels": ["low", "ultra"], "dialect": "reasoning_effort"},
+                "media": {"image_resolution": [2048, True, 5]},
                 "decision": {
                     "protocol": "chat_completions",
                     "endpoint": "https://elsewhere.example/decisions",
@@ -172,7 +173,8 @@ def test_invalid_values_are_reported_and_omitted_individually() -> None:
     assert [rule.index for rule in parsed.rules] == [0]
     assert dict(parsed.models["m"].values) == {"replay": {}}
     assert parsed.models["m"].verification is None
-    assert len(issues) == 14
+    assert len(issues) == 15
+    assert any("image_resolution" in issue for issue in issues)
     assert len(parsed.family_defaults) == 1
     assert dict(parsed.family_defaults[0].values["reasoning"]) == {"floor": ("low", "high")}
     assert any("tool_schema" in issue for issue in issues)

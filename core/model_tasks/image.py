@@ -16,6 +16,7 @@ from core.attachments import sniff_media_type
 from core.attachments.images import (
     ImageConversionError,
     ImageConverter,
+    ImageResolution,
     ImageTarget,
     PreparedImage,
     raster_dimensions,
@@ -55,6 +56,7 @@ from core.providers.accounts import ConnectionRef
 from core.providers.adapter import (
     TERMINAL_OUTCOME_CONTENT_FILTERED,
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
+    ProviderAdapter,
     close_inactive_adapter,
     terminal_outcome_from_response,
 )
@@ -540,6 +542,11 @@ class ImageService:
                     raise ImageUnderstandingUnavailableError(safe_error) from exc
                 wire_media_types = frozenset(adapter.wire_media_support(target_ref.model_id))
                 wire_limit = adapter.image_size_limit(target_ref.model_id)
+                resolution = (
+                    adapter.image_resolution(target_ref.model_id)
+                    if isinstance(adapter, ProviderAdapter)
+                    else None
+                )
                 max_image_bytes = self._max_input_bytes
                 if (
                     isinstance(wire_limit, int)
@@ -549,7 +556,7 @@ class ImageService:
                     max_image_bytes = min(max_image_bytes, wire_limit)
                 try:
                     input_images, preparation_notes = await self._prepare_analysis_images(
-                        input_images, wire_media_types, max_image_bytes
+                        input_images, wire_media_types, max_image_bytes, resolution
                     )
                 except (ImageUnderstandingUnavailableError, ImageTooLargeError) as exc:
                     raise TaskCandidateMismatchError(exc) from exc
@@ -660,6 +667,7 @@ class ImageService:
         images: tuple[ImageInput, ...],
         wire_media_types: frozenset[str],
         max_image_bytes: int,
+        resolution: ImageResolution | None,
     ) -> tuple[tuple[ImageInput, ...], list[str]]:
         # Apply the same per-image policy as Chat before checking the batch.
         ceilings = [max_image_bytes] * len(images)
@@ -672,7 +680,9 @@ class ImageService:
                         await self._image_converter.convert(
                             image.data,
                             image.media_type,
-                            ImageTarget.for_chat(wire_media_types, max_output_bytes=ceiling),
+                            ImageTarget.for_chat(
+                                wire_media_types, max_output_bytes=ceiling, resolution=resolution
+                            ),
                         )
                     )
                 except ImageConversionError as exc:

@@ -410,14 +410,13 @@ def test_request_projection_accounts_for_retired_images_and_persists_signed_delt
     base = [{"role": "user", "content": "task"}, image]
     args = {"target": _route(), "tools": [], "scope": "epoch"}
     accounting.observe({"input_tokens": 30_000}, base, **args)
-    assert (
-        accounting.prepare(
-            [*base, {"role": "assistant", "content": "ok"}], **args
-        ).calibration_sample
-        is None
-    )
+    continued = accounting.prepare([*base, {"role": "assistant", "content": "ok"}], **args)
+    assert continued.calibration_sample is None
+    assert continued.image_count == 1
+    assert continued.image_base64_bytes == len(_IMAGE["base64"])
     assert not calibration.samples
     projection = accounting.project(base[:1], **args)
+    assert accounting.prepare(base[:1], **args).image_count == 0
     accounting.observe({"input_tokens": 20_000}, base[:1], **args)
     assert len(calibration.samples) == 1
     assert projection["estimated_delta_tokens"] < 0
