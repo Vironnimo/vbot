@@ -4886,7 +4886,7 @@
       },
       "context_window": 1048576,
       "family": "seed",
-      "last_updated": "2026-06-23",
+      "last_updated": "2026-11-05",
       "max_output_tokens": 262144,
       "name": "Seed Evolving",
       "release_date": "2026-06-23",
@@ -11780,7 +11780,9 @@
     "mistral/magistral-medium-latest": {
       "capabilities": {
         "input_modalities": [
-          "text"
+          "text",
+          "image",
+          "pdf"
         ],
         "json_mode": false,
         "output_modalities": [
@@ -11798,13 +11800,12 @@
           "temperature"
         ],
         "tools": true,
-        "vision": false
+        "vision": true
       },
-      "context_window": 128000,
+      "context_window": 262144,
       "family": "magistral-medium",
-      "knowledge": "2025-06",
-      "last_updated": "2025-03-20",
-      "max_output_tokens": 16384,
+      "last_updated": "2026-04-28",
+      "max_output_tokens": 262144,
       "name": "Magistral Medium (latest)",
       "pricing": {
         "rates": {
@@ -11814,7 +11815,7 @@
         },
         "source": "models.dev:mistral/magistral-medium-latest"
       },
-      "release_date": "2025-03-17",
+      "release_date": "2026-04-28",
       "temperature": true
     },
     "mistral/magistral-small-2506": {
@@ -12364,7 +12365,13 @@
           "text"
         ],
         "reasoning": {
-          "supported": false
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "supported": true
         },
         "supported_parameters": [
           "temperature"
@@ -12372,10 +12379,9 @@
         "tools": true,
         "vision": true
       },
-      "context_window": 262144,
+      "context_window": 1048576,
       "family": "mistral-large",
-      "knowledge": "2024-11",
-      "last_updated": "2025-12-02",
+      "last_updated": "2026-10-05",
       "max_output_tokens": 262144,
       "name": "Mistral Large (latest)",
       "pricing": {
@@ -12386,7 +12392,7 @@
         },
         "source": "models.dev:mistral/mistral-large-latest"
       },
-      "release_date": "2024-11-01",
+      "release_date": "2026-10-05",
       "temperature": true
     },
     "mistral/mistral-medium-2505": {

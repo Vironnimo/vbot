@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-12T16:38:05.237871+00:00",
+  "fetched_at": "2026-12-12T19:51:20.719375+00:00",
   "models": {
     "aion-labs/aion-2.0": {
       "capabilities": {
@@ -1167,9 +1167,9 @@
       "name": "Amazon Ergo (TEE)",
       "pricing": {
         "rates": {
-          "cache_read": 0.025628,
-          "input": 0.765,
-          "output": 2.385
+          "cache_read": 0.021356,
+          "input": 0.6375,
+          "output": 1.9875
         },
         "source": "models.dev:openrouter/amazon/ergo-1.0:tee"
       }
@@ -1555,7 +1555,16 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -6380,47 +6389,6 @@
       },
       "name": "Canopy Labs: Orpheus 3B"
     },
-    "cloudflare/clairic": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "image"
-        ],
-        "json_mode": false,
-        "output_modalities": [
-          "decisions"
-        ],
-        "reasoning": {
-          "supported": false
-        },
-        "supported_parameters": [],
-        "supported_voices": [],
-        "task_types": [
-          "image_input",
-          "decision"
-        ],
-        "tools": false,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 65536,
-      "max_output_tokens": 58982,
-      "metadata": {
-        "openrouter": {
-          "modality": "text+image->decisions"
-        }
-      },
-      "name": "Cloudflare: Clairic",
-      "pricing": {
-        "rates": {
-          "input": 0.1,
-          "output": 0.0
-        },
-        "source": "openrouter:cloudflare/clairic"
-      }
-    },
     "cloudflare/clef": {
       "capabilities": {
         "input_modalities": [
@@ -8316,7 +8284,7 @@
       ],
       "context_window": 1048576,
       "family": "deepseek-flash",
-      "max_output_tokens": 393216,
+      "max_output_tokens": 943718,
       "metadata": {
         "openrouter": {
           "modality": "text+image->text"
@@ -8325,9 +8293,9 @@
       "name": "DeepSeek: DeepSeek V4.1 Flash",
       "pricing": {
         "rates": {
-          "cache_read": 0.018,
-          "input": 0.05,
-          "output": 0.48
+          "cache_read": 0.0042,
+          "input": 0.14,
+          "output": 0.42
         },
         "source": "models.dev:openrouter/deepseek/deepseek-v4.1-flash"
       }
@@ -11006,7 +10974,14 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -11089,7 +11064,14 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -11171,7 +11153,15 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -11240,7 +11230,15 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -11343,7 +11341,15 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -11412,7 +11418,14 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -11481,7 +11494,14 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -11714,7 +11734,14 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -11783,7 +11810,14 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -11852,7 +11886,15 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -11921,7 +11963,15 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -16435,7 +16485,16 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -16499,7 +16558,16 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -16563,7 +16631,17 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -19185,8 +19263,7 @@
         "reasoning": {
           "control": "levels",
           "levels": [
-            "low",
-            "medium",
+            "none",
             "high"
           ],
           "supported": true
@@ -20573,9 +20650,9 @@
       "name": "MoonshotAI: Kimi K3",
       "pricing": {
         "rates": {
-          "cache_read": 0.182,
-          "input": 0.192,
-          "output": 15.9
+          "cache_read": 0.15,
+          "input": 1.5,
+          "output": 7.5
         },
         "source": "models.dev:openrouter/moonshotai/kimi-k3"
       }
@@ -22734,6 +22811,16 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -22981,6 +23068,17 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -23103,7 +23201,14 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -23160,6 +23265,17 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -23217,6 +23333,17 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -23420,6 +23547,17 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -23477,6 +23615,17 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -23535,7 +23684,14 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -23603,6 +23759,17 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -23672,7 +23839,14 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -23739,6 +23913,18 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -23891,6 +24077,18 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -24043,6 +24241,18 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -24196,7 +24406,16 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -24350,6 +24569,18 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -24545,6 +24776,18 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -24698,7 +24941,16 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -24852,6 +25104,18 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
@@ -25005,7 +25269,16 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -25160,7 +25433,16 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -25316,7 +25598,16 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
@@ -30775,9 +31066,9 @@
       "name": "Qwen: Qwen3.6 35B A3B",
       "pricing": {
         "rates": {
-          "cache_read": 0.104,
-          "input": 0.116,
-          "output": 0.869
+          "cache_read": 0.108,
+          "input": 0.12,
+          "output": 0.9
         },
         "source": "models.dev:openrouter/qwen/qwen3.6-35b-a3b"
       }
@@ -31290,7 +31581,7 @@
       ],
       "context_window": 1024000,
       "family": "qwen",
-      "max_output_tokens": 65536,
+      "max_output_tokens": 235929,
       "metadata": {
         "openrouter": {
           "modality": "text+image+video->text"
@@ -34778,6 +35069,12 @@
           "image"
         ],
         "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
           "mandatory": true,
           "supported": true
         },
@@ -34873,6 +35170,13 @@
           "image"
         ],
         "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
           "mandatory": true,
           "supported": true
         },
@@ -34971,6 +35275,13 @@
           "image"
         ],
         "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
           "mandatory": true,
           "supported": true
         },
@@ -35152,7 +35463,14 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "frequency_penalty",
@@ -35215,7 +35533,16 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "frequency_penalty",
@@ -36658,6 +36985,19 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "frequency_penalty",
           "include_reasoning",
@@ -36777,6 +37117,19 @@
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
         "supported_parameters": [
           "frequency_penalty",
           "include_reasoning",
