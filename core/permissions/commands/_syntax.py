@@ -103,7 +103,7 @@ class Binding:
 
 @dataclass(frozen=True, slots=True)
 class CallTarget:
-    """What a PowerShell method call is made on.
+    """What a PowerShell method call is made on, or the paths a listing supplies.
 
     ``type``: a static call on the .NET type ``type_name`` (``[IO.File]::Delete``);
     ``new``: an object of ``type_name`` built from ``arguments``
@@ -123,6 +123,7 @@ class CallTarget:
     receiver: CallTarget | None = None
     list_variable: str | None = None
     children: bool = False
+    recursive: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -33,17 +33,19 @@ from core.permissions.commands._environment import controls_command_execution
 from core.permissions.commands._handlers import (
     HANDLERS,
     PYTHONS,
-    add_network_target,
     git_writes,
+    handle_fd_exec,
     handle_python,
     program_outputs,
 )
 from core.permissions.commands._nesting import nested, nested_shell, unwrap, unwrap_runner
 from core.permissions.commands._paths import Unresolvable
+from core.permissions.commands._remote import transfer_options
 from core.permissions.commands._specs import (
     CMD_BUILTINS,
     CMD_INTERNALS,
     ELEVATING_WRAPPERS,
+    FD_EXEC,
     GLOBAL_OPTIONS,
     LISTING_PROGRAMS,
     POSIX_SHELLS,
@@ -85,7 +87,6 @@ from core.permissions.commands.commands import (
 
 _URL = re.compile(r"https?://[^\s'\"<>`]+", re.IGNORECASE)
 _DRIVE_FUNCTION = re.compile(r"^([A-Za-z]):$")
-_REMOTE = re.compile(r"^[\w.@-]{2,}:")
 # cmd ends a built-in command's name at the first of these (``cd..``, ``cd\``, ``echo.``).
 _CMD_NAME_END = re.compile(r"[.\\/:=;,+(]")
 # A name an exclusion leaves out exactly: no wildcard, no separator inside.
@@ -780,19 +781,32 @@ class Analysis:
         flags: set[str] = set()
         values: list[tuple[str, Word, AccessKind | None]] = []
         pattern_words: set[int] = set()
+        executions: list[list[Word]] = []
+        consumed: set[int] = set()
         index = 0
         ended = False
         while index < len(arguments):
             word = arguments[index]
             text = self.value(context, word, location).text
             index += 1
+            if (
+                not ended
+                and text is None
+                and name in ("fd", "fdfind")
+                and word.source.lstrip("'\"").startswith("-")
+            ):
+                # An attached dynamic value can hide the executable in a pattern slot.
+                self.unresolve("command", word.source, "fd runs a command computed when it runs")
+                continue
             if ended or text is None or not self.looks_like_option(text, spec):
                 operands.append(word)
                 continue
             if text == "--" and not spec.slash:
                 ended = True
                 continue
-            option, equals, attached = text.partition("=" if text.startswith("--") else "\x00")
+            option, equals, attached = (
+                text.partition("=") if text.startswith("--") else (text, "", "")
+            )
             if spec.slash:
                 option, _, attached = text.partition(":")
                 flags.add(option.lower())
@@ -807,32 +821,41 @@ class Analysis:
                 continue
             if option.startswith("--"):
                 flags.add(option)
-                if option in spec.values:
-                    if equals:
-                        literal = word.part(attached)
-                        values.append((option, literal, spec.values[option]))
-                    elif index < len(arguments):
-                        values.append((option, arguments[index], spec.values[option]))
-                        index += 1
-                    if name == "rg" and option == "--regexp":
-                        pattern_words.add(id(arguments[index - 1]))
+                if option not in spec.values:
+                    continue
+            else:
+                # The first short option taking a value consumes the rest or the next word.
+                for position, letter in enumerate(text[1:], 2):
+                    option = "-" + letter
+                    flags.add(option)
+                    if option in spec.values:
+                        attached = text[position:]
+                        break
+                else:
+                    continue
+            if attached or equals:
+                value = word.part(attached)
+            elif index < len(arguments):
+                value = arguments[index]
+                index += 1
+            else:
                 continue
-            # A bundle of short options; one taking a value takes the rest or the next word.
-            letters = option[1:]
-            for position, letter in enumerate(letters):
-                short = "-" + letter
-                flags.add(short)
-                if short in spec.values:
-                    rest = letters[position + 1 :]
-                    if rest:
-                        literal = word.part(rest)
-                        values.append((short, literal, spec.values[short]))
-                    elif index < len(arguments):
-                        values.append((short, arguments[index], spec.values[short]))
-                        index += 1
-                    if name == "rg" and short == "-e":
-                        pattern_words.add(id(arguments[index - 1]))
-                    break
+            if name == "rg" and option in ("-e", "--regexp"):
+                pattern_words.add(id(arguments[index - 1]))
+            if name in ("fd", "fdfind") and option in FD_EXEC:
+                # fd gives the command all following words up to a literal semicolon.
+                inner = [value]
+                while index < len(arguments):
+                    argument = arguments[index]
+                    index += 1
+                    if self.value(context, argument, location).text == ";":
+                        break
+                    inner.append(argument)
+                executions.append(inner)
+                consumed.update(map(id, inner))
+                continue
+            values.append((option, value, spec.values[option]))
+            consumed.add(id(word))
         subtree = spec.subtree or bool(flags & spec.subtree_flags)
         for option, value, _ in values:
             choice = self.value(context, value, location).text
@@ -847,6 +870,11 @@ class Analysis:
             or any(flag.startswith("-i") for flag in flags if name == "sed")
         ):
             operand_kind = "write"
+        if name in ("fd", "fdfind"):
+            for option, value, _ in values:
+                if option in ("-C", "--base-directory"):
+                    context = replace(context, states=context.states.copy())
+                    change_directory(self, context, raw, "set", value, keep_old=False)
         for option, value, kind in values:
             if kind is not None:
                 below = subtree if spec.subtree_values is None else option in spec.subtree_values
@@ -859,6 +887,10 @@ class Analysis:
             pattern_words.update(id(word) for word in operands[: spec.skip])
             self.emit(context, spelling, arguments, raw, literal_data=pattern_words)
         paths = operands[spec.skip :]
+        if name in ("fd", "fdfind"):
+            paths.extend(value for option, value, _ in values if option == "--search-path")
+            for execution in executions:
+                handle_fd_exec(self, context, raw, execution, paths)
         if name == "sed":
             from core.permissions.commands._sed import writes_file
 
@@ -874,19 +906,16 @@ class Analysis:
                         "the sed script can write another file; "
                         "redirect its output to a literal file instead",
                     )
+        remote: set[int] = set()
         if name in ("rsync", "scp"):
-            # host:path names another machine; what it reaches there is not a local path.
-            local = []
-            for word in paths:
-                text = self.value(context, word, location).text or ""
-                if _REMOTE.match(text) or "://" in text:
-                    add_network_target(self, text, word.source)
-                else:
-                    local.append(word)
-            paths = local
+            remote = transfer_options(self, context, raw, name, values, paths)
+            if name == "rsync" and "--read-batch" in flags:
+                operand_kind = "write"
         search = bool(flags & spec.search_flags)
         if operand_kind is not None:
             for position, word in enumerate(paths):
+                if position in remote:
+                    continue  # Keep original positions: the destination can be remote or local.
                 kind = operand_kind
                 every_depth = search
                 if spec.first is not None and position == 0:
@@ -928,6 +957,7 @@ class Analysis:
         if raw.pipeline is not None:
             if (
                 spec.listing
+                and not executions
                 and name in LISTING_PROGRAMS
                 and not (fed or (raw.pipeline.index > 0 and not paths))
             ):
@@ -940,7 +970,8 @@ class Analysis:
                 context.listings[(raw.pipeline.id, raw.pipeline.index)] = Listing(filter=True)
         # Skipped operands are syntax (grep/rg patterns, sed expressions), not
         # unclassified paths. Do not rediscover them through tier B.
-        consumed = {id(word) for word in operands} | {id(value) for _, value, _ in values}
+        consumed.update(id(word) for word in operands)
+        consumed.update(id(value) for _, value, _ in values)
         consumed.update(pattern_words)
         self.tier_b(context, raw, [word for word in arguments if id(word) not in consumed])
 

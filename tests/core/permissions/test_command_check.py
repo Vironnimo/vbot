@@ -745,6 +745,20 @@ async def test_real_analysis_reaches_the_same_decisions(
 
 @pytest.mark.skipif(sys.platform != "win32" or _PWSH is None, reason="PowerShell's own parser")
 @pytest.mark.asyncio
+async def test_shell_deny_matches_native_children_and_powershell_aliases(
+    real_analyzer: CommandAnalyzer, tmp_path: Path
+) -> None:
+    checker = CommandChecker(lambda: real_analyzer)
+    rules = boundary(tmp_path, {"deny": ["Shell(rm *)"]})
+    for line in ("fd . src -x rm '{}'", "rm.exe target", "Remove-Item target"):
+        refusal = await checker.check_line(
+            rules, line, shell="powershell", cwd=tmp_path, env={}, home=tmp_path
+        )
+        assert refusal is not None and refusal.reason == "deny_rule", line
+
+
+@pytest.mark.skipif(sys.platform != "win32" or _PWSH is None, reason="PowerShell's own parser")
+@pytest.mark.asyncio
 async def test_ripgrep_drive_root_glob_refusal_distinguishes_misquoted_patterns(
     real_analyzer: CommandAnalyzer, tmp_path: Path
 ) -> None:

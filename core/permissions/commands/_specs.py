@@ -224,6 +224,25 @@ _GREP = ProgramSpec(
     listing=True,
 )  # fmt: skip
 
+FD_EXEC = frozenset({"-x", "-X", "--exec", "--exec-batch"})
+_FD = ProgramSpec(
+    operands="read",
+    skip=1,
+    subtree=True,
+    subtree_values=frozenset(),
+    default="read",
+    listing=True,
+    values={
+        **dict.fromkeys(FD_EXEC),
+        "-e": None, "--extension": None, "-t": None, "--type": None,
+        "-E": None, "--exclude": None, "-d": None, "--max-depth": None,
+        "-j": None, "--threads": None, "-S": None, "--size": None,
+        "--search-path": None, "--format": None, "--ignore-file": "read",
+        "--max-results": None, "--min-depth": None, "--exact-depth": None,
+        "-C": None, "--base-directory": None,
+    },
+)  # fmt: skip
+
 PROGRAMS: Mapping[str, ProgramSpec] = {
     "rm": ProgramSpec(operands="write", subtree_flags=_RECURSIVE),
     "unlink": ProgramSpec(operands="write"),
@@ -244,12 +263,45 @@ PROGRAMS: Mapping[str, ProgramSpec] = {
         operands="read", last="write", values={"-t": "write", "-m": None, "-o": None, "-g": None}
     ),
     "rsync": ProgramSpec(
-        operands="read", last="write", subtree=True, values={"-e": None, "--rsh": None}
-    ),
+        operands="read",
+        last="write",
+        subtree=True,
+        subtree_values=frozenset(),
+        write_flags=frozenset({"--remove-source-files"}),
+        values={
+            "-e": None,
+            "--rsh": None,
+            "--rsync-path": None,
+            "--log-file": "write",
+            "--log-file-format": None,
+            "--write-batch": "write",
+            "--only-write-batch": "write",
+            "--read-batch": "read",
+            "--password-file": "read",
+            "--include-from": "read",
+            "--exclude-from": "read",
+            "--files-from": "read",
+            "--backup-dir": None,
+            "--partial-dir": None,
+            "--temp-dir": None,
+            "-T": None,
+            "--exclude": None,
+            "--include": None,
+            "--filter": None,
+            "-f": None,
+            "-M": None,
+            "--remote-option": None,
+            "--suffix": None,
+            "-B": None,
+            "--block-size": None,
+            "--out-format": None,
+        },
+    ),  # fmt: skip
     "scp": ProgramSpec(
         operands="read",
         last="write",
         subtree_flags=frozenset({"-r"}),
+        subtree_values=frozenset(),
         values={
             "-i": "read",
             "-F": "read",
@@ -396,22 +448,8 @@ PROGRAMS: Mapping[str, ProgramSpec] = {
         filter=True,
         listing=True,
     ),  # fmt: skip
-    "fd": ProgramSpec(
-        operands="read",
-        skip=1,
-        subtree=True,
-        default="read",
-        listing=True,
-        values={
-            "-e": None,
-            "-t": None,
-            "-E": None,
-            "-d": None,
-            "--max-depth": None,
-            "-x": None,
-            "-X": None,
-        },
-    ),  # fmt: skip
+    "fd": _FD,
+    "fdfind": _FD,
     "zip": ProgramSpec(
         operands="read", first="write", subtree_flags=frozenset({"-r", "--recurse-paths"})
     ),

@@ -272,7 +272,7 @@ def target_listing(
             context,
             raw,
             [item for word in target.arguments for item in items(word)],
-            recursive=False,
+            recursive=target.recursive,
         )
         listing.filesystem_items = True
         return listing

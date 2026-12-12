@@ -395,6 +395,101 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             hosts=("h.example",),
         ),
         case(
+            r"fd . src -x cp {} ../copies \; --exec-batch rm",
+            id="fd passes matches to each command and checks literal targets too",
+            commands=(
+                "fd . src -x cp {} ../copies ; --exec-batch rm",
+                "cp <{}> ../copies",
+                "rm <{}>",
+            ),
+            paths=("read w/p/src/**", "write w/p/src/**", "write w/copies"),
+        ),
+        case(
+            "fdfind --search-path src -X cat; fd -x echo '{}'",
+            id="read-only fd commands keep their search bounds",
+            paths=("read w/p/src/**", "read w/p/**"),
+        ),
+        case(
+            "fd --base-directory ../base --ignore-file ignore . src -x rm {}; cat after",
+            id="fd starts its child in its own base directory",
+            paths=(
+                "start_dir w/base",
+                "read w/base/ignore",
+                "read w/base/src/**",
+                "write w/base/src/**",
+                "read w/p/after",
+            ),
+        ),
+        case(
+            "ssh -vE../log -S ../socket -o'ProxyCommand=cat ../host' server",
+            id="ssh local command log and control socket",
+            commands=(
+                "ssh -vE../log -S ../socket -oProxyCommand=cat ../host server",
+                "cat ../host",
+            ),
+            paths=("read w/host", "write w/log", "write w/socket"),
+            hosts=("server",),
+        ),
+        case(
+            "ssh -S none -o ProxyCommand=none server; scp a b remote:t",
+            id="disabled SSH options and remote destination",
+            paths=("read w/p/a", "read w/p/b"),
+            hosts=("server", "remote"),
+        ),
+        case(
+            "scp -qS../helper -o 'proxycommand cat ../route' server:file ../out",
+            id="scp local executable proxy and download",
+            commands=(
+                "scp -qS../helper -o proxycommand cat ../route server:file ../out",
+                "helper",
+                "cat ../route",
+            ),
+            paths=("read w/helper", "read w/route", "write w/out"),
+            hosts=("server",),
+        ),
+        case(
+            "rsync -ave 'ssh -i \"../id file\" -E../log' server:src dst/",
+            id="rsync local shell receives its quoted argv",
+            commands=(
+                'rsync -ave ssh -i "../id file" -E../log server:src dst/',
+                "ssh -i ../id file -E../log",
+            ),
+            paths=("read w/id file", "write w/log", "write w/p/dst/**"),
+            hosts=("server",),
+        ),
+        case(
+            "rsync --backup-dir=../old --partial-dir=parts -T temp --log-file=../log "
+            "--write-batch ../batch src/ ../dst/",
+            id="rsync separates receiver directories from local files",
+            paths=(
+                "read w/p/src/**",
+                "write w/dst/**",
+                "write w/old/**",
+                "write w/dst/parts/**",
+                "write w/dst/temp/**",
+                "write w/log",
+                "write w/batch",
+                "write w/batch.sh",
+            ),
+        ),
+        *[
+            case(
+                line,
+                id=f"dynamic embedded command {line}",
+                unresolved=("command",),
+                paths=paths,
+                hosts=hosts,
+            )
+            for line, paths, hosts in (
+                ("fd -x $CMD", ("read w/p/**",), ()),
+                ("fd --exec=$CMD", ("read w/p/**",), ()),
+                ("fd -x sh -c 'cat {}'", ("read w/p/**",), ()),
+                ("ssh -o $SETTING server", (), ("server",)),
+                ("scp -S $CMD file server:out", ("read w/p/file",), ("server",)),
+                ("rsync --rsh $CMD file server:out", ("read w/p/file/**",), ("server",)),
+            )
+        ],
+        case(
             "sort --temporary-directory=../tmp input; tree -o ../out src",
             id="temporary sort files and tree output are writes",
             paths=("read w/p/input", "write w/tmp/**", "read w/p/src/**", "write w/out"),

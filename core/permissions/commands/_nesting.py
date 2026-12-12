@@ -13,6 +13,7 @@ import base64
 import binascii
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,7 +25,7 @@ from core.permissions.commands._directories import (
 from core.permissions.commands._specs import POWERSHELLS, RunnerSpec
 from core.permissions.commands._state import Context, Value, environment_key
 from core.permissions.commands._syntax import RawCommand, Word
-from core.permissions.commands.commands import ShellKind
+from core.permissions.commands.commands import MAX_NESTING_DEPTH, ShellKind
 
 if TYPE_CHECKING:
     from core.permissions.commands._analysis import Analysis
@@ -203,6 +204,17 @@ def nested_shell(
         _nested_powershell(analysis, context, raw, name, arguments, values)
         return
     _nested_posix(analysis, context, raw, name, arguments, values)
+
+
+def nested_program(
+    analysis: Analysis, context: Context, raw: RawCommand, words: Sequence[Word]
+) -> None:
+    """Analyze another program's argv, without interpreting it as shell code."""
+    if context.depth >= MAX_NESTING_DEPTH:
+        analysis.unresolve("command", raw.source, "it nests shells too deeply to analyze")
+        return
+    child = replace(context, depth=context.depth + 1, states=context.states.copy())
+    analysis.words_command(child, replace(raw, pipeline=None, redirects=[]), words, fed=False)
 
 
 def nested(
