@@ -65,6 +65,9 @@ def test_app_agent_binds_only_instance_selectors(tmp_path: Path) -> None:
         (["permission-profiles", "list"], False),
         (["permission-profiles", "show", "custom"], False),
         (["channel", "identity", "group"], False),
+        (["channel", "telegram", "setup", "--agent", "answer"], False),
+        (["channel", "telegram", "invite", "bot", "--group"], False),
+        (["channel", "telegram", "revoke", "bot", "-100"], True),
         (["channel", "identity", "group", "--user", "123"], True),
         (["channel", "admin", "grant", "group", "--group", "1", "--user", "2"], True),
         (["channel", "member-tools", "set", "group", "inherit"], True),
@@ -514,6 +517,27 @@ def restricted_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return invoke
 
 
+def test_shell_cli_reviews_telegram_revocation_for_the_same_channel(
+    restricted_cli, rpc: FakeRpc
+) -> None:
+    rpc.reply("permissions.review_cli", {"files": {}})
+    rpc.reply("channel.status", {"access_review_basis": "a" * 64})
+    rpc.reply("channel.telegram.revoke", {"id": "bot", "chat_id": "-99", "removed": True})
+    assert restricted_cli("channel", "telegram", "revoke", "bot", "-99") == 0
+    assert rpc.methods == [
+        "permissions.review_cli",
+        "channel.status",
+        "permissions.review_cli",
+        "channel.telegram.revoke",
+    ]
+    assert rpc.calls[2][1]["rights"] is True
+    assert rpc.params("channel.telegram.revoke") == {
+        "id": "bot",
+        "chat_id": "-99",
+        "access_review_basis": "a" * 64,
+    }
+
+
 @pytest.mark.parametrize("source", ["--stdin", "--file"])
 def test_shell_cli_reviews_and_writes_the_same_profile_input(
     restricted_cli, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rpc: FakeRpc, source: str
@@ -631,7 +655,8 @@ def test_shell_cli_reviews_the_actual_stdin_before_a_shared_permissions_change(
 
 
 @pytest.mark.parametrize(
-    ("flag", "field"), [("--agent", "agent_id"), ("--token-env", "token_env_var")]
+    ("flag", "field"),
+    [("--agent", "agent_id"), ("--token-env", "token_env_var"), ("--allow", "allowed_chat_ids")],
 )
 @pytest.mark.parametrize("platform", ["telegram", "discord"])
 def test_shell_cli_reviews_telegram_role_changes(
@@ -654,7 +679,7 @@ def test_shell_cli_reviews_telegram_role_changes(
     if not needs_review:
         assert rpc.params("channel.update") == {
             "id": "bot",
-            field: "other",
+            field: ["other"] if flag == "--allow" else "other",
             "require_no_mailbox_access": True,
         }
 

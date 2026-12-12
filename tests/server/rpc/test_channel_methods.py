@@ -16,8 +16,18 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
-from core.channels import ChannelConfig, ChannelConfigError, ChannelNotFoundError, DeniedChatFacts
+from core.channels import (
+    ChannelConfig,
+    ChannelConfigError,
+    ChannelNotFoundError,
+    DeniedChatFacts,
+    managed_channel_token_env_var,
+)
+from core.channels._telegram_setup import TelegramSetup
+from core.channels._telegram_setup_api import TelegramBotInfo, TelegramContact, TelegramSetupApi
 from core.channels.config import EmailSettings
+from core.sessions import SessionAddress
+from core.sessions.errors import SessionNotFoundError
 from server.access import bound_principal
 from server.access._principal import HOST
 from server.events import ServerEventBus
@@ -360,6 +370,249 @@ async def test_whatsapp_creation_needs_no_token_and_pairing_uses_dedicated_rpc()
 
 
 # ---------------------------------------------------------------------------
+# channel.telegram.* — exercise real setup state and the RPC credential transaction together.
+# ---------------------------------------------------------------------------
+
+_CALLER = {"agent_id": "helper@home", "session_id": "work"}
+_ADDRESS = {"agent_id": "helper", "project_id": "home", "session_id": "work"}
+
+
+def _telegram_state(
+    monkeypatch: pytest.MonkeyPatch,
+    *configs: ChannelConfig,
+    process_credentials: dict[str, str] | None = None,
+) -> SimpleNamespace:
+    bot = TelegramBotInfo("123", "test_bot", "Test", False, False)
+    contact = TelegramContact("45", "Alice", "", "direct", "45")
+    monkeypatch.setattr(TelegramSetupApi, "inspect_bot", AsyncMock(return_value=bot))
+    monkeypatch.setattr(TelegramSetupApi, "wait_for_start", AsyncMock(return_value=contact))
+    monkeypatch.setattr(TelegramSetupApi, "get_chat", AsyncMock(return_value=contact))
+    service = _channel_service(*configs)
+    state = _state(service, process_credentials=process_credentials)
+    runtime = state.runtime
+    state.chat_runs = Mock()
+    state.chat_runs.active_run.return_value = SimpleNamespace(expected_session_generation_id="g1")
+    runtime.chat_sessions = Mock(
+        get_async=AsyncMock(return_value=SimpleNamespace(generation_id="g1")),
+        run_async=AsyncMock(side_effect=lambda fn, *args: fn(*args)),
+    )
+    roster = runtime.agents.personal_roster.return_value
+    roster.agents = [SimpleNamespace(id="assistant", name="Assistant", incarnation="created")]
+    roster.placements = {"assistant": {"kind": "chat"}}
+    saved = {config.id: config for config in configs}
+    storage = Mock(cached=Mock(side_effect=saved.__getitem__))
+    storage.snapshot.return_value = configs
+    service.telegram_setup = TelegramSetup(
+        storage,
+        Mock(return_value=SimpleNamespace(bot_info=bot)),
+        runtime.resolve_environment_credential,
+        service.update_channel,
+        lambda agent_id: "created",
+        runtime.chat_sessions,
+    )
+    return state
+
+
+@pytest.mark.asyncio
+async def test_telegram_request_stays_in_its_calling_session_and_only_operator_sees_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _telegram_state(
+        monkeypatch, _channel_config(), process_credentials={_TOKEN_KEY: "123:previous"}
+    )
+    sessions = state.runtime.chat_sessions
+    with bound_principal(HOST, agent_cli=True):
+        error = await rpc_error(state, "channel.telegram.setup")
+        assert error["code"] == "access_denied"
+        request = await rpc_result(
+            state, "channel.telegram.setup", caller=_CALLER, mode="invite", id="tg-assistant"
+        )
+        setup_id = request["setup_id"]
+        state.chat_runs.active_run.assert_called_once_with(**_ADDRESS)
+        sessions.get_async.assert_awaited_once_with(SessionAddress("home", "helper", "work"))
+        assert request["agent_id"] == "assistant"
+        assert "link" not in request
+        assert (
+            await rpc_result(
+                state, "channel.telegram.status", setup_id=setup_id, caller=_CALLER, public=False
+            )
+            == request
+        )
+        for action in ("confirm", "manage", "token", "reset", "relink"):
+            error = await rpc_error(
+                state, "channel.telegram.step", setup_id=setup_id, action=action
+            )
+            assert error["code"] == "access_denied"
+        sessions.get_async.return_value.generation_id = "replacement"
+        error = await rpc_error(state, "channel.telegram.status", setup_id=setup_id, caller=_CALLER)
+        assert error["code"] == "access_denied"
+        state.chat_runs.active_run.return_value = None
+        error = await rpc_error(state, "channel.telegram.setup", caller=_CALLER)
+        assert error["code"] == "access_denied"
+    error = await rpc_error(state, "channel.telegram.status", setup_id=setup_id)
+    assert error["code"] == "access_denied"
+    with bound_principal(HOST):
+        assert await rpc_result(state, "channel.telegram.pending", **_ADDRESS) == {"setup_id": None}
+        sessions.get_async.return_value.generation_id = "g1"
+        assert await rpc_result(state, "channel.telegram.pending", **_ADDRESS) == {
+            "setup_id": setup_id,
+            "expires_at": request["expires_at"],
+        }
+        snapshot = await rpc_result(state, "channel.telegram.status", setup_id=setup_id)
+        assert snapshot["link"].startswith("https://t.me/test_bot?start=")
+        sessions.get_async.side_effect = SessionNotFoundError("archived")
+        assert await rpc_result(state, "channel.telegram.pending", **_ADDRESS) == {"setup_id": None}
+        sessions.get_async.side_effect = None
+    with bound_principal(HOST, agent_cli=True):
+        state.chat_runs.active_run.return_value = SimpleNamespace(
+            expected_session_generation_id="g1"
+        )
+        result = await rpc_result(
+            state, "channel.telegram.step", setup_id=setup_id, caller=_CALLER, action="cancel"
+        )
+        assert result["phase"] == "cancelled" and "confirmation" not in result
+    assert resource_changes(state) == [_CHANNELS_CHANGED] * 2
+    state.runtime.channel_service.telegram_setup.stop()
+
+
+@pytest.mark.asyncio
+async def test_telegram_connect_confirms_one_chat_and_rolls_back_a_failed_write(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    state = _telegram_state(monkeypatch)
+    service = state.runtime.channel_service
+    with bound_principal(HOST, agent_cli=True):
+        start = await rpc_result(state, "channel.telegram.setup", caller=_CALLER)
+        assert start["agents"] == [
+            {"id": "assistant", "name": "Assistant", "kind": "chat", "placement": {"kind": "chat"}}
+        ]
+    setup_id = start["setup_id"]
+    with bound_principal(HOST):
+        pair = await rpc_result(
+            state, "channel.telegram.step", setup_id=setup_id, action="token", token="123:private"
+        )
+        roster = state.runtime.agents.personal_roster.return_value
+        roster.agents.append(SimpleNamespace(id="helper", name="Helper", incarnation="created"))
+        roster.placements["helper"] = {"kind": "helper"}
+        await asyncio.gather(*service.telegram_setup.tasks)
+        review = await rpc_result(state, "channel.telegram.status", setup_id=setup_id)
+        assert review["phase"] == "confirm"
+        assert [agent["id"] for agent in review["agents"]] == ["assistant", "helper"]
+        relinked = await rpc_result(
+            state,
+            "channel.telegram.step",
+            setup_id=setup_id,
+            action="relink",
+            confirmation=review["confirmation"],
+        )
+        assert relinked["link"] != pair["link"]
+        await asyncio.gather(*service.telegram_setup.tasks)
+        review = await rpc_result(state, "channel.telegram.status", setup_id=setup_id)
+        assert not state.runtime.storage.credentials
+    with bound_principal(HOST, agent_cli=True):
+        resumed = await rpc_result(state, "channel.telegram.setup", caller=_CALLER)
+        assert resumed["setup_id"] == setup_id and "confirmation" not in resumed
+    with bound_principal(HOST):
+        confirm = {
+            "setup_id": setup_id,
+            "action": "confirm",
+            "confirmation": review["confirmation"],
+        }
+        service.create_channel.side_effect = ChannelConfigError("cannot create")
+        error = await rpc_error(state, "channel.telegram.step", **confirm)
+        assert error["code"] == "channel_config_error"
+        assert not state.runtime.storage.credentials
+        assert not state.runtime.live_credentials
+        service.create_channel.side_effect = None
+        done = await rpc_result(state, "channel.telegram.step", **confirm)
+        assert done["result"] == "connected"
+        assert await rpc_result(state, "channel.telegram.pending", **_ADDRESS) == {"setup_id": None}
+    [created] = service.create_channel.call_args.args
+    assert created == _channel_config(
+        channel_id=done["channel_id"],
+        allowed_chat_ids=["45"],
+        token_env_var=managed_channel_token_env_var(done["channel_id"]),
+    )
+    assert state.runtime.live_credentials == {created.token_env_var: "123:private"}
+    assert resource_changes(state) == [_CHANNELS_CHANGED] * 2 + [
+        _DATA_STORE_CHANGED,
+        _CHANNELS_CHANGED,
+    ]
+    assert "123:private" not in str([pair, review, done, error, caplog.text])
+    service.telegram_setup.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot", ["dedicated", "named", "shared", "overridden"])
+async def test_telegram_rotate_only_restarts_the_bot_with_its_own_managed_slot(
+    monkeypatch: pytest.MonkeyPatch,
+    slot: str,
+) -> None:
+    key = _TOKEN_KEY if slot == "named" else _MANAGED_KEY
+    configs = [_channel_config(channel_id="tg-main", token_env_var=key)]
+    if slot == "shared":
+        configs.append(_channel_config(platform="slack", app_token_env_var=key))
+    state = _telegram_state(
+        monkeypatch,
+        *configs,
+        process_credentials={key: "123:process"} if slot == "overridden" else None,
+    )
+    state.runtime.storage.credentials[key] = "123:previous"
+    state.runtime.reload_environment_credentials()
+    service = state.runtime.channel_service
+    with bound_principal(HOST):
+        request = await rpc_result(state, "channel.telegram.setup", mode="rotate", id="tg-main")
+        setup_id = request["setup_id"]
+        review = await rpc_result(
+            state, "channel.telegram.step", setup_id=setup_id, action="token", token="123:new"
+        )
+        confirm = {
+            "setup_id": setup_id,
+            "action": "confirm",
+            "confirmation": review["confirmation"],
+        }
+        if slot == "dedicated":
+            result = await rpc_result(state, "channel.telegram.step", **confirm)
+            assert result["result"] == "rotated"
+            assert state.runtime.live_credentials == {key: "123:new"}
+            service.restart_channel.assert_awaited_once_with("tg-main")
+        else:
+            error = await rpc_error(state, "channel.telegram.step", **confirm)
+            assert error["code"] == "channel_config_error"
+            assert state.runtime.storage.credentials == {key: "123:previous"}
+            service.restart_channel.assert_not_awaited()
+    service.telegram_setup.stop()
+
+
+@pytest.mark.asyncio
+async def test_telegram_chat_directory_and_reviewed_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _channel_config(allowed_chat_ids=["45"])
+    state = _telegram_state(monkeypatch, config, process_credentials={_TOKEN_KEY: "123:previous"})
+    with bound_principal(HOST, agent_cli=True):
+        [row] = (await rpc_result(state, "channel.list"))["channels"]
+        assert row["telegram_username"] == "test_bot"
+        directory = await rpc_result(state, "channel.telegram.directory", id=config.id)
+        assert directory["chats"][0]["name"] == "Alice"
+        result = await rpc_result(
+            state,
+            "channel.telegram.revoke",
+            id=config.id,
+            chat_id="45",
+            access_review_basis=config.access_review_basis,
+        )
+        assert result == {"id": config.id, "chat_id": "45", "removed": True}
+    state.runtime.channel_service.update_channel.assert_awaited_once_with(
+        config.id,
+        allowed_chat_ids=[],
+        telegram_grants_basis=config.telegram_grants_basis,
+        access_review_basis=config.access_review_basis,
+    )
+    assert resource_changes(state) == [_CHANNELS_CHANGED]
+
+
+# ---------------------------------------------------------------------------
 # channel.update / delete / enable / disable
 # ---------------------------------------------------------------------------
 
@@ -589,12 +842,13 @@ async def test_unreviewed_binding_update_refuses_a_concurrent_telegram_switch(
         assert status["platform"] == "discord"
         await service.update_channel(config.id, platform="telegram")
 
-        error = await rpc_error(
-            state, "channel.update", id=config.id, agent_id="other", require_no_mailbox_access=True
-        )
-
-        assert error["code"] == "channel_telegram_grants_conflict"
-        assert (await service.get_channel(config.id)).agent_id == "assistant"
+        for patch in ({"agent_id": "other"}, {"allowed_chat_ids": ["123456"]}):
+            error = await rpc_error(
+                state, "channel.update", id=config.id, require_no_mailbox_access=True, **patch
+            )
+            assert error["code"] == "channel_telegram_grants_conflict"
+        saved = await service.get_channel(config.id)
+        assert saved.agent_id == "assistant" and saved.allowed_chat_ids == config.allowed_chat_ids
         assert resource_changes(state) == []
     finally:
         service.close()

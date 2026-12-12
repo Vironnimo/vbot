@@ -1,6 +1,7 @@
 <script>
   import { t } from '$lib/i18n.js';
   import { CHANNEL_FORM_MODE_CREATE } from '$lib/settingsView.js';
+  import DisclosureRow from '../ui/DisclosureRow.svelte';
   import Banner from '../ui/Banner.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import TextField from '../ui/TextField.svelte';
@@ -23,9 +24,13 @@
     telegramGrantsAvailable = true,
     telegramGrantsBasis = null,
     setChannelFormField,
+    telegramNames = {},
+    createActions,
   } = $props();
   const uid = $props.id();
   let creating = $derived(channelFormMode === CHANNEL_FORM_MODE_CREATE);
+  let manual = $state(false);
+  let telegram = $derived(channelFormValues.platform === 'telegram');
   let email = $derived(channelFormValues.platform === 'email');
   // The email account's text rows: [field, label key, placeholder].
   const EMAIL_TEXT_ROWS = [
@@ -40,36 +45,7 @@
   ];
 </script>
 
-<!-- The Channel settings as label/control rows. Creating shows them in their
-     own group above the list; editing shows them in the expanded row. The
-     order runs from who talks to which Agent to the technical connection. -->
-
-{#if channelFormError}
-  <Banner variant="error">{channelFormError}</Banner>
-{/if}
-
-<div class="s-group__rows s-channel-settings">
-  {#if creating}
-    <div class="s-row">
-      <div class="s-row-info">
-        <label class="s-row-label" for="channel-id-input">
-          {t('settings.channels.id')}
-        </label>
-        <div class="s-row-desc">{t('settings.channels.idHelp')}</div>
-      </div>
-      <div class="s-row-control">
-        <TextField
-          id="channel-id-input"
-          value={channelFormValues.id}
-          required
-          disabled={channelBusy}
-          ariaLabel={t('settings.channels.id')}
-          onInput={(next) => setChannelFormField('id', next)}
-        />
-      </div>
-    </div>
-  {/if}
-
+{#snippet platformPicker()}
   <div class="s-row">
     <div class="s-row-info">
       <label class="s-row-label" for="channel-platform-select">
@@ -85,6 +61,8 @@
       </label>
       {#if creating && channelFormValues.platform === 'whatsapp'}
         <div class="s-row-desc">{t('settings.channels.whatsapp.risk')}</div>
+      {:else if creating && telegram && !manual}
+        <div class="s-row-desc">{t('settings.telegram.setupHint')}</div>
       {/if}
     </div>
     <div class="s-row-control">
@@ -100,7 +78,9 @@
       />
     </div>
   </div>
+{/snippet}
 
+{#snippet agentPicker()}
   <div class="s-row">
     <div class="s-row-info">
       <label class="s-row-label" for="channel-agent-select">
@@ -123,6 +103,47 @@
       />
     </div>
   </div>
+{/snippet}
+
+{#snippet grantsEditor()}
+  <TelegramGrantsEditor
+    agentOptions={channelAgentOptions}
+    mainAgentId={channelFormValues.agent_id}
+    allowedChatIds={channelFormValues.allowed_chat_ids}
+    names={telegramNames}
+    grants={channelFormValues.telegram_grants}
+    available={telegramGrantsAvailable}
+    basis={telegramGrantsBasis}
+    disabled={channelBusy && creating}
+    onChange={(grants) => setChannelFormField('telegram_grants', grants)}
+  />
+{/snippet}
+
+{#snippet connectionFields()}
+  {#if creating}
+    <div class="s-row">
+      <div class="s-row-info">
+        <label class="s-row-label" for="channel-id-input">
+          {t('settings.channels.id')}
+        </label>
+        <div class="s-row-desc">{t('settings.channels.idHelp')}</div>
+      </div>
+      <div class="s-row-control">
+        <TextField
+          id="channel-id-input"
+          value={channelFormValues.id}
+          required
+          disabled={channelBusy}
+          ariaLabel={t('settings.channels.id')}
+          onInput={(next) => setChannelFormField('id', next)}
+        />
+      </div>
+    </div>
+  {/if}
+
+  {#if creating || !telegram}
+    {@render agentPicker()}
+  {/if}
 
   <div class="s-row">
     <div class="s-row-info">
@@ -156,18 +177,8 @@
       />
     </div>
   </div>
-
-  {#if channelFormValues.platform === 'telegram'}
-    <TelegramGrantsEditor
-      agentOptions={channelAgentOptions}
-      mainAgentId={channelFormValues.agent_id}
-      allowedChatIds={channelFormValues.allowed_chat_ids}
-      grants={channelFormValues.telegram_grants}
-      available={telegramGrantsAvailable}
-      basis={telegramGrantsBasis}
-      disabled={channelBusy && creating}
-      onChange={(grants) => setChannelFormField('telegram_grants', grants)}
-    />
+  {#if creating && telegram}
+    {@render grantsEditor()}
   {/if}
 
   {#if email}
@@ -372,4 +383,42 @@
     disabled={channelBusy && creating}
     onChange={(next) => setChannelFormField('settings', next)}
   />
+{/snippet}
+
+{#if channelFormError}
+  <Banner variant="error">{channelFormError}</Banner>
+{/if}
+
+<div class="s-group__rows s-channel-settings">
+  {#if !telegram}
+    {@render platformPicker()}
+    {@render connectionFields()}
+  {:else if creating}
+    {@render platformPicker()}
+    <DisclosureRow
+      label={t('settings.telegram.manual')}
+      summary={t('settings.telegram.manualSummary')}
+      bind:open={manual}
+    >
+      {#if manual}
+        <div class="s-group__rows s-channel-settings">
+          {@render connectionFields()}
+        </div>
+      {/if}
+    </DisclosureRow>
+  {:else}
+    {@render agentPicker()}
+    {@render grantsEditor()}
+    <DisclosureRow
+      label={t('settings.telegram.advanced')}
+      summary={t('settings.telegram.advancedSummary')}
+    >
+      <div class="s-group__rows s-channel-settings">
+        {@render platformPicker()}
+        {@render connectionFields()}
+      </div>
+    </DisclosureRow>
+  {/if}
 </div>
+
+{@render createActions?.(telegram && !manual)}

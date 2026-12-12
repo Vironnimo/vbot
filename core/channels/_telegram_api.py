@@ -19,7 +19,10 @@ from core.extensions import (
 from core.utils.logging import get_logger
 from core.utils.tls import shared_ssl_context
 
+from ._telegram_messages import _is_integer
+
 _LOGGER = get_logger("channels.telegram")
+TELEGRAM_UPDATE_LIMIT = 100
 
 # A run of six or more digits in a PTB error text is taken for a Telegram chat or
 # user id: Telegram's descriptions and PTB's "unknown parameters" suffix are server
@@ -273,11 +276,31 @@ def _tls_kwargs() -> dict[str, Any]:
 
 
 def _bot_request() -> Any:
-    """Build PTB's default request for the Bot API calls other than ``getUpdates``."""
+    """Build PTB's general Bot API request with vBot's TLS context."""
     # PTB's ApplicationBuilder default for the bot: 256 pooled connections.
     return _load_telegram_request().HTTPXRequest(
         connection_pool_size=256, httpx_kwargs=_tls_kwargs()
     )
+
+
+async def _read_updates(bot: Any, *, timeout: int, **options: Any) -> tuple[Any, ...]:
+    # PTB's get_updates logs the entire batch on parse errors, including setup
+    # links and credentials. Use the same transport and decoder without that log.
+    # As in PTB, the HTTP read timeout includes a margin beyond the long poll.
+    data = await bot._post(
+        "getUpdates",
+        {"limit": TELEGRAM_UPDATE_LIMIT, "timeout": timeout, **options},
+        read_timeout=timeout + 5,
+    )
+    try:
+        if not isinstance(data, list) or len(data) > TELEGRAM_UPDATE_LIMIT:
+            raise ValueError
+        updates: tuple[Any, ...] = _load_telegram().Update.de_list(data, bot)
+        if any(not _is_integer(update.update_id) for update in updates):
+            raise ValueError
+        return updates
+    except AttributeError, KeyError, TypeError, ValueError, OverflowError:
+        raise ChannelError("Unexpected response from Telegram. Try again later.") from None
 
 
 def _observed_polling_request(health: _PollingHealth) -> Any:

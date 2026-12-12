@@ -71,7 +71,9 @@ async def _list_channels(state: Any, params: JsonObject) -> JsonObject:
     return {"channels": channels, "platforms": channel_service.platform_catalog()}
 
 
-async def _create_channel(state: Any, params: JsonObject) -> JsonObject:
+async def _create_channel(
+    state: Any, params: JsonObject, *, publish_channels: bool = True
+) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("channel.create"), "channel.create")
 
     channel_id = _required_string(params, "id")
@@ -120,7 +122,8 @@ async def _create_channel(state: Any, params: JsonObject) -> JsonObject:
         if previous:
             await _restore_channel_tokens(state.runtime, previous)
         raise _map_expected_error(exc) from exc
-    publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
+    if publish_channels:
+        publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
     _publish_mailbox_skill_change(state, None, config)
     if requested:
         # The Secret Store's status is part of the data store status.
@@ -187,7 +190,7 @@ async def _update_channel(state: Any, params: JsonObject) -> JsonObject:
     if _optional_bool(params, "require_no_mailbox_access", default=False):
         if (
             updates.get("enabled") is not True
-            and not {"agent_id", "token_env_var"} & updates.keys()
+            and not {"agent_id", "token_env_var", "allowed_chat_ids"} & updates.keys()
         ):
             raise RpcError(
                 RPC_ERROR_INVALID_REQUEST,
@@ -307,7 +310,9 @@ async def _disable_channel(state: Any, params: JsonObject) -> JsonObject:
     return _channel_payload(saved_config)
 
 
-async def _set_channel_token(state: Any, params: JsonObject) -> JsonObject:
+async def _set_channel_token(
+    state: Any, params: JsonObject, *, publish_channels: bool = True
+) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("channel.set_token"), "channel.set_token")
 
     channel_id = _required_string(params, "id")
@@ -376,8 +381,8 @@ async def _set_channel_token(state: Any, params: JsonObject) -> JsonObject:
             credential_key,
             credential_result["effective_source"],
         )
-    if credential_result["changed"] or adapter_restart_requested:
-        publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
+        if publish_channels:
+            publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
     # The Secret Store's status is part of the data store status.
     publish_resource_changed(state, RESOURCE_KIND_DATA_STORE)
 
@@ -467,8 +472,12 @@ async def _channel_status(state: Any, params: JsonObject) -> JsonObject:
 
 async def _channel_status_facts(channel_service: Any, config: ChannelConfig) -> JsonObject:
     """In-memory row facts shared by list and the detailed status read."""
+    username = (
+        channel_service.telegram_setup.username(config.id) if config.platform == "telegram" else ""
+    )
     return {
         "id": config.id,
+        **({"telegram_username": username} if isinstance(username, str) and username else {}),
         **_channel_health(channel_service, config),
         "denied_chats": [
             entry.to_dict() for entry in await channel_service.denied_chats_async(config.id)

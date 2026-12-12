@@ -45,6 +45,7 @@ from server.rpc import (
     skill_methods,
     statistics_methods,
     task_model_methods,
+    telegram_setup_methods,
     terminal_methods,
     wakeword_methods,
 )
@@ -76,6 +77,7 @@ def build_method_handlers() -> dict[str, RpcMethodHandler]:
         learning_methods,
         chat_methods,
         channel_methods,
+        telegram_setup_methods,
         automation_methods,
         librarian_methods,
         calendar_methods,

@@ -62,6 +62,11 @@ def dispatch_channel_command(
 ) -> CommandResult:
     """Dispatch one parsed channel command against the server RPC client."""
 
+    if args.command.startswith("telegram-"):
+        from cli.telegram_management import dispatch_telegram
+
+        return dispatch_telegram(args, instance)
+
     settings: dict[str, Any] | None = None
     if args.command in {"add", "update"} and args.settings_file is not None:
         try:

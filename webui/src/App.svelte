@@ -778,6 +778,7 @@
     sessionActivity,
     terminalsRefreshToken,
     agentSecretsRefreshToken,
+    channelsRefreshToken,
     connectionSnapshot,
     sessionsRefreshToken,
     sessionInvalidations,

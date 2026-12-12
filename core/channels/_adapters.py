@@ -21,7 +21,7 @@ from core.channels.state import ChannelStateStore
 from core.extensions import InteractionEvent, InteractionResponder
 
 if TYPE_CHECKING:
-    pass
+    from core.channels._telegram_setup import TelegramSetup
 
 
 def create_adapter(
@@ -35,6 +35,7 @@ def create_adapter(
     channel_root: Path,
     chat_migration_persister: Callable[..., bool],
     migration_account_is_current: Callable[[ChannelConfig, str], bool],
+    telegram_setup: TelegramSetup,
     interaction_dispatcher: Callable[[InteractionEvent, InteractionResponder], Awaitable[bool]]
     | None,
     mail_sink: Callable[[], InboundMailSink | None],
@@ -93,6 +94,7 @@ def create_adapter(
                 chat_migration_persister, config.id, expected_token=token
             ),
             migration_account_is_current=partial(migration_account_is_current, config, token),
+            setup=telegram_setup,
             retarget_keyboard=partial(state.retarget_run_button_keyboard, config.id),
             interaction_dispatcher=interaction_dispatcher,
             update_offset_store=state,

@@ -1,4 +1,7 @@
 export default Object.freeze({
+  'chat.telegramSetup.notice': 'Telegram setup',
+  'chat.telegramSetup.open': 'Continue',
+  'chat.telegramSetup.cancelError': 'Could not cancel Telegram setup.',
   'appChat.minimize': 'Minimize chat',
   'appChat.restore': 'Restore {title}',
   'appChat.moveHint':

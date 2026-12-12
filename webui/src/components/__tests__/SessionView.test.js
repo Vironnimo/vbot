@@ -74,6 +74,7 @@ describe('SessionView', () => {
     );
     const stream = subscribeRunEventsMock.mock.results[0].value;
     expect(document.querySelector('.msg-input')).toBeNull();
+    expect(rpcCalls('channel.telegram.pending')).toHaveLength(0);
     expect(open).not.toHaveBeenCalled();
     const button = [...document.querySelectorAll('button')].find((b) =>
       b.textContent.includes(t('appChat.openFull')),
@@ -99,6 +100,59 @@ describe('SessionView', () => {
     ).toBe('child');
     expect(stream.close).toHaveBeenCalled();
     expect(document.body.textContent).not.toContain('Hello');
+  });
+
+  it('resumes Telegram setup only in the active requesting Session and drops its dialog on navigation', async () => {
+    const address = { agent_id: 'app-assistant', session_id: 'session-1' };
+    const props = reactiveProps({ address, active: false });
+    const rpc = createChatRpcMock();
+    const setup = {
+      setup_id: 'draft',
+      mode: 'connect',
+      phase: 'token',
+      agents: [],
+      managers: [],
+    };
+    rpcMock.mockImplementation((method, params) => {
+      if (method === 'channel.telegram.pending')
+        return {
+          setup_id: params.agent_id === 'app-assistant' ? 'draft' : null,
+        };
+      if (method === 'channel.telegram.status') return setup;
+      return rpc(method, params);
+    });
+    chat.mount({ target: document.body, props }, SessionView);
+    flushSync();
+    expect(rpcCalls('channel.telegram.pending')).toHaveLength(0);
+    props.active = true;
+    const tray = () => document.querySelector('[data-telegram-setup]');
+    await waitForCondition(() => Boolean(tray()));
+    expect(rpcCalls('channel.telegram.pending')).toEqual([address]);
+    expect(rpcCalls('channel.telegram.status')).toHaveLength(0);
+    tray().querySelector('.btn-primary').click();
+    const tokenField = () =>
+      document.querySelector('[role="dialog"] input[type="password"]');
+    await waitForCondition(() => Boolean(tokenField()));
+    expect(rpcCalls('channel.telegram.status')).toEqual([
+      { setup_id: 'draft' },
+    ]);
+    expect(rpcCalls('channel.telegram.setup')).toHaveLength(0);
+    setInputValue(tokenField(), 'private-sentinel');
+    flushSync();
+    expect(document.querySelector('.msg-input').value).toBe('');
+    props.address = {
+      agent_id: 'assistant',
+      project_id: 'docs',
+      session_id: 'session-1',
+    };
+    await waitForCondition(
+      () => rpcCalls('channel.telegram.pending').length === 2,
+    );
+    expect(rpcCalls('channel.telegram.pending').at(-1)).toEqual(props.address);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(tray()).toBeNull();
+    expect(rpcCalls('channel.telegram.step')).toHaveLength(0);
+    expect(rpcCalls('chat.stream')).toHaveLength(0);
   });
 
   it('resolves an inline draft only on Send and keeps both receipts through missing acknowledgements', async () => {
@@ -299,6 +353,7 @@ describe('SessionView', () => {
     chat.mount({ target: document.body, props: { address } }, SessionView);
     await waitForText(t('queue.waitingForOwner'));
     expect(document.querySelector('.msg-input')).toBeNull();
+    expect(rpcCalls('channel.telegram.pending')).toHaveLength(0);
     expect(
       document.querySelectorAll('.queued-messages__actions button'),
     ).toHaveLength(1);

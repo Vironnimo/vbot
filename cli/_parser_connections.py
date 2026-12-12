@@ -167,6 +167,8 @@ def _add_channel_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
         )
         command_parser.add_argument("id", metavar="<channel-id>", help=f"Channel id to {command}")
 
+    _add_telegram_parsers(channel_subparsers)
+
     for action in ("setup", "status", "pair"):
         whatsapp = _add_command_parser(
             channel_subparsers,
@@ -282,6 +284,88 @@ def _add_channel_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
             metavar="<user-id>",
             help="Stable platform user id",
         )
+
+
+def _add_telegram_parsers(parsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    def command(action: str, description: str, example: str = "") -> argparse.ArgumentParser:
+        return _add_command_parser(
+            parsers,
+            f"telegram-{action}",
+            description,
+            example=f"channel telegram {action} {example}".rstrip(),
+        )
+
+    def channel_id(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("id", metavar="<channel-id>", help="Telegram Channel from channel list")
+
+    def setup_id(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "setup_id", metavar="<setup-id>", help="Id from setup, invite or rotate"
+        )
+
+    def agent(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--agent",
+            metavar="<agent-id>",
+            help="Replying Identity Agent for a new bot. Omit to keep the setup selection.",
+        )
+
+    agent(command("setup", "Start connecting a bot. In a Run, show the setup in this Session"))
+    invite = command("invite", "Start an invitation for one more chat", "tg-main --group")
+    channel_id(invite)
+    invite.add_argument(
+        "--group",
+        action="store_true",
+        help="Let the user choose a group. Omit for a private chat.",
+    )
+    channel_id(command("rotate", "Start replacing the token of the same bot", "tg-main"))
+    channel_id(command("chats", "List allowed people and groups with their chat ids", "tg-main"))
+    revoke = command(
+        "revoke", "Remove access for one chat and its additional Agents", "tg-main 12345"
+    )
+    channel_id(revoke)
+    revoke.add_argument("chat_id", metavar="<chat-id>", help="Exact id from channel telegram chats")
+    for action, description in (
+        ("status", "Show progress and the user's next step"),
+        ("cancel", "Cancel a pending setup or invitation"),
+        ("reset", "Restart a setup and discard its current link (operator only)"),
+        ("token", "Enter a bot token at a hidden prompt or via UTF-8 stdin (operator only)"),
+    ):
+        setup_id(command(action, description, "<setup-id>"))
+
+    create = command(
+        "create",
+        "Prepare a link to create a bot through an existing bot (operator only)",
+        "<setup-id> tg-main --name Finance --username finance_bot",
+    )
+    setup_id(create)
+    create.add_argument("manager_id", metavar="<manager-channel-id>", help="From setup or status")
+    create.add_argument("--name", default="vBot", help="Suggested display name (default: vBot)")
+    create.add_argument(
+        "--username",
+        help="5-32 letters, digits or underscores ending in bot. "
+        "Omit to suggest a random username.",
+    )
+    create.add_argument(
+        "--enable-management",
+        action="store_true",
+        help="Allow the manager to retrieve and replace tokens for bots it creates. "
+        "This permission stays enabled if you cancel setup.",
+    )
+
+    for action, description in (
+        ("confirm", "Approve the displayed bot and access change (operator only)"),
+        ("relink", "Check the account again without reentering the token (operator only)"),
+    ):
+        review = command(action, description, "<setup-id> --confirmation=<confirmation>")
+        setup_id(review)
+        review.add_argument(
+            "--confirmation",
+            required=True,
+            help="Value from status for the choice you reviewed",
+        )
+        if action == "confirm":
+            agent(review)
 
 
 def _add_email_arguments(parser: argparse.ArgumentParser) -> None:

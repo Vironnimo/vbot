@@ -4,11 +4,13 @@
   import Dropdown from '../../Dropdown.svelte';
   import Button from '../../ui/Button.svelte';
   import Checkbox from '../../ui/Checkbox.svelte';
+  import DisclosureRow from '../../ui/DisclosureRow.svelte';
 
   let {
     agentOptions,
     mainAgentId,
     allowedChatIds,
+    names = {},
     grants,
     available,
     basis,
@@ -60,10 +62,14 @@
 
 {#snippet chatChoices(agent, selected, setChats)}
   {#each chatIds as chatId (chatId)}
+    {@const chat = Object.hasOwn(names, chatId) ? names[chatId] : chatId}
     <Checkbox
       variant="chip"
       checked={selected.includes(chatId)}
-      ariaLabel={t('settings.channels.telegram.grants.chat', { agent, chatId })}
+      ariaLabel={t('settings.channels.telegram.grants.chat', {
+        agent,
+        chatId: chat,
+      })}
       {disabled}
       onChange={(checked) =>
         setChats(
@@ -72,97 +78,110 @@
             : selected.filter((id) => id !== chatId),
         )}
     >
-      <code>{chatId}</code>
+      <bdi>{chat}</bdi>
     </Checkbox>
   {/each}
 {/snippet}
 
-<div class="s-row">
-  <div class="s-row-info">
-    <span class="s-row-label">{t('settings.channels.telegram.grants')}</span>
-    <div class="s-row-desc">
-      {t('settings.channels.telegram.grants.description')}
+<DisclosureRow
+  label={t('settings.channels.telegram.grants')}
+  help={t('settings.channels.telegram.grants.description')}
+  summary={t('settings.telegram.additionalAgents', {
+    count: Object.keys(grants).length,
+  })}
+>
+  <div class="s-group__rows s-channel-settings">
+    <div class="s-row">
+      <div class="s-row-info">
+        <span class="s-row-label"
+          >{t('settings.channels.telegram.grants.select')}</span
+        >
+      </div>
+      <div class="s-row-control">
+        <Dropdown
+          id="channel-telegram-add-agent"
+          value={candidate?.agentId ?? ''}
+          options={addOptions}
+          placeholder={!available
+            ? t('settings.channels.telegram.grants.saveFirst')
+            : !chatIds.length
+              ? t('settings.channels.telegram.grants.noChats')
+              : !addOptions.length
+                ? t('settings.channels.telegram.grants.noAgents')
+                : t('settings.channels.agent.placeholder')}
+          ariaLabel={t('settings.channels.telegram.grants.select')}
+          disabled={disabled ||
+            !available ||
+            !mainAgentId ||
+            !chatIds.length ||
+            !addOptions.length}
+          triggerClass="settings-view__dropdown"
+          listClass="settings-view__thinking-list"
+          onValueChange={(agentId) => {
+            candidate = { agentId, chats: chatIds, basis, mainAgentId };
+          }}
+        />
+      </div>
     </div>
-  </div>
-  <div class="s-row-control">
-    <Dropdown
-      id="channel-telegram-add-agent"
-      value={candidate?.agentId ?? ''}
-      options={addOptions}
-      placeholder={!available
-        ? t('settings.channels.telegram.grants.saveFirst')
-        : !chatIds.length
-          ? t('settings.channels.telegram.grants.noChats')
-          : !addOptions.length
-            ? t('settings.channels.telegram.grants.noAgents')
-            : t('settings.channels.agent.placeholder')}
-      ariaLabel={t('settings.channels.telegram.grants.select')}
-      disabled={disabled ||
-        !available ||
-        !mainAgentId ||
-        !chatIds.length ||
-        !addOptions.length}
-      triggerClass="settings-view__dropdown"
-      listClass="settings-view__thinking-list"
-      onValueChange={(agentId) => {
-        candidate = { agentId, chats: chatIds, basis, mainAgentId };
-      }}
-    />
-  </div>
-</div>
 
-{#if candidate}
-  <div class="s-row">
-    <div class="s-row-info">
-      <span class="s-row-label"
-        >{t('settings.channels.telegram.grants.selectChats')}</span
-      >
-    </div>
-    <div class="s-row-control telegram-grant-controls">
-      {@render chatChoices(
-        agentNames[candidate.agentId],
-        candidate.chats,
-        (chats) => {
-          candidate.chats = chats;
-        },
-      )}
-      <Button
-        variant="secondary"
-        disabled={disabled || !candidate.chats.length}
-        onClick={confirmCandidate}
-      >
-        {t('settings.channels.telegram.grants.add')}
-      </Button>
-      <Button variant="tertiary" {disabled} onClick={() => (candidate = null)}>
-        {t('common.cancel')}
-      </Button>
-    </div>
-  </div>
-{/if}
+    {#if candidate}
+      <div class="s-row">
+        <div class="s-row-info">
+          <span class="s-row-label"
+            >{t('settings.channels.telegram.grants.selectChats')}</span
+          >
+        </div>
+        <div class="s-row-control telegram-grant-controls">
+          {@render chatChoices(
+            agentNames[candidate.agentId],
+            candidate.chats,
+            (chats) => {
+              candidate.chats = chats;
+            },
+          )}
+          <Button
+            variant="secondary"
+            disabled={disabled || !candidate.chats.length}
+            onClick={confirmCandidate}
+          >
+            {t('settings.channels.telegram.grants.add')}
+          </Button>
+          <Button
+            variant="tertiary"
+            {disabled}
+            onClick={() => (candidate = null)}
+          >
+            {t('common.cancel')}
+          </Button>
+        </div>
+      </div>
+    {/if}
 
-{#each Object.entries(grants) as [agentId, grantedChatIds] (agentId)}
-  {@const agent = Object.hasOwn(agentNames, agentId)
-    ? agentNames[agentId]
-    : agentId}
-  <div class="s-row">
-    <div class="s-row-info">
-      <span class="s-row-label">{agent}</span>
-    </div>
-    <div class="s-row-control telegram-grant-controls">
-      {@render chatChoices(agent, grantedChatIds, (chats) =>
-        setAgentChats(agentId, chats),
-      )}
-      <Button
-        variant="tertiary"
-        ariaLabel={t('settings.channels.telegram.grants.remove', { agent })}
-        {disabled}
-        onClick={() => setAgentChats(agentId, [])}
-      >
-        {t('common.remove')}
-      </Button>
-    </div>
+    {#each Object.entries(grants) as [agentId, grantedChatIds] (agentId)}
+      {@const agent = Object.hasOwn(agentNames, agentId)
+        ? agentNames[agentId]
+        : agentId}
+      <div class="s-row">
+        <div class="s-row-info">
+          <span class="s-row-label">{agent}</span>
+        </div>
+        <div class="s-row-control telegram-grant-controls">
+          {@render chatChoices(agent, grantedChatIds, (chats) =>
+            setAgentChats(agentId, chats),
+          )}
+          <Button
+            variant="tertiary"
+            ariaLabel={t('settings.channels.telegram.grants.remove', { agent })}
+            {disabled}
+            onClick={() => setAgentChats(agentId, [])}
+          >
+            {t('common.remove')}
+          </Button>
+        </div>
+      </div>
+    {/each}
   </div>
-{/each}
+</DisclosureRow>
 
 <style>
   .telegram-grant-controls {

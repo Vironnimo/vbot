@@ -61,6 +61,7 @@ from ._telegram_messages import (
     _utf16_length,
     split_telegram_message,
 )
+from ._telegram_setup_api import is_setup_start
 
 _LOGGER = get_logger("channels.telegram")
 _TYPING_ACTION = "typing"
@@ -492,7 +493,8 @@ class TelegramTransport:
     async def build_quoted_message(self, raw_message: Any) -> QuotedMessageFacts | None:
         """Download attachment content from the Telegram message being replied to."""
         replied_message = getattr(raw_message, "reply_to_message", None)
-        if replied_message is None:
+        # A reply cannot reintroduce a setup caption as quoted Agent input.
+        if replied_message is None or is_setup_start(_extract_caption(replied_message)):
             return None
 
         author = _telegram_message_author(replied_message)

@@ -15,6 +15,7 @@ import pytest
 import core.channels._telegram_inbound as telegram_inbound
 import core.channels._telegram_transport as telegram_transport
 from core.attachments import AttachmentStore
+from core.channels._telegram_setup import TelegramSetup
 from core.channels.adapter import ChannelAccessRegistry, RunButtonBindingRegistry
 from core.channels.telegram import TelegramChannelAdapter
 from core.chat import CommandDispatcher, CommandFeedback
@@ -333,6 +334,7 @@ def make_adapter(
     access_registry: ChannelAccessRegistry | None = None,
     update_offset_store: Any | None = None,
     telegram_agent_identity: Callable[[str], str | None] | None = None,
+    setup: TelegramSetup | None = None,
     set_process_token: bool = True,
     clock: ManualClock | None = None,
     running: bool = True,
@@ -384,6 +386,7 @@ def make_adapter(
         interaction_dispatcher=interaction_dispatcher,
         update_offset_store=update_offset_store or channel_state(tmp_path, config.id),
         capture_agent_identity=lambda _id: "original-owner",
+        setup=setup,
     )
     # The Channel service connects the engine once the adapter reports its connection.
     adapter.observe_connection(lambda: engine.set_connected(True))

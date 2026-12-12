@@ -40,6 +40,7 @@ from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 
 if TYPE_CHECKING:
     from ._telegram_actions import TelegramAction, TelegramReceipt
+    from ._telegram_setup import TelegramSetup
 
 from ._telegram_api import (
     _bot_request,
@@ -69,6 +70,12 @@ from ._telegram_messages import (
     telegram_binding_target,
 )
 from ._telegram_polling import TelegramPoller
+from ._telegram_setup_api import (
+    TelegramBotInfo,
+    is_setup_start,
+    is_setup_update,
+    setup_start,
+)
 from ._telegram_transport import TELEGRAM_CAPTION_LIMIT, TelegramTransport
 
 _LOGGER = get_logger("channels.telegram")
@@ -123,8 +130,10 @@ class TelegramChannelAdapter(ChannelAdapter):
         ) = None,
         update_offset_store: UpdateOffsetStore | None = None,
         capture_agent_identity: Callable[[str], str] | None = None,
+        setup: TelegramSetup | None = None,
     ) -> None:
         self._config = config
+        self._setup = setup
         self._retarget_keyboard = retarget_keyboard
         self._transport = TelegramTransport(
             config.id,
@@ -167,6 +176,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         self._denied_chat_log = DeniedChatLog()
         self._bot_id: int | None = None
         self._bot_username: str | None = None
+        self._bot_info: TelegramBotInfo | None = None
         self._bot_address_patterns: tuple[re.Pattern[str], ...] = ()
         self._inbound = TelegramInboundBuffer(
             config.id,
@@ -262,14 +272,18 @@ class TelegramChannelAdapter(ChannelAdapter):
 
     def _inbox_payload(self, update: Any) -> TelegramInput:
         chat = getattr(update, "effective_chat", None)
-        if chat is None or not self._is_chat_allowed(str(chat.id)):
+        if chat is None or not self._is_chat_allowed(str(chat.id)) or is_setup_update(update):
             return TelegramInput(update.update_id, None)
         raw: str = update.to_json()
 
         def sensitive(value: Any) -> bool:
             if isinstance(value, str):
-                return self._token in value or self._engine.is_sensitive_input_text(
-                    self._strip_bot_command_suffix(value.lstrip())
+                return (
+                    self._token in value
+                    or is_setup_start(value)
+                    or self._engine.is_sensitive_input_text(
+                        self._strip_bot_command_suffix(value.lstrip())
+                    )
                 )
             if isinstance(value, dict):
                 return any(sensitive(k) or sensitive(v) for k, v in value.items())
@@ -289,6 +303,30 @@ class TelegramChannelAdapter(ChannelAdapter):
         )
 
     async def _dispatch_update(self, update: Any, claim: TelegramInboxClaim) -> None:
+        # A link can arrive before the chat has access or after setup expires.
+        # Only the approved initial replay can trigger an ordinary greeting.
+        if is_setup_update(update):
+            if update.managed_bot and self._setup:
+                change = update.managed_bot
+                self._setup.receive_managed(
+                    self._config.id,
+                    self._token,
+                    str(change.user.id),
+                    str(change.bot.id),
+                    change.bot.username or "",
+                )
+            elif update.message and self._setup:
+                result = setup_start(update.message, self._bot_username)
+                if result and self._setup.receive_start(self._config.id, self._token, *result):
+                    conversation = self._conversation_facts(update)
+                    if (
+                        conversation is not None
+                        and conversation.kind == "direct"
+                        and self._is_chat_allowed(conversation.chat_id)
+                    ):
+                        await self._greet(conversation, "", claim)
+            await claim.settle()
+            return
         for handler in self._handlers:
             if handler.check_update(update):
                 deferred = await handler.callback(update, claim)
@@ -418,6 +456,15 @@ class TelegramChannelAdapter(ChannelAdapter):
     def bot_id(self) -> int | None:
         return self._bot_id
 
+    @property
+    def bot_info(self) -> TelegramBotInfo | None:
+        return self._bot_info
+
+    def set_management_enabled(self, enabled: bool) -> None:
+        """Refresh the live identity after a confirmed change to Telegram settings."""
+        if self._bot_info is not None:
+            self._bot_info = replace(self._bot_info, can_manage_bots=enabled)
+
     async def perform(
         self, action: TelegramAction, *, on_confirmed: Callable[[TelegramReceipt], Awaitable[None]]
     ) -> TelegramReceipt:
@@ -468,10 +515,16 @@ class TelegramChannelAdapter(ChannelAdapter):
         if conversation.kind == "direct":
             start_payload = _parse_start_command(message_text)
             if start_payload is not None:
-                await self._inbound._flush_pending_forward_comment(conversation.chat_id)
-                await self._engine.trigger_internal_reply(
-                    conversation, _start_greeting_prompt(start_payload), inbox_claim=claim
-                )
+                if (
+                    not start_payload
+                    and self._setup
+                    and self._setup.greeting_pending(
+                        self._config.id, self._token, conversation.chat_id
+                    )
+                ):
+                    # A bare Start tapped before pairing must not greet the user twice.
+                    return False
+                await self._greet(conversation, start_payload, claim)
                 return False
 
         # Commands must retain their immediate semantics. Normal text is held
@@ -492,6 +545,14 @@ class TelegramChannelAdapter(ChannelAdapter):
             conversation, message_text, message, claim
         )
         return True
+
+    async def _greet(
+        self, conversation: ConversationFacts, payload: str, claim: TelegramInboxClaim | None
+    ) -> None:
+        await self._inbound._flush_pending_forward_comment(conversation.chat_id)
+        await self._engine.trigger_internal_reply(
+            conversation, _start_greeting_prompt(payload), inbox_claim=claim
+        )
 
     def _strip_bot_command_suffix(self, text: str) -> str:
         # Telegram group clients send commands as `/cmd@botusername`. Strip the suffix
@@ -978,6 +1039,12 @@ class TelegramChannelAdapter(ChannelAdapter):
             )
         else:
             self._bot_username = None
+
+        self._bot_info = (
+            TelegramBotInfo.from_user(bot_user)
+            if self._bot_id is not None and self._bot_username
+            else None
+        )
 
         display_name = _telegram_bot_display_name(bot_user)
         if display_name is not None:

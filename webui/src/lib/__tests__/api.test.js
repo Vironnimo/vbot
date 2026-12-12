@@ -1067,6 +1067,24 @@ describe('RPC wrappers', () => {
       (o) => api.prepareSpeechTranscription(o),
       {},
     ],
+    [
+      'channel.telegram.pending',
+      (o) =>
+        api.getPendingTelegramSetup(
+          { agent_id: 'alpha', project_id: 'docs', session_id: 's1' },
+          o,
+        ),
+      { agent_id: 'alpha', project_id: 'docs', session_id: 's1' },
+    ],
+    [
+      'channel.telegram.step',
+      (o) =>
+        api.advanceTelegramSetup(
+          { setup_id: 'draft', action: 'token', token: 'token-sentinel' },
+          o,
+        ),
+      { setup_id: 'draft', action: 'token', token: 'token-sentinel' },
+    ],
     ['secrets.list', (o) => api.listCredentials(o), {}],
     [
       'secrets.set',

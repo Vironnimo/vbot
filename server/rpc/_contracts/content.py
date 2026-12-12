@@ -846,6 +846,12 @@ SERVICE_EXCLUSIONS = {
     "channel.member_tools.set": (
         "Changes the group member Tool ceiling; reserved for operator access policy workflows."
     ),
+    "channel.telegram.setup": "Starts a Telegram connection for a user or an Agent's Session.",
+    "channel.telegram.pending": "Finds the operator's pending Telegram setup in a Session.",
+    "channel.telegram.status": "Can include private pairing links and access confirmations.",
+    "channel.telegram.step": "Accepts bot credentials and confirms Telegram access.",
+    "channel.telegram.directory": "Resolves Telegram account names for Channel access management.",
+    "channel.telegram.revoke": "Revokes Telegram chat access and dependent Agent grants.",
     "channel.whatsapp.setup": (
         "Installs local WhatsApp bridge dependencies as part of the operator pairing workflow."
     ),
