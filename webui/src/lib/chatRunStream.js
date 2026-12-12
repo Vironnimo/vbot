@@ -59,14 +59,41 @@ export function createChatRunStream({
     connection.stream?.close();
   }
 
-  function reconcile(session, runId) {
+  function reconcile(session, runId, { terminal = false } = {}) {
     const key = `${session.key}:${runId}`;
-    if (reconciliations.has(key)) return reconciliations.get(key);
-    const pending = Promise.resolve(reconcileRunSession(session, runId))
-      .catch(() => false)
-      .finally(() => reconciliations.delete(key));
-    reconciliations.set(key, pending);
-    return pending;
+    const pending = reconciliations.get(key);
+    if (pending) {
+      pending.terminal ||= terminal;
+      return pending.read;
+    }
+
+    // A reconnect read can still describe a running turn when its final
+    // events arrive. Share one subsequent read of the outcome and retry id
+    // between both transports, unless History already contains that outcome.
+    const request = { terminal };
+    async function read() {
+      try {
+        const result = await Promise.resolve(
+          reconcileRunSession(session, runId),
+        ).catch(() => false);
+        if (
+          !terminal &&
+          request.terminal &&
+          !destroyed &&
+          !session.historyRuns?.[runId]?.complete
+        ) {
+          return await reconcileRunSession(session, runId);
+        }
+        return result;
+      } catch {
+        return false;
+      } finally {
+        reconciliations.delete(key);
+      }
+    }
+    reconciliations.set(key, request);
+    request.read = read();
+    return request.read;
   }
 
   async function refreshTerminalQueue(session, runId) {
@@ -170,7 +197,7 @@ export function createChatRunStream({
               if (data.terminal) {
                 closeSubscriptionFor(session.key);
                 void refreshTerminalQueue(session, runId);
-                void reconcile(session, runId);
+                void reconcile(session, runId, { terminal: true });
               }
             },
           },
@@ -285,14 +312,16 @@ export function createChatRunStream({
     // A WebSocket terminal may overtake the final projection batch. Never
     // close that transport until its own terminal snapshot/update arrives.
     if (displayed || session.historyLoaded) {
-      void reconcile(session, event.run_id).then((settled) => {
-        if (
-          settled &&
-          session.historyRuns?.[event.run_id]?.complete &&
-          connections.get(session.key)?.runId === event.run_id
-        )
-          closeSubscriptionFor(session.key);
-      });
+      void reconcile(session, event.run_id, { terminal: true }).then(
+        (settled) => {
+          if (
+            settled &&
+            session.historyRuns?.[event.run_id]?.complete &&
+            connections.get(session.key)?.runId === event.run_id
+          )
+            closeSubscriptionFor(session.key);
+        },
+      );
     } else releaseFinishedRunEvents(session, event.run_id);
   }
 

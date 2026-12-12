@@ -10,7 +10,7 @@ import sqlite3
 
 import pytest
 
-from core.chat import ChatMessage
+from core.chat import ChatMessage, MessageSender
 from core.chat.errors import ChatSessionError
 from core.chat.messages import ToolCall
 from core.runs import ChatRunManager, Run, RunAdmission, RunInterruptedError, RunKind
@@ -414,6 +414,58 @@ async def test_run_admission_records_its_run_kind_in_the_same_transaction(manage
     await run.wait()
 
     assert manager.get_metadata(session.address)[SESSION_RUN_KINDS_META_KEY] == ["cron"]
+
+
+@pytest.mark.asyncio
+async def test_retry_admission_claims_only_the_latest_unanswered_turn(manager):
+    session = manager.create("coder")
+
+    def attempt(name, previous=None):
+        return Run(
+            run_id=name,
+            agent_id="coder",
+            session_id=session.id,
+            run_kind=RunKind.SYSTEM if previous else RunKind.USER,
+            retry_of=previous,
+            expected_session_generation_id=session.generation_id,
+        )
+
+    async def fail(run, *messages):
+        await manager.start_run(run)
+        session.for_run(run.id).append_many(list(messages))
+        await manager.finish_run(
+            run, "failed", {"timing": _summary(run.id).timing}, completion_reason=None
+        )
+
+    await fail(
+        attempt("first"),
+        ChatMessage.user("Start"),
+        ChatMessage.assistant(content="Checking", model="fixture", phase="commentary"),
+    )
+    assert manager.retry_candidate(session.address, session.generation_id).run_id == "first"
+    await fail(attempt("second", "first"), ChatMessage.note("Continue"))
+    # A click which already passed preflight cannot start after the winner
+    # has finished, even when that new Run also failed.
+    with pytest.raises(ChatSessionError, match="can no longer be retried"):
+        await manager.start_run(attempt("stale", "first"))
+    assert manager.retry_candidate(session.address, session.generation_id).run_id == "second"
+    await fail(
+        attempt("third", "second"),
+        ChatMessage.note("Continue"),
+        ChatMessage.assistant(content="Done", model="fixture"),
+    )
+    assert manager.retry_candidate(session.address, session.generation_id) is None
+    await fail(
+        attempt("peer-steer"),
+        ChatMessage.user("Start"),
+        ChatMessage.user("Follow up", sender=MessageSender("peer", "Other", kind="session")),
+    )
+    assert manager.retry_candidate(session.address, session.generation_id) is None
+
+    session = manager.create("coder", run_kind=RunKind.CRON)
+    resumed = Run(run_id="legacy", agent_id="coder", session_id=session.id, run_kind=RunKind.SYSTEM)
+    await fail(resumed, ChatMessage.note("Resuming"))
+    assert manager.retry_candidate(session.address, session.generation_id) is None
 
 
 @pytest.mark.asyncio

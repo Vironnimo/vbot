@@ -118,12 +118,16 @@ class SessionRunPersistence:
             working_project_id=None if run.project_id is not None else run.working_project_id,
             accessor_input_id=run.accessor_input_id,
             schedule_id=run.schedule_id,
+            schedule_scope=run.schedule_scope,
+            run_overrides=run.run_overrides,
+            parent_source=run.parent_source,
             notification_policy=run.notification_policy() if run.notification_policy else "all",
             notification_eligible=bool(
                 run.completion_activity and run.completion_activity(RunStatus.INTERRUPTED, None)
             ),
             history_edit=run.history_edit,
             auto_resume_of=run.auto_resume_of,
+            retry_of=run.retry_of,
         )
         try:
             await self._store.write_async(self._admit, address, admission)

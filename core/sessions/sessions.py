@@ -34,6 +34,7 @@ from core.sessions._types import (
     OwnedSessionSummary,
     PromptPinCandidate,
     PromptStateSnapshot,
+    RunRetryCandidate,
     SeenSkillsUpdate,
     SessionAddress,
     SessionConversationPage,
@@ -67,7 +68,7 @@ if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
     from core.computers.ssh import SshDirectory
     from core.database import Database
-    from core.runs import Run
+    from core.runs import Run, RunContinuationSource
     from core.secrets.store import SecretStore
     from core.sessions._live_generations import LiveSessionGenerations
     from core.sessions._types import BootstrapRunReceipt
@@ -391,9 +392,11 @@ class ChatSessionManager:
         _validate_session_id(address.session_id)
         return self._store.exists(address)
 
-    def existing_addresses(self, addresses: Sequence[SessionAddress]) -> set[SessionAddress]:
-        """Return which *addresses* name live Sessions, in one set-oriented read."""
-        return self._store.existing_addresses(addresses)
+    def existing_addresses(
+        self, addresses: Sequence[SessionAddress], *, personal_only: bool = False
+    ) -> set[SessionAddress]:
+        """Return live addresses, optionally limited to personal Chat landing targets."""
+        return self._store.existing_addresses(addresses, personal_only=personal_only)
 
     def subagent_children(self, parent: SessionAddress) -> list[SessionAddress]:
         """Return the live Sub-Agent Sessions linked to *parent*, oldest first."""
@@ -719,6 +722,14 @@ class ChatSessionManager:
             self._store.execution.remove_accessor_input, address, input_id, admission_failed=True
         )
 
+    async def continuation_source(
+        self, address: SessionAddress, generation_id: str, run_id: str
+    ) -> RunContinuationSource:
+        """Read the exact delegation chain and Model settings, without live callbacks."""
+        return await self._store.run_async(
+            self._store.execution.continuation_source, address, generation_id, run_id
+        )
+
     async def start_run(self, run: Run) -> None:
         return await self._runs.start_run(run)
 
@@ -853,6 +864,12 @@ class ChatSessionManager:
         """Remove a closed or detached Terminal from restart recovery tracking."""
         self._store.execution.open_terminal_delete(terminal_id)
 
+    def retry_candidate(
+        self, address: SessionAddress, generation_id: str
+    ) -> RunRetryCandidate | None:
+        """Return the unfinished tail eligible for manual continuation, if any."""
+        return self._store.execution.retry_candidate(address, generation_id)
+
     def claim_auto_resume_candidates(
         self,
         *,
@@ -967,8 +984,18 @@ class ChatSessionManager:
         return self._store.list_agent_ids(project_id, exclude_owner_managed=exclude_owner_managed)
 
     def newest_session_id(self, agent_id: str, project_id: str | None = None) -> str | None:
-        """Return the most recently active listed Session (any run kind, no Extension one)."""
-        page = self.list_summaries_page([(project_id, agent_id)], limit=1)
+        """Return the most recently active personal Chat Session for automatic selection."""
+        page = self.list_summaries_page(
+            [(project_id, agent_id)],
+            limit=1,
+            filters=SessionListFilters(
+                include_subagents=False,
+                include_memory_reflections=False,
+                include_skill_reflections=False,
+                include_cron=False,
+                include_channels=False,
+            ),
+        )
         return str(page.sessions[0]["id"]) if page.sessions else None
 
     def list_summaries(

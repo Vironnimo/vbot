@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from dataclasses import replace
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
@@ -35,6 +35,7 @@ from core.runs import (
     RunAdmissionBlockedError,
     RunCancelledError,
     RunKind,
+    RunStatus,
     WaitingWorkAdmission,
 )
 from core.utils.logging import get_logger
@@ -47,7 +48,7 @@ if TYPE_CHECKING:
     from core.channels.config import ChannelConfig
     from core.extensions.interactions import InteractionButton
     from core.runs import Run
-    from core.sessions import ChatSessionManager
+    from core.sessions import ChatSessionManager, SessionAddress
 from ._conversation_access import ChannelAccessPolicy
 from ._conversation_content import (
     _CANCELLED_REPLY,
@@ -84,6 +85,23 @@ _APPROVAL_REPLY = (
     "to allow or reject it."
 )
 
+# A Run's persisted surface deliberately omits its delivery address. Keep a
+# bounded set of failed turns while the engine that admitted them is alive.
+_MAX_RETRY_TARGETS = 256
+
+
+@dataclass(frozen=True)
+class ChannelRetry:
+    replies: ChannelReplies
+    route: RouteFacts
+    generation_id: str
+    conversation: ConversationFacts
+    plan: ReplyPlanFacts
+    surface: ReplySurface
+    tool_restriction: Sequence[str] | None
+    tool_denial_resolver: Callable[[str], str | None] | None
+    transport_epoch: object
+
 
 class ChannelReplies:
     """Own transport connection, owed answers, relay tasks and at-most-once delivery."""
@@ -113,6 +131,8 @@ class ChannelReplies:
         self._telegram_origin_agent_matches = telegram_origin_agent_matches
         self._current_config = current_config
         self._transport: ConversationTransport | None = None
+        self._transport_epoch = object()
+        self._retry_targets: dict[str, ChannelRetry] = {}
         self._connected = False
         self._connection_changed = asyncio.Event()
         self._recovered_targets: set[str | None] = set()
@@ -121,6 +141,7 @@ class ChannelReplies:
         self._recordings: set[asyncio.Task[bool]] = set()
 
     def attach(self, transport: ConversationTransport) -> None:
+        self._transport_epoch = object()
         self._transport = transport
         self.set_connected(False)
 
@@ -141,6 +162,7 @@ class ChannelReplies:
 
     def begin_stop(self) -> tuple[asyncio.Task[Any], ...]:
         self._stopped = True
+        self._retry_targets.clear()
         self.set_connected(False)
         return tuple(self._tasks)
 
@@ -178,6 +200,7 @@ class ChannelReplies:
         reply_surface = self.reply_surface(
             conversation.kind, reply_plan, message_id=conversation.message_id
         )
+        transport_epoch = self._transport_epoch
         try:
             # An internal run persists the content as a kernel note instead of a
             # visible user message; it never carries a sender.
@@ -224,6 +247,23 @@ class ChannelReplies:
             await self.answer_admitted(pending, reply_plan, _FAILED_REPLY)
             return
 
+        if run.expected_session_generation_id:
+            # Keep the generation separate. Only a genuinely origin-bound
+            # Telegram turn should bind replies to its exact Session.
+            await self._remember_failure(
+                run,
+                ChannelRetry(
+                    self,
+                    route,
+                    run.expected_session_generation_id,
+                    conversation,
+                    reply_plan,
+                    reply_surface,
+                    tool_restriction,
+                    tool_denial_resolver,
+                    transport_epoch,
+                ),
+            )
         await self.relay(
             run,
             reply_plan,
@@ -232,6 +272,85 @@ class ChannelReplies:
             origin_bot_id=origin_bot_id,
             after_admitted=after_admitted,
         )
+
+    async def _remember_failure(self, run: Run, retry: ChannelRetry) -> None:
+        run_id = run.id
+
+        async def remember(status: RunStatus) -> None:
+            if status in (RunStatus.FAILED, RunStatus.INTERRUPTED) and not self._stopped:
+                self._retry_targets[run_id] = retry
+                if len(self._retry_targets) > _MAX_RETRY_TARGETS:
+                    self._retry_targets.pop(next(iter(self._retry_targets)))
+
+        if run.status == RunStatus.RUNNING:
+            run.add_completion_observer(remember)
+        else:
+            await remember(run.status)
+
+    def retry_target(self, address: SessionAddress, run_id: str) -> ChannelRetry | None:
+        retry = self._retry_targets.get(run_id)
+        if retry is None or self._stopped or self._transport is None:
+            return None
+        route, target = retry.route, retry.plan.platform_target
+        if address != _session_address(route.agent_id, route.session_id):
+            return None
+        try:
+            if not self._config.enabled or self._current_config() != self._config:
+                return None
+        except ChannelError:
+            return None
+        if not self._is_connected(self._transport, target):
+            return None
+        if self._config.platform == "telegram":
+            bot_id = retry.conversation.telegram_bot_id
+            if bot_id is None or not self._telegram_destination_allowed(target, route, bot_id):
+                return None
+        elif retry.transport_epoch is not self._transport_epoch:
+            # There is no common account identity across replacement adapters.
+            return None
+        return retry
+
+    async def retry_run(
+        self, retry: ChannelRetry, *, run_id: str, message: str, start_guard: Callable[[], None]
+    ) -> Run:
+        route = retry.route
+        run = await self._trigger_service.trigger_run(
+            route.agent_id,
+            message,
+            route.session_id,
+            internal=True,
+            run_kind=RunKind.CHANNEL,
+            retry_of=run_id,
+            reply_surface=retry.surface,
+            expected_session_generation_id=retry.generation_id,
+            tool_restriction=retry.tool_restriction,
+            tool_denial_resolver=retry.tool_denial_resolver,
+            start_guard=start_guard,
+            prepare_guard=partial(self._verify_telegram_origin_agent, route)
+            if route.agent_identity is not None
+            else None,
+        )
+
+        async def record_retry() -> bool:
+            # A competing turn can still win the admission transaction. A
+            # rejected retry owes no answer, even a generic failure notice.
+            await run.wait_admitted()
+            self._retry_targets.pop(run_id, None)
+            await self._remember_failure(run, retry)
+            bot_id = retry.conversation.telegram_bot_id
+            origin = route if bot_id is not None else None
+            reply_id = await self._owe_run_reply(
+                run, retry.plan, None, reply_origin=origin, origin_bot_id=bot_id
+            )
+            return self.spawn(self._relay_recorded(run, retry.plan, reply_id, origin, bot_id))
+
+        # A disconnected requester or stopping engine must not lose the
+        # admitted answer between committing the Run and recording the debt.
+        task = asyncio.create_task(record_retry(), name=f"channel:{self._config.id}:retry")
+        self._recordings.add(task)
+        task.add_done_callback(self._recordings.discard)
+        await settle_before_cancelling(task)
+        return run
 
     async def _verify_telegram_origin_agent(self, route: RouteFacts) -> None:
         if not await self._telegram_origin_agent_matches(route):
@@ -277,6 +396,20 @@ class ChannelReplies:
                     self._config.id,
                     exc_info=True,
                 )
+        await self._relay_recorded(
+            run, reply_plan, reply_id, reply_origin, origin_bot_id, background=background
+        )
+
+    async def _relay_recorded(
+        self,
+        run: Run,
+        reply_plan: ReplyPlanFacts,
+        reply_id: str | None,
+        reply_origin: RouteFacts | None,
+        origin_bot_id: int | None,
+        *,
+        background: bool = False,
+    ) -> None:
         reply = await self._await_run_reply(
             run, reply_plan, reply_id=reply_id, origin=reply_origin, bot_id=origin_bot_id
         )

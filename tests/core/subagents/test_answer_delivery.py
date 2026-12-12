@@ -24,6 +24,7 @@ from core.runs import (
     Run,
     RunAdmission,
     RunExecutionOwner,
+    RunInterruptedError,
     RunKind,
     RunNotFoundError,
 )
@@ -393,7 +394,11 @@ async def test_steered_answers_arrive_once_in_order_and_later_runs_do_not_replay
         run.iteration_count += 1
         return ChatMessage.assistant(model="fixture", content="reviewed")
 
-    parent_run = await manager.start(parent.address, parent_work)
+    parent_run = await manager.start(
+        parent.address,
+        parent_work,
+        admission=RunAdmission(expected_session_generation_id=parent.generation_id),
+    )
     try:
         run = await manager.start(
             child.address,
@@ -454,6 +459,13 @@ async def test_steered_answers_arrive_once_in_order_and_later_runs_do_not_replay
         assert run.parent_source == (
             parent_run.capture_continuation_source() if steered_parent else None
         )
+        restored = await sessions.continuation_source(child.address, child.generation_id, run.id)
+        if steered_parent:
+            assert restored.parent_source is not None
+            assert restored.parent_source.generation_id == parent.generation_id
+            assert restored.parent_source.schedule_id is None
+        else:
+            assert restored.parent_source is None
         receipt = await asyncio.wait_for(submitted.get(), 5)
         assert not receipt.done()
         assert [record.run_id for record in sessions.pending_subagent_answers()] == [run.id]
@@ -517,10 +529,14 @@ async def test_steered_answers_arrive_once_in_order_and_later_runs_do_not_replay
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("steer_to", [None, "parent", "user"])
 async def test_restart_delivers_a_committed_answer_once_without_restarting_its_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    steer_to: str | None,
 ) -> None:
-    adapter = StubAdapter([{"content": "Recovered answer"}])
+    adapter = _SteeringAdapter()
     runtime: Any = StubRuntime(
         data_dir=tmp_path, agent=StubAgent(id="coder", model="openai/gpt-5.2"), adapter=adapter
     )
@@ -546,7 +562,40 @@ async def test_restart_delivers_a_committed_answer_once_without_restarting_its_r
             loop.run_executor("Review", parent_agent_input=True),
             admission=RunAdmission(run_kind=RunKind.SUBAGENT),
         )
-        await run.wait()
+        await asyncio.wait_for(adapter.entered.wait(), 3)
+        if steer_to is None:
+            adapter.release.set()
+            await run.wait()
+        else:
+            # One complete Parent answer precedes a Steer in this same Run.
+            item = await manager.enqueue(
+                child.address,
+                loop.run_executor("Clarify", parent_agent_input=steer_to == "parent"),
+                display_content="Clarify",
+                steerable=True,
+                admission=RunAdmission(run_kind=RunKind.SUBAGENT),
+            )
+            assert manager.steer_queued("coder", "child", item.item_id, project_id=None)
+            adapter.release.set()
+            await asyncio.wait_for(adapter.second_entered.wait(), 3)
+            assert (
+                sessions.subagent_link_metadata(child.address).metadata["subagent_reply_target"]
+                == steer_to
+            )
+            await manager.cancel(run.id, reason="shutdown")
+            await run.wait_settled()
+            snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
+            assert [candidate.run_id for candidate in snapshot.candidates] == [run.id]
+            await sessions.start_run(
+                Run(
+                    run_id="resumed",
+                    agent_id=child.address.agent_id,
+                    session_id=child.address.session_id,
+                    project_id=child.address.project_id,
+                    run_kind=RunKind.SUBAGENT,
+                    auto_resume_of=run.id,
+                )
+            )
         assert [item.run_id for item in sessions.pending_subagent_answers()] == [run.id]
         caplog.set_level(logging.INFO, logger="vbot.runs")
         caplog.clear()
@@ -586,7 +635,9 @@ async def test_restart_delivers_a_committed_answer_once_without_restarting_its_r
                 assert not coordinator._forwarding.followed_runs() and submitted.empty()
             await coordinator.close_forwarding()
         notes = [entry for entry in parent.load() if entry.role == "note"]
-        assert len(notes) == 1 and "Recovered answer" in str(notes[0].content)
+        assert len(notes) == 1 and str(notes[0].content).count("MAIN_REPORT") == 1
+        assert "shut down" not in str(notes[0].content)
+        assert "subagent action send" not in str(notes[0].content)
         assert "still running" not in str(notes[0].content)
         assert "still to come" not in str(notes[0].content)
         assert sessions.pending_subagent_answers() == []
@@ -603,22 +654,31 @@ async def test_restart_delivers_a_committed_answer_once_without_restarting_its_r
 
 @pytest.mark.parametrize(
     ("cause", "expected_status"),
-    [("shutdown", "cancelled"), ("process_restart", "interrupted")],
+    [
+        ("shutdown", "cancelled"),
+        ("update", "cancelled"),
+        ("process_restart", "interrupted"),
+        ("network", "interrupted"),
+        (None, "failed"),
+    ],
 )
 @pytest.mark.asyncio
-async def test_restart_delivers_host_stopped_subagent_turn_once_without_waking_parent(
+async def test_restart_delivers_unfinished_subagent_turn_once_without_waking_parent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    cause: str,
+    cause: str | None,
     expected_status: str,
 ) -> None:
     started = asyncio.Event()
     gate = asyncio.Event()
 
-    async def blocked_executor(run: Any) -> Any:
+    async def execute(run: Run) -> None:
         started.set()
+        if cause == "network":
+            raise RunInterruptedError(cause)
+        if cause is None:
+            raise RuntimeError("failure before first answer")
         await gate.wait()
-        return None
 
     adapter = StubAdapter([{"content": "Unused"}])
     runtime: Any = StubRuntime(
@@ -645,26 +705,26 @@ async def test_restart_delivers_host_stopped_subagent_turn_once_without_waking_p
     loop = runtime.chat_loop = build_chat_loop(runtime)
     service = TriggerService(loop, manager, runtime, sessions=sessions)
     try:
-        if cause == "shutdown":
+        if cause != "process_restart":
             run = await manager.start(
                 child.address,
-                blocked_executor,
+                execute,
                 admission=RunAdmission(run_kind=RunKind.SUBAGENT),
             )
             await started.wait()
             started.clear()
             user_run = await manager.start(
                 user_child.address,
-                blocked_executor,
+                execute,
                 admission=RunAdmission(run_kind=RunKind.SUBAGENT),
             )
             await started.wait()
-            await manager.cancel(run.id, reason="shutdown")
-            await manager.cancel(user_run.id, reason="shutdown")
+            if cause in {"shutdown", "update"}:
+                await manager.cancel(run.id, reason=cause)
+                await manager.cancel(user_run.id, reason=cause)
+            await asyncio.gather(run.wait_settled(), user_run.wait_settled())
             stopped_run_id = run.id
         else:
-            from core.runs import Run
-
             stopped_run_id = "run_crashed_child"
             await sessions.start_run(
                 Run(
@@ -693,6 +753,10 @@ async def test_restart_delivers_host_stopped_subagent_turn_once_without_waking_p
         assert [(h.run_id, h.status, h.completion_reason) for h in pending] == [
             (stopped_run_id, expected_status, cause)
         ]
+        # A redirect after settlement cannot change who was owed this outcome.
+        sessions.mutate_metadata(
+            child.address, lambda meta: meta.update({"subagent_reply_target": "user"})
+        )
 
         submitted = asyncio.Queue[asyncio.Future[None]]()
         submit = service.submit_completion
@@ -720,7 +784,10 @@ async def test_restart_delivers_host_stopped_subagent_turn_once_without_waking_p
         assert len(notes) == 1
         note_text = str(notes[0].content)
         assert "sub-backend" in note_text and stopped_run_id in note_text
-        assert ("shut down" if cause == "shutdown" else "restarted") in note_text
+        if cause in {"shutdown", "update", "process_restart"}:
+            assert ("restarted" if cause == "process_restart" else "shut down") in note_text
+        else:
+            assert expected_status in note_text
         assert "subagent action send" in note_text
         assert sessions.pending_subagent_answers() == []
         # Non-waking delivery never starts a Parent Model request.

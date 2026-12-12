@@ -557,6 +557,27 @@ async def _with_session_kind(state: Any, run: Run, response: JsonObject) -> Json
     return response
 
 
+async def _retry_chat(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(
+        params, {"agent_id", "session_id", "run_id", "expected_generation_id"}, "chat.retry"
+    )
+    if not is_ssh_operator():
+        raise RpcError("access_denied", "Only the user can retry a Run.")
+    address = _required_session_address(params)
+    run_id = _required_string(params, "run_id")
+    generation_id = _required_string(params, "expected_generation_id")
+    try:
+        run = await state.runtime.trigger_service.retry_run(
+            address, run_id=run_id, generation_id=generation_id
+        )
+        _bridge_run_to_event_bus(state, run)
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
+    return await _run_response(
+        run, sse_url=f"/api/runs/{run.id}/events", file_delivery=state.file_delivery
+    )
+
+
 async def _edit_chat(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(
         params,
@@ -772,6 +793,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "chat.send": _send_chat,
         "chat.stream": _stream_chat,
         "chat.edit": _edit_chat,
+        "chat.retry": _retry_chat,
         "chat.cancel": _cancel_chat,
         "chat.stop_all": _stop_all_chat,
         "chat.work": _chat_work,

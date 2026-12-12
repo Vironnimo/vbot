@@ -51,6 +51,7 @@ from core.sessions import (
     SUBAGENT_PARENT_META_KEY,
     SUBAGENT_REPLY_TARGET_META_KEY,
     ChatSession,
+    ChatSessionError,
     SessionAddress,
     SubagentLinkSnapshot,
     _store_queries,
@@ -1050,6 +1051,29 @@ async def test_failure_preserves_complete_answers_before_the_latest_partial(
     assert "Working" not in body
     assert f"Partial answer {partial.id}" in body
     assert "subagent action send" in body
+
+
+@pytest.mark.parametrize("resume", [False, True])
+async def test_rejected_continuation_does_not_notify_parent(
+    harness: SubAgentHarness, resume: bool
+) -> None:
+    data = await harness.spawn("review")
+    await harness.settle()
+    child = harness.subagent_session(data["id"])
+    notices = harness.triggers.to(harness.parent)
+    rejected = await harness.manager.start(
+        child,
+        harness.loop.run_executor("obsolete"),
+        admission=RunAdmission(
+            run_kind=RunKind.SUBAGENT,
+            retry_of=None if resume else "expired",
+            auto_resume_of="expired" if resume else None,
+        ),
+    )
+    with pytest.raises(ChatSessionError):
+        await rejected.wait_admitted()
+    await harness.settle()
+    assert harness.triggers.to(harness.parent) == notices
 
 
 async def test_answer_names_the_work_the_subagent_still_runs(

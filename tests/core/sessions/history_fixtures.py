@@ -76,6 +76,8 @@ def settle_run(
     status: str = "completed",
     completed_at: str = "2026-08-29T12:00:00Z",
     run_kind: str = "user",
+    *,
+    user_input: str | None = None,
 ) -> None:
     """Admit and finish one Run, a plain User Run by default; it becomes the latest completion.
 
@@ -85,6 +87,8 @@ def settle_run(
     manager._store.execution.admit_run(
         address, SessionRunAdmission(run_id=run_id, run_kind=run_kind, started_at=completed_at)
     )
+    if user_input is not None:
+        manager.get(address).for_run(run_id).append(ChatMessage.user(user_input))
     manager._store.execution.finish_run(
         address,
         SessionRunCompletion(

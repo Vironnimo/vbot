@@ -96,6 +96,7 @@ def _completion_activity_from_state(state: Any) -> JsonObject:
             "local_unread_count",
         )
     }
+    extra["is_personal_chat"] = bool(state["is_personal_chat"])
     extra["has_chat_results"] = bool(extra["has_chat_results"])
     extra["has_schedule_runs"] = bool(extra["has_schedule_runs"])
     latest_id = state["latest_completion_run_id"]

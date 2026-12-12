@@ -97,17 +97,26 @@ _EXISTING_ADDRESS_BATCH_SIZE = 300
 
 
 def existing_addresses(
-    connection: sqlite3.Connection, addresses: Sequence[SessionAddress]
+    connection: sqlite3.Connection,
+    addresses: Sequence[SessionAddress],
+    *,
+    personal_only: bool = False,
 ) -> set[SessionAddress]:
     """Return the live subset of *addresses*, one indexed statement per batch."""
+    visibility = (
+        f" AND {_store_values._session_list_listable_sql()} AND {_store_values._PERSONAL_CHAT_SQL}"
+        if personal_only
+        else ""
+    )
     wanted = list(dict.fromkeys(addresses))
     found: set[SessionAddress] = set()
     for batch in batched(wanted, _EXISTING_ADDRESS_BATCH_SIZE, strict=False):
         rows = connection.execute(
-            "SELECT project_id, agent_id, session_id FROM sessions WHERE state = 'live' "
+            "SELECT project_id, agent_id, session_id FROM sessions AS s WHERE state = 'live' "
             "AND (project_id, agent_id, session_id) IN (VALUES "
             + ", ".join("(?, ?, ?)" for _ in batch)
-            + ")",
+            + ")"
+            + visibility,
             [value for address in batch for value in _store_values._scope(address)],
         ).fetchall()
         found.update(_store_values._address(row) for row in rows)
@@ -860,7 +869,10 @@ def _summaries_page(
     if required_row is not None and _store_values._address(required_row) not in {
         _store_values._address(row) for row in (*rows, *pinned_rows)
     }:
-        summaries.append(_with_changes(_summary(required_row), required_row, changes))
+        selected = _with_changes(_summary(required_row), required_row, changes)
+        if not required_row["counted"]:
+            selected["selection_only"] = True
+        summaries.append(selected)
     last = rows[-1] if has_more and rows else None
     return SessionListPage(
         sessions=tuple(summaries),

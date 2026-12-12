@@ -76,7 +76,7 @@ from ._conversation_content import (
     _restore_bound_interaction_event,
     _sender_tag,
 )
-from ._conversation_replies import ChannelReplies
+from ._conversation_replies import ChannelReplies, ChannelRetry
 from ._conversation_routing import ChannelSessionRouting
 from ._conversation_work import (
     ConversationTransport,
@@ -1302,6 +1302,17 @@ class ChannelConversationEngine:
         )
 
     # -- Trigger / relay --------------------------------------------------------------
+
+    def retry_target(self, address: SessionAddress, run_id: str) -> ChannelRetry | None:
+        """Check the same live sender and Agent grants as an origin-bound turn."""
+        retry = self._replies.retry_target(address, run_id)
+        if (
+            retry is None
+            or self._chat_queues.get(retry.plan.platform_target)
+            or not self._origin_still_allowed(retry.conversation, retry.route)
+        ):
+            return None
+        return retry
 
     async def relay_run(
         self, run: Run, reply_plan: ReplyPlanFacts, *, reply_origin: RouteFacts | None = None

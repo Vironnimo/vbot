@@ -18,6 +18,7 @@ from core.sessions import (
     _store_accessor_inputs,
     _store_archive,
     _store_attachments,
+    _store_continuation,
     _store_conversation,
     _store_external_notes,
     _store_fts,
@@ -63,6 +64,7 @@ from core.utils.surrogates import replace_lone_surrogates
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
     from core.computers.ssh import SshDirectory
+    from core.runs import RunContinuationSource
     from core.sessions._types import (
         PromptEpoch,
         PromptPinCandidate,
@@ -360,9 +362,13 @@ class SessionStore:
 
         return self._read(read)
 
-    def existing_addresses(self, addresses: Sequence[SessionAddress]) -> set[SessionAddress]:
+    def existing_addresses(
+        self, addresses: Sequence[SessionAddress], *, personal_only: bool = False
+    ) -> set[SessionAddress]:
         return self._read(
-            lambda connection: _store_queries.existing_addresses(connection, addresses)
+            lambda connection: _store_queries.existing_addresses(
+                connection, addresses, personal_only=personal_only
+            )
         )
 
     def subagent_children(self, parent: SessionAddress) -> list[SessionAddress]:
@@ -793,6 +799,7 @@ class SessionStore:
         subagent_reply_target: str | None = None,
         since: SessionReadCursor | None = None,
         accessor_input_ids: Sequence[str] = (),
+        steering_source: RunContinuationSource | None = None,
         metadata_update: JsonObject | None = None,
         expected_generation_id: str | None = None,
     ) -> SessionReadBatch | None:
@@ -843,6 +850,8 @@ class SessionStore:
                 _store_prompts.record_seen_skills(
                     connection, int(state["session_key"]), seen_skills
                 )
+            if steering_source is not None:
+                _store_continuation.steer(connection, address, run_id, steering_source)
             if steering is not None:
                 _store_accessor_inputs.commit_steering(connection, steering)
             if metadata_update:

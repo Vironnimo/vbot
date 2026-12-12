@@ -289,6 +289,7 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
     updateCalendarEvent: (params) => call('calendar.update', params),
     deleteCalendarEvent: (id) => call('calendar.delete', { id }),
     startChatRun: (params) => call('chat.stream', params),
+    retryChatRun: (params) => call('chat.retry', params),
     controlRun: ({ agentId, sessionId, runId, action, toolCallId } = {}) =>
       call('chat.control_run', {
         agent_id: agentId,

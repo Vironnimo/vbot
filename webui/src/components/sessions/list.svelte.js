@@ -51,7 +51,7 @@ export function createSessionList(context) {
   );
   let visibleSessions = $derived(
     visibleSessionsForSelection(sessionsWithLiveActivity, {
-      filters: context.filters,
+      selectedAgentAddress: context.agentId,
       selectedSessionId: context.currentSessionId,
     }),
   );
@@ -60,7 +60,11 @@ export function createSessionList(context) {
   let loadingMore = $state(false);
   let hasMoreToDisplay = $derived(nextCursor !== null);
   let remainingSessionCount = $derived(
-    Math.max(totalSessionCount - visibleSessions.length, 0),
+    Math.max(
+      totalSessionCount -
+        visibleSessions.filter((row) => !row.selection_only).length,
+      0,
+    ),
   );
   // The by-Project view: the groups of `session.project_groups`.
   let projectState = $state({ groups: [], loading: false, error: null });
@@ -367,9 +371,11 @@ export function createSessionList(context) {
     return {
       sessions,
       nextCursor: result?.next_cursor ?? null,
-      totalCount: Number.isSafeInteger(result?.total_count)
-        ? result.total_count
-        : sessions.length,
+      totalCount:
+        (Number.isSafeInteger(result?.total_count)
+          ? result.total_count
+          : sessions.length) -
+        sessions.filter((row) => row.selection_only).length,
     };
   };
 

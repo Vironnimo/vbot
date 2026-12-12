@@ -6,9 +6,10 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from core.chat import ChatLoop, ChatMessage, MessageSender, ReplySurface
+from core.chat import ChatError, ChatLoop, ChatMessage, MessageSender, ReplySurface
 from core.chat.content_blocks import ContentBlock
 from core.chat.messages import SubAgentMessage
+from core.database import DatabaseUnavailableError
 from core.runs import (
     ActiveRunError,
     ChatRunManager,
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     from core.runs import RunContinuationSource
     from core.runtime.runtime import Runtime
     from core.secrets.agent_secrets import AgentSecrets
-    from core.sessions import ChatSession, ChatSessionManager
+    from core.sessions import ChatSession, ChatSessionManager, RunRetryCandidate
 
 from core.automation._completion import (
     CompletionChangedCallback,
@@ -40,6 +41,11 @@ from core.automation._completion import (
 )
 
 _LOGGER = get_logger("automation")
+
+_RETRY_REMINDER = (
+    "The user selected Try again. Continue the unfinished task from where you stopped. "
+    "If an action’s outcome is unknown, check what happened before repeating it."
+)
 
 # Opens a follow-up Run for results a request already carried that the Model never answered.
 # Backoff for a failed reminder append and for blocked follow-up Run admission.
@@ -245,6 +251,102 @@ class TriggerService:
         """Stop and drain automatic background-completion delivery."""
         await self._completion_delivery.aclose()
 
+    def can_retry_run(self, address: SessionAddress, candidate: RunRetryCandidate) -> bool:
+        """Check live routing and current work in addition to the durable tail."""
+        if self._chat_run_manager.has_activity_for_session(
+            address.agent_id, address.session_id, project_id=address.project_id
+        ):
+            return False
+        parent = candidate.parent_source
+        while parent is not None:
+            if parent.schedule_id and not self._runtime.cron_service.can_retry_run(
+                SessionAddress(parent.project_id, parent.agent_id, parent.session_id),
+                parent.schedule_id,
+                parent.schedule_scope,
+            ):
+                return False
+            parent = parent.parent_source
+        if candidate.schedule_id:
+            return self._runtime.cron_service.can_retry_run(
+                address, candidate.schedule_id, candidate.schedule_scope
+            )
+        if candidate.run_kind == RunKind.CHANNEL:
+            try:
+                return self._runtime.channel_service.can_retry_run(
+                    address, candidate.run_id, candidate.reply_surface
+                )
+            except DatabaseUnavailableError:
+                return False
+        return True
+
+    async def retry_run(self, address: SessionAddress, *, run_id: str, generation_id: str) -> Run:
+        """Continue one unfinished turn directly. A retry never enters the Queue."""
+        from core.automation.auto_resume import restore_continuation_source
+        from core.automation.reflection import REFLECTION_RUN_KINDS, ReflectionUnavailableError
+
+        sessions = self._runtime.chat_sessions
+        candidate = await sessions.run_async(sessions.retry_candidate, address, generation_id)
+        if (
+            candidate is None
+            or candidate.run_id != run_id
+            or not self.can_retry_run(address, candidate)
+        ):
+            raise ChatError("This Run can no longer be retried.")
+
+        kind = RunKind(candidate.run_kind)
+        if kind in REFLECTION_RUN_KINDS.values():
+            try:
+                run = await self._runtime.reflection.retry_review(
+                    address,
+                    generation_id=generation_id,
+                    run_id=run_id,
+                    run_kind=kind,
+                    message=_RETRY_REMINDER,
+                )
+            except ReflectionUnavailableError as exc:
+                raise ChatError(str(exc)) from exc
+        elif kind == RunKind.CHANNEL:
+            surface = candidate.reply_surface
+            if surface is None or surface.kind != "channel":
+                raise ChatError("The original Channel is no longer available.")
+            run = await self._runtime.channel_service.retry_run(
+                address,
+                generation_id=generation_id,
+                run_id=run_id,
+                message=_RETRY_REMINDER,
+                reply_surface=surface,
+            )
+        else:
+            source = await restore_continuation_source(
+                sessions, self._runtime.cron_service, address, generation_id, run_id
+            )
+            if source.schedule_id:
+                run = await self._runtime.cron_service.retry_run(
+                    address, run_id=run_id, run_kind=kind, source=source, message=_RETRY_REMINDER
+                )
+            else:
+                # The original input and completed work are already in History.
+                # An internal turn keeps a Sub-Agent's current answer recipient.
+                run = await self._chat_loop.start_run(
+                    address.agent_id,
+                    _RETRY_REMINDER,
+                    session_id=address.session_id,
+                    project_id=address.project_id,
+                    internal=True,
+                    run_kind=RunKind.SUBAGENT if kind == RunKind.SUBAGENT else RunKind.SYSTEM,
+                    work_id=candidate.work_id,
+                    contributes_to_agent_activity=candidate.contributes_to_activity,
+                    run_overrides=source.run_overrides,
+                    reply_surface=candidate.reply_surface,
+                    continuation_source=source,
+                    expected_session_generation_id=generation_id,
+                    retry_of=run_id,
+                )
+        # Another turn can have won and even finished during preflight. Only
+        # the admission transaction knows that this retry actually won.
+        await run.wait_admitted()
+        return run
+
     async def trigger_run(
         self,
         agent_id: str,
@@ -271,6 +373,9 @@ class TriggerService:
         context_note_factory: Callable[[], str] | None = None,
         completion_activity: CompletionActivity | None = None,
         schedule_id: str | None = None,
+        schedule_scope: str | None = None,
+        retry_of: str | None = None,
+        continuation_source: RunContinuationSource | None = None,
         cron_approval_scope: str | None = None,
         expected_session_generation_id: str | None = None,
         notification_policy: Callable[[], str] | None = None,
@@ -295,7 +400,12 @@ class TriggerService:
         including when it waits in the Queue; Session defaults stay unchanged.
         ``permission_ceiling`` bounds the Run by the boundary of the Session
         that caused it, such as a Cron job's creator (``ChatLoop.start_run``).
+        ``retry_of`` requires an internal continuation in an existing Session
+        and refuses a busy Session without queueing behind newer work.
         """
+        if retry_of is not None and (session_id is None or not internal):
+            self.release_waiting_work(waiting_work_admission)
+            raise RunAdmissionBlockedError("A retry needs an existing Session and internal input")
         tool_kwargs = _optional_tool_kwargs(
             tool_restriction,
             tool_denial_resolver,
@@ -311,6 +421,8 @@ class TriggerService:
             schedule_id,
             notification_policy,
         )
+        if schedule_scope is not None:
+            run_kwargs["schedule_scope"] = schedule_scope
         if cron_approval_scope is not None:
             run_kwargs["cron_approval_scope"] = cron_approval_scope
         if work_id is not None:
@@ -353,6 +465,9 @@ class TriggerService:
                 self.release_waiting_work(waiting_work_admission)
 
         target_session_id = session_id
+        if retry_of is not None:
+            run_kwargs["retry_of"] = retry_of
+            run_kwargs["continuation_source"] = continuation_source
         if expected_session_generation_id is not None:
             run_kwargs["expected_session_generation_id"] = expected_session_generation_id
         if start_guard is not None:
@@ -386,6 +501,10 @@ class TriggerService:
             self.release_waiting_work(waiting_work_admission)
             raise
         except ActiveRunError:
+            if retry_of is not None:
+                # A retry cannot follow work that has already superseded it.
+                self.release_waiting_work(waiting_work_admission)
+                raise
             try:
                 if internal:
                     if waiting_work_admission is None:

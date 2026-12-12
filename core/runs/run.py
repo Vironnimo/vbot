@@ -232,6 +232,7 @@ class RunContinuationSource:
     completion_activity: CompletionActivity | None
     run_overrides: AgentOverrides | None
     parent_source: RunContinuationSource | None = None
+    schedule_scope: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +269,8 @@ class RunAdmission:
     # outcome is known, before the completion is recorded or announced.
     completion_activity: CompletionActivity | None = None
     schedule_id: str | None = None
+    schedule_scope: str | None = None
+    run_overrides: AgentOverrides | None = None
     notification_policy: Callable[[], str] | None = None
 
     # Synchronous, in-memory preparation at the actual start, including Queue
@@ -277,6 +280,8 @@ class RunAdmission:
     history_edit: bool = False
     # Interrupted Run id this Run automatically continues after a restart.
     auto_resume_of: str | None = None
+    # Manual continuation is valid only while this Run is still the failed tail.
+    retry_of: str | None = None
 
 
 # Module-level singleton so ``admission`` can default without a call at the
@@ -404,11 +409,14 @@ class Run:
         expected_session_generation_id: str | None = None,
         completion_activity: CompletionActivity | None = None,
         schedule_id: str | None = None,
+        schedule_scope: str | None = None,
+        run_overrides: AgentOverrides | None = None,
         notification_policy: Callable[[], str] | None = None,
         event_retention_limit: int = DEFAULT_RUN_EVENT_RETENTION_LIMIT,
         subscriber_queue_limit: int = DEFAULT_RUN_SUBSCRIBER_QUEUE_LIMIT,
         history_edit: bool = False,
         auto_resume_of: str | None = None,
+        retry_of: str | None = None,
     ) -> None:
         self.id = run_id
         self.agent_id = agent_id
@@ -431,6 +439,7 @@ class Run:
         # Optional decision that replaces the flag above once the Run finished.
         self.completion_activity = completion_activity
         self.schedule_id = schedule_id
+        self.schedule_scope = schedule_scope
         self.notification_policy = notification_policy
         # Stable public correlation for work whose durable result must remain
         # addressable after the in-memory Run has been pruned. It is internal
@@ -442,6 +451,7 @@ class Run:
         self.expected_session_generation_id = expected_session_generation_id
         self.history_edit = history_edit
         self.auto_resume_of = auto_resume_of
+        self.retry_of = retry_of
         self.status = RunStatus.RUNNING
         self.created_at = datetime.now(UTC).isoformat()
         # The current semantic output must survive bounded raw-event replay.
@@ -511,7 +521,7 @@ class Run:
         self.thinking_effort: str | None = None
         # Chat captures temporary settings for this Run's automatic follow-ups.
         # They are never Session defaults or changes to the Agent itself.
-        self.run_overrides: AgentOverrides | None = None
+        self.run_overrides = run_overrides
         self.retry_count = 0
         self.stream_recovery_count = 0
         self.internal = False
@@ -556,6 +566,7 @@ class Run:
             project_id=self.project_id,
             generation_id=self.expected_session_generation_id,
             schedule_id=self.schedule_id,
+            schedule_scope=self.schedule_scope,
             notification_policy=self.notification_policy,
             completion_activity=self.completion_activity,
             run_overrides=self.run_overrides,

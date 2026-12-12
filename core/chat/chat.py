@@ -208,6 +208,7 @@ class ChatLoop:
         run_overrides: AgentOverrides | None = None,
         input_source_id: str | None = None,
         automation_id: str | None = None,
+        schedule_scope: str | None = None,
         expected_generation_id: str | None = None,
         working_project_id: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
         ssh_directory: SshDirectory | None = None,
@@ -235,6 +236,7 @@ class ChatLoop:
             run_overrides=run_overrides,
             input_source_id=input_source_id,
             automation_id=automation_id,
+            schedule_scope=schedule_scope,
             expected_generation_id=expected_generation_id,
             working_project_id=working_project_id,
             ephemeral=ephemeral,
@@ -409,6 +411,7 @@ class ChatLoop:
         contributes_to_agent_activity: bool = True,
         completion_activity: CompletionActivity | None = None,
         schedule_id: str | None = None,
+        schedule_scope: str | None = None,
         cron_approval_scope: str | None = None,
         notification_policy: Callable[[], str] | None = None,
         source_session_id: str | None = None,
@@ -418,6 +421,7 @@ class ChatLoop:
         context_note_factory: Callable[[], str] | None = None,
         permission_ceiling: PermissionCeiling | None = None,
         auto_resume_of: str | None = None,
+        retry_of: str | None = None,
         start_guard: Callable[[], None] | None = None,
         prepare_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> Run:
@@ -482,6 +486,7 @@ class ChatLoop:
             contributes_to_agent_activity=contributes_to_agent_activity,
             completion_activity=completion_activity,
             schedule_id=schedule_id,
+            schedule_scope=schedule_scope,
             cron_approval_scope=cron_approval_scope,
             notification_policy=notification_policy,
             source_session_id=source_session_id,
@@ -491,6 +496,7 @@ class ChatLoop:
             context_note_factory=context_note_factory,
             permission_ceiling=permission_ceiling,
             auto_resume_of=auto_resume_of,
+            retry_of=retry_of,
             start_guard=start_guard,
             prepare_guard=prepare_guard,
         )
@@ -543,6 +549,7 @@ class ChatLoop:
         contributes_to_agent_activity: bool = True,
         completion_activity: CompletionActivity | None = None,
         schedule_id: str | None = None,
+        schedule_scope: str | None = None,
         cron_approval_scope: str | None = None,
         notification_policy: Callable[[], str] | None = None,
         context_note: str | ChatMessage | None = None,
@@ -598,6 +605,7 @@ class ChatLoop:
             contributes_to_agent_activity=contributes_to_agent_activity,
             completion_activity=completion_activity,
             schedule_id=schedule_id,
+            schedule_scope=schedule_scope,
             cron_approval_scope=cron_approval_scope,
             notification_policy=notification_policy,
             context_note=context_note,
@@ -628,6 +636,7 @@ class ChatLoop:
         contributes_to_agent_activity: bool = True,
         completion_activity: CompletionActivity | None = None,
         schedule_id: str | None = None,
+        schedule_scope: str | None = None,
         cron_approval_scope: str | None = None,
         notification_policy: Callable[[], str] | None = None,
         context_note: str | ChatMessage | None = None,
@@ -726,6 +735,8 @@ class ChatLoop:
                     contributes_to_agent_activity=contributes_to_agent_activity,
                     completion_activity=completion_activity,
                     schedule_id=schedule_id,
+                    schedule_scope=schedule_scope,
+                    run_overrides=run_overrides,
                     notification_policy=notification_policy,
                     prepare_executor=_run_start_preparer(
                         context_note_factory, masker_for_input, start_guard
@@ -906,6 +917,7 @@ class ChatLoop:
         contributes_to_agent_activity: bool = True,
         completion_activity: CompletionActivity | None = None,
         schedule_id: str | None = None,
+        schedule_scope: str | None = None,
         cron_approval_scope: str | None = None,
         notification_policy: Callable[[], str] | None = None,
         edit_message_id: str | None = None,
@@ -916,6 +928,7 @@ class ChatLoop:
         context_note_factory: Callable[[], str] | None = None,
         permission_ceiling: PermissionCeiling | None = None,
         auto_resume_of: str | None = None,
+        retry_of: str | None = None,
         start_guard: Callable[[], None] | None = None,
         prepare_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> Run:
@@ -1004,6 +1017,7 @@ class ChatLoop:
                 session = await preparation.create_session(
                     self._dependencies.sessions,
                     actor=new_session.actor,
+                    run_kind=run_kind if run_kind is RunKind.CRON else None,
                     metadata=new_session.metadata(session_agent, permission_ceiling),
                     ssh_directory=new_session.ssh_directory,
                     working_project_id=_stored_working_project(project_id, working_project_id),
@@ -1069,6 +1083,8 @@ class ChatLoop:
                         contributes_to_agent_activity=contributes_to_agent_activity,
                         completion_activity=completion_activity,
                         schedule_id=schedule_id,
+                        schedule_scope=schedule_scope,
+                        run_overrides=run_overrides,
                         notification_policy=notification_policy,
                         prepare_executor=_run_start_preparer(
                             context_note_factory, masker_for_input, start_guard
@@ -1084,6 +1100,7 @@ class ChatLoop:
                         ),
                         history_edit=edit_message_id is not None,
                         auto_resume_of=auto_resume_of,
+                        retry_of=retry_of,
                     ),
                 )
             except BaseException:

@@ -243,6 +243,8 @@ export function ensureSessionState(state, agentId, sessionId) {
       historySnapshotVersion: 0,
       historyEditVersion: 0,
       historyGeneration: '',
+      retryRunId: null,
+      retryPending: false,
       ownedInput: null,
       historyRuns: {},
       historyAfter: '',
@@ -377,7 +379,8 @@ export function applySessionCompletionActivity(
     return sessionState;
   }
   sessionState.notificationRevision = source.notification_revision;
-  sessionState.notificationCount = source.notification_count;
+  sessionState.notificationCount =
+    source.is_personal_chat === false ? 0 : source.notification_count;
   sessionState.notificationRunAt = source.notification_run_at ?? '';
   sessionState.notificationPolicy = source.notification_policy;
   sessionState.localUnreadCount = source.local_unread_count;

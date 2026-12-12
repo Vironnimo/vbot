@@ -926,7 +926,11 @@
     source={menuSessions}
     chatShown={activeViewId === 'chat'}
     onOpenSession={(session) => {
-      chatNavigation.navigateToSession(session.agent_address, session.id);
+      chatNavigation.navigateToSession(
+        session.agent_address,
+        session.id,
+        session.is_subagent_session,
+      );
       dismiss();
     }}
     onNewSession={() => {

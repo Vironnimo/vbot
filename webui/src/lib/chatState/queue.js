@@ -2,6 +2,7 @@ import { t } from '../i18n.js';
 import { formatAgentAddress } from '../agentAddress.js';
 import {
   sessionKey,
+  isRunActive,
   supersedeRenamedSessionKey,
   syncQueueFromServer,
   removeQueuedMessage,
@@ -14,7 +15,7 @@ export function createChatQueue({
   chatState,
   operations,
   isDisplayedSession,
-  refreshOwnedSession,
+  refreshSessionHistory,
   errorMessage,
   onRestartQueueDiscarded,
 }) {
@@ -25,6 +26,29 @@ export function createChatQueue({
     const version = (queueSyncVersions.get(sessionState.key) ?? 0) + 1;
     queueSyncVersions.set(sessionState.key, version);
     return version;
+  }
+
+  // Removing the last queued input can make a failed Run retryable without
+  // appending any History. Only a fresh timeline can authorize that action.
+  function refreshRetryAfterDrain(session) {
+    if (
+      session.queue.length ||
+      isRunActive(session) ||
+      !isDisplayedSession(session.agentId, session.sessionId)
+    )
+      return false;
+    const last = session.timelineItems.findLast(
+      (item) => item.type === 'assistant_run',
+    );
+    if (!['failed', 'interrupted'].includes(last?.status)) return false;
+    void refreshSessionHistory(session.agentId, session.sessionId);
+    return true;
+  }
+
+  function replaceQueue(session, items) {
+    const hadItems = session.queue.length > 0;
+    syncQueueFromServer(session, items);
+    if (hadItems) refreshRetryAfterDrain(session);
   }
 
   // Reads a Session's Queue again after its Run ended or another window
@@ -54,7 +78,7 @@ export function createChatQueue({
       if (!isLatestRequest()) {
         return;
       }
-      syncQueueFromServer(sessionState, result?.items ?? []);
+      replaceQueue(sessionState, result?.items ?? []);
     } catch (error) {
       if (!isLatestRequest()) {
         return;
@@ -93,9 +117,10 @@ export function createChatQueue({
         sessionState.sessionId,
         queuedMessageId,
       );
-      removeQueuedMessage(sessionState, queuedMessageId);
-      // Replace earlier reads while keeping changes made by other windows.
-      await syncSessionQueue(sessionState);
+      const removed = removeQueuedMessage(sessionState, queuedMessageId);
+      // History also resyncs the Queue, retiring earlier reads.
+      if (!removed || !refreshRetryAfterDrain(sessionState))
+        await syncSessionQueue(sessionState);
       return true;
     } catch (error) {
       if (await reportQueueItemSteering(sessionState, error)) return false;
@@ -178,7 +203,7 @@ export function createChatQueue({
           ).length;
         }
         invalidateQueueSync(sessionState);
-        syncQueueFromServer(sessionState, serverItems);
+        replaceQueue(sessionState, serverItems);
       }
       if (discardedCount > 0) {
         onRestartQueueDiscarded(discardedCount);
@@ -206,7 +231,7 @@ export function createChatQueue({
       sessionState?.ownedInput &&
       isDisplayedSession(sessionState.agentId, sessionState.sessionId)
     )
-      void refreshOwnedSession(sessionState.agentId, sessionState.sessionId);
+      void refreshSessionHistory(sessionState.agentId, sessionState.sessionId);
     else if (sessionState) void refreshSessionQueue(sessionState);
     return true;
   }

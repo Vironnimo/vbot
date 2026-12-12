@@ -13,11 +13,24 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.automation import AutoResumeCoordinator, GoalService, TriggerService, _cron_timing
+from core.automation._cron_jobs import CronJobValidationError
+from core.automation.auto_resume import (
+    AUTO_RESUME_SUBAGENTS_STOPPED_HEADER,
+    restore_continuation_source,
+)
 from core.chat import ReplySurface
 from core.chat.commands import CommandExecutionContext
 from core.chat.messages import ChatMessage, ToolCall
 from core.database import DatabaseUnavailableError
-from core.runs import ChatRunManager, Run, RunAdmission, RunExecutionOwner, RunKind
+from core.projects import AgentOverrides
+from core.runs import (
+    ChatRunManager,
+    Run,
+    RunAdmission,
+    RunContinuationSource,
+    RunExecutionOwner,
+    RunKind,
+)
 from core.sessions import (
     SESSION_GOAL_META_KEY,
     SUBAGENT_PARENT_META_KEY,
@@ -28,6 +41,7 @@ from core.sessions import (
     SessionRunAdmission,
 )
 from core.sessions._types import SessionRunCompletion
+from core.subagents.links import link_session
 from core.utils.timestamps import format_canonical_timestamp
 from tests.core.automation.cron_test_support import make_service
 
@@ -64,7 +78,11 @@ def _admit_and_finish(
     iteration_count: int = 0,
     work_id: str | None = None,
     schedule_id: str | None = None,
+    schedule_scope: str | None = None,
+    run_overrides: AgentOverrides | None = None,
+    parent_source: RunContinuationSource | None = None,
     auto_resume_of: str | None = None,
+    retry_of: str | None = None,
     approval_wait: dict[str, Any] | None = None,
     assistant_content: str | None = None,
     assistant_tool_calls: list[ToolCall] | None = None,
@@ -82,7 +100,11 @@ def _admit_and_finish(
             started_at=start,
             work_id=work_id,
             schedule_id=schedule_id,
+            schedule_scope=schedule_scope,
+            run_overrides=run_overrides,
+            parent_source=parent_source,
             auto_resume_of=auto_resume_of,
+            retry_of=retry_of,
             owner=execution_owner,
         ),
     )
@@ -188,6 +210,7 @@ def test_claim_enforces_age_crash_loop_approval_kind_and_answered_guards(tmp_pat
             )
         )
         # 3. Crash loop: resumed Run with 0 completed steps
+        _admit_and_finish(sessions, SessionAddress(None, "main", "ses_loop"), run_id="run_prev")
         _admit_and_finish(
             sessions,
             SessionAddress(None, "main", "ses_loop"),
@@ -196,6 +219,9 @@ def test_claim_enforces_age_crash_loop_approval_kind_and_answered_guards(tmp_pat
             iteration_count=0,
         )
         # 4. Resumed Run WITH progress IS eligible again
+        _admit_and_finish(
+            sessions, SessionAddress(None, "main", "ses_progressed"), run_id="run_prev2"
+        )
         _admit_and_finish(
             sessions,
             SessionAddress(None, "main", "ses_progressed"),
@@ -235,9 +261,31 @@ def test_claim_enforces_age_crash_loop_approval_kind_and_answered_guards(tmp_pat
             assistant_content="All done.",
         )
 
+        # A Session link alone records only the initial delegation. Older Runs
+        # without their last caller's snapshot must retain the stopped handoff.
+        child = SessionAddress(None, "main", "old_child")
+        _create_session(sessions, child)
+        link_session(
+            sessions,
+            child,
+            subagent_id="sub_previous",
+            parent=SessionAddress(None, "main", "ses_answered"),
+            run_id="run_answered",
+            tool_call_id="call_sub",
+            tool_call_index=0,
+        )
+        _admit_and_finish(sessions, child, run_id="old_child", run_kind="subagent")
+        sessions._store._execute_write(
+            lambda conn: conn.execute(
+                "DELETE FROM run_continuation_sources WHERE run_key = "
+                "(SELECT run_key FROM runs WHERE run_id = 'old_child')"
+            )
+        )
         sessions.recover_interrupted_runs()
         snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
         assert [c.run_id for c in snapshot.candidates] == ["run_progressed"]
+        assert [c.address for c in snapshot.skipped_subagents] == [child]
+        assert [item.run_id for item in sessions.pending_subagent_answers()] == ["old_child"]
     finally:
         sessions.close()
 
@@ -268,7 +316,11 @@ class _FakeChatLoop:
         )
         address = SessionAddress(project_id, agent_id, session_id)
 
+        source = kw.get("continuation_source")
+
         async def executor(_run: Run) -> Any:
+            if hook := kw.get("input_persisted_hook"):
+                hook()
             if isinstance(self._result, asyncio.Future):
                 return await self._result
             return self._result or ChatMessage.assistant(model="fake/model", content="Resumed done")
@@ -280,6 +332,11 @@ class _FakeChatLoop:
                 run_kind=kw.get("run_kind", RunKind.SYSTEM),
                 work_id=kw.get("work_id"),
                 schedule_id=kw.get("schedule_id"),
+                schedule_scope=kw.get("schedule_scope"),
+                run_overrides=kw.get("run_overrides"),
+                parent_source=source.parent_source if source else None,
+                completion_activity=kw.get("completion_activity"),
+                notification_policy=kw.get("notification_policy"),
                 contributes_to_agent_activity=kw.get("contributes_to_agent_activity", True),
                 expected_session_generation_id=kw.get("expected_session_generation_id"),
                 auto_resume_of=kw.get("auto_resume_of"),
@@ -288,8 +345,10 @@ class _FakeChatLoop:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("superseded", [False, True])
 async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_terminals(
     tmp_path: Path,
+    superseded: bool,
 ) -> None:
     sessions = _make_sessions(tmp_path)
     run_manager = ChatRunManager(persistence=sessions)
@@ -353,13 +412,27 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
         )
 
         coordinator.prepare(enabled=True)
-        # Resuming the Sub-Agent retired its stale host-stopped handoff.
-        assert sessions.pending_subagent_answers() == []
-
+        # A prepared continuation can still lose admission to a newer Run.
+        assert [item.run_id for item in sessions.pending_subagent_answers()] == ["run_child"]
+        recovered: list[list[str]] = []
+        coordinator.coordinate_answer_recovery(
+            lambda: recovered.append([item.run_id for item in sessions.pending_subagent_answers()])
+        )
+        assert not recovered
+        if superseded:
+            _admit_and_finish(
+                sessions,
+                child,
+                run_id="run_newer",
+                run_kind="subagent",
+                status="completed",
+                completion_reason=None,
+            )
         coordinator.activate()
         await coordinator.wait_until_idle()
+        assert recovered == [["run_child"] if superseded else []]
 
-        # Sub-Agent resumed before Parent, preserving RunKind.SUBAGENT and work_id.
+        # The Parent learns which Sub-Agents will actually send a later answer.
         assert [c["session_id"] for c in chat_loop.calls] == ["ses_child", "ses_parent"]
         child_call, parent_call = chat_loop.calls
         assert child_call["run_kind"] is RunKind.SUBAGENT
@@ -367,6 +440,7 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
         assert child_call["auto_resume_of"] == "run_child"
         assert "sub_worker" in parent_call["content"]
         assert "Build worker" in parent_call["content"]
+        assert (AUTO_RESUME_SUBAGENTS_STOPPED_HEADER in parent_call["content"]) is superseded
         assert "term_parent" in parent_call["content"]
         assert "Anna" in parent_call["content"]
 
@@ -485,12 +559,12 @@ async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("read_failed", [False, True])
-async def test_resumed_channel_restores_relay_or_logs_a_read_failure(
+@pytest.mark.parametrize("origin", ["direct", "unreadable", "group", "retry"])
+async def test_resumed_channel_requires_recoverable_access_and_routing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    read_failed: bool,
+    origin: str,
 ) -> None:
     sessions = _make_sessions(tmp_path)
     manager = ChatRunManager(persistence=sessions)
@@ -513,10 +587,26 @@ async def test_resumed_channel_restores_relay_or_logs_a_read_failure(
             platform_display_name="Telegram",
             channel_id="operator",
             platform_target="chat",
+            conversation_kind="group" if origin == "group" else "direct",
         )
         session.add_note(surface.to_note_content())
-        _admit_and_finish(sessions, addr, run_id="old_channel", run_kind="channel")
-        if read_failed:
+        if origin == "retry":
+            _admit_and_finish(
+                sessions,
+                addr,
+                run_id="failed",
+                run_kind="channel",
+                status="failed",
+                completion_reason=None,
+            )
+        _admit_and_finish(
+            sessions,
+            addr,
+            run_id="old_channel",
+            run_kind="channel",
+            retry_of="failed" if origin == "retry" else None,
+        )
+        if origin == "unreadable":
             monkeypatch.setattr(
                 type(session),
                 "latest_note_async",
@@ -526,12 +616,13 @@ async def test_resumed_channel_restores_relay_or_logs_a_read_failure(
         coordinator.activate()
         await coordinator.wait_until_idle()
         await asyncio.gather(*tuple(coordinator._watchers))
-        assert len(chat.calls) == 1
-        if read_failed:
-            assert chat.calls[0]["reply_surface"] is None
+        if origin != "direct":
+            assert not chat.calls
             relay.assert_not_awaited()
-            assert "resuming without a Channel relay" in caplog.text
+            if origin == "unreadable":
+                assert "could not read the reply surface" in caplog.text
         else:
+            assert len(chat.calls) == 1
             assert chat.calls[0]["reply_surface"] == surface
             relay.assert_awaited_once()
     finally:
@@ -588,6 +679,134 @@ async def test_hold_completion_wakes_lets_recovered_command_join_resumed_run(
     finally:
         await trigger_service.aclose()
         await run_manager.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["subagent", "system", "manual_cron"])
+async def test_restarted_work_continues_the_automation_without_another_fire(
+    tmp_path: Path, origin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    manager = ChatRunManager(persistence=sessions)
+    resumed: list[Run] = []
+    manager.add_run_started_callback(resumed.append)
+    loop = _FakeChatLoop(manager)
+    cron, _ = make_service(tmp_path)
+    runtime = SimpleNamespace(cron_service=cron)
+    service = TriggerService(loop, manager, runtime, sessions=sessions)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=loop,  # type: ignore[arg-type]
+        trigger_service=service,
+        startup_id="restart",
+    )
+    try:
+        job = await cron.create_job(
+            agent_id="main",
+            prompt="Report",
+            schedule_type="interval",
+            interval_seconds=60,
+            permission_rules={"write": "scratch"},
+        )
+        settings = AgentOverrides(model="fake/report", thinking_effort="high")
+        parent = SessionAddress(None, "main", "report")
+        parent_gen = _admit_and_finish(
+            sessions,
+            parent,
+            run_id="fire",
+            run_kind="cron",
+            schedule_id=job.id,
+            schedule_scope=job.approval_scope(),
+            run_overrides=settings,
+            status="completed",
+            completion_reason=None,
+        )
+        candidate = None
+        if origin == "subagent":
+            child = SessionAddress(None, "helper", "worker")
+            _create_session(sessions, child)
+            link_session(
+                sessions,
+                child,
+                subagent_id="sub_worker",
+                parent=parent,
+                run_id="fire",
+                tool_call_id="call_sub",
+                tool_call_index=0,
+            )
+            child_gen = _admit_and_finish(
+                sessions,
+                child,
+                run_id="pending",
+                status="running",
+                run_kind="subagent",
+                work_id="sub_worker",
+                parent_source=await sessions.continuation_source(parent, parent_gen, "fire"),
+            )
+            sessions.recover_interrupted_runs()
+            candidate = sessions.retry_candidate(child, child_gen)
+            assert candidate is not None and candidate.parent_source is not None
+            assert candidate.parent_source.schedule_id == job.id
+            assert service.can_retry_run(child, candidate)
+        else:
+            _admit_and_finish(
+                sessions,
+                parent,
+                run_id="pending",
+                run_kind="cron" if origin == "manual_cron" else "system",
+                work_id="cron_retry_1" if origin == "manual_cron" else None,
+                schedule_id=job.id,
+                schedule_scope=job.approval_scope(),
+                run_overrides=settings,
+            )
+        delivery = AsyncMock()
+        monkeypatch.setattr(cron._execution, "deliver_retry", delivery)
+        await cron.update_job(job.id, notification_policy="muted")
+        coordinator.prepare(enabled=True)
+        coordinator.set_cron_service(cron)
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+        [run] = resumed
+        await run.wait()
+        if origin == "subagent":
+            assert run.run_kind is RunKind.SUBAGENT
+            await service.submit_completion(
+                parent,
+                notice_id="report",
+                origin_run_id=run.id,
+                body="worker finished",
+                continuation_source=run.capture_continuation_source(),
+            )
+            run = resumed[-1]
+            await run.wait()
+
+        if origin == "manual_cron":
+            await asyncio.gather(*tuple(coordinator._watchers))
+            assert run.run_kind is RunKind.CRON
+            assert run.work_id == "cron_retry_1"
+            delivery.assert_awaited_once_with(run, "Resumed done")
+        else:
+            assert run.run_kind is RunKind.SYSTEM
+            delivery.assert_not_awaited()
+        assert run.session_id == parent.session_id
+        assert run.schedule_id == job.id and run.schedule_scope == job.approval_scope()
+        assert run.notification_policy and run.notification_policy() == "muted"
+        assert run.completion_activity
+        assert run.run_overrides == replace(settings, permission_rules=job.permission_rules)
+        assert not run.contributes_to_agent_activity
+        assert cron.get_job(job.id).last_run_id is None
+        # A changed configuration must never silently re-authorize earlier work.
+        await cron.update_job(job.id, prompt="A different task")
+        if candidate is not None:
+            assert not service.can_retry_run(child, candidate)
+        with pytest.raises(CronJobValidationError):
+            await restore_continuation_source(sessions, cron, parent, parent_gen, run.id)
+    finally:
+        await coordinator.aclose()
+        await cron.aclose()
+        await service.aclose()
+        await manager.aclose()
         sessions.close()
 
 

@@ -151,7 +151,9 @@ class SessionPeers:
             if not own and self.sessions.summary(address) is not None:
                 raise _excluded()
             raise unavailable()
-        if not own and summary.get("is_subagent_session"):
+        # A Sub-Agent can join the user's chats without becoming an independent
+        # peer. Older children may retain only the Parent link or only a Run kind.
+        if not own and (summary.get("is_subagent_session") or summary.get("subagent_parent")):
             raise _excluded()
         try:
             binding = self.sessions.working_project(address)
@@ -164,7 +166,9 @@ class SessionPeers:
         descriptor = self.sessions.descriptor_sources([address]).get(address)
         if descriptor is None:
             raise unavailable()
-        if descriptor.recall_visibility == "hidden":
+        if descriptor.recall_visibility == "hidden" or (
+            not own and descriptor.recall_visibility == "subagent"
+        ):
             raise excluded()
         return SessionPeer(
             address=address,

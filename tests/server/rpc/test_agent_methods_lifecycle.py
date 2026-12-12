@@ -20,6 +20,7 @@ from core.chat import ChatMessage
 from core.database import DatabaseUnavailableError, SnapshotBarrier
 from core.runs import Run, RunKind
 from core.sessions import ArchiveEntryFilter, SessionAddress
+from tests.core.sessions.history_fixtures import settle_run
 from tests.server.rpc_test_support import (
     InstrumentedAgentDeleteLock,
     JsonObject,
@@ -333,6 +334,7 @@ async def test_agent_delete_takes_the_agent_out_of_every_delegation_list(
         source.append(ChatMessage.user("reviewed history"))
         review = await sessions.fork(source.address, run_kind=RunKind.MEMORY_REFLECTION)
         await sessions.move(source.address, SessionAddress(None, "coder", source.id))
+        settle_run(sessions, review.address, "manual", user_input="My follow-up")
         agents.update("manager", current_session_id=review.id)
 
     try:

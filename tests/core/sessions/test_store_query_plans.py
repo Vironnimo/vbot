@@ -658,8 +658,14 @@ def test_session_list_reads_follow_the_declared_order_indexes(history) -> None:
     assert "sessions_live_backend_voice_order (<expr>=?)" in scoped_page
     assert "sessions_live_scope_visibility" in scoped_count
     assert "sessions_live_scope_visibility" in global_count
-    for index in ("run_notifications_session_schedule", "run_notifications_session_chat_eligible"):
+    for index in (
+        "run_notifications_session_schedule",
+        "entries_by_role",
+        "session_accessor_inputs_by_session",
+    ):
         assert index in scoped_count and index in scoped_page
+    assert "run_notifications_session_chat_eligible" in scoped_page
+    assert "run_notifications_session_chat_eligible" not in scoped_count
     assert not [plan for plan in (scoped, scoped_page, global_page) if "USE TEMP B-TREE" in plan]
     # The page's change totals read only the listed Sessions' Runs and their paths.
     assert scoped_changes and all(

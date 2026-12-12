@@ -42,6 +42,24 @@ RUN_HISTORY_TASK_INPUT_ID = (
     "= json_extract(s.metadata_json, '$.input_source_id')))"
 )
 
+_LIST_VISIBILITY_SUBAGENT_SESSION = 1 << 0
+_LIST_VISIBILITY_BACKGROUND = 1 << 1
+_LIST_VISIBILITY_CRON = 1 << 2
+_LIST_VISIBILITY_MEMORY_REFLECTION = 1 << 3
+_LIST_VISIBILITY_SKILL_REFLECTION = 1 << 4
+_LIST_VISIBILITY_REFLECTION = 1 << 5
+_LIST_VISIBILITY_VALID_RUN_KINDS = 1 << 6
+_LIST_VISIBILITY_USER_FACING = 1 << 7
+_LIST_VISIBILITY_SUBAGENT_RUN_KIND = 1 << 8
+_LIST_VISIBILITY_SUBAGENT_PARENT = 1 << 9
+# A Session with a Librarian Run: never recalled. Listed only in the built-in
+# Librarian's scope; elsewhere it is a pass Session of an earlier vBot, which ran
+# passes in a hidden Session of the curated Agent.
+_LIST_VISIBILITY_LIBRARIAN = 1 << 10
+# A Session with a Live Run: never recalled, listed only in the scope of a
+# built-in Agent of a Live call.
+_LIST_VISIBILITY_LIVE = 1 << 11
+
 # Ephemeral Sessions can be opened by address, but their results never ask
 # for attention in Chat. The partial expiry index in schema.py uses this bit.
 _LIST_VISIBILITY_EPHEMERAL = 1 << 12
@@ -88,6 +106,60 @@ _HAS_CHAT_RESULTS = """EXISTS (
 _HAS_SCHEDULE_RUNS = """EXISTS (
     SELECT 1 FROM run_notifications AS n INDEXED BY run_notifications_session_schedule
     WHERE n.session_key = s.session_key AND n.schedule_id IS NOT NULL)"""
+# Chat selection is independent of notification eligibility. A background
+# Session stays in its original category, but joins personal conversations
+# when the user writes there. Check accepted carriers before admission and
+# the Session's own history afterwards. Forked entries and peer messages do
+# not count. A queued Task uses its credential namespace even before admission.
+_CHANNEL_SQL = (
+    "(COALESCE(TRIM(s.platform), '') <> '' AND COALESCE(TRIM(s.platform_conv_id), '') <> '')"
+)
+_SUBAGENT_SQL = f"(s.list_visibility_mask & {_LIST_VISIBILITY_SUBAGENT_SESSION | _LIST_VISIBILITY_SUBAGENT_PARENT | _LIST_VISIBILITY_SUBAGENT_RUN_KIND}) != 0"
+_AUTOMATION_SQL = f"""((s.list_visibility_mask & {_LIST_VISIBILITY_CRON}) != 0
+    OR {_HAS_SCHEDULE_RUNS}
+    OR json_type(s.metadata_json, '$.input_source_id') IS 'text'
+    OR EXISTS (SELECT 1 FROM session_run_kinds AS k
+               WHERE k.session_key = s.session_key AND k.run_kind = 'calendar'))"""
+_PENDING_PERSONAL_INPUT = """EXISTS (
+    SELECT 1 FROM session_accessor_inputs AS i
+    JOIN session_accessor_input_carriers AS c ON c.input_key = i.input_key
+    WHERE i.session_key = s.session_key AND i.state IN ('queued', 'started')
+    AND substr(i.input_id, 1, instr(i.input_id, ':') - 1)
+        IS NOT json_extract(s.metadata_json, '$.input_source_id')
+    AND json_extract(c.message_json, '$.sender.kind') IS NOT 'session'
+    AND json_extract(c.message_json, '$.input_origin') IS NOT 'extension')"""
+# A Cron fire and a Parent's delegation both write a User entry. Some
+# imported histories label every Run "user" but preserve the actual kinds
+# on the Session. A second delegated input can also be from the Parent.
+_OWN_PERSONAL_INPUT = f"""EXISTS (
+    SELECT 1 FROM entries AS e INDEXED BY entries_by_role
+    JOIN runs AS r ON r.run_key = e.run_key
+    WHERE e.session_key = s.session_key AND e.role = 'user' AND r.inherited = 0
+    AND e.subagent_reply_target IS NOT 'parent'
+    AND NOT EXISTS (SELECT 1 FROM user_entry_senders AS sender
+                    WHERE sender.entry_key = e.entry_key AND sender.source_kind = 'session')
+    AND NOT EXISTS (SELECT 1 FROM user_entry_origins AS origin
+                    WHERE origin.entry_key = e.entry_key AND origin.input_origin = 'extension')
+    AND (
+        (r.run_kind = 'user' AND {RUN_HISTORY_SCHEDULE_ID} IS NULL AND {RUN_HISTORY_TASK_INPUT_ID} IS NULL
+            AND EXISTS (SELECT 1 FROM session_run_kinds k
+                        WHERE k.session_key = s.session_key AND k.run_kind = 'user'))
+        OR (r.run_kind IN ('cron', 'calendar', 'session_message')
+            AND EXISTS (SELECT 1 FROM entries AS first
+                        WHERE first.run_key = r.run_key AND first.role = 'user' AND first.seq < e.seq))
+        OR (r.run_kind = 'subagent' AND e.subagent_reply_target = 'user')
+        OR (r.run_kind IN ('subagent', 'system', 'reflection', 'memory_reflection', 'skill_reflection')
+            AND EXISTS (SELECT 1 FROM session_accessor_inputs AS steer
+                        WHERE steer.run_key = r.run_key AND steer.state = 'steered'))
+    ))"""
+_HAS_PERSONAL_INPUT = f"""(json_type(s.metadata_json, '$.user_steered') IS 'true'
+    OR {_PENDING_PERSONAL_INPUT} OR {_OWN_PERSONAL_INPUT})"""
+_PERSONAL_CHAT_SQL = f"""(CASE
+    WHEN NOT {_NON_EPHEMERAL_SESSION_SQL} OR {_CHANNEL_SQL} THEN 0
+    WHEN {_SUBAGENT_SQL} OR (s.list_visibility_mask & {_LIST_VISIBILITY_REFLECTION}) != 0
+         OR {_AUTOMATION_SQL}
+    THEN {_HAS_PERSONAL_INPUT}
+    ELSE 1 END)"""
 _COMPLETION_ACTIVITY_JOIN = f"""
     LEFT JOIN runs AS latest ON latest.run_key = s.latest_completion_run_key
     LEFT JOIN runs AS notification ON notification.run_key = (
@@ -105,6 +177,7 @@ _COMPLETION_ACTIVITY_COLUMNS = f"""
     unread.run_id AS local_unread_run_id, unread.status AS local_unread_run_status,
     unread.completed_at AS local_unread_run_at,
     s.notification_policy,
+    {_PERSONAL_CHAT_SQL} AS is_personal_chat,
     {_HAS_CHAT_RESULTS} AS has_chat_results,
     {_HAS_SCHEDULE_RUNS} AS has_schedule_runs,
     s.generation_id AS notification_generation_id,
@@ -200,24 +273,6 @@ _SUMMARY_METADATA_COLUMNS = {
         "WHERE session_key = s.session_key ORDER BY skill_name) AS k) END"
     ),
 }
-_LIST_VISIBILITY_SUBAGENT_SESSION = 1 << 0
-_LIST_VISIBILITY_BACKGROUND = 1 << 1
-_LIST_VISIBILITY_CRON = 1 << 2
-_LIST_VISIBILITY_MEMORY_REFLECTION = 1 << 3
-_LIST_VISIBILITY_SKILL_REFLECTION = 1 << 4
-_LIST_VISIBILITY_REFLECTION = 1 << 5
-_LIST_VISIBILITY_VALID_RUN_KINDS = 1 << 6
-_LIST_VISIBILITY_USER_FACING = 1 << 7
-_LIST_VISIBILITY_SUBAGENT_RUN_KIND = 1 << 8
-_LIST_VISIBILITY_SUBAGENT_PARENT = 1 << 9
-# A Session with a Librarian Run: never recalled. Listed only in the built-in
-# Librarian's scope; elsewhere it is a pass Session of an earlier vBot, which ran
-# passes in a hidden Session of the curated Agent.
-_LIST_VISIBILITY_LIBRARIAN = 1 << 10
-# A Session with a Live Run: never recalled, listed only in the scope of a
-# built-in Agent of a Live call.
-_LIST_VISIBILITY_LIVE = 1 << 11
-
 # Metadata facade keys stored in dedicated columns.
 _TITLE_KEYS = ("title", "auto_title")
 _CHANNEL_KEYS = ("source_channel_id", "platform", "platform_conv_id")
@@ -530,39 +585,35 @@ def _session_list_visibility_sql(
     include_channels: bool,
 ) -> tuple[str, list[Any]]:
     """Return the ``sessions AS s`` predicate of one Session-list filter set."""
-    is_subagent = (
-        "((s.list_visibility_mask & "
-        f"{_LIST_VISIBILITY_SUBAGENT_SESSION | _LIST_VISIBILITY_SUBAGENT_PARENT}) != 0)"
+    categories = (
+        include_subagents,
+        include_memory_reflections,
+        include_skill_reflections,
+        include_cron,
+        include_channels,
     )
-    hidden_background_mask = 0
-    if not include_cron:
-        hidden_background_mask |= _LIST_VISIBILITY_CRON
+    if not any(categories):
+        return f"{_session_list_listable_sql()} AND {_PERSONAL_CHAT_SQL}", []
+    if all(categories):
+        return _session_list_listable_sql(), []
+    hidden_reflections = 0
     if not include_memory_reflections:
-        hidden_background_mask |= _LIST_VISIBILITY_MEMORY_REFLECTION
+        hidden_reflections |= _LIST_VISIBILITY_MEMORY_REFLECTION
     if not include_skill_reflections:
-        hidden_background_mask |= _LIST_VISIBILITY_SKILL_REFLECTION
+        hidden_reflections |= _LIST_VISIBILITY_SKILL_REFLECTION
     if not (include_memory_reflections or include_skill_reflections):
-        hidden_background_mask |= _LIST_VISIBILITY_REFLECTION
-
-    # A background-only Session with Schedule provenance also needs the cron
-    # filter. A mixed conversation or an eligible chat result is always visible.
-    background_visible = f"(s.list_visibility_mask & {hidden_background_mask}) = 0"
-    mixed = f"(s.list_visibility_mask & {_LIST_VISIBILITY_BACKGROUND}) = 0"
-    allowed = ", ".join(f"'{kind}'" for kind in (*_SESSION_LIST_BACKGROUND_KINDS, "system"))
-    ordinary = (
-        "1"
-        if not hidden_background_mask
-        else f"(CASE WHEN {int(include_cron)} AND {background_visible} THEN 1 "
-        f"WHEN ({mixed} OR {background_visible}) AND NOT {_HAS_SCHEDULE_RUNS} THEN 1 "
-        f"WHEN {mixed} AND EXISTS (SELECT 1 FROM session_run_kinds AS k "
-        f"WHERE k.session_key = s.session_key AND k.run_kind NOT IN ({allowed})) THEN 1 "
-        f"ELSE {_HAS_CHAT_RESULTS} END)"
-    )
+        hidden_reflections |= _LIST_VISIBILITY_REFLECTION
+    # Channel and Sub-Agent filters select their own scope independently.
+    # A combined review matches either dimension. Other mixed background
+    # Sessions must satisfy every applicable filter.
+    allowed = f"(s.list_visibility_mask & {hidden_reflections}) = 0"
+    if not include_cron:
+        allowed += f" AND NOT {_AUTOMATION_SQL}"
     visible = (
-        f"{_session_list_listable_sql()} AND "
-        "(? = 1 OR COALESCE(TRIM(s.platform), '') = '' "
-        "OR COALESCE(TRIM(s.platform_conv_id), '') = '') AND "
-        f"(({is_subagent} AND ? = 1) OR (NOT {is_subagent} AND {ordinary}))"
+        f"{_session_list_listable_sql()} AND (CASE "
+        f"WHEN {_CHANNEL_SQL} THEN ? "
+        f"WHEN (CASE WHEN {_SUBAGENT_SQL} THEN ? ELSE {allowed} END) THEN 1 "
+        f"ELSE {_HAS_PERSONAL_INPUT} END)"
     )
     return visible, [int(include_channels), int(include_subagents)]
 

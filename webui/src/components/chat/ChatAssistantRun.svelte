@@ -109,6 +109,7 @@
     // This is the Session's latest Run and the Session waits for work that
     // will wake it: a completed Run's footer says `Waiting` and keeps ticking.
     sessionWaiting = false,
+    retryButton = null,
     // This is the Session's latest Run and the Session is working or
     // waiting: when its work span began (Session activity), else null.
     sessionWorkStartedAt = null,
@@ -1154,6 +1155,7 @@
           {#if changeStats}
             <ChangeStats stats={changeStats} class="run-footer__changes" />
           {/if}
+          {@render retryButton?.()}
         </div>
       {/if}
       {#if runFooterNotice(item, nowMs)}

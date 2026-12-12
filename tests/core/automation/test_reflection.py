@@ -40,7 +40,7 @@ from tests.core.chat.chat_loop_tools_test_support import (
     tool_runtime,
     tool_turn,
 )
-from tests.core.sessions.history_fixtures import admit_run
+from tests.core.sessions.history_fixtures import admit_run, settle_run
 
 # Registered Tools, with the activation the Tools domain declares for them.
 _TOOLS = (
@@ -183,7 +183,9 @@ def _make_service(
     loop = _FakeLoop()
     review_agent = _identity_agent() if agent is None else agent
 
-    async def resolve_agent_async(_project_id: str | None, _agent_id: str) -> Any:
+    async def resolve_agent_async(
+        _project_id: str | None, _agent_id: str, *, session_id: str | None = None
+    ) -> Any:
         return review_agent
 
     runtime = SimpleNamespace(
@@ -1066,6 +1068,78 @@ async def test_manual_review_coordinates_skill_writes_with_librarian(
     assert len(loop.started) == 1
     assert not service.reviewing("main")
     assert waiting.is_set() is (scope != "memory")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+async def test_retry_preserves_the_review_fork_scope_and_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions = ChatSessionManager(tmp_path, maintain_search=False)
+    agent = _identity_agent()
+    curated = {"main"}
+    service, _, loop = _make_service(chat_sessions=sessions, agent=agent, librarian_running=curated)
+    manager = service._runtime.chat_run_manager
+    finish = asyncio.Event()
+
+    async def execute(_run: Run) -> None:
+        await finish.wait()
+
+    async def start_run(agent_id: str, content: str, **kwargs: Any) -> Run:
+        loop.started.append(kwargs)
+        return await manager.start(SessionAddress(None, agent_id, kwargs["session_id"]), execute)
+
+    monkeypatch.setattr(loop, "start_run", start_run)
+    try:
+        source = sessions.create("main", session_id="s1")
+        kind = RunKind.SKILL_REFLECTION
+        fork = await sessions.fork(source.address, run_kind=kind)
+        assert fork.generation_id is not None
+        generation = fork.generation_id
+        settle_run(sessions, fork.address, "failed-review", status="failed", run_kind=kind.value)
+        counters = {"turns_since_memory_review": 2, "iterations_since_skill_review": 9}
+        sessions.set_metadata(source.address, {REFLECTION_COUNTERS_META_KEY: counters})
+
+        async def retry() -> Run:
+            return await service.retry_review(
+                fork.address,
+                generation_id=generation,
+                run_id="failed-review",
+                run_kind=kind,
+                message="Retry sentinel",
+            )
+
+        with pytest.raises(ReflectionUnavailableError):
+            await retry()
+        curated.clear()
+        agent.tool_access = _without(skill_manage=True).tool_access
+        with pytest.raises(ReflectionUnavailableError):
+            await retry()
+        assert not loop.started
+        agent.tool_access = ToolAccess()
+        run = await retry()
+        assert service.reviewing("main")
+        with pytest.raises(ReflectionUnavailableError):
+            await retry()
+        with pytest.raises(ReflectionUnavailableError):
+            await service.run_review("main", source.id, review_scope="skill")
+        [start] = loop.started
+        assert start["session_id"] == fork.id
+        assert start["expected_session_generation_id"] == generation
+        assert start["retry_of"] == "failed-review"
+        assert start["source_session_id"] == source.id
+        assert start["run_kind"] is kind
+        assert start["internal"] and not start["contributes_to_agent_activity"]
+        assert start["tool_restriction"] == SKILL_REFLECTION_TOOL_RESTRICTION
+        assert start["tool_denial_resolver"]("memory")
+        finish.set()
+        await run.wait()
+        assert not service.reviewing("main")
+        assert sessions.get_metadata(source.address)[REFLECTION_COUNTERS_META_KEY] == counters
+    finally:
+        finish.set()
+        await manager.aclose()
+        sessions.close()
 
 
 @pytest.mark.asyncio

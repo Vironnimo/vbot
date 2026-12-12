@@ -33,9 +33,9 @@ from core.projects import (
     ResolutionAgentNotFoundError,
     ResolutionProjectNotFoundError,
 )
-from core.runs import RunKind, RunStatus
+from core.runs import Run, RunAdmissionBlockedError, RunContinuationSource, RunKind, RunStatus
 from core.secrets._references import SecretMasker
-from core.sessions import SessionNotFoundError
+from core.sessions import SessionAddress, SessionNotFoundError
 from tests.core.automation.cron_test_support import (
     FakeChats,
     make_service,
@@ -228,6 +228,7 @@ async def test_run_once_job_fires_in_its_project_and_marks_completed(
         run_overrides=AgentOverrides(model="openai/checker", thinking_effort="low"),
         run_kind=RunKind.CRON,
         schedule_id=job.id,
+        schedule_scope=job.approval_scope(),
         notification_policy=ANY,
         contributes_to_agent_activity=False,
         context_note=ANY,
@@ -282,6 +283,76 @@ async def test_trigger_waits_for_run_and_records_execution_health(tmp_path: Path
 
 
 _CHAT = CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat-42", thread_id="7")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["same", "target_changed", "followup"])
+async def test_automation_retry_preserves_the_original_fire_and_delivery(
+    tmp_path: Path, case: str
+) -> None:
+    service, trigger = make_service(tmp_path)
+    chats = FakeChats()
+    service.set_chat_delivery(chats)
+    job = await service.create_job(
+        agent_id="agent-one",
+        prompt="Check the weather",
+        schedule_type="interval",
+        interval_seconds=60,
+        remaining_runs=2,
+        delivery=_CHAT,
+    )
+    address = SessionAddress(None, job.agent_id, "original")
+    source = RunContinuationSource(
+        agent_id=address.agent_id,
+        project_id=None,
+        session_id=address.session_id,
+        generation_id="current",
+        schedule_id=job.id,
+        schedule_scope=job.approval_scope(),
+        run_overrides=AgentOverrides(model="openai/weather"),
+        notification_policy=lambda: service.get_job(job.id).notification_policy,
+        completion_activity=lambda *_: False,
+    )
+    kind = RunKind.SYSTEM if case == "followup" else RunKind.CRON
+    trigger.trigger_run.return_value = Run(
+        run_id="retry",
+        agent_id=job.agent_id,
+        session_id=address.session_id,
+        run_kind=kind,
+        schedule_id=job.id,
+        schedule_scope=source.schedule_scope,
+    )
+    assert not service.can_retry_run(address, job.id, None)
+    await service.update_job(job.id, notification_policy="muted")
+    assert service.can_retry_run(address, job.id, source.schedule_scope)
+    run = await service.retry_run(
+        address, run_id="failed", run_kind=kind, source=source, message="continue"
+    )
+    args, options = trigger.trigger_run.await_args
+    assert args == ("agent-one", "continue")
+    assert options["session_id"] == address.session_id and options["internal"]
+    assert options["retry_of"] == "failed"
+    assert options["run_kind"] is kind
+    assert cron_execution.is_manual_retry(options["work_id"]) is (kind is RunKind.CRON)
+    assert options["schedule_scope"] == source.schedule_scope
+    assert options["run_overrides"] == source.run_overrides
+    assert options["notification_policy"]() == "muted"
+    assert "cron_approval_scope" not in options
+    if case == "target_changed":
+        await service.update_job(
+            job.id,
+            delivery=CronDelivery(kind="chat", channel_id="tg-main", platform_target="other"),
+        )
+        assert not service.can_retry_run(address, job.id, source.schedule_scope)
+        with pytest.raises(RunAdmissionBlockedError):
+            options["start_guard"]()
+    options["completion_activity"](RunStatus.COMPLETED, SimpleNamespace(content="sunny"))
+    assert not await run.notify_completion(RunStatus.COMPLETED)
+    await service._notifications.flush()
+    assert chats.sent == ([("tg-main", "sunny", "chat-42", "7")] if case == "same" else [])
+    latest = service.get_job(job.id)
+    assert latest.remaining_runs == 2 and latest.last_fired_at is None
+    assert latest.last_run_id is None and latest.last_outcome is None
 
 
 @pytest.mark.asyncio
@@ -858,6 +929,7 @@ async def test_run_once_job_retries_completed_save_without_refiring(
         working_project_id=None,
         run_kind=RunKind.CRON,
         schedule_id=job.id,
+        schedule_scope=job.approval_scope(),
         notification_policy=ANY,
         contributes_to_agent_activity=False,
         context_note=ANY,

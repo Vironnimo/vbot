@@ -6,12 +6,15 @@ import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
+from core.chat.errors import ChatSessionError
+from core.sessions import _store_continuation, _store_values
 from core.sessions._types import (
     BOOTSTRAP_WORK_ID_PREFIX,
     AutoResumeCandidate,
     AutoResumeRecoverySnapshot,
     ClosedTerminalRecord,
     IdleActiveGoalCandidate,
+    RunRetryCandidate,
     SessionAddress,
     SkippedSubAgentResume,
 )
@@ -100,7 +103,7 @@ def _within_window(reference_iso: str, now: datetime, max_age_seconds: float) ->
 def _run_finished_answering(connection: sqlite3.Connection, run_key: int) -> bool:
     """Whether *run_key* already persisted a complete final Assistant answer."""
     row = connection.execute(
-        "SELECT e.role, a.interrupted, a.has_tool_calls FROM entries AS e "
+        "SELECT e.role, a.interrupted, a.has_tool_calls, a.phase FROM entries AS e "
         "LEFT JOIN assistant_entries AS a ON a.entry_key = e.entry_key "
         "WHERE e.run_key = ? AND e.role IN ('user', 'assistant', 'tool') "
         "AND e.programmatic = 0 AND e.superseded_at_seq IS NULL "
@@ -111,6 +114,7 @@ def _run_finished_answering(connection: sqlite3.Connection, run_key: int) -> boo
         return False
     return (
         row["role"] == "assistant"
+        and row["phase"] != "commentary"
         and int(row["interrupted"] or 0) == 0
         and int(row["has_tool_calls"] or 0) == 0
     )
@@ -148,6 +152,185 @@ def _has_newer_conversation_entry(
     return newer is not None
 
 
+def claim_resumed_run(connection: sqlite3.Connection, session_key: int, run_id: str) -> None:
+    """Recheck the prepared continuation in its Run admission transaction.
+
+    A manual retry or another input may have reached this generation since
+    startup. Only a committed successor takes over the interrupted handoff.
+    """
+    previous = connection.execute(
+        "SELECT r.run_key, r.run_id, r.start_seq, r.end_entry_key, e.superseded_at_seq, "
+        "r.completion_reason FROM runs r LEFT JOIN entries e ON e.entry_key = r.end_entry_key "
+        "WHERE r.session_key = ? AND r.inherited = 0 "
+        "ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1",
+        (session_key,),
+    ).fetchone()
+    if (
+        previous is None
+        or previous["run_id"] != run_id
+        or previous["completion_reason"] not in ("shutdown", "update", "process_restart")
+        or previous["end_entry_key"] is None
+        or previous["superseded_at_seq"] is not None
+        or _has_newer_conversation_entry(
+            connection, session_key, previous["end_entry_key"], previous["start_seq"]
+        )
+        or connection.execute(
+            "SELECT 1 FROM session_accessor_inputs "
+            "WHERE session_key = ? AND state = 'queued' LIMIT 1",
+            (session_key,),
+        ).fetchone()
+    ):
+        raise ChatSessionError("New work superseded the interrupted Run.")
+    # The successor takes over the unfinished turn, never answers already
+    # committed before a Steer. Forwarding determines which texts are complete.
+    connection.execute(
+        "DELETE FROM subagent_answer_handoffs WHERE run_key = ? AND NOT EXISTS "
+        "(SELECT 1 FROM entries e WHERE e.run_key = subagent_answer_handoffs.run_key "
+        "AND e.role = 'assistant' AND e.subagent_reply_target = 'parent')",
+        (previous["run_key"],),
+    )
+
+
+def retry_candidate(
+    connection: sqlite3.Connection, address: SessionAddress, session_key: int
+) -> RunRetryCandidate | None:
+    """Same test for displaying Try again and admitting it in the writer.
+
+    Seek to the last own Run *before* checking status. A later turn always
+    retires a retry, even if it ended without producing any messages.
+    """
+    row = connection.execute(
+        "SELECT r.run_key, r.run_id, r.run_kind, r.status, r.work_id, r.contributes_to_activity, "
+        "r.start_seq, r.end_entry_key, r.approval_wait_json, n.schedule_id, "
+        "e.superseded_at_seq, s.subagent_parent_generation_id, s.is_subagent, "
+        "s.fork_parent_key, s.subagent_parent_id, c.run_key AS source_key, s.generation_id, "
+        "s.source_channel_id, s.platform_conv_id "
+        "FROM runs r JOIN sessions s ON s.session_key = r.session_key "
+        "LEFT JOIN entries e ON e.entry_key = r.end_entry_key "
+        "LEFT JOIN run_notifications n ON n.run_key = r.run_key "
+        "LEFT JOIN run_continuation_sources c ON c.run_key = r.run_key AND c.depth = 0 "
+        "WHERE r.session_key = ? AND r.inherited = 0 "
+        "ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1",
+        (session_key,),
+    ).fetchone()
+    if row is None or row["status"] not in ("failed", "interrupted"):
+        return None
+    kind, work_id, schedule_id = row["run_kind"], row["work_id"], row["schedule_id"]
+    review = kind in ("memory_reflection", "skill_reflection", "reflection")
+    if (
+        (kind not in RESUMABLE_RUN_KINDS and not review)
+        or kind == "session_message"
+        or (review and row["fork_parent_key"] is None)
+        or (kind == "cron" and schedule_id is None)
+        or (schedule_id and kind not in ("cron", "system"))
+        or (work_id and work_id.startswith(f"{BOOTSTRAP_WORK_ID_PREFIX}_"))
+        or row["approval_wait_json"] is not None
+        or row["end_entry_key"] is None
+        or row["superseded_at_seq"] is not None
+        or (
+            (row["is_subagent"] or row["subagent_parent_id"] or kind == "subagent")
+            and (row["source_key"] is None or row["subagent_parent_generation_id"] is None)
+        )
+    ):
+        return None
+    run_key = row["run_key"]
+    if (
+        review
+        and not connection.execute(
+            "SELECT 1 FROM session_review_forks f JOIN sessions s ON s.session_key = f.source_key "
+            "WHERE f.session_key = ? AND f.source_key = ? AND s.state = 'live'",
+            (session_key, row["fork_parent_key"]),
+        ).fetchone()
+    ):
+        return None
+    # A failed manual Compaction or a failure before input persistence has no
+    # task to resume. Internal continuations and reviews use a Note as input.
+    required_role = "user" if kind == "user" else "note"
+    if not connection.execute(
+        "SELECT 1 WHERE EXISTS (SELECT 1 FROM entries WHERE run_key = ? "
+        "AND superseded_at_seq IS NULL AND role IN (?, 'user')) "
+        # A peer can also have steered a Run of another kind. Its reply
+        # subscription ends with this Run and cannot follow a manual retry.
+        "AND NOT EXISTS (SELECT 1 FROM entries e JOIN user_entry_senders u "
+        "ON u.entry_key = e.entry_key WHERE e.run_key = ? AND u.source_kind = 'session' "
+        "AND e.superseded_at_seq IS NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM run_execution_owners WHERE run_key = ?) "
+        "AND NOT EXISTS (SELECT 1 FROM temporary_session_bindings WHERE session_key = ?) "
+        "AND NOT EXISTS (SELECT 1 FROM session_accessor_inputs WHERE session_key = ? "
+        "AND state = 'queued') "
+        "AND (? IS NULL OR EXISTS (SELECT 1 FROM sessions WHERE generation_id = ? "
+        "AND state = 'live'))",
+        (
+            run_key,
+            required_role,
+            run_key,
+            run_key,
+            session_key,
+            session_key,
+            row["subagent_parent_generation_id"],
+            row["subagent_parent_generation_id"],
+        ),
+    ).fetchone():
+        return None
+    if _has_newer_conversation_entry(
+        connection, session_key, row["end_entry_key"], row["start_seq"]
+    ) or _run_finished_answering(connection, run_key):
+        return None
+    # Older imported and resumed background turns could be marked user
+    # or system without the settings of the originating job. Do not start
+    # them as unrestricted chat merely because the Schedule id is missing.
+    if (
+        kind in ("user", "system")
+        and row["source_key"] is None
+        and not schedule_id
+        and connection.execute(
+            "SELECT 1 FROM sessions s WHERE s.session_key = ? AND ("
+            f"{_store_values._SUBAGENT_SQL} OR "
+            f"(({_store_values._AUTOMATION_SQL} OR EXISTS (SELECT 1 FROM session_review_forks f "
+            "WHERE f.session_key = s.session_key)) "
+            f"AND NOT {_store_values._HAS_PERSONAL_INPUT}))",
+            (session_key,),
+        ).fetchone()
+    ):
+        return None
+    # A Channel command or a later internal turn may carry a Channel
+    # destination without the original transport's live reply binding.
+    # Never silently turn it into a local conversation.
+    surface = None
+    if not schedule_id and kind in ("user", "system", "channel"):
+        from core.chat import reply_surface_from_note
+        from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX
+        from core.sessions import _store_history
+
+        note = _store_history.latest_note(
+            connection, address, content_prefix=REPLY_SURFACE_NOTE_PREFIX
+        )()
+        surface = reply_surface_from_note(note) if note is not None else None
+        if (kind == "channel") != (surface is not None and surface.kind == "channel"):
+            return None
+        if surface is None and (row["source_channel_id"] or row["platform_conv_id"]):
+            return None
+    source = None
+    if row["source_key"] is not None or schedule_id:
+        try:
+            source = _store_continuation.read(
+                connection, address, row["generation_id"], row["run_id"]
+            )
+        except ChatSessionError:
+            # Missing or superseded ancestors make a retry unsafe.
+            return None
+    return RunRetryCandidate(
+        run_id=row["run_id"],
+        run_kind=kind,
+        work_id=work_id,
+        schedule_id=schedule_id,
+        schedule_scope=source.schedule_scope if source else None,
+        parent_source=source.parent_source if source else None,
+        contributes_to_activity=bool(row["contributes_to_activity"]),
+        reply_surface=surface,
+    )
+
+
 def claim_auto_resume_candidates(
     connection: sqlite3.Connection,
     *,
@@ -170,6 +353,8 @@ def claim_auto_resume_candidates(
         "r.contributes_to_activity, r.status, r.started_at, r.start_seq, r.completed_at, "
         "r.end_entry_key, r.completion_reason, r.iteration_count, r.approval_wait_json, "
         "r.auto_resume_of, "
+        "EXISTS (SELECT 1 FROM run_continuation_sources c "
+        "WHERE c.run_key = r.run_key AND c.depth = 0) AS has_source, "
         "(SELECT n.schedule_id FROM run_notifications AS n WHERE n.run_key = r.run_key) "
         "AS schedule_id, "
         "(SELECT 1 FROM run_execution_owners AS o WHERE o.run_key = r.run_key LIMIT 1) "
@@ -182,7 +367,8 @@ def claim_auto_resume_candidates(
         " WHERE ai.session_key = r.session_key AND ai.state = 'queued' LIMIT 1) "
         "AS has_queued_input, "
         "s.project_id, s.agent_id, s.session_id, s.generation_id, s.title, s.auto_title, "
-        "s.subagent_parent_id, s.subagent_parent_project_id, s.subagent_parent_agent_id, "
+        "s.is_subagent, s.subagent_parent_id, s.subagent_parent_project_id, "
+        "s.subagent_parent_agent_id, "
         "s.subagent_parent_session_id, s.subagent_parent_generation_id, "
         "json_extract(s.metadata_json, '$.goal.status') AS goal_status "
         "FROM runs AS r "
@@ -256,6 +442,13 @@ def claim_auto_resume_candidates(
                 and work_id is not None
                 and work_id.startswith(f"{BOOTSTRAP_WORK_ID_PREFIX}_")
             )
+            # Older delegations retain only their first caller. A later send
+            # or Steer may have changed the Automation that owns the answer.
+            and (
+                row["has_source"]
+                or (subagent_id is None and not row["is_subagent"] and run_kind != "subagent")
+            )
+            and (run_kind != "cron" or row["schedule_id"] is not None)
             and row["has_owner"] is None
             and row["has_temp_binding"] is None
             and row["approval_wait_json"] is None
@@ -275,12 +468,6 @@ def claim_auto_resume_candidates(
 
         if eligible:
             resumed_session_keys.add(session_key)
-            if subagent_id is not None:
-                # The Sub-Agent is resuming right now; retire the host-stopped handoff
-                # so forwarding waits for the resumed Run's real answer instead.
-                connection.execute(
-                    "DELETE FROM subagent_answer_handoffs WHERE run_key = ?", (run_key,)
-                )
             candidates.append(
                 AutoResumeCandidate(
                     address=address,

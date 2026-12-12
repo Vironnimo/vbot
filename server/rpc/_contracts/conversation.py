@@ -1167,6 +1167,7 @@ SERVICE_EXCLUSIONS = {
     "skill.activity": "The Skill manager lists operator actions and their undo bindings.",
     "session.set_execution": "Computer execution grants require an authenticated human principal.",
     "chat.edit": "Replaces human input and submits a human rerun; Extensions use SYSTEM input.",
+    "chat.retry": "Only the operator can manually resume an unfinished turn.",
     "chat.queue_update": "Edits human content while retaining human provenance; accessor-only.",
     "chat.stop_command": "Records a user stop and delivers a user-stop notice; accessor-only.",
     "agent.apply_access_defaults": (

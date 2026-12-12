@@ -637,6 +637,43 @@
   // A Session of a Live voice call is written only by the call, so it shows a
   // notice in place of the composer.
   let liveCallSession = $derived(Boolean(target.activeAgent?.__liveCall));
+  const runRetry = $derived.by(() => {
+    const session = target.activeSessionState;
+    const runId = session?.retryRunId;
+    const generation = session?.historyGeneration;
+    if (
+      !runId ||
+      !generation ||
+      readOnly ||
+      staleGeneration ||
+      ownedInputBlocked ||
+      liveCallSession ||
+      chatState.loadingHistory ||
+      chatState.historyError ||
+      isRunActive(session) ||
+      session.queue.length ||
+      session.stoppingAll
+    )
+      return null;
+    return {
+      runId,
+      pending: session.retryPending,
+      async submit() {
+        if (session.retryPending) return;
+        session.retryPending = true;
+        try {
+          if (
+            sessionSettings.hasPending(session.key) &&
+            !(await sessionSettings.flush(session.key))
+          )
+            return;
+          await chatController.retryRun(session, runId, generation);
+        } finally {
+          session.retryPending = false;
+        }
+      },
+    };
+  });
   // Provider availability is the first prerequisite for every current Agent.
   // Do not infer it from Models: App supplies Settings' authoritative usable-
   // connection state. A model-less Identity Agent becomes the second step once
@@ -1200,6 +1237,7 @@
             timelineItems={activity.timelineItems}
             sessionKey={target.activeSessionState?.key ?? ''}
             currentRun={target.activeSessionState?.currentRun ?? null}
+            {runRetry}
             agentName={target.activeAgent.name}
             {chatWorkingMode}
             {presentation}

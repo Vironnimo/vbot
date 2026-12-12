@@ -855,7 +855,13 @@ describe('scoped completion activity', () => {
 
   it('uses the persisted revision to order terminal events and activity reads', async () => {
     const rows = {
-      alpha: [{ ...unreadRow('one', 'run-new'), notification_revision: 3 }],
+      alpha: [
+        { ...unreadRow('one', 'run-new'), notification_revision: 3 },
+        {
+          ...unreadRow('cron', 'run-cron', '2026-07-20T12:00:00+00:00'),
+          is_personal_chat: false,
+        },
+      ],
     };
     const { chatState, controller } = activitySetup(rows);
     await controller.refreshAgentActivity(['alpha']);
@@ -876,6 +882,10 @@ describe('scoped completion activity', () => {
     });
     expect(sessionState.notificationCount).toBe(1);
     expect(sessionState.latestCompletionRunId).toBe('run-new');
+    expect(newestUnreadSessionForAgent(chatState, 'alpha')).toBe(sessionState);
+    expect(
+      ensureSessionState(chatState, 'alpha', 'cron').localUnreadCount,
+    ).toBe(1);
     controller.destroy();
   });
 

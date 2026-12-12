@@ -134,6 +134,83 @@ const statusChecks = () =>
 describe('ChatView Runs', () => {
   const chat = setupChatViewTestSuite();
 
+  it('continues only the offered Run without submitting the draft and reconciles a refusal', async () => {
+    const pending = Promise.withResolvers();
+    const history = {
+      history_generation: 'generation-1',
+      retry_run_id: null,
+      items: [
+        assistantRun('older', [], { status: 'failed' }),
+        assistantRun('failed', [], { status: 'failed' }),
+      ],
+    };
+    const fallback = createChatRpcMock();
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'chat.retry') {
+        if (params.run_id === 'failed') return pending.promise;
+        history.retry_run_id = null;
+        throw new Error('Already continued elsewhere');
+      }
+      const result = await fallback(method, params);
+      return method === 'chat.timeline' ? { ...result, ...history } : result;
+    });
+    const props = reactiveProps(alphaProps());
+    const retries = () =>
+      [...document.querySelectorAll('.run-footer button')].filter(
+        (button) => button.textContent.trim() === t('chat.retryRun'),
+      );
+    listQueueMock.mockResolvedValueOnce({
+      items: [{ id: 'queued', content: 'Next' }],
+    });
+    await chat.mountChat(props, { ready: null });
+    await waitForCondition(() =>
+      Boolean(document.querySelector('.run-footer')),
+    );
+    expect(retries()).toHaveLength(0);
+    history.retry_run_id = 'failed';
+    props.queueInvalidation = { agentId: 'alpha', sessionId: 'session-1' };
+    await waitForCondition(() => retries().length === 1);
+
+    const input = document.querySelector('.msg-input');
+    setInputValue(input, 'Unsent draft');
+    const [retry] = retries();
+    retry.click();
+    retry.click();
+    flushSync();
+    expect(retry.disabled).toBe(true);
+    expect(rpcCalls('chat.retry')).toEqual([
+      {
+        agent_id: 'alpha',
+        session_id: 'session-1',
+        run_id: 'failed',
+        expected_generation_id: 'generation-1',
+      },
+    ]);
+    pending.resolve(runningRun('continuation'));
+    await waitForCondition(
+      () => subscribeRunEventsMock.mock.calls.length === 1,
+    );
+    expect(retries()).toHaveLength(0);
+    expect(rpcCalls('chat.stream')).toEqual([]);
+    expect(input.value).toBe('Unsent draft');
+
+    const interrupted = assistantRun('continuation', [], {
+      status: 'interrupted',
+    });
+    history.items = [...history.items, interrupted];
+    history.retry_run_id = 'continuation';
+    runEventSource('continuation').emit('timeline_snapshot', {
+      terminal: true,
+      items: [interrupted],
+      state: { status: 'interrupted' },
+    });
+    await waitForCondition(() => retries().length === 1);
+    retries()[0].click();
+    await waitForText('Already continued elsewhere');
+    await waitForCondition(() => retries().length === 0);
+    expect(input.value).toBe('Unsent draft');
+  });
+
   it('sends from the displayed Session generation and keeps a refused draft', async () => {
     const generation = 'displayed-generation';
     const refusal = 'The original Session is no longer at this address.';

@@ -24,6 +24,7 @@ import {
   loadReflectionRuns as requestLoadReflectionRuns,
   markSessionRead as requestMarkSessionRead,
   removeFromQueue as requestRemoveFromQueue,
+  retryChatRun as requestRetryChatRun,
   setSessionAgentOverrides as requestSetSessionAgentOverrides,
   setSessionFastMode as requestSetSessionFastMode,
   setSessionExecution as requestSetSessionExecution,
@@ -71,6 +72,7 @@ export function defaultChatOperations({ includeInherited = true } = {}) {
     loadReflectionRuns: (...args) => requestLoadReflectionRuns(...args),
     markSessionRead: (...args) => requestMarkSessionRead(...args),
     removeFromQueue: (...args) => requestRemoveFromQueue(...args),
+    retryChatRun: (...args) => requestRetryChatRun(...args),
     setSessionAgentOverrides: (...args) =>
       requestSetSessionAgentOverrides(...args),
     setSessionFastMode: (...args) => requestSetSessionFastMode(...args),

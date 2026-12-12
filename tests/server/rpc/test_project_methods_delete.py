@@ -16,6 +16,7 @@ from core.projects.resolver import AgentResolutionError
 from core.runs import Run, RunAdmission, RunKind
 from core.sessions import ArchiveEntryFilter, SessionAddress
 from server.rpc.errors import RPC_ERROR_PROJECT_BUSY
+from tests.core.sessions.history_fixtures import settle_run
 from tests.server.rpc.project_methods_test_support import _make_repo, _make_state
 from tests.server.rpc_test_support import call, rpc_error, rpc_result
 
@@ -53,6 +54,7 @@ async def test_rm_archives_project(tmp_path: Path, review_scope: str | None) -> 
         )
         await sessions.move(source.address, SessionAddress("vbot", "builder", source.id))
         if original_project is None:
+            settle_run(sessions, review.address, "manual", user_input="My follow-up")
             state.runtime.agents.update("original", current_session_id=review.id)
 
     result = await rpc_result(state, "project.rm", project_id="vbot")
@@ -148,6 +150,7 @@ async def test_rm_reports_committed_archive_when_review_owner_landing_is_unavail
     source = sessions.create("original", session_id="source")
     review = await sessions.fork(source.address, run_kind=RunKind.MEMORY_REFLECTION)
     await sessions.move(source.address, SessionAddress("vbot", "builder", source.id))
+    settle_run(sessions, review.address, "manual", user_input="My follow-up")
     agents.update("original", current_session_id=review.id)
     original_get = agents.get_raw
 

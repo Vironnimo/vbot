@@ -12,8 +12,10 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from core.runs import RunExecutionOwner
 
 if TYPE_CHECKING:
-    from core.chat.messages import ChatMessage
+    from core.chat.messages import ChatMessage, ReplySurface
     from core.computers.ssh import SshDirectory
+    from core.projects import AgentOverrides
+    from core.runs import RunContinuationSource
 
 
 JsonObject = dict[str, Any]
@@ -143,8 +145,12 @@ class SessionRunAdmission:
     schedule_id: str | None = None
     notification_policy: str = "all"
     notification_eligible: bool = False
+    schedule_scope: str | None = None
+    run_overrides: AgentOverrides | None = None
+    parent_source: RunContinuationSource | None = None
     history_edit: bool = False
     auto_resume_of: str | None = None
+    retry_of: str | None = None
 
 
 @dataclass(frozen=True)
@@ -225,6 +231,7 @@ SESSION_FORK_ALWAYS_STRIP_META_KEYS = frozenset(
     {
         "source_channel_id",
         "input_source_id",
+        "user_steered",
         "app_chat_launch_id",
         "platform",
         "platform_conv_id",
@@ -425,6 +432,20 @@ class ClosedTerminalRecord:
 
 
 @dataclass(frozen=True)
+class RunRetryCandidate:
+    """A failed or interrupted turn whose stored work can still be continued."""
+
+    run_id: str
+    run_kind: str
+    work_id: str | None
+    schedule_id: str | None
+    schedule_scope: str | None
+    contributes_to_activity: bool
+    reply_surface: ReplySurface | None
+    parent_source: RunContinuationSource | None = None
+
+
+@dataclass(frozen=True)
 class AutoResumeCandidate:
     """One interrupted working Run eligible for automatic continuation after restart."""
 
@@ -552,6 +573,7 @@ class SessionChatHistorySnapshot:
     incremental: bool = False
     has_newer: bool = False
     runs: tuple[JsonObject, ...] = ()
+    retry: RunRetryCandidate | None = None
     unchanged: bool = False
     run_usage: JsonObject | None = None
     output_speed: JsonObject | None = None
@@ -610,6 +632,7 @@ class SubagentAnswerHandoff:
     parent_generation_id: str
     status: str = "completed"
     completion_reason: str | None = None
+    resumed: bool = False
 
 
 @dataclass(frozen=True)

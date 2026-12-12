@@ -8,15 +8,6 @@ import {
 } from './sessionActivity.js';
 import { asOptionalText, isPlainObject } from './values.js';
 
-// Librarian and Live Sessions are not among them: the server lists them only in
-// the scope of their built-in Agent, where they are ordinary conversations.
-const BACKGROUND_ONLY_RUN_KINDS = new Set([
-  'cron',
-  'reflection',
-  'memory_reflection',
-  'skill_reflection',
-]);
-
 const REFLECTION_RUN_KINDS = [
   'reflection',
   'memory_reflection',
@@ -358,32 +349,25 @@ export function sessionParentReference(session) {
   return null;
 }
 
+// Session lists already match their filters. One row can have been added
+// solely to keep an explicitly selected Session in view. Drop that exception
+// when the selection moves, even when two Agents have the same Session id.
 export function visibleSessionsForSelection(
   sessions,
-  { filters = null, selectedSessionId = null } = {},
+  { selectedAgentAddress, selectedSessionId } = {},
 ) {
-  const normalizedFilters = normalizeFilters(filters);
-  const normalizedSelectedSessionId = asOptionalText(selectedSessionId);
   return (Array.isArray(sessions) ? sessions : []).filter(
     (session) =>
-      session?.id === normalizedSelectedSessionId ||
-      session?.pinned_at ||
-      !isSessionHiddenByDefault(session) ||
-      isReportedBackgroundSession(session) ||
-      isHiddenCategoryEnabled(session, normalizedFilters),
+      !session.selection_only ||
+      (session.id === selectedSessionId &&
+        session.agent_address === selectedAgentAddress),
   );
 }
 
-// The Main menu's Recent Sessions: raw `session.list` rows of the listed
-// Agents reduced to the conversations the Session list shows by default,
-// newest activity first without lifting pins, at most `limit` rows.
+// Recents use the server's personal chats in activity order, without lifting pins.
 export function recentSessions(sessions, limit) {
   return normalizeSessions(sessions)
-    .filter(
-      (session) =>
-        !isSessionHiddenByDefault(session) ||
-        isReportedBackgroundSession(session),
-    )
+    .filter((session) => !isSessionHiddenByDefault(session))
     .sort(
       (left, right) =>
         resolveTimestamp(right) - resolveTimestamp(left) ||
@@ -392,70 +376,8 @@ export function recentSessions(sessions, limit) {
     .slice(0, Math.max(0, limit));
 }
 
-// A background Run the user was told about (such as a Cron Run that delivers
-// to vBot) lists its Session with the conversations, as the server does. It
-// stays out of the Agent's landing choice.
-function isReportedBackgroundSession(session) {
-  return (
-    !isSubAgentSession(session) &&
-    isBackgroundOnlySession(session) &&
-    session?.has_chat_results !== false &&
-    session?.has_chat_results !== 0 &&
-    asOptionalText(session?.latest_completion_run_id) !== null
-  );
-}
-
 export function isSessionHiddenByDefault(session) {
-  return (
-    isChannelSession(session) ||
-    isSubAgentSession(session) ||
-    isBackgroundOnlySession(session)
-  );
-}
-
-function isChannelSession(session) {
-  return (
-    asOptionalText(session?.platform) !== null &&
-    asOptionalText(session?.platform_conv_id) !== null
-  );
-}
-
-export function isBackgroundOnlySession(session) {
-  const runKinds = normalizeRunKinds(session?.run_kinds);
-  return (
-    !isChannelSession(session) &&
-    runKinds.length > 0 &&
-    runKinds.every(
-      (runKind) =>
-        BACKGROUND_ONLY_RUN_KINDS.has(runKind) ||
-        (runKind === 'system' && session?.has_schedule_runs === true),
-    )
-  );
-}
-
-// A hidden session becomes visible when every category that hides it is
-// enabled. A combined reflection review covers both dimensions, so it matches
-// either reflection toggle.
-function isHiddenCategoryEnabled(session, filters) {
-  if (isChannelSession(session) && !filters.channels) {
-    return false;
-  }
-  if (isSubAgentSession(session)) {
-    return filters.subagents;
-  }
-  if (!isBackgroundOnlySession(session)) {
-    return true;
-  }
-  return (Array.isArray(session?.run_kinds) ? session.run_kinds : []).every(
-    (runKind) =>
-      ((runKind === 'cron' ||
-        (runKind === 'system' && session?.has_schedule_runs === true)) &&
-        filters.cron) ||
-      (runKind === 'memory_reflection' && filters.memoryReflections) ||
-      (runKind === 'skill_reflection' && filters.skillReflections) ||
-      (runKind === 'reflection' &&
-        (filters.memoryReflections || filters.skillReflections)),
-  );
+  return session?.is_personal_chat === false;
 }
 
 // Filters stored before the view switch carried the two flags it replaced.
@@ -534,8 +456,8 @@ function normalizeSession(session) {
       session?.work_started_at,
       session?.waiting_for,
     ),
-    has_chat_results: session?.has_chat_results,
-    has_schedule_runs: session?.has_schedule_runs,
+    is_personal_chat: session?.is_personal_chat,
+    selection_only: session?.selection_only === true,
     latest_completion_run_id: asOptionalText(session?.latest_completion_run_id),
     unread_run_status: asOptionalText(session?.unread_run_status),
     unread_run_at: asOptionalText(session?.unread_run_at),
@@ -548,12 +470,6 @@ function normalizeSession(session) {
     fork_source: forkSource,
     is_fork: forkSource !== null,
     run_kinds: runKinds,
-    is_background_only: isBackgroundOnlySession({
-      run_kinds: runKinds,
-      has_schedule_runs: session?.has_schedule_runs,
-      platform,
-      platform_conv_id: platformConvId,
-    }),
     compaction_policy_override: isPlainObject(
       session?.compaction_policy_override,
     )
@@ -569,13 +485,6 @@ function normalizeSession(session) {
   normalizedSession.display_name = sessionDisplayName(normalizedSession);
 
   return normalizedSession;
-}
-
-function isSubAgentSession(session) {
-  return (
-    session?.is_subagent_session === true ||
-    isPlainObject(session?.subagent_parent)
-  );
 }
 
 function normalizeRunKinds(runKinds) {

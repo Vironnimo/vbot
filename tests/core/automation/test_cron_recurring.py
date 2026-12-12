@@ -80,6 +80,7 @@ async def test_run_cron_job_fires_and_continues_after_trigger_failure(
         working_project_id=None,
         run_kind=RunKind.CRON,
         schedule_id=job.id,
+        schedule_scope=job.approval_scope(),
         notification_policy=ANY,
         contributes_to_agent_activity=False,
         context_note=ANY,

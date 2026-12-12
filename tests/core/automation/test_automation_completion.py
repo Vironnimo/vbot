@@ -1547,8 +1547,17 @@ async def test_user_cancelled_origin_gets_its_completions_as_notes_without_a_run
 @pytest.mark.parametrize(
     "overrides", [None, AgentOverrides(model="openai/gpt-mini", thinking_effort="low")]
 )
-async def test_follow_up_of_scheduled_work_keeps_the_schedule_notification_source(overrides):
+async def test_follow_up_of_scheduled_work_keeps_the_schedule_notification_source(
+    tmp_path, overrides
+):
     runs = ChatRunManager()
+    sessions = ChatSessionManager(tmp_path)
+    session = sessions.create(_ADDRESS.agent_id, session_id=_ADDRESS.session_id)
+    session.add_note(
+        ReplySurface.channel(
+            platform="telegram", platform_display_name="Telegram", channel_id="tg-main"
+        ).to_note_content()
+    )
 
     def policy():
         return "errors"
@@ -1563,6 +1572,7 @@ async def test_follow_up_of_scheduled_work_keeps_the_schedule_notification_sourc
         admission=RunAdmission(
             run_kind=RunKind.CRON,
             schedule_id="schedule_a",
+            schedule_scope="configuration",
             notification_policy=policy,
             completion_activity=lambda _status, _result: True,
             contributes_to_agent_activity=False,
@@ -1570,7 +1580,9 @@ async def test_follow_up_of_scheduled_work_keeps_the_schedule_notification_sourc
     )
     await origin.wait()
     loop = _CompletionChatLoop(runs)
-    trigger = TriggerService(cast(Any, loop), runs, cast(Any, Mock()))
+    trigger = TriggerService(cast(Any, loop), runs, cast(Any, Mock()), sessions=sessions)
+    relay = AsyncMock()
+    trigger.set_completion_run_relay(relay)
     try:
         delivered = trigger.submit_completion(
             _ADDRESS, notice_id="command:one", origin_run_id=origin.id, body="Command finished"
@@ -1579,6 +1591,9 @@ async def test_follow_up_of_scheduled_work_keeps_the_schedule_notification_sourc
         [follow_up] = loop.runs
         await follow_up.wait()
         assert follow_up.schedule_id == "schedule_a"
+        assert follow_up.schedule_scope == origin.schedule_scope
+        assert loop.reply_surfaces == [None]
+        relay.assert_not_awaited()
         assert follow_up.notification_policy is policy
         assert follow_up.completion_activity is origin.completion_activity
         assert follow_up.run_kind is RunKind.SYSTEM
@@ -1586,6 +1601,7 @@ async def test_follow_up_of_scheduled_work_keeps_the_schedule_notification_sourc
     finally:
         await trigger.aclose()
         await runs.aclose()
+        sessions.close()
 
 
 @pytest.mark.parametrize("child_completion", [False, True])

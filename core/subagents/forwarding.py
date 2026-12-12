@@ -22,7 +22,6 @@ from core.database import DatabaseUnavailableError
 from core.runs import (
     Run,
     RunAdmissionBlockedError,
-    RunCancelledError,
     RunInterruptedError,
     RunKind,
     RunStatus,
@@ -61,6 +60,7 @@ if TYPE_CHECKING:
     from core.chat import ChatMessage
     from core.runs import ChatRunManager
     from core.runtime.interfaces import RuntimeServices
+    from core.sessions import SubagentAnswerHandoff
 
 
 _LOGGER = get_logger("subagents")
@@ -362,7 +362,7 @@ class SubAgentForwarding:
                 status=status,
                 completion_reason=handoff.completion_reason,
             )
-            self._watch(run, recovered_parent=handoff.parent_generation_id)
+            self._watch(run, recovered=handoff)
 
     async def close(self) -> None:
         self._closed = True
@@ -374,9 +374,9 @@ class SubAgentForwarding:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _watch(self, run: Run, *, recovered_parent: str | None = None) -> None:
+    def _watch(self, run: Run, *, recovered: SubagentAnswerHandoff | None = None) -> None:
         task = asyncio.create_task(
-            self._follow(run, recovered_parent=recovered_parent),
+            self._follow(run, recovered=recovered),
             name=f"subagent-forwarding:{run.id}",
         )
         self._followed[run.id] = (run, task)
@@ -397,18 +397,25 @@ class SubAgentForwarding:
             except Exception:
                 _LOGGER.warning("A Sub-Agent forwarding callback failed", exc_info=True)
 
-    async def _follow(self, run: Run, *, recovered_parent: str | None = None) -> None:
+    async def _follow(self, run: Run, *, recovered: SubagentAnswerHandoff | None = None) -> None:
+        if run.retry_of is not None or run.auto_resume_of is not None:
+            # The retry caller observes a rejected admission. It creates no
+            # new outcome for the Parent and must leave the original handoff.
+            try:
+                await run.wait_admitted()
+            except Exception:
+                return
         sessions = self._runtime.chat_sessions
         address = _run_address(run)
         link = await self._read_link(address)
         if link is None or run.expected_session_generation_id not in (None, link.generation_id):
             return
         generation_id = link.generation_id
-        if recovered_parent is not None and recovered_parent != link.parent_generation_id:
+        if recovered is not None and recovered.parent_generation_id != link.parent_generation_id:
             return
         activity = (
             await self._activities.ensure(address, generation_id, parent=link.parent)
-            if recovered_parent is None
+            if recovered is None
             else None
         )
         if activity is not None:
@@ -417,7 +424,12 @@ class SubAgentForwarding:
             result = await _read_for_forwarding(
                 address,
                 "answer history",
-                lambda: _turn_outcome(self._runtime, run, generation_id=generation_id),
+                lambda: _turn_outcome(
+                    self._runtime,
+                    run,
+                    generation_id=generation_id,
+                    answers_only=recovered is not None and recovered.resumed,
+                ),
             )
         except SessionNotFoundError:
             return
@@ -489,7 +501,7 @@ class SubAgentForwarding:
                 body=body,
                 execution_owner=run.execution_owner,
                 # Record recovered answers without starting an unsolicited fresh Run.
-                wake=recovered_parent is None,
+                wake=recovered is None,
             )
         self._awaiting_receipt.add(run.id)
 
@@ -712,7 +724,11 @@ def is_working(runtime: RuntimeServices, address: SessionAddress) -> bool:
 
 
 async def _turn_outcome(
-    runtime: RuntimeServices, run: Run, *, generation_id: str | None = None
+    runtime: RuntimeServices,
+    run: Run,
+    *,
+    generation_id: str | None = None,
+    answers_only: bool = False,
 ) -> tuple[str, str, tuple[str, ...]] | None:
     """Return the Run's outcome and every complete answer, in persistence order.
 
@@ -721,26 +737,28 @@ async def _turn_outcome(
     A stopped or failed Run also retains its latest partial text. Silent
     answers are left out; None when nothing is directed to the Parent.
     """
-    result = None
+    # Recovered Runs keep their terminal status but not a live exception.
+    # A missing error object must never turn a failed handoff into success.
+    await run.wait_settled()
+    result = run.result
     outcome = "completed"
     fallback = FORWARDED_NO_ANSWER_TEXT
-    try:
-        result = await run.wait()
-    except RunCancelledError:
+    if run.status == RunStatus.CANCELLED:
         if run.cancel_reason == USER_CANCEL_REASON:
             outcome = "was cancelled by the user"
-        elif run.cancel_reason == SHUTDOWN_CANCEL_REASON:
+        elif run.cancel_reason in {SHUTDOWN_CANCEL_REASON, "update"}:
             outcome = "stopped before it was complete because vBot shut down"
         else:
             outcome = "was cancelled"
-    except RunInterruptedError as error:
-        result = error.result
-        if error.cause == PROCESS_RESTART_REASON:
+    elif run.status == RunStatus.INTERRUPTED:
+        if isinstance(run.error, RunInterruptedError) and run.error.cause == PROCESS_RESTART_REASON:
             outcome = "stopped before it was complete because vBot restarted"
         else:
             outcome = "was interrupted"
-    except Exception as error:
-        outcome, fallback = "failed", FORWARDED_FAILURE_TEXT_TEMPLATE.format(error=error)
+    elif run.status == RunStatus.FAILED:
+        outcome = "failed"
+        if run.error is not None:
+            fallback = FORWARDED_FAILURE_TEXT_TEMPLATE.format(error=run.error)
 
     session = await runtime.chat_sessions.get_async(_run_address(run))
     expected = generation_id or run.expected_session_generation_id
@@ -753,10 +771,12 @@ async def _turn_outcome(
     if not progression and getattr(result, "role", None) == "compaction_checkpoint":
         return None
     ended_silent = bool(progression) and _is_silent_answer(progression[-1])
-    if run.status == RunStatus.CANCELLED and (
-        ended_silent or (progression and _is_complete_answer(progression[-1]))
+    # A successor admitted by Auto-Resume owns the unfinished follow-up.
+    # A stop during Compaction after a final answer also leaves it complete.
+    if answers_only or (
+        run.status == RunStatus.CANCELLED
+        and (ended_silent or (progression and _is_complete_answer(progression[-1])))
     ):
-        # Stop during Compaction after the final answer does not make it partial.
         outcome = "completed"
     # Each entry keeps the destination at its own commit. A later Run or a later
     # steering message cannot redirect earlier answers. The footer snapshots the
@@ -788,7 +808,9 @@ async def _turn_outcome(
     ):
         answers.append(latest)
     # The silent answer reports nothing: the Parent is not woken for it.
-    if not answers and (final_target != "parent" or (outcome == "completed" and ended_silent)):
+    if not answers and (
+        answers_only or final_target != "parent" or (outcome == "completed" and ended_silent)
+    ):
         return None
     sections = [
         FORWARDED_ANSWER_TEMPLATE.format(

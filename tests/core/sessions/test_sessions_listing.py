@@ -11,6 +11,7 @@ import pytest
 
 import core.sessions._store_codec as session_store_module
 from core.chat import ChatMessage
+from core.chat.messages import MessageSender
 from core.prompts.pinned_context import PINNED_MEMORY_FILES_SLOT, PINNED_SKILL_CATALOG_SLOT
 from core.runs import Run, RunKind
 from core.sessions import (
@@ -95,7 +96,10 @@ async def test_reflection_runs_restore_only_own_review_summaries(
     )
     # A classified fork with only inherited summaries must not fabricate a result.
     assert source.reflection_runs() == []
-    review = await run(fork, "review", RunKind.MEMORY_REFLECTION, status)
+    reviews = [await run(fork, "review", RunKind.MEMORY_REFLECTION, status)]
+    if status == "interrupted":
+        # Both attempts can own learning changes and need a row for undo.
+        reviews.append(await run(fork, "retry", RunKind.MEMORY_REFLECTION, "completed"))
     # Later user work inside the review Session must not replace its review result.
     await run(fork, "later-user", RunKind.USER, "completed")
     other = manager.create("coder", session_id="other", project_id=project_id)
@@ -120,11 +124,12 @@ async def test_reflection_runs_restore_only_own_review_summaries(
             "session_id": fork.id,
             "agent_id": "coder",
             "project_id": project_id,
-            "run_id": "review",
-            "status": status,
+            "run_id": review.id,
+            "status": status if review.id == "review" else "completed",
             "started_at": canonical_timestamp(review.created_at),
             "run_kind": "memory_reflection",
         }
+        for review in sorted(reviews, key=lambda run: (run.created_at, run.id))
     ]
     assert other_scope.reflection_runs() == []
     await manager.archive(fork.address)
@@ -163,6 +168,7 @@ def test_session_list_page_is_bounded_filtered_and_keeps_required_session(manage
     assert first.next_cursor is not None
     assert first.sessions[0]["id"] == "normal-04"
     assert first.sessions[-1]["id"] == hidden.session_id
+    assert first.sessions[-1]["selection_only"] is True
     assert all(PINNED_SKILL_CATALOG_SLOT not in summary for summary in first.sessions)
     assert all(
         set(summary)
@@ -183,6 +189,8 @@ def test_session_list_page_is_bounded_filtered_and_keeps_required_session(manage
             "notification_run_status",
             "notification_run_at",
             "local_unread_count",
+            "is_personal_chat",
+            "selection_only",
             "has_chat_results",
             "has_schedule_runs",
             "latest_completion_run_id",
@@ -418,6 +426,7 @@ def test_completion_activity_reads_completed_sessions_for_many_scopes(manager) -
     for rows in activity.values():
         for row in rows:
             assert row.pop("notification_policy") == "all"
+            assert row.pop("is_personal_chat") is True
             assert row.pop("has_chat_results") is True
             assert row.pop("has_schedule_runs") is False
             assert isinstance(row.pop("notification_generation_id"), str)
@@ -516,7 +525,7 @@ def test_session_list_cursor_is_stable_when_a_newer_session_is_inserted(manager)
     assert [summary["id"] for summary in second.sessions] == ["existing-1", "existing-0"]
 
 
-def test_newest_session_counts_every_run_kind_but_no_extension_session(manager) -> None:
+def test_newest_session_selects_only_personal_chats(manager) -> None:
     assert manager.newest_session_id("coder") is None
     for index, session_id in enumerate(("older", "reflection")):
         address = _address("coder", session_id)
@@ -531,8 +540,66 @@ def test_newest_session_counts_every_run_kind_but_no_extension_session(manager) 
     )
 
     # The Extension-owned Session is the newest row, yet only listable ones count.
-    assert manager.newest_session_id("coder") == "reflection"
+    assert manager.newest_session_id("coder") == "older"
     assert manager.newest_session_id("other") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [RunKind.CRON, RunKind.SUBAGENT, RunKind.REFLECTION])
+async def test_background_sessions_join_personal_chats_only_after_own_input(manager, kind):
+    personal = SessionListFilters(False, False, False, False, False)
+    parent = manager.create("coder")
+    parent.start_run("prior").append(ChatMessage.user("inherited"))
+    if kind == RunKind.REFLECTION:
+        session = await manager.fork(parent.address, run_kind=kind)
+    elif kind == RunKind.SUBAGENT:
+        session = manager.create(
+            "coder",
+            run_kind=kind,
+            metadata={
+                SUBAGENT_SESSION_META_KEY: True,
+                SUBAGENT_PARENT_META_KEY: {
+                    "id": "sa_worker",
+                    "agent_id": "coder",
+                    "session_id": parent.id,
+                },
+            },
+        )
+    else:
+        session = manager.create("coder", run_kind=kind)
+
+    assert manager.summary(session.address, filters=personal) is None
+    run = await admit_run(manager, session.address, kind)
+    writer = session.for_run(run.id)
+    if kind == RunKind.REFLECTION:
+        writer.append(ChatMessage.note("review"))
+    else:
+        writer.append(ChatMessage.user("automated task"))
+    if kind == RunKind.SUBAGENT:
+        writer.append_many([ChatMessage.user("parent steer")], subagent_reply_target="parent")
+        # Older delegations also have follow-ups with no recorded recipient.
+        writer.append(ChatMessage.user("another instruction"))
+    writer.append(ChatMessage.user("peer", sender=MessageSender("peer", "Other", kind="session")))
+    settle_run(manager, session.address, "retry", run_kind="system")
+    assert manager.summary(session.address)["is_personal_chat"] is False
+    assert manager.summary(session.address, filters=personal) is None
+
+    if kind == RunKind.CRON:
+        # Imported Runs can carry the generic User kind even when the
+        # Session records only Automation work.
+        with sqlite3.connect(manager._store.path) as connection:
+            connection.execute("UPDATE runs SET run_kind = 'user' WHERE run_id = ?", (run.id,))
+        assert manager.summary(session.address, filters=personal) is None
+
+    session.start_run("manual").append_many(
+        [ChatMessage.user("my message")],
+        subagent_reply_target="user" if kind == RunKind.SUBAGENT else None,
+    )
+    row = manager.summary(session.address, filters=personal)
+    assert row["is_personal_chat"] is True
+    assert kind.value in row["run_kinds"]
+    if kind == RunKind.SUBAGENT:
+        assert manager.subagent_children(parent.address) == [session.address]
 
 
 def test_session_list_filters_execution_categories_in_sql(manager) -> None:
@@ -567,8 +634,9 @@ def test_session_list_filters_execution_categories_in_sql(manager) -> None:
             created_at=f"2026-08-01T00:{index:02d}:00+00:00",
         )
         _classify(manager, address, metadata)
-    # A background Run the user is told about lists its Session with the conversations.
+    # Notification eligibility and a system continuation do not create a personal chat.
     settle_run(manager, _address("coder", "reported-cron"), "run-reported", run_kind="cron")
+    settle_run(manager, _address("coder", "reported-cron"), "follow-up", run_kind="system")
     # A Librarian pass of an earlier vBot ran in a Session of the Agent it curated.
     manager.create("coder", "librarian", run_kind=RunKind.LIBRARIAN)
     # Now it runs in a Session of the Librarian, labelled, titled and bound to the
@@ -590,12 +658,11 @@ def test_session_list_filters_execution_categories_in_sql(manager) -> None:
         }
 
     hidden = SessionListFilters(False, False, False, False)
-    assert listed(hidden) == {"ordinary", "channel-cron", "reported-cron", "unknown-kind"}
+    assert listed(hidden) == {"ordinary", "channel-cron", "unknown-kind"}
     assert listed(SessionListFilters(True, False, False, False)) == {
         "ordinary",
         "subagent",
         "channel-cron",
-        "reported-cron",
         "unknown-kind",
     }
     assert listed(SessionListFilters(False, True, False, False)) == {
@@ -603,7 +670,6 @@ def test_session_list_filters_execution_categories_in_sql(manager) -> None:
         "memory",
         "reflection",
         "channel-cron",
-        "reported-cron",
         "unknown-kind",
     }
     assert listed(SessionListFilters(False, False, True, False)) == {
@@ -611,7 +677,6 @@ def test_session_list_filters_execution_categories_in_sql(manager) -> None:
         "skill",
         "reflection",
         "channel-cron",
-        "reported-cron",
         "unknown-kind",
     }
     assert listed(SessionListFilters(False, True, False, True)) == {
@@ -620,8 +685,8 @@ def test_session_list_filters_execution_categories_in_sql(manager) -> None:
         "reflection",
         "cron",
         "mixed",
-        "channel-cron",
         "reported-cron",
+        "channel-cron",
         "unknown-kind",
     }
     # Sessions with a Librarian or Live Run are never listed in another Agent's

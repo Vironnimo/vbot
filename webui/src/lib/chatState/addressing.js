@@ -46,8 +46,8 @@ export function resolveAgentAddressing(agentId, projectId, isProjectAgent) {
 // only an Identity Agent has a server-side current pointer. So the accessor
 // chooses the session itself — the most recently active user-facing one from
 // `session.list`, by `last_active_at` (falling back to `created_at`, then list
-// order). Sub-agent Sessions are execution artifacts rather than an Agent-bar
-// landing target. Returns the session id string, or '' when there are no
+// order). The server classifies personal chats, including a Sub-Agent the
+// user continued directly. Returns the session id string, or '' when there are no
 // user-facing sessions (the caller then shows an unsaved draft, whose first
 // send creates the Session).
 export function pickProjectAgentSessionId(sessions) {
