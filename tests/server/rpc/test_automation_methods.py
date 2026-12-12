@@ -923,13 +923,18 @@ async def test_schedule_policy_filters_attention_but_keeps_unread_and_bounded_ac
     )
     await rpc_result(state, "automation.runs", id=job.id)
     notifications.schedule_runs.assert_called_once_with(job.id, before=None, limit=5)
+    state.runtime.cron_service.acknowledge_alert.return_value = _cron_job()
     assert await rpc_result(
         state, "automation.mark_read", id=job.id, through=42, alert_at=job.unread_alert.at
-    ) == {"marked_read": 3}
+    ) == {"marked_read": 3, "unread_alert_at": None}
     notifications.mark_schedule_read.assert_called_once_with(job.id, 42)
     state.runtime.cron_service.acknowledge_alert.assert_awaited_once_with(
         job.id, actor="internal_rpc", expected_at=job.unread_alert.at
     )
+    state.runtime.cron_service.acknowledge_alert.return_value = job
+    assert await rpc_result(
+        state, "automation.mark_read", id=job.id, alert_at="2026-10-24T08:59:00Z"
+    ) == {"marked_read": 0, "unread_alert_at": job.unread_alert.at}
 
 
 @pytest.mark.asyncio

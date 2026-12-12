@@ -748,6 +748,8 @@ def test_run_history_keeps_the_page_scope_and_acknowledges_only_seen_notificatio
     ]
     if job:
         rpc.reply("automation.mark_read", {"marked_read": 1})
+        rpc.reply("automation.mark_read", {"marked_read": 0, "unread_alert_at": "newer-time"})
+        rpc.reply("automation.mark_read", {"marked_read": 0, "unread_alert_at": None})
         assert (
             run_cli("automation", "mark-read", job, "--through", "8", "--alert-at", "timestamp")[0]
             == 0
@@ -757,6 +759,10 @@ def test_run_history_keeps_the_page_scope_and_acknowledges_only_seen_notificatio
             "through": 8,
             "alert_at": "timestamp",
         }
+        code, out, _ = run_cli("automation", "mark-read", job, "--alert-at", "old-time")
+        assert code == 0 and "newer-time" in out and "old-time" not in out
+        code, out, _ = run_cli("automation", "mark-read", job, "--alert-at", "newer-time", "--json")
+        assert code == 0 and json.loads(out)["result"]["unread_alert_at"] is None
 
 
 def test_reminder_conversion_and_event_discovery_use_the_series_id(

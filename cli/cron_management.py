@@ -556,9 +556,18 @@ def cron_mark_read(
             instance,
         )
     message = f"Automation {inline_text(job_id)}: marked {count} Run notifications as read."
+    data: dict[str, Any] = {"id": job_id, "marked_read": count}
     if alert_at is not None:
-        message += f" The alert from {inline_text(alert_at)} is no longer unread."
-    return CommandResult(True, message, instance, data={"id": job_id, "marked_read": count})
+        remaining = payload.data.get("unread_alert_at")
+        if "unread_alert_at" in payload.data and remaining is None:
+            data["unread_alert_at"] = None
+            message += " No alert remains unread."
+        elif isinstance(remaining, str) and remaining:
+            data["unread_alert_at"] = remaining
+            message += f" The alert from {inline_text(remaining)} remains unread."
+        else:
+            message += " The server did not confirm the alert state. Check automation show."
+    return CommandResult(True, message, instance, data=data)
 
 
 def cron_convert_to_reminder(instance: ServerInstance, job_id: str) -> CommandResult:
