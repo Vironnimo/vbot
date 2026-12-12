@@ -20,6 +20,7 @@
   } from '$lib/dateTimeFields.js';
   import { computePanelPosition, portal } from '$lib/dropdownPanel.js';
   import { t } from '$lib/i18n.js';
+  import { isImeComposing } from '$lib/keyboard.js';
   import Button from './Button.svelte';
   import TextField from './TextField.svelte';
 
@@ -149,7 +150,8 @@
   }
 
   function handleKeydown(event) {
-    if (event.isComposing || event.ctrlKey || event.metaKey) {
+    if (isImeComposing(event)) return;
+    if (event.ctrlKey || event.metaKey) {
       callerKeydown?.(event);
       return;
     }
