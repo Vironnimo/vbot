@@ -612,12 +612,16 @@ async def test_owed_reply_reads_renamed_history_in_its_existing_channel_engine(
     config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runtime = _started(config)
-    await _seed(runtime)
+    await _seed(runtime, channel_enabled=True)
     await _seed_owed_replies(runtime)
     service = runtime.channel_service
     state = service._state
-    channel_id = "tg-previous"
-    await state.run_async(state.release_reply, channel_id, "historical", "2099-01-01T00:00:00Z")
+    # Exercise a deliverable main-Agent reply. The disabled, reassigned
+    # Telegram Channel must retire its historical reply before reading history.
+    channel_id = "tg-coder"
+    for stale in ("stale-source", "stale-destination"):
+        await state.run_async(state.settle_reply, channel_id, stale)
+    await state.run_async(state.release_reply, channel_id, "owned", "2099-01-01T00:00:00Z")
     retry_waiting, allow_retry, retry_due = asyncio.Event(), asyncio.Event(), asyncio.Event()
     sessions_moved, allow_retarget = asyncio.Event(), asyncio.Event()
     read_route = state.owed_run_reply_route
@@ -659,7 +663,7 @@ async def test_owed_reply_reads_renamed_history_in_its_existing_channel_engine(
         allow_retarget.set()
         await rename
         await settle_replies(engine)
-        assert route_reads == [(channel_id, "historical")]
+        assert route_reads == [(channel_id, "owned")]
         assert transport.sent == [("12345", "Complete answer")]
         assert transport.sent_thread_ids == ["topic"]
     finally:
