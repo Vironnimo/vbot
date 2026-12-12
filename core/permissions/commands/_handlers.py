@@ -35,6 +35,55 @@ if TYPE_CHECKING:
 type Handler = Callable[[Analysis, Context, RawCommand, str, Sequence[Word], bool], None]
 
 
+def _handle_certutil(
+    analysis: Analysis,
+    context: Context,
+    raw: RawCommand,
+    name: str,
+    arguments: Sequence[Word],
+    fed: bool,
+) -> None:
+    """The conversion verbs take an input, an output, then an optional numeric format."""
+    operands: list[Word] = []
+    conversion = ""
+    words = iter(arguments)
+    for word in words:
+        text = (analysis.literal_of(context, raw, word) or "").lower()
+        switch = text[1:] if text.startswith(("-", "/")) else ""
+        if switch in ("pin", "sid"):
+            next(words, None)
+        elif switch in ("decode", "encode", "decodehex", "encodehex"):
+            conversion = switch
+        elif not conversion or switch in (
+            "f",
+            "unicode",
+            "gmt",
+            "seconds",
+            "v",
+            "privatekey",
+            "nocr",
+            "nocrlf",
+            "unicodetext",
+        ):
+            continue
+        elif text.startswith("-"):
+            analysis.unresolve(
+                "path_write", word.source, "the certutil options do not identify one output file"
+            )
+        else:
+            operands.append(word)
+    if not conversion:
+        analysis.apply_spec(context, raw, name, PROGRAMS[name], arguments, fed=fed)
+        return
+    if len(operands) > 2 and not (len(operands) == 3 and conversion.endswith("hex")):
+        analysis.unresolve(
+            "path_write", raw.source, "the certutil options do not identify one output file"
+        )
+        return
+    for index, word in enumerate(operands[:2]):
+        analysis.access(context, raw, "write" if index else "read", word, glob=False, tier="a")
+
+
 def _handle_find(
     analysis: Analysis,
     context: Context,
@@ -1452,6 +1501,7 @@ HANDLERS: Mapping[str, Handler] = {
     "icacls": _handle_acl,
     "attrib": _handle_acl,
     "find": _handle_find,
+    "certutil": _handle_certutil,
     "tar": _handle_tar,
     "bsdtar": _handle_tar,
     "dd": _handle_dd,

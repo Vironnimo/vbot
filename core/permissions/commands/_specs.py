@@ -156,7 +156,8 @@ class ProgramSpec:
     value's access or None. Options of ``subtree_flags`` (or ``subtree``)
     make every access reach what lies below its path, as does an
     ``option=value`` entry there for that option's value, also when the value
-    is computed (``grep -d recurse``); options of ``write_flags`` make operands
+    is computed (``grep -d recurse``). ``subtree_values``, when set, limits this
+    reach for options to the named ones. Options of ``write_flags`` make operands
     writes (``sed -i``). ``default`` is the access on the working directory
     without any operand; ``subtree_default`` that access when the command
     reaches below its paths (``grep -r`` searches the working directory, plain
@@ -174,6 +175,7 @@ class ProgramSpec:
     skip_cancel: frozenset[str] = frozenset()
     values: Mapping[str, AccessKind | None] = field(default_factory=dict)
     subtree_flags: frozenset[str] = frozenset()
+    subtree_values: frozenset[str] | None = None
     subtree: bool = False
     default: AccessKind | None = None
     subtree_default: AccessKind | None = None
@@ -295,8 +297,10 @@ PROGRAMS: Mapping[str, ProgramSpec] = {
             "-t": None,
             "-S": None,
             "-T": "write",
+            "--temporary-directory": "write",
             "--key": None,
         },
+        subtree_values=frozenset({"-T", "--temporary-directory"}),
         filter=True,
     ),
     "cat": ProgramSpec(operands="read"),
@@ -345,7 +349,11 @@ PROGRAMS: Mapping[str, ProgramSpec] = {
     ),
     "dir": ProgramSpec(operands="read", default="read", listing=True),
     "tree": ProgramSpec(
-        operands="read", default="read", subtree=True, values={"-L": None, "-I": None, "-P": None}
+        operands="read",
+        default="read",
+        subtree=True,
+        subtree_values=frozenset(),
+        values={"-L": None, "-I": None, "-P": None, "-o": "write"},
     ),
     "du": ProgramSpec(
         operands="read", default="read", subtree=True, values={"-d": None, "--max-depth": None}

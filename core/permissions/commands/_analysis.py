@@ -849,7 +849,8 @@ class Analysis:
             operand_kind = "write"
         for option, value, kind in values:
             if kind is not None:
-                self.access(context, raw, kind, value, glob=True, tier="a", subtree=subtree)
+                below = subtree if spec.subtree_values is None else option in spec.subtree_values
+                self.access(context, raw, kind, value, glob=True, tier="a", subtree=below)
             if option in spec.skip_cancel:
                 spec = replace(spec, skip=0)
         if flags & spec.skip_cancel:

@@ -395,6 +395,11 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             hosts=("h.example",),
         ),
         case(
+            "sort --temporary-directory=../tmp input; tree -o ../out src",
+            id="temporary sort files and tree output are writes",
+            paths=("read w/p/input", "write w/tmp/**", "read w/p/src/**", "write w/out"),
+        ),
+        case(
             "wget -O ../a https://ok.example; wget -r -qO../b=1 https://ok.example; "
             "wget -O- https://ok.example",
             id="wget output files are not URLs and stdout is not a file",
@@ -613,6 +618,12 @@ async def test_bash_plan(line: str, expected: Expected) -> None:
             'cmd /c "rd /s /q build"',
             id="nested cmd unwraps",
             paths=("write w/p/build/**",),
+        ),
+        case(
+            "certutil -v -decode -f -sid 22 -gmt in.b64 ../out.bin & "
+            "certutil -encodehex in.bin ../out.hex 4",
+            id="certutil conversion writes the output and ignores a trailing encoding type",
+            paths=("read w/p/in.b64", "write w/out.bin", "read w/p/in.bin", "write w/out.hex"),
         ),
         case(
             "cd /d D:\\x && del y",
