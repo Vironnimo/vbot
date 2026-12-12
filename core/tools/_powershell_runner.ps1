@@ -28,7 +28,7 @@ param($__vbotRequestInput, [int]$__vbotNotRun)
 #
 # Prepare also finds the command's assignments to read-only or constant variables
 # (VBotUnwritableVariables, compiled with the host), such as `$home = ...`,
-# `foreach ($home in ...)` or `param($home)`.
+# `foreach ($home in ...)`, `param($home)` or `Set-Variable HOME ...`.
 # Each fails only where it runs, and the command goes on with the variable's old
 # value and could act on the user's profile. Every such target becomes a parse
 # error at the variable with PowerShell's own message, so nothing runs. Whether a
@@ -100,7 +100,7 @@ param($__vbotRequestInput, [int]$__vbotNotRun)
             $text, [ref]$null, [ref]$syntaxErrors)
         [System.Management.Automation.Language.ParseError[]]$state.Refused = if ($syntaxErrors) { $syntaxErrors } else {
             [System.Management.Automation.Language.ParseError[]]@(
-                try { [VBotUnwritableVariables]::Find($ast, $state.Variables) } catch {}
+                try { [VBotUnwritableVariables]::Find($ast, $state.Runspace.SessionStateProxy) } catch {}
                 try { [VBotUnassignedVariables]::Find($ast, $state.Variables) } catch {})
         }
         $usesInput = $ast.Find({

@@ -584,6 +584,28 @@ _PRINTED_ERROR_TEXT = "; ".join(
             ("ParserError", "Cannot overwrite variable PID because it is read-only or constant."),
         ),
         (
+            "'silenced-sentinel'\nSet-Variable -Value 'elsewhere' -Name 'global:home' "
+            "-Force:$false -WhatIf:$false\n'finished'",
+            1,
+            ("ParserError", "HOME"),
+        ),
+        (
+            "'silenced-sentinel'\nNew-Variable HOME 'elsewhere' -Force:($false)\n'finished'",
+            1,
+            ("ParserError", "HOME"),
+        ),
+        (
+            "'silenced-sentinel'\n$also = 'other'; sv -n:$also,PID 42 -Force\n'finished'",
+            1,
+            ("ParserError", "PID"),
+        ),
+        (
+            "'silenced-sentinel'\nSet-Variable -Name H?ME -Value harmless -Include home\n"
+            "'finished'",
+            1,
+            ("ParserError", "HOME"),
+        ),
+        (
             "function f { $Error = 'local'; $Error }\n$env:HOME = 'env'; $null = 1; $args = 2\n"
             "$sb = { param($x = $home) $x }\n\"$(f)-$env:HOME-$(& $sb 'arg')\"",
             0,
@@ -614,7 +636,16 @@ _PRINTED_ERROR_TEXT = "; ".join(
             0,
             ("123114561" + "7xx",),
         ),
-        ('Set-Variable later 8; "dynamic-$later-$never"', 0, ("dynamic-8-",)),
+        (
+            "Set-Variable later 8; $name = 'label'; New-Variable $name HOME\n"
+            "function f { Set-Variable Error 'local'; $Error }\n"
+            "Set-Variable HOME ignored -WhatIf; sv H?ME ignored -Exclude HOME\n"
+            "New-Variable 'H?ME' literal\n"
+            "Set-Variable HOME changed -Force\n"
+            '"dynamic-$later-$never-$label-$(f)-$HOME-${H?ME}"',
+            0,
+            ("dynamic-8--HOME-local-changed-literal",),
+        ),
         # An unknown pipeline command exits instead of waiting for input.
         (
             "Get-ChildItem . | vbot_missing_pipeline_command",
@@ -753,6 +784,10 @@ _PRINTED_ERROR_TEXT = "; ".join(
         "parse-error",
         "read-only-assignment",
         "read-only-loop-variable-in-uncalled-code",
+        "read-only-set-variable",
+        "read-only-new-variable",
+        "read-only-constant-despite-force",
+        "read-only-wildcard-target",
         "writable-assignments",
         "unassigned-variable",
         "assigned-variables",

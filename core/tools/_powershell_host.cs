@@ -232,10 +232,136 @@ public sealed class VBotPowerShellHost : PSHost, IHostSupportsInteractiveSession
     }
     public void PopRunspace() { ((IHostSupportsInteractiveSession)inner).PopRunspace(); }
 }
-public static class VBotUnwritableVariables {
-    public static ParseError[] Find(ScriptBlockAst root, PSVariableIntrinsics variables) {
-        var errors = new List<ParseError>();
-        foreach (var found in root.FindAll(ast => ast is VariableExpressionAst, true)) {
+public sealed class VBotUnwritableVariables {
+    static readonly HashSet<string> Setters = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "Set-Variable", "sv", "set", @"Microsoft.PowerShell.Utility\Set-Variable"
+    };
+    static readonly HashSet<string> Creators = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "New-Variable", "nv", @"Microsoft.PowerShell.Utility\New-Variable"
+    };
+
+    readonly ScriptBlockAst root;
+    readonly SessionStateProxy state;
+    string[] protectedNames;
+    readonly List<ParseError> errors = new List<ParseError>();
+    readonly HashSet<Ast> setOverrides = new HashSet<Ast>();
+    readonly HashSet<Ast> newOverrides = new HashSet<Ast>();
+
+    VBotUnwritableVariables(ScriptBlockAst root, SessionStateProxy state) {
+        this.root = root;
+        this.state = state;
+    }
+
+    void Check(Ast target, string name, bool outerScope, bool force) {
+        var variable = state.PSVariable.Get(name);
+        var fixedValue = force ? ScopedItemOptions.Constant :
+            ScopedItemOptions.ReadOnly | ScopedItemOptions.Constant;
+        if (variable == null || (variable.Options & fixedValue) == 0) return;
+        var everywhere = (variable.Options & ScopedItemOptions.AllScope) != 0;
+        if (!everywhere && !outerScope) {
+            Ast scope = target.Parent;
+            while (scope != null && !(scope is ScriptBlockAst) &&
+                !(scope is FunctionDefinitionAst)) {
+                scope = scope.Parent;
+            }
+            if (scope != root) return;
+        }
+        var message = "Cannot overwrite variable " + variable.Name +
+            " because it is read-only or constant.";
+        errors.Add(new ParseError(target.Extent, "VariableNotWritable", message));
+    }
+
+    static IEnumerable<string> Names(CommandElementAst argument) {
+        var value = argument.SafeGetValue();
+        if (value is string) return new[] { (string)value };
+        return (value as object[] ?? new object[0]).OfType<string>();
+    }
+
+    static bool Matches(CommandElementAst filter, string name) {
+        return Names(filter).Any(pattern =>
+            new WildcardPattern(pattern, WildcardOptions.IgnoreCase).IsMatch(name));
+    }
+
+    IEnumerable<string> Targets(string name, bool create) {
+        if (create || !WildcardPattern.ContainsWildcardCharacters(name)) return new[] { name };
+        // Only Set-Variable expands wildcards. Read names from the fresh command
+        // runspace once, without passing any submitted text to the provider.
+        if (protectedNames == null) {
+            protectedNames = state.InvokeProvider.ChildItem.Get("Variable:", false)
+                .Select(item => item.BaseObject).OfType<PSVariable>()
+                .Where(v => (v.Options & (ScopedItemOptions.ReadOnly | ScopedItemOptions.Constant)) != 0)
+                .Select(v => v.Name).ToArray();
+        }
+        var pattern = new WildcardPattern(name, WildcardOptions.IgnoreCase);
+        return protectedNames.Where(pattern.IsMatch);
+    }
+
+    static bool Enabled(Dictionary<string, ParameterBindingResult> parameters, string name) {
+        ParameterBindingResult binding;
+        if (!parameters.TryGetValue(name, out binding)) return false;
+        // A bare switch is on. The binder drops :$false but retains :($false).
+        return binding.Value == null || LanguagePrimitives.IsTrue(binding.Value.SafeGetValue());
+    }
+
+    void CheckCommand(CommandAst command) {
+        var called = command.GetCommandName();
+        var create = Creators.Contains(called);
+        if (!create && !Setters.Contains(called)) return;
+        // A preceding function declaration can shadow a cmdlet, including via its aliases.
+        if (called.IndexOf('\\') < 0) {
+            var overrides = create ? newOverrides : setOverrides;
+            for (Ast frame = command.Parent; frame != null; frame = frame.Parent)
+                if (overrides.Contains(frame)) return;
+        }
+        // Let PowerShell bind positional, named and abbreviated arguments. Never
+        // run code to determine a target, or interpret the value as its name.
+        var binding = StaticParameterBinder.BindCommand(command, true);
+        var parameters = binding.BoundParameters;
+        if (binding.BindingExceptions.Count != 0 || !parameters.ContainsKey("Name") ||
+            Enabled(parameters, "WhatIf")) return;
+        var pipeline = command.Parent as PipelineAst;
+        // Set-Variable without a value can just inspect an existing variable.
+        if (!create && !parameters.ContainsKey("Value") && !parameters.ContainsKey("Option") &&
+            (pipeline == null || pipeline.PipelineElements[0] == command)) return;
+        var scope = parameters.ContainsKey("Scope") ? parameters["Scope"].ConstantValue as string : null;
+        var outer = string.Equals(scope, "Global", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(scope, "Script", StringComparison.OrdinalIgnoreCase);
+        var force = Enabled(parameters, "Force");
+        var target = parameters["Name"].Value;
+        // A computed sibling does not hide a literal in -Name $other,HOME.
+        var array = target as ArrayLiteralAst;
+        var names = array == null ? Names(target) :
+            array.Elements.OfType<StringConstantExpressionAst>().Select(element => element.Value);
+        foreach (var name in names.SelectMany(value => Targets(value, create))) {
+            if (string.IsNullOrEmpty(name)) continue;
+            if (parameters.ContainsKey("Include") && !Matches(parameters["Include"].Value, name)) continue;
+            if (parameters.ContainsKey("Exclude") && Matches(parameters["Exclude"].Value, name)) continue;
+            var path = new VariablePath(name);
+            if (path.IsVariable) Check(target, name, outer || path.IsGlobal || path.IsScript, force);
+        }
+    }
+
+    public static ParseError[] Find(ScriptBlockAst root, SessionStateProxy state) {
+        return new VBotUnwritableVariables(root, state).Find();
+    }
+
+    ParseError[] Find() {
+        foreach (var found in root.FindAll(ast => ast is VariableExpressionAst ||
+            ast is CommandAst || ast is FunctionDefinitionAst, true)) {
+            var function = found as FunctionDefinitionAst;
+            if (function != null) {
+                if (function.Name.Equals("Set-Variable", StringComparison.OrdinalIgnoreCase))
+                    setOverrides.Add(function.Parent);
+                if (function.Name.Equals("New-Variable", StringComparison.OrdinalIgnoreCase))
+                    newOverrides.Add(function.Parent);
+                continue;
+            }
+            if (found is CommandAst) {
+                try { CheckCommand((CommandAst)found); }
+                catch (InvalidOperationException) { } // SafeGetValue refused a computed expression.
+                catch (WildcardPatternException) { } // PowerShell diagnoses a malformed filter.
+                continue;
+            }
             var node = (VariableExpressionAst)found;
             var path = node.VariablePath;
             if (!path.IsVariable) continue;
@@ -256,21 +382,7 @@ public static class VBotUnwritableVariables {
             else if (parent is ParameterAst) written = ((ParameterAst)parent).Name == node;
             if (!written) continue;
             var name = path.UserPath.Substring(path.UserPath.LastIndexOf(':') + 1);
-            var variable = variables.Get(name);
-            var fixedValue = ScopedItemOptions.ReadOnly | ScopedItemOptions.Constant;
-            if (variable == null || (variable.Options & fixedValue) == 0) continue;
-            var everywhere = (variable.Options & ScopedItemOptions.AllScope) != 0;
-            if (!everywhere && !path.IsGlobal && !path.IsScript) {
-                Ast scope = node.Parent;
-                while (scope != null && !(scope is ScriptBlockAst) &&
-                    !(scope is FunctionDefinitionAst)) {
-                    scope = scope.Parent;
-                }
-                if (scope != root) continue;
-            }
-            var message = "Cannot overwrite variable " + variable.Name +
-                " because it is read-only or constant.";
-            errors.Add(new ParseError(node.Extent, "VariableNotWritable", message));
+            Check(node, name, path.IsGlobal || path.IsScript, false);
         }
         return errors.ToArray();
     }

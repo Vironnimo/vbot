@@ -229,13 +229,14 @@ than waiting for an answer.
   Plain pwsh writes that error only where the statement runs and goes on with
   the old value. A variable without AllScope (`$Error`, `$PSStyle`) counts only
   in the command's own scope or with `global:`/`script:`, since a function
-  assigns a local one. Not refused: `$env:HOME`, `$null`, `$input`, `$args`,
-  `$PSItem`, member and index targets, `[ref]` arguments, and `Set-Variable`
-  or `New-Variable`, which PowerShell refuses at run time as before. A check
-  that fails itself refuses nothing. Probes on pwsh 7.6 (2026-10-29): 23 refused
-  and 15 accepted forms, as plain pwsh decides them; in claimed warm shells the
-  check added about 2-3 ms per command, where the same walk as PowerShell script
-  added 13 ms to a one-line command and 41 ms to a 150-line script.
+  assigns a local one. PowerShell's static parameter binder identifies literal
+  targets of `Set-Variable` and `New-Variable` (including `sv`, `set`, `nv`).
+  Only `Set-Variable` expands wildcards against the runspace's variable names
+  before applying `-Include` and `-Exclude`.
+  `-Force` permits replacing a read-only variable but cannot replace a constant.
+  `-WhatIf`, filtered-out names, computed names, and a binding failure leave
+  the call to PowerShell. Other exemptions include `$env:HOME`, `$null`,
+  `$input`, `$args`, `$PSItem`, member and index targets and `[ref]` arguments.
 - **Guards (user decision 2026-11-16):** `_powershell_host.cs` holds the host,
   `VBotUnassignedVariables` and the guarded subclasses of PowerShell's own
   `Remove-Item`, `Move-Item`, `Set-Location`, `Push-Location` and `Get-ChildItem`.
