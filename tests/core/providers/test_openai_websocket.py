@@ -1301,6 +1301,38 @@ async def test_a_later_run_continues_the_session_socket_with_only_new_input(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["screenshot", "output"])
+async def test_overlapping_requests_continue_the_socket_with_the_matching_screenshot_history(
+    changed: str,
+) -> None:
+    """The socket returned last has the same settings but a different input or output."""
+    other = FakeCodexWebSocket(
+        [_tool_call_turn("resp_other") if changed == "screenshot" else _final_turn("resp_other")]
+    )
+    matching = FakeCodexWebSocket([_tool_call_turn("resp_chat"), _final_turn("resp_next")])
+    connector = FakeCodexWebSocketConnector([other, matching])
+    adapter = codex_adapter(responses_websocket_connect=connector)
+    history = _screenshot_history()
+    stream = adapter.stream(
+        _screenshot_history(screenshot="b3RoZXI=") if changed == "screenshot" else history,
+        model_id=MODEL_ID,
+        conversation_id=CONVERSATION_ID,
+        tools=CODEX_TOOLS,
+    )
+    try:
+        await anext(stream)
+        turn = await _send(adapter, history, tools=CODEX_TOOLS)
+        async for _ in stream:
+            pass
+        await _send(adapter, _messages_with_tool_result(turn, history), tools=CODEX_TOOLS)
+        assert len(other.sent_payloads) == 1
+        assert matching.sent_payloads[1]["previous_response_id"] == "resp_chat"
+        assert matching.sent_payloads[1]["input"] == [_TOOL_OUTPUT]
+    finally:
+        await adapter.aclose()
+
+
+@pytest.mark.asyncio
 async def test_auxiliary_developer_prompt_preserves_the_chat_socket() -> None:
     chat = FakeCodexWebSocket([_tool_call_turn("resp_chat"), _final_turn("resp_next")])
     auxiliary = FakeCodexWebSocket([_final_turn("resp_aux")])

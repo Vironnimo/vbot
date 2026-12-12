@@ -255,21 +255,21 @@ def _feed_json(
 class _ResponsesContinuation:
     """What the next request on a socket may chain to with ``previous_response_id``.
 
-    It keeps the previous request's digests, never its items: ``fields`` and
-    ``input_items`` come from that request's :class:`ResponsesRequestDigest`.
-    ``response_items`` are the Provider's own final output items, few and
-    small, which the next request must replay unchanged.
+    ``items`` holds the digests of the previous input followed by the Provider's
+    own final output. This lets the pool compare branches without retaining or
+    re-reading the images, Assistant messages or Tool Calls.
     """
 
     fields: bytes
-    input_items: tuple[bytes, ...]
+    items: tuple[bytes, ...]
     response_id: str
-    # Original final Provider output, never normalized or rendered for replay.
-    response_items: list[dict[str, Any]]
 
-    def saved_items(self) -> int:
-        """How many input items a continuation of this one need not resend."""
-        return len(self.input_items) + len(self.response_items)
+    def matches(self, digest: ResponsesRequestDigest) -> bool:
+        return (
+            self.fields == digest.fields
+            and digest.items is not None
+            and digest.items[: len(self.items)] == self.items
+        )
 
 
 @dataclass(eq=False)
@@ -298,8 +298,12 @@ class _PooledSocket:
     def is_open(self) -> bool:
         return getattr(self.websocket, "state", State.OPEN) is State.OPEN
 
-    def saved_items(self) -> int:
-        return self.continuation.saved_items() if self.continuation is not None else 0
+    def saved_items(self, digest: ResponsesRequestDigest | None = None) -> int:
+        """Length of the reusable prefix, optionally for a specific request."""
+        continuation = self.continuation
+        if continuation is None or (digest is not None and not continuation.matches(digest)):
+            return 0
+        return len(continuation.items)
 
 
 class ResponsesTransports:
@@ -477,9 +481,9 @@ class ResponsesTransports:
     ) -> _PooledSocket | None:
         """Check out an idle socket for the request ``digest`` describes, or ``None``.
 
-        Only a socket on the same route and handshake qualifies: preferably one
-        whose continuation has the request's instructions, Tools and other
-        request fields, otherwise one without a continuation. A socket with
+        Only a socket on the same route and handshake qualifies. Prefer the
+        longest exact continuation, then a socket with the same shared request
+        fields, otherwise one without a continuation. A socket with
         another request kind's continuation stays for that kind. A closed,
         idle-expired or too old socket, or one on this route whose handshake
         changed (refreshed credentials), closes.
@@ -496,13 +500,14 @@ class ResponsesTransports:
                 self._retire(pooled)
             elif same_route:
                 usable.append(pooled)
-        chosen = next(
+        chosen = max(
             (
                 pooled
                 for pooled in reversed(usable)
                 if pooled.continuation is not None and pooled.continuation.fields == digest.fields
             ),
-            None,
+            key=lambda pooled: pooled.saved_items(digest),
+            default=None,
         ) or next((pooled for pooled in reversed(usable) if pooled.continuation is None), None)
         if chosen is None:
             return None
@@ -884,21 +889,12 @@ def _continued_request(
     Its fields and leading input items must match the previous request's
     digests, and the items after them the previous response's output.
     """
-    if continuation is None or digest.items is None or digest.fields != continuation.fields:
-        return payload
-    previous = len(continuation.input_items)
-    baseline = previous + len(continuation.response_items)
-    current_input = payload["input"]
-    if (
-        len(digest.items) < baseline
-        or digest.items[:previous] != continuation.input_items
-        or current_input[previous:baseline] != continuation.response_items
-    ):
+    if continuation is None or not continuation.matches(digest):
         return payload
     return {
         **payload,
         "previous_response_id": continuation.response_id,
-        "input": current_input[baseline:],
+        "input": payload["input"][len(continuation.items) :],
     }
 
 
@@ -932,9 +928,8 @@ def _completed_continuation(
         return None
     return _ResponsesContinuation(
         fields=digest.fields,
-        input_items=digest.items,
+        items=digest.items + tuple(_json_digest(item, None) for item in response_items),
         response_id=response_id,
-        response_items=copy.deepcopy(response_items),
     )
 
 
