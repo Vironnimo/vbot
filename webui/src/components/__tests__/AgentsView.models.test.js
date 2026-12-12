@@ -189,14 +189,30 @@ describe('AgentsView models', () => {
   });
 
   it('lists canonical model ids without a suffix when each Provider has one usable connection', async () => {
+    const go = {
+      id: 'opencode-go/minimax-m3',
+      provider_id: 'opencode-go',
+      capabilities: { tools: true },
+      context_window: 128000,
+      available_accounts: { 'api-key': ['default'] },
+    };
     rpcMock.mockImplementation(
       createAgentsRpcMock({
+        models: [openaiModel(), anthropicModel(), go],
         agents: [
           { ...baseAgent(), fallback_models: [`${ANTHROPIC_MODEL}::api-key`] },
         ],
         connections: [
           usableConnection('anthropic:api-key', 'anthropic', 'API Key'),
           usableConnection('openai:api-key', 'openai', 'API Key'),
+          {
+            ...usableConnection(
+              'opencode-go:api-key',
+              go.provider_id,
+              'API Key',
+            ),
+            accounts: [{ id: 'default', usable: true }],
+          },
         ],
       }),
     );
@@ -220,6 +236,9 @@ describe('AgentsView models', () => {
     );
 
     for (const labels of [modelOptionLabels, fallbackOptionLabels]) {
+      expect(labels.filter((label) => label.startsWith(go.id))).toEqual([
+        go.id,
+      ]);
       expect(labels).toContain('openai/gpt-5.2');
       expect(labels).toContain(ANTHROPIC_MODEL);
       expect(labels).not.toContain('openai/gpt-5.2 (API Key)');

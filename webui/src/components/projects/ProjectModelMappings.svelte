@@ -2,7 +2,10 @@
   // Maps the Model names repository Agent files ask for to configured vBot
   // Models; an unmapped name uses the Project default.
   import { t } from '$lib/i18n.js';
-  import { buildModelSelectOptions } from '$lib/modelSelection.js';
+  import {
+    buildModelSelectOptions,
+    selectModelValue,
+  } from '$lib/modelSelection.js';
   import { defaultOptionLabel } from '$lib/defaultChoice.js';
   import Button from '../ui/Button.svelte';
   import TextField from '../ui/TextField.svelte';
@@ -59,7 +62,7 @@
           </div>
           <div class="s-row-control projects-model-mappings__control">
             <SearchableDropdown
-              {value}
+              value={selectModelValue(value, modelOptions)}
               options={modelOptions}
               ariaLabel={name}
               onValueChange={(next) => mapModel(name, next)}
@@ -81,7 +84,7 @@
         </div>
         <div class="s-row-control projects-model-mappings__control">
           <SearchableDropdown
-            value={target}
+            value={selectModelValue(target, modelOptions)}
             options={modelOptions.filter((option) => option.value)}
             ariaLabel={t('projects.sources.modelTarget')}
             onValueChange={(value) => (target = value)}

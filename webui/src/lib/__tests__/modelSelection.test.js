@@ -235,53 +235,60 @@ describe('buildModelSelectOptions', () => {
     expect(valuesAndLabels(options)).toEqual(expected());
   });
 
-  it('offers only the Accounts that can run a workspace Model and keeps an unavailable pin visible', () => {
-    const model = {
-      ...catalogModel('opencode-zen/test', 'opencode-zen'),
-      available_accounts: { 'api-key': ['work'] },
-    };
-    const options = buildModelSelectOptions({
-      models: [model],
-      selectedModelValue: 'opencode-zen/test::api-key:default',
-      connections: [
-        usableConnection('opencode-zen:api-key', 'opencode-zen', 'API Key', [
-          account('default'),
-          account('work'),
-        ]),
-        usableConnection('opencode-zen:account', 'opencode-zen', 'Login', [
-          account('default'),
-        ]),
-      ],
+  it('offers distinct workspace Account choices and preserves saved pins', () => {
+    const id = 'opencode-zen/test';
+    const route = `${id}::api-key`;
+    const workPin = `${route}:work`;
+    const defaultPin = `${route}:default`;
+    const optionsFor = (accounts, selectedModelValue = '') =>
+      buildModelSelectOptions({
+        models: [
+          {
+            ...catalogModel(id, 'opencode-zen'),
+            available_accounts: { 'api-key': accounts },
+          },
+        ],
+        selectedModelValue,
+        connections: [
+          usableConnection('opencode-zen:api-key', 'opencode-zen', 'API Key', [
+            account('default'),
+            account('work'),
+          ]),
+          usableConnection('opencode-zen:account', 'opencode-zen', 'Login', [
+            account('default'),
+          ]),
+        ],
+      });
+
+    const shared = optionsFor(['work']);
+    expect(valuesAndLabels(shared)).toEqual([[route, id]]);
+    expect(selectModelValue(workPin, shared)).toBe(route);
+    expect(selectModelValue(defaultPin, shared)).toBe(defaultPin);
+
+    const unavailable = optionsFor(['work'], defaultPin);
+    expect(unavailable[1]).toMatchObject({
+      value: defaultPin,
+      isUnavailable: true,
     });
-    expect(
-      options
-        .filter((option) => !option.isUnavailable && option.value)
-        .map((option) => option.value),
-    ).toEqual([
-      'opencode-zen/test::api-key',
-      'opencode-zen/test::api-key:work',
+    expect(unavailable.slice(2).map((option) => option.value)).toEqual([route]);
+
+    for (const [accountId, pin] of [
+      ['default', defaultPin],
+      ['work', workPin],
+    ]) {
+      const saved = optionsFor([accountId], pin);
+      expect(valuesAndLabels(saved)).toEqual([[pin, id]]);
+      expect(saved[1].isUnavailable).toBe(false);
+      expect(selectModelValue(pin, saved)).toBe(pin);
+    }
+
+    const permitted = optionsFor(['default', 'work'], defaultPin);
+    expect(valuesAndLabels(permitted)).toEqual([
+      [route, id],
+      [defaultPin, `${id} (${defaultAccount()})`],
+      [workPin, `${id} (work)`],
     ]);
-    expect(
-      options.find((option) => option.value.endsWith(':default')).isUnavailable,
-    ).toBe(true);
-    model.available_accounts['api-key'] = ['default', 'work'];
-    const permitted = buildModelSelectOptions({
-      models: [model],
-      selectedModelValue: 'opencode-zen/test::api-key:default',
-      connections: [
-        usableConnection('opencode-zen:api-key', 'opencode-zen', 'API Key', [
-          account('default'),
-          account('work'),
-        ]),
-      ],
-    });
-    expect(
-      permitted.find((option) => option.value.endsWith(':default'))
-        .isUnavailable,
-    ).toBe(false);
-    expect(
-      selectModelValue('opencode-zen/test::api-key:default', permitted),
-    ).toBe('opencode-zen/test::api-key:default');
+    expect(selectModelValue(defaultPin, permitted)).toBe(defaultPin);
   });
 
   it('offers a connection-restricted model only on its allowed usable connections', () => {

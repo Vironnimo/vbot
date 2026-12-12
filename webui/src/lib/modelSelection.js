@@ -291,7 +291,12 @@ export function buildModelSelectOptions({
     const showConnectionLabel =
       providerConnections.length > 1 || selectedModelOption?.value === model.id;
     return providerConnections.flatMap((connection) =>
-      connectionModelOptions(model, connection, showConnectionLabel),
+      connectionModelOptions(
+        model,
+        connection,
+        showConnectionLabel,
+        selectedValue,
+      ),
     );
   });
 
@@ -342,15 +347,22 @@ export function selectModelValue(modelValue, options) {
     selection.connectionLocalId,
   );
 
-  if (options.some((option) => option.value === exactValue)) {
-    return exactValue;
+  // Fallback rows and Project mappings share a catalog built without a selection.
+  const match = options.find(
+    (option) =>
+      option.value === exactValue || option.soleAccountValue === exactValue,
+  );
+  if (match) {
+    return match.value;
   }
 
   const canonicalValue = canonicalModelSelectionValue(exactValue);
 
   if (
     canonicalValue !== exactValue &&
-    options.some((option) => option.value === canonicalValue)
+    options.some(
+      (option) => option.value === canonicalValue && !option.soleAccountValue,
+    )
   ) {
     return canonicalValue;
   }
@@ -475,69 +487,46 @@ export function modelShortName(modelValue) {
   return segments.at(-1) ?? '';
 }
 
-function connectionModelOptions(model, connection, showConnectionLabel) {
+function connectionModelOptions(
+  model,
+  connection,
+  showConnectionLabel,
+  selectedValue,
+) {
   const localId = connectionLocalIdFromConnectionId(connection.id);
   const usableAccounts = usableConnectionAccounts(connection, model);
-  const modelFields = modelOptionFields(model);
+  const automatic = {
+    value: modelSelectionValue(model.id, localId),
+    label: modelOptionLabel(model, connection, showConnectionLabel),
+    labelLead: modelIdLead(model.id),
+    isUnavailable: false,
+    ...modelOptionFields(model),
+  };
 
-  if (model.available_accounts) {
-    const automatic = {
-      value: modelSelectionValue(model.id, localId),
-      label: modelOptionLabel(model, connection, showConnectionLabel),
-      labelLead: modelIdLead(model.id),
-      isUnavailable: false,
-      ...modelFields,
-    };
-    return [
-      automatic,
-      ...usableAccounts.map((account) => ({
-        ...automatic,
-        value: modelSelectionValue(model.id, `${localId}:${account.id}`),
-        label: accountModelOptionLabel(
-          model,
-          connection,
-          account.id,
-          showConnectionLabel,
-        ),
-      })),
-    ];
+  if (model.available_accounts && usableAccounts.length === 1) {
+    // Keep an existing pin exact, but leave new selections on automatic routing.
+    const pin = `${automatic.value}:${usableAccounts[0].id}`;
+    automatic.soleAccountValue = pin;
+    if (selectedValue === pin) automatic.value = pin;
   }
-
   if (usableAccounts.length <= 1) {
-    return [
-      {
-        value: modelSelectionValue(model.id, localId),
-        label: modelOptionLabel(model, connection, showConnectionLabel),
-        labelLead: modelIdLead(model.id),
-        isUnavailable: false,
-        ...modelFields,
-      },
-    ];
+    return [automatic];
   }
 
-  return usableAccounts.map((account) => ({
-    value: modelSelectionValue(
-      model.id,
-      accountConnectionSuffix(localId, account.id),
-    ),
+  const pins = usableAccounts.map((account) => ({
+    ...automatic,
+    value:
+      !model.available_accounts && account.id === DEFAULT_ACCOUNT_ID
+        ? automatic.value
+        : `${automatic.value}:${account.id}`,
     label: accountModelOptionLabel(
       model,
       connection,
       account.id,
       showConnectionLabel,
     ),
-    labelLead: modelIdLead(model.id),
-    isUnavailable: false,
-    ...modelFields,
   }));
-}
-
-function accountConnectionSuffix(localId, accountId) {
-  if (accountId === DEFAULT_ACCOUNT_ID) {
-    return localId;
-  }
-
-  return `${localId}:${accountId}`;
+  return model.available_accounts ? [automatic, ...pins] : pins;
 }
 
 function usableConnectionAccounts(connection, model) {
