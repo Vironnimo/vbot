@@ -741,6 +741,37 @@ async def test_new_subagent_captures_the_running_parent_or_its_other_agent(
     assert await harness.resolver.session_overrides_async(child) == stored
 
 
+@pytest.mark.parametrize("manual", [True, False])
+async def test_only_a_turn_with_an_answer_wakes_the_parent_after_compaction(
+    harness: SubAgentHarness, manual: bool
+) -> None:
+    data = await harness.spawn("review")
+    await harness.settle()
+    child = harness.subagent_session(data["id"])
+
+    async def compact(run: Run) -> ChatMessage:
+        session = (await harness.sessions.get_async(child)).for_run(run.id)
+        checkpoint = ChatMessage.compaction_checkpoint(
+            summary="Review complete.",
+            projection=[ChatMessage.user("review")],
+            compacted_token_count=1,
+        )
+        await session.append_many_async([checkpoint])
+        if manual:
+            return checkpoint
+        return ChatMessage.assistant(model="fixture", content="Returned answer.")
+
+    run = await harness.manager.start(child, compact)
+    await run.wait()
+    await harness.settle()
+    forwarded = [n for n in harness.triggers.to(harness.parent) if n.origin_run_id == run.id]
+    if manual:
+        assert not forwarded
+    else:
+        [notice] = forwarded
+        assert "Returned answer." in notice.body
+
+
 @pytest.mark.parametrize("failed_read", [None, "first-link", "last-link", "answer"])
 @pytest.mark.parametrize("continuation_kind", [RunKind.SYSTEM, RunKind.SESSION_MESSAGE])
 async def test_every_answer_reaches_the_parent_with_what_is_still_running(
