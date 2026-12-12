@@ -47,6 +47,7 @@ from tests.core.archive.archive_test_support import (
 )
 from tests.core.archive.archive_test_support import world as world
 from tests.core.secrets.secrets_test_support import open_store
+from tests.core.sessions.history_fixtures import settle_run
 
 
 def _fail(*_args: Any, **_kwargs: Any) -> Any:
@@ -867,6 +868,7 @@ async def test_failed_current_repair_keeps_committed_archive_pending_until_recov
     else:
         world.projects.create("original", "Original", tmp_path / "repo")
         removed = (await world.sessions.fork(source, run_kind=RunKind.MEMORY_REFLECTION)).address
+        settle_run(world.sessions, removed, "manual", user_input="My follow-up")
         world.agents.update(owner.id, current_session_id=removed.session_id)
         await world.sessions.move(source, SessionAddress("original", "worker", source.session_id))
 
@@ -909,6 +911,7 @@ async def test_pending_current_repair_finishes_before_entry_is_removed(
         entry_id = (await world.service.archive_session(source)).entry_id
     else:
         removed = (await world.sessions.fork(source, run_kind=RunKind.MEMORY_REFLECTION)).address
+        settle_run(world.sessions, removed, "manual", user_input="My follow-up")
         if kind == "agent":
             world.agents.create("original")
             world.agents.update(owner.id, tools={"subagent": {"allowed_agents": ["original"]}})
