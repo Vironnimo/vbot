@@ -375,38 +375,40 @@ def test_programmatic_calls_keep_parent_grouping_and_identity_after_reload(
 
 
 def test_a_proxied_call_shows_one_row_for_its_target_or_the_proxy_when_refused() -> None:
+    outer = [
+        {"id": "reached", "name": "call_tool", "arguments": {"name": "code_mode"}},
+        {"id": "sibling", "name": "bash", "arguments": {"command": "pwd"}},
+        {"id": "refused", "name": "call_tool", "arguments": {"name": "read"}},
+    ]
+    program = {
+        "id": "program",
+        "name": "code_mode",
+        "arguments": {"code": "tools.cron(action='list')"},
+    }
+    cron = {"id": "nested", "name": "cron", "arguments": {"action": "list"}}
     timeline = RunTimeline("run")
-    for call_id in ("reached", "refused"):
+    for call in outer:
         timeline.apply(
             {
                 "type": "tool_call_started",
-                "payload": {
-                    "assistant_message_id": "assistant",
-                    "tool_call": {
-                        "id": call_id,
-                        "name": "call_tool",
-                        "arguments": {"name": "read"},
-                    },
-                },
+                "payload": {"assistant_message_id": "assistant", "tool_call": call},
             }
         )
-    timeline.apply(
-        {
-            "type": "tool_call_started",
-            "payload": {
-                "programmatic": True,
-                "parent_tool_call_id": "reached",
-                "tool_call": {"id": "pcall", "name": "read", "arguments": {"path": "a"}},
-            },
-        }
-    )
-    children = [
-        item for item in run_block(timeline.snapshot())["items"] if item["type"] == "tool_call"
-    ]
-    assert [(item["name"], item.get("proxied", False)) for item in children] == [
-        ("read", True),
-        ("call_tool", False),
-    ]
+    records = [message("assistant", "assistant", tool_calls=outer)]
+    for parent, target in (("reached", program), ("program", cron)):
+        link = {"programmatic": True, "parent_tool_call_id": parent}
+        timeline.apply({"type": "tool_call_started", "payload": {**link, "tool_call": target}})
+        records.append(message(f"child-of-{parent}", "assistant", tool_calls=[target], **link))
+
+    for projection in (timeline.snapshot(), history_timeline(records)):
+        children = run_block(projection)["items"]
+        assert [(item["name"], item.get("proxied", False)) for item in children] == [
+            ("code_mode", True),
+            ("cron", False),
+            ("bash", False),
+            ("call_tool", False),
+        ]
+        assert children[1]["parentToolCallId"] == children[0]["toolCallId"]
 
 
 def test_cancelled_history_keeps_programmatic_calls_without_parent_declaration() -> None:

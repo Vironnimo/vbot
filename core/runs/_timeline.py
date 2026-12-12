@@ -166,23 +166,26 @@ class RunTimeline:
             return list(children)
         by_parent: dict[str, list[JsonObject]] = {}
         present = {child["id"] for child in children}
-        linked = set()
+        pending: list[JsonObject] = []
         for child in children:
             parent = self._programmatic_parents.get(child["id"])
             if parent is not None and parent in present:
                 by_parent.setdefault(parent, []).append(child)
-                linked.add(child["id"])
+            else:
+                pending.append(child)
+
+        # Visit each call's children before its next sibling. Only the direct
+        # target replaces a proxy, even when that target makes calls of its own.
+        pending.reverse()
         ordered: list[JsonObject] = []
-        for child in children:
-            if child["id"] in linked:
-                continue
+        while pending:
+            child = pending.pop()
             calls = by_parent.get(child["id"], ())
             if calls and child.get("name") == _PROXY_TOOL:
-                # The proxy only carries its target: that row stands for the whole call.
-                ordered.extend({**call, "proxied": True} for call in calls)
+                pending.extend({**call, "proxied": True} for call in reversed(calls))
             else:
                 ordered.append(child)
-                ordered.extend(calls)
+                pending.extend(reversed(calls))
         return ordered
 
     def _join_parts(self, child: JsonObject) -> None:
@@ -732,7 +735,8 @@ class RunTimeline:
             if parent_call_id:
                 child["parentToolCallId"] = parent_call_id
                 self._link_programmatic(child, str(parent_call_id))
-        elif call_id and not child.get("programmatic"):
+        # A programmatic call (e.g. code_mode through call_tool) can itself be a parent.
+        if call_id:
             self._parent_tools[str(call_id)] = child
             for child_id in self._pending_programmatic.pop(str(call_id), ()):
                 self._programmatic_parents[child_id] = child["id"]
