@@ -129,7 +129,9 @@ class _FakeTemporaryAgents:
         start = max(0, end - query.get("limit", 50))
         return SimpleNamespace(
             page=SimpleNamespace(
-                messages=messages[start:end], before_cursor=str(start) if start else None
+                messages=messages[start:end],
+                before_cursor=str(start) if start else None,
+                record_run_ids=tuple(message.run_id for message in messages[start:end]),
             )
         )
 
@@ -275,9 +277,10 @@ async def test_schedule_admits_queued_runs_respecting_wip_limit(
         (["All checks passed."], 0, "All checks passed."),
         (["Staging is ready."], 12, "Staging is ready."),
         ([], 0, ""),
+        ([" "], 0, ""),
         (["Initial result", "[SILENT]"], 0, ""),
     ],
-    ids=["short-answer", "earlier-page", "missing-run-answer", "silent-ending"],
+    ids=["short-answer", "earlier-page", "missing-run-answer", "blank-answer", "silent-ending"],
 )
 async def test_normal_completion_without_tool_settles_done_with_summary(
     tmp_path: Path,
@@ -285,6 +288,7 @@ async def test_normal_completion_without_tool_settles_done_with_summary(
     answers: list[str],
     newer_messages: int,
     expected: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine, store, _, groups, service, factory, worker = await _setup(tmp_path, factory_store)
     job = await store.jobs.create_job(
@@ -295,19 +299,52 @@ async def test_normal_completion_without_tool_settles_done_with_summary(
     await engine.schedule()
 
     groups.snapshots[run["group_id"]] = [
-        _FakeMessage(role="assistant", content="Unrelated earlier result", run_id="previous"),
+        *[
+            _FakeMessage(role="assistant", content="Earlier result", run_id="previous")
+            for _ in range(24)
+        ],
         *[_FakeMessage(role="assistant", content=answer, run_id="run-1") for answer in answers],
         *[
             _FakeMessage(role="assistant", content="Later result", run_id="later")
             for _ in range(newer_messages)
         ],
     ]
-    await engine.run_finished(_request_context(run["group_id"], "run-1"), outcome="success")
+    inspect = groups.inspect
+    locks: list[bool] = []
 
+    async def read(group_id: str, participant: str, query: Json) -> SimpleNamespace:
+        locks.append(service.lock.locked())
+        return await inspect(group_id, participant, query)
+
+    monkeypatch.setattr(groups, "inspect", read)
+    await engine.run_finished(_request_context(run["group_id"], "run-1"), outcome="success")
+    assert locks and not any(locks)
+    if answers:
+        assert len(locks) == 1 + newer_messages // 12
     settled = await store.jobs.get_run(run["id"])
     assert settled["state"] == "done"
     assert settled["summary"] == expected
     assert service.schedule_requests >= 1
+
+
+async def test_cancellation_wins_during_job_summary_read(
+    tmp_path: Path, factory_store: FactoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, store, _, groups, service, factory, _ = await _setup(tmp_path, factory_store)
+    job = await store.jobs.create_job(factory["id"], name="Build", prompt="Build project")
+    run = await store.jobs.create_run(factory["id"], job["id"], origin="manual")
+    await engine.schedule()
+    inspect = groups.inspect
+
+    async def read(group_id: str, participant: str, query: Json) -> SimpleNamespace:
+        if not service.lock.locked():
+            await engine.cancel_run(run["id"])
+        return await inspect(group_id, participant, query)
+
+    monkeypatch.setattr(groups, "inspect", read)
+    groups.live_runs[run["group_id"]]["run-1"].record.terminal_status = "completed"
+    await engine.reconcile()
+    assert (await store.jobs.get_run(run["id"]))["state"] == "cancelled"
 
 
 async def test_completion_after_needs_attention_keeps_state_and_notifies(

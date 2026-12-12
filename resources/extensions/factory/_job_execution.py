@@ -464,15 +464,18 @@ class FactoryJobExecution:
                 or context.run_id != attempt["current_run_id"]
             ):
                 return
-            await self._settle_finished(run, attempt, outcome)
+            if await self._settle_without_summary(run, attempt, outcome):
+                return
+        await self._finish_with_summary(run, attempt["current_run_id"])
 
-    async def _settle_finished(self, run: Json, attempt: Json, outcome: str) -> None:
+    async def _settle_without_summary(self, run: Json, attempt: Json, outcome: str) -> bool:
+        """Under the state lock. Only an unreported success needs a history read."""
         run_id = attempt["current_run_id"]
         if self.groups.has_descendants(
             run["group_id"], run["participant_id"], run_id, attempt["group_epoch"]
         ):
             await self.jobs.attempts.defer(run, descendants=True)
-            return
+            return True
         if outcome == "cancelled":
             await self._finish(run, "cancelled")
         elif outcome not in {"success", "completed"}:
@@ -486,8 +489,24 @@ class FactoryJobExecution:
             report = json.loads(attempt["report_json"])
             await self._finish(run, **report)
         else:
-            summary = (await self._extract_answer(run, run_id=run_id))[:_SUMMARY_LIMIT]
-            await self._finish(run, "done", summary=summary)
+            return False
+        return True
+
+    async def _finish_with_summary(self, run: Json, run_id: str) -> None:
+        summary = (await self._extract_answer(run, run_id=run_id))[:_SUMMARY_LIMIT]
+        async with self.service.lock:
+            if self._quiescing or self.service._closing:
+                return
+            current = await self.jobs.get_run(run["id"])
+            if current["state"] != "running" or current["revision"] != run["revision"]:
+                return
+            # A descendant can transfer the attempt to a continuation without
+            # changing the Job Run revision while the history read is in flight.
+            attempt = await self.jobs.attempts.get(current)
+            if not attempt or attempt["current_run_id"] != run_id:
+                return
+            if not await self._settle_without_summary(current, attempt, "success"):
+                await self._finish(current, "done", summary=summary)
 
     async def _finish(self, run: Json, state: str, **fields: Any) -> Json:
         updated = await self.jobs.attempts.settle(run, state, **fields)
@@ -530,7 +549,9 @@ class FactoryJobExecution:
                         if is_silent_answer(msg.content):
                             return ""
                         return msg.content.strip()
-                if not snapshot.page.before_cursor:
+                # inspect expands the page to whole Runs. Once this Run is
+                # present, an older page cannot supply a missing answer.
+                if run_id in snapshot.page.record_run_ids or not snapshot.page.before_cursor:
                     return ""
                 query["before"] = snapshot.page.before_cursor
         except RunNotFoundError:
@@ -768,14 +789,19 @@ class FactoryJobExecution:
                     )
                     return
                 if status := inspection.record.terminal_status:
-                    await self._settle_finished(run, attempt, status)
+                    if await self._settle_without_summary(run, attempt, status):
+                        return
                 elif inspection.run is not None:
                     self._active_run_ids[group_id] = identifier
                     await self.jobs.attempts.defer(run, live=True)
+                    return
                 else:
                     await self._finish(run, "failed", reason="Interrupted by server restart.")
-                return
-        await self._launch(run, attempt)
+                    return
+        if identifier:
+            await self._finish_with_summary(run, identifier)
+        else:
+            await self._launch(run, attempt)
 
     async def publish_run(self, run: Json, *, notify_attention: bool = False) -> None:
         host = self.service.host
