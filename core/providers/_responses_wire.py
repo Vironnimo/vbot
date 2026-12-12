@@ -558,8 +558,8 @@ def _input_media_part(
         "type": "input_image",
         "image_url": image_data_url(media_type, base64_data),
     }
-    if policy is not None and policy.original_image_detail:
-        image["detail"] = "original"
+    if policy is not None and policy.image_detail is not None:
+        image["detail"] = policy.image_detail
     return image
 
 

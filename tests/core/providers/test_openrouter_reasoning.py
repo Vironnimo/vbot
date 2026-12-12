@@ -60,7 +60,7 @@ async def test_mandatory_reasoning_model_never_renders_off(
         assert intent.kind == "default"
     else:
         assert body["reasoning"] == {"effort": expected}
-        assert body["include_reasoning"] is True
+        assert "include_reasoning" not in body
         assert intent.kind == "effort"
         assert intent.effort_level == expected
 

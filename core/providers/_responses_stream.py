@@ -40,6 +40,7 @@ from core.providers.adapter import (
 from core.providers.errors import (
     NetworkError,
     ProviderError,
+    RejectionClassifier,
     classify_in_band_error_type,
     exhausted_quota_code,
     in_band_error_text,
@@ -72,6 +73,7 @@ class ResponsesStreamState:
     usage_extras: Callable[[Any], dict[str, Any]] | None = None
     on_metadata_headers: Callable[[Iterable[tuple[str, object]]], None] | None = None
     on_error_status: HttpErrorStatusHandler | None = None
+    classify_rejection: RejectionClassifier | None = None
     tool_call_ids_by_output_index: dict[int, str] = field(default_factory=dict)
     item_id_to_call_id: dict[str, str] = field(default_factory=dict)
     tool_call_order: list[str] = field(default_factory=list)
@@ -222,9 +224,10 @@ def normalize_responses_stream_event(
             state.on_metadata_headers(headers.items())
         return []
     if event_type in RESPONSES_ERROR_EVENTS:
-        raise _classify_responses_stream_error(
+        raise classify_responses_error(
             event_data,
             on_error_status=state.on_error_status,
+            classify_rejection=state.classify_rejection,
             lenient_unknown=state.lenient_unknown_errors,
             rejected_requests_fatal=state.rejected_requests_fatal,
             display_timezone=state.display_timezone,
@@ -757,10 +760,11 @@ def _responses_error_message(event_data: Mapping[str, Any]) -> str:
     return "Responses request failed"
 
 
-def _classify_responses_stream_error(
+def classify_responses_error(
     event_data: Mapping[str, Any],
     *,
     on_error_status: HttpErrorStatusHandler | None = None,
+    classify_rejection: RejectionClassifier | None = None,
     lenient_unknown: bool = False,
     rejected_requests_fatal: bool = False,
     display_timezone: tzinfo = UTC,
@@ -828,6 +832,7 @@ def _classify_responses_stream_error(
         numeric_code=numeric_code,
         availability=availability if isinstance(availability, Mapping) else None,
         lenient_unknown=lenient_unknown and not rejected_request,
+        classify_rejection=classify_rejection,
     )
     if classified.retryable and classified.retry_after is None:
         classified.retry_after = reported_wait

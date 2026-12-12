@@ -487,6 +487,7 @@ _VERIFIED_503_POLICY = TaskRequestRetryPolicy(
                 id=case,
             )
             for case, change in (
+                ("in-flight-budget-without-retry-after-is-not-retried", {}),
                 ("credits-402-is-not-retried", {"limit_source": "openrouter_credits"}),
                 ("over-budget-request-is-not-retried", {"reason": "weight_exceeds_budget"}),
             )

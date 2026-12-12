@@ -1,6 +1,6 @@
 """Models: Provider-specific catalog projections through ``refresh_models``.
 
-Each test drives one Provider's discovery hooks (supplementary and task
+Each test drives one Provider's discovery hooks (primary and task
 catalogs, per-model enrichment, Connection filters, models.dev enrichment)
 end to end: HTTP catalog -> raw dump and projection -> ``ModelRegistry``.
 """
@@ -898,20 +898,6 @@ async def test_failed_ollama_enrichment_keeps_the_conservative_catalog(
     assert (model.capabilities.tools, model.context_window) == (False, None)
 
 
-def _mock_openrouter_catalogs(
-    by_output_modality: dict[str | None, httpx.Response],
-) -> None:
-    """Answer the main catalog (``None``) and each supplementary ``output_modalities``
-    fetch; a supplementary modality without an entry returns an empty list."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        modality = request.url.params.get("output_modalities")
-        default = httpx.Response(200, json={"data": []})
-        return by_output_modality.get(modality, default)
-
-    respx.get(OPENROUTER_MODELS_URL).mock(side_effect=handler)
-
-
 def _catalog(*entries: dict[str, Any]) -> httpx.Response:
     return httpx.Response(200, json={"data": list(entries)})
 
@@ -928,26 +914,23 @@ def _audio_model(model_id: str, output: str) -> dict[str, Any]:
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_openrouter_merges_supplementary_and_task_catalogs(tmp_path: Path) -> None:
-    """Supplementary fetches add dedicated audio Models once; the image task
-    catalog enriches a chat-catalog Model and adds an image-API-only Model."""
+async def test_openrouter_merges_combined_and_task_catalogs(tmp_path: Path) -> None:
+    """Fetch text and media together, then enrich and extend the image catalog."""
 
     resources_dir = tmp_path / "resources"
     gpt_audio = raw_openrouter_model(
         model_id="openai/gpt-audio", name="GPT Audio", output_modalities=["text", "audio"]
     )
-    _mock_openrouter_catalogs(
-        {
-            None: _catalog(
-                raw_openrouter_model(model_id="openai/gpt-4o", name="GPT-4o"),
-                gpt_audio,
-                raw_openrouter_model(
-                    model_id="recraft/recraft-v3", name="Recraft V3", output_modalities=["image"]
-                ),
+    catalog = respx.get(OPENROUTER_MODELS_URL).mock(
+        return_value=_catalog(
+            raw_openrouter_model(model_id="openai/gpt-4o", name="GPT-4o"),
+            gpt_audio,
+            raw_openrouter_model(
+                model_id="recraft/recraft-v3", name="Recraft V3", output_modalities=["image"]
             ),
-            "transcription": _catalog(gpt_audio, _audio_model("openai/whisper-1", "transcription")),
-            "speech": _catalog(_audio_model("openai/gpt-4o-mini-tts", "speech")),
-        }
+            _audio_model("openai/whisper-1", "transcription"),
+            _audio_model("openai/gpt-4o-mini-tts", "speech"),
+        )
     )
     respx.get(OPENROUTER_IMAGE_MODELS_URL).mock(
         return_value=_catalog(
@@ -986,6 +969,7 @@ async def test_openrouter_merges_supplementary_and_task_catalogs(tmp_path: Path)
 
     result = await refresh_models(openrouter_config(), API_KEY, resources_dir)
 
+    assert catalog.call_count == 1
     written = read_models_file(resources_dir, "openrouter.json")["models"]
     assert result["model_count"] == 6
     assert set(written) == {
@@ -1017,8 +1001,7 @@ async def test_failed_optional_openrouter_catalogs_do_not_block_the_refresh(
     resources_dir = tmp_path / "resources"
     rejected = httpx.Response(400, text="Invalid request")
     main = _catalog(raw_openrouter_model(model_id="model-a", name="Model A"))
-    by_modality: dict[str | None, httpx.Response] = {"transcription": rejected, None: main}
-    _mock_openrouter_catalogs(by_modality)
+    respx.get(OPENROUTER_MODELS_URL).mock(return_value=main)
     respx.get(OPENROUTER_IMAGE_MODELS_URL).mock(return_value=rejected)
     respx.get(OPENROUTER_VIDEO_MODELS_URL).mock(return_value=_catalog())
 

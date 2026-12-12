@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 RESPONSES_DONE_MARKER = "[DONE]"
 
@@ -24,6 +24,8 @@ RESPONSES_INCOMPLETE_EVENTS = {"response.incomplete"}
 _REASONING_META_KEYS = ("reasoning_items", "response_output")
 
 RESPONSES_RESPONSE_OUTPUT_META_KEY = "response_output"
+
+type ResponsesImageDetail = Literal["auto", "original"]
 
 
 class ResponsesRequestPolicy(Protocol):
@@ -46,7 +48,7 @@ class ResponsesRequestPolicy(Protocol):
     def developer_prompt(self) -> bool: ...
 
     @property
-    def original_image_detail(self) -> bool: ...
+    def image_detail(self) -> ResponsesImageDetail | None: ...
 
     @property
     def audio_media_types(self) -> frozenset[str]: ...

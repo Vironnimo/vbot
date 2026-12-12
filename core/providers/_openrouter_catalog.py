@@ -9,12 +9,14 @@ from typing import Any
 
 from core.models.models import (
     MODEL_TASK_ORDER,
+    REASONING_CONTROL_LEVELS,
     Capabilities,
     Model,
     ReasoningCapabilities,
     derive_model_task_types,
 )
 from core.models.pricing import TokenPricing, nonnegative_amount
+from core.providers.reasoning import THINKING_EFFORT_ORDER
 
 # OpenRouter prices are USD per token; the Model DB stores USD per million.
 _TOKENS_PER_MILLION = Decimal(1_000_000)
@@ -293,21 +295,30 @@ def _task_catalog_pricing(
 def _openrouter_reasoning(
     supported_parameters: Sequence[str], reasoning: Any
 ) -> ReasoningCapabilities:
-    """Project a chat Model's reasoning facts.
-
-    ``supported`` follows the reasoning request parameters the Model accepts;
-    ``mandatory`` follows the reported ``reasoning.mandatory`` (the Model always
-    reasons and rejects a request that disables reasoning).
-    """
+    """Prefer the gateway's effort ladder when it names usable active levels."""
 
     supported = "reasoning" in supported_parameters or "include_reasoning" in supported_parameters
-    return ReasoningCapabilities(
-        supported=supported, mandatory=supported and _reasoning_is_mandatory(reasoning)
+    if not supported or not isinstance(reasoning, Mapping):
+        return ReasoningCapabilities(supported=supported)
+
+    mandatory = reasoning.get("mandatory") is True
+    # Explicit null admits every gateway effort. A missing key says nothing.
+    efforts = (
+        THINKING_EFFORT_ORDER
+        if "supported_efforts" in reasoning and reasoning["supported_efforts"] is None
+        else _read_optional_string_list(reasoning, "supported_efforts")
     )
-
-
-def _reasoning_is_mandatory(reasoning: Any) -> bool:
-    return isinstance(reasoning, Mapping) and reasoning.get("mandatory") is True
+    levels = tuple(
+        level
+        for level in THINKING_EFFORT_ORDER
+        if level in efforts and not (mandatory and level == "none")
+    )
+    if not levels or levels == ("none",):
+        # Leave the control open for models.dev or wire defaults.
+        return ReasoningCapabilities(supported=True, mandatory=mandatory)
+    return ReasoningCapabilities(
+        supported=True, mandatory=mandatory, control=REASONING_CONTROL_LEVELS, levels=levels
+    )
 
 
 def _openrouter_runtime_metadata(architecture: Mapping[str, Any]) -> Mapping[str, Any]:

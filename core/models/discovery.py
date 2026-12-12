@@ -288,10 +288,7 @@ async def fetch_model_catalog(
             else list(raw_models or [])
         )
 
-        # Some providers (e.g. OpenRouter) require supplementary API calls
-        # with different query parameters to discover dedicated task models
-        # (STT, TTS, image/audio/video generation) excluded from the default
-        # model listing.
+        # An extension Adapter may expose additional catalogs on the same endpoint.
         supplementary_params = _get_supplementary_params(adapter_class) if request else []
         if supplementary_params:
             seen_ids = {m.get("id") for m in raw_models if isinstance(m.get("id"), str)}

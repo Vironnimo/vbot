@@ -219,13 +219,12 @@ def _render_responses_reasoning(
 
 
 # -- openrouter_reasoning ---------------------------------------------------------
-# OpenRouter's ``reasoning`` object plus ``include_reasoning: true``. An effort
+# OpenRouter's ``reasoning`` object supersedes ``include_reasoning``. An effort
 # (and the level a budget snaps to) is ``reasoning: {effort}``: OpenRouter maps
 # an effort onto an upstream token budget itself, so no budget is sent. A plain
 # ``on``, and every active decision for an on/off Model, is ``reasoning:
 # {enabled: true}``. Off is ``{effort: "none"}`` when the decision carries the
-# ``none`` level and ``{enabled: false}`` otherwise; an off request never asks
-# for the reasoning text, so a caller's ``include_reasoning`` is removed.
+# ``none`` level and ``{enabled: false}`` otherwise.
 
 
 def _openrouter_reasoning(wire: ReasoningWire, intent: ReasoningIntent) -> dict[str, Any] | None:
@@ -250,13 +249,8 @@ def _render_openrouter_reasoning(
 ) -> None:
     del output_allowance
     reasoning = _openrouter_reasoning(wire, intent)
-    if reasoning is None:
-        return
-    payload["reasoning"] = reasoning
-    if intent.kind == REASONING_INTENT_OFF:
-        payload.pop("include_reasoning", None)
-    else:
-        payload["include_reasoning"] = True
+    if reasoning is not None:
+        payload["reasoning"] = reasoning
 
 
 def _describe_openrouter_reasoning(wire: ReasoningWire, intent: ReasoningIntent) -> ReasoningIntent:
@@ -638,7 +632,7 @@ _DIALECTS: dict[str, _Dialect] = {
     "openrouter_reasoning": _Dialect(
         _render_openrouter_reasoning,
         _describe_openrouter_reasoning,
-        ("reasoning", "include_reasoning"),
+        ("reasoning",),
         ReasoningCarriers(effort=("reasoning", "effort")),
     ),
     "nous_reasoning": _Dialect(

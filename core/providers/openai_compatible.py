@@ -8,7 +8,7 @@ provider-specific behavior can subclass this adapter."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import aclosing
 from contextvars import ContextVar
 from functools import partial
@@ -702,6 +702,9 @@ class OpenAICompatibleAdapter(ProviderAdapter):
 
         render_reasoning(wire, intent, payload)
 
+    def _check_buffered_response(self, response: Mapping[str, Any]) -> None:
+        """Allow gateways to reject an HTTP 200 envelope before accepting a wire shape."""
+
     def _classify_http_status(
         self,
         status_code: int,
@@ -805,7 +808,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                 headers.update(request_headers)
                 return headers
 
-            return await post_json_with_retry(
+            response = await post_json_with_retry(
                 self._client,
                 CHAT_COMPLETIONS_ENDPOINT,
                 request,
@@ -815,6 +818,8 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                 auth_recovery=auth_recovery,
                 wrap_transport_error=self._wrap_transport_error,
             )
+            self._check_buffered_response(response)
+            return response
 
         parsed = await execute_learning_from_rejections(
             _execute,
@@ -1014,7 +1019,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         raw_chunk: dict[str, Any],
         tool_call_slots: set[int],
         normalization_state: dict[str, Any] | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> Iterable[dict[str, Any]]:
         return _normalize_openai_stream_chunk(
             raw_chunk,
             tool_call_slots,

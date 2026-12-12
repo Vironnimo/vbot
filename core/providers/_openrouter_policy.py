@@ -6,6 +6,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from core.providers._chat_completions_wire import _openai_transport_failure
 from core.providers._messages_wire import has_explicit_cache_control, mark_recent_cache_turns
 from core.providers._openrouter_constants import (
     _REASONING_TRAILING_NEWLINES_STATE_KEY,
@@ -15,6 +16,18 @@ from core.providers._openrouter_constants import (
     OPENROUTER_MAX_HISTORY_CACHE_BREAKPOINTS,
     REASONING_NEWLINE_RUN_PATTERN,
 )
+from core.providers._responses_stream import classify_responses_error
+from core.providers.errors import (
+    NetworkError,
+    ProviderError,
+    ProviderPartialResponseError,
+    ProviderRateLimitError,
+    ProviderRequestTooLargeError,
+    ProviderUsageLimitError,
+    classify_in_band_provider_error,
+)
+from core.utils.http_status import parse_retry_after
+from core.utils.retry import MAX_RETRY_AFTER_SECONDS
 
 
 def _openrouter_provider_preferences(
@@ -44,26 +57,136 @@ def _openrouter_provider_preferences(
     return preferences
 
 
-def openrouter_in_flight_budget_exhausted(error: Mapping[str, Any]) -> bool:
-    """Whether a 402 error object is OpenRouter's in-flight budget, which a later attempt can pass.
+def openrouter_budget_error(
+    status: int, error: Any, detail: str, headers: Mapping[str, str]
+) -> ProviderError | None:
+    """Classify OpenRouter's pre-inference spending rejections on every endpoint.
 
-    OpenRouter holds each paid request's estimated cost against the balance and
-    rejects one that does not fit with 402 "before it reaches a provider", with
-    ``Retry-After``; ``weight_exceeds_budget`` never fits, and other
-    ``limit_source`` values (credits, key limit) need the user
-    (https://openrouter.ai/docs/api_reference/limits, read 2026-10-19).
+    Only the in-flight reservation can clear within a retry. Require a wait
+    the retry policy can honor (https://openrouter.ai/docs/api_reference/limits).
     """
-
-    metadata = error.get("metadata")
-    return (
-        isinstance(metadata, Mapping)
-        and metadata.get("limit_source") == "openrouter_in_flight_budget"
+    metadata = error.get("metadata") if isinstance(error, Mapping) else None
+    if not isinstance(metadata, Mapping):
+        return None
+    source = metadata.get("limit_source")
+    if status == 403 and source in (
+        "openrouter_guardrail_budget",
+        "openrouter_workspace_budget",
+        "openrouter_key_limit",
+    ):
+        # A paid-request budget can be raised by an admin. Keep the reported
+        # window in the detail without blocking the whole Account until reset.
+        limit = ProviderUsageLimitError(detail)
+        limit.status_code = status
+        return limit
+    if (
+        status == 402
+        and source == "openrouter_in_flight_budget"
         and metadata.get("reason") != "weight_exceeds_budget"
+        and (delay := parse_retry_after({"retry-after": headers.get("retry-after", "")}))
+        is not None
+        and 0 < delay <= MAX_RETRY_AFTER_SECONDS
+    ):
+        throttled = ProviderRateLimitError(
+            f"Rate limited by the in-flight spending budget: {detail}"
+        )
+        throttled.status_code = status
+        throttled.retry_after = delay
+        return throttled
+    return None
+
+
+def _openrouter_rejection(
+    classifier: str | None, code: int | None, detail: str
+) -> ProviderError | None:
+    """Reject deterministic errors even on a router with alternative upstreams."""
+    if code == 413 or classifier == "payload_too_large":
+        too_large = ProviderRequestTooLargeError(detail=detail)
+        too_large.status_code = 413
+        return too_large
+    if classifier in {"invalid_image", "image_not_found", "not_found", "precondition_failed"}:
+        rejected = ProviderError(detail, retryable=False)
+        rejected.status_code = code
+        return rejected
+    return None
+
+
+def _openrouter_error(payload: Mapping[str, Any]) -> ProviderError | NetworkError | None:
+    """Read Chat errors or a failed Responses object without persisting partial output."""
+    choices = payload.get("choices")
+    choice = (
+        choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
     )
+    error = payload.get("error")
+    if error is None:
+        error = choice.get("error")
+    if error is None and payload.get("status") != "failed":
+        if not choice.get("finish_reason"):
+            return None
+        # A nominal stop can conceal an upstream network failure. Check
+        # before accepting the response so its Usage survives the failure.
+        classified = _openai_transport_failure(
+            choice["finish_reason"], choice.get("native_finish_reason")
+        )
+        if classified is None:
+            return None
+    elif not isinstance(error, Mapping):
+        classified = ProviderError(str(error or "OpenRouter response failed"), retryable=False)
+    elif payload.get("error_type") or payload.get("status") == "failed":
+        # Responses collapses many failures to server_error. Use the same
+        # envelope precedence and error-only details as response.failed SSE.
+        classified = classify_responses_error(
+            {**payload, "error": error},
+            lenient_unknown=True,
+            classify_rejection=_openrouter_rejection,
+        )
+    else:
+        classified = classify_in_band_provider_error(
+            error, lenient_unknown=True, classify_rejection=_openrouter_rejection
+        )
+    message = choice.get("message")
+    if payload.get("output") or (
+        isinstance(message, Mapping)
+        and any(value for key, value in message.items() if key != "role")
+    ):
+        # A buffered response already contains partial output. Do not retry
+        # generation or expose an incomplete Tool Call as successful.
+        return ProviderPartialResponseError(str(classified))
+    return classified
+
+
+def _openrouter_accounting_chunk(
+    chunk: dict[str, Any], state: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Skip only a repeated, content-free finish on the final Chat usage frame."""
+    choices = chunk.get("choices")
+    if state is None or not isinstance(choices, list) or len(choices) != 1:
+        return chunk
+    choice = choices[0]
+    if not isinstance(choice, Mapping) or choice.get("finish_reason") is None:
+        return chunk
+    finish = (choice["finish_reason"], choice.get("native_finish_reason"))
+    previous = state.get("openrouter_last_finish")
+    delta = choice.get("delta")
+    if (
+        isinstance(chunk.get("usage"), Mapping)
+        and previous is not None
+        and previous[0] == finish[0]
+        and (finish[1] is None or finish[1] == previous[1])
+        and (
+            delta is None
+            or isinstance(delta, Mapping)
+            and not any(value for key, value in delta.items() if key != "role")
+        )
+    ):
+        # Replaying this choice would also duplicate typed reasoning metadata.
+        return {**chunk, "choices": []}
+    state["openrouter_last_finish"] = finish
+    return chunk
 
 
 def _openrouter_status_error_payload(detail: str) -> dict[str, Any] | None:
-    """Extract the structured ``error`` object from an HTTP error detail.
+    """Extract the structured error envelope from an HTTP error detail.
 
     The compatible base renders establishment failures as ``"<status> <body>"``
     and OpenRouter bodies are JSON with a documented ``error`` object. Returns
@@ -76,12 +199,12 @@ def _openrouter_status_error_payload(detail: str) -> dict[str, Any] | None:
         return None
     try:
         parsed = json.loads(detail[start:])
-    except json.JSONDecodeError:
+    except ValueError, RecursionError:
         return None
     if not isinstance(parsed, dict):
         return None
     error = parsed.get("error")
-    return error if isinstance(error, dict) else None
+    return parsed if isinstance(error, dict) else None
 
 
 def _openrouter_routing_options(

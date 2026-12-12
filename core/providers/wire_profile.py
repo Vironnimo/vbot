@@ -132,7 +132,7 @@ ReasoningDialect = Literal[
 - ``reasoning_effort``: top-level ``reasoning_effort: <level>``; off is the
   ``none`` level.
 - ``openrouter_reasoning``: ``reasoning: {effort}`` (``{enabled: true}`` for a
-  plain on and on/off Models) plus ``include_reasoning``; off is
+  plain on and on/off Models). Off is
   ``{effort: "none"}`` or ``{enabled: false}``. No token budget is sent.
 - ``nous_reasoning``: ``reasoning: {enabled: true, effort}``.
 - ``thinking_toggle``: ``thinking: {type: enabled|disabled[, keep]}``.

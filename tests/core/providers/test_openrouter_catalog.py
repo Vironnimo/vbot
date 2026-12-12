@@ -1,5 +1,4 @@
-"""OpenRouter catalogs: ``/models`` normalization, supplementary discovery, and the
-dedicated image and video task catalogs."""
+"""OpenRouter ``/models`` normalization and dedicated media task catalogs."""
 
 from __future__ import annotations
 
@@ -40,7 +39,7 @@ def raw_openrouter_model(
 
 def test_catalog_entry_maps_all_openrouter_fields() -> None:
     raw = raw_openrouter_model()
-    raw["reasoning"] = {"mandatory": True, "supported_efforts": ["low", "high"]}
+    raw["reasoning"] = {"mandatory": True, "supported_efforts": ["max", "xhigh", "high", "low"]}
     raw["endpoints"] = ["/api/v1/chat/completions", "/api/v1/batches"]
 
     model = OpenRouterAdapter.normalize_catalog_entry(raw, {"max_tokens": 8192})
@@ -52,7 +51,12 @@ def test_catalog_entry_maps_all_openrouter_fields() -> None:
             vision=True,
             tools=True,
             json_mode=True,
-            reasoning=ReasoningCapabilities(supported=True, mandatory=True),
+            reasoning=ReasoningCapabilities(
+                supported=True,
+                mandatory=True,
+                control="levels",
+                levels=("low", "high", "xhigh", "max"),
+            ),
             input_modalities=("text", "image"),
             output_modalities=("text",),
             supported_parameters=("reasoning", "response_format", "tools"),
@@ -62,9 +66,50 @@ def test_catalog_entry_maps_all_openrouter_fields() -> None:
         max_output_tokens=64000,
         metadata={"openrouter": {"modality": "text+image->text"}},
     )
-    raw["endpoints"] = ["/api/v1/batches"]
-    with pytest.raises(CatalogEntrySkipped, match="Batch API"):
-        OpenRouterAdapter.normalize_catalog_entry(raw)
+
+
+def test_catalog_excludes_private_presets_and_unsupported_routes() -> None:
+    for model_id in ("@preset/private", "openai/gpt-4@preset/private"):
+        with pytest.raises(CatalogEntrySkipped):
+            OpenRouterAdapter.normalize_catalog_entry({"id": model_id})
+
+    raw = raw_openrouter_model(output_modalities=["decisions"])
+    for endpoint in ("/api/v1/batches", "/api/alpha/extractions"):
+        raw["endpoints"] = [endpoint]
+        with pytest.raises(CatalogEntrySkipped):
+            OpenRouterAdapter.normalize_catalog_entry(raw)
+
+    raw["endpoints"] = ["/api/alpha/decisions", "/api/alpha/extractions"]
+    assert "decision" in OpenRouterAdapter.normalize_catalog_entry(raw).capabilities.task_types
+
+
+@pytest.mark.parametrize(
+    ("facts", "levels"),
+    [
+        ({"supported_efforts": ["high", "none", "high", "future"]}, ("none", "high")),
+        ({"supported_efforts": ["high", "none"], "mandatory": True}, ("high",)),
+        ({"supported_efforts": None}, ("none", "minimal", "low", "medium", "high", "xhigh", "max")),
+        (
+            {"supported_efforts": None, "mandatory": True},
+            ("minimal", "low", "medium", "high", "xhigh", "max"),
+        ),
+        ({"supported_efforts": ["none", "future"]}, ()),
+        ({"supported_efforts": "high", "mandatory": True}, ()),
+        ({"mandatory": True}, ()),
+    ],
+)
+def test_reasoning_ladder_requires_a_known_active_level(
+    facts: dict[str, Any], levels: tuple[str, ...]
+) -> None:
+    raw = raw_openrouter_model()
+    raw["reasoning"] = facts
+    reasoning = OpenRouterAdapter.normalize_catalog_entry(raw).capabilities.reasoning
+    assert reasoning == ReasoningCapabilities(
+        supported=True,
+        mandatory=facts.get("mandatory", False),
+        control="levels" if levels else None,
+        levels=levels,
+    )
 
 
 def test_unknown_limits_stay_unknown_instead_of_copying_defaults() -> None:
@@ -242,22 +287,6 @@ def test_supported_voices_are_read_defensively(supported_voices: Any, expected: 
     model = OpenRouterAdapter.normalize_catalog_entry(raw, {})
 
     assert model.capabilities.supported_voices == expected
-
-
-def test_supplementary_discovery_fetches_every_non_text_output_modality() -> None:
-    # The default /models response returns only text-output Models.
-    assert OpenRouterAdapter.supplementary_discovery_params() == [
-        {"output_modalities": modality}
-        for modality in (
-            "transcription",
-            "speech",
-            "image",
-            "audio",
-            "video",
-            "embeddings",
-            "decisions",
-        )
-    ]
 
 
 def _fake_fetch_json(responses: dict[str, Any]):

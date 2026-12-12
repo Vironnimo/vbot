@@ -9,7 +9,7 @@ utility can decide whether to re-attempt the call.
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any, Literal
@@ -60,6 +60,7 @@ class NetworkError(VBotError):
     failure_class = "network"
 
     retryable: bool = True
+    failure_usage: dict[str, Any] | None = None
 
 
 class ProviderAuthError(ProviderError):
@@ -246,6 +247,13 @@ def context_overflow_error(
 
 class ProviderInBandError(ProviderError):
     """The wire reported a rejected request inside a successful HTTP exchange."""
+
+
+class ProviderPartialResponseError(ProviderError):
+    """A buffered response failed after generation started. Do not repair or replay it."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retryable=False)
 
 
 class ProviderStreamingUnsupportedError(ProviderError):
@@ -465,10 +473,14 @@ def in_band_error_text(message: str | None, error: Mapping[str, Any]) -> str:
     return body
 
 
+type RejectionClassifier = Callable[[str | None, int | None, str], ProviderError | None]
+
+
 def classify_in_band_provider_error(
     error: Any,
     *,
     lenient_unknown: bool = False,
+    classify_rejection: RejectionClassifier | None = None,
 ) -> ProviderError:
     """Map one provider in-band error object into vBot's shared error taxonomy.
 
@@ -511,6 +523,7 @@ def classify_in_band_provider_error(
         numeric_code=numeric_code,
         availability=availability if isinstance(availability, Mapping) else None,
         lenient_unknown=lenient_unknown,
+        classify_rejection=classify_rejection,
     )
 
 
@@ -521,6 +534,7 @@ def classify_in_band_error_type(
     numeric_code: int | None = None,
     availability: Mapping[str, Any] | None = None,
     lenient_unknown: bool = False,
+    classify_rejection: RejectionClassifier | None = None,
 ) -> ProviderError:
     """Map one extracted in-band error type or code into the shared taxonomy.
 
@@ -531,6 +545,10 @@ def classify_in_band_error_type(
     own ``message`` wording.
     """
 
+    if classify_rejection is not None:
+        rejected = classify_rejection(classifier, numeric_code, message)
+        if rejected is not None:
+            return rejected
     hints: Mapping[str, Any] = availability or {}
 
     def _build(retryable: bool) -> ProviderError:

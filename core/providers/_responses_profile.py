@@ -26,6 +26,7 @@ from core.providers._openai_constants import (
     STRUCTURED_OUTPUT_PARAMETER_NAMES,
     TOOL_PARAMETER_NAMES,
 )
+from core.providers._responses_values import ResponsesImageDetail
 from core.providers.reasoning_dialects import render_reasoning
 from core.providers.wire_profile import WireProfile
 
@@ -79,7 +80,7 @@ class ProfileResponsesPolicy:
     supports_structured_outputs: bool
     supported_request_parameters: frozenset[str]
     developer_prompt: bool = False
-    original_image_detail: bool = False
+    image_detail: ResponsesImageDetail | None = None
     audio_media_types: frozenset[str] = frozenset()
 
     def filter_request_kwargs(self, kwargs: Mapping[str, Any]) -> dict[str, Any]:
@@ -146,9 +147,19 @@ def profile_responses_policy(profile: WireProfile, model: Model | None) -> Profi
         **support,
         supported_request_parameters=_allowed_request_parameters(profile, model),
         developer_prompt=_uses_developer_prompt(profile),
-        original_image_detail=profile.request.options.get("original_image_detail") is True,
+        image_detail=_image_detail(profile),
         audio_media_types=profile.media.types & _RESPONSES_AUDIO_TYPES,
     )
+
+
+def _image_detail(profile: WireProfile) -> ResponsesImageDetail | None:
+    options = profile.request.options
+    detail = options.get("image_detail")
+    if detail == "auto":
+        return "auto"
+    if detail == "original" or options.get("original_image_detail") is True:
+        return "original"
+    return None
 
 
 def _uses_developer_prompt(profile: WireProfile) -> bool:

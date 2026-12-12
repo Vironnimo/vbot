@@ -12,6 +12,8 @@ import pytest
 import respx
 
 from core.models.models import Capabilities, Model, ReasoningCapabilities
+from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
+from core.utils.tokens import estimate_structured_tokens
 from tests.core.providers.openrouter_test_support import (
     CHAT_SUCCESS,
     CHAT_URL,
@@ -45,62 +47,51 @@ _ALLOWED_ROUTING = {
 
 
 @pytest.mark.parametrize(
-    ("model_id", "request_kwargs", "reasoning", "include_reasoning"),
+    ("model_id", "request_kwargs", "reasoning"),
     [
-        pytest.param("openai/gpt-5.2", {"thinking_effort": "xhigh"}, {"effort": "xhigh"}, True),
+        pytest.param("openai/gpt-5.2", {"thinking_effort": "xhigh"}, {"effort": "xhigh"}),
         pytest.param(
             "openai/gpt-5.2",
             {"reasoning_effort": "xhigh"},
             {"effort": "xhigh"},
-            True,
             id="generic-reasoning-effort-kwarg",
         ),
-        pytest.param(
-            "openai/gpt-5.2", {"thinking_effort": "max"}, {"effort": "xhigh"}, True, id="max"
-        ),
-        pytest.param(
-            "openai/gpt-5.2", {"thinking_effort": "none"}, {"effort": "none"}, None, id="off"
-        ),
-        pytest.param("openai/gpt-5.2", {}, None, None, id="default-omits-reasoning"),
+        pytest.param("openai/gpt-5.2", {"thinking_effort": "max"}, {"effort": "xhigh"}, id="max"),
+        pytest.param("openai/gpt-5.2", {"thinking_effort": "none"}, {"effort": "none"}, id="off"),
+        pytest.param("openai/gpt-5.2", {}, None, id="default-omits-reasoning"),
         pytest.param(
             "deepseek/deepseek-v4-pro",
             {"thinking_effort": "medium"},
             {"effort": "high"},
-            True,
             id="snaps-within-model-ladder",
         ),
         pytest.param(
             "some/model-without-ladder",
             {"thinking_effort": "low"},
             {"effort": "low"},
-            True,
             id="empty-ladder-uses-provider-floor",
         ),
         pytest.param(
             "some/toggle-model",
             {"thinking_effort": "high"},
             {"enabled": True},
-            True,
             id="on-off-on",
         ),
         pytest.param(
             "some/toggle-model",
             {"thinking_effort": "none"},
             {"enabled": False},
-            None,
             id="on-off-off",
         ),
         pytest.param(
             "anthropic/claude-opus-4-1",
             {"thinking_effort": "high"},
             {"effort": "high"},
-            True,
             id="budget-renders-effort",
         ),
         pytest.param(
             "openai/gpt-4o",
             {"thinking_effort": "high", "reasoning": {"effort": "high"}, "include_reasoning": True},
-            None,
             None,
             id="catalog-without-reasoning-strips-controls",
         ),
@@ -112,7 +103,6 @@ async def test_reasoning_renders_openrouter_controls(
     model_id: str,
     request_kwargs: dict[str, Any],
     reasoning: dict[str, Any] | None,
-    include_reasoning: bool | None,
 ) -> None:
     route = respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=CHAT_SUCCESS))
 
@@ -120,8 +110,7 @@ async def test_reasoning_renders_openrouter_controls(
 
     body = sent_body(route)
     assert body.get("reasoning") == reasoning
-    # An off request must never ask an upstream to return Reasoning.
-    assert body.get("include_reasoning") is include_reasoning
+    assert "include_reasoning" not in body
     assert "reasoning_effort" not in body
     # OpenRouter maps effort to a budget itself; vBot never sends a token budget.
     assert "budget_tokens" not in body
@@ -500,14 +489,37 @@ async def test_gpt_5_6_streams_through_responses() -> None:
         )
     )
 
+    adapter = openrouter_adapter(_gpt_5_6_lookup)
+    model_id = "openai/gpt-5.6-terra"
+    image = {"type": "media", "media_type": "image/png", "base64": "aW1n"}
+    messages = [
+        {"role": "user", "content": [image]},
+        {
+            "role": "assistant",
+            "tool_calls": [{"id": "call_1", "name": "read", "arguments": {}}],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "loaded",
+            TOOL_RESULT_CONTENT_BLOCKS_FIELD: [image],
+        },
+    ]
     deltas = [
         delta
-        async for delta in openrouter_adapter(_gpt_5_6_lookup).stream(
-            HELLO, model_id="openai/gpt-5.6-terra", thinking_effort="medium"
-        )
+        async for delta in adapter.stream(messages, model_id=model_id, thinking_effort="medium")
     ]
 
     body = sent_body(route)
+    user, _, tool = body["input"]
+    for part in (user["content"][0], tool["output"][-1]):
+        assert part == {
+            "type": "input_image",
+            "image_url": "data:image/png;base64,aW1n",
+            "detail": "auto",
+        }
+    estimated = estimate_structured_tokens(body["input"], model_id=model_id)[0]
+    assert adapter.estimate_request_input_tokens(messages, model_id=model_id) == estimated
     assert body["stream"] is True
     assert body["reasoning"] == {"effort": "medium", "summary": "auto"}
     assert [delta["type"] for delta in deltas] == [

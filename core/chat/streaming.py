@@ -35,6 +35,7 @@ from core.providers.adapter import (
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
+    ProviderPartialResponseError,
     ProviderRateLimitError,
     ProviderRouteStreamingUnsupportedError,
     ProviderStreamingUnsupportedError,
@@ -300,7 +301,7 @@ def model_fallback_scope(
     """
     if isinstance(error, RunInterruptedError):
         return "route" if error.cause in {"provider", "network", "timeout"} else None
-    if isinstance(error, ProviderStreamingUnsupportedError):
+    if isinstance(error, ProviderStreamingUnsupportedError | ProviderPartialResponseError):
         return None
     if isinstance(error, ProviderAuthError | ProviderUsageLimitError):
         return "connection"
@@ -1140,8 +1141,13 @@ async def stream_model_response(
 
     async def plain() -> JsonObject:
         shown_messages, shown_options = attempt()
-        raw = await adapter.send(shown_messages, model_id=model_id, **shown_options)
-        normalized = finalize_model_response(adapter.normalize_response(raw, model_id=model_id))
+        try:
+            raw = await adapter.send(shown_messages, model_id=model_id, **shown_options)
+            normalized = finalize_model_response(adapter.normalize_response(raw, model_id=model_id))
+        except (ProviderError, NetworkError) as error:
+            if on_usage is not None and error.failure_usage is not None:
+                _report_usage(on_usage, error.failure_usage)
+            raise
         if (
             on_tool_calls is not None
             and normalized.get("tool_calls")
