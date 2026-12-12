@@ -667,6 +667,16 @@ async def test_broken_gemini_tool_stream_replays_only_dispatched_calls(with_ids:
             id="oversized-output-sum-keeps-valid-reasoning",
         ),
         pytest.param(
+            {"candidatesTokenCount": 1_000_000_001, "thoughtsTokenCount": 3},
+            {"reasoning_tokens": 3},
+            id="oversized-candidates-do-not-turn-thoughts-into-a-total",
+        ),
+        pytest.param(
+            {"candidatesTokenCount": 7, "thoughtsTokenCount": 1_000_000_001},
+            None,
+            id="oversized-thoughts-do-not-turn-candidates-into-a-total",
+        ),
+        pytest.param(
             {"promptTokenCount": 1_000_000_001, "cachedContentTokenCount": 3},
             {"cache_read_tokens": 3},
             id="oversized-prompt-with-reported-cache-share",
@@ -735,6 +745,7 @@ async def test_gemini_usage_preserves_only_reported_valid_counters(
 async def test_gemini_stream_keeps_measured_counters_across_partial_usage_updates() -> None:
     deltas = await gemini_stream(
         zen_adapter(),
+        {"usageMetadata": {"candidatesTokenCount": 1_000_000_001}},
         {
             "usageMetadata": {
                 "promptTokenCount": 100,
@@ -749,6 +760,8 @@ async def test_gemini_stream_keeps_measured_counters_across_partial_usage_update
         {"usageMetadata": {"cachedContentTokenCount": 0}},
         {"usageMetadata": {}},
     )
+    first_usage = next(delta for delta in deltas if delta["type"] == "usage")
+    assert first_usage["reasoning_tokens"] == 3 and "output_tokens" not in first_usage
     reads = [delta["cache_read_tokens"] for delta in deltas if "cache_read_tokens" in delta]
     assert reads == [80, 80, 0]
     assert _accumulate(deltas).usage == {
