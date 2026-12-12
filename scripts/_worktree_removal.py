@@ -271,31 +271,32 @@ class WorktreeRemoval:
 
     def _remove_checkout(self, checkout: Path) -> None:
         """Remove a linked checkout and its registration, even while processes hold files in it."""
-        # A disposable checkout can go straight to rmtree, which leaves junction
-        # targets intact. Never pass an unchecked Windows tree to Git.
-        with suppress(OSError):
-            if is_link_status(checkout.lstat()):
+        # Keep Git's ownership record until the disposable tree is gone or in
+        # trash. A killed cleanup can then be resumed without trusting a prefix.
+        # rmtree also leaves Windows junction targets intact.
+        try:
+            root = stat_or_none(checkout, follow_symlinks=False)
+            if root is not None:
+                if is_link_status(root) or not stat.S_ISDIR(root.st_mode):
+                    return
+                try:
+                    shutil.rmtree(checkout, onexc=_clear_readonly_and_retry)
+                except OSError:
+                    self._terminate_worktree_processes(checkout)
+                    if self.remove_directory_tree(checkout) is not None:
+                        self._move_to_trash(checkout)
+            if stat_or_none(checkout, follow_symlinks=False) is not None:
                 return
-            _check_for_junctions(checkout)
-            return_code, _ = self.context.run_command(
-                ["git", "worktree", "remove", "--force", str(checkout)]
-            )
-            if return_code == 0:
-                return
-        if checkout.exists():
-            # The npm steps may leave processes (e.g. esbuild) locking files that
-            # break git's directory deletion on Windows — finish it ourselves.
-            self._terminate_worktree_processes(checkout)
-            if self.remove_directory_tree(checkout) is not None and checkout.exists():
-                self._move_to_trash(checkout)
-        self.context.run_command(["git", "worktree", "prune"])
+        except OSError:
+            return
+        self.context.run_command(["git", "worktree", "remove", "--force", str(checkout)])
 
     def _private_checkout_lock_path(self, checkout: Path) -> Path:
         """Return the lock a merge or push holds while its private checkout is in use."""
         return checkout.with_name(checkout.name + PRIVATE_CHECKOUT_LOCK_SUFFIX)
 
     def sweep_private_checkouts(self, worktrees_dir: Path) -> None:
-        """Remove the private checkouts of merges and pushes that ended without removing them.
+        """Remove registered private checkouts left by interrupted merges and pushes.
 
         A running merge or push holds its checkout's lock; the OS frees it when the
         process dies, however it ends.

@@ -472,6 +472,10 @@ def test_merge_removes_landing_checkouts_of_merges_that_ended(real_repo, monkeyp
     for landing in (ended, running):
         _git(real_repo, "worktree", "add", "--detach", str(landing), "main")
 
+    # Cleanup died partway through removing files. Git still knows this
+    # checkout, unlike the foreign directory with the same name prefix.
+    (ended / ".git").unlink()
+
     # A running merge holds its landing checkout's lock; the OS frees it when it dies.
     with (worktrees / ".landing-task-y-running.lock").open("a+b") as running_lock:
         assert worktree_lock._acquire_file_lock(running_lock)

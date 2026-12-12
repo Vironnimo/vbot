@@ -661,9 +661,7 @@ def test_cmd_remove_released_waits_for_release_and_preserves_new_contents(
     assert len(attempts) == 3
 
 
-def test_cmd_delete_lists_uncommitted_files_when_non_force_remove_fails(
-    tmp_path, monkeypatch, capsys
-):
+def test_cmd_delete_lists_uncommitted_files_before_removal(tmp_path, monkeypatch, capsys):
     module = _worktree_manager()
     monkeypatch.setattr(module.context, "worktrees_dir", tmp_path / ".worktrees")
 
@@ -671,23 +669,20 @@ def test_cmd_delete_lists_uncommitted_files_when_non_force_remove_fails(
     worktree_path = module.context.worktrees_dir / name
     _make_checkout(worktree_path, monkeypatch)
 
-    def fake_run_command(command, *, cwd=None):
-        if command[:3] == ["git", "worktree", "remove"]:
-            return 1, f"fatal: '{worktree_path}' contains modified or untracked files"
-        return 0, ""
+    def unexpected_command(command, *, cwd=None):
+        pytest.fail(f"dirty checkout must stop deletion before {command}")
 
-    monkeypatch.setattr(module.context, "run_command", fake_run_command)
+    monkeypatch.setattr(module.context, "run_command", unexpected_command)
     monkeypatch.setattr(
         worktree_records,
         "_list_uncommitted_paths",
         lambda _path: ["?? docs/plans/task.md", " M webui/src/App.svelte"],
     )
-    monkeypatch.setattr(worktree_context.shutil, "rmtree", lambda *_args, **_kwargs: None)
-
     result = module.removal.delete(argparse.Namespace(name=name, force=False))
 
     captured = capsys.readouterr()
     assert result == 1
+    assert (worktree_path / ".git").is_file()
     assert "uncommitted: ?? docs/plans/task.md" in captured.out
     assert "uncommitted:  M webui/src/App.svelte" in captured.out
 
