@@ -49,6 +49,7 @@ is the one rule the report and the package-use query share.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Mapping
@@ -166,12 +167,26 @@ class SkillActivationUse:
     name: str
     last_activated: str
     package: SkillPackageRef | None = None
+    session_id: str | None = None
 
 
 def load_skill_package_use(
-    connection: sqlite3.Connection, owners: Mapping[int, str]
+    connection: sqlite3.Connection,
+    owners: Mapping[int, tuple[str, str]],
+    *,
+    restored_names: frozenset[str] = frozenset(),
 ) -> tuple[SkillActivationUse, ...]:
     """Keep package identity and Session identity for exact aging and deduplication."""
+    # A single Session can use two incarnations of the same folder. Preserve
+    # each activation only where a restore makes the latest one insufficient.
+    split = ""
+    parameters: tuple[str, ...] = ()
+    if restored_names:
+        split = (
+            ", CASE WHEN COALESCE(k.package_name, k.name) IN "
+            "(SELECT value FROM json_each(?)) THEN k.seq END"
+        )
+        parameters = (json.dumps(list(restored_names)),)
     uses: list[SkillActivationUse] = []
     for (
         session_key,
@@ -182,20 +197,24 @@ def load_skill_package_use(
         _instant,
         timestamp,
     ) in connection.execute(
-        """
+        f"""
         SELECT k.session_key, k.name, k.package_source, k.package_name, k.package_location,
             MAX(r.instant), r.timestamp
         FROM stat_skills k
         JOIN stat_records r ON r.session_key = k.session_key AND r.seq = k.seq
-        GROUP BY k.session_key, k.name, k.package_source, k.package_name, k.package_location
-        """
+        GROUP BY k.session_key, k.name, k.package_source, k.package_name, k.package_location{split}
+        """,
+        parameters,
     ):
-        agent_id = owners.get(session_key)
-        if agent_id is not None:
+        owner = owners.get(session_key)
+        if owner is not None:
+            agent_id, session_id = owner
             package = (
                 SkillPackageRef(source, package_name, location) if source is not None else None
             )
-            uses.append(SkillActivationUse(session_key, agent_id, name, timestamp, package))
+            uses.append(
+                SkillActivationUse(session_key, agent_id, name, timestamp, package, session_id)
+            )
     return tuple(uses)
 
 

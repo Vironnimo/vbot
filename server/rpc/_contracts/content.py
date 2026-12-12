@@ -827,6 +827,7 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
 }
 
 SERVICE_EXCLUSIONS = {
+    "learning.undo_skills": "Confirms a Reflection group shown in the operator's Skill activity.",
     "archive.purge_preview": "Issues a one-use confirmation for the operator's archive dialog.",
     "automation.secret": (
         "Reveals a bearer credential; Extensions use owned triggers or application services."

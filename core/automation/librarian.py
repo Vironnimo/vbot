@@ -596,6 +596,20 @@ class LibrarianService:
         """Whether a pass of the Agent runs."""
         return agent_id in self._active
 
+    def recorded_passes(self, agent_id: str) -> tuple[tuple[LibrarianPass, ...], str | None]:
+        """Pass identities for Skill activity, including recorded progress. Blocking.
+
+        Activity joins these records to its own snapshot of Skill revisions.
+        An unreadable pass log cannot identify groups, but the revisions
+        remain available individually, as in the Skill history.
+        """
+        active = self._active.get(agent_id)
+        try:
+            records = self._read_state(agent_id).settled().passes
+        except LibrarianStateError:
+            records = ()
+        return records, active.started_at if active is not None else None
+
     async def wait_for_pass(self, agent_id: str) -> None:
         """Wait for an existing pass without cancelling its work with the waiter."""
         active = self._active.get(agent_id)

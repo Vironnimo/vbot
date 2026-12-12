@@ -369,6 +369,7 @@ class SkillInventory:
                 )
         global_root = scan.resolve(self._owner.global_skills_dir)
         records = self._home_records(agents)
+        creations: dict[str, dict[str, Any]] = {}
         skills: list[dict[str, Any]] = []
         package_ids: dict[tuple[Path, str | None], str] = {}
         for skill, source, warnings, loadable in raw_entries:
@@ -406,6 +407,11 @@ class SkillInventory:
                 if editable_scope
                 else None
             )
+            if record is not None and record.recorded_creation:
+                creations[entry_id] = {
+                    "session_id": record.creation_session_id,
+                    "archived_periods": record.archived_periods,
+                }
             # Policy entries use the visible name; usage must distinguish the
             # concrete loaded directory even when frontmatter names collide.
             package = source.package_ref(skill.path.parent.name) or SkillPackageRef(
@@ -466,6 +472,8 @@ class SkillInventory:
                 )
         return {
             "skills": skills,
+            # Only the usage projection needs this. The inventory RPC drops it.
+            "_creations": creations,
             "archived": self._archived_entries(agents),
             "agents": [
                 {

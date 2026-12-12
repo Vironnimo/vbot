@@ -4,8 +4,8 @@ A Run changes personal and Project Memory through the ``memory`` Tool and
 own or shared Skills through ``skill_manage``. Both owners record every change
 in their history together with the id of the Run that made it, so the changes of
 one Run are derived from those two histories and nothing else is stored.
-Background learning (Reflection reviews now, the Librarian later) shows them to
-the user, and an undo takes back all of them or none.
+An undo takes back all selected changes together. The Skill manager limits
+a Reflection undo to the Skill revisions the user saw.
 
 The Agent's Memory, registered Agents' Skill histories and shared Project Memory
 histories are read. A Memory change is the Run's net effect on one entry, so an
@@ -16,6 +16,8 @@ itself not undone.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -360,7 +362,7 @@ class _Histories:
             skill_runs = _by_requested_run(history, wanted)
             if not skill_runs:
                 continue
-            undone = _undone(history)
+            undone = undone_revision_ids(history)
             for run_id, writes in skill_runs.items():
                 for skill, skill_edits in _skill_revisions(writes, run_id).items():
                     changes[run_id].append(
@@ -421,7 +423,13 @@ class _Histories:
                 )
         return plans
 
-    def skill_undos(self, run_id: str, extra: Mapping[str, Sequence[int]]) -> list[_SkillUndo]:
+    def skill_undos(
+        self,
+        run_id: str,
+        extra: Mapping[str, Sequence[int]],
+        *,
+        expected_reflection_skills: str | None,
+    ) -> list[_SkillUndo]:
         missing = set(extra).difference(self.skills)
         if missing:
             owners = ", ".join(sorted(missing))
@@ -429,13 +437,15 @@ class _Histories:
                 f"Nothing was undone: the Skill owners are unavailable: {owners}."
             )
         plans = []
+        reflection: list[tuple[str, SkillRevision]] = []
         for owner_id, (home, history) in self.skills.items():
-            undone = _undone(history)
-            named = set(extra.get(owner_id, ())) | {
-                revision.id
-                for revisions in _skill_revisions(history, run_id).values()
-                for revision in revisions
-            }
+            undone = undone_revision_ids(history)
+            writes = [r for r in history if r.run_id == run_id and r.kind != "revert"]
+            if expected_reflection_skills is not None:
+                if any(r.actor != "reflection" for r in writes):
+                    raise LearningUndoError("Only a Reflection's Skill changes can be undone here.")
+                reflection.extend((owner_id, r) for r in writes if r.id not in undone)
+            named = set(extra.get(owner_id, ())) | {r.id for r in writes}
             pending = sorted(named - undone)
             if pending:
                 plans.append(
@@ -443,7 +453,24 @@ class _Histories:
                         owner_id, home, pending, _lineage(history, run_id, revision_ids=named)
                     )
                 )
+        if expected_reflection_skills is not None and (
+            extra
+            or not reflection
+            or reflection_skill_version(reflection) != expected_reflection_skills
+        ):
+            raise LearningUndoError(
+                "The Reflection no longer matches this selection. Refresh Skills and try again."
+            )
         return plans
+
+
+def reflection_skill_version(writes: Iterable[tuple[str, SkillRevision]]) -> str:
+    """Bind the Skill manager's undo to the whole set of still-effective writes it showed."""
+    identities = sorted(
+        (owner, r.id, r.at, r.run_id, r.package_name, r.kind, r.subject_created_at)
+        for owner, r in writes
+    )
+    return hashlib.sha256(json.dumps(identities).encode()).hexdigest()
 
 
 def _by_requested_run[T: _Revision](history: Sequence[T], wanted: set[str]) -> dict[str, list[T]]:
@@ -488,7 +515,7 @@ class LearningChanges:
     """Read and undo the Memory and Skill changes of a Run.
 
     Reads are side-effect free and touch only the histories. An undo
-    reverts the Run's revisions that are not undone yet in both stores, all or
+    reverts the Run's revisions that are not undone yet in the selected stores, all or
     none: both stores are checked before either is written, and a later change
     by anyone to a Memory entry or Skill part the Run changed refuses the whole
     undo, even when that change already removed the Run's effect. Reverts of
@@ -551,6 +578,7 @@ class LearningChanges:
         actor: str = "internal",
         skill_revisions: Mapping[str, Sequence[int]] | None = None,
         validate: Callable[[], None] | None = None,
+        expected_reflection_skills: str | None = None,
     ) -> LearningUndoResult:
         """Take back every change of the Run that is not undone yet, all of them or none.
 
@@ -569,13 +597,17 @@ class LearningChanges:
         compensation, but do not become changes attributed to that Run.
         ``validate`` rechecks an internal caller's admission while the lifecycle
         guards are held, before reading histories or changing either store.
+
+        ``expected_reflection_skills`` restricts the operation to the matching
+        Reflection Skill group. This path neither reads nor recovers Memory.
         """
         _check_ids(agent_id, run_id)
+        skills_only = expected_reflection_skills is not None
         skill_writer = SkillWriter(actor="extension") if actor == "extension" else HUMAN_WRITER
         with (
             self._undo_lock,
             self._agent_guard(),
-            self._project_guard(),
+            self._project_guard() if not skills_only else nullcontext(),
             self._skills.exclusive(),
         ):
             if validate is not None:
@@ -583,18 +615,22 @@ class LearningChanges:
             home = self._skill_home(agent_id)
             if self._run_active(run_id):
                 raise LearningRunActiveError(run_id)
-            histories = self._read(agent_id)
+            histories = self._read(agent_id, skills_only=skills_only)
             self._check_skill_subjects(
                 histories, agent_id, [run_id], validated=validate is not None
             )
-            try:
-                histories.check_memory_lineages(agent_id, {run_id})
-            except LearningError as error:
-                raise LearningUndoError(f"Nothing was undone: {error}") from error
-            if self._resume_memory_compensations(histories, agent_id, run_id, workspace):
-                histories = self._read(agent_id)
-            skill_plans = histories.skill_undos(run_id, skill_revisions or {})
-            memory_plans = histories.memory_undos(agent_id, run_id, workspace)
+            memory_plans: list[_MemoryUndo] = []
+            if not skills_only:
+                try:
+                    histories.check_memory_lineages(agent_id, {run_id})
+                except LearningError as error:
+                    raise LearningUndoError(f"Nothing was undone: {error}") from error
+                if self._resume_memory_compensations(histories, agent_id, run_id, workspace):
+                    histories = self._read(agent_id)
+                memory_plans = histories.memory_undos(agent_id, run_id, workspace)
+            skill_plans = histories.skill_undos(
+                run_id, skill_revisions or {}, expected_reflection_skills=expected_reflection_skills
+            )
             if not memory_plans and not skill_plans:
                 return LearningUndoResult(histories.changes(agent_id, run_id), False, False)
             for plan in memory_plans:
@@ -672,7 +708,7 @@ class LearningChanges:
                 sum(len(plan.revisions) for plan in skill_plans),
                 actor,
             )
-            after = self._read(agent_id).changes(agent_id, run_id)
+            after = self._read(agent_id, skills_only=skills_only).changes(agent_id, run_id)
             return LearningUndoResult(after, memory_changed, bool(skill_plans))
 
     def _check_skill_subjects(
@@ -724,9 +760,8 @@ class LearningChanges:
                     "owner's Skill history instead."
                 )
 
-    def _read(self, agent_id: str) -> _Histories:
+    def _read(self, agent_id: str, *, skills_only: bool = False) -> _Histories:
         try:
-            memory = self._memory.recorded_revisions(agent_id)
             homes = {agent_id: self._skill_home(agent_id)}
             homes.update(
                 (owner_id, home)
@@ -737,6 +772,9 @@ class LearningChanges:
                 owner_id: (home, self._skills.recorded_revisions(home))
                 for owner_id, home in homes.items()
             }
+            if skills_only:
+                return _Histories([], skills, {})
+            memory = self._memory.recorded_revisions(agent_id)
             projects = {
                 project_id: (path, self._memory.recorded_revisions(project_id=project_id))
                 for project_id, path in sorted(self._project_memories().items())
@@ -966,7 +1004,7 @@ def _later(revision: MemoryRevision | SkillRevision | None) -> LaterChange | Non
     return LaterChange(revision.id, revision.at, revision.actor, revision.run_kind)
 
 
-def _undone(revisions: Sequence[_Revision]) -> set[int]:
+def undone_revision_ids(revisions: Sequence[_Revision]) -> set[int]:
     """Return the ids of revisions a ``revert`` took back that is itself not undone.
 
     A revert always comes after what it takes back, so walking newest first

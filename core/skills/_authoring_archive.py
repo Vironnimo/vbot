@@ -42,7 +42,7 @@ from core.skills._restore_journal import (
     require_idle,
     write_intent,
 )
-from core.skills._revert_journal import require_revert_idle
+from core.skills._revert_journal import read_journal, require_revert_idle
 from core.skills.skills import SKILL_FILENAME, SkillRegistry
 from core.utils.atomic import sync_directory
 from core.utils.file_status import exists_strict
@@ -143,6 +143,23 @@ class SkillArchives:
             packages = self._archived(history, infos)
             holders = _SkillHolders(history, infos)
             return [holders.resolve(entry) for entry in packages]
+
+    def recoverable_archive_ids(self, target_root: Path) -> set[str]:
+        """Check which archive records can still be recovered without parsing documents."""
+        with self._owner._write_lock:
+            history = SkillHistory(self._owner._resolve(target_root))
+            ids = set(self._archive_paths(history))
+            # A revert may have moved the package home before recording that
+            # step. Only the original revert can finish it. Keep its Undo
+            # action without putting a phantom entry in the Archive list.
+            journal = read_journal(history.home)
+            if journal is not None:
+                ids.update(
+                    step.revision.archive_id
+                    for step in journal.steps
+                    if step.action == "restore" and step.revision.archive_id is not None
+                )
+            return ids
 
     def archived_skill(self, target_root: Path, skill_name: str) -> ArchivedSkill | None:
         """Return the newest archive entry of *skill_name* in a home, if any.
@@ -395,25 +412,33 @@ class SkillArchives:
     def _archived(
         self, history: SkillHistory, infos: dict[str, SkillArchiveInfo]
     ) -> list[ArchivedSkill]:
+        entries = []
+        for archive_id, package in self._archive_paths(history).items():
+            entry = _archived_entry(package, infos.get(archive_id))
+            if entry.archive_id != archive_id:
+                entry = replace(entry, archive_id=archive_id)
+            entries.append(entry)
+        return sorted(entries, key=lambda entry: entry.archived_at, reverse=True)
+
+    def _archive_paths(self, history: SkillHistory) -> dict[str, Path]:
+        """Include a pending Restore already moved to its destination under the original id."""
         archive_root = history.archive_root
         try:
             if is_redirect(archive_root) or not archive_root.is_dir():
-                return []
-            packages = [
-                package
+                return {}
+            packages = {
+                package.name: package
                 for package in archive_root.iterdir()
                 if not is_redirect(package) and package.is_dir()
-            ]
+            }
         except OSError:
-            return []
-        entries = [_archived_entry(package, infos.get(package.name)) for package in packages]
+            return {}
         intent = read_intent(history.home)
-        if intent is not None and all(entry.archive_id != intent.archive_id for entry in entries):
+        if intent is not None and intent.archive_id not in packages:
             destination = self._restore_destination(history, intent.package_name)
             if intent.matches(destination):
-                entry = _archived_entry(destination, infos.get(intent.archive_id))
-                entries.append(replace(entry, archive_id=intent.archive_id))
-        return sorted(entries, key=lambda entry: entry.archived_at, reverse=True)
+                packages[intent.archive_id] = destination
+        return packages
 
     def _purged_absorbed(
         self, history: SkillHistory, infos: dict[str, SkillArchiveInfo]

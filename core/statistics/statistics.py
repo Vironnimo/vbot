@@ -303,26 +303,30 @@ class StatisticsService:
             runs=runs,
         )
 
-    def skill_package_usage(self) -> tuple[SkillActivationUse, ...]:
+    def skill_package_usage(
+        self, *, restored_names: frozenset[str] = frozenset()
+    ) -> tuple[SkillActivationUse, ...]:
         """Return actual package activations, retaining unqualified historical facts."""
 
         def consume(view: IndexView) -> tuple[SkillActivationUse, ...]:
             owners = {
-                indexed.session_key: scope.agent_id
+                indexed.session_key: (scope.agent_id, session_id)
                 for scope in view.scopes
                 if scope.owner_name is None
-                for indexed, _session_id in _surviving(view, scope)
+                for indexed, session_id in _surviving(view, scope)
                 if counts_as_skill_use(indexed.summary)
             }
-            return load_skill_package_use(view.connection, owners)
+            return load_skill_package_use(view.connection, owners, restored_names=restored_names)
 
         return self._read_all(
             consume, discover=lambda: self._statistics_scopes(include_skills=True)
         )
 
-    async def skill_package_usage_async(self) -> tuple[SkillActivationUse, ...]:
+    async def skill_package_usage_async(
+        self, *, restored_names: frozenset[str] = frozenset()
+    ) -> tuple[SkillActivationUse, ...]:
         """Read package-qualified use on the index database's worker pool."""
-        return await self._index.run_async(self.skill_package_usage)
+        return await self._index.run_async(self.skill_package_usage, restored_names=restored_names)
 
     def model_route_usage(self, *, since: datetime) -> tuple[ModelRouteUse, ...]:
         """Return the completed Chat requests of the user's own conversations per route.

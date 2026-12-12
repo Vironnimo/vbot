@@ -226,6 +226,11 @@ class SkillRecord:
     created_at: str
     changed_at: str | None
     changed_by: str | None
+    # Internal evidence for the manager. A baseline can also have an Agent
+    # origin and a timestamp, but it does not prove when a Skill was created.
+    recorded_creation: bool = False
+    creation_session_id: str | None = None
+    archived_periods: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -286,6 +291,7 @@ class _Log:
     spans: dict[int, tuple[int, int]] = field(default_factory=dict)
     lineages: dict[str, _Lineage] = field(default_factory=dict)
     archives: dict[str, SkillArchiveInfo] = field(default_factory=dict)
+    archived_periods: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
 
 
 class SkillHistory:
@@ -320,14 +326,16 @@ class SkillHistory:
     def record(self, skill: str) -> SkillRecord | None:
         """Return the record of *skill* while the history knows it as live."""
         with self._lock():
-            lineage = self._load().lineages.get(skill)
-            return _record(skill, lineage) if lineage is not None and lineage.live else None
+            log = self._load()
+            lineage = log.lineages.get(skill)
+            return _record(log, skill, lineage) if lineage is not None and lineage.live else None
 
     def records(self) -> dict[str, SkillRecord]:
         with self._lock():
+            log = self._load()
             return {
-                name: _record(name, lineage)
-                for name, lineage in self._load().lineages.items()
+                name: _record(log, name, lineage)
+                for name, lineage in log.lineages.items()
                 if lineage.live
             }
 
@@ -427,7 +435,7 @@ class SkillHistory:
                         at=_modified_at(package),
                     )
             lineage = log.lineages[package_name]
-            return _record(package_name, lineage)
+            return _record(log, package_name, lineage)
 
     def append(
         self,
@@ -749,7 +757,8 @@ def diff_states(
     return records, texts
 
 
-def _record(name: str, lineage: _Lineage) -> SkillRecord:
+def _record(log: _Log, name: str, lineage: _Lineage) -> SkillRecord:
+    start = log.by_id[lineage.id]
     return SkillRecord(
         name=name,
         origin=lineage.origin,
@@ -757,6 +766,9 @@ def _record(name: str, lineage: _Lineage) -> SkillRecord:
         created_at=lineage.created_at,
         changed_at=lineage.changed_at,
         changed_by=lineage.changed_by,
+        recorded_creation=start.kind == "create",
+        creation_session_id=start.session_id if start.kind == "create" else None,
+        archived_periods=tuple(log.archived_periods.get(lineage.id, ())),
     )
 
 
@@ -788,6 +800,8 @@ def _advance(log: _Log, revision: SkillRevision, span: tuple[int, int]) -> None:
         archived = log.archives.get(revision.archive_id or "")
         if archived is not None:
             lineage.id = archived.lineage_id
+            # A different package may have occupied this folder in between.
+            log.archived_periods.setdefault(lineage.id, []).append((archived.at, revision.at))
             log.archives[archived.archive_id] = replace(archived, restored=True)
         else:
             lineage.id = revision.id
