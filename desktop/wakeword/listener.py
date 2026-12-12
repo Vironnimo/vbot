@@ -86,12 +86,13 @@ class ListenerSession:
         stopped = True
         if self.client is not None:
             self.client.close()
+        # Wake a recorder that may be waiting for a fresh readiness result.
+        if self.readiness is not None and not self.readiness.join(remaining()):
+            stopped = False
         for component in (self.capture, self.detection, self.recorder):
             if component is not None and not component.join(remaining()):
                 stopped = False
         if self.pipeline is not None and not self.pipeline.close(remaining()):
-            stopped = False
-        if self.readiness is not None and not self.readiness.join(remaining()):
             stopped = False
         with self._threads_lock:
             threads = self._threads.copy()

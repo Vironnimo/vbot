@@ -325,6 +325,8 @@ export default Object.freeze({
     'Voice could not reach the active server. Check the Desktop connection and try again.',
   'settings.voice.error.session':
     'vBot could not open the target Agent Session. Check the server connection and retry.',
+  'settings.voice.error.speechDetector':
+    'Voice cannot tell speech from silence. Retry listening or restart the Desktop app.',
   'settings.voice.error.speechToTextReadiness':
     'Voice could not verify the Speech-to-text configuration. Check the Desktop log and try again.',
   'settings.voice.error.speechToTextUnavailable':

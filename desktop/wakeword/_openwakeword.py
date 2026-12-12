@@ -4,8 +4,9 @@
 (melspectrogram, then embedding model) and :class:`PhraseHead` scores one wake
 phrase from them. Both reproduce pyopen-wakeword's streaming windows exactly,
 including its 8 s zero prefill, so scores stay comparable with the tuned
-thresholds. pyopen-wakeword supplies only the native library and the built-in
-models.
+thresholds. A head can also score additional alignments of these same windows
+while speech is present. pyopen-wakeword supplies only the native library and
+the built-in models.
 
 vBot creates the interpreters itself because pyopen-wakeword creates them with
 default options: TensorFlow Lite's reference kernels and its own worker thread
@@ -21,6 +22,7 @@ import functools
 import logging
 import os
 import sys
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -247,6 +249,14 @@ class _Interpreter:
         return interpreter
 
 
+class _FeatureHistory:
+    """Audio and mel overlap for one alignment of the shared interpreters."""
+
+    def __init__(self, prefill: int = 0) -> None:
+        self.audio = np.zeros(prefill, dtype=np.float32)
+        self.mels = np.empty((0, _MEL_BANDS), dtype=np.float32)
+
+
 class FeatureStream:
     """Streaming openWakeWord features shared by every active phrase."""
 
@@ -267,45 +277,99 @@ class FeatureStream:
 
     def reset(self) -> None:
         """Restore a new stream's zero prefill without rebuilding the interpreters."""
-        self._audio = np.zeros(_PREFILL_SAMPLES, dtype=np.float32)
-        self._mels = np.empty((0, _MEL_BANDS), dtype=np.float32)
+        self._history = _FeatureHistory(_PREFILL_SAMPLES)
 
     def process(self, chunk: bytes) -> list[np.ndarray]:
         """Consume PCM16 audio; return the embeddings (96 floats each) it completed."""
+        return self._process(chunk, self._history)
+
+    def _process(self, chunk: bytes, history: _FeatureHistory) -> list[np.ndarray]:
         samples = np.frombuffer(chunk, dtype=np.int16)
         count = len(samples)
         if count == 0:
             return []
         # Keep only the overlap and any partial stride for the next input.
-        audio = np.concatenate((self._audio, samples[-_MAX_SAMPLES:]), dtype=np.float32)
+        audio = np.concatenate((history.audio, samples[-_MAX_SAMPLES:]), dtype=np.float32)
         start = max(0, len(audio) - _MAX_SAMPLES)
         embeddings: list[np.ndarray] = []
         while start + _MEL_WINDOW_SAMPLES <= len(audio):
             window = audio[start : start + _MEL_WINDOW_SAMPLES]
             start += _CHUNK_SAMPLES
             mels = (self._mel.run(window) / 10 + 2).reshape(-1, _MEL_BANDS)
-            self._append_mels(mels, embeddings)
-        self._audio = audio[start:].copy()
+            self._append_mels(history, mels, embeddings)
+        history.audio = audio[start:].copy()
         return embeddings
 
     def close(self) -> None:
         self._mel.close()
         self._embedding.close()
 
-    def _append_mels(self, mels: np.ndarray, embeddings: list[np.ndarray]) -> None:
-        frames = np.concatenate((self._mels, mels))
+    def _append_mels(
+        self, history: _FeatureHistory, mels: np.ndarray, embeddings: list[np.ndarray]
+    ) -> None:
+        frames = np.concatenate((history.mels, mels))
         start = max(0, len(frames) - _MAX_MELS)
         while start + _EMBEDDING_WINDOW_MELS <= len(frames):
             window = frames[start : start + _EMBEDDING_WINDOW_MELS]
             start += _EMBEDDING_STEP_MELS
             embeddings.extend(self._embedding.run(window).reshape(-1, _EMBEDDING_FEATURES))
-        self._mels = frames[start:]
+        history.mels = frames[start:]
+
+
+class _OffsetWindows:
+    """Score staggered windows on demand, reusing the normal feature and phrase models."""
+
+    def __init__(self, windows: int, offsets_ms: tuple[int, ...]) -> None:
+        self._windows = windows
+        self._offsets = tuple(ms * 16 * 2 for ms in offsets_ms)  # 16 kHz, PCM16
+        # 10 mel batches complete the first embedding, then one per stride.
+        # One preceding stride supplies the audio overlap and one covers the offsets.
+        overlap = (_EMBEDDING_WINDOW_MELS - 1) // _EMBEDDING_STEP_MELS
+        self._capacity = windows + overlap + 2
+        self._audio: deque[bytes] = deque(maxlen=self._capacity)
+
+    def reset(self) -> None:
+        self._audio.clear()
+        self._audio.extend([bytes(_CHUNK_SAMPLES * 2)] * self._capacity)
+        self._history = [_FeatureHistory() for _ in self._offsets]
+        self._windows_by_offset = [
+            np.zeros((self._windows, _EMBEDDING_FEATURES), dtype=np.float32) for _ in self._offsets
+        ]
+
+    def scores(
+        self, features: FeatureStream, head: _Interpreter, chunk: bytes, active: bool
+    ) -> list[float]:
+        if len(chunk) != _CHUNK_SAMPLES * 2:
+            self.reset()
+            return []
+        self._audio.append(chunk)
+        if not active:
+            return []
+        # Replay only the strides skipped while the speech gate was closed.
+        # On a cold start the bounded history contains a complete classifier window.
+        audio = b"".join(self._audio)
+        size = len(audio) - len(chunk)
+        scores = []
+        for i, offset in enumerate(self._offsets):
+            if len(self._audio) == self._capacity:
+                self._history[i] = _FeatureHistory()
+            end = len(audio) - offset
+            embeddings = features._process(audio[end - size : end], self._history[i])
+            window = self._windows_by_offset[i]
+            count = min(len(embeddings), self._windows)
+            assert count > 0
+            window[:-count] = window[count:]
+            window[-count:] = embeddings[-count:]
+            scores.append(float(head.run(window)[0]))
+        self._audio.clear()
+        self._audio.append(chunk)  # preceding stride for the next offset
+        return scores
 
 
 class PhraseHead:
     """One wake phrase's classifier over the most recent embeddings."""
 
-    def __init__(self, model_path: Path) -> None:
+    def __init__(self, model_path: Path, *, offsets_ms: tuple[int, ...] = ()) -> None:
         self._head = _Interpreter(_tflite(), model_path, None)
         try:
             shape = self._head.input_shape()
@@ -324,15 +388,20 @@ class PhraseHead:
             self._head.close()
             raise
         self._windows = shape[1]
+        self._offsets = _OffsetWindows(self._windows, offsets_ms) if offsets_ms else None
         self.reset()
 
     def reset(self) -> None:
         """Discard embeddings from before a discontinuity in the microphone stream."""
         self._embeddings = np.zeros((self._windows, _EMBEDDING_FEATURES), dtype=np.float32)
         self._new_embeddings = 0
+        if self._offsets is not None:
+            self._offsets.reset()
 
-    def scores(self, embeddings: list[np.ndarray]) -> list[float]:
-        """Score each window the new embeddings complete, oldest first."""
+    def scores(
+        self, embeddings: list[np.ndarray], *, features: FeatureStream, chunk: bytes, active: bool
+    ) -> list[float]:
+        """Score the shared embeddings plus this head's extra alignments when needed."""
         scores: list[float] = []
         history = self._embeddings
         for embedding in embeddings:
@@ -344,6 +413,8 @@ class PhraseHead:
                 window = history[start : start + self._windows]
                 self._new_embeddings = max(0, self._new_embeddings - 1)
                 scores.append(float(self._head.run(window)[0]))
+        if self._offsets is not None:
+            scores.extend(self._offsets.scores(features, self._head, chunk, active))
         return scores
 
     def close(self) -> None:

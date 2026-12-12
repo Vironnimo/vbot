@@ -718,6 +718,9 @@ class AudioCapture:
         with self._lock:
             self._history.clear()
             self._history_seconds_buffered = 0.0
+            # Reserve the gap's position even before the next block arrives.
+            # A subscriber starting after the last pre-gap block must see it.
+            self._next_index += 1
             self._contiguous_from = self._next_index
             for subscription in self._subscriptions:
                 subscription._push(gap)

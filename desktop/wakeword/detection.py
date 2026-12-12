@@ -23,7 +23,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from desktop.speech.capture import AudioBlock, CaptureGap, CaptureSubscription
-from desktop.wakeword._speech_detection import SpeechDetector, SpeechGate
+from desktop.wakeword._speech_detection import (
+    ERROR_SPEECH_DETECTOR_UNAVAILABLE,
+    SpeechDetector,
+    SpeechGate,
+)
 from desktop.wakeword.engine import WakewordEngine
 
 logger = logging.getLogger("vbot.desktop.wakeword.detection")
@@ -126,7 +130,11 @@ class DetectionLoop:
             self._subscription.close()
 
     def _detect(self) -> None:
-        speech_gate = SpeechGate(self._speech_detector_factory())
+        detector = self._speech_detector_factory()
+        if detector is None:
+            self._on_failed(ERROR_SPEECH_DETECTOR_UNAVAILABLE)
+            return
+        speech_gate = SpeechGate(detector)
         if self._stop.is_set():
             return
         self._on_started()
@@ -160,7 +168,12 @@ class DetectionLoop:
             while len(pending) >= _CHUNK_BYTES:
                 chunk = bytes(pending[:_CHUNK_BYTES])
                 del pending[:_CHUNK_BYTES]
-                speech_present = speech_gate.admits(chunk)
+                try:
+                    speech_present = speech_gate.admits(chunk)
+                except Exception:
+                    logger.warning("Wakeword speech detection failed", exc_info=True)
+                    self._on_failed(ERROR_SPEECH_DETECTOR_UNAVAILABLE)
+                    return
                 try:
                     match = self._engine.detect(chunk, speech_present=speech_present)
                 except Exception:

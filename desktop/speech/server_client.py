@@ -22,9 +22,9 @@ synchronous; one private event-loop thread owns the async HTTP transport, so
 cancelling a request closes its connection instead of abandoning a blocked
 network thread.
 
-Retries: idempotent reads (``settings.get_path``, ``task_model.status``) and
-transcription make up to :data:`MAX_ATTEMPTS` attempts on transport failures and
-retryable statuses. The best-effort ``speech.prepare_transcription`` hint makes
+Retries: idempotent reads make up to :data:`MAX_ATTEMPTS` attempts on transport
+failures and retryable statuses. A transcription only retries before admission
+is possible. The best-effort ``speech.prepare_transcription`` hint makes
 one attempt. Environment proxies are ignored (``trust_env=False``).
 
 Sign-in: with a :class:`ServerAuthorization`, every request carries its
@@ -81,7 +81,6 @@ _RPC_PATH = "/api/rpc"
 _TRANSCRIBE_PATH = "/api/speech/transcribe"
 _UPLOAD_LIMIT_SETTING_PATH = "speech.upload_max_size_bytes"
 _SPEECH_TO_TEXT_TASK = "speech_to_text"
-_RESPONSE_PREVIEW_CHARS = 300
 _MIN_LOSSLESS_UPLOAD_BYTES = 32 * 1024
 _WAV_TRANSPORT_MEDIA_TYPE = "audio/flac; vbot-source=pcm16-wav"
 
@@ -321,11 +320,9 @@ class SpeechServerClient:
         """Upload one recording and return its transcript (``""`` when silent).
 
         Failures raise with ``transcription_failed``, except an unreachable
-        server (``server_unreachable``). A read timeout is not retried: the
-        server may still be busy with the first upload.
+        server (``server_unreachable``). A lost response or gateway error can
+        mean that the Provider already processed the recording.
         """
-        import httpx
-
         self._raise_if_cancelled()
         if (
             not self._server_is_loopback
@@ -343,15 +340,14 @@ class SpeechServerClient:
             _TRANSCRIBE_PATH,
             attempts=MAX_ATTEMPTS,
             timeout=inference_timeout(),
-            retry_transport_error=lambda exc: not isinstance(exc, httpx.ReadTimeout),
+            replay_safe=False,
             files={"file": (filename, audio, media_type)},
         )
         payload = _json_object(response)
         if response.status_code != 200:
             raise SpeechServerRejected(
                 ERROR_TRANSCRIPTION_FAILED,
-                f"Speech transcription failed: HTTP {response.status_code} "
-                f"{_response_preview(response)}".rstrip(),
+                f"Speech transcription failed: HTTP {response.status_code}",
                 status_code=response.status_code,
                 rpc_code=_error_code(payload),
             )
@@ -394,6 +390,8 @@ class SpeechServerClient:
         except SpeechServerUnreachable as exc:
             logger.warning("Speech upload limit unavailable (%s); using the default limit", exc)
             return DEFAULT_SPEECH_UPLOAD_LIMIT_BYTES
+        if limit < _MIN_WAV_UPLOAD_BYTES:
+            return limit  # An unusable limit may be repaired while Voice is listening.
         with self._budget_lock:
             if self._upload_limit_bytes is None:
                 self._upload_limit_bytes = limit
@@ -432,7 +430,7 @@ class SpeechServerClient:
             _RPC_PATH,
             attempts=attempts,
             timeout=timeout,
-            retry_transport_error=lambda _exc: True,
+            replay_safe=attempts > 1,
             json={"method": method, "params": params},
         )
         payload = _json_object(response)
@@ -466,14 +464,14 @@ class SpeechServerClient:
         *,
         attempts: int,
         timeout: float | httpx.Timeout,
-        retry_transport_error: Callable[[httpx.RequestError], bool],
+        replay_safe: bool,
         **request: Any,
     ) -> httpx.Response:
         """Return the first response worth interpreting.
 
-        Retries transport failures (when ``retry_transport_error`` allows) and
-        retryable statuses until ``attempts`` run out; the last attempt's
-        retryable status is returned for the caller to interpret.
+        A transcription may already have incurred a charge even on HTTP 502
+        (the server's response for an unknown Provider outcome). Retry only
+        connection setup failures and explicit pre-execution refusals.
         """
         import httpx
 
@@ -484,17 +482,28 @@ class SpeechServerClient:
             try:
                 response = self._signed_in_request(url, timeout=timeout, **request)
             except httpx.RequestError as exc:
-                if last_attempt or not retry_transport_error(exc):
+                if last_attempt or not (
+                    replay_safe
+                    or isinstance(
+                        exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+                    )
+                ):
                     raise SpeechServerUnreachable(
                         f"{path} could not reach the server: {type(exc).__name__}"
                     ) from exc
-                logger.info("Retrying %s after %s", path, type(exc).__name__)
+                logger.debug("Retrying %s after %s", path, type(exc).__name__)
                 self._wait_before_retry(_backoff_delay(attempt))
                 continue
             if response.status_code in RETRYABLE_STATUS_CODES and not last_attempt:
-                logger.info("Retrying %s after HTTP %s", path, response.status_code)
+                unavailable = (
+                    response.status_code == 503
+                    and _error_code(_json_object(response)) == "devices_unavailable"
+                )
+                if not replay_safe and response.status_code != 429 and not unavailable:
+                    return response
+                logger.debug("Retrying %s after HTTP %s", path, response.status_code)
                 retry_after = retry_after_seconds(response.headers) or 0.0
-                if _error_code(_json_object(response)) == "devices_unavailable":
+                if unavailable:
                     retry_after = max(30.0, retry_after)
                 self._wait_before_retry(max(_backoff_delay(attempt), retry_after))
                 continue
@@ -600,11 +609,3 @@ def _error_code(payload: Mapping[str, Any] | None) -> str | None:
 
 def _authorization_headers(header: str | None) -> dict[str, str]:
     return {} if header is None else {"Authorization": header}
-
-
-def _response_preview(response: httpx.Response) -> str:
-    try:
-        text = response.text.strip()
-    except Exception:
-        return ""
-    return text[:_RESPONSE_PREVIEW_CHARS]

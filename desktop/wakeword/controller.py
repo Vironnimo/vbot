@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -48,7 +49,7 @@ from desktop.wakeword.engine import (
     WakewordModelDescriptor,
     WakewordModelError,
 )
-from desktop.wakeword.readiness import ReadinessResult, ReadinessWorker, fixed_session
+from desktop.wakeword.readiness import ReadinessResult, ReadinessWorker
 from desktop.wakeword.server_client import (
     ERROR_FIXED_SESSION_UNAVAILABLE,
     ERROR_TARGET_AGENT_UNAVAILABLE,
@@ -716,6 +717,7 @@ class VoiceController:
         live_mode: str | None = None
         recording: voice._Recording | None = None
         subscription = None
+        recheck: Callable[[], str | None] | None = None
         with self._lock:
             session = self._session
             if (
@@ -740,8 +742,8 @@ class VoiceController:
                 return
             else:
                 self._emit_locked(voice.EVENT_DETECTED, model_id=model_id)
-                problem = self._command_problem_locked(action)
-                if problem is not None:
+                problem = self._readiness.problem(action)
+                if action.agent_id is None:
                     logger.info(
                         "Voice command not recorded (model=%s, problem=%s)", model_id, problem
                     )
@@ -751,11 +753,12 @@ class VoiceController:
                         agent_id=action.agent_id,
                         error_code=problem,
                     )
-                    if problem != voice.ERROR_MISSING_TARGET_AGENT:
-                        self._request_readiness_locked(session)
                     self._commit_locked()
                     return
-                if self._readiness_stale_locked():
+                if problem is not None:
+                    assert session.readiness is not None
+                    recheck = partial(session.readiness.recheck, action, timeout=5.0)
+                elif self._readiness_stale_locked():
                     self._request_readiness_locked(session)
                 recording = voice._Recording(
                     command_id=f"c{next(self._command_ids)}",
@@ -783,7 +786,7 @@ class VoiceController:
         if live_mode is not None:
             self._live_requests(live_mode, voice.LIVE_REQUEST_SOURCE, live_origin)
         elif recording is not None:
-            self._start_recording(generation, session, recording, detection, subscription)
+            self._start_recording(generation, session, recording, detection, subscription, recheck)
 
     def _start_recording(
         self,
@@ -792,18 +795,21 @@ class VoiceController:
         recording: voice._Recording,
         detection: Detection,
         subscription: CaptureSubscription | None,
+        recheck: Callable[[], str | None] | None,
     ) -> None:
         from desktop.wakeword.commands import OUTCOME_FAILED, RecordingResult
 
         if subscription is not None:
             try:
                 assert session.recorder is not None
-                session.prepare_transcription()
+                if recheck is None:
+                    session.prepare_transcription()
                 if session.recorder.start(
                     detection.pre_roll,
                     subscription,
                     lambda result: self._on_recording_done(generation, recording, result),
                     finish_requested=recording.finish_requested,
+                    recheck=recheck,
                 ):
                     return
             except Exception:
@@ -912,22 +918,11 @@ class VoiceController:
 
     # -- Readiness -----------------------------------------------------------
 
-    def _command_problem_locked(self, action: CommandAction) -> str | None:
-        if action.agent_id is None:
-            return voice.ERROR_MISSING_TARGET_AGENT
-        if self._readiness.speech_problem is not None:
-            return self._readiness.speech_problem
-        agent_problem = self._readiness.agent_problems.get(action.agent_id)
-        if agent_problem is not None:
-            return agent_problem
-        key = fixed_session(action)
-        return self._readiness.session_problems.get(key) if key is not None else None
-
     def _phrase_problem_locked(self, model_id: str) -> str | None:
         action = self._config.effective_action(model_id, self._server_url)
         if isinstance(action, LiveVoiceAction):
             return None
-        return self._command_problem_locked(action)
+        return self._readiness.problem(action)
 
     def _readiness_stale_locked(self) -> bool:
         checked_at = self._readiness_checked_at

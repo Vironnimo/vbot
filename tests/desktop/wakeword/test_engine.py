@@ -79,7 +79,9 @@ class ScriptedHead:
         self.closed = False
         self.resets = 0
 
-    def scores(self, frames: list[str]) -> list[float]:
+    def scores(
+        self, frames: list[str], *, features: ScriptedFeatures, chunk: bytes, active: bool
+    ) -> list[float]:
         self.frames.extend(frames)
         return [
             self._constant if self._constant is not None else next(self._scores) for _ in frames
@@ -730,9 +732,11 @@ def _read_pcm16_mono(path: Path) -> bytes:
     return samples.tobytes()
 
 
-def _detect_file(engine: WakewordEngine, path: Path, gate: SpeechGate | None) -> list[str]:
+def _detect_file(
+    engine: WakewordEngine, path: Path, gate: SpeechGate | None, *, delay_ms: int = 0
+) -> list[str]:
     padding = np.zeros(_SAMPLE_RATE, dtype=np.int16).tobytes()
-    stream = padding + _read_pcm16_mono(path) + padding
+    stream = padding + bytes(delay_ms * _SAMPLE_RATE // 1000 * 2) + _read_pcm16_mono(path) + padding
     matches: list[str] = []
     engine.start()
     try:
@@ -747,10 +751,8 @@ def _detect_file(engine: WakewordEngine, path: Path, gate: SpeechGate | None) ->
     return matches
 
 
-# The heads score a phrase highest after it ended; the detection loop's delayed
-# speech gate must still let that peak through. Without a speech detector the
-# gate stays open, so two active models must also keep one activation per phrase
-# on ungated audio.
+# The delayed speech gate must admit the peak even when the phrase starts
+# between strides. Also check activations during continuous speech (open gate).
 @pytest.mark.parametrize(
     ("model_ids", "fixture_name", "gated", "expected"),
     [
@@ -781,18 +783,21 @@ def test_bundled_nabu_models_activate_once_per_phrase_on_real_audio(
 ) -> None:
     engine = real_models.create_engine([PhraseConfig(model_id) for model_id in model_ids])
 
-    matches = _detect_file(engine, FIXTURES / fixture_name, _speech_gate() if gated else None)
-
-    if isinstance(expected, int):
-        assert len(matches) == expected
-        assert set(matches) <= set(NABU_IDS)
-    else:
-        assert matches == expected
+    delays = (0, 16, 32, 48, 64) if model_ids == [HEY] else (0,)
+    for delay_ms in delays:
+        matches = _detect_file(
+            engine, FIXTURES / fixture_name, _speech_gate() if gated else None, delay_ms=delay_ms
+        )
+        if isinstance(expected, int):
+            assert len(matches) == expected
+            assert set(matches) <= set(NABU_IDS)
+        else:
+            assert matches == expected, delay_ms
 
 
 # okay_nabu sustains its score for about a second and dips below high
-# thresholds within it; with the speech gate open (no speech detector, or speech
-# continuing after the phrase) one utterance must still activate at most once.
+# thresholds within it. With speech continuing after the phrase, one
+# utterance must still activate at most once.
 @pytest.mark.parametrize("model_ids", [[OKAY], NABU_IDS], ids=["okay", "both"])
 def test_bundled_nabu_model_activates_at_most_once_at_every_sensitivity(
     real_models: WakewordModelCatalog, model_ids: list[str]
@@ -876,6 +881,8 @@ def test_engine_scores_real_audio_like_pyopen_wakeword(
 ) -> None:
     from desktop.wakeword import _openwakeword
 
+    # Compare the native 80 ms alignment with upstream on both models.
+    monkeypatch.setattr(engine_module, "_HEY_NABU_OFFSETS_MS", ())
     if not xnnpack:
         monkeypatch.setattr(_openwakeword._TfLite, "create_xnnpack_delegate", lambda _self: None)
     for fixture_name in fixture_names:

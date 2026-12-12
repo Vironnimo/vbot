@@ -12,11 +12,8 @@ import pytest
 from desktop.wakeword._speech_detection import (
     SpeechDetector,
     SpeechGate,
-    chunk_contains_speech,
-    frame_is_speech,
 )
 
-_RECORDING_FRAME = b"\x10\x00" * 512  # one 32 ms endpointing frame
 _DETECTION_CHUNK = b"\x10\x00" * 1280  # one 80 ms detection chunk
 _FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "wakeword" / "okay_nabu.wav"
 
@@ -35,37 +32,6 @@ class ScriptedSession:
             np.array([[probability]], dtype=np.float32),
             np.zeros((2, 1, 128), dtype=np.float32),
         )
-
-
-# -- Speech decisions --------------------------------------------------------------
-
-
-class ExplodingDetector:
-    """A loaded detector whose scoring fails."""
-
-    @staticmethod
-    def is_speech(_frame: bytes) -> bool:
-        raise RuntimeError("model exploded")
-
-    @staticmethod
-    def speech_probability(_chunk: bytes) -> float:
-        raise RuntimeError("model exploded")
-
-
-@pytest.mark.parametrize("detector", [None, ExplodingDetector()], ids=["absent", "failing"])
-def test_speech_decisions_fail_open_without_a_working_detector(detector: object) -> None:
-    speech_detector = cast(SpeechDetector | None, detector)
-
-    assert frame_is_speech(_RECORDING_FRAME, speech_detector) is True
-    assert chunk_contains_speech(_DETECTION_CHUNK, speech_detector) is True
-
-
-def test_detection_gate_follows_the_neural_probability() -> None:
-    confident = cast(SpeechDetector, ScriptedChunkDetector([0.9]))
-    unsure = cast(SpeechDetector, ScriptedChunkDetector([0.1]))
-
-    assert chunk_contains_speech(_DETECTION_CHUNK, confident) is True
-    assert chunk_contains_speech(_DETECTION_CHUNK, unsure) is False
 
 
 # -- Delayed wakeword score gate (SpeechGate) --------------------------------------
@@ -111,10 +77,6 @@ def test_speech_gate_reset_forgets_the_history_and_resets_the_detector() -> None
 
     assert _admitted(gate, 6) == [False] * 6
     assert detector.resets == 1
-
-
-def test_speech_gate_is_open_without_any_speech_detector() -> None:
-    assert _admitted(SpeechGate(None), 3) == [True] * 3
 
 
 # -- Neural endpointing detector ---------------------------------------------------

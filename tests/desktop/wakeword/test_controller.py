@@ -683,11 +683,18 @@ def test_a_failing_command_keeps_listening(voice_rig: Callable[..., Rig]) -> Non
         "target_agent_unavailable",
         "target_agent_unavailable",
     ]
-    assert rig.sink.kinds() == ["detected", "command_failed"]
+    assert rig.sink.kinds() == [
+        "detected",
+        "recording_started",
+        "recording_ended",
+        "command_failed",
+    ]
+    assert rig.server.uploads == []
     assert rig.cues.played == ["listen", "failed"]
     assert failed == {
         "sequence": failed["sequence"],
         "kind": "command_failed",
+        "command_id": "c1",
         "model_id": OKAY,
         "agent_id": "main",
         "error_code": "target_agent_unavailable",
@@ -787,6 +794,12 @@ def test_a_fixed_session_receives_commands_and_a_missing_one_blocks_them(
     ]
     assert rig.state() == ("listening", None)
 
+    with server.lock:
+        server.sessions.add(("main", "s-pinned"))
+    rig.say_command()
+    assert rig.sink.wait_for_event("sent", count=2)["session_id"] == "s-pinned"
+    assert all(phrase["problem"] is None for phrase in rig.voice.status()["phrases"])
+
 
 @pytest.mark.parametrize(
     ("failure", "next_command"),
@@ -883,6 +896,15 @@ def test_speech_to_text_problems_block_command_phrases_only(
         HEY: None,
     }
     assert failed["error_code"] == problem
+    assert rig.server.uploads == []
+
+    with rig.server.lock:
+        rig.server.speech = {"configured": True, "usable": True}
+        rig.server.upload_limit = 10_000_000
+    rig.say_command()
+    rig.sink.wait_for_event("sent")
+    assert len(rig.server.uploads) == 1
+    assert all(phrase["problem"] is None for phrase in rig.voice.status()["phrases"])
 
 
 def test_an_unreachable_server_is_checked_again_until_it_answers(

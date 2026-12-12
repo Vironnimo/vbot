@@ -129,6 +129,7 @@ function knownErrorMessage(code) {
     microphone_unavailable: t('settings.voice.error.microphone'),
     microphone_read_failed: t('settings.voice.error.microphoneRead'),
     recording_interrupted: t('settings.voice.error.recordingInterrupted'),
+    speech_detector_unavailable: t('settings.voice.error.speechDetector'),
     detection_failed: t('settings.voice.error.detection'),
     pipeline_failed: t('settings.voice.error.pipeline'),
     session_resolution_failed: t('settings.voice.error.session'),

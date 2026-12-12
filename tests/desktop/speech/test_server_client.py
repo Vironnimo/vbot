@@ -210,8 +210,8 @@ def test_transcribe_accepts_another_container(make_client: Callable[..., Any]) -
 @pytest.mark.parametrize(
     ("reply", "delay"),
     [
-        pytest.param(httpx.Response(503), 0.0, id="ordinary-outage"),
-        pytest.param(httpx.Response(503, headers={"Retry-After": "40"}), 40.0, id="retry-after"),
+        pytest.param(httpx.Response(429), 0.0, id="busy"),
+        pytest.param(httpx.Response(429, headers={"Retry-After": "40"}), 40.0, id="retry-after"),
         pytest.param(
             httpx.Response(
                 503,
@@ -244,19 +244,7 @@ def test_transcribe_retries_retryable_failures(
     assert waits == [delay, 0.0]
 
 
-def test_transcribe_reports_a_persistent_provider_failure(make_client: Callable[..., Any]) -> None:
-    server = ScriptedServer(*(httpx.Response(502, text="provider down") for _ in range(3)))
-
-    with pytest.raises(SpeechServerRejected) as raised:
-        make_client(server).transcribe(b"audio")
-
-    assert raised.value.error_code == "transcription_failed"
-    assert raised.value.status_code == 502
-    assert "provider down" in str(raised.value)
-    assert len(server.requests) == MAX_ATTEMPTS
-
-
-@pytest.mark.parametrize("status_code", [400, 409, 413, 422])
+@pytest.mark.parametrize("status_code", [400, 409, 413, 422, 502, 503, 504])
 def test_transcribe_does_not_retry_a_rejected_upload(
     make_client: Callable[..., Any], status_code: int
 ) -> None:
@@ -270,10 +258,14 @@ def test_transcribe_does_not_retry_a_rejected_upload(
     assert len(server.requests) == 1
 
 
-def test_transcribe_does_not_repeat_an_upload_after_a_read_timeout(
+@pytest.mark.parametrize(
+    "failure", [httpx.ReadTimeout, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError]
+)
+def test_transcribe_does_not_repeat_a_possibly_processed_upload(
     make_client: Callable[..., Any],
+    failure: type[httpx.RequestError],
 ) -> None:
-    server = ScriptedServer(httpx.ReadTimeout("still transcribing"))
+    server = ScriptedServer(failure("lost connection"))
 
     with pytest.raises(SpeechServerUnreachable):
         make_client(server).transcribe(b"audio")
@@ -315,7 +307,7 @@ def test_upload_budget_follows_the_server_limit_once(make_client: Callable[..., 
 def test_wav_upload_budget_counts_the_header_once_and_honors_small_limits(
     make_client: Callable[..., Any], limit: int, expected: int | None
 ) -> None:
-    client = make_client(ScriptedServer(rpc_ok({"setting": {"value": limit}})))
+    client = make_client(ScriptedServer(*(rpc_ok({"setting": {"value": limit}}) for _ in range(2))))
 
     if expected is None:
         for budget in (client.wav_upload_budget_bytes, client.upload_budget_bytes):
@@ -412,7 +404,7 @@ def test_cancellation_interrupts_a_retry_backoff(
         return 30.0
 
     monkeypatch.setattr(server_client_module, "_backoff_delay", backoff)
-    server = ScriptedServer(httpx.Response(503))
+    server = ScriptedServer(httpx.Response(429))
     client = make_client(server)
     errors: list[Exception] = []
 
