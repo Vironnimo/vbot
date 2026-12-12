@@ -202,6 +202,14 @@ class ChatSessionManager:
             else None
         )
 
+    def add_moved_callback(
+        self, callback: Callable[[SessionAddress, SessionAddress], None]
+    ) -> Callable[[], None]:
+        """Report the old and new addresses after a Session move, including Agent Takeover."""
+        callbacks = self._lifecycle.moved_callbacks
+        callbacks.append(callback)
+        return lambda: callbacks.remove(callback) if callback in callbacks else None
+
     def add_completion_read_callback(
         self, callback: Callable[[SessionAddress, str], None]
     ) -> Callable[[], None]:

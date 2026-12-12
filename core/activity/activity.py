@@ -17,7 +17,7 @@ knows the others' part.
 
 The state is recomputed on events: a Run starts or finishes, a
 background command changes, completion delivery's held results change, a
-Sub-Agent Run is done forwarding, and a Sub-Agent's own state changes, which
+Sub-Agent Run is done forwarding, a Session moves, and a Sub-Agent's own state changes, which
 recomputes its Parent. A move into ``working`` or ``waiting`` is published at
 once; a move to ``idle`` only once the Session stayed idle for
 ``IDLE_SETTLE_SECONDS`` and a recheck confirms it, so the short hand-offs
@@ -38,7 +38,8 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Literal, Protocol
@@ -153,6 +154,14 @@ class CompletionSource(Protocol):
     def pending_completion_wakes(self, address: SessionAddress) -> int: ...
 
 
+class SessionSource(Protocol):
+    """``ChatSessionManager``: committed moves also retarget live Parent links."""
+
+    def add_moved_callback(
+        self, callback: Callable[[SessionAddress, SessionAddress], None]
+    ) -> Callable[[], None]: ...
+
+
 class SubAgentSource(Protocol):
     """``SubAgentCoordinator``: Parent links and answer forwarding."""
 
@@ -222,6 +231,7 @@ class SessionActivity:
         commands: CommandSource,
         completions: CompletionSource,
         subagents: SubAgentSource,
+        sessions: SessionSource,
         clock: Callable[[], datetime] = _utc_now,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -239,6 +249,7 @@ class SessionActivity:
         self._lock = threading.Lock()
         # Parent of each Session followed now (None: it has none).
         self._parents: dict[SessionAddress, SessionAddress | None] = {}
+        self._moves_during_reads: dict[object, set[SessionAddress]] = {}
         self._command_owners: dict[str, SessionAddress] = {}
         self._callbacks: list[SessionActivityCallback] = []
         self._link_read_errors = LoggedConditions()
@@ -252,6 +263,7 @@ class SessionActivity:
             commands.add_changed_callback(self._on_command),
             completions.add_completion_changed_callback(self._mark),
             subagents.add_forwarded_callback(self._on_forwarded),
+            sessions.add_moved_callback(self._on_moved),
         ]
         # Each finishing Run records the span it belongs to, so Accessors can
         # show the Runs of one span as one piece of work, also after a reload.
@@ -278,12 +290,25 @@ class SessionActivity:
         """
         while not self._closed:
             revisions: dict[SessionAddress, tuple[_Entry | None, int]] = {}
-            pending = await self._waiting_for(
-                address, seen=frozenset({address}), revisions=revisions
-            )
-            if self._links_still_current(revisions):
+            with self._track_moves() as moved:
+                pending = await self._waiting_for(
+                    address, seen=frozenset({address}), revisions=revisions
+                )
+            if moved.isdisjoint(revisions) and self._links_still_current(revisions):
                 return pending
         return WaitingFor()
+
+    @contextmanager
+    def _track_moves(self) -> Iterator[set[SessionAddress]]:
+        # A lookup can first learn an address *after* that Session moved,
+        # too late for its activity revision to reveal the change.
+        token = object()
+        moved: set[SessionAddress] = set()
+        self._moves_during_reads[token] = moved
+        try:
+            yield moved
+        finally:
+            del self._moves_during_reads[token]
 
     def _entry_revision(self, address: SessionAddress) -> tuple[_Entry | None, int]:
         entry = self._entries.get(address)
@@ -300,8 +325,9 @@ class SessionActivity:
     def add_changed_callback(self, callback: SessionActivityCallback) -> Callable[[], None]:
         """Call *callback* with each published change of a Session's activity.
 
-        It gets the address, the new state and, with a move to ``idle``, the
-        finished work span. Returns the unsubscribe function.
+        It gets the address, the new state and, when work ends, its span.
+        Moving a Session clears its old address without finishing its work.
+        Returns the unsubscribe function.
         """
         self._callbacks.append(callback)
 
@@ -375,6 +401,45 @@ class SessionActivity:
     def _on_forwarded(self, address: SessionAddress) -> None:
         # The Sub-Agent's own state is unchanged; its Parent counts the forwarding.
         self._mark(address, tell_parent=True)
+
+    def _on_moved(self, source: SessionAddress, target: SessionAddress) -> None:
+        # A waiting Session can be both a child and the Parent of running
+        # children. None of their wake sources has to change during a move.
+        for moved in self._moves_during_reads.values():
+            moved.update((source, target))
+        self._move_span(source, target)
+        affected = {source, target}
+        affected.update(
+            child for child, parent in self._parents.items() if parent in (source, target)
+        )
+        for child in affected:
+            previous = self._parents.pop(child, None)
+            if previous is not None and previous != source:
+                self._mark(previous)
+            if child != source:
+                self._mark(child, tell_parent=True)
+
+    def _move_span(self, source: SessionAddress, target: SessionAddress) -> None:
+        old = self._entries.pop(source, None)
+        if old is None:
+            return
+        # These tasks captured the previous address. Only the span itself
+        # follows the Session, and the destination rechecks its wake sources.
+        for task in (old.worker, old.read_retry, old.settle):
+            if task is not None:
+                task.cancel()
+        if old.span is None:
+            return
+        entry = self._entries.setdefault(target, _Entry())
+        self._end_settle(entry)
+        entry.span = old.span
+        entry.unpublished_run_contributes = old.unpublished_run_contributes
+        if old.idle_since is not None:
+            self._begin_settle(target, entry, since=old.idle_since)
+        previous = self.state(source)
+        if previous.state != "idle":
+            self._publish(target, previous, None)
+            self._publish(source, IDLE, None)
 
     def _mark(self, address: SessionAddress, *, tell_parent: bool = False) -> None:
         """Recompute the Session's activity soon."""
@@ -642,12 +707,7 @@ class SessionActivity:
                     None,
                 )
             if entry.idle_since is None:
-                entry.idle_since = (self._clock(), self._monotonic())
-                entry.settled = False
-                entry.settle = asyncio.get_running_loop().create_task(
-                    self._settle(address, entry), name=f"session-activity-settle:{address.agent_id}"
-                )
-                entry.settle.add_done_callback(_log_failure)
+                self._begin_settle(address, entry)
                 return observed_run is not None
             if not entry.settled or entry.span is None:
                 return False
@@ -677,8 +737,22 @@ class SessionActivity:
         self._publish(address, state, None)
         return True
 
-    async def _settle(self, address: SessionAddress, entry: _Entry) -> None:
-        await self._sleep(IDLE_SETTLE_SECONDS)
+    def _begin_settle(
+        self, address: SessionAddress, entry: _Entry, *, since: tuple[datetime, float] | None = None
+    ) -> None:
+        now = self._monotonic()
+        entry.idle_since = since or (self._clock(), now)
+        remaining = IDLE_SETTLE_SECONDS - (now - entry.idle_since[1])
+        entry.settled = remaining <= 0
+        if not entry.settled:
+            entry.settle = asyncio.create_task(
+                self._settle(address, entry, remaining),
+                name=f"session-activity-settle:{address.agent_id}",
+            )
+            entry.settle.add_done_callback(_log_failure)
+
+    async def _settle(self, address: SessionAddress, entry: _Entry, delay: float) -> None:
+        await self._sleep(delay)
         entry.settle = None
         entry.settled = True
         self._mark(address)
@@ -718,10 +792,14 @@ class SessionActivity:
         if address in self._parents:
             parent = self._parents[address]
         else:
-            link = await self._read_link(address, retry_for=address)
+            with self._track_moves() as moved:
+                link = await self._read_link(address, retry_for=address)
             if isinstance(link, _Unreadable):
                 return
             parent = None if link is None else link.parent
+            if address in moved or parent in moved:
+                self._mark(address, tell_parent=True)
+                return
             self._parents[address] = parent
         if parent is not None and parent != address:
             self._mark(parent)
@@ -783,6 +861,7 @@ __all__ = [
     "SessionActivity",
     "SessionActivityCallback",
     "SessionActivityState",
+    "SessionSource",
     "SubAgentSource",
     "WaitingFor",
 ]

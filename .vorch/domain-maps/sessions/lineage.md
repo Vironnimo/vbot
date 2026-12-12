@@ -47,7 +47,7 @@ a replacement at its former address. Purging the source drops its fork reservati
 The creation transaction appends the note distinguishing the two conversations
 once, before the first question. Compaction handles it like any other conversation note (`chat/commands.md` -> Agent-facing text).
 
-`move` retargets one live generation by updating the one row's address; lineage references `session_key`, so its history, forks, relations, descendants and ancestors stay attached. It rejects owner-managed Sessions and an occupied destination and applies the same prompt-state scope rule. Archive and restore: Delete below.
+`move` retargets one live generation by updating the one row's address. Lineage references `session_key`, so its history, forks, relations, descendants and ancestors stay attached. It rejects owner-managed Sessions and an occupied destination and applies the same prompt-state scope rule. `ChatSessionManager.add_moved_callback` reports the source and destination on the Event Loop after commit for both ordinary moves and Agent Takeover. Archive and restore: Delete below.
 
 Sub-Agent children store their Parent's public address, so `move` retargets their links in the same transaction, including archived children, matching all three source address parts and the recorded Parent generation and preserving the creating Run/Tool-call facts. Legacy links without generation provenance keep address-based matching; a known different generation never follows a replacement Session. This keeps tree discovery, `message_parent` and completion forwarding attached after an Agent Takeover and a child's later restore (`test_sessions_lifecycle.py`).
 

@@ -62,6 +62,8 @@ async def test_takeover_journal_and_divider_commit_with_the_current_generation(t
     )
     sessions = ChatSessionManager(tmp_path)
     source = sessions.create(address.agent_id, session_id=address.session_id)
+    moves: list[tuple[SessionAddress, SessionAddress]] = []
+    sessions.add_moved_callback(lambda old, new: moves.append((old, new)))
     generation = source.generation_id
     divider = ChatMessage.agent_takeover(from_address="coder", to_address="writer")
 
@@ -74,8 +76,10 @@ async def test_takeover_journal_and_divider_commit_with_the_current_generation(t
         assert sessions.exists(address)
         assert not sessions.exists(target)
         assert await sessions.pending_takeovers() == ()
+        assert not moves
         moved = await sessions.move_for_takeover(takeover, [divider])
         assert moved.generation_id == generation
+        assert moves == [(address, target)]
         with pytest.raises(ChatSessionError):
             await sessions.move(target, address)
         await sessions.run_async(sessions.retarget_identity_agent_sessions, "writer", "editor")
