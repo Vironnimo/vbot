@@ -105,7 +105,7 @@ async def test_probe_cleanup_failure_releases_its_process_slot(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("startup", ["loaded", "not_loaded", "crash", "rejected"])
+@pytest.mark.parametrize("startup", ["loaded", "crash", "rejected"])
 async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, startup: str
 ) -> None:
@@ -156,8 +156,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
             }
 
         async def get_context_usage(self) -> dict:
-            tokens = 0 if startup == "not_loaded" else 120
-            return {"categories": [{"name": "Messages", "tokens": tokens, "color": "blue"}]}
+            pytest.fail("A restore must not upload its history for a separate token count")
 
         async def receive_messages(self) -> Any:
             queue: asyncio.Queue[Any] = asyncio.Queue()
@@ -198,7 +197,10 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
         assert configured.system_prompt["type"] == "file"
         prompt_file = Path(configured.system_prompt["path"])
         command = SubprocessCLITransport(prompt="", options=configured)._build_command()
-        assert "--system-prompt-file" in command and "--system-prompt" not in command
+        assert f"--system-prompt-file={prompt_file}" in command
+        assert not any(
+            arg == "--system-prompt" or arg.startswith("--system-prompt=") for arg in command
+        )
         assert not any(prompt in argument for argument in command)
         assert len(" ".join(command)) < 32_767
         assert configured.env["DISABLE_AUTOUPDATER"] == "1"
@@ -224,6 +226,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
             entries[1]["uuid"],
         ]
         assert len({entry["sessionId"] for entry in entries}) == 1
+        assert f"--resume-session-at={entries[-1]['uuid']}" in command
         if startup == "loaded":
             assert not transcript.exists()
             assert prompt_file.read_text(encoding="utf-8") == prompt

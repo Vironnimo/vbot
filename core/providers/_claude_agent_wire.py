@@ -10,8 +10,9 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TextIO
 
+from core.attachments.images import PixelExactImageData
 from core.models.pricing import nonnegative_amount
 from core.providers._claude_agent_usage import _WINDOWS
 from core.providers._messages_constants import REASONING_META_CONTENT_BLOCKS
@@ -29,6 +30,7 @@ from core.providers.errors import (
     ClaudeAgentLoginRequiredError,
     ProviderContextOverflowError,
     ProviderError,
+    ProviderRequestTooLargeError,
     ProviderUsageLimitError,
     context_overflow_error,
 )
@@ -134,6 +136,7 @@ def tool_result_blocks(message: Mapping[str, Any]) -> list[JsonObject]:
 
 def tool_result(message: Mapping[str, Any]) -> tuple[JsonObject, list[JsonObject] | None]:
     native = tool_result_blocks(message)
+    failed = canonical_tool_result_is_error(message)
     mcp_content = []
     replacement = False
     for block in native:
@@ -141,6 +144,11 @@ def tool_result(message: Mapping[str, Any]) -> tuple[JsonObject, list[JsonObject
             mcp_content.append(block)
         elif block["type"] == "image" and block["source"]["type"] == "base64":
             source = block["source"]
+            # Claude Code can convert MCP screenshots to JPEG. Use the same
+            # native blocks as restore via PostToolUse, without also sending
+            # the pixels in the MCP result. Failed calls skip PostToolUse.
+            if not failed and isinstance(source["data"], PixelExactImageData):
+                return {"content": [native[0]], "isError": False}, native
             mcp_content.append(
                 {"type": "image", "mimeType": source["media_type"], "data": source["data"]}
             )
@@ -148,8 +156,8 @@ def tool_result(message: Mapping[str, Any]) -> tuple[JsonObject, list[JsonObject
             replacement = True
     return {
         "content": mcp_content,
-        "isError": canonical_tool_result_is_error(message),
-    }, native if replacement else None
+        "isError": failed,
+    }, native if replacement and not failed else None
 
 
 def reasoning_blocks(reasoning_meta: Any) -> list[JsonObject]:
@@ -308,16 +316,15 @@ def restore(
     return Restore(native, [block for block in tail if block["type"] != "tool_result"])
 
 
-def transcript(
-    messages: Sequence[Mapping[str, Any]], *, session_id: str, cwd: str, model: str
+def write_transcript(
+    stream: TextIO, messages: Sequence[Mapping[str, Any]], *, session_id: str, cwd: str, model: str
 ) -> str:
-    """Claude Code session JSONL for native turns, in the format its resume loads.
+    """Write the native turns one at a time and return the final entry's UUID.
 
     The entry layout is Claude Code's own and not a public SDK contract; the
     minimal fields here are what its loader needs to rebuild the turns.
     """
     now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-    lines = []
     parent: str | None = None
     for index, message in enumerate(messages):
         entry_id = str(uuid.uuid4())
@@ -340,7 +347,7 @@ def transcript(
                 "usage": {"input_tokens": 0, "output_tokens": 0},
             }
         )
-        lines.append(
+        stream.write(
             json.dumps(
                 {
                     "parentUuid": parent,
@@ -354,10 +361,13 @@ def transcript(
                     "userType": "external",
                 },
                 ensure_ascii=False,
+                separators=(",", ":"),
             )
         )
+        stream.write("\n")
         parent = entry_id
-    return "".join(f"{line}\n" for line in lines)
+    assert parent is not None  # Only a nonempty history gets a transcript.
+    return parent
 
 
 def _remember_count(counters: JsonObject, key: str, value: int) -> None:
@@ -373,12 +383,18 @@ def _http_error_status(value: Any) -> int | None:
     return value if type(value) is int and 400 <= value <= 599 else None
 
 
+_ABORTED_TURNS = ("aborted_streaming", "aborted_tools")
+
+
 def _result_failed(message: JsonObject) -> bool:
+    # terminal_reason describes the native loop, stop_reason the Model.
+    # The SDK flags Model refusals as errors even on a successful Result.
     return (
-        bool(message.get("is_error"))
-        or message.get("terminal_reason") == "prompt_too_long"
-        or message.get("subtype") != "success"
+        message.get("subtype") != "success"
         or _http_error_status(message.get("api_error_status")) is not None
+        or message.get("terminal_reason") in _ABORTED_TURNS
+        or message.get("terminal_reason") == "prompt_too_long"
+        or (bool(message.get("is_error")) and message.get("stop_reason") != "refusal")
     )
 
 
@@ -794,6 +810,8 @@ class StreamState:
         raise error
 
     def _terminal_error(self, message: JsonObject, status: int | None) -> ProviderError:
+        if message.get("terminal_reason") in _ABORTED_TURNS:
+            return ProviderError("Claude Code interrupted the turn.", retryable=False)
         if message.get("terminal_reason") == "prompt_too_long":
             return ProviderContextOverflowError(
                 "Claude Code rejected input beyond its Context window."
@@ -832,6 +850,12 @@ class StreamState:
             return ProviderUsageLimitError(
                 "Claude Code's usage limit is reached.", resets_at=timestamp
             )
+        if status == 413 and not (
+            self.streamed or self.text or self.reasoning or self.calls or self._reasoning_blocks
+        ):
+            # Only a rejection before the first Model response can safely
+            # re-enter Chat's image budget. Claude Code owns the HTTP bytes.
+            return ProviderRequestTooLargeError()
         if status is not None and status >= 500:
             return ProviderError(
                 f"Anthropic returned HTTP {status}. Try again in a few minutes.",

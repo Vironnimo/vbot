@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import re
 import sys
 import uuid
@@ -37,9 +36,10 @@ from core.providers._claude_agent_wire import (
     prompt_content,
     record,
     restore,
-    transcript,
+    write_transcript,
 )
-from core.providers._native_agent_wire import Conversation, history
+from core.providers._native_agent_wire import Conversation, visible_message
+from core.providers._request_digest import json_digest
 from core.providers.errors import ClaudeAgentLoginRequiredError, ProviderAuthError, ProviderError
 from core.storage import TemporaryFileLease, TemporaryFileManager
 from core.utils.logging import get_logger
@@ -57,10 +57,6 @@ CAPACITY_WAIT_SECONDS = 30.0
 USAGE_PROBE_SECONDS = 60.0
 #: Claude Code's moving alias for its smallest Model; it resolves to the current one.
 USAGE_PROBE_MODEL = "haiku"
-#: The bound for confirming that Claude Code loaded a restored transcript.
-RESTORE_CHECK_SECONDS = 10.0
-#: The first Claude Code version that reports its loaded Context.
-CONTEXT_USAGE_VERSION = (2, 1, 257)
 
 _LOGGER = get_logger("providers.claude_agent")
 
@@ -244,16 +240,17 @@ class NativeSession:
         lease = self._temporary_files.create("providers", ".jsonl")
         self._transcript = lease
         restrict_to_owner(lease.path)
-        lease.path.write_text(
-            transcript(
+        # Resume through the final entry, inclusive. Claude Code fails startup
+        # if it cannot load that UUID. A separate get_context_usage() check
+        # would upload the same history and images to /messages/count_tokens.
+        with lease.path.open("w", encoding="utf-8", newline="\n") as stream:
+            self._options.resume_session_at = write_transcript(
+                stream,
                 self._restore.transcript,
                 session_id=str(uuid.uuid4()),
                 cwd=str(directory),
                 model=str(self._options.model or ""),
-            ),
-            encoding="utf-8",
-            newline="\n",
-        )
+            )
         # A transcript path keeps Claude Code on its native credential store.
         # On Windows the SDK's --resume guard blocks some valid absolute paths.
         # The generated name is safe relative to the controlled working directory.
@@ -292,32 +289,10 @@ class NativeSession:
             raise ProviderAuthError(
                 info.get("message", "Run `claude auth login` on the vBot server.")
             )
-        if self._restore is not None and not await self._loaded_restore():
-            await self.stop()
-            raise ProviderError(
-                "Claude Code did not load the restored conversation.", retryable=False
-            )
+        # The process owns the loaded turns. Do not retain an extra in-memory
+        # transcript (including every inline image) for the process lifetime.
+        self._restore = None
         return info
-
-    async def _loaded_restore(self) -> bool:
-        """Whether Claude Code reports the restored turns; unknown counts as loaded."""
-        match = re.match(r"^(\d+)\.(\d+)\.(\d+)", self.version)
-        if match is None or tuple(map(int, match.groups())) < CONTEXT_USAGE_VERSION:
-            return True
-        try:
-            async with asyncio.timeout(RESTORE_CHECK_SECONDS):
-                usage = await self.client.get_context_usage()
-        except Exception:
-            # The check is a guard against format drift, not a startup requirement.
-            return True
-        categories = usage.get("categories") if isinstance(usage, dict) else None
-        tokens = [
-            category.get("tokens")
-            for category in (categories if isinstance(categories, list) else [])
-            if isinstance(category, dict)
-            and (category.get("id") == "messages" or category.get("name") == "Messages")
-        ]
-        return not tokens or not all(value == 0 for value in tokens)
 
     async def send(self, blocks: list[JsonObject], *, priority: bool = False) -> None:
         if self.closed:
@@ -386,12 +361,16 @@ class NativeSession:
 class Entry:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     session: NativeSession | None = None
-    signature: str = ""
-    history: list[JsonObject] = field(default_factory=list)
+    signature: bytes = b""
+    history: tuple[bytes, ...] = ()
     pending_ids: tuple[str, ...] = ()
     result_cost: ResultCost | None = None
     idle: asyncio.TimerHandle | None = None
     requests: int = 0
+
+    async def remember(self, current: tuple[bytes, ...], state: StreamState) -> None:
+        assistant = await SDK_POOL.run(lambda: json_digest(state.assistant()))
+        self.history = (*current, assistant)
 
 
 class ClaudeAgentSessions:
@@ -583,6 +562,14 @@ class ClaudeAgentSessions:
         except Exception as error:
             _LOGGER.info("Claude usage probe failed (error=%s)", type(error).__name__)
 
+    def _require_active(self, conversation: Conversation | None, entry: Entry) -> None:
+        # A Session close removes its entry before waiting on its lock. Check
+        # ownership after worker hops, especially before authorizing Tools.
+        if self._closed or (
+            conversation is not None and self._entries.get(conversation) is not entry
+        ):
+            raise ProviderError("Claude Agent Session was closed.", retryable=False)
+
     @contextlib.asynccontextmanager
     async def _admit(self, conversation: Conversation | None) -> AsyncIterator[Entry]:
         if self._closed:
@@ -602,10 +589,7 @@ class ClaudeAgentSessions:
         entry.requests += 1
         try:
             async with entry.lock:
-                if self._closed or (
-                    conversation is not None and self._entries.get(conversation) is not entry
-                ):
-                    raise ProviderError("Claude Agent Session was closed.", retryable=False)
+                self._require_active(conversation, entry)
                 yield entry
         finally:
             entry.requests -= 1
@@ -628,7 +612,6 @@ class ClaudeAgentSessions:
         tools: list[JsonObject],
         controls: JsonObject,
     ) -> AsyncGenerator[JsonObject]:
-        epoch = self._epoch
         async with self._admit(conversation) as entry:
             parked = False
             complete = False
@@ -636,17 +619,22 @@ class ClaudeAgentSessions:
             prior_result_cost = None
             auth_epoch = self._auth_error_epoch
             try:
-                current = await SDK_POOL.run(history, messages)
-                signature = await SDK_POOL.run(
-                    json.dumps, [model, system, tools, controls], ensure_ascii=False, sort_keys=True
-                )
-                if epoch != self._epoch:
-                    raise ProviderError("Claude Agent was closed during startup.", retryable=False)
                 conversation_messages = messages_without_system(messages)
+                signature = b""
+                current: tuple[bytes, ...] = ()
+                if conversation is not None:
+                    # Idle Sessions retain only fixed-size digests. Comparing a
+                    # prefix on the Event Loop never reads the image payloads.
+                    signature, current = await SDK_POOL.run(
+                        lambda: (
+                            json_digest([model, system, tools, controls]),
+                            tuple(json_digest(visible_message(m)) for m in conversation_messages),
+                        )
+                    )
+                self._require_active(conversation, entry)
                 if entry.session and (
                     entry.session.closed
                     or entry.signature != signature
-                    or len(entry.history) > len(current)
                     or entry.history != current[: len(entry.history)]
                 ):
                     await self._stop_entry(entry)
@@ -660,7 +648,7 @@ class ClaudeAgentSessions:
                     previous = entry.result_cost if not entry.pending_ids else None
                     entry.result_cost = None
                     auth_epoch = self._auth_error_epoch
-                    if await self._continue_live(entry, missing, epoch):
+                    if await self._continue_live(entry, missing, conversation):
                         prior_result_cost = previous
                     else:
                         await self._stop_entry(entry)
@@ -679,15 +667,9 @@ class ClaudeAgentSessions:
                     )
                     sdk = await SDK_POOL.run(load_sdk)
                     path = await SDK_POOL.run(self._executable)
-                    if epoch != self._epoch:
-                        raise ProviderError(
-                            "Claude Agent was closed during startup.", retryable=False
-                        )
+                    self._require_active(conversation, entry)
                     await self._make_space()
-                    if epoch != self._epoch:
-                        raise ProviderError(
-                            "Claude Agent was closed during startup.", retryable=False
-                        )
+                    self._require_active(conversation, entry)
                     entry.session = self._factory(
                         options(
                             sdk,
@@ -704,15 +686,13 @@ class ClaudeAgentSessions:
                     self._temporary.add(entry.session)
                     await entry.session.start()
                     entry.signature = signature
-                    entry.history = []
+                    entry.history = ()
                     entry.pending_ids = ()
-                    if epoch != self._epoch:
-                        raise ProviderError(
-                            "Claude Agent was closed during startup.", retryable=False
-                        )
+                    self._require_active(conversation, entry)
                     auth_epoch = self._auth_error_epoch
                     await entry.session.send(plan.prompt)
                     fresh_native_turn = not plan.transcript
+                    del plan
                 native = entry.session
                 state = StreamState(
                     native.pending.names,
@@ -752,7 +732,9 @@ class ClaudeAgentSessions:
                             for call in state.calls:
                                 native.pending.expect(str(call["id"]), call["name"])
                             entry.pending_ids = tuple(str(call["id"]) for call in state.calls)
-                            entry.history = current + [state.assistant()]
+                            if conversation is not None:
+                                await entry.remember(current, state)
+                            self._require_active(conversation, entry)
                             parked = True
                             complete = True
                             self._confirm_auth(auth_epoch, native)
@@ -761,7 +743,9 @@ class ClaudeAgentSessions:
                         return
                     if kind(native_message) == "result":
                         # Consumers can close at finish: publish settled state before yielding it.
-                        entry.history = current + [state.assistant()]
+                        if conversation is not None:
+                            await entry.remember(current, state)
+                        self._require_active(conversation, entry)
                         entry.result_cost = state.result_cost
                         complete = True
                         self._confirm_auth(auth_epoch, native)
@@ -788,7 +772,9 @@ class ClaudeAgentSessions:
         if self._auth_error_epoch == auth_epoch and self._on_auth_success is not None:
             self._on_auth_success(native.info.get("subscription") is True)
 
-    async def _continue_live(self, entry: Entry, missing: list[JsonObject], epoch: int) -> bool:
+    async def _continue_live(
+        self, entry: Entry, missing: list[JsonObject], conversation: Conversation | None
+    ) -> bool:
         """Hand new canonical input to the live process; False when only a restore fits."""
         native = entry.session
         assert native is not None
@@ -800,8 +786,7 @@ class ClaudeAgentSessions:
                 raise ProviderError(
                     "Claude Agent received no new conversation input.", retryable=False
                 )
-            if epoch != self._epoch:
-                raise ProviderError("Claude Agent was closed before sending.", retryable=False)
+            self._require_active(conversation, entry)
             await native.send(content)
             return True
         results: dict[str, JsonObject] = {}
@@ -824,17 +809,11 @@ class ClaudeAgentSessions:
         release_results = await native.pending.prepare_results(
             [results[call_id] for call_id in entry.pending_ids]
         )
-        if epoch != self._epoch:
-            raise ProviderError(
-                "Claude Agent was closed during Tool continuation.", retryable=False
-            )
+        self._require_active(conversation, entry)
         native.begin_step()
         if steer:
             await native.send(steer, priority=True)
-        if epoch != self._epoch:
-            raise ProviderError(
-                "Claude Agent was closed during Tool continuation.", retryable=False
-            )
+        self._require_active(conversation, entry)
         release_results()
         entry.pending_ids = ()
         return True
@@ -909,7 +888,7 @@ class ClaudeAgentSessions:
             entry.idle.cancel()
             entry.idle = None
         native, entry.session = entry.session, None
-        entry.history = []
+        entry.history = ()
         entry.pending_ids = ()
         entry.result_cost = None
         if native:

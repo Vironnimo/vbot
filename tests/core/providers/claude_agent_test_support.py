@@ -186,6 +186,7 @@ class ClaudeProtocolTransport(Transport):
         self.hooks: dict[str, Any] = {}
         self.control: list[str] = []
         self.tool_result: dict[str, Any] | None = None
+        self.after_result: dict[str, Any] | None = None
 
     def emit(self, *messages: dict[str, Any]) -> None:
         for message in messages:
@@ -331,6 +332,7 @@ class ClaudeProtocolTransport(Transport):
             self.hook("PostToolUse", "after")
         else:
             assert request_id == "after"
+            self.after_result = response["response"]
             self.emit(
                 {
                     "type": "assistant",

@@ -48,6 +48,8 @@ from core.providers._openai_constants import (
     ResponsesWebSocketConnector,
     ResponsesWebSocketRoute,
 )
+from core.providers._request_digest import json_digest
+from core.providers._request_digest import string_digest as _string_digest
 from core.providers._responses_wire import (
     ResponsesStreamState,
     normalize_responses_stream_event,
@@ -112,7 +114,6 @@ _GO_FRAME_LIMIT = 32 * 1024 * 1024
 _AUTH_HANDSHAKE_STATUSES = frozenset({401, 403})
 _UPGRADE_REQUIRED_STATUS = 426
 _EMPTY_UNCOMPRESSED_BLOCK = b"\x00\x00\xff\xff"
-_CACHED_STRING_DIGEST_MIN_CHARS = 4 * 1024
 _CACHED_STRING_DIGEST_MAX_BYTES = 16 * 1024 * 1024
 _CACHED_STRING_DIGEST_ENTRY_BYTES = 64
 
@@ -182,10 +183,6 @@ class ResponsesStringDigests:
             self._size = 0
 
 
-def _string_digest(value: str) -> bytes:
-    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
-
-
 def responses_request_digest(
     payload: Mapping[str, Any],
     string_digests: ResponsesStringDigests | None = None,
@@ -198,16 +195,17 @@ def responses_request_digest(
     Large immutable strings may reuse their content's digest.
     """
     items = payload.get("input")
-    fields = _json_digest(
+    cached_digest = string_digests.digest if string_digests is not None else None
+    fields = json_digest(
         {key: value for key, value in payload.items() if key not in _PER_RESPONSE_FIELDS},
-        string_digests,
+        cached_digest,
     )
     too_big = message_limit is not None and (
         _minimum_json_bytes({"type": "response.create", **payload}) >= message_limit
     )
     if not isinstance(items, list):
         return ResponsesRequestDigest(fields, None, too_big)
-    item_digests = tuple(_json_digest(item, string_digests) for item in items)
+    item_digests = tuple(json_digest(item, cached_digest) for item in items)
     if item_digests and isinstance(items[0], Mapping) and items[0].get("role") == "developer":
         # Chat and auxiliary requests can have identical tools and options.
         # Keep their sockets separate when input carries the standing prompt.
@@ -265,55 +263,6 @@ def opencode_go_request_digest(
     # a full frame because Go inherits omitted options.
     fields = digest.fields + bytes(["max_output_tokens" in payload])
     return ResponsesRequestDigest(fields, digest.items)
-
-
-def _json_digest(value: Any, string_digests: ResponsesStringDigests | None) -> bytes:
-    digest = hashlib.sha256()
-    _feed_json(digest.update, value, string_digests)
-    return digest.digest()
-
-
-def _feed_json(
-    feed: Callable[[bytes], object], value: Any, string_digests: ResponsesStringDigests | None
-) -> None:
-    """Feed one JSON value, every part tagged and strings length-prefixed.
-
-    Small strings go in as their UTF-8 bytes without escaping. Large strings
-    go in as a separate type tag and their own SHA-256 digest.
-    """
-    if isinstance(value, str):
-        if len(value) >= _CACHED_STRING_DIGEST_MIN_CHARS:
-            feed(b"S")
-            feed(
-                string_digests.digest(value)
-                if string_digests is not None and type(value) is str
-                else _string_digest(value)
-            )
-        else:
-            data = value.encode("utf-8", "surrogatepass")
-            feed(b"s%d:" % len(data))
-            feed(data)
-    elif value is None:
-        feed(b"n")
-    elif value is True:
-        feed(b"t")
-    elif value is False:
-        feed(b"f")
-    elif isinstance(value, int):
-        feed(b"i%d;" % value)
-    elif isinstance(value, float):
-        feed(b"d%s;" % float.__repr__(value).encode("ascii"))
-    elif isinstance(value, dict):
-        feed(b"{%d:" % len(value))
-        for key in sorted(value, key=str):
-            _feed_json(feed, key, string_digests)
-            _feed_json(feed, value[key], string_digests)
-    elif isinstance(value, list | tuple):
-        feed(b"[%d:" % len(value))
-        for element in value:
-            _feed_json(feed, element, string_digests)
-    else:
-        raise TypeError(f"Responses request value of type {type(value).__name__} is not JSON")
 
 
 @dataclass(frozen=True)
@@ -1009,7 +958,7 @@ def _completed_continuation(
         return None
     return _ResponsesContinuation(
         fields=digest.fields,
-        items=digest.items + tuple(_json_digest(item, None) for item in response_items),
+        items=digest.items + tuple(json_digest(item) for item in response_items),
         response_id=response_id,
     )
 

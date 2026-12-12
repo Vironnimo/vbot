@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import copy
 import hashlib
 import json
 import re
@@ -74,16 +73,16 @@ def calls(message: Mapping[str, Any]) -> list[JsonObject]:
 
 
 def visible_message(message: Mapping[str, Any]) -> JsonObject:
-    """Keep the Model-visible state needed to detect changed canonical history."""
+    """Borrow visible content for immediate estimation or hashing, never a snapshot."""
     role = message.get("role")
-    result: JsonObject = {"role": role, "content": copy.deepcopy(message.get("content") or "")}
+    result: JsonObject = {"role": role, "content": message.get("content") or ""}
     if role == "assistant":
         result["tool_calls"] = calls(message)
     if role == "tool":
         result["tool_call_id"] = message.get("tool_call_id")
         result["content"] = tool_result_text(message.get("content", ""))
         result["is_error"] = canonical_tool_result_is_error(message)
-        result["media"] = copy.deepcopy(tool_result_content_blocks(message))
+        result["media"] = tool_result_content_blocks(message)
     return result
 
 
