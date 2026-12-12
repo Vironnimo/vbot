@@ -17,7 +17,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
-from typing import TYPE_CHECKING, Any, Literal, cast, override
+from typing import TYPE_CHECKING, Any, Literal, Self, cast, override
 
 from core.attachments._png import can_encode_exact_palette, can_encode_exact_webp, recompress_png
 from core.attachments.attachments import AttachmentError, sniff_media_type
@@ -40,6 +40,8 @@ _REPACK_PNG_MAX_BYTES = 2 * 1024 * 1024
 _REPACK_PNG_MAX_PIXELS = 4_000_000
 _REPACK_PNG_MIN_SAVINGS = 1024
 _FORMATS = {"image/png": "PNG", "image/webp": "WEBP", "image/jpeg": "JPEG"}
+# Encoder bounds. A supported native image need not be re-encoded.
+_ENCODER_MAX_EDGE = {"image/webp": 16_383, "image/jpeg": 65_500}
 _SOURCE_FORMATS = {
     **_FORMATS,
     "image/gif": "GIF",
@@ -178,6 +180,43 @@ class PreparedImage:
 
 
 @dataclass(frozen=True)
+class ImageResolution:
+    """Usable long edge and patch grid for a destination's image encoder."""
+
+    max_dimension: int
+    patch_size: int
+    max_patches: int
+
+    def __post_init__(self) -> None:
+        if min(self.max_dimension, self.patch_size, self.max_patches) <= 0:
+            raise ValueError("image resolution limits must be positive")
+
+    def fits(self, size: tuple[int, int]) -> bool:
+        edge = self.patch_size
+        columns, rows = ((length + edge - 1) // edge for length in size)
+        return max(size) <= self.max_dimension and columns * rows <= self.max_patches
+
+    def fit(self, size: tuple[int, int]) -> tuple[int, int]:
+        """Largest proportional copy accounting for partial patches on both axes."""
+        if self.fits(size):
+            return size
+        long, short = max(size), min(size)
+
+        def scaled(length: int) -> tuple[int, int]:
+            other = max(1, round(length * short / long))
+            return (length, other) if size[0] == long else (other, length)
+
+        low, high = 1, min(self.max_dimension, long)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if self.fits(scaled(middle)):
+                low = middle
+            else:
+                high = middle - 1
+        return scaled(low)
+
+
+@dataclass(frozen=True)
 class ImageTarget:
     """The accepted formats and limits of one image destination."""
 
@@ -185,6 +224,7 @@ class ImageTarget:
     max_output_bytes: int | None = None
     max_dimension: int | None = None
     _policy: Literal["standard", "chat", "exact"] = "standard"
+    resolution: ImageResolution | None = None
 
     @classmethod
     def for_chat(
@@ -193,6 +233,7 @@ class ImageTarget:
         *,
         max_output_bytes: int | None = None,
         preserve_pixels: bool = False,
+        resolution: ImageResolution | None = None,
     ) -> ImageTarget:
         """Limit ordinary copies and keep fixed-coordinate screenshots pixel-exact."""
         if preserve_pixels:
@@ -200,7 +241,8 @@ class ImageTarget:
         limit = _CHAT_MAX_BYTES
         if max_output_bytes is not None:
             limit = min(limit, max_output_bytes)
-        return cls(media_types, limit, _CHAT_MAX_DIMENSION, _policy="chat")
+        dimension = resolution.max_dimension if resolution else _CHAT_MAX_DIMENSION
+        return cls(media_types, limit, dimension, _policy="chat", resolution=resolution)
 
     def __post_init__(self) -> None:
         if self.max_output_bytes is not None and self.max_output_bytes <= 0:
@@ -213,7 +255,17 @@ class ImageTarget:
         return (
             media_type in self.supported_types
             and (self.max_output_bytes is None or size_bytes <= self.max_output_bytes)
-            and (self.max_dimension is None or max(size) <= self.max_dimension)
+            and self._fits_dimensions(size)
+        )
+
+    def fits_inline_dimensions(self, encoded: str) -> bool:
+        """Check already validated in-flight images when a route changes."""
+        size = _inline_dimensions(encoded)
+        return size is None or self._fits_dimensions(size)
+
+    def _fits_dimensions(self, size: tuple[int, int]) -> bool:
+        return (self.max_dimension is None or max(size) <= self.max_dimension) and (
+            self.resolution is None or self.resolution.fits(size)
         )
 
     @property
@@ -239,6 +291,10 @@ class ImageTarget:
             (kind, None) for kind in formats if kind != "image/jpeg"
         ]
         if self._policy == "exact":
+            if image.mode == "I;16":
+                if "image/png" not in formats:
+                    raise ImageConversionError("unsupported_target")
+                return [("image/png", None)]
             return lossless
         if self._policy == "standard":
             if "image/jpeg" in formats:
@@ -246,21 +302,28 @@ class ImageTarget:
                 lossless.extend(("image/jpeg", quality) for quality in qualities)
             return lossless
 
-        # Avoid turning a resized camera JPEG into a much larger lossless file.
-        # For graphics and transparency, try lossless encodings at this size first.
-        compressed: list[tuple[str, int | None]]
+        # A JPEG or WebP can contain a diagram. Sample actual colors without
+        # interpolation so flat backgrounds and small palettes survive the probe.
+        graphic = _looks_like_graphic(image)
+        encodings = []
+        if (
+            graphic
+            or source not in _PHOTO_TYPES
+            or (source == "image/webp" and source not in formats)
+            or not {"image/webp", "image/jpeg"}.intersection(formats)
+        ):
+            encodings.extend(lossless)
+        if graphic and "image/jpeg" in formats and not image.has_transparency_data:
+            # 4:4:4 keeps fine colored text sharper than lossy WebP's 4:2:0.
+            encodings.append(("image/jpeg", 95))
         if "image/webp" in formats:
-            compressed = [("image/webp", 85), ("image/webp", 75)]
-        elif "image/jpeg" in formats:
-            compressed = [("image/jpeg", 90), ("image/jpeg", 80)]
-        else:
-            return lossless
-        # A WebP refusal can also be a lossless graphic. Preserve its pixels
-        # in PNG when that fits before trying the JPEG fallback.
-        replacing_webp = source == "image/webp" and "image/webp" not in formats
-        if source in _PHOTO_TYPES and not replacing_webp and not image.has_transparency_data:
-            return compressed
-        return lossless + compressed
+            webp_qualities = (90, 85, 75) if graphic else (85, 75)
+            encodings.extend(("image/webp", quality) for quality in webp_qualities)
+        if "image/jpeg" in formats and (
+            "image/webp" not in formats or max(image.size) > _ENCODER_MAX_EDGE["image/webp"]
+        ):
+            encodings.extend([("image/jpeg", 90), ("image/jpeg", 80)])
+        return encodings
 
     def cache_key(self, digest: bytes, media_type: str) -> tuple[Any, ...]:
         """Converted copies with the same destination policy share one cache entry."""
@@ -271,7 +334,20 @@ class ImageTarget:
             self.max_output_bytes,
             self.max_dimension,
             self._policy,
+            (self.resolution.max_dimension, self.resolution.patch_size, self.resolution.max_patches)
+            if self.resolution
+            else None,
         )
+
+
+def _looks_like_graphic(image: Image.Image) -> bool:
+    from PIL import Image
+
+    if image.has_transparency_data or image.mode in {"1", "P", "I;16"}:
+        return True
+    size = min(96, image.width), min(96, image.height)
+    sample = image.resize(size, Image.Resampling.NEAREST)
+    return sample.getcolors(256) is not None
 
 
 @dataclass
@@ -304,19 +380,41 @@ class _OutputBuffer(io.BytesIO):
         return super().write(data)
 
 
-class PixelExactImageData(str):
+class OriginalImageData(str):
+    """Base64 with a request-local link to the original, even after conversion."""
+
+    original_digest: bytes | None
+
+    def __new__(cls, data: str, original_digest: bytes | None = None) -> Self:
+        tagged = super().__new__(cls, data)
+        tagged.original_digest = original_digest
+        return tagged
+
+
+class PixelExactImageData(OriginalImageData):
     """Base64 or data URL whose pixels must survive fallback and wire repairs.
 
     A string tag crosses in-memory block copies without adding a Provider field.
     Stored references carry the policy separately from these request-only bytes.
     """
 
-    def __new__(cls, data: str, max_output_bytes: int | None = None) -> PixelExactImageData:
-        tagged = super().__new__(cls, data)
+    def __new__(
+        cls,
+        data: str,
+        max_output_bytes: int | None = None,
+        original_digest: bytes | None = None,
+        screenshot_target: str | None = None,
+        screenshot_id: str | None = None,
+    ) -> Self:
+        tagged = super().__new__(cls, data, original_digest)
         tagged.max_output_bytes = max_output_bytes
+        tagged.screenshot_target = screenshot_target
+        tagged.screenshot_id = screenshot_id
         return tagged
 
     max_output_bytes: int | None
+    screenshot_target: str | None
+    screenshot_id: str | None
 
 
 def image_payload_digest(media_type: str, data: str) -> str:
@@ -327,17 +425,32 @@ def image_payload_digest(media_type: str, data: str) -> str:
 
 
 def encode_image_data(
-    data: bytes, preserve_pixels: bool, max_output_bytes: int | None = None
+    data: bytes,
+    preserve_pixels: bool,
+    max_output_bytes: int | None = None,
+    original_digest: bytes | None = None,
+    screenshot_target: str | None = None,
+    screenshot_id: str | None = None,
 ) -> str:
     encoded = base64.b64encode(data).decode("ascii")
-    return PixelExactImageData(encoded, max_output_bytes) if preserve_pixels else encoded
+    if preserve_pixels:
+        return PixelExactImageData(
+            encoded, max_output_bytes, original_digest, screenshot_target, screenshot_id
+        )
+    return OriginalImageData(encoded, original_digest) if original_digest is not None else encoded
 
 
 def image_data_url(media_type: str, data: str) -> str:
     """Wrap inline data without losing the per-image policy on URL-based wires."""
     url = f"data:{media_type};base64,{data}"
     return (
-        PixelExactImageData(url, data.max_output_bytes)
+        PixelExactImageData(
+            url,
+            data.max_output_bytes,
+            data.original_digest,
+            data.screenshot_target,
+            data.screenshot_id,
+        )
         if isinstance(data, PixelExactImageData)
         else url
     )
@@ -537,10 +650,8 @@ class ImageConverter:
 
         def prepare() -> EncodedImage | None:
             data = encoded[start:]
-            if only_oversized:
-                size = _inline_dimensions(data)
-                if size is None or max(size) <= (target.max_dimension or 0):
-                    return None
+            if only_oversized and target.fits_inline_dimensions(data):
+                return None
             try:
                 image = self._prepare(base64.b64decode(data, validate=True), media_type, target)
             except ImportError as exc:
@@ -648,21 +759,26 @@ class ImageConverter:
     ) -> PreparedImage:
         from PIL import Image
 
-        encodings = target._encodings(source, original)
         max_bytes, max_dimension = target.max_output_bytes, target.max_dimension
         grayscale_16 = original.mode == "I;16"
         image = original
-        if max_dimension is not None and max(original.size) > max_dimension:
+        size = original.size
+        if target.resolution is not None:
+            size = target.resolution.fit(size)
+        if max_dimension is not None and max(size) > max_dimension:
             factor = max_dimension / max(original.size)
+            size = (max(1, int(original.width * factor)), max(1, int(original.height * factor)))
+        if size != original.size:
             original = _resampling_source(original)
-            image = original.resize(
-                (max(1, int(original.width * factor)), max(1, int(original.height * factor))),
-                Image.Resampling.LANCZOS,
-            )
+            image = original.resize(size, Image.Resampling.LANCZOS)
+        encodings = target._encodings(source, image)
         # Exhaust the permitted formats and quality steps before losing resolution.
         for attempt in range(9):
             smallest_overflow: int | None = None
             for output_type, quality in encodings:
+                edge = _ENCODER_MAX_EDGE.get(output_type)
+                if edge is not None and max(image.size) > edge:
+                    continue
                 try:
                     data = _encode(image, output_type, quality, profile, max_bytes)
                 except _EncodingTooLargeError as exc:
@@ -685,7 +801,11 @@ class ImageConverter:
                 or attempt == 8
             ):
                 break
-            factor = min(0.85, math.sqrt(max_bytes / (smallest_overflow or max_bytes)) * 0.9)
+            if smallest_overflow is None:
+                # Only encoders with smaller fixed dimensions are available.
+                factor = max(_ENCODER_MAX_EDGE[kind] for kind, _ in encodings) / max(image.size)
+            else:
+                factor = min(0.85, math.sqrt(max_bytes / smallest_overflow) * 0.9)
             size = (max(1, int(image.width * factor)), max(1, int(image.height * factor)))
             if image is original:
                 original = _resampling_source(original)
@@ -718,8 +838,9 @@ def _inline_size(encoded: str, result: EncodedImage | str | None) -> int:
 
 def _inline_dimensions(encoded: str) -> tuple[int, int] | None:
     """Inspect a bounded prefix first, extending it for large metadata."""
-    prefix_size = (_HEADER_BYTES // 3) * 4
-    if len(encoded) > prefix_size:
+    for prefix_size in (4096, (_HEADER_BYTES // 3) * 4):
+        if len(encoded) <= prefix_size:
+            break
         try:
             if size := raster_dimensions(base64.b64decode(encoded[:prefix_size], validate=True)):
                 return size

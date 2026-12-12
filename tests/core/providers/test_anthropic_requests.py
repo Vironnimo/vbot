@@ -14,6 +14,7 @@ import pytest
 import respx
 from PIL import Image, PngImagePlugin
 
+from core.attachments.images import ImageResolution, PixelExactImageData, image_payload_digest
 from core.providers import AnthropicCompatibleAdapter
 from core.providers.adapter import (
     IMAGE_WIRE_MEDIA_TYPES,
@@ -88,7 +89,10 @@ async def test_documented_limits_bound_requests_and_oversized_bodies_fail_before
     small = make_adapter(model=claude_model(context_window=200_000))
     large = make_adapter(model=claude_model(context_window=1_000_000))
     assert [adapter.request_image_limit(MODEL_ID) for adapter in (small, large)] == [100, 600]
-    assert small.request_body_limit(MODEL_ID) == 32_000_000
+    assert small.image_resolution("claude-sonnet-4-6") == ImageResolution(1568, 28, 1568)
+    assert large.image_resolution("claude-opus-4-7") == ImageResolution(2576, 28, 4784)
+    assert small.request_body_limit(MODEL_ID) == 128_000_000
+    assert small.image_size_limit(MODEL_ID) == 7_500_000
 
     text = "a" * COMPRESSED_BODY_MIN_BYTES
     messages = [{"role": "user", "content": text}]
@@ -597,6 +601,11 @@ async def test_images_fit_dimensions_for_the_complete_request(
     assert sum(block["type"] == "text" for block in blocks) == (
         1 if width == expected_width else image_count + 1
     )
+    if width != expected_width:
+        image["base64"] = PixelExactImageData(encoded)
+        with pytest.raises(ProviderRequestTooLargeError) as failure:
+            await sent_payload(make_adapter(), messages)
+        assert failure.value.image_digest == image_payload_digest("image/png", encoded)
 
 
 # ---------------------------------------------------------------------------

@@ -587,7 +587,7 @@ def _image_tokens(payload: str, *, model_id: str | None, detail: str) -> int:
     )
     patch = _OPENAI_PATCH_PROFILES.get(re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model))
     claude = re.fullmatch(
-        r"claude-(?:(?:opus|sonnet|haiku)-(\d+)(?:[.-](\d+))?|(\d+)[.-](\d+)-(?:opus|sonnet|haiku))(?:-\d{8}|-latest)?",
+        r"claude-(?:(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d+))?|(\d+)[.-](\d+)-(?:opus|sonnet|haiku))(?:-\d{8}|-latest)?",
         model,
     )
     deepseek = model in {"deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-flash-vision-exp"}

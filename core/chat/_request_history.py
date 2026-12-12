@@ -10,7 +10,9 @@ from dataclasses import dataclass, replace
 from core.attachments.images import (
     ImageConversionError,
     ImageConverter,
+    ImageResolution,
     ImageTarget,
+    OriginalImageData,
     PixelExactImageData,
     encode_image_data,
 )
@@ -248,6 +250,7 @@ async def _restore_in_run_tool_result_content(
     remember_image_retirement: bool = False,
     image_converter: ImageConverter | None = None,
     max_image_bytes: int | None = None,
+    image_resolution: ImageResolution | None = None,
 ) -> list[JsonObject]:
     """Restore live Tool pixels after Compaction or a capability-aware fallback."""
 
@@ -258,13 +261,15 @@ async def _restore_in_run_tool_result_content(
         input_modalities,
         wire_media_types,
         max_image_bytes,
+        image_resolution,
     )
     for content, index in pending:
         assert wire_media_types is not None
         block = content[index]
         if image_converter is None:
             image_converter = ImageConverter()
-        preserve_pixels = isinstance(block["base64"], PixelExactImageData)
+        data = block["base64"]
+        exact = data if isinstance(data, PixelExactImageData) else None
         try:
             raw = await _CHAT_TRANSFORM_WORKERS.run(base64.b64decode, block["base64"])
             prepared = await image_converter.convert(
@@ -273,14 +278,21 @@ async def _restore_in_run_tool_result_content(
                 ImageTarget.for_chat(
                     wire_media_types,
                     max_output_bytes=max_image_bytes,
-                    preserve_pixels=preserve_pixels,
+                    preserve_pixels=exact is not None,
+                    resolution=image_resolution,
                 ),
             )
         except ImageConversionError as exc:
             content[index : index + 1] = [{"type": "text", "text": f"[Image not shown: {exc}]"}]
             continue
         encoded = await _CHAT_TRANSFORM_WORKERS.run(
-            encode_image_data, prepared.data, preserve_pixels, max_image_bytes
+            encode_image_data,
+            prepared.data,
+            exact is not None,
+            max_image_bytes,
+            data.original_digest if isinstance(data, OriginalImageData) else None,
+            exact.screenshot_target if exact else None,
+            exact.screenshot_id if exact else None,
         )
         replacement = [{"type": "media", "media_type": prepared.media_type, "base64": encoded}]
         if prepared.note:
@@ -303,6 +315,7 @@ def _restore_live_tool_content(
     input_modalities: frozenset[str] | None,
     wire_media_types: frozenset[str] | None,
     max_image_bytes: int | None,
+    image_resolution: ImageResolution | None,
 ) -> list[tuple[list[JsonObject], int]]:
     """Keep history scans off the Event Loop; return only images needing work.
 
@@ -312,6 +325,7 @@ def _restore_live_tool_content(
     from core.compaction import is_compacted_tool_result_content
 
     pending: list[tuple[list[JsonObject], int]] = []
+    target = ImageTarget.for_chat(wire_media_types or frozenset(), resolution=image_resolution)
     for position, live in matching_live_messages(rebuilt_messages, live_messages, "tool"):
         message = rebuilt_messages[position]
         rich = live.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD)
@@ -336,6 +350,10 @@ def _restore_live_tool_content(
             block = content[index]
             if block.get("type") == "media" and (
                 block.get("media_type") not in wire_media_types
+                or (
+                    not isinstance(block["base64"], PixelExactImageData)
+                    and not target.fits_inline_dimensions(block["base64"])
+                )
                 or (
                     isinstance(block["base64"], PixelExactImageData)
                     and block["base64"].max_output_bytes != max_image_bytes

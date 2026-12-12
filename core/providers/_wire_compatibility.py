@@ -21,6 +21,7 @@ from core.providers.wire_profiles import WireBinding
 
 if TYPE_CHECKING:
     from core.attachments.images import ImageConverter
+    from core.providers.wire_profile import MediaRules
 
 _OUTPUT_FIELDS = ("max_tokens", "max_completion_tokens")
 _REJECTION = (
@@ -229,7 +230,7 @@ def apply_shape(
     payload: dict[str, Any],
     protocol: str,
     changes: Mapping[str, int],
-    supported: frozenset[str],
+    media: MediaRules,
     *,
     repack_png: bool = False,
 ) -> tuple[dict[str, Any], bool]:
@@ -245,6 +246,7 @@ def apply_shape(
         other = _OUTPUT_FIELDS[2 - selected]
         if type(payload.get(other)) is int and to not in payload:
             payload[to] = payload.pop(other)
+    supported = media.types
     if "image/png" not in supported:
         return payload, False
     if protocol == "ollama_chat":
@@ -273,7 +275,11 @@ def apply_shape(
     replacements: dict[int, dict[str, Any]] = {}
     converter = _converter()
     # A rejected inline WebP may expand beyond the image budget as a PNG.
-    replacement_target = ImageTarget.for_chat(supported & {"image/png", "image/jpeg"})
+    replacement_target = ImageTarget.for_chat(
+        supported & {"image/png", "image/jpeg"},
+        max_output_bytes=media.image_max_bytes,
+        resolution=media.image_resolution,
+    )
     for carrier, field, mime, encoded, start in _image_parts(
         payload, protocol, data=True, selected=transcode
     ):

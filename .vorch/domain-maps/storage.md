@@ -20,6 +20,8 @@ Runtime creates `<data-dir>/extension-data/<owner>/` for a loaded Extension's pe
 
 Skills owns the disposable composed documentation generations at `DataDirectoryLayout.skill_documentation` (`artifacts/skill-docs/`), created on demand outside the user Skill home and installation (`skills/loading.md` -> Extension documentation).
 
+Attachments owns the disposable image preparations at `DataDirectoryLayout.prepared_images` (`artifacts/prepared-images/`), created on demand outside Session delivery folders (`attachments/store-internals.md` -> Prepared images).
+
 ## Temporary files
 
 `TemporaryFileManager` owns the retained categories under `artifacts/temp/`: `commands` (shell command logs, owned by `CommandManager`, `tools/shell.md`), `computer_use`, `speech`, `subagents`, `terminals`, `web_fetch`, and the internal `providers` files that native Providers lease owner-only and remove at the end of use (excluded from `session_artifact_dirs`; their empty private working directory is no Session artifact, `providers/claude-agent.md`). Other children are not categories: Conversation Scratch Areas `scratch/` and their bookkeeping `scratch-state/` belong to Tools (`tools/scratch.md`); `atomic/` is short-lived staging its producers remove; `browser/` is the web_fetch browser's throwaway profile, which its owner removes when the browser stops and at its next start (`tools/web_fetch.md` -> Local browser). This lifecycle is internal - Extensions get no temporary-file API.

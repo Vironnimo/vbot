@@ -74,6 +74,7 @@ class ProfileResponsesPolicy:
     supports_structured_outputs: bool
     supported_request_parameters: frozenset[str]
     developer_prompt: bool = False
+    original_image_detail: bool = False
 
     def filter_request_kwargs(self, kwargs: Mapping[str, Any]) -> dict[str, Any]:
         filtered = drop_unsupported_request_kwargs(
@@ -139,6 +140,7 @@ def profile_responses_policy(profile: WireProfile, model: Model | None) -> Profi
         **support,
         supported_request_parameters=_allowed_request_parameters(profile, model),
         developer_prompt=_uses_developer_prompt(profile),
+        original_image_detail=profile.request.options.get("original_image_detail") is True,
     )
 
 

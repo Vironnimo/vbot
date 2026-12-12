@@ -21,6 +21,7 @@ import pytest
 import respx
 from PIL import Image
 
+from core.attachments.images import ImageResolution
 from core.chat import wire_shaping
 from core.chat._request_history import (
     _restore_in_run_tool_result_content,
@@ -135,6 +136,10 @@ async def test_image_validation_and_known_limits_reach_chat_requests(
 ) -> None:
     class LimitedAdapter(FakeAdapter):
         @override
+        def image_resolution(self, model_id):
+            return ImageResolution(128, 16, 18) if source == "tool" else None
+
+        @override
         def image_size_limit(self, model_id):
             return 512
 
@@ -214,7 +219,10 @@ async def test_image_validation_and_known_limits_reach_chat_requests(
             assert len(delivered) <= 512
             with Image.open(io.BytesIO(delivered)) as image:
                 image.load()
-                if compressible:
+                if compressible and source == "tool":
+                    assert image.size == (96, 48)
+                    assert image.tobytes() == pixels.resize(image.size).tobytes()
+                elif compressible:
                     assert image.size == pixels.size
                     assert image.tobytes() == pixels.tobytes()
                 else:

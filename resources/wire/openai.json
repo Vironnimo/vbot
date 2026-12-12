@@ -26,6 +26,7 @@
   "connections": {
     "api-key": {
       "protocol": "responses",
+      "media": {"request_max_bytes": 512000000, "request_max_images": 1500},
       "decision": {
         "protocol": "openai_decisions",
         "endpoint": "/v1/decisions",
@@ -40,6 +41,26 @@
     }
   },
   "family_defaults": [
+    {
+      "when": {"ids": ["gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.4-2026-03-05", "gpt-5.4-mini-2026-03-17", "gpt-5.4-nano-2026-03-17"]},
+      "set": {"media": {"image_resolution": [6000, 32, 10000]}, "request": {"options": {"original_image_detail": true}}},
+      "note": "GPT-5.4 Responses defaults to high. Select original to preserve the larger input grid. https://developers.openai.com/api/docs/guides/images-vision"
+    },
+    {
+      "when": {"ids": ["gpt-5.5", "gpt-5.5-2026-04-23"]},
+      "set": {"media": {"image_resolution": [6000, 32, 10000]}},
+      "note": "Auto already selects the original detail grid."
+    },
+    {
+      "when": {"ids": ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra"]},
+      "set": {"media": {"image_resolution": [65535, 32, 30000]}},
+      "note": "Auto selects original. Bound patches before upload, since the API rejects larger grids. https://developers.openai.com/api/docs/guides/images-vision"
+    },
+    {
+      "when": {"connections": ["subscription"], "ids": ["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"]},
+      "set": {"media": {"image_resolution": [65535, 32, 30000]}},
+      "note": "Infer the GPT-6 Astra grid on the Codex routes whose auto detail matched original in the 2026-12-06 Usage measurements. The upper boundary was not probed."
+    },
     {
       "when": {
         "connections": ["api-key"],

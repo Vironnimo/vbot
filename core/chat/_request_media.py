@@ -6,7 +6,7 @@ import time
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from core.attachments.images import ImageConverter
+from core.attachments.images import ImageConverter, ImageResolution
 from core.chat._request_history import (
     _request_content_resolution_inputs,
     _restore_in_run_tool_result_content,
@@ -73,6 +73,7 @@ class RequestMedia:
                 input_modalities=input_modalities,
                 wire_media_types=inputs.wire_media_types,
                 max_image_bytes=inputs.max_image_bytes,
+                image_resolution=inputs.image_resolution,
                 server_files=inputs.ssh_directory is None,
             )
 
@@ -84,6 +85,7 @@ class RequestMedia:
                 inputs.wire_media_types,
                 delivery_id=delivery_id,
                 max_image_bytes=inputs.max_image_bytes,
+                image_resolution=inputs.image_resolution,
                 server_files=inputs.ssh_directory is None,
             )
         image_budget = inputs.image_budget or RequestImageBudget()
@@ -135,6 +137,7 @@ class RequestMedia:
             remember_image_retirement=inputs.image_budget is not None,
             image_converter=self._tool_image_converter,
             max_image_bytes=inputs.max_image_bytes,
+            image_resolution=inputs.image_resolution,
         )
 
     async def transcribe_user_audio(
@@ -178,6 +181,7 @@ class RequestMedia:
         *,
         delivery_id: str | None,
         max_image_bytes: int | None = None,
+        image_resolution: ImageResolution | None = None,
         server_files: bool = True,
     ) -> None:
         """Attach resolved media blocks to their correlated Tool Results.
@@ -216,6 +220,7 @@ class RequestMedia:
                     wire_media_types,
                     self._tool_image_converter,
                     max_image_bytes=max_image_bytes,
+                    image_resolution=image_resolution,
                     server_files=server_files,
                 )
             ]
@@ -241,6 +246,7 @@ class RequestMedia:
                 input_modalities=input_modalities,
                 wire_media_types=wire_media_types,
                 max_image_bytes=max_image_bytes,
+                image_resolution=image_resolution,
                 server_files=server_files,
             )
             resolved_content = resolved[0].get("content")
@@ -253,4 +259,7 @@ def _stored_media_reference(media: JsonObject) -> JsonObject:
     reference = {key: media[key] for key in ("attachment_id", "filename", "media_type")}
     if media.get("preserve_pixels") is True:
         reference["preserve_pixels"] = True
+        if media.get("screenshot_target") and media.get("screenshot_id"):
+            reference["screenshot_target"] = media["screenshot_target"]
+            reference["screenshot_id"] = media["screenshot_id"]
     return reference

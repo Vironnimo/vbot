@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import threading
 from copy import deepcopy
@@ -13,10 +14,11 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from core.attachments import AttachmentStore
-from core.attachments.images import ImageConverter
+from core.attachments import AttachmentStore, _prepared_images
+from core.attachments.images import ImageConverter, ImageResolution, PixelExactImageData
 from core.chat.block_resolver import AttachmentResolveError, ContentBlockResolver
 from core.chat.file_mentions import file_mention_request_text
+from core.storage.layout import DataDirectoryLayout
 from core.tools.read import render_text_file
 from tests.core.chat.block_resolver_test_support import (
     CURRENT,
@@ -182,6 +184,162 @@ def test_native_attachment_cache_reuses_bytes_and_checks_the_current_blob(
     deny_access(blob)
     with pytest.raises(AttachmentResolveError):
         replay()
+
+
+@pytest.mark.asyncio
+async def test_image_replay_after_restart_uses_only_verified_copies_for_the_current_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def bitmap(color: str) -> bytes:
+        stream = io.BytesIO()
+        Image.new("RGB", (12, 8), color).save(stream, format="BMP")
+        return stream.getvalue()
+
+    original = bitmap("blue")
+    store = AttachmentStore(tmp_path)
+    record = store.store("photo.bmp", original)
+    cache = DataDirectoryLayout(tmp_path).prepared_images
+    preparations = 0
+    prepare = ImageConverter.prepare
+
+    def counted(self: ImageConverter, *args: Any, **kwargs: Any) -> Any:
+        nonlocal preparations
+        preparations += 1
+        return prepare(self, *args, **kwargs)
+
+    monkeypatch.setattr(ImageConverter, "prepare", counted)
+
+    async def restart(generation: str = GENERATION, *, source=record, **options: Any) -> list[dict]:
+        [resolved] = await ContentBlockResolver(AttachmentStore(tmp_path)).resolve_messages(
+            [attachment_message(source)],
+            generation_id=generation,
+            input_modalities=TEXT_IMAGE,
+            wire_media_types=frozenset({"image/png"}),
+            **options,
+        )
+        blocks = resolved["content"]
+        assert isinstance(blocks, list)
+        return blocks
+
+    first = await restart()
+    assert first[0]["media_type"] == "image/png"
+    assert first[0]["base64"].original_digest == hashlib.sha256(original).digest()
+    assert await restart() == first
+    other = await restart("second-generation")
+    assert other[0] == first[0] and "second-generation" in other[1]["text"]
+    duplicate = store.store("copy.bmp", original)
+    assert duplicate.id != record.id
+    assert (await restart(source=duplicate))[0] == first[0]
+    assert preparations == 1
+
+    [copy] = cache.iterdir()
+    damaged = bytearray(copy.read_bytes())
+    damaged[-1] ^= 1
+    copy.write_bytes(damaged)
+    assert await restart() == first
+    assert preparations == 2
+    limited = await restart(image_resolution=ImageResolution(6, 1, 36))
+    with Image.open(io.BytesIO(base64.b64decode(limited[0]["base64"]))) as image:
+        assert image.size == (6, 4)
+    assert await restart() == first
+    assert preparations == 3
+
+    monkeypatch.setattr(_prepared_images, "_REVISION", _prepared_images._REVISION + 1)
+    assert await restart() == first
+    assert preparations == 4
+    changed = bitmap("red")
+    assert len(changed) == len(original)
+    Path(record.file_path).write_bytes(changed)
+    updated = await restart()
+    assert updated[0]["base64"].original_digest == hashlib.sha256(changed).digest()
+    assert updated[0] != first[0] and preparations == 5
+
+    def delete_during_conversion(self: ImageConverter, *args: Any, **kwargs: Any) -> Any:
+        result = prepare(self, *args, **kwargs)
+        store.delete(record.id)
+        return result
+
+    monkeypatch.setattr(ImageConverter, "prepare", delete_during_conversion)
+    await restart(image_resolution=ImageResolution(3, 1, 6))
+    assert not list(cache.iterdir())
+    assert [part["type"] for part in await restart()] == ["text"]
+
+
+@pytest.mark.asyncio
+async def test_identical_screenshots_keep_current_capture_metadata_on_every_cache_hit(
+    tmp_path: Path,
+) -> None:
+    store = AttachmentStore(tmp_path)
+    resolver = ContentBlockResolver(store)
+    capture = {
+        "filename": "screen.png",
+        "path": str(tmp_path / "screen.png"),
+        "media_type": "image/png",
+        "base64": base64.b64encode(PNG_BYTES).decode(),
+        "preserve_pixels": True,
+        "screenshot_target": "window",
+        "screenshot_id": "first",
+    }
+    [reference] = await resolver.store_tool_images([capture])
+    assert reference["screenshot_target"] == "window" and reference["screenshot_id"] == "first"
+    messages = [
+        {"role": "user", "content": [{"type": "media", **reference, "screenshot_id": number}]}
+        for number in ("first", "second")
+    ]
+    for current in (resolver, ContentBlockResolver(AttachmentStore(tmp_path))):
+        rendered = await current.resolve_messages(
+            messages,
+            generation_id=GENERATION,
+            input_modalities=TEXT_IMAGE,
+            wire_media_types=IMAGE_WIRE,
+        )
+        for message, number in zip(rendered, ("first", "second"), strict=True):
+            data = message["content"][0]["base64"]
+            assert isinstance(data, PixelExactImageData)
+            assert data.original_digest == hashlib.sha256(PNG_BYTES).digest()
+            assert (data.screenshot_target, data.screenshot_id) == ("window", number)
+    media, _ = await resolver.resolve_tool_image(capture, TEXT_IMAGE, IMAGE_WIRE, ImageConverter())
+    assert (media["base64"].screenshot_target, media["base64"].screenshot_id) == ("window", "first")
+
+
+@pytest.mark.parametrize("bound", ["count", "bytes"])
+def test_prepared_images_evict_only_owned_entries_and_ignore_unavailable_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bound: str
+) -> None:
+    store = AttachmentStore(tmp_path)
+    record = store.store("picture.png", PNG_BYTES)
+    cache = DataDirectoryLayout(tmp_path).prepared_images
+
+    def replay(wire: frozenset[str]) -> str:
+        [message] = resolve(
+            ContentBlockResolver(AttachmentStore(tmp_path)),
+            [attachment_message(record)],
+            input_modalities=TEXT_IMAGE,
+            wire_media_types=wire,
+        )
+        payload = message["content"][0]["base64"]
+        assert isinstance(payload, str)
+        return payload
+
+    original = replay(IMAGE_WIRE)
+    [entry] = cache.iterdir()
+    assert entry.stat().st_size < len(PNG_BYTES)
+    if bound == "count":
+        monkeypatch.setattr(_prepared_images, "_MAX_ENTRIES", 1)
+    else:
+        monkeypatch.setattr(_prepared_images, "_MAX_BYTES", entry.stat().st_size)
+    foreign = cache / "unrelated"
+    foreign.write_bytes(b"untouched")
+    interrupted = cache / f".{entry.name}.{'0' * 32}.tmp"
+    interrupted.write_bytes(b"partial")
+    assert replay(frozenset({"image/png"})) == original
+    assert not entry.exists() and not interrupted.exists()
+    [replacement] = cache.glob("*.vbi")
+    replacement.unlink()
+    replacement.hardlink_to(foreign)
+    assert replay(frozenset({"image/png"})) == original
+    store.delete(record.id)
+    assert replacement.samefile(foreign) and foreign.read_bytes() == b"untouched"
 
 
 def test_image_reference_numbers_the_image_label(tmp_path: Path) -> None:

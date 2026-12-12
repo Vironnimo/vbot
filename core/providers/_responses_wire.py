@@ -112,6 +112,7 @@ def build_responses_payload(
             messages,
             document_media_types=document_media_types,
             developer_prompt=policy.developer_prompt,
+            original_image_detail=policy.original_image_detail,
             default_instructions=default_instructions,
         ),
     }
@@ -152,6 +153,7 @@ def estimate_responses_input_tokens(
         messages,
         document_media_types=document_media_types,
         developer_prompt=policy is not None and policy.developer_prompt,
+        original_image_detail=policy is not None and policy.original_image_detail,
         default_instructions=default_instructions,
     )
     total_tokens, _ = estimate_structured_tokens(prompt["input"], model_id=model_id)
@@ -180,11 +182,16 @@ def _responses_prompt(
     *,
     document_media_types: frozenset[str],
     developer_prompt: bool,
+    original_image_detail: bool,
     default_instructions: str | None,
 ) -> dict[str, Any]:
     """Render the same instructions and history for sending and budgeting."""
     wire_messages = normalize_tool_call_ids(messages, RESPONSES_TOOL_CALL_ID_PROFILE)
-    items = _messages_to_responses_input(wire_messages, document_media_types=document_media_types)
+    items = _messages_to_responses_input(
+        wire_messages,
+        document_media_types=document_media_types,
+        original_image_detail=original_image_detail,
+    )
     parts = (message.get("content") for message in messages if message.get("role") == "system")
     instructions = "\n\n".join(part for part in parts if isinstance(part, str) and part)
     prompt: dict[str, Any] = {"input": items}
@@ -205,6 +212,7 @@ def _messages_to_responses_input(
     messages: list[dict[str, Any]],
     *,
     document_media_types: frozenset[str],
+    original_image_detail: bool = False,
 ) -> list[dict[str, Any]]:
     input_items: list[dict[str, Any]] = []
     for message in messages:
@@ -219,6 +227,7 @@ def _messages_to_responses_input(
                 _tool_message_to_function_output(
                     message,
                     document_media_types=document_media_types,
+                    original_image_detail=original_image_detail,
                 )
             )
             continue
@@ -227,6 +236,7 @@ def _messages_to_responses_input(
                 _user_message_to_input_item(
                     message.get("content", ""),
                     document_media_types=document_media_types,
+                    original_image_detail=original_image_detail,
                 )
             )
             continue
@@ -429,12 +439,14 @@ def _user_message_to_input_item(
     content: Any,
     *,
     document_media_types: frozenset[str],
+    original_image_detail: bool,
 ) -> dict[str, Any]:
     return {
         "role": "user",
         "content": _user_content_parts(
             content,
             document_media_types=document_media_types,
+            original_image_detail=original_image_detail,
         ),
     }
 
@@ -443,6 +455,7 @@ def _user_content_parts(
     content: Any,
     *,
     document_media_types: frozenset[str],
+    original_image_detail: bool,
 ) -> list[dict[str, Any]]:
     if not isinstance(content, list):
         text = content if isinstance(content, str) else ""
@@ -458,7 +471,10 @@ def _user_content_parts(
             if isinstance(block_text, str):
                 parts.append({"type": "input_text", "text": block_text})
         elif block_type == "media":
-            parts.append(_input_image_from_media(block))
+            image = _input_image_from_media(block)
+            if original_image_detail:
+                image["detail"] = "original"
+            parts.append(image)
         elif block_type == "document":
             parts.append(
                 _input_file_from_document(
@@ -535,6 +551,7 @@ def _tool_message_to_function_output(
     message: Mapping[str, Any],
     *,
     document_media_types: frozenset[str],
+    original_image_detail: bool,
 ) -> dict[str, Any]:
     output: str | list[dict[str, Any]] = _string_or(tool_result_text(message.get("content")), "")
     rich_content = tool_result_content_blocks(message)
@@ -544,6 +561,7 @@ def _tool_message_to_function_output(
             *_user_content_parts(
                 rich_content,
                 document_media_types=document_media_types,
+                original_image_detail=original_image_detail,
             ),
         ]
     return {

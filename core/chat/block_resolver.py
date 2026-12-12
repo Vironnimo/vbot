@@ -16,6 +16,7 @@ from core.attachments import AttachmentError, AttachmentRecord, AttachmentStore
 from core.attachments.images import (
     ImageConversionError,
     ImageConverter,
+    ImageResolution,
     ImageTarget,
     encode_image_data,
 )
@@ -78,7 +79,9 @@ class _PreparedAttachment:
     note: str | None = None
 
 
-type _PreparedAttachmentKey = tuple[str, bytes, str, ImageTarget | None]
+# A screenshot without correlation fields still requires exact pixels.
+type _Screenshot = tuple[str | None, str | None] | None
+type _PreparedAttachmentKey = tuple[bytes, str, ImageTarget | None, _Screenshot]
 
 
 class _PreparedAttachments:
@@ -129,7 +132,6 @@ class ContentBlockResolver:
     ) -> None:
         self._attachment_store = attachment_store
         self._transcriber = transcriber
-        self._image_converter = ImageConverter()
         self._prepared_attachments = _PreparedAttachments()
         self._server_files = True
 
@@ -181,6 +183,7 @@ class ContentBlockResolver:
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         max_image_bytes: int | None = None,
+        image_resolution: ImageResolution | None = None,
         server_files: bool = True,
     ) -> list[JsonObject]:
         """Return a new message list with user content blocks resolved.
@@ -220,6 +223,7 @@ class ContentBlockResolver:
                         input_modalities=input_modalities,
                         wire_media_types=wire_media_types,
                         max_image_bytes=max_image_bytes,
+                        image_resolution=image_resolution,
                     ),
                 }
             )
@@ -233,6 +237,7 @@ class ContentBlockResolver:
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         max_image_bytes: int | None,
+        image_resolution: ImageResolution | None,
     ) -> list[JsonObject]:
         parts = await _ATTACHMENT_WORKERS.run(self._expand_text_attachments, content, generation_id)
         resolved_content: list[JsonObject] = []
@@ -247,6 +252,7 @@ class ContentBlockResolver:
                     input_modalities=input_modalities,
                     wire_media_types=wire_media_types,
                     max_image_bytes=max_image_bytes,
+                    image_resolution=image_resolution,
                 )
             )
         return resolved_content
@@ -285,6 +291,7 @@ class ContentBlockResolver:
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         max_image_bytes: int | None = None,
+        image_resolution: ImageResolution | None = None,
     ) -> list[JsonObject]:
         if not isinstance(block, dict):
             raise ChatError("content blocks must be objects")
@@ -299,6 +306,7 @@ class ContentBlockResolver:
                 input_modalities=input_modalities,
                 wire_media_types=wire_media_types,
                 max_image_bytes=max_image_bytes,
+                image_resolution=image_resolution,
             )
         if block_type == "file":
             return await _ATTACHMENT_WORKERS.run(
@@ -321,6 +329,7 @@ class ContentBlockResolver:
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         max_image_bytes: int | None = None,
+        image_resolution: ImageResolution | None = None,
     ) -> list[JsonObject]:
         attachment_id = self._require_string(block, "attachment_id")
         filename = self._require_string(block, "filename")
@@ -335,10 +344,11 @@ class ContentBlockResolver:
                 filename,
                 media_type,
                 self._optional_positive_integer(block, "image_reference"),
-                preserve_pixels=block.get("preserve_pixels") is True,
+                screenshot=self._screenshot(block),
                 input_modalities=input_modalities,
                 wire_media_types=wire_media_types,
                 max_image_bytes=max_image_bytes,
+                image_resolution=image_resolution,
             )
         if media_type.startswith("audio/"):
             return await self._resolve_audio_block(
@@ -375,6 +385,7 @@ class ContentBlockResolver:
         converter: ImageConverter,
         *,
         max_image_bytes: int | None = None,
+        image_resolution: ImageResolution | None = None,
         server_files: bool = True,
     ) -> list[JsonObject]:
         """Render loaded local pixels, converting without attachment or file I/O."""
@@ -383,7 +394,8 @@ class ContentBlockResolver:
         reason = _VISION_UNAVAILABLE_REASON if "image" not in input_modalities else None
         prepared = None
         if "image" in input_modalities:
-            preserve_pixels = image.get("preserve_pixels") is True
+            screenshot = ContentBlockResolver._screenshot(image)
+            preserve_pixels = screenshot is not None
             try:
                 raw = await _IMAGE_WORKERS.run(base64.b64decode, encoded)
                 prepared = await converter.convert(
@@ -392,12 +404,18 @@ class ContentBlockResolver:
                     ImageTarget.for_chat(
                         wire_media_types,
                         max_output_bytes=max_image_bytes,
+                        resolution=image_resolution,
                         preserve_pixels=preserve_pixels,
                     ),
                 )
                 if prepared.data is not raw or preserve_pixels:
                     encoded = await _IMAGE_WORKERS.run(
-                        encode_image_data, prepared.data, preserve_pixels, max_image_bytes
+                        encode_image_data,
+                        prepared.data,
+                        preserve_pixels,
+                        max_image_bytes,
+                        screenshot_target=screenshot[0] if screenshot else None,
+                        screenshot_id=screenshot[1] if screenshot else None,
                     )
                 reason = prepared.note
             except ImageConversionError as exc:
@@ -420,10 +438,11 @@ class ContentBlockResolver:
         media_type: str,
         image_reference: int | None,
         *,
-        preserve_pixels: bool,
+        screenshot: _Screenshot,
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         max_image_bytes: int | None = None,
+        image_resolution: ImageResolution | None = None,
     ) -> list[JsonObject]:
         image_label = _image_label(image_reference)
         # A current-turn image to a model that cannot see degrades to a path note
@@ -457,33 +476,20 @@ class ContentBlockResolver:
             return [self._record_path_note(image_label, record, filename, media_type)]
         target = ImageTarget.for_chat(
             wire_media_types,
-            preserve_pixels=preserve_pixels,
+            resolution=image_resolution,
+            preserve_pixels=screenshot is not None,
             max_output_bytes=min(self.max_image_bytes, max_image_bytes)
             if max_image_bytes is not None
             else self.max_image_bytes,
         )
-        blob_data, key = await _IMAGE_WORKERS.run(
-            self._read_attachment_for_preparation, record.id, media_type, target
-        )
-        prepared = self._prepared_attachments.get(key)
-        if prepared is None:
-            try:
-                image = await self._image_converter.convert(blob_data, media_type, target)
-            except ImageConversionError as exc:
-                return [
-                    self._record_path_note(
-                        image_label, record, filename, media_type, reason=str(exc)
-                    )
-                ]
+        try:
             prepared = await _IMAGE_WORKERS.run(
-                _encode_attachment,
-                image.data,
-                image.media_type,
-                image.note,
-                preserve_pixels,
-                target.max_output_bytes,
+                self._read_prepared_image, record.id, media_type, target, screenshot
             )
-            self._prepared_attachments.remember(key, prepared)
+        except ImageConversionError as exc:
+            return [
+                self._record_path_note(image_label, record, filename, media_type, reason=str(exc))
+            ]
         native_block = {
             "type": "media",
             "base64": prepared.data,
@@ -807,7 +813,7 @@ class ContentBlockResolver:
                 ) from exc
             return None
 
-    def _read_attachment_record(self, attachment_id: str) -> Any:
+    def _read_attachment_record(self, attachment_id: str) -> AttachmentRecord:
         try:
             return self._attachment_store.get(attachment_id)
         except Exception as exc:  # pragma: no cover - exact exception depends on store state
@@ -816,32 +822,76 @@ class ContentBlockResolver:
             ) from exc
 
     def _read_attachment_bytes(self, attachment_id: str) -> bytes:
-        record = self._read_attachment_record(attachment_id)
+        return self._read_record_bytes(self._read_attachment_record(attachment_id))
+
+    @staticmethod
+    def _read_record_bytes(record: AttachmentRecord) -> bytes:
         try:
             return Path(record.file_path).read_bytes()
         except OSError as exc:
             raise AttachmentResolveError(
-                f"Failed to read attachment blob for id '{attachment_id}'"
+                f"Failed to read attachment blob for id '{record.id}'"
             ) from exc
 
     def _read_attachment_base64(self, attachment_id: str) -> str:
         return base64.b64encode(self._read_attachment_bytes(attachment_id)).decode("ascii")
 
     def _read_attachment_for_preparation(
-        self, attachment_id: str, media_type: str, target: ImageTarget | None
-    ) -> tuple[bytes, _PreparedAttachmentKey]:
+        self,
+        attachment_id: str,
+        media_type: str,
+        target: ImageTarget | None,
+        screenshot: _Screenshot = None,
+    ) -> tuple[AttachmentRecord, bytes, _PreparedAttachmentKey]:
         # Metadata checks alone cannot detect read failures. Read the original
         # on every replay, including when a Windows byte-range lock is held.
-        data = self._read_attachment_bytes(attachment_id)
-        return data, (attachment_id, hashlib.sha256(data).digest(), media_type, target)
+        record = self._read_attachment_record(attachment_id)
+        data = self._read_record_bytes(record)
+        return record, data, (hashlib.sha256(data).digest(), media_type, target, screenshot)
 
-    def _read_prepared_document(self, attachment_id: str, media_type: str) -> _PreparedAttachment:
-        data, key = self._read_attachment_for_preparation(attachment_id, media_type, None)
+    def _read_prepared_image(
+        self, attachment_id: str, media_type: str, target: ImageTarget, screenshot: _Screenshot
+    ) -> _PreparedAttachment:
+        record, data, key = self._read_attachment_for_preparation(
+            attachment_id, media_type, target, screenshot
+        )
         prepared = self._prepared_attachments.get(key)
         if prepared is None:
-            prepared = _encode_attachment(data, media_type)
+            digest = key[0]
+            image = self._attachment_store.prepared_images.prepare(
+                record, data, digest, media_type, target
+            )
+            prepared = _PreparedAttachment(
+                encode_image_data(
+                    image.data,
+                    screenshot is not None,
+                    target.max_output_bytes,
+                    original_digest=digest,
+                    screenshot_target=screenshot[0] if screenshot else None,
+                    screenshot_id=screenshot[1] if screenshot else None,
+                ),
+                image.media_type,
+                image.note,
+            )
             self._prepared_attachments.remember(key, prepared)
         return prepared
+
+    def _read_prepared_document(self, attachment_id: str, media_type: str) -> _PreparedAttachment:
+        _, data, key = self._read_attachment_for_preparation(attachment_id, media_type, None)
+        prepared = self._prepared_attachments.get(key)
+        if prepared is None:
+            prepared = _PreparedAttachment(base64.b64encode(data).decode("ascii"), media_type)
+            self._prepared_attachments.remember(key, prepared)
+        return prepared
+
+    @staticmethod
+    def _screenshot(block: JsonObject) -> _Screenshot:
+        if block.get("preserve_pixels") is not True:
+            return None
+        return (
+            ContentBlockResolver._optional_string(block, "screenshot_target"),
+            ContentBlockResolver._optional_string(block, "screenshot_id"),
+        )
 
     @staticmethod
     def _require_string(data: JsonObject, key: str) -> str:
@@ -871,15 +921,3 @@ class ContentBlockResolver:
 
 def _image_label(image_reference: int | None) -> str:
     return f"Image {image_reference}" if image_reference is not None else "Image"
-
-
-def _encode_attachment(
-    data: bytes,
-    media_type: str,
-    note: str | None = None,
-    preserve_pixels: bool = False,
-    max_image_bytes: int | None = None,
-) -> _PreparedAttachment:
-    return _PreparedAttachment(
-        encode_image_data(data, preserve_pixels, max_image_bytes), media_type, note
-    )

@@ -9,8 +9,10 @@ from core.attachments.images import (
     ImageConversionError,
     ImageConverter,
     ImageTarget,
+    PixelExactImageData,
+    image_payload_digest,
 )
-from core.providers.errors import ProviderError
+from core.providers.errors import ProviderError, ProviderRequestTooLargeError
 from core.providers.wire_profile import MediaRules
 
 
@@ -61,6 +63,13 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
             encoded = source.get("data")
             media_type = source.get("media_type", "")
             if not isinstance(encoded, str):
+                prepared_blocks.append(block)
+                continue
+            if isinstance(encoded, PixelExactImageData):
+                if not target.fits_inline_dimensions(encoded):
+                    raise ProviderRequestTooLargeError(
+                        image_digest=image_payload_digest(media_type, encoded)
+                    )
                 prepared_blocks.append(block)
                 continue
             try:

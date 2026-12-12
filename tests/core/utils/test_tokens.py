@@ -641,6 +641,7 @@ def _image_payload(width=1024, height=1024, image_format="PNG"):
         ("claude-sonnet-4-6", 1000, 1000, "auto", 1296),
         ("claude-sonnet-4-6", 1920, 1080, "auto", 1560),
         ("claude-opus-4-7", 1920, 1080, "auto", 2691),
+        ("claude-fable-5-2", 1920, 1080, "auto", 2691),
         ("anthropic/claude-opus-4-7-20260801", 3840, 2160, "auto", 4784),
         ("claude-3-5-sonnet-latest", 2000, 1500, "auto", 1564),
         # Golden results from DeepSeek's official V4.1 browser calculator.

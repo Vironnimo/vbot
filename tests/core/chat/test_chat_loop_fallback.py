@@ -15,6 +15,7 @@ import pytest
 from PIL import Image
 
 from core.attachments import AttachmentStore
+from core.attachments.images import ImageResolution
 from core.chat._request_builder import RequestBuilder
 from core.chat._request_history import _restore_in_run_tool_result_content
 from core.chat._tool_epoch import tool_change_from_note
@@ -879,7 +880,10 @@ async def test_fallback_preserves_local_read_pixels_without_disk_copies(
 
 
 @pytest.mark.asyncio
-async def test_fallback_prepares_multiple_retained_images_in_original_order() -> None:
+@pytest.mark.parametrize("media_type", ["image/jpeg", "image/png"])
+async def test_fallback_prepares_multiple_retained_images_in_original_order(
+    media_type: str,
+) -> None:
     colors = [(255, 0, 0), (0, 0, 255)]
     content: list[JsonObject] = []
     for index, color in enumerate(colors):
@@ -914,8 +918,9 @@ async def test_fallback_prepares_multiple_retained_images_in_original_order() ->
         rebuilt,
         live,
         input_modalities=frozenset({"image"}),
-        wire_media_types=frozenset({"image/jpeg"}),
+        wire_media_types=frozenset({media_type}),
         max_image_bytes=512,
+        image_resolution=ImageResolution(8, 2, 12),
     )
 
     assert TOOL_RESULT_CONTENT_BLOCKS_FIELD not in restored[0]
@@ -923,9 +928,12 @@ async def test_fallback_prepares_multiple_retained_images_in_original_order() ->
     assert len(blocks) == 6
     for index, color in enumerate(colors):
         with Image.open(io.BytesIO(base64.b64decode(blocks[index * 3]["base64"]))) as image:
+            assert image.size == (8, 6)
             pixel = cast(tuple[int, ...], image.getpixel((0, 0)))
         assert all(abs(a - b) <= 2 for a, b in zip(pixel, color, strict=True))
-        assert "lossy compression" in blocks[index * 3 + 1]["text"]
+        assert ("lossy compression" in blocks[index * 3 + 1]["text"]) == (
+            media_type == "image/jpeg"
+        )
         assert f"original-{index}.png" in blocks[index * 3 + 2]["text"]
     # The live Tool Result keeps its original blocks.
     assert len(content) == 4

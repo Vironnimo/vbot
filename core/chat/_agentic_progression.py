@@ -1119,6 +1119,7 @@ class AgenticProgression:
                             target.wire_media_types,
                             delivery_id=delivery_id,
                             max_image_bytes=target.max_image_bytes,
+                            image_resolution=target.image_resolution,
                             server_files=context.ssh_directory is None,
                         )
                         record_span(

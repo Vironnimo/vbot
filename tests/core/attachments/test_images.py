@@ -14,7 +14,12 @@ from PIL import Image, ImageCms, ImageDraw, PngImagePlugin
 
 import core.attachments.images as image_module
 from core.attachments import AttachmentStore, canonical_extension_for_media_type, sniff_media_type
-from core.attachments.images import ImageConversionError, ImageConverter, ImageTarget
+from core.attachments.images import (
+    ImageConversionError,
+    ImageConverter,
+    ImageResolution,
+    ImageTarget,
+)
 
 
 def raster(format: str, mode: str = "RGB", **options) -> bytes:
@@ -90,10 +95,15 @@ def test_chat_limits_only_oversize_photos_and_keeps_conversions_separate(webp):
     oversized = converter.prepare(data + b"\0", "image/jpeg", target)
     assert len(oversized.data) < limit
     assert oversized.size == oversized.original_size
-    assert oversized.lossy
+    # A flat JPEG can still be a graphic. Preserve its decoded pixels.
+    assert not oversized.lossy
+    with Image.open(io.BytesIO(oversized.data)) as actual, Image.open(io.BytesIO(data)) as original:
+        assert actual.tobytes() == original.tobytes()
 
     stream = io.BytesIO()
-    Image.new("RGB", (48, 3072), "blue").save(stream, "JPEG")
+    Image.frombytes("RGB", (48, 3072), random.Random(24).randbytes(48 * 3072 * 3)).save(
+        stream, "JPEG"
+    )
     data = stream.getvalue()
     standard = ImageTarget(types, max_output_bytes=limit, max_dimension=2048)
     assert converter.prepare(data, "image/jpeg", standard).media_type == "image/png"
@@ -107,6 +117,31 @@ def test_chat_limits_only_oversize_photos_and_keeps_conversions_separate(webp):
         with patch("PIL.features.check_module", return_value=False):
             fallback = ImageConverter().prepare(data, "image/jpeg", target)
         assert fallback.media_type == "image/jpeg" and fallback.size == result.size
+
+
+def test_chat_uses_the_largest_fitting_grid_and_separates_resolutions():
+    types = frozenset({"image/png"})
+    converter = ImageConverter()
+    stream = io.BytesIO()
+    Image.new("RGB", (125, 125), "blue").save(stream, "PNG")
+    data = stream.getvalue()
+    # 125x125 is below 63 * 16^2 pixels but touches 64 patches.
+    for patches, expected in ((64, 125), (63, 112), (36, 96), (63, 112)):
+        target = ImageTarget.for_chat(types, resolution=ImageResolution(128, 16, patches))
+        prepared = converter.prepare(data, "image/png", target)
+        assert prepared.size == (expected, expected)
+        assert (prepared.note is None) == (expected == 125)
+        with Image.open(io.BytesIO(prepared.data)) as decoded:
+            assert decoded.size == prepared.size
+
+    # Even a single row can exceed a particular encoder's maximum edge.
+    stream = io.BytesIO()
+    Image.new("RGB", (18_000, 1), "blue").save(stream, "PNG")
+    target = ImageTarget.for_chat(
+        frozenset({"image/webp"}), resolution=ImageResolution(65_535, 32, 30_000)
+    )
+    prepared = converter.prepare(stream.getvalue(), "image/png", target)
+    assert prepared.size == (16_383, 1)
 
 
 def test_chat_preserves_graphics_until_the_byte_limit_requires_compression():
@@ -162,7 +197,9 @@ def test_pixel_exact_screenshot_never_resizes_or_uses_lossy_compression():
     source.save(stream, "PNG")
     data = stream.getvalue()
     converter = ImageConverter()
-    exact = ImageTarget.for_chat(types, preserve_pixels=True)
+    exact = ImageTarget.for_chat(
+        types, preserve_pixels=True, resolution=ImageResolution(1568, 28, 1568)
+    )
     assert exact.max_dimension is None and exact.max_output_bytes is None
     prepared = converter.prepare(data, "image/png", exact)
     assert prepared.size == source.size and not prepared.lossy
@@ -451,6 +488,12 @@ async def test_high_bit_depth_grayscale_preserves_tones_during_conversion(mode):
     png = await converter.convert(data, "image/tiff", ImageTarget(frozenset({"image/png"})))
     webp = await converter.convert(data, "image/tiff", ImageTarget(frozenset({"image/webp"})))
 
+    with pytest.raises(ImageConversionError, match="destination"):
+        await converter.convert(
+            data,
+            "image/tiff",
+            ImageTarget.for_chat(frozenset({"image/webp"}), preserve_pixels=True),
+        )
     assert png.lossy is False and webp.lossy is True
     with Image.open(io.BytesIO(png.data)) as saved_png:
         assert list(saved_png.get_flattened_data()) == samples

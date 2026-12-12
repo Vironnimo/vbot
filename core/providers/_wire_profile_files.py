@@ -281,6 +281,17 @@ PROFILE_SCHEMA: dict[str, Any] = {
     "media": {
         "types": _string_list(),
         "image_max_bytes": _positive_int(),
+        "image_resolution": _Leaf(
+            lambda value: (
+                value is None
+                or (
+                    isinstance(value, list)
+                    and len(value) == 3
+                    and all(type(part) is int and part > 0 for part in value)
+                )
+            ),
+            "[maximum edge, patch size, maximum patch count] in positive integers or null",
+        ),
         "request_max_bytes": _positive_int(),
         "request_max_images": _positive_int(),
         "image_max_dimension": _positive_int(),

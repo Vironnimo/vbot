@@ -66,6 +66,7 @@ from core.utils.logging import get_logger
 if TYPE_CHECKING:
     import httpx
 
+    from core.attachments.images import ImageResolution
     from core.debug import DebugContext, ProviderDebugRecorder
     from core.providers.http import ProviderHTTPTransportScope
     from core.providers.providers import ConnectionConfig, ProviderConfig
@@ -816,6 +817,10 @@ class ProviderAdapter(ABC):
         limits stay absent; request-body and image-count limits remain separate.
         """
         return self.wire_profile(model_id).media.image_max_bytes
+
+    def image_resolution(self, model_id: str) -> ImageResolution | None:
+        """Native image processing budget on this route, before request-level limits."""
+        return self.wire_profile(model_id).media.image_resolution
 
     def request_body_limit(self, model_id: str) -> int | None:
         """Verified maximum serialized request bytes for this Model's wire, if known.

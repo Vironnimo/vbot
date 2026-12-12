@@ -88,7 +88,7 @@ class ProviderRequestTooLargeError(ProviderError):
 
     Raised before any I/O when a wire measures its body against a verified
     limit (both sizes known), or when the Provider answers HTTP 413 (sizes
-    unknown). A failed pixel-exact format repair identifies only the image
+    unknown). A failed pixel-exact preparation identifies only the image
     that could not fit. Chat can then retry without removing unrelated images.
     """
 
@@ -108,7 +108,7 @@ class ProviderRequestTooLargeError(ProviderError):
         self.size_bytes = size_bytes
         self.max_bytes = max_bytes
         if image_digest is not None:
-            message = "The replacement image exceeds the Provider's per-image byte limit."
+            message = "The image cannot fit the Provider's limits while preserving its pixels."
         elif size_bytes is not None and max_bytes is not None:
             message = (
                 f"The request body is {size_bytes} bytes; this Provider allows at most "

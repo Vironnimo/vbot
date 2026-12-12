@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from core.attachments.images import ImageResolution
 from core.chat._run_state import _ModelTarget
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.errors import ChatError, ModelAccessError
@@ -64,6 +65,12 @@ def _resolved_model_reference(
 def _resolve_image_size_limit(adapter: Any, model_id: str) -> int | None:
     value = adapter.image_size_limit(model_id)
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _resolve_image_resolution(adapter: Any, model_id: str) -> ImageResolution | None:
+    lookup = getattr(adapter, "image_resolution", None)
+    value = lookup(model_id) if callable(lookup) else None
+    return value if isinstance(value, ImageResolution) else None
 
 
 def _resolve_request_image_limit(adapter: Any, model_id: str) -> int | None:
@@ -243,6 +250,7 @@ class RequestTargets:
             wire_media_types=adapter.wire_media_support(model_id),
             chunk_timeout_seconds=stream_stall_timeout(adapter),
             max_image_bytes=self.image_size_limit(adapter, model_id),
+            image_resolution=_resolve_image_resolution(adapter, model_id),
             max_request_images=_resolve_request_image_limit(adapter, model_id),
             model_family=_model_family_for_target(self._dependencies, provider_id, model_id),
         )

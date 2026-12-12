@@ -71,6 +71,11 @@ class DataDirectoryLayout:
         return self.artifacts / "session-attachments"
 
     @property
+    def prepared_images(self) -> Path:
+        """Disposable prepared attachment images, created on demand."""
+        return self.artifacts / "prepared-images"
+
+    @property
     def speech(self) -> Path:
         return self.artifacts / "speech"
 
