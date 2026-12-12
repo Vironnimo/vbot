@@ -32,6 +32,14 @@ Session preferences and message search:
 | Text | Reason |
 |---|---|
 | `session show --all` returns every entry preview in chronological order. The Skill and help distinguish the row list from `--entry` and its character offset. | Scripts can traverse all transcript or Summary rows in one command. Full text of a shortened Message still needs its exact entry. |
+| `--offset requires --entry <seq>.` | The character offset belongs to one Message. The Session list and transcript use cursors. |
+| `Use the cursor returned by this Session search.` | The Session search position belongs to the original query and scope. A transcript cursor cannot continue a search. |
+| `The server did not return a search continuation. Update the server to read further matches.` | An older server can return partial results without a way to fetch the rest. |
+| `The server did not advance the Session search cursor.` | A repeated position can loop and a changed scope or end can skip hits. |
+| `The server returned another search cursor for a completed page.` | Contradictory completion and paging evidence makes the search result unreliable. |
+| `Session ...: N matches on this page, newest first.` | The page count says nothing about older pages, even if this one is empty. |
+| `Next cursor: ...` | Lets the caller continue when the original query or target contains hidden characters that cannot be printed safely in a command. |
+| `This page exceeds the text budget. Use --json for the complete result.` | A single oversized match still needs a lossless read. |
 | `Working Project for this Identity Agent's Session. Omit to use its default` and `Create this Identity Agent's Session in its Workspace` | Omission uses the Agent default and an explicit Workspace bypasses it when starting the Session. |
 | `Show this Session's saved preferences and execution settings` and the labeled settings fields | Reports pin, Fast Mode, notification policy, Working Project, Model settings and execution selection from one read, without fetching conversation content or granting access. |
 | `Pin this Session in its Agent and Project lists` and the unpin, result and listing labels | Pins are shared by accessors and remain marked in the CLI's ordinary activity order. |
@@ -589,7 +597,11 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 
 | Text | Why an Agent needs it |
 | --- | --- |
-| `Not finished: Run ... The wait ended before the final result arrived.` and `Next: vbot session wait ...` | A timed-out wait follows an accepted Run. Reading it by id recovers its result without submitting a second message or cancelling the first. |
+| `Not finished: Run ... The wait ended before the final result arrived.` and `Next: vbot session wait ...` | Read the same accepted Run without submitting again or cancelling it. Keeping the caller's wait duration preserves immediate polls and unbounded waits. |
+| `Could not read Run ... on ...` and the read-only continuation | A failed inspection does not establish a Run failure. Retry the read on the same server. |
+| `The server did not identify the requested Run.` | A missing or mismatched id makes attribution of the returned result unsafe. |
+| `No live or saved result for Run ... in Session ... (Agent ...).` | The named selection lets the caller check the address when a lookup found no match. |
+| `The server returned no live events or final status for this Run.` | A reply without a usable result or stream cannot establish completion. |
 | `Update the target server to enable session wait.` and the exact transcript command | A server without the live-read field can accept the original message but cannot resume its Run this way. The Agent can inspect that same transcript without another send. |
 | `The saved Run has no failure details. Inspect its transcript.` | A failed historical Run can lack a retained error. Naming the missing detail and the exact read avoids attributing a cause or resubmitting the message. |
 | `events_truncated: true` and the note about incomplete Tool details | The Run manager retains only its ending after completion. An incomplete list of Tool calls cannot establish which Tools ran during the entire Run. |

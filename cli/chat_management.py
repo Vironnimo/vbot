@@ -863,7 +863,7 @@ def _transcript_command(
 def _wait_command(
     instance: ServerInstance, request: ChatRequest, session_id: str, run_id: str
 ) -> str:
-    seconds = request.wait_seconds or 50
+    seconds = request.wait_seconds
     return format_command(
         (
             "vbot",
@@ -874,8 +874,7 @@ def _wait_command(
             request.agent,
             "--run",
             run_id,
-            "--wait",
-            str(seconds),
+            *(("--wait", str(seconds)) if seconds is not None else ()),
             *target_options(instance),
             *(("--json",) if request.json_output else ()),
         )

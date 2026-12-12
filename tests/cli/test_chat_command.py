@@ -1013,6 +1013,7 @@ def test_chat_wait_deadline_detaches_and_continuation_reads_the_exact_run(
     next_args = shlex.split(pending["next_command"].replace("\\", "/"))[1:]
     assert next_args[:6] == ["session", "wait", "s-new", "--agent", "coder@project", "--run"]
     assert next_args[6] == RUN_ID and "--json" in next_args
+    assert float(next_args[next_args.index("--wait") + 1]) == 0.05
     # Another Run may already be using the Session. Only the requested Run is read.
     rpc.reply(
         "chat.run_result",
@@ -1064,6 +1065,7 @@ def test_session_wait_reports_current_state_without_sending_or_cancelling(
     )
     code, out, _err = run_cli(*args, "--wait", "0", "--output", "plain")
     assert code == 0 and "Not finished: Run run-1" in out and "Next: vbot session wait" in out
+    assert float(out.split("--wait ")[1].split()[0]) == 0
     # A terminal snapshot wins even with no wait budget.
     code, out, _err = run_cli(*args, "--wait", "0", "--json")
     report = json.loads(out)
@@ -1098,6 +1100,7 @@ def test_session_wait_read_failure_offers_a_safe_command(
         f"vbot session {command} s-existing --agent coder@project --run run-1 "
     )
     assert ("Update the target server" if old_server else "Could not read Run") in report["error"]
+    assert "--wait" not in report["next_command"].split()
     assert "may have taken effect" not in err and "Check the arguments" not in err
     assert rpc.methods == ["chat.run_result"]
 
