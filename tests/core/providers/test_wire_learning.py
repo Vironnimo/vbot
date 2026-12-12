@@ -1090,11 +1090,22 @@ async def test_stream_fallback_only_remembers_unconditional_refusals(detail, str
     ("path", "carrier", "exact", "capped"),
     [
         (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), False, False),
+        (paths.PLATFORM, ("input", 0, "content", 0, "image_url"), False, False),
+        (paths.ZEN_GEMINI, ("contents", 0, "parts", 0, "inlineData", "data"), False, False),
+        (paths.MESSAGES, ("messages", 0, "content", 0, "source", "data"), False, False),
         (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), True, False),
         (paths.PLATFORM, ("input", 0, "content", 0, "image_url"), True, False),
         (paths.CHAT, ("messages", 0, "content", 0, "image_url", "url"), True, True),
     ],
-    ids=["ordinary", "exact-chat", "exact-responses", "exact-provider-cap"],
+    ids=[
+        "chat",
+        "responses",
+        "gemini",
+        "messages",
+        "exact-chat",
+        "exact-responses",
+        "exact-provider-cap",
+    ],
 )
 async def test_webp_rejection_keeps_the_image_policy(monkeypatch, path, carrier, exact, capped):
     import base64
@@ -1120,7 +1131,8 @@ async def test_webp_rejection_keeps_the_image_policy(monkeypatch, path, carrier,
     monkeypatch.setattr(images, "_CHAT_MAX_BYTES", limit)
     data = images.encode_image_data(source.getvalue(), exact, provider_cap)
     block = {"type": "media", "media_type": "image/webp", "base64": data}
-    messages = [{"role": "user", "content": [block]}]
+    sibling = {"type": "text", "text": "test-owned-path"}
+    messages = [{"role": "user", "content": [block, sibling]}]
     async with path.adapter() as adapter, respx.mock:
         route = respx.post(path.url).mock(
             side_effect=[
@@ -1136,14 +1148,29 @@ async def test_webp_rejection_keeps_the_image_policy(monkeypatch, path, carrier,
             return
         await paths.request(adapter, path, {}, messages)
         url = _sent(route.calls[-1].request, carrier)
-        sent = base64.b64decode(url.split(",", 1)[1])
+        sent = base64.b64decode(url.split(",", 1)[-1])
+        parts = _sent(route.calls[-1].request, carrier[:3])
+        assert parts[-1]["text"] == sibling["text"]
         if exact:
+            assert len(parts) == 2
             assert url.startswith("data:image/png;base64,") and len(sent) > limit
             with Image.open(io.BytesIO(sent)) as copy:
                 assert copy.size == image.size and copy.tobytes() == image.tobytes()
         else:
-            assert url.startswith("data:image/jpeg;base64,") and len(sent) <= limit
+            if path in (paths.CHAT, paths.PLATFORM):
+                assert url.startswith("data:image/jpeg;base64,")
+            with Image.open(io.BytesIO(sent)) as copy:
+                assert copy.format == "JPEG" and len(sent) <= limit
+            assert len(parts) == 3 and "image/jpeg" in parts[1]["text"]
+            assert parts[1].get("type") == (
+                None
+                if path is paths.ZEN_GEMINI
+                else "input_text"
+                if path is paths.PLATFORM
+                else "text"
+            )
         assert block["base64"] == data
+        assert messages[0]["content"] == [block, sibling]
 
 
 @pytest.mark.asyncio

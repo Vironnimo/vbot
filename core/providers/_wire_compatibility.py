@@ -6,7 +6,7 @@ import copy
 import re
 from collections.abc import Collection, Iterator, Mapping
 from functools import cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from core.providers._ollama_wire import _repack_ollama_pngs
 from core.providers.errors import (
@@ -142,7 +142,7 @@ def rejected_shape(
     rejected_formats = rejected_image_media_types(detail)
     for kind in _IMAGE_FORMATS:
         if kind in rejected_formats and any(
-            source == kind for _, _, source, _, _ in _image_parts(payload, protocol)
+            image.mime == kind for image in _image_parts(payload, protocol)
         ):
             return kind, 1
     if substituted_webp and _GENERIC_IMAGE_REJECTION.fullmatch(detail):
@@ -152,13 +152,22 @@ def rejected_shape(
     return None
 
 
+class _ImagePart(NamedTuple):
+    parts: list[Any]
+    position: int
+    carrier: dict[str, Any]
+    field: str
+    mime: str
+    encoded: str
+    start: int
+
+
 def _image_parts(
     payload: Mapping[str, Any],
     protocol: str,
     *,
-    data: bool = False,
     selected: Collection[str] | None = None,
-) -> Iterator[tuple[dict[str, Any], str, str, str, int]]:
+) -> Iterator[_ImagePart]:
     """Only inline input image carriers. Never visit Tool arguments or arbitrary JSON."""
     messages = payload.get({"responses": "input", "gemini": "contents"}.get(protocol, "messages"))
     if not isinstance(messages, list):
@@ -169,14 +178,18 @@ def _image_parts(
         parts = message.get("parts" if protocol == "gemini" else "content")
         if protocol == "responses" and message.get("type") == "function_call_output":
             parts = message.get("output")
-        queue = list(parts) if isinstance(parts, list) else []
+        if not isinstance(parts, list):
+            continue
+        queue = [(parts, index) for index in range(len(parts))]
         while queue:
-            part = queue.pop()
+            siblings, index = queue.pop()
+            part = siblings[index]
             if not isinstance(part, dict) or "thoughtSignature" in part:
                 continue
             kind = part.get("type")
             if kind == "tool_result" and isinstance(part.get("content"), list):
-                queue.extend(part["content"])
+                children = part["content"]
+                queue.extend((children, i) for i in range(len(children)))
             elif kind in ("image_url", "input_image"):
                 source = part.get("image_url")
                 carrier = source if isinstance(source, dict) else part
@@ -187,7 +200,7 @@ def _image_parts(
                     if end != -1:
                         mime = url[5:end]
                         if selected is None or mime in selected:
-                            yield carrier, field, mime, url if data else "", end + 8
+                            yield _ImagePart(siblings, index, carrier, field, mime, url, end + 8)
             elif kind == "image" or protocol == "gemini":
                 source = part.get("source") if kind == "image" else part.get("inlineData")
                 field = "media_type" if kind == "image" else "mimeType"
@@ -197,7 +210,9 @@ def _image_parts(
                     and isinstance(source.get(field), str)
                     and (selected is None or source[field] in selected)
                 ):
-                    yield source, field, source[field], source["data"] if data else "", 0
+                    yield _ImagePart(
+                        siblings, index, source, field, source[field], source["data"], 0
+                    )
 
 
 @cache
@@ -253,7 +268,8 @@ def apply_shape(
     )
 
     substituted_webp = False
-    replacements: dict[int, dict[str, Any]] = {}
+    replacements: dict[int, Any] = {}
+    notes: dict[tuple[int, int], str] = {}
     converter = _converter()
     # A rejected inline WebP may expand beyond the image budget as a PNG.
     replacement_target = ImageTarget.for_chat(
@@ -261,8 +277,8 @@ def apply_shape(
         max_output_bytes=media.image_max_bytes,
         resolution=media.image_resolution,
     )
-    for carrier, field, mime, encoded, start in _image_parts(
-        payload, protocol, data=True, selected=transcode
+    for parts, index, carrier, field, mime, encoded, start in _image_parts(
+        payload, protocol, selected=transcode
     ):
         if mime == "image/png":
             data = converter.compact_png_for_webp(encoded, start=start)
@@ -290,6 +306,8 @@ def apply_shape(
                 return payload, False
             assert converted is not None
             data, media_type = converted.data, converted.media_type
+            if (converted.lossy or converted.resized) and converted.note:
+                notes[id(parts), index] = converted.note
         if field in {"url", "image_url"}:
             replacement = {**carrier, field: data}
         else:
@@ -300,7 +318,15 @@ def apply_shape(
     # Use the replacement carriers when copying. On a missed optimization the
     # original request can go straight to serialization without a deep copy.
     if replacements:
-        return copy.deepcopy(payload, replacements), substituted_webp
+        repaired = copy.deepcopy(payload, replacements)
+        # deepcopy also remembers the copied lists. The walk visits each list
+        # backwards, so inserting after an image keeps earlier indices valid.
+        for (parent, index), note in notes.items():
+            text = {"text": f"[For the current Model, {note}.]"}
+            if protocol != "gemini":
+                text["type"] = "input_text" if protocol == "responses" else "text"
+            replacements[parent].insert(index + 1, text)
+        return repaired, substituted_webp
     return payload, False
 
 
