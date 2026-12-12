@@ -892,7 +892,9 @@ class Run:
                 if event_type not in {
                     ASSISTANT_OUTPUT_DELTA_EVENT,
                     REASONING_DELTA_EVENT,
-                } or not self.timeline.append_text_delta(event_type, event.payload, event.sequence):
+                } or not self.timeline.append_text_delta(
+                    event_type, event.payload, event.sequence, event.timestamp
+                ):
                     self.timeline.apply(event.to_dict())
             except Exception:
                 if event_type not in TERMINAL_EVENT_TYPES:

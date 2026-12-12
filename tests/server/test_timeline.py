@@ -7,6 +7,7 @@ import json
 import os
 from contextlib import aclosing
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -440,7 +441,7 @@ async def test_timeline_delivers_after_idle_and_batches_a_burst(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("child_limit", [0, 3])
-async def test_tool_stream_shortcuts_preserve_full_diff_frames(
+async def test_reasoning_and_tool_stream_shortcuts_preserve_full_diff_frames(
     child_limit: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     active = run()
@@ -448,10 +449,10 @@ async def test_tool_stream_shortcuts_preserve_full_diff_frames(
     state = SimpleNamespace(file_delivery=delivery)
     widget = delivery.widget_url("payload")
     active.emit("user_message_persisted", {"message": ChatMessage.user("Request").to_dict()})
-    active.emit(
-        "tool_call_delta",
-        {"tool_call_id": "draft", "name_delta": "write", "arguments_delta": '{"content":"'},
-    )
+    second = 0
+    clock = SimpleNamespace(now=lambda zone: datetime(2026, 1, 1, 0, 0, second, tzinfo=zone))
+    monkeypatch.setattr("core.runs.run.datetime", clock)
+    active.emit("reasoning_delta", {"reasoning_delta": "Plan"})
     args: dict[str, Any] = {
         "batch_interval_seconds": 0,
         "child_limit": child_limit,
@@ -480,6 +481,23 @@ async def test_tool_stream_shortcuts_preserve_full_diff_frames(
                 assert frame == await anext(full_diff)
             return data(frame)
 
+        second = 12
+        # Publication can be delayed by batching. Keep the measured time.
+        active.emit("reasoning_delta", {"reasoning_delta": " complete", "duration_ms": 11975})
+        thought = await frames_match()
+        assert thought["sequence"] in direct_sequences
+        assert thought["child_updates"][0]["set"]["durationEstimateMs"] == 11975
+
+        # A late Tool preview cannot extend the estimate. Its argument
+        # stream can use the narrow path independently of Reasoning.
+        second = 17
+        active.emit(
+            "tool_call_delta",
+            {"tool_call_id": "draft", "name_delta": "write", "arguments_delta": '{"content":"'},
+        )
+        preview_frame = await frames_match()
+        assert preview_frame["children"][0]["status"] == "preparing"
+        assert "child_updates" not in preview_frame
         for fragment in ("x" * 36_000, "y" * 12_000):
             active.emit("tool_call_delta", {"tool_call_id": "draft", "arguments_delta": fragment})
         append = await frames_match()

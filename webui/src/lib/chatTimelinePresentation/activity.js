@@ -33,23 +33,25 @@ import {
 
 const MAX_BACKGROUND_COMMAND_LABEL_LENGTH = 96;
 
+function isVisibleRunChild(child) {
+  if (child.type === 'tool_call') {
+    return shouldRenderToolCall(child);
+  }
+  if (
+    child.type === 'compaction_separator' ||
+    child.type === 'history_gap' ||
+    child.type === 'goal_event' ||
+    child.type === 'subagent_message' ||
+    child.type === 'widget_state' ||
+    child.type === 'usage_limit_warning'
+  ) {
+    return true;
+  }
+  return Boolean(child.content);
+}
+
 export const visibleRunChildren = (assistantRun) =>
-  (assistantRun.items ?? []).filter((child) => {
-    if (child.type === 'tool_call') {
-      return shouldRenderToolCall(child);
-    }
-    if (
-      child.type === 'compaction_separator' ||
-      child.type === 'history_gap' ||
-      child.type === 'goal_event' ||
-      child.type === 'subagent_message' ||
-      child.type === 'widget_state' ||
-      child.type === 'usage_limit_warning'
-    ) {
-      return true;
-    }
-    return Boolean(child.content);
-  });
+  (assistantRun.items ?? []).filter(isVisibleRunChild);
 
 // The running Run's latest visible child, or null once the Run ended. A
 // viewport part of a long Run (`chatTimeline.js` `timelineRowsForViewport`)
@@ -58,9 +60,9 @@ export const visibleRunChildren = (assistantRun) =>
 export function latestRunActivity(assistantRun) {
   if (assistantRun?.status !== 'running') return null;
   return (
-    visibleRunChildren({
-      items: assistantRun.runItems ?? assistantRun.items,
-    }).at(-1) ?? null
+    (assistantRun.runItems ?? assistantRun.items)?.findLast(
+      isVisibleRunChild,
+    ) ?? null
   );
 }
 
@@ -75,16 +77,14 @@ export function isRunChildWorking(assistantRun, child) {
   return latestRunActivity(assistantRun)?.id === child.id;
 }
 
-// Duration label for one reasoning block header: the persisted first-to-last
-// reasoning delta span once the stable boundary arrived, otherwise the frozen
-// estimate from when the deltas stopped growing, otherwise a live estimate
-// ticking with the shared nowMs clock while the deltas still stream.
+// Prefer the measured first-to-last Reasoning delta span, then the live
+// estimate at the latest delta. Only a stream without either uses the clock.
 // Returns '' when nothing is measurable (no timing, no streamed start time).
 export function reasoningDurationLabel(child, nowMs = Date.now()) {
   return formatDurationMs(reasoningDurationMs(child, nowMs));
 }
 
-export function reasoningDurationMs(child, nowMs = Date.now()) {
+export function reasoningDurationMs(child, nowMs = null) {
   const durationMs = child?.durationMs;
   if (Number.isFinite(durationMs) && durationMs >= 0) {
     return durationMs;
@@ -93,7 +93,7 @@ export function reasoningDurationMs(child, nowMs = Date.now()) {
   if (Number.isFinite(estimateMs) && estimateMs >= 0) {
     return estimateMs;
   }
-  if (!child?.streaming) {
+  if (!child?.streaming || nowMs === null) {
     return null;
   }
   const start = timestampToMs(child.timestamp);
@@ -425,6 +425,7 @@ export const latestLiveClockStart = (
   subAgentStatuses = {},
   backgroundCommandStatuses = {},
   commandStatuses = {},
+  { waiting = false, workStartedAt = null } = {},
 ) => {
   let latest = null;
   function include(timestamp) {
@@ -435,12 +436,42 @@ export const latestLiveClockStart = (
     if (assistantRun?.type !== 'assistant_run') {
       continue;
     }
-    if (assistantRun.status === 'running') {
-      include(assistantRun.startTimestamp ?? assistantRun.timestamp);
+    if (
+      (assistantRun.status === 'running' || waiting) &&
+      assistantRun.segment_tail !== false
+    ) {
+      include(
+        assistantRun.startTimestamp ??
+          assistantRun.timestamp ??
+          assistantRun.timing?.work_started_at ??
+          workStartedAt,
+      );
     }
-    for (const tool of assistantRun.tools ?? assistantRun.items ?? []) {
+    // Thinking can start well into a Run. In compact mode the latest row
+    // also keeps its Working group ticking while writing Tool arguments or
+    // waiting for the next Model response. Its start bounds the group's start.
+    const activity = latestRunActivity(assistantRun);
+    if (
+      activity &&
+      (!assistantRun.runItems || assistantRun.items.includes(activity))
+    ) {
+      if (activity.type === 'reasoning') {
+        include(activity.timing?.started_at ?? activity.timestamp);
+      } else if (activity.type === 'tool_call') {
+        include(activity.timestamp ?? toolStartedTimestamp(activity));
+      }
+    }
+    // A long Run's viewport parts share the full tools collection. Only
+    // the part containing a live row needs that row's clock.
+    const tools = assistantRun.runItems
+      ? assistantRun.items
+      : (assistantRun.tools ?? assistantRun.items ?? []);
+    for (const tool of tools) {
       if (tool?.type !== 'tool_call') {
         continue;
+      }
+      if (assistantRun.status === 'running' && isToolPreparing(tool)) {
+        include(tool.timestamp);
       }
       if (isSubAgentSpawnTool(tool)) {
         if (subAgentDotStatus(tool, subAgentStatuses) === 'running') {

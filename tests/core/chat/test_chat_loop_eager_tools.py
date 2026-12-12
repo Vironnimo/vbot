@@ -6,6 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from typing import Any, override
 
@@ -176,6 +177,13 @@ async def test_a_call_the_model_still_writes_shows_its_tool_display(tmp_path: Pa
         or (event.type == TOOL_CALL_DELTA_EVENT and "display" in event.payload)
     ]
     assert shown == [(TOOL_CALL_DELTA_EVENT, "Paris"), (TOOL_CALL_STARTED_EVENT, "Paris")]
+    first_fragment = next(event for event in events if event.type == TOOL_CALL_DELTA_EVENT)
+    timing = next(item.timing for item in history(runtime) if item.role == "tool")
+    assert timing is not None
+    assert datetime.fromisoformat(timing["preview_started_at"]) == datetime.fromisoformat(
+        first_fragment.timestamp
+    )
+    assert timing["preview_started_at"] <= timing["started_at"]
 
 
 @pytest.mark.asyncio

@@ -408,13 +408,18 @@ async def _public_run_event(
     # request the text and cursor without repeated routing metadata.
     field = _TEXT_DELTA_FIELDS.get(event.type)
     if field is not None and isinstance(event.payload.get(field), str):
-        if len(event.payload) == 1:
+        fields = (
+            event.payload.keys() - {"duration_ms"}
+            if event.type == REASONING_DELTA_EVENT and type(event.payload.get("duration_ms")) is int
+            else event.payload.keys()
+        )
+        if len(fields) == 1:
             if compact_deltas:
                 return {"sequence": event.sequence, "type": event.type, "payload": event.payload}
             return event.to_dict()
         if (
             event.type == REASONING_DELTA_EVENT
-            and event.payload.keys() == {field, "summary_index", "summary_text"}
+            and fields == {field, "summary_index", "summary_text"}
             and type(event.payload["summary_index"]) is int
             and isinstance(event.payload["summary_text"], str)
         ):
