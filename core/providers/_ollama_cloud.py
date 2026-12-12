@@ -111,13 +111,9 @@ class OllamaCloudAdapter(OpenAICompatibleAdapter):
         for delta in deltas:
             if delta.get("type") == "usage":
                 _drop_ollama_cloud_zero_prompt_tokens(delta, raw_usage)
-        # A usage chunk whose only counter was the dropped zero input carries
-        # nothing; a usage delta must hold a counter.
-        return [
-            delta
-            for delta in deltas
-            if delta.get("type") != "usage" or "input_tokens" in delta or "output_tokens" in delta
-        ]
+        # Drop only an emptied usage delta. Cache and reasoning counters are
+        # independent measurements even when neither primary total is known.
+        return [delta for delta in deltas if delta.get("type") != "usage" or len(delta) > 1]
 
 
 def _is_pro_allowance_exhausted(detail: str) -> bool:

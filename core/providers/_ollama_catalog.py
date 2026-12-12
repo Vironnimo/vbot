@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from core.models.models import (
@@ -21,7 +22,6 @@ from core.providers._ollama_constants import (
     _CAPABILITY_TOOLS,
     _CAPABILITY_VISION,
     OLLAMA_GPT_OSS_EFFORTS,
-    OLLAMA_METADATA_KEY,
 )
 from core.providers.reasoning import THINKING_EFFORT_RANKS
 
@@ -29,23 +29,20 @@ from core.providers.reasoning import THINKING_EFFORT_RANKS
 def _enrich_from_show(model: Model, show_response: Mapping[str, Any]) -> Model:
     """Return *model* enriched with capabilities and window from ``/api/show``."""
 
-    return Model(
-        model_id=model.model_id,
-        name=model.name,
-        capabilities=(
-            _ollama_capabilities(
-                model.model_id,
-                _capability_names(show_response.get("capabilities")),
-                show_response.get("thinking"),
-            )
-            if isinstance(show_response.get("capabilities"), list)
-            else model.capabilities
-        ),
-        context_window=_context_window_from_show(show_response),
-        max_output_tokens=model.max_output_tokens,
-        family=model.family,
-        metadata=_ollama_enriched_metadata(model),
-        connections=model.connections,
+    # A partial detail response cannot erase facts from the same refresh's
+    # /api/tags listing. Thinking controls are independent of capability names.
+    names = _capability_names(show_response.get("capabilities"))
+    capabilities = _ollama_capabilities(model.model_id, names) if names else model.capabilities
+    if "chat" in capabilities.task_types:
+        reported = _reported_thinking(show_response.get("thinking"))
+        if reported is not None:
+            capabilities = replace(capabilities, reasoning=reported)
+        elif capabilities.reasoning.supported and model.capabilities.reasoning.control:
+            capabilities = replace(capabilities, reasoning=model.capabilities.reasoning)
+    return replace(
+        model,
+        capabilities=capabilities,
+        context_window=_context_window_from_show(show_response) or model.context_window,
     )
 
 
@@ -54,7 +51,7 @@ def _capability_names(raw_capabilities: Any) -> set[str]:
 
     if not isinstance(raw_capabilities, list):
         return set()
-    return {name for name in raw_capabilities if isinstance(name, str)}
+    return {name for name in raw_capabilities if isinstance(name, str) and name.strip()}
 
 
 def _ollama_capabilities(
@@ -98,11 +95,7 @@ def _ollama_capabilities(
     )
 
 
-def _ollama_reasoning_capabilities(
-    model_id: str,
-    thinking: bool,
-    metadata: Any,
-) -> ReasoningCapabilities:
+def _reported_thinking(metadata: Any) -> ReasoningCapabilities | None:
     # /api/show reports controls separately from the "thinking" capability.
     # That capability alone says nothing about toggle versus effort levels.
     values = metadata.get("values") if isinstance(metadata, Mapping) else None
@@ -122,6 +115,16 @@ def _ollama_reasoning_capabilities(
             return ReasoningCapabilities(supported=True, control=REASONING_CONTROL_ON_OFF)
         if any(isinstance(value, str) and value for value in values):
             return ReasoningCapabilities(supported=True)
+    return None
+
+
+def _ollama_reasoning_capabilities(
+    model_id: str,
+    thinking: bool,
+    metadata: Any,
+) -> ReasoningCapabilities:
+    if (reported := _reported_thinking(metadata)) is not None:
+        return reported
     if not thinking:
         return ReasoningCapabilities(supported=False)
     if _is_gpt_oss_model(model_id):
@@ -135,17 +138,6 @@ def _ollama_reasoning_capabilities(
 
 def _is_gpt_oss_model(model_id: str) -> bool:
     return model_id.split("::", 1)[0].split(":", 1)[0].lower() == "gpt-oss"
-
-
-def _ollama_enriched_metadata(model: Model) -> dict[str, Any]:
-    metadata = {
-        key: dict(value) if isinstance(value, Mapping) else value
-        for key, value in model.metadata.items()
-    }
-    ollama_metadata = metadata.get(OLLAMA_METADATA_KEY)
-    provider_metadata = dict(ollama_metadata) if isinstance(ollama_metadata, Mapping) else {}
-    metadata[OLLAMA_METADATA_KEY] = provider_metadata
-    return metadata
 
 
 def _context_window_from_show(show_response: Mapping[str, Any]) -> int | None:

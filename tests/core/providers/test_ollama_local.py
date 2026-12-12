@@ -315,9 +315,19 @@ def test_malformed_tool_arguments_become_a_rejected_call() -> None:
     ("counters", "expected_usage"),
     [
         pytest.param(
-            {"prompt_eval_count": 611, "eval_count": 12},
-            {"input_tokens": 611, "output_tokens": 12},
-            id="both-counters",
+            {"prompt_eval_count": 611, "prompt_eval_cached_count": 512, "eval_count": 12},
+            {"input_tokens": 611, "cache_read_tokens": 512, "output_tokens": 12},
+            id="prompt-total-includes-cache-reads",
+        ),
+        pytest.param(
+            {"prompt_eval_cached_count": 0},
+            {"cache_read_tokens": 0},
+            id="explicit-cache-miss-without-totals",
+        ),
+        pytest.param(
+            {"prompt_eval_count": 42, "prompt_eval_cached_count": False},
+            {"input_tokens": 42},
+            id="invalid-cache-count-is-unknown",
         ),
         pytest.param({"eval_count": 2572}, {"output_tokens": 2572}, id="cloud-omits-prompt-count"),
         pytest.param(

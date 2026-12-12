@@ -5,14 +5,15 @@ chat uses Ollama's OpenAI-compatible ``/v1/chat/completions`` wire because that
 route reliably returns model reasoning and accepts the documented
 ``reasoning_effort`` control. Both Providers still share Ollama's native
 ``/api/tags`` and ``/api/show`` discovery contract, and account usage remains a
-separate native ``/api/usage`` concern.
+separate native ``/api/balance`` concern.
 
 Key wire facts (verified live against Ollama 0.24.0 on 2026-07-07):
 
 - Non-streaming: ``POST /api/chat`` with ``"stream": false`` returns one JSON
   object with ``message`` (``content``, optional ``thinking``, optional
   ``tool_calls``), ``done_reason``, and usage counters
-  ``prompt_eval_count``/``eval_count``.
+  ``prompt_eval_count``/``eval_count``. When present, ``prompt_eval_cached_count``
+  is the cached subset of the input.
 - Streaming: ``"stream": true`` returns **NDJSON lines** (one JSON object per
   line, not SSE); the final line has ``"done": true`` plus usage counters.
 - Tool-call ``function.arguments`` is a JSON **object**, not a string (unlike
