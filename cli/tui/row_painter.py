@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from io import StringIO
+from itertools import islice
 from time import monotonic
 from typing import TYPE_CHECKING, Any, ClassVar, override
 
@@ -20,6 +23,7 @@ from cli.tui.rendering import (
     item_heading,
     item_text,
     scalar_text,
+    terminal_label,
     terminal_text,
     tool_detail_sections,
     tool_parts,
@@ -222,7 +226,7 @@ class RowPainter:
         if kind == "history_gap":
             return [Strip([Segment("  ⋯ earlier steps load as they come into view", dim)])]
         if kind == "run_status":
-            status = str(item.get("status") or "")
+            status = terminal_label(str(item.get("status") or ""))
             style = self.style("error") if status == "failed" else self.style("warning")
             mark = "✗" if status == "failed" else "■"
             return [Strip([Segment(f"  {mark} Run {status}", style)])]
@@ -305,7 +309,7 @@ class RowPainter:
             )
             right = Text.assemble((f" {chevron}", chevron_style))
         else:
-            status = str(item.get("status") or "")
+            status = terminal_label(str(item.get("status") or ""))
             if row.live:
                 mark = (_SPINNER[int(monotonic() * 10) % len(_SPINNER)], self.style("warning"))
             elif status in _FAILED:
@@ -379,76 +383,70 @@ class RowPainter:
         if not sections:
             return [Strip([rail_seg, Segment("No details.", self.style("dim"))])]
 
-        painted: list[Strip] = []
-        for idx, (kind, payload) in enumerate(sections):
-            if idx and painted:
-                painted.append(Strip([rail_seg]))
-            if kind == "file_changes":
-                painted.extend(self._paint_file_changes(payload, body_width, rail_seg))
-            elif kind == "memory_changes":
-                painted.extend(self._paint_memory_changes(payload, body_width, rail_seg))
-            elif kind == "notice":
-                level, text = payload
-                style = self.style("error") if level == "error" else self.style("warning")
-                label = "Error" if level == "error" else "Warning"
-                painted.extend(
-                    self._paint_text_lines(f"{label}: {text}", body_width, style, rail_seg)
-                )
-            elif kind == "text":
-                label, text = payload
-                painted.extend(self._paint_labelled_block(label, text, body_width, rail_seg))
-            elif kind == "results":
-                painted.extend(self._paint_results(payload, body_width, rail_seg))
-            elif kind == "secrets":
-                painted.append(Strip([rail_seg, Segment("Secrets used", self.style("accent"))]))
-                for entry in payload:
-                    painted.extend(
-                        self._paint_text_lines(f"  {entry}", body_width, muted, rail_seg)
-                    )
-            elif kind == "live_output":
-                painted.extend(self._paint_labelled_block("Output", payload, body_width, rail_seg))
-            elif kind == "arguments":
-                painted.extend(
-                    self._paint_labelled_block(
-                        "Arguments", payload, body_width, rail_seg, dim_title=True
-                    )
-                )
-            elif kind == "result":
-                painted.extend(
-                    self._paint_labelled_block(
-                        "Result", payload, body_width, rail_seg, dim_title=True
-                    )
-                )
-            elif kind == "media":
-                painted.extend(
-                    self._paint_labelled_block(
-                        "Files (download through F8)", payload, body_width, rail_seg, dim_title=True
-                    )
-                )
-            else:
-                painted.extend(self._paint_text_lines(str(payload), body_width, muted, rail_seg))
-            if len(painted) > _DETAIL_LINES:
-                break
-
-        if len(painted) > _DETAIL_LINES:
-            extra = len(painted) - _DETAIL_LINES
-            painted = painted[:_DETAIL_LINES]
+        lines = self._detail_rows(sections, body_width, rail_seg)
+        painted = list(islice(lines, _DETAIL_LINES))
+        if next(lines, None) is not None:
             painted.append(
                 Strip(
                     [
                         rail_seg,
-                        Segment(
-                            f"… {extra}+ more lines · Ctrl+G copies everything",
-                            self.style("dim"),
-                        ),
+                        Segment("… More lines · Ctrl+G copies everything", self.style("dim")),
                     ]
                 )
             )
         return painted
 
-    def _paint_text_lines(self, text: str, width: int, style: Style, rail: Segment) -> list[Strip]:
-        renderable = Text(text, style=style, no_wrap=False)
-        return self._prefixed(self._lines(renderable, width, style), rail, rail)
+    def _detail_rows(
+        self, sections: list[tuple[str, Any]], body_width: int, rail_seg: Segment
+    ) -> Iterator[Strip]:
+        muted = self.style("muted")
+        for idx, (kind, payload) in enumerate(sections):
+            if idx:
+                yield Strip([rail_seg])
+            if kind == "file_changes":
+                yield from self._paint_file_changes(payload, body_width, rail_seg)
+            elif kind == "memory_changes":
+                yield from self._paint_memory_changes(payload, body_width, rail_seg)
+            elif kind == "notice":
+                level, text = payload
+                style = self.style("error") if level == "error" else self.style("warning")
+                label = "Error" if level == "error" else "Warning"
+                yield from self._paint_text_lines(f"{label}: {text}", body_width, style, rail_seg)
+            elif kind == "text":
+                label, text = payload
+                yield from self._paint_labelled_block(label, text, body_width, rail_seg)
+            elif kind == "results":
+                yield from self._paint_results(payload, body_width, rail_seg)
+            elif kind == "secrets":
+                yield Strip([rail_seg, Segment("Secrets used", self.style("accent"))])
+                for entry in payload:
+                    yield from self._paint_text_lines(f"  {entry}", body_width, muted, rail_seg)
+            elif kind == "live_output":
+                yield from self._paint_labelled_block("Output", payload, body_width, rail_seg)
+            elif kind in {"arguments", "result", "media"}:
+                label = "Files (download through F8)" if kind == "media" else kind.title()
+                yield from self._paint_labelled_block(
+                    label, payload, body_width, rail_seg, dim_title=True
+                )
+            else:
+                yield from self._paint_text_lines(str(payload), body_width, muted, rail_seg)
+
+    def _paint_text_lines(
+        self, text: str, width: int, style: Style, rail: Segment, *, indent: bool = False
+    ) -> Iterator[Strip]:
+        # Rich wraps its full input eagerly. Feed it one logical line at a time,
+        # bounded even for a single multi-megabyte line of Tool output.
+        for raw in StringIO(text):
+            line = raw.removesuffix("\n")
+            if indent and line:
+                line = "  " + line
+            limit = width * (_DETAIL_LINES + 1)
+            if len(line) > limit:
+                # Whitespace and zero-width characters can leave fewer than
+                # 400 visible lines even when the character budget runs out.
+                line = line[:limit] + "…"
+            for strip in self._lines(Text(line, style=style), width, style):
+                yield Strip.join([Strip([rail]), strip])
 
     def _paint_labelled_block(
         self,
@@ -458,28 +456,26 @@ class RowPainter:
         rail: Segment,
         *,
         dim_title: bool = False,
-    ) -> list[Strip]:
+    ) -> Iterator[Strip]:
         title_style = self.style("dim") + Style(bold=True) if dim_title else self.style("tool")
         muted = self.style("muted")
         if "\n" not in text and len(label) + len(text) + 2 <= width:
             line = Text.assemble((f"{label}: ", title_style), (text, muted))
-            return [Strip.join([Strip([rail]), Strip(list(line.render(self.widget.app.console)))])]
-        rows = [Strip([rail, Segment(label, title_style)])]
-        indented = "\n".join(f"  {line}" if line else "" for line in text.splitlines())
-        rows.extend(self._paint_text_lines(indented, width, muted, rail))
-        return rows
+            yield Strip.join([Strip([rail]), Strip(list(line.render(self.widget.app.console)))])
+            return
+        yield Strip([rail, Segment(label, title_style)])
+        yield from self._paint_text_lines(text, width, muted, rail, indent=True)
 
     def _paint_file_changes(
         self, files: list[dict[str, Any]], width: int, rail: Segment
-    ) -> list[Strip]:
-        rows: list[Strip] = []
+    ) -> Iterator[Strip]:
         add_style = self.style("diff-add")
         del_style = self.style("diff-del")
         muted = self.style("muted")
         dim = self.style("dim")
         for f_idx, change in enumerate(files):
             if f_idx:
-                rows.append(Strip([rail]))
+                yield Strip([rail])
             kind = terminal_text(str(change.get("change") or "")).strip()
             path = terminal_text(str(change.get("path") or "")).strip()
             head = Text()
@@ -493,14 +489,12 @@ class RowPainter:
                 )
                 head.append(kind + " ", badge_style + Style(bold=True))
             head.append(path, self.style("tool"))
-            rows.append(
-                Strip.join([Strip([rail]), Strip(list(head.render(self.widget.app.console)))])
-            )
+            yield Strip.join([Strip([rail]), Strip(list(head.render(self.widget.app.console)))])
             for hunk in change.get("hunks") or []:
                 if not isinstance(hunk, dict):
                     continue
                 hunk_head = f"@@ -{hunk.get('old_start')} +{hunk.get('new_start')} @@"
-                rows.append(Strip([rail, Segment(hunk_head, dim)]))
+                yield Strip([rail, Segment(terminal_label(hunk_head), dim)])
                 for raw_line in hunk.get("lines") or []:
                     line = terminal_text(str(raw_line))
                     if line.startswith("+"):
@@ -509,26 +503,24 @@ class RowPainter:
                         line_style = del_style
                     else:
                         line_style = muted
-                    wrapped = self._lines(
-                        Text(line, style=line_style, no_wrap=False), width, line_style
-                    )
-                    for strip in wrapped:
+                    for strip in self._paint_text_lines(line or " ", width, line_style, rail):
                         if line_style in {add_style, del_style}:
-                            strip = strip.extend_cell_length(width, line_style)
-                        rows.append(Strip.join([Strip([rail]), strip]))
+                            strip = strip.extend_cell_length(width + len(rail.text), line_style)
+                        yield strip
             if omitted := change.get("omitted_lines"):
-                rows.append(Strip([rail, Segment(f"… {omitted} more diff lines omitted", dim)]))
-        return rows
+                yield Strip(
+                    [rail, Segment(terminal_label(f"… {omitted} more diff lines omitted"), dim)]
+                )
 
     def _paint_memory_changes(
         self, block: dict[str, Any], width: int, rail: Segment
-    ) -> list[Strip]:
+    ) -> Iterator[Strip]:
         scope = scalar_text(block.get("scope"))
         revision = block.get("revision")
         title = f"Memory ({scope})" + (
             f" · revision {revision}" if isinstance(revision, int) else ""
         )
-        rows = [Strip([rail, Segment(title, self.style("tool"))])]
+        yield Strip([rail, Segment(title, self.style("tool"))])
         for change in block.get("changes") or []:
             if not isinstance(change, dict):
                 continue
@@ -549,22 +541,20 @@ class RowPainter:
                 if op == "replaced" and previous
                 else f"{mark} {scalar_text(change.get('text'))}"
             )
-            rows.extend(self._paint_text_lines(body, width, style, rail))
-        return rows
+            yield from self._paint_text_lines(body, width, style, rail)
 
-    def _paint_results(self, items: list[dict[str, Any]], width: int, rail: Segment) -> list[Strip]:
-        rows: list[Strip] = []
+    def _paint_results(
+        self, items: list[dict[str, Any]], width: int, rail: Segment
+    ) -> Iterator[Strip]:
         muted = self.style("muted")
         for entry in items:
             head = " · ".join(
                 scalar_text(entry[field]) for field in ("title", "meta", "time") if entry.get(field)
             )
             if head:
-                rows.extend(self._paint_text_lines(head, width, self.style("tool"), rail))
+                yield from self._paint_text_lines(head, width, self.style("tool"), rail)
             body = entry.get("text")
             if isinstance(body, str) and body.strip():
-                indented = "\n".join(
-                    f"  {line}" for line in terminal_text(body.strip()).splitlines()
+                yield from self._paint_text_lines(
+                    terminal_text(body.strip()), width, muted, rail, indent=True
                 )
-                rows.extend(self._paint_text_lines(indented, width, muted, rail))
-        return rows
