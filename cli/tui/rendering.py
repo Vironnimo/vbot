@@ -8,7 +8,7 @@ import textwrap
 from datetime import UTC, datetime
 from typing import Any
 
-from cli.formatting import duration_text
+from cli.formatting import duration_text, inline_text
 from core.utils.ids import is_safe_id
 
 # A Tool row is one line, built as the WebUI builds it: its primary values
@@ -36,13 +36,19 @@ _MEMORY_CHANGE_MARKS = {"added": "+", "removed": "-", "replaced": "~"}
 type JsonObject = dict[str, Any]
 
 _CONTROL = re.compile(
-    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]"
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|"
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]"
 )
 
 
 def terminal_text(value: str) -> str:
     """Keep content text from emitting terminal control sequences."""
     return _CONTROL.sub("", value)
+
+
+def terminal_label(value: str) -> str:
+    """Strip terminal sequences and escape line breaks before styling a single row."""
+    return inline_text(terminal_text(value))
 
 
 def content_text(content: Any) -> str:
@@ -75,6 +81,7 @@ def truncated(value: str, width: int) -> str:
     `one_line` drops whole words and suits prose; a row that carries a path keeps
     its beginning instead, which is what the width is there to show.
     """
+    value = terminal_label(value)
     if len(value) <= width:
         return value
     return f"{value[: max(1, width - 1)]}…"
@@ -98,12 +105,15 @@ def structured(value: Any, *, level: int = 0) -> str:
     if isinstance(value, dict):
         lines: list[str] = []
         for key, item in value.items():
+            key = terminal_label(str(key))
             if isinstance(item, (dict, list)) and item:
                 lines.append(f"{pad}{key}:")
                 lines.append(structured(item, level=level + 1))
             elif isinstance(item, str) and "\n" in item:
                 lines.append(f"{pad}{key}:")
-                lines.append("\n".join(f"{pad}  {line}" for line in item.splitlines()))
+                lines.append(
+                    "\n".join(f"{pad}  {line}" for line in terminal_text(item).splitlines())
+                )
             elif item == "" or item is None:
                 continue
             else:
@@ -279,7 +289,7 @@ def item_heading(item: JsonObject) -> str | None:
     """Name only the rows whose kind is not obvious from how they look."""
     kind = item.get("type")
     if kind == "message":
-        role = str((item.get("message") or {}).get("role", "message"))
+        role = terminal_label(str((item.get("message") or {}).get("role", "message")))
         # The operator's own rows carry an accent bar, model output reads as the
         # default body; a label above each of them repeats what the eye sees.
         return None if role in {"user", "assistant"} else role.capitalize()
@@ -342,7 +352,7 @@ def tool_parts(item: JsonObject) -> tuple[str, list[str], list[tuple[str, str]],
         facts.append(
             (f"{len(used)} secret" if len(used) == 1 else f"{len(used)} secrets", "accent")
         )
-    status = str(item.get("status") or "")
+    status = terminal_label(str(item.get("status") or ""))
     status_tag = (
         status
         if status not in {"success", "completed", ""} and status not in _LIVE_TOOL_STATUS

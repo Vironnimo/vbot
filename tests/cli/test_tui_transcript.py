@@ -12,6 +12,7 @@ from textual.widgets import TextArea
 
 from cli.tui import _timers
 from cli.tui.app import ConversationApp
+from cli.tui.rendering import transcript_item_text
 from cli.tui.state import Conversation
 from cli.tui.transport import ClientError
 from tests.cli.test_tui import Server
@@ -506,13 +507,19 @@ async def test_transcript_paints_welcome_shell_preview_and_colored_diff_disclosu
     app = ConversationApp(server, agent_id="main", session_id="session-one")
     async with app.run_test(size=(110, 32)) as pilot:
         await pilot.pause()
+        assert app.conversation is not None
+        app.conversation.overrides["model"] = "provider/\x1b[31mmodel-1\u202e"
+        app.conversation.overrides["thinking_effort"] = "\x1b[1mhigh"
+        app.conversation.ssh_directory = {"host": "build", "path": "/srv/\x1b[2Jrepo"}
+        await app._render()
         empty_screen = "\n".join(
             app.transcript.render_line(y).text for y in range(app.transcript.size.height)
         )
         assert "vBot" in empty_screen
         assert "main" in empty_screen
+        assert "model-1" in empty_screen and "repo" in empty_screen
+        assert "\x1b" not in empty_screen and "\u202e" not in empty_screen
 
-        assert app.conversation is not None
         app.conversation.items = [
             {
                 "id": "run-1",
@@ -534,6 +541,12 @@ async def test_transcript_paints_welcome_shell_preview_and_colored_diff_disclosu
                         "type": "tool_call",
                         "name": "edit_file",
                         "status": "success",
+                        "arguments": {"\x1b[31mcode": "old\n\x1b[2Jnew"},
+                        "result": {
+                            "status": "line one\n\x1b]0;bogus\x07line two"
+                            + "\nnext" * 410
+                            + "\nlast"
+                        },
                         "display": {
                             "primary": [{"kind": "path", "value": "core/auth.py"}],
                             "facts": [
@@ -580,6 +593,12 @@ async def test_transcript_paints_welcome_shell_preview_and_colored_diff_disclosu
         assert "▾" in edit_row.lines[0].text
         rendered = "\n".join(strip.text for strip in edit_row.lines)
         assert "-old()" in rendered and "+new()" in rendered
+        assert "line two" in rendered and "code" in rendered
+        assert "\x1b" not in rendered and "bogus" not in rendered
+        # Header, the bounded detail body and the copy hint.
+        assert len(edit_row.lines) == 402
+        assert "last" not in rendered
+        assert "last" in transcript_item_text(edit_row.item)
         add_strip = next(strip for strip in edit_row.lines if "+new()" in strip.text)
         del_strip = next(strip for strip in edit_row.lines if "-old()" in strip.text)
         assert any(seg.style == app.transcript._painter.style("diff-add") for seg in add_strip)

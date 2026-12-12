@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 import sys
 import threading
@@ -465,12 +466,21 @@ def test_merge_removes_landing_checkouts_of_merges_that_ended(real_repo, monkeyp
     _commit_file(worktree, "feature.txt", "a\n", "a file")
     worktrees = real_repo / ".worktrees"
     ended = worktrees / ".landing-task-x-ended"
+    missing = worktrees / ".landing-task-z-a1b2c3d4"
+    missing_lock = worktrees / f"{missing.name}.lock"
     running = worktrees / ".landing-task-y-running"
     unrelated = worktrees / ".landing-foreign"
     unrelated.mkdir()
     (unrelated / "notes.txt").write_text("keep", encoding="utf-8")
-    for landing in (ended, running):
+    for landing in (ended, running, missing):
         _git(real_repo, "worktree", "add", "--detach", str(landing), "main")
+
+    # Cleanup died partway through removing files. Git still knows this
+    # checkout, unlike the foreign directory with the same name prefix.
+    (ended / ".git").unlink()
+    # A second cleanup died just before deregistration, leaving only the lock.
+    missing_lock.touch()
+    shutil.rmtree(missing)
 
     # A running merge holds its landing checkout's lock; the OS frees it when it dies.
     with (worktrees / ".landing-task-y-running.lock").open("a+b") as running_lock:
@@ -482,10 +492,12 @@ def test_merge_removes_landing_checkouts_of_merges_that_ended(real_repo, monkeyp
 
     assert result == 0
     assert not ended.exists()
+    assert not missing_lock.exists()
     assert running.exists()
     assert (unrelated / "notes.txt").read_text(encoding="utf-8") == "keep"
     registered = _git_output(real_repo, "worktree", "list", "--porcelain")
     assert "landing-task-x-ended" not in registered
+    assert missing.name not in registered
     assert "landing-task-y-running" in registered
 
 

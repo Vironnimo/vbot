@@ -394,8 +394,8 @@ async def test_the_row_under_the_composer_names_the_project_and_its_directory() 
                     "projects": [
                         {
                             "project_id": "vbot",
-                            "display_name": "vBot",
-                            "cwd": "C:\\Development\\vBot",
+                            "display_name": "\x1b[31mvBot\u202e",
+                            "cwd": "C:\\Development\\vBot\x1b[2J",
                         }
                     ]
                 }
@@ -407,8 +407,8 @@ async def test_the_row_under_the_composer_names_the_project_and_its_directory() 
                             "name": "Main",
                             "current_session_id": "session-one",
                             "effective": {
-                                "model": {"value": "openai/gpt-5.2::api-key"},
-                                "thinking_effort": {"value": "high"},
+                                "model": {"value": "openai/\x1b[1mgpt-5.2::api-key"},
+                                "thinking_effort": {"value": "high\x1b]0;title\x07"},
                             },
                         }
                     ]

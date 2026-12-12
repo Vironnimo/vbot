@@ -63,8 +63,8 @@ _CODE_GUIDANCE = {
     "remove those references before retrying.",
     "project_in_use": "The Project is still referenced. Inspect its Agents and dependencies "
     "before changing or removing those references.",
-    "session_in_use": "The Session is still referenced. Inspect the Cron jobs or Bootstrap "
-    "jobs named above before changing their Session or removing them.",
+    "session_in_use": "The Automations listed above use this Session. Inspect them before "
+    "changing their Session or removing them.",
     "last_agent": (
         "The last Chat Agent cannot be removed. "
         "Inspect the Agent list and keep at least one in chat."
@@ -200,6 +200,8 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
         inspection = ["project", "list"]
     elif code in {"channel_not_found", "channel_already_exists"}:
         inspection = ["channel", "list"]
+    elif code == "session_in_use":
+        inspection = ["automation", "list"]
     elif code == "session_not_found" and getattr(args, "agent", None):
         inspection = ["session", "list", args.agent]
     elif code in {"agent_not_found", "last_agent", "agent_order_conflict", "agent_in_use"}:

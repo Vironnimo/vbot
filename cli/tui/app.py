@@ -36,6 +36,7 @@ from cli.tui.rendering import (
     content_text,
     flatten,
     pretty,
+    terminal_label,
     terminal_text,
     tool_summary,
     truncated,
@@ -557,12 +558,13 @@ class ConversationApp(App[int]):
 
         model = effective_value(self, view, "model")
         if isinstance(model, str) and model:
-            name = short_model(model)
+            name = terminal_label(short_model(model))
             add_sep()
             segments.append((name, "$foreground"))
             plain_parts.append(name)
         effort = effective_value(self, view, "thinking_effort")
         if isinstance(effort, str) and effort:
+            effort = terminal_label(effort)
             add_sep()
             segments.append((effort, "$text-muted"))
             plain_parts.append(effort)

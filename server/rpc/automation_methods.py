@@ -415,11 +415,13 @@ async def _cron_mark_read(state: Any, params: JsonObject) -> JsonObject:
                 if through is not None
                 else 0
             )
+            result: JsonObject = {"marked_read": count}
             if alert_at is not None:
-                await state.runtime.cron_service.acknowledge_alert(
+                job = await state.runtime.cron_service.acknowledge_alert(
                     job_id, actor=_mutation_actor(), expected_at=alert_at
                 )
-            return {"marked_read": count}
+                result["unread_alert_at"] = job.unread_alert.at if job.unread_alert else None
+            return result
     except Exception as error:
         raise _map_expected_error(error) from error
 

@@ -11,7 +11,7 @@ from typing import Any
 
 from cli._pagination import grouped_list_result, list_result, revision_pages, revision_result
 from cli._recovery import format_command, target_options
-from cli.formatting import record_fields
+from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
@@ -712,6 +712,7 @@ _ARCHIVE_REASON_TEXT = {
 # What moved to the Skill that absorbed a merged one.
 _FOLLOWED_TEXT = {
     "shared": "share with Agent {name}",
+    "automation": "Automation '{name}'",
     "bootstrap": "bootstrap job {name}",
     "cron": "cron job {name}",
     "calendar": "calendar event {name}",
@@ -767,7 +768,7 @@ def format_skill_revision(revision: Mapping[str, Any]) -> list[str]:
     references = _records(revision.get("followed"))
     for reference in references:
         text = _FOLLOWED_TEXT.get(str(reference.get("kind")), "{name}")
-        name = _string_or_default(reference.get("name"), "?")
+        name = inline_text(_string_or_default(reference.get("name"), "?"))
         lines.append(f"  planned move to {target}: {text.format(name=name)}")
     if references:
         lines.append("  Individual moves can fail; the merge's Tool result reports failures.")

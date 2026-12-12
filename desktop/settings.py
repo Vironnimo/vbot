@@ -11,7 +11,9 @@ The on-disk schema is::
       "servers": [{"host": "...", "port": 22332, "label": "...", "scheme": "https"}],
       "last_used": {"host": "...", "port": 22332, "scheme": "https"},
       "window": {"width": 1280, "height": 800},
+      "zoom": {"percent": 100},
       "microphone": {...},
+      "audio_ducking": {"enabled": true, "level": 0.25},
       "wakeword": {...},
       "live_voice": {"hotkey": {...}},
       "dictation": {...}
@@ -22,9 +24,11 @@ target to auto-connect on launch (a ``{host, port}`` reference, not an index, so
 it survives list reordering). ``scheme`` is present only for a server reached
 over ``https://`` (its ``host`` is then the lower-case domain and ``port`` the
 effective port); without it an entry is ``http://<host>:<port>/``, as every
-earlier file wrote it. ``microphone`` holds the input device and echo
-cancellation every Desktop speech feature uses (owner:
-:mod:`desktop.speech.microphone`), ``wakeword`` holds the Voice configuration
+earlier file wrote it. ``zoom`` holds the page zoom level (:mod:`desktop.zoom`).
+``microphone`` holds the input device and echo cancellation every Desktop speech
+feature uses (:mod:`desktop.speech.microphone`). ``audio_ducking`` controls
+how much short recordings lower other apps' volume (:mod:`desktop.speech.ducking`).
+``wakeword`` holds the Voice configuration
 (owner: :mod:`desktop.wakeword.config`), ``live_voice`` holds the Desktop-only
 Live voice start preferences (the global hotkey), and ``dictation`` holds the
 dictation shortcut and mode (owner: :mod:`desktop.dictation`). Section owners

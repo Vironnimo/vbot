@@ -178,8 +178,8 @@ def _read_fake_provider_process(pid_path: Path) -> FakeProviderProcess | None:
 
 def _owned_fake_provider_process(
     identity: FakeProviderProcess, pid_path: Path
-) -> psutil.Process | None:
-    """Resolve an exact still-live fake Provider process from persisted identity."""
+) -> tuple[psutil.Process, int | None] | None:
+    """Resolve an owned process and the PID to expect from its health endpoint."""
     try:
         process = psutil.Process(identity.pid)
         if abs(process.create_time() - identity.create_time) > 0.001:
@@ -195,8 +195,10 @@ def _owned_fake_provider_process(
             return None
         if len(command) == 3 and Path(command[2]) != pid_path:
             return None
-        return process
-    except psutil.NoSuchProcess:
+        # The older two-argument launch predates the PID in /health.
+        return process, identity.pid if len(command) == 3 else None
+    except psutil.NoSuchProcess, psutil.AccessDenied:
+        # A recycled PID can belong to a protected process. Never signal it.
         return None
 
 
@@ -205,16 +207,13 @@ def start_fake_provider(instance: FakeProviderInstance) -> subprocess.Popen[byte
 
     identity = _read_fake_provider_process(instance.pid_path)
     if identity is not None:
-        owned_process = _owned_fake_provider_process(identity, instance.pid_path)
-        if owned_process is not None:
-            # The older two-argument launch predates the PID in /health.
-            expected_pid = identity.pid if len(owned_process.cmdline()) == 3 else None
+        owned = _owned_fake_provider_process(identity, instance.pid_path)
+        if owned is not None:
+            owned_process, expected_pid = owned
             if _fake_provider_is_ready(instance, pid=expected_pid):
                 return None
             if not _terminate_fake_provider_process(owned_process):
                 raise RuntimeError("the previous owned fake Provider process could not be stopped")
-        if _read_fake_provider_process(instance.pid_path) == identity:
-            instance.pid_path.unlink(missing_ok=True)
     elif exists_strict(instance.pid_path, follow_symlinks=False):
         raise RuntimeError(
             f"invalid fake Provider record at {instance.pid_path}; "
@@ -223,6 +222,8 @@ def start_fake_provider(instance: FakeProviderInstance) -> subprocess.Popen[byte
 
     if is_port_bound(instance.port):
         raise RuntimeError(f"port {instance.port} is occupied by another service")
+    if identity is not None and _read_fake_provider_process(instance.pid_path) == identity:
+        instance.pid_path.unlink(missing_ok=True)
 
     node = shutil.which("node")
     if node is None:
@@ -290,9 +291,9 @@ def stop_fake_provider(server: ServerInstance) -> bool:
     """Stop the recorded process even when its entry was removed from Settings."""
     pid_path = server.data_dir / "processes" / FAKE_PROVIDER_PID_FILE
     identity = _read_fake_provider_process(pid_path)
-    owned_process = _owned_fake_provider_process(identity, pid_path) if identity else None
+    owned = _owned_fake_provider_process(identity, pid_path) if identity else None
     instance = _resolve_fake_provider(server)
-    if owned_process is not None and not _terminate_fake_provider_process(owned_process):
+    if owned is not None and not _terminate_fake_provider_process(owned[0]):
         print("provider-stop FAILED")
         print("  result: owned fake Provider process did not terminate")
         return False
