@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-09T15:57:18.653040+00:00",
+  "fetched_at": "2026-12-12T16:17:55.858957+00:00",
   "models": {
     "bigcode/starcoder2-15b": {
       "capabilities": {
@@ -661,10 +661,22 @@
         "input_modalities": [
           "text"
         ],
-        "json_mode": false,
+        "json_mode": true,
         "output_modalities": [
           "text"
         ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
         "supported_parameters": [],
         "supported_voices": [],
         "task_types": [
@@ -677,9 +689,22 @@
       "connections": [
         "api-key"
       ],
-      "context_window": null,
-      "max_output_tokens": null,
-      "name": "thinkingmachines/inkling-2-mini"
+      "context_window": 1048576,
+      "family": "inkling-mini",
+      "max_output_tokens": 65536,
+      "metadata": {
+        "nvidia": {
+          "interleaved_field": "reasoning_content"
+        }
+      },
+      "name": "thinkingmachines/inkling-2-mini",
+      "pricing": {
+        "rates": {
+          "input": 0.0,
+          "output": 0.0
+        },
+        "source": "models.dev:nvidia/thinkingmachines/inkling-2-mini"
+      }
     },
     "thinkingmachines/inkling-2-small": {
       "capabilities": {

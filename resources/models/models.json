@@ -9296,6 +9296,32 @@
       "release_date": "2026-03-30",
       "temperature": true
     },
+    "inclusionai/ling-2.6-flash": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 131072,
+      "family": "ling-flash",
+      "last_updated": "2026-04-28",
+      "max_output_tokens": 32768,
+      "name": "Ling 2.6 Flash",
+      "release_date": "2026-04-28",
+      "temperature": true
+    },
     "inclusionai/ling-3.0-flash": {
       "capabilities": {
         "input_modalities": [
@@ -9480,6 +9506,34 @@
       "release_date": "2026-10-30",
       "temperature": true
     },
+    "inclusionai/ling-3.2-air": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 262144,
+      "family": "ling-air",
+      "last_updated": "2026-11-24",
+      "max_output_tokens": 32768,
+      "name": "Ling 3.2 Air",
+      "release_date": "2026-11-24",
+      "temperature": true
+    },
     "inclusionai/ling-3.2-flash": {
       "capabilities": {
         "input_modalities": [
@@ -9533,6 +9587,32 @@
       "max_output_tokens": 32768,
       "name": "LingSante 3.1 Air VL",
       "release_date": "2026-11-19",
+      "temperature": true
+    },
+    "inclusionai/ring-2.6-1t": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 131072,
+      "family": "ring",
+      "last_updated": "2026-05-14",
+      "max_output_tokens": 65536,
+      "name": "Ring 2.6 1T",
+      "release_date": "2026-05-14",
       "temperature": true
     },
     "inference-net/schematron-v2-small": {
@@ -14789,13 +14869,6 @@
           "text"
         ],
         "reasoning": {
-          "control": "levels",
-          "levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high"
-          ],
           "supported": true
         },
         "tools": true,
@@ -14807,14 +14880,6 @@
       "last_updated": "2025-08-07",
       "max_output_tokens": 128000,
       "name": "GPT-5",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.125,
-          "input": 1.25,
-          "output": 10.0
-        },
-        "source": "models.dev:openai/gpt-5"
-      },
       "release_date": "2025-08-07",
       "temperature": false
     },
@@ -14938,13 +15003,6 @@
           "text"
         ],
         "reasoning": {
-          "control": "levels",
-          "levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high"
-          ],
           "supported": true
         },
         "tools": true,
@@ -14956,14 +15014,6 @@
       "last_updated": "2025-08-07",
       "max_output_tokens": 128000,
       "name": "GPT-5 Mini",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.025,
-          "input": 0.25,
-          "output": 2.0
-        },
-        "source": "models.dev:openai/gpt-5-mini"
-      },
       "release_date": "2025-08-07",
       "temperature": false
     },
@@ -14978,13 +15028,6 @@
           "text"
         ],
         "reasoning": {
-          "control": "levels",
-          "levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high"
-          ],
           "supported": true
         },
         "tools": true,
@@ -14996,14 +15039,6 @@
       "last_updated": "2025-08-07",
       "max_output_tokens": 128000,
       "name": "GPT-5 Nano",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.005,
-          "input": 0.05,
-          "output": 0.4
-        },
-        "source": "models.dev:openai/gpt-5-nano"
-      },
       "release_date": "2025-08-07",
       "temperature": false
     },
@@ -15018,10 +15053,6 @@
           "text"
         ],
         "reasoning": {
-          "control": "levels",
-          "levels": [
-            "high"
-          ],
           "supported": true
         },
         "tools": true,
@@ -15033,13 +15064,6 @@
       "last_updated": "2025-10-06",
       "max_output_tokens": 272000,
       "name": "GPT-5 Pro",
-      "pricing": {
-        "rates": {
-          "input": 15.0,
-          "output": 120.0
-        },
-        "source": "models.dev:openai/gpt-5-pro"
-      },
       "release_date": "2025-10-06",
       "temperature": false
     },
@@ -16188,6 +16212,65 @@
       "release_date": "2026-09-22",
       "temperature": true
     },
+    "openai/gpt-6-luna-healthcare": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1050000,
+      "family": "gpt-luna",
+      "knowledge": "2026-05-18",
+      "last_updated": "2026-12-11",
+      "max_output_tokens": 128000,
+      "name": "GPT-6 Luna Healthcare",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.01,
+          "cache_write": 0.125,
+          "input": 0.1,
+          "output": 0.5,
+          "tiers": [
+            {
+              "cache_read": 0.02,
+              "cache_write": 0.25,
+              "input": 0.2,
+              "output": 0.75,
+              "tier": {
+                "size": 272000,
+                "type": "context"
+              }
+            }
+          ]
+        },
+        "source": "models.dev:openai/gpt-6-luna-healthcare"
+      },
+      "release_date": "2026-12-11",
+      "temperature": true
+    },
     "openai/gpt-6-sol": {
       "capabilities": {
         "input_modalities": [
@@ -16414,6 +16497,65 @@
       "release_date": "2026-10-26",
       "temperature": true
     },
+    "openai/gpt-6.1-terra-healthcare": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1050000,
+      "family": "gpt-terra",
+      "knowledge": "2026-06-01",
+      "last_updated": "2026-12-11",
+      "max_output_tokens": 128000,
+      "name": "GPT-6.1 Terra Healthcare",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.05,
+          "cache_write": 1.25,
+          "input": 1.0,
+          "output": 5.0,
+          "tiers": [
+            {
+              "cache_read": 0.1,
+              "cache_write": 2.5,
+              "input": 2.0,
+              "output": 7.5,
+              "tier": {
+                "size": 272000,
+                "type": "context"
+              }
+            }
+          ]
+        },
+        "source": "models.dev:openai/gpt-6.1-terra-healthcare"
+      },
+      "release_date": "2026-12-11",
+      "temperature": true
+    },
     "openai/gpt-6.2-astra": {
       "capabilities": {
         "input_modalities": [
@@ -16632,6 +16774,118 @@
         "source": "models.dev:openai/gpt-6.2-sol-healthcare"
       },
       "release_date": "2026-11-24",
+      "temperature": false
+    },
+    "openai/gpt-6.3-astra": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf",
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1050000,
+      "family": "gpt-astra",
+      "knowledge": "2026-05-18",
+      "last_updated": "2026-12-11",
+      "max_output_tokens": 128000,
+      "name": "GPT-6.3 Astra",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.4,
+          "cache_write": 10.0,
+          "input": 8.0,
+          "output": 40.0,
+          "tiers": [
+            {
+              "cache_read": 0.8,
+              "cache_write": 20.0,
+              "input": 16.0,
+              "output": 60.0,
+              "tier": {
+                "size": 272000,
+                "type": "context"
+              }
+            }
+          ]
+        },
+        "source": "models.dev:openai/gpt-6.3-astra"
+      },
+      "release_date": "2026-12-11",
+      "temperature": false
+    },
+    "openai/gpt-6.3-astra-healthcare": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf",
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "control": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supported": true
+        },
+        "tools": true,
+        "vision": true
+      },
+      "context_window": 1050000,
+      "family": "gpt-astra",
+      "knowledge": "2026-05-18",
+      "last_updated": "2026-12-11",
+      "max_output_tokens": 128000,
+      "name": "GPT-6.3 Astra Healthcare",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.4,
+          "cache_write": 10.0,
+          "input": 8.0,
+          "output": 40.0,
+          "tiers": [
+            {
+              "cache_read": 0.8,
+              "cache_write": 20.0,
+              "input": 16.0,
+              "output": 60.0,
+              "tier": {
+                "size": 272000,
+                "type": "context"
+              }
+            }
+          ]
+        },
+        "source": "models.dev:openai/gpt-6.3-astra-healthcare"
+      },
+      "release_date": "2026-12-11",
       "temperature": false
     },
     "openai/gpt-image-1": {
@@ -16950,12 +17204,6 @@
           "text"
         ],
         "reasoning": {
-          "control": "levels",
-          "levels": [
-            "low",
-            "medium",
-            "high"
-          ],
           "supported": true
         },
         "tools": true,
@@ -16967,14 +17215,6 @@
       "last_updated": "2025-04-16",
       "max_output_tokens": 100000,
       "name": "o3",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.5,
-          "input": 2.0,
-          "output": 8.0
-        },
-        "source": "models.dev:openai/o3"
-      },
       "release_date": "2025-04-16",
       "temperature": false
     },
@@ -17038,12 +17278,6 @@
           "text"
         ],
         "reasoning": {
-          "control": "levels",
-          "levels": [
-            "low",
-            "medium",
-            "high"
-          ],
           "supported": true
         },
         "tools": true,
@@ -17055,13 +17289,6 @@
       "last_updated": "2025-06-10",
       "max_output_tokens": 100000,
       "name": "o3-pro",
-      "pricing": {
-        "rates": {
-          "input": 20.0,
-          "output": 80.0
-        },
-        "source": "models.dev:openai/o3-pro"
-      },
       "release_date": "2025-06-10",
       "temperature": false
     },
@@ -17877,6 +18104,33 @@
       "max_output_tokens": 262144,
       "name": "Flint",
       "release_date": "2026-10-21",
+      "temperature": true
+    },
+    "recursive/flint-v1.1": {
+      "capabilities": {
+        "input_modalities": [
+          "text"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": true
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": true,
+        "vision": false
+      },
+      "context_window": 262144,
+      "family": "flint",
+      "knowledge": "2026-06",
+      "last_updated": "2026-12-02",
+      "max_output_tokens": 262144,
+      "name": "Flint 1.1",
+      "release_date": "2026-12-02",
       "temperature": true
     },
     "reflection/beam-1.0-501b-a23b": {
@@ -19207,6 +19461,7 @@
       },
       "context_window": 1048576,
       "family": "inkling",
+      "knowledge": "2026-04",
       "last_updated": "2026-07-15",
       "max_output_tokens": 1048576,
       "name": "Inkling",
@@ -19234,10 +19489,38 @@
       },
       "context_window": 1048576,
       "family": "inkling-mini",
+      "knowledge": "2026-09",
       "last_updated": "2026-11-20",
       "max_output_tokens": 65536,
       "name": "Inkling 2 Mini",
       "release_date": "2026-11-20",
+      "temperature": true
+    },
+    "thinkingmachines/inkling-2-mini-base": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [
+          "temperature"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "context_window": 524288,
+      "family": "inkling-mini-base",
+      "last_updated": "2026-12-11",
+      "max_output_tokens": 65536,
+      "name": "Inkling 2 Mini Base",
+      "release_date": "2026-12-11",
       "temperature": true
     },
     "thinkingmachines/inkling-2-small": {
@@ -19261,6 +19544,7 @@
       },
       "context_window": 1048576,
       "family": "inkling-small",
+      "knowledge": "2026-09",
       "last_updated": "2026-11-12",
       "max_output_tokens": 262144,
       "name": "Inkling 2 Small",
@@ -19289,6 +19573,7 @@
       },
       "context_window": 1048576,
       "family": "inkling-small",
+      "knowledge": "2026-04",
       "last_updated": "2026-07-30",
       "max_output_tokens": 1048576,
       "name": "Inkling Small",
@@ -21410,10 +21695,10 @@
       },
       "context_window": 202752,
       "family": "glm-turbo",
-      "last_updated": "2026-03-16",
+      "last_updated": "2026-03-15",
       "max_output_tokens": 131072,
       "name": "GLM-5-Turbo",
-      "release_date": "2026-03-16",
+      "release_date": "2026-03-15",
       "temperature": true
     },
     "zhipuai/glm-5.1": {
@@ -21489,7 +21774,7 @@
       },
       "context_window": 1000000,
       "family": "glm",
-      "last_updated": "2026-06-13",
+      "last_updated": "2026-06-16",
       "max_output_tokens": 131072,
       "name": "GLM-5.2",
       "pricing": {
@@ -21501,7 +21786,7 @@
         },
         "source": "models.dev:zhipuai/glm-5.2"
       },
-      "release_date": "2026-06-13",
+      "release_date": "2026-06-16",
       "temperature": true
     },
     "zhipuai/glm-5.3": {
@@ -21745,7 +22030,7 @@
       },
       "context_window": 202752,
       "family": "glmv-turbo",
-      "last_updated": "2026-04-01",
+      "last_updated": "2026-04-02",
       "max_output_tokens": 131072,
       "name": "GLM-5V-Turbo",
       "pricing": {
@@ -21769,7 +22054,7 @@
         },
         "source": "models.dev:zhipuai/glm-5v-turbo"
       },
-      "release_date": "2026-04-01",
+      "release_date": "2026-04-02",
       "temperature": true
     },
     "zhipuai/glm-image": {
