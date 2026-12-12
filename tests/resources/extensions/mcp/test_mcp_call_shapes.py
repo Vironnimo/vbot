@@ -654,6 +654,24 @@ async def test_a_request_that_never_ran_says_why(
     assert model_text(result) == f"Error ({expected}"
 
 
+@pytest.mark.asyncio
+async def test_unsent_cancelled_request_keeps_the_connection_available(
+    context_service, host, monkeypatch
+):
+    _, registry, runner, _ = context_service
+
+    async def cancel(*args):
+        raise InvocationNotSentError("CancelledError", cancelled=True)
+
+    monkeypatch.setattr(runner, "invoke", cancel)
+    result = await dispatch(
+        registry, host, {"action": "call", "target": "tool:inspect", "arguments": {"value": "x"}}
+    )
+    assert result["error"]["code"] == "mcp_request_failed"
+    assert result["error"]["retryable"]
+    assert "CancelledError" not in model_text(result)
+
+
 @pytest.mark.parametrize(
     ("arguments", "summary"),
     [

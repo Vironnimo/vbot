@@ -682,6 +682,10 @@ class MCPService:
         from .client import InvocationNotSentError
 
         detail = runner.redact(str(error))[:_DETAIL_CHARACTERS]
+        if isinstance(error, InvocationNotSentError) and error.cancelled:
+            return tool_failure(
+                "mcp_request_failed", MCP_MESSAGES["cancelled_before_send"], retryable=True
+            )
         refused = error.refused if isinstance(error, InvocationNotSentError) else None
         if refused is not None:
             message = "rate_limited" if refused == HTTPStatus.TOO_MANY_REQUESTS else "refused"

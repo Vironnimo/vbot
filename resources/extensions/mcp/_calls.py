@@ -23,10 +23,18 @@ class InvocationNotSentError(ValueError):
     answer.
     """
 
-    def __init__(self, message: str, *, denied: bool = False, refused: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        denied: bool = False,
+        refused: int | None = None,
+        cancelled: bool = False,
+    ) -> None:
         super().__init__(message)
         self.denied = denied
         self.refused = refused
+        self.cancelled = cancelled
 
 
 class UnsupportedOperationError(InvocationNotSentError):

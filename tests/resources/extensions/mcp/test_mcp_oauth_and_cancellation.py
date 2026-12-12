@@ -841,8 +841,9 @@ async def test_cancelled_mutation_is_not_replayed(host, server, monkeypatch, can
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
-            with pytest.raises(ValueError, match="CancelledError"):
+            with pytest.raises(ValueError) as failure:
                 await asyncio.wait_for(task, 5)
+            assert str(failure.value) and "CancelledError" not in str(failure.value)
         await asyncio.wait_for(runner.invoke("ping", {}), 5)
         assert calls == ["mutated"]
         assert all(call.operation != "tools/call" for call in runner._calls)

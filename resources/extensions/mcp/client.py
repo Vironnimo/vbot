@@ -839,7 +839,7 @@ class ConnectionRunner:
                 value = await self._protocol._resume_task(call)
             else:
                 value = await self._protocol._perform(call.operation, call.arguments, call.context)
-        except asyncio.CancelledError as error:
+        except asyncio.CancelledError:
             if (
                 not call.result.done()
                 and self._admission is not None
@@ -849,12 +849,15 @@ class ConnectionRunner:
             ):
                 # The request itself ended while its caller and connection are
                 # still live. Neither will settle this future on its behalf.
-                detail = self.safe_error(error)
+                detail = "The MCP request was cancelled"
                 self._events.record(
                     "request_failed", {"operation": call.operation, "error": detail}
                 )
-                failure = ValueError if call.delivered else InvocationNotSentError
-                call.result.set_exception(failure(detail))
+                call.result.set_exception(
+                    ValueError(detail)
+                    if call.delivered
+                    else InvocationNotSentError(detail, cancelled=True)
+                )
             else:
                 self._settle_interrupted(call)
             raise
