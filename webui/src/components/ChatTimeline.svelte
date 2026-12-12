@@ -515,6 +515,21 @@
 
   function handleTimelineClick(event) {
     const target = event.target;
+    // Let the reader start at the first call even when the timeline was
+    // following the bottom. Only a user toggle should move the reading point.
+    const calls = target.closest?.('.tool-code-calls > summary')?.parentElement;
+    if (calls) {
+      calls.addEventListener(
+        'toggle',
+        async () => {
+          await tick();
+          if (calls.isConnected)
+            controller?.noteUserInput({ disclosure: true });
+        },
+        { once: true },
+      );
+      return;
+    }
     const image = target instanceof HTMLImageElement ? target : null;
     const fallback = target.closest?.('a[data-image-fallback]');
     const attachment = image?.closest('a.inline-attachment');

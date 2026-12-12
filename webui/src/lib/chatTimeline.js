@@ -51,8 +51,8 @@ const longRunParts = new WeakMap();
 
 // Run is a semantic unit, not an indivisible DOM row. Stable position buckets
 // let the existing viewport unmount old parts of one unusually long Run. In
-// compact Work details a Working span stays in its first row's part, so its
-// group is never cut apart. Every part carries the whole Run as `runItems`.
+// either mode a program keeps its calls. Compact Work details also keep a
+// Working span together. Every part carries the whole Run as `runItems`.
 export function timelineRowsForViewport(items, workingMode = 'normal') {
   const mode = workingMode === 'compact' ? 'compact' : 'normal';
   return items.flatMap((item) => {
@@ -64,7 +64,7 @@ export function timelineRowsForViewport(items, workingMode = 'normal') {
 }
 
 function longRunViewportParts(item, mode) {
-  const spanStarts = mode === 'compact' ? workingSpanStarts(item) : new Map();
+  const spanStarts = workingSpanStarts(item, mode);
   const positions = new Map(
     item.items.map((child, index) => [child.id, child.position ?? index]),
   );

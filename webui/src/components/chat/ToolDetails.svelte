@@ -41,6 +41,9 @@
     // Reads the whole call, () => { arguments, result }, or null when `args`
     // and `result` are complete.
     loadRaw = null,
+    // Calls made by the program, between its input and its output.
+    callsLabel = '',
+    nestedCalls,
   } = $props();
 
   const viewState = timelineViewState();
@@ -70,6 +73,13 @@
   const CLAMPED_TEXT_LINES = { command: 2 };
 
   let blocks = $derived(toolDetailBlocks(tool, { args, result }));
+  let inputIndex = $derived(
+    callsLabel
+      ? blocks?.findIndex(
+          (block) => block.type === 'text' && block.label === 'input',
+        )
+      : undefined,
+  );
   let output = $derived(toolOutputPreview(tool));
   let streamsReplaceOutput = $derived(
     output &&
@@ -193,8 +203,33 @@
   {/if}
 {/snippet}
 
+{#snippet callList()}
+  {#if callsLabel}
+    {@const key = `${viewKey}:calls`}
+    <details
+      class="tool-code-calls"
+      open={viewState.isOpen(key)}
+      ontoggle={(event) => viewState.setOpen(key, event.currentTarget.open)}
+    >
+      <summary class="tool-disclosure-summary">{callsLabel}</summary>
+      {#if viewState.isOpen(key)}
+        <div
+          class="programmatic-tool collapse-host"
+          data-parent-tool-call-id={tool.toolCallId}
+        >
+          <CollapseRail />
+          {@render nestedCalls()}
+        </div>
+      {/if}
+    </details>
+  {/if}
+{/snippet}
+
 {#snippet toolResultContribution()}
   {#if blocks}
+    {#if rawDisclosure && inputIndex === -1}
+      {@render callList()}
+    {/if}
     {#each blocks as block, index (index)}
       {#if block.type === 'text'}
         {#if block.label === 'output' && output}
@@ -236,6 +271,9 @@
       {:else}
         <ToolNotice notice={block} />
       {/if}
+      {#if index === inputIndex}
+        {@render callList()}
+      {/if}
     {/each}
     {#if !streamsReplaceOutput}
       {@render outputSections(liveOutputJoinsCommand)}
@@ -247,7 +285,7 @@
         ontoggle={(event) =>
           viewState.setOpen(rawKey, event.currentTarget.open)}
       >
-        <summary class="tool-raw-call__summary">
+        <summary class="tool-disclosure-summary">
           {t('chat.toolRawCall')}
         </summary>
         {#if viewState.isOpen(rawKey)}
@@ -261,18 +299,25 @@
           </div>
         {/if}
       </details>
-    {:else if awaitingCall}
-      {@render callStatus()}
     {:else}
-      {@render argsSection('raw')}
-      {@render resultSection()}
+      {@render unstructuredCall('raw')}
     {/if}
-  {:else if awaitingCall}
-    {@render callStatus()}
-    {@render outputSections()}
   {:else}
-    {@render argsSection('arguments')}
+    {@render unstructuredCall('arguments')}
+  {/if}
+{/snippet}
+
+{#snippet unstructuredCall(mode)}
+  {#if awaitingCall}
+    {@render callStatus()}
+  {:else}
+    {@render argsSection(mode)}
+  {/if}
+  {@render callList()}
+  {#if !blocks}
     {@render outputSections()}
+  {/if}
+  {#if !awaitingCall}
     {@render resultSection()}
   {/if}
 {/snippet}

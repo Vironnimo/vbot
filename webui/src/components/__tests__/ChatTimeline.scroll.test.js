@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   flushSync,
   mockScrollGeometry,
+  openDisclosures,
   setupChatTimelineSuite,
   tick,
   timelineSession,
@@ -15,6 +16,7 @@ import {
   assistantRun,
   messageItem,
   outputItem,
+  toolItem,
 } from './timelineItems.support.js';
 import { applyTimelineEvent } from '../../lib/chatTimeline.js';
 import { t } from '../../lib/i18n.js';
@@ -281,6 +283,30 @@ describe('ChatTimeline scrolling', () => {
       await waitForCondition(() => geometry.currentScrollTop() === 2400);
     },
   );
+
+  it('keeps the first call in view when opening a long program at the bottom', async () => {
+    const parentSession = timelineSession();
+    parentSession.timelineItems = [
+      assistantRun('program-run', [
+        toolItem({ id: 'program', name: 'code_mode' }),
+        toolItem({
+          id: 'nested',
+          programmatic: true,
+          parentToolCallId: 'program',
+        }),
+      ]),
+    ];
+    const { container, geometry } = await mountSessions({}, { parentSession });
+    openDisclosures('.tool-event');
+    const list = container.querySelector('.tool-code-calls');
+    list.querySelector('summary').click();
+    geometry.setScrollHeight(3000);
+    list.dispatchEvent(new Event('toggle'));
+    await tick();
+    timeline.notifyContentResize();
+    await waitForCondition(() => jumpButton());
+    expect(geometry.currentScrollTop()).toBe(2000);
+  });
 
   it('loads older History at the top and preserves the scroll anchor', async () => {
     let scrollHeight = 1000;

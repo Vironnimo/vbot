@@ -195,8 +195,7 @@
   width: 100%;
 }
 
-/* Script calls keep the ordinary Tool disclosure, indented below their
-   parent. Each row stays independently windowable for large batches. */
+/* A program's expanded list or a call still waiting for its parent. */
 .programmatic-tool {
   display: flex;
   flex-direction: column;
@@ -205,6 +204,12 @@
   margin-left: 8px;
   padding-left: 14px;
   border-left: 1px solid var(--border-2);
+}
+
+.te-fact.te-code-calls {
+  flex-shrink: 1;
+  min-width: 0;
+  white-space: normal;
 }
 
 .working-block {

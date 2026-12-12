@@ -609,13 +609,15 @@ export function createChatScrollController(
   // so concurrent content growth cannot yank the view back down — and it
   // cancels a still-pending passive restore, because a user reaching for the
   // viewport wins over it.
-  function noteUserInput({ upward = false } = {}) {
+  function noteUserInput({ upward = false, disclosure = false } = {}) {
     if (destroyed) {
       return;
     }
     // Pointer/scrollbar and downward input also take precedence over a
     // passive restore. Later scroll events then classify the actual motion.
-    if (restorePending) {
+    // Opening a list can leave the bottom without a scroll event. Classify
+    // the reader's position after the new rows have been laid out.
+    if (restorePending || disclosure) {
       restorePending = false;
       classifyUserScroll(container.scrollTop);
     }

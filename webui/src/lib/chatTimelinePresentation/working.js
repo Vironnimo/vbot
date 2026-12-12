@@ -20,6 +20,46 @@ const isWorkingChild = (child) =>
     !isShowWidgetTool(child) &&
     !isPortalTool(child));
 
+// The server puts a program's calls immediately after it. Match only this
+// occurrence: a later step can reuse the same Provider call id. A child
+// without its program (early arrival or older page) stays a standalone row.
+function codeModeRows(children) {
+  const rows = [];
+  let program = null;
+  for (const child of children) {
+    if (
+      program &&
+      child.type === 'tool_call' &&
+      !child.proxied &&
+      child.parentToolCallId === program.child.toolCallId
+    ) {
+      program.calls.push(child);
+      if (!isWorkingChild(child)) program.outputs.push(child);
+      continue;
+    }
+    const row = {
+      id: `child:${child.id}`,
+      type: 'child',
+      child,
+      calls: [],
+      outputs: [],
+    };
+    rows.push(row);
+    program =
+      child.type === 'tool_call' &&
+      child.toolCallId &&
+      ['code_mode', 'execute_code'].includes(toolNameForRunTool(child))
+        ? row
+        : null;
+  }
+  return rows;
+}
+
+// Keep a program producing speech, a widget or a Portal outside Working
+// so its output stays visible even with both disclosures closed.
+const isWorkingRow = ({ child, outputs }) =>
+  isWorkingChild(child) && !outputs.length;
+
 // Compact Work details fold each contiguous span of at least two Thinking or
 // Tool rows into one Working line; Assistant output, speech, widgets, Portal cards,
 // user messages and every other row stay in place, and a single Thinking or
@@ -30,56 +70,55 @@ export function groupRunChildren(
   workingMode,
   summarizeSingleSteps = false,
 ) {
-  if (workingMode !== 'compact') {
-    return children.map((child) => ({
-      id: `child:${child.id}`,
-      type: 'child',
-      child,
-    }));
-  }
+  const rows = codeModeRows(children);
+  if (workingMode !== 'compact') return rows;
 
   const groups = [];
   let span = [];
   const flush = () => {
     if (span.length === 1 && !summarizeSingleSteps) {
-      groups.push({ id: `child:${span[0].id}`, type: 'child', child: span[0] });
+      groups.push(span[0]);
     } else if (span.length) {
+      // The summary counts and times every call, even inside a closed program.
+      const members = span.flatMap(({ child, calls }) => [child, ...calls]);
       groups.push({
-        id: `working:${span[0].id}`,
+        id: `working:${span[0].child.id}`,
         type: 'working',
-        children: span,
-        timing: workingGroupTiming(span),
+        rows: span,
+        children: members,
+        timing: workingGroupTiming(members),
       });
     }
     span = [];
   };
-  for (const child of children) {
-    if (isWorkingChild(child)) {
-      span.push(child);
+  for (const row of rows) {
+    if (isWorkingRow(row)) {
+      span.push(row);
       continue;
     }
     flush();
-    groups.push({ id: `child:${child.id}`, type: 'child', child });
+    groups.push(row);
   }
   flush();
   return groups;
 }
 
-// The first row of the Working span each later child of a Run continues, by
-// child id; hidden children inside a span continue it too. The viewport keeps
-// a span with its first row, so a long Run is never cut inside a Working group.
-export function workingSpanStarts(run) {
-  const visible = new Set(visibleRunChildren(run));
+// A viewport boundary must not split a program from its calls in either
+// mode. Compact mode also keeps the entire Working span together.
+export function workingSpanStarts(run, mode) {
+  const visible = mode === 'compact' ? new Set(visibleRunChildren(run)) : null;
   const starts = new Map();
   let start = null;
-  for (const child of run.items ?? []) {
-    if (visible.has(child) && !isWorkingChild(child)) {
+  for (const row of codeModeRows(run.items ?? [])) {
+    const { child, calls } = row;
+    if (visible?.has(child) && !isWorkingRow(row)) {
       start = null;
     } else if (start) {
       starts.set(child.id, start);
-    } else if (visible.has(child)) {
+    } else if (visible?.has(child)) {
       start = child;
     }
+    for (const call of calls) starts.set(call.id, start ?? child);
   }
   return starts;
 }
