@@ -21,7 +21,7 @@ How the recorder learns the per-Model ratio between Provider-measured input and 
   Model in `input_estimate_calibration`, loaded once when the recorder opens;
   reading the factor touches no database. It is an average over recent
   requests: it also absorbs Provider framing and fixed estimator reserves, and
-  varies with the content mix (code, prose, languages). Chat and Compaction exclude requests carrying images in User input or Tool results from learning: the total input cannot identify how much came from the image. These requests still record Usage and anchor Chat Context. Learning resumes with the first image-free request, including after image retirement. Estimator version 3 retires factors that may have learned from images and anchors based on older image counts. Each row records the
+  varies with the content mix (code, prose, languages). Chat and Compaction exclude requests carrying images in User input or Tool results from learning: the total input cannot identify how much came from the image. These requests still record Usage and anchor Chat Context. Learning resumes with the first image-free request, including after image retirement. Estimator version 3 retires factors that may have learned from images and anchors based on older image counts. Version 4 adds the measured GPT-6.3 Astra image profile and invalidates earlier local factors and anchors. Each row records the
   `ESTIMATOR_VERSION` it was learned against (`estimator_version`, NULL before
   2026-10-19); rows of another version are ignored and the next sample starts
   that Model afresh, because a factor learned against a different estimate

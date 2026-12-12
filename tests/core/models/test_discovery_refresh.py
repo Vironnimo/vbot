@@ -737,7 +737,7 @@ _CODEX_HEADERS = {
             _codex_subscription,
             "next",
             _CODEX_TOKEN,
-            f"{OPENAI_SUBSCRIPTION_MODELS_URL}?client_version=0.144.0",
+            f"{OPENAI_SUBSCRIPTION_MODELS_URL}?client_version=0.177.3",
             _CODEX_HEADERS,
             id="bad-package-metadata-falls-back",
         ),

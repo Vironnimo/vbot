@@ -362,6 +362,9 @@ async def test_platform_output_budget_uses_the_api_key_context_window() -> None:
     assert 0 < payload["max_output_tokens"] < 16_000
 
 
+_ASTRA_AUDIO = {"audio/wav", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/webm"}
+
+
 @pytest.mark.parametrize(
     ("adapter_factory", "model_id", "expected"),
     [
@@ -378,10 +381,68 @@ async def test_platform_output_budget_uses_the_api_key_context_window() -> None:
             id="platform-responses",
         ),
         pytest.param(codex_adapter, "gpt-5.5", IMAGE_WIRE_MEDIA_TYPES, id="codex-responses"),
+        pytest.param(
+            platform_adapter,
+            "gpt-6.3-astra",
+            IMAGE_WIRE_MEDIA_TYPES | _ASTRA_AUDIO | {"application/pdf"},
+            id="platform-astra-audio",
+        ),
+        pytest.param(
+            codex_adapter,
+            "gpt-6.3-astra",
+            IMAGE_WIRE_MEDIA_TYPES | _ASTRA_AUDIO,
+            id="codex-astra-audio",
+        ),
     ],
 )
 def test_wire_media_support_follows_the_selected_wire(adapter_factory, model_id, expected) -> None:
     assert adapter_factory().wire_media_support(model_id) == expected
+
+
+@pytest.mark.parametrize(
+    ("make_adapter", "get_payload"),
+    [(platform_adapter, platform_payload), (codex_adapter, codex_payload)],
+)
+@pytest.mark.asyncio
+async def test_astra_audio_uses_responses_parts_in_user_input_and_tool_results(
+    make_adapter, get_payload
+) -> None:
+    model_id = "gpt-6.3-astra"
+    adapter = make_adapter()
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "compare"},
+                {"type": "media", "media_type": "audio/wav", "base64": "d2F2"},
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "read-audio",
+            "content": "loaded",
+            TOOL_RESULT_CONTENT_BLOCKS_FIELD: [
+                {"type": "media", "media_type": "audio/ogg", "base64": "b2dn"},
+            ],
+        },
+    ]
+    try:
+        payload = await get_payload(adapter, messages, model_id=model_id)
+        user, tool = payload["input"]
+        assert user["content"] == [
+            {"type": "input_text", "text": "compare"},
+            {"type": "input_audio", "audio_url": "data:audio/wav;base64,d2F2"},
+        ]
+        assert tool["output"] == [
+            {"type": "input_text", "text": "loaded"},
+            {"type": "input_audio", "audio_url": "data:audio/ogg;base64,b2dn"},
+        ]
+        estimated = estimate_structured_tokens(payload["input"], model_id=model_id)[0]
+        if instructions := payload.get("instructions"):
+            estimated += estimate_tokens(instructions)[0]
+        assert adapter.estimate_request_input_tokens(messages, model_id=model_id) == estimated
+    finally:
+        await adapter.aclose()
 
 
 # ---------------------------------------------------------------------------
@@ -489,6 +550,8 @@ async def test_codex_payload_adds_required_fields_and_drops_rejected_parameters(
         (platform_adapter, platform_payload, "gpt-6.2-astra-2026-11-20", None),
         (platform_adapter, platform_payload, "ft:gpt-6.2-sol:org:custom:abc", None),
         (codex_adapter, codex_payload, "gpt-6.2-sol", ""),
+        (platform_adapter, platform_payload, "gpt-6.3-astra", None),
+        (codex_adapter, codex_payload, "gpt-6.3-astra", ""),
     ],
 )
 @pytest.mark.asyncio
@@ -540,6 +603,14 @@ async def test_responses_sends_and_budgets_the_standing_prompt_as_the_first_deve
         ),
         (codex_adapter, codex_payload, "gpt-5.5", ImageResolution(6000, 32, 10_000), None),
         (codex_adapter, codex_payload, "gpt-6.2-sol", ImageResolution(65535, 32, 30_000), None),
+        (codex_adapter, codex_payload, "gpt-6.3-astra", ImageResolution(65535, 32, 30_000), None),
+        (
+            platform_adapter,
+            platform_payload,
+            "gpt-6.3-astra",
+            ImageResolution(65535, 32, 30_000),
+            None,
+        ),
         (platform_adapter, platform_payload, "unknown", None, None),
     ],
 )
@@ -564,6 +635,8 @@ async def test_responses_budgets_the_selected_image_detail_for_user_and_tool_ima
     try:
         assert adapter.image_resolution(model_id) == expected
         platform = make_adapter is platform_adapter
+        if model_id == "gpt-6.3-astra":
+            assert adapter.input_token_limit(model_id) == (922_000 if platform else None)
         assert adapter.request_body_limit(model_id) == (512_000_000 if platform else None)
         assert adapter.request_image_limit(model_id) == (1500 if platform else None)
         if expected and expected.max_patches == 10_000:
@@ -861,6 +934,22 @@ async def test_codex_gpt6_uses_catalog_efforts_and_verified_minimum(
         pytest.param(
             "gpt-6.2-sol", codex_adapter, codex_payload, "none", "low", id="gpt62-sol-codex-minimum"
         ),
+        pytest.param(
+            "gpt-6.3-astra",
+            codex_adapter,
+            codex_payload,
+            "none",
+            "low",
+            id="gpt63-astra-codex-minimum",
+        ),
+        pytest.param(
+            "gpt-6.3-astra",
+            platform_adapter,
+            platform_payload,
+            "max",
+            "max",
+            id="gpt63-astra-platform-max",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -902,6 +991,7 @@ async def test_codex_gpt_5_6_does_not_assume_the_public_reasoning_context() -> N
         (codex_adapter, "gpt-6.1-sol", True, "priority"),
         (codex_adapter, "gpt-6.1-sol", False, None),
         (codex_adapter, "gpt-6.1-terra", True, "priority"),
+        (codex_adapter, "gpt-6.3-astra", True, "priority"),
         (codex_adapter, "gpt-5-codex", True, None),
         (platform_adapter, "gpt-6.1-sol", True, None),
     ],

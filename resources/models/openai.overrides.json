@@ -1,6 +1,25 @@
 {
   "provider_id": "openai",
   "models": {
+    "gpt-6.3-astra": {
+      "canonical": "openai/gpt-6.3-astra",
+      "connections": ["api-key", "subscription"],
+      "context_window": 272000,
+      "connection_context_windows": {"api-key": 1050000},
+      "capabilities": {
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "file_input",
+          "file_understanding",
+          "audio_input"
+        ],
+        "json_mode": true,
+        "reasoning": {"mandatory": true}
+      }
+    },
     "gpt-6.2-astra": {
       "canonical": "openai/gpt-6.2-astra",
       "connections": ["api-key", "subscription"],

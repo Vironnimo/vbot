@@ -6,7 +6,11 @@ without reconstructing a lossy approximation."""
 
 from __future__ import annotations
 
+import base64
+import io
 import json
+import struct
+import wave
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -78,6 +82,12 @@ __all__ = [
     "stream_responses_sse",
 ]
 
+# The inline limit includes the data URL prefix and the base64 encoding.
+# https://developers.openai.com/api/docs/guides/audio-understanding
+_MAX_AUDIO_URL_BYTES = 50 * 1024 * 1024
+_MAX_DECODED_AUDIO_BYTES = 64 * 1024 * 1024
+_MAX_AUDIO_SECONDS = 20 * 60
+
 
 def build_responses_payload(
     messages: list[dict[str, Any]],
@@ -111,8 +121,7 @@ def build_responses_payload(
         **_responses_prompt(
             messages,
             document_media_types=document_media_types,
-            developer_prompt=policy.developer_prompt,
-            original_image_detail=policy.original_image_detail,
+            policy=policy,
             default_instructions=default_instructions,
         ),
     }
@@ -152,8 +161,7 @@ def estimate_responses_input_tokens(
     prompt = _responses_prompt(
         messages,
         document_media_types=document_media_types,
-        developer_prompt=policy is not None and policy.developer_prompt,
-        original_image_detail=policy is not None and policy.original_image_detail,
+        policy=policy,
         default_instructions=default_instructions,
     )
     total_tokens, _ = estimate_structured_tokens(prompt["input"], model_id=model_id)
@@ -181,8 +189,7 @@ def _responses_prompt(
     messages: list[dict[str, Any]],
     *,
     document_media_types: frozenset[str],
-    developer_prompt: bool,
-    original_image_detail: bool,
+    policy: ResponsesRequestPolicy | None,
     default_instructions: str | None,
 ) -> dict[str, Any]:
     """Render the same instructions and history for sending and budgeting."""
@@ -190,13 +197,13 @@ def _responses_prompt(
     items = _messages_to_responses_input(
         wire_messages,
         document_media_types=document_media_types,
-        original_image_detail=original_image_detail,
+        policy=policy,
     )
     parts = (message.get("content") for message in messages if message.get("role") == "system")
     instructions = "\n\n".join(part for part in parts if isinstance(part, str) and part)
     prompt: dict[str, Any] = {"input": items}
-    if developer_prompt and instructions.strip():
-        # GPT-6.2 caches an initial developer message, while its top-level instructions
+    if policy is not None and policy.developer_prompt and instructions.strip():
+        # GPT-6.2 and later cache an initial developer message, while top-level instructions
         # are appended after the cacheable history on every turn.
         items.insert(0, _text_message_to_input_item("developer", instructions))
         if default_instructions is not None:
@@ -212,7 +219,7 @@ def _messages_to_responses_input(
     messages: list[dict[str, Any]],
     *,
     document_media_types: frozenset[str],
-    original_image_detail: bool = False,
+    policy: ResponsesRequestPolicy | None = None,
 ) -> list[dict[str, Any]]:
     input_items: list[dict[str, Any]] = []
     for message in messages:
@@ -227,7 +234,7 @@ def _messages_to_responses_input(
                 _tool_message_to_function_output(
                     message,
                     document_media_types=document_media_types,
-                    original_image_detail=original_image_detail,
+                    policy=policy,
                 )
             )
             continue
@@ -236,7 +243,7 @@ def _messages_to_responses_input(
                 _user_message_to_input_item(
                     message.get("content", ""),
                     document_media_types=document_media_types,
-                    original_image_detail=original_image_detail,
+                    policy=policy,
                 )
             )
             continue
@@ -245,7 +252,50 @@ def _messages_to_responses_input(
             input_items.append(
                 {"type": "configuration_update", "reasoning": {"effort": message["effort"]}}
             )
+    if policy is not None and "audio/wav" in policy.audio_media_types:
+        _check_pcm_limits(input_items)
     return input_items
+
+
+def _check_pcm_limits(items: list[dict[str, Any]]) -> None:
+    """Include earlier turns and Tool outputs, even on a WebSocket continuation.
+
+    The aggregate limit is on decoded audio, not the size of the container.
+    Inspect bounded PCM WAV headers only. Leave compressed or unrecognized
+    recordings to the Provider rather than decoding entire clips locally.
+    """
+    prefix = "data:audio/wav;base64,"
+    total = 0
+    for item in items:
+        parts = (
+            item.get("output")
+            if item.get("type") == "function_call_output"
+            else item.get("content")
+        )
+        if not isinstance(parts, list):
+            continue
+        for part in parts:
+            if not isinstance(part, dict) or part.get("type") != "input_audio":
+                continue
+            url = part.get("audio_url")
+            if not isinstance(url, str) or not url.startswith(prefix):
+                continue
+            try:
+                header = base64.b64decode(url[len(prefix) : len(prefix) + 16384], validate=True)
+                with wave.open(io.BytesIO(header), "rb") as wav:
+                    frames = wav.getnframes()
+                    rate = wav.getframerate()
+                    size = frames * wav.getnchannels() * wav.getsampwidth()
+            except ValueError, EOFError, OSError, RuntimeError, struct.error, wave.Error:
+                continue
+            # Streaming WAV headers can declare an unknown (0xffffffff) size.
+            if size > (len(url) - len(prefix)) * 3 // 4:
+                continue
+            if frames > _MAX_AUDIO_SECONDS * rate:
+                raise ProviderError("Inline Responses audio exceeds 20 minutes", retryable=False)
+            total += size
+            if total > _MAX_DECODED_AUDIO_BYTES:
+                raise ProviderError("Responses audio exceeds 64 MiB decoded", retryable=False)
 
 
 def _assistant_message_to_input_items(message: dict[str, Any]) -> list[dict[str, Any]]:
@@ -439,14 +489,14 @@ def _user_message_to_input_item(
     content: Any,
     *,
     document_media_types: frozenset[str],
-    original_image_detail: bool,
+    policy: ResponsesRequestPolicy | None,
 ) -> dict[str, Any]:
     return {
         "role": "user",
         "content": _user_content_parts(
             content,
             document_media_types=document_media_types,
-            original_image_detail=original_image_detail,
+            policy=policy,
         ),
     }
 
@@ -455,7 +505,7 @@ def _user_content_parts(
     content: Any,
     *,
     document_media_types: frozenset[str],
-    original_image_detail: bool,
+    policy: ResponsesRequestPolicy | None,
 ) -> list[dict[str, Any]]:
     if not isinstance(content, list):
         text = content if isinstance(content, str) else ""
@@ -471,10 +521,7 @@ def _user_content_parts(
             if isinstance(block_text, str):
                 parts.append({"type": "input_text", "text": block_text})
         elif block_type == "media":
-            image = _input_image_from_media(block)
-            if original_image_detail:
-                image["detail"] = "original"
-            parts.append(image)
+            parts.append(_input_media_part(block, policy))
         elif block_type == "document":
             parts.append(
                 _input_file_from_document(
@@ -485,10 +532,9 @@ def _user_content_parts(
     return parts
 
 
-def _input_image_from_media(block: Mapping[str, Any]) -> dict[str, Any]:
-    # The Responses endpoint takes images as an `input_image` part with a data
-    # URI. Reject non-image media loudly instead of silently dropping the whole
-    # turn, which previously collapsed any list content to an empty string.
+def _input_media_part(
+    block: Mapping[str, Any], policy: ResponsesRequestPolicy | None
+) -> dict[str, Any]:
     base64_data = block.get("base64")
     media_type = block.get("media_type")
     if not isinstance(base64_data, str) or not isinstance(media_type, str) or not media_type:
@@ -496,15 +542,25 @@ def _input_image_from_media(block: Mapping[str, Any]) -> dict[str, Any]:
             "media content block requires string base64 and media_type fields",
             retryable=False,
         )
+    if policy is not None and media_type in policy.audio_media_types:
+        prefix = f"data:{media_type};base64,"
+        if not base64_data or not base64_data.isascii():
+            raise ProviderError("Inline Responses audio requires base64 data", retryable=False)
+        if len(prefix) + len(base64_data) > _MAX_AUDIO_URL_BYTES:
+            raise ProviderError("Inline Responses audio exceeds 50 MiB", retryable=False)
+        return {"type": "input_audio", "audio_url": prefix + base64_data}
     if not media_type.startswith("image/"):
         raise ProviderError(
-            f"Responses adapter supports only image media blocks; received {media_type}",
+            f"Responses adapter does not support media type {media_type}",
             retryable=False,
         )
-    return {
+    image = {
         "type": "input_image",
         "image_url": image_data_url(media_type, base64_data),
     }
+    if policy is not None and policy.original_image_detail:
+        image["detail"] = "original"
+    return image
 
 
 def _input_file_from_document(
@@ -551,7 +607,7 @@ def _tool_message_to_function_output(
     message: Mapping[str, Any],
     *,
     document_media_types: frozenset[str],
-    original_image_detail: bool,
+    policy: ResponsesRequestPolicy | None,
 ) -> dict[str, Any]:
     output: str | list[dict[str, Any]] = _string_or(tool_result_text(message.get("content")), "")
     rich_content = tool_result_content_blocks(message)
@@ -561,7 +617,7 @@ def _tool_message_to_function_output(
             *_user_content_parts(
                 rich_content,
                 document_media_types=document_media_types,
-                original_image_detail=original_image_detail,
+                policy=policy,
             ),
         ]
     return {

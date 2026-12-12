@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-09T15:57:18.661037+00:00",
+  "fetched_at": "2026-12-12T16:38:05.237871+00:00",
   "models": {
     "aion-labs/aion-2.0": {
       "capabilities": {
@@ -3263,6 +3263,99 @@
       },
       "name": "Black Forest Labs: FLUX 3.1 Image"
     },
+    "black-forest-labs/flux-3-1-video": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "video"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_options": {
+          "video_generation": {
+            "frame_images": [
+              "first_frame"
+            ],
+            "parameters": {
+              "aspect_ratio": {
+                "type": "enum",
+                "values": [
+                  "21:9",
+                  "16:9",
+                  "4:3",
+                  "1:1",
+                  "3:4",
+                  "9:16",
+                  "2:1",
+                  "9:21"
+                ]
+              },
+              "duration": {
+                "type": "enum",
+                "values": [
+                  "5",
+                  "6",
+                  "7",
+                  "8",
+                  "9",
+                  "10",
+                  "11",
+                  "12",
+                  "13",
+                  "14",
+                  "15",
+                  "16",
+                  "17",
+                  "18",
+                  "19",
+                  "20"
+                ]
+              },
+              "generate_audio": {
+                "type": "boolean"
+              },
+              "resolution": {
+                "type": "enum",
+                "values": [
+                  "720p",
+                  "1080p",
+                  "2K",
+                  "4K"
+                ]
+              }
+            }
+          }
+        },
+        "task_types": [
+          "image_input",
+          "audio_input",
+          "video_input",
+          "video_generation"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": null,
+      "max_output_tokens": 0,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+audio+video->video"
+        }
+      },
+      "name": "Black Forest Labs: FLUX 3.1 Video"
+    },
     "black-forest-labs/flux-3-image": {
       "capabilities": {
         "input_modalities": [
@@ -4441,7 +4534,7 @@
           "Zara",
           "Zendaya",
           "Zoe",
-          "지훈"
+          "\uc9c0\ud6c8"
         ],
         "task_options": {
           "text_to_speech": {
@@ -5215,9 +5308,6 @@
                   "1.5K",
                   "2K"
                 ]
-              },
-              "seed": {
-                "type": "boolean"
               }
             }
           }
@@ -5518,9 +5608,6 @@
                   "1.5K",
                   "2K"
                 ]
-              },
-              "seed": {
-                "type": "boolean"
               }
             },
             "passthrough": {
@@ -6249,8 +6336,7 @@
           "leo",
           "mia",
           "tara",
-          "zac",
-          "zoe"
+          "zac"
         ],
         "task_options": {
           "text_to_speech": {
@@ -6374,6 +6460,47 @@
           "output": 0.0
         },
         "source": "openrouter:cloudflare/clef"
+      }
+    },
+    "cloudflare/clef-2": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "decisions"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "image_input",
+          "decision"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 65536,
+      "max_output_tokens": 58982,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image->decisions"
+        }
+      },
+      "name": "Cloudflare: Clef 2",
+      "pricing": {
+        "rates": {
+          "input": 0.24,
+          "output": 0.0
+        },
+        "source": "openrouter:cloudflare/clef-2"
       }
     },
     "cloudflare/clef-flash": {
@@ -8012,6 +8139,7 @@
           "frequency_penalty",
           "include_reasoning",
           "logit_bias",
+          "logprobs",
           "max_completion_tokens",
           "max_tokens",
           "min_p",
@@ -8027,6 +8155,7 @@
           "tool_choice",
           "tools",
           "top_k",
+          "top_logprobs",
           "top_p"
         ],
         "supported_voices": [],
@@ -12145,7 +12274,7 @@
           "image",
           "text"
         ],
-        "json_mode": true,
+        "json_mode": false,
         "output_modalities": [
           "image",
           "text"
@@ -12164,9 +12293,7 @@
           "max_tokens",
           "reasoning",
           "reasoning_effort",
-          "response_format",
           "seed",
-          "structured_outputs",
           "temperature",
           "tool_choice",
           "tools",
@@ -12195,6 +12322,14 @@
                   "21:9"
                 ]
               },
+              "background": {
+                "type": "enum",
+                "values": [
+                  "auto",
+                  "transparent",
+                  "opaque"
+                ]
+              },
               "input_references": {
                 "max": 14,
                 "min": 0,
@@ -12210,7 +12345,8 @@
                 "values": [
                   "1K",
                   "2K",
-                  "4K"
+                  "4K",
+                  "8K"
                 ]
               }
             },
@@ -14495,6 +14631,7 @@
         "api-key"
       ],
       "context_window": 262144,
+      "family": "ling-air",
       "max_output_tokens": 32768,
       "metadata": {
         "openrouter": {
@@ -14534,6 +14671,7 @@
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
+          "response_format",
           "seed",
           "stop",
           "structured_outputs",
@@ -15322,47 +15460,6 @@
           "output": 0.0
         },
         "source": "openrouter:liquid/d1.2"
-      }
-    },
-    "liquid/d1.2-ultra": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "image"
-        ],
-        "json_mode": false,
-        "output_modalities": [
-          "decisions"
-        ],
-        "reasoning": {
-          "supported": false
-        },
-        "supported_parameters": [],
-        "supported_voices": [],
-        "task_types": [
-          "image_input",
-          "decision"
-        ],
-        "tools": false,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 65536,
-      "max_output_tokens": 58982,
-      "metadata": {
-        "openrouter": {
-          "modality": "text+image->decisions"
-        }
-      },
-      "name": "LiquidAI: d1.2-ultra",
-      "pricing": {
-        "rates": {
-          "input": 0.042,
-          "output": 0.0
-        },
-        "source": "openrouter:liquid/d1.2-ultra"
       }
     },
     "liquid/d1.3-ultra": {
@@ -19039,6 +19136,7 @@
           "temperature",
           "tool_choice",
           "tools",
+          "top_k",
           "top_p"
         ],
         "supported_voices": [],
@@ -21326,6 +21424,47 @@
       },
       "name": "NVIDIA: Nemotron 3.5 ASR Streaming Multilingual 0.6B"
     },
+    "nvidia/nemotron-3.5-embed-1b": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "embeddings"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_types": [
+          "image_input",
+          "text_embedding"
+        ],
+        "tools": false,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 32768,
+      "max_output_tokens": 29491,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image->embeddings"
+        }
+      },
+      "name": "NVIDIA: Nemotron 3.5 Embed 1B",
+      "pricing": {
+        "rates": {
+          "input": 0.015,
+          "output": 0.0
+        },
+        "source": "openrouter:nvidia/nemotron-3.5-embed-1b"
+      }
+    },
     "nvidia/nemotron-3.5-embed-1b:free": {
       "capabilities": {
         "input_modalities": [
@@ -21455,7 +21594,7 @@
       ],
       "context_window": 1048576,
       "family": "nemotron-lightning",
-      "max_output_tokens": 32768,
+      "max_output_tokens": 943718,
       "metadata": {
         "openrouter": {
           "modality": "text->text"
@@ -22395,12 +22534,19 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
-          "max_tokens",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -22443,120 +22589,6 @@
         "source": "models.dev:openrouter/openai/gpt-5"
       }
     },
-    "openai/gpt-5-image": {
-      "capabilities": {
-        "input_modalities": [
-          "image",
-          "text",
-          "file"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "image",
-          "text"
-        ],
-        "reasoning": {
-          "mandatory": true
-        },
-        "supported_parameters": [
-          "include_reasoning",
-          "logprobs",
-          "max_tokens",
-          "reasoning",
-          "response_format",
-          "seed",
-          "structured_outputs",
-          "temperature",
-          "top_logprobs",
-          "top_p",
-          "verbosity"
-        ],
-        "supported_voices": [],
-        "task_options": {
-          "image_generation": {
-            "parameters": {
-              "aspect_ratio": {
-                "type": "enum",
-                "values": [
-                  "1:1",
-                  "3:2",
-                  "2:3",
-                  "auto"
-                ]
-              },
-              "background": {
-                "type": "enum",
-                "values": [
-                  "auto",
-                  "transparent",
-                  "opaque"
-                ]
-              },
-              "input_references": {
-                "max": 16,
-                "min": 0,
-                "type": "range"
-              },
-              "n": {
-                "max": 10,
-                "min": 1,
-                "type": "range"
-              },
-              "output_compression": {
-                "max": 100,
-                "min": 0,
-                "type": "range"
-              },
-              "quality": {
-                "type": "enum",
-                "values": [
-                  "auto",
-                  "low",
-                  "medium",
-                  "high"
-                ]
-              }
-            },
-            "passthrough": {
-              "openai": [
-                "moderation"
-              ]
-            }
-          }
-        },
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding",
-          "file_input",
-          "file_understanding",
-          "image_generation"
-        ],
-        "tools": false,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 400000,
-      "family": "gpt-image",
-      "max_output_tokens": 128000,
-      "metadata": {
-        "openrouter": {
-          "modality": "text+image+file->text+image"
-        }
-      },
-      "name": "OpenAI: GPT-5 Image",
-      "pricing": {
-        "rates": {
-          "cache_read": 1.25,
-          "input": 10.0,
-          "output": 10.0
-        },
-        "source": "models.dev:openrouter/openai/gpt-5-image"
-      }
-    },
     "openai/gpt-5-mini": {
       "capabilities": {
         "input_modalities": [
@@ -22569,12 +22601,19 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
-          "max_tokens",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -22601,7 +22640,7 @@
       ],
       "context_window": 400000,
       "family": "gpt-mini",
-      "max_output_tokens": 128000,
+      "max_output_tokens": 360000,
       "metadata": {
         "openrouter": {
           "modality": "text+image+file->text"
@@ -22629,12 +22668,19 @@
           "text"
         ],
         "reasoning": {
-          "mandatory": true
+          "control": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ],
+          "mandatory": true,
+          "supported": true
         },
         "supported_parameters": [
           "include_reasoning",
           "max_completion_tokens",
-          "max_tokens",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -22661,7 +22707,7 @@
       ],
       "context_window": 400000,
       "family": "gpt-nano",
-      "max_output_tokens": 128000,
+      "max_output_tokens": 360000,
       "metadata": {
         "openrouter": {
           "modality": "text+image+file->text"
@@ -22675,64 +22721,6 @@
           "output": 0.4
         },
         "source": "models.dev:openrouter/openai/gpt-5-nano"
-      }
-    },
-    "openai/gpt-5-pro": {
-      "capabilities": {
-        "input_modalities": [
-          "image",
-          "text",
-          "file"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "mandatory": true
-        },
-        "supported_parameters": [
-          "include_reasoning",
-          "max_tokens",
-          "reasoning",
-          "reasoning_effort",
-          "response_format",
-          "seed",
-          "structured_outputs",
-          "tool_choice",
-          "tools",
-          "verbosity"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding",
-          "file_input",
-          "file_understanding"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 400000,
-      "family": "gpt-pro",
-      "max_output_tokens": 128000,
-      "metadata": {
-        "openrouter": {
-          "modality": "text+image+file->text"
-        }
-      },
-      "name": "OpenAI: GPT-5 Pro",
-      "pricing": {
-        "rates": {
-          "input": 15.0,
-          "output": 120.0
-        },
-        "source": "models.dev:openrouter/openai/gpt-5-pro"
       }
     },
     "openai/gpt-5.1": {
@@ -25315,6 +25303,81 @@
         "source": "models.dev:openrouter/openai/gpt-6.2-sol-pro"
       }
     },
+    "openai/gpt-6.3-astra": {
+      "capabilities": {
+        "input_modalities": [
+          "file",
+          "image",
+          "text",
+          "audio"
+        ],
+        "json_mode": true,
+        "output_modalities": [
+          "text"
+        ],
+        "reasoning": {
+          "mandatory": true
+        },
+        "supported_parameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "seed",
+          "structured_outputs",
+          "tool_choice",
+          "tools",
+          "verbosity"
+        ],
+        "supported_voices": [],
+        "task_types": [
+          "chat",
+          "text_output",
+          "image_input",
+          "image_understanding",
+          "file_input",
+          "file_understanding",
+          "audio_input",
+          "speech_to_text"
+        ],
+        "tools": true,
+        "vision": true
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 1050000,
+      "family": "gpt-astra",
+      "max_output_tokens": 128000,
+      "metadata": {
+        "openrouter": {
+          "modality": "text+image+file+audio->text"
+        }
+      },
+      "name": "OpenAI: GPT-6.3 Astra",
+      "pricing": {
+        "rates": {
+          "cache_read": 0.4,
+          "cache_write": 10.0,
+          "input": 8.0,
+          "output": 40.0,
+          "tiers": [
+            {
+              "cache_read": 0.8,
+              "cache_write": 20.0,
+              "input": 16.0,
+              "output": 60.0,
+              "tier": {
+                "size": 272000,
+                "type": "context"
+              }
+            }
+          ]
+        },
+        "source": "models.dev:openrouter/openai/gpt-6.3-astra"
+      }
+    },
     "openai/gpt-audio": {
       "capabilities": {
         "input_modalities": [
@@ -26289,123 +26352,6 @@
       },
       "name": "OpenAI: GPT Transcribe"
     },
-    "openai/o3": {
-      "capabilities": {
-        "input_modalities": [
-          "image",
-          "text",
-          "file"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "on_off",
-          "mandatory": true,
-          "supported": true
-        },
-        "supported_parameters": [
-          "include_reasoning",
-          "max_tokens",
-          "reasoning",
-          "response_format",
-          "seed",
-          "structured_outputs",
-          "tool_choice",
-          "tools"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding",
-          "file_input",
-          "file_understanding"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 200000,
-      "family": "o",
-      "max_output_tokens": 100000,
-      "metadata": {
-        "openrouter": {
-          "modality": "text+image+file->text"
-        }
-      },
-      "name": "OpenAI: o3",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.5,
-          "input": 2.0,
-          "output": 8.0
-        },
-        "source": "models.dev:openrouter/openai/o3"
-      }
-    },
-    "openai/o3-pro": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "file",
-          "image"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "on_off",
-          "mandatory": true,
-          "supported": true
-        },
-        "supported_parameters": [
-          "include_reasoning",
-          "max_tokens",
-          "reasoning",
-          "response_format",
-          "seed",
-          "structured_outputs",
-          "tool_choice",
-          "tools"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding",
-          "file_input",
-          "file_understanding"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 200000,
-      "family": "o-pro",
-      "max_output_tokens": 100000,
-      "metadata": {
-        "openrouter": {
-          "modality": "text+image+file->text"
-        }
-      },
-      "name": "OpenAI: o3 Pro",
-      "pricing": {
-        "rates": {
-          "input": 20.0,
-          "output": 80.0
-        },
-        "source": "models.dev:openrouter/openai/o3-pro"
-      }
-    },
     "openai/text-embedding-3-large": {
       "capabilities": {
         "input_modalities": [
@@ -26647,9 +26593,10 @@
           "include_reasoning",
           "logit_bias",
           "logprobs",
+          "max_completion_tokens",
           "max_tokens",
           "min_p",
-          "prediction",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -26657,15 +26604,15 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p",
-          "web_search_options"
+          "verbosity"
         ],
         "supported_voices": [],
         "task_types": [
@@ -26689,7 +26636,7 @@
       ],
       "context_window": 2000000,
       "family": "auto",
-      "max_output_tokens": 2000000,
+      "max_output_tokens": 128000,
       "metadata": {
         "openrouter": {
           "modality": "text+image+file+audio+video->text+image"
@@ -26857,7 +26804,6 @@
         "supported_parameters": [
           "frequency_penalty",
           "include_reasoning",
-          "logit_bias",
           "logprobs",
           "max_completion_tokens",
           "max_tokens",
@@ -27109,81 +27055,6 @@
           "output": 0.5
         },
         "source": "models.dev:openrouter/particle-ai/particle-1"
-      }
-    },
-    "particle-ai/particle-1:free": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "image"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ],
-          "supported": true
-        },
-        "supported_parameters": [
-          "frequency_penalty",
-          "include_reasoning",
-          "logit_bias",
-          "logprobs",
-          "max_tokens",
-          "min_p",
-          "presence_penalty",
-          "reasoning",
-          "reasoning_effort",
-          "repetition_penalty",
-          "response_format",
-          "seed",
-          "stop",
-          "structured_outputs",
-          "temperature",
-          "tool_choice",
-          "tools",
-          "top_k",
-          "top_logprobs",
-          "top_p"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output",
-          "image_input",
-          "image_understanding"
-        ],
-        "tools": true,
-        "vision": true
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 1048576,
-      "family": "particle",
-      "max_output_tokens": 943718,
-      "metadata": {
-        "openrouter": {
-          "modality": "text+image->text"
-        }
-      },
-      "name": "Particle AI: Particle-1 (free)",
-      "pricing": {
-        "rates": {
-          "input": 0.0,
-          "output": 0.0
-        },
-        "source": "models.dev:openrouter/particle-ai/particle-1:free"
       }
     },
     "perceptron/perceptron-mk1": {
@@ -29882,7 +29753,7 @@
       ],
       "context_window": 262144,
       "family": "qwen",
-      "max_output_tokens": 235929,
+      "max_output_tokens": 16384,
       "metadata": {
         "openrouter": {
           "modality": "text->text"
@@ -30404,7 +30275,7 @@
       ],
       "context_window": 262144,
       "family": "qwen",
-      "max_output_tokens": 235929,
+      "max_output_tokens": 81920,
       "metadata": {
         "openrouter": {
           "modality": "text+image+video->text"
@@ -31419,7 +31290,7 @@
       ],
       "context_window": 1024000,
       "family": "qwen",
-      "max_output_tokens": 235929,
+      "max_output_tokens": 65536,
       "metadata": {
         "openrouter": {
           "modality": "text+image+video->text"
@@ -31530,8 +31401,10 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
+          "min_p",
           "presence_penalty",
           "reasoning",
+          "repetition_penalty",
           "response_format",
           "seed",
           "stop",
@@ -35733,66 +35606,6 @@
       },
       "name": "Tencent: HY-World 2.1 Panorama"
     },
-    "tencent/hy3": {
-      "capabilities": {
-        "input_modalities": [
-          "text"
-        ],
-        "json_mode": true,
-        "output_modalities": [
-          "text"
-        ],
-        "reasoning": {
-          "control": "levels",
-          "levels": [
-            "none",
-            "low",
-            "high"
-          ],
-          "supported": true
-        },
-        "supported_parameters": [
-          "include_reasoning",
-          "max_completion_tokens",
-          "max_tokens",
-          "reasoning",
-          "reasoning_effort",
-          "response_format",
-          "stop",
-          "structured_outputs",
-          "temperature",
-          "tool_choice",
-          "tools"
-        ],
-        "supported_voices": [],
-        "task_types": [
-          "chat",
-          "text_output"
-        ],
-        "tools": true,
-        "vision": false
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 262144,
-      "family": "hy",
-      "max_output_tokens": 128000,
-      "metadata": {
-        "openrouter": {
-          "modality": "text->text"
-        }
-      },
-      "name": "Tencent: Hy3",
-      "pricing": {
-        "rates": {
-          "cache_read": 0.033,
-          "input": 0.132,
-          "output": 0.528
-        },
-        "source": "models.dev:openrouter/tencent/hy3"
-      }
-    },
     "tencent/hy4": {
       "capabilities": {
         "input_modalities": [
@@ -36276,6 +36089,7 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -38056,7 +37870,6 @@
           "logprobs",
           "max_tokens",
           "min_p",
-          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -39479,6 +39292,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -40787,7 +40601,8 @@
         "input_modalities": [
           "file",
           "image",
-          "text"
+          "text",
+          "audio"
         ],
         "json_mode": true,
         "output_modalities": [
@@ -40807,7 +40622,6 @@
         },
         "supported_parameters": [
           "include_reasoning",
-          "max_completion_tokens",
           "max_tokens",
           "reasoning",
           "reasoning_effort",
@@ -40825,7 +40639,9 @@
           "image_input",
           "image_understanding",
           "file_input",
-          "file_understanding"
+          "file_understanding",
+          "audio_input",
+          "speech_to_text"
         ],
         "tools": true,
         "vision": true
@@ -40838,7 +40654,7 @@
       "max_output_tokens": 128000,
       "metadata": {
         "openrouter": {
-          "modality": "text+image+file->text"
+          "modality": "text+image+file+audio->text"
         }
       },
       "name": "OpenAI: GPT Astra Latest",
@@ -41702,6 +41518,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -41727,7 +41544,7 @@
       ],
       "context_window": 1048576,
       "family": "glm",
-      "max_output_tokens": 131072,
+      "max_output_tokens": 943718,
       "metadata": {
         "openrouter": {
           "modality": "text+image+video->text"

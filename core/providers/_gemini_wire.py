@@ -27,7 +27,7 @@ from core.providers.errors import (
     ProviderError,
 )
 from core.providers.tool_schema import render_tool_definitions
-from core.usage import normalize_request_usage, request_token_count
+from core.usage import MAX_REQUEST_TOKENS, normalize_request_usage, request_token_count
 
 GEMINI_MAX_IMAGES_PER_REQUEST = 3_600
 """Images the Gemini wire accepts in one request."""
@@ -452,17 +452,21 @@ class GeminiStreamDecoder:
             for field in ("promptTokenCount", "cachedContentTokenCount"):
                 if (count := request_token_count(raw.get(field))) is not None:
                     self._input_counts[field] = count
-            counts = {
-                field: count
-                for field in ("candidatesTokenCount", "thoughtsTokenCount")
-                if (count := request_token_count(raw.get(field))) is not None
-            }
-            self._output_counts.update(counts)
+            measured_output = False
+            for field in ("candidatesTokenCount", "thoughtsTokenCount"):
+                value = raw.get(field)
+                if (count := request_token_count(value)) is not None:
+                    self._output_counts[field] = count
+                    measured_output = True
+                elif _oversized_component(value):
+                    # Remember an invalid component until a valid one arrives.
+                    # Never replace an earlier valid cumulative measurement.
+                    self._output_counts.setdefault(field, MAX_REQUEST_TOKENS + 1)
             if "opencode" in raw:
                 # Console may send its billing breakdown in a final chunk
                 # without repeating Gemini's native measurements.
                 raw = {**raw, **self._input_counts, **self._output_counts}
-            elif counts:
+            elif measured_output:
                 raw = {**raw, **self._output_counts}
         return _normalize_gemini_usage(
             raw, prior_cache_read=self._input_counts.get("cachedContentTokenCount", 0)
@@ -479,6 +483,10 @@ class GeminiStreamDecoder:
             "type": "reasoning_meta",
             "reasoning_meta": {"gemini_parts": copy.deepcopy(self.replay_parts)},
         }
+
+
+def _oversized_component(value: Any) -> bool:
+    return isinstance(value, int | float) and value > MAX_REQUEST_TOKENS
 
 
 def _normalize_gemini_usage(raw: Any, *, prior_cache_read: int = 0) -> dict[str, Any] | None:
@@ -511,8 +519,14 @@ def _normalize_gemini_usage(raw: Any, *, prior_cache_read: int = 0) -> dict[str,
                 visible_output = billed_visible
             elif reasoning_tokens is None and visible_output == billed_visible:
                 reasoning_tokens = billed_reasoning
-        # Gemini can omit zero candidates on a turn that only thought.
-        usage["output_tokens"] = (visible_output or 0) + (reasoning_tokens or 0)
+        # Gemini omits zeros. An oversized component is evidence of a corrupt
+        # total, unless a consistent billing breakdown recovered that component.
+        if (visible_output is None and _oversized_component(raw.get("candidatesTokenCount"))) or (
+            reasoning_tokens is None and _oversized_component(raw.get("thoughtsTokenCount"))
+        ):
+            usage.pop("output_tokens", None)
+        else:
+            usage["output_tokens"] = (visible_output or 0) + (reasoning_tokens or 0)
         if reasoning_tokens is not None:
             usage["reasoning_tokens"] = reasoning_tokens
     if "cachedContentTokenCount" not in raw and input_tokens is not None:

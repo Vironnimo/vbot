@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from core.models.database import MODEL_DATABASE_SCHEMA_VERSION
 from core.models.models import Model, ModelRegistry
 from core.models.query import ModelQuery
 from core.providers.anthropic import AnthropicAdapter
@@ -112,6 +113,26 @@ def test_a_provider_model_without_a_canonical_join_loads(registry: ModelRegistry
     assert (RESOURCES_DIR / "models" / "models.json").exists()
 
     assert registry.get("opencode-go", "deepseek-v4-pro").capabilities.reasoning.supported is True
+
+
+def test_astra_limits_and_tasks_survive_an_incomplete_codex_catalog(tmp_path: Path) -> None:
+    """Codex can omit the Model for an older client even on an eligible account."""
+    fetched = "2099-01-01T00:00:00+00:00"
+    manifest = {
+        "schema_version": MODEL_DATABASE_SCHEMA_VERSION,
+        "source": "runtime",
+        "refreshed_at": fetched,
+        "catalogs": {"openai.json": fetched},
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "openai.json").write_text('{"provider_id":"openai","models":{}}', encoding="utf-8")
+    registry = ModelRegistry.load(RESOURCES_DIR, runtime_models_dir=tmp_path, custom_providers={})
+    model = registry.get("openai", "gpt-6.3-astra")
+    assert model.context_window_for("subscription") == 272_000
+    assert model.context_window_for("api-key") == 1_050_000
+    assert {"file_input", "file_understanding"} <= set(model.capabilities.task_types)
+    assert "audio_input" in model.capabilities.task_types
+    assert "speech_to_text" not in model.capabilities.task_types
 
 
 def test_google_models_billed_per_song_have_no_token_price(registry: ModelRegistry) -> None:
@@ -567,6 +588,7 @@ def test_gpt6_astra_profile_loads(registry: ModelRegistry) -> None:
         ("gpt-6.1-terra", (1.0, 0.05, 1.25, 5.0), (2.0, 0.1, 2.5, 7.5), True, 500_000, False),
         ("gpt-6.2-astra", (8.0, 0.4, 10.0, 40.0), (16.0, 0.8, 20.0, 60.0), False, 272_000, True),
         ("gpt-6.2-sol", (2.0, 0.1, 2.5, 10.0), (4.0, 0.2, 5.0, 15.0), False, 500_000, True),
+        ("gpt-6.3-astra", (8.0, 0.4, 10.0, 40.0), (16.0, 0.8, 20.0, 60.0), False, 272_000, True),
     ],
 )
 def test_gpt6_loads_with_official_limits_and_pricing_on_every_published_provider(
@@ -588,6 +610,11 @@ def test_gpt6_loads_with_official_limits_and_pricing_on_every_published_provider
     assert model.capabilities.output_modalities == ("text",)
     assert model.capabilities.tools is True
     assert model.capabilities.json_mode is True
+    if model_id == "gpt-6.3-astra":
+        assert model.capabilities.reasoning.mandatory
+        assert "audio" in model.capabilities.input_modalities
+        assert "audio_input" in model.capabilities.task_types
+        assert "speech_to_text" not in model.capabilities.task_types
     if model_id == "gpt-6-luna":
         assert set(model.capabilities.task_types) == {
             "chat",

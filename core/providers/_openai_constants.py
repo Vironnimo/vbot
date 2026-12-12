@@ -47,7 +47,7 @@ DISCOVERY_REASONING_PARAMETER_NAMES = frozenset(
     {"reasoning", "reasoning_effort", "include_reasoning", "thinking_effort"}
 )
 
-CODEX_CLIENT_VERSION_FALLBACK = "0.144.0"
+CODEX_CLIENT_VERSION_FALLBACK = "0.177.3"
 
 CODEX_PACKAGE_METADATA_URL = "https://registry.npmjs.org/@openai%2Fcodex/latest"
 

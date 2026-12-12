@@ -509,13 +509,18 @@ async def test_codex_websocket_lost_continuation_reconnects_with_full_context(co
 
 
 @pytest.mark.asyncio
-async def test_codex_websocket_does_not_replay_after_opaque_reasoning_output() -> None:
+@pytest.mark.parametrize("reasoning_received", [False, True], ids=["created", "opaque-reasoning"])
+async def test_codex_websocket_does_not_replay_after_the_turn_started(
+    reasoning_received: bool,
+) -> None:
     reasoning = {"id": "rs_interrupted", "type": "reasoning", "encrypted_content": "opaque"}
     first_websocket = FakeCodexWebSocket(
         [
             _tool_call_turn("resp_1"),
             [
-                _output_item_done(0, reasoning),
+                _output_item_done(0, reasoning)
+                if reasoning_received
+                else {"type": "response.created"},
                 {
                     "type": "error",
                     "status": 400,
@@ -540,9 +545,12 @@ async def test_codex_websocket_does_not_replay_after_opaque_reasoning_output() -
             ):
                 deltas.append(delta)
 
-        assert deltas == [
-            {"type": "reasoning_meta", "reasoning_meta": {"reasoning_items": [reasoning]}}
-        ]
+        if reasoning_received:
+            assert deltas == [
+                {"type": "reasoning_meta", "reasoning_meta": {"reasoning_items": [reasoning]}}
+            ]
+        else:
+            assert deltas == []
         assert len(connector.calls) == 1
         assert first_websocket.closed
     finally:
@@ -628,8 +636,19 @@ def _error_frame(status: int, **error: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_failed_websocket_response_reports_usage_before_error() -> None:
-    event = _failed("insufficient_quota")
+@pytest.mark.parametrize(
+    ("event_type", "code", "retryable"),
+    [
+        ("response.failed", "insufficient_quota", False),
+        ("response.failed", "websocket_connection_limit_reached", True),
+        ("error", "websocket_connection_limit_reached", True),
+    ],
+)
+async def test_failed_websocket_response_reports_usage_before_error(
+    event_type: str, code: str, retryable: bool
+) -> None:
+    event = _failed(code)
+    event["type"] = event_type
     event["response"]["usage"] = {"input_tokens": 1000, "output_tokens": 250}
     connector = FakeCodexWebSocketConnector([FakeCodexWebSocket([[event]])])
     adapter = codex_adapter(responses_websocket_connect=connector)
@@ -639,7 +658,8 @@ async def test_failed_websocket_response_reports_usage_before_error() -> None:
             SAMPLE_MESSAGES, model_id=MODEL_ID, conversation_id=CONVERSATION_ID
         ):
             deltas.append(delta)
-    assert not caught.value.retryable
+    assert caught.value.retryable is retryable
+    assert len(connector.calls) == 1
     assert deltas == [{"type": "usage", "input_tokens": 1000, "output_tokens": 250}]
     await adapter.aclose()
 
@@ -1077,7 +1097,8 @@ async def test_a_message_refused_as_too_big_sends_only_requests_that_large_over_
         [[ConnectionClosedError(too_big, too_big, True)]], deflate_params=[]
     )
     websocket = FakeCodexWebSocket(
-        [_final_turn("resp_small"), _final_turn("resp_small_again")], deflate_params=[]
+        [_final_turn("resp_small"), _final_turn("resp_small_again"), _final_turn("resp_delta")],
+        deflate_params=[],
     )
     connector = FakeCodexWebSocketConnector([refusing, websocket])
     adapter = codex_adapter(responses_websocket_connect=connector)
@@ -1090,17 +1111,26 @@ async def test_a_message_refused_as_too_big_sends_only_requests_that_large_over_
             )
         )
         assert (await _send(adapter, large))["content"] == "Done"
-        assert (await _send(adapter, _screenshot_history()))["content"] == "Done"
+        # A different Session with the same large frame has no checkpoint.
+        # Skip the handshake entirely, even exactly at the learned limit.
+        assert (await _send(adapter, large, conversation_id="other"))["content"] == "Done"
+        assert len(connector.calls) == 1
+        prefix = _screenshot_history(screenshot="aW1hZ2U=" * 700)
+        assert (await _send(adapter, prefix))["content"] == "Done"
         assert (await _send(adapter, large))["content"] == "Done"
-        assert sse.call_count == 2
-        assert (await _send(adapter, _screenshot_history()))["content"] == "Done"
-        assert sse.call_count == 2
+        turn = await _send(adapter, prefix)
+        assert turn["content"] == "Done"
+        # The full replay exceeds the same limit, but the new suffix fits.
+        continued = [*prefix, turn, {"role": "user", "content": "More " * 600}]
+        assert (await _send(adapter, continued))["content"] == "Done"
+        assert sse.call_count == 3
 
     assert len(refusing.sent_payloads) == 1
     assert len(connector.calls) == 2
-    small, small_again = websocket.sent_payloads
+    small, small_again, delta = websocket.sent_payloads
     assert small["input"][-1]["content"][-1]["image_url"].endswith("aW1hZ2U=")
     assert small_again == small
+    assert delta["previous_response_id"] == "resp_small_again"
     await adapter.aclose()
 
 
@@ -1714,10 +1744,13 @@ async def test_codex_websocket_requests_never_build_the_http_body(
         return encode(payload)
 
     def recording_digest(
-        payload: dict[str, Any], string_digests: ResponsesStringDigests | None = None
+        payload: dict[str, Any],
+        string_digests: ResponsesStringDigests | None = None,
+        *,
+        message_limit: int | None = None,
     ) -> ResponsesRequestDigest:
         digest_threads.append(threading.current_thread().name)
-        return digest(payload, string_digests)
+        return digest(payload, string_digests, message_limit=message_limit)
 
     def counting_string_digest(value: str) -> bytes:
         string_hashes.append(None)

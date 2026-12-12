@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import base64
+import io
+import wave
 from copy import deepcopy
 from typing import Any
 
 import pytest
 
+import core.providers._responses_wire as wire
+from core.providers._responses_profile import ProfileResponsesPolicy
 from core.providers._responses_wire import (
     REASONING_ENCRYPTED_CONTENT_INCLUDE,
     build_responses_payload,
@@ -685,6 +690,66 @@ def test_payload_maps_an_allowed_document_to_input_file() -> None:
             ],
         }
     ]
+
+
+@pytest.fixture
+def audio_policy() -> ProfileResponsesPolicy:
+    return ProfileResponsesPolicy(
+        supports_tools=True,
+        supports_parallel_tool_calls=True,
+        supports_structured_outputs=True,
+        supported_request_parameters=frozenset(),
+        audio_media_types=frozenset({"audio/wav"}),
+    )
+
+
+def test_inline_audio_limit_includes_the_data_url_prefix(
+    monkeypatch: pytest.MonkeyPatch, audio_policy: ProfileResponsesPolicy
+) -> None:
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "media", "media_type": "audio/wav", "base64": "d2F2"},
+            ],
+        }
+    ]
+    size = len("data:audio/wav;base64,d2F2")
+    monkeypatch.setattr(wire, "_MAX_AUDIO_URL_BYTES", size)
+    assert estimate_responses_input_tokens(messages, policy=audio_policy) > 0
+    monkeypatch.setattr(wire, "_MAX_AUDIO_URL_BYTES", size - 1)
+    with pytest.raises(ProviderError) as caught:
+        estimate_responses_input_tokens(messages, policy=audio_policy)
+    assert caught.value.retryable is False
+
+
+def test_pcm_audio_limits_include_previous_turns_and_tool_outputs(
+    monkeypatch: pytest.MonkeyPatch, audio_policy: ProfileResponsesPolicy
+) -> None:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        wav.writeframes(bytes(16000))
+    data = base64.b64encode(buf.getvalue()).decode("ascii")
+    clip = {"type": "media", "media_type": "audio/wav", "base64": data}
+    messages = [
+        {"role": "user", "content": [clip]},
+        {
+            "role": "tool",
+            "tool_call_id": "load",
+            "content": "ok",
+            TOOL_RESULT_CONTENT_BLOCKS_FIELD: [clip],
+        },
+    ]
+    monkeypatch.setattr(wire, "_MAX_DECODED_AUDIO_BYTES", 32000)
+    monkeypatch.setattr(wire, "_MAX_AUDIO_SECONDS", 1)
+    assert estimate_responses_input_tokens(messages, policy=audio_policy) > 0
+    monkeypatch.setattr(wire, "_MAX_DECODED_AUDIO_BYTES", 31999)
+    with pytest.raises(ProviderError, match="64 MiB"):
+        estimate_responses_input_tokens(messages, policy=audio_policy)
+    monkeypatch.setattr(wire, "_MAX_AUDIO_SECONDS", 0)
+    with pytest.raises(ProviderError, match="20 minutes"):
+        estimate_responses_input_tokens(messages[:1], policy=audio_policy)
 
 
 @pytest.mark.parametrize(
