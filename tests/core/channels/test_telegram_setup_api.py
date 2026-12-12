@@ -44,7 +44,9 @@ def api(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 
 @pytest.mark.asyncio
-async def test_setup_finds_the_private_sender_without_confirming_any_update(api: AsyncMock) -> None:
+async def test_setup_finds_the_private_sender_without_confirming_any_update(
+    api: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     updates = [
         {"update_id": 8, "message": {**_MESSAGE, "text": "/start"}},
         {
@@ -62,16 +64,21 @@ async def test_setup_finds_the_private_sender_without_confirming_any_update(api:
         {"update_id": 13, "message": {**_MESSAGE, "from": {**_USER, "is_bot": True}}},
         {"update_id": 14, "message": _MESSAGE},
     ]
-    api.side_effect = [_BOT, _WEBHOOK, updates]
+    sleep = AsyncMock()
+    monkeypatch.setattr("core.utils.retry._sleep", sleep)
+    api.side_effect = [_BOT, _WEBHOOK, telegram.error.RetryAfter(12), _BOT, _WEBHOOK, updates]
     contact = await TelegramSetupApi(_TOKEN).wait_for_start("vbot_pair")
     assert contact == TelegramContact("78", "User", "me", "direct", "78")
     assert [call.args[0] for call in api.await_args_list] == [
         "getMe",
         "getWebhookInfo",
         "getUpdates",
-    ]
+    ] * 2
+    sleep.assert_awaited_once()
+    assert sleep.await_args is not None and sleep.await_args.args[0] >= 12
     assert api.await_args is not None
     assert api.await_args.args[1] == {"limit": 100, "timeout": 5}
+    assert api.await_args_list[2].args == api.await_args.args
 
 
 @pytest.mark.asyncio
@@ -161,9 +168,11 @@ async def test_setup_enables_only_bot_management_and_fetches_the_selected_token(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", [telegram.error.InvalidToken, telegram.error.NetworkError])
+@pytest.mark.parametrize(
+    "error", [telegram.error.InvalidToken, telegram.error.NetworkError, ValueError]
+)
 async def test_setup_never_quotes_tokens_in_a_failure(
-    api: AsyncMock, error: type[telegram.error.TelegramError]
+    api: AsyncMock, error: type[Exception]
 ) -> None:
     api.side_effect = error(_TOKEN)
     client = TelegramSetupApi(_TOKEN)
@@ -171,3 +180,17 @@ async def test_setup_never_quotes_tokens_in_a_failure(
     with pytest.raises(ChannelError) as failure:
         await client.inspect_bot()
     assert _TOKEN not in "".join(traceback.format_exception(failure.value))
+
+
+@pytest.mark.asyncio
+async def test_setup_preserves_local_errors_after_decoding(
+    api: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.side_effect = [_BOT, _WEBHOOK]
+
+    def broken_conversion(*args: object, **kwargs: object) -> None:
+        raise AttributeError
+
+    monkeypatch.setattr(TelegramBotInfo, "from_user", broken_conversion)
+    with pytest.raises(AttributeError):
+        await TelegramSetupApi(_TOKEN).inspect_bot()

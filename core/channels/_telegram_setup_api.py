@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
+
+from core.utils.retry import retry_async
 
 from ._telegram_api import (
     TELEGRAM_UPDATE_LIMIT,
@@ -15,6 +17,7 @@ from ._telegram_api import (
     _load_telegram,
     _load_telegram_error,
     _read_updates,
+    _retry_after_seconds,
 )
 from ._telegram_messages import _is_integer, _telegram_bot_display_name, _user_display_name
 from .config import ChannelConfigError, ChannelError
@@ -113,6 +116,15 @@ def setup_start(message: Any, bot_username: str | None) -> tuple[str, TelegramCo
     return payload, _contact(chat, user)
 
 
+async def _response[T](request: Awaitable[T]) -> T:
+    # PTB's response parsers can quote untrusted data. Keep this boundary around
+    # PTB only so local setup defects reach the caller's unexpected-error handler.
+    try:
+        return await request
+    except AttributeError, KeyError, TypeError, ValueError, OverflowError:
+        raise ChannelError("Unexpected response from Telegram. Start setup again.") from None
+
+
 class TelegramSetupApi:
     """Short-lived calls with a supplied token. Neither credentials nor upstream errors escape."""
 
@@ -148,25 +160,28 @@ class TelegramSetupApi:
             raise ChannelError(
                 "Telegram is unavailable. Try again later.",
                 retryable=isinstance(error, (sdk.RetryAfter, sdk.NetworkError)),
+                retry_after=_retry_after_seconds(error),
             ) from None
-        except AttributeError, KeyError, TypeError, ValueError, OverflowError:
-            # PTB's response parsers can quote untrusted data in their exceptions.
-            raise ChannelError("Unexpected response from Telegram. Start setup again.") from None
 
     async def inspect_bot(self) -> TelegramBotInfo:
         async with self._bot() as bot:
-            identity = await bot.get_me()
+            identity = await _response(bot.get_me())
             if not identity.is_bot or not identity.username:
                 raise ChannelConfigError("Check this bot's username in BotFather.")
             return TelegramBotInfo.from_user(
-                identity, webhook=bool((await bot.get_webhook_info()).url)
+                identity, webhook=bool((await _response(bot.get_webhook_info())).url)
             )
 
     async def wait_for_start(self, payload: str) -> TelegramContact:
         """Peek at a new bot's queue until the setup owner cancels or the link arrives."""
+        # All calls in this wait are reads. Recheck the bot and webhook on a fresh
+        # connection without extending the setup owner's deadline.
+        return await retry_async(self._poll_for_start, payload)
+
+    async def _poll_for_start(self, payload: str) -> TelegramContact:
         async with self._bot() as bot:
-            identity = await bot.get_me()
-            webhook = await bot.get_webhook_info()
+            identity = await _response(bot.get_me())
+            webhook = await _response(bot.get_webhook_info())
             if webhook.url:
                 raise ChannelConfigError(
                     "This bot has a webhook. Disconnect it from the other service and try again."
@@ -179,7 +194,7 @@ class TelegramSetupApi:
             while True:
                 # No offset, even when the queue contains unrelated messages. The
                 # durable adapter alone decides when it is safe to confirm them.
-                updates = await _read_updates(bot, timeout=5)
+                updates = await _response(_read_updates(bot, timeout=5))
                 previous_chats: set[str] = set()
                 for update in updates:
                     if not update.message:
@@ -211,15 +226,18 @@ class TelegramSetupApi:
 
     async def get_chat(self, chat_id: str) -> TelegramContact:
         async with self._bot() as bot:
-            return _contact(await bot.get_chat(chat_id=chat_id))
+            return _contact(await _response(bot.get_chat(chat_id=chat_id)))
 
     async def enable_management(self) -> None:
         async with self._bot() as bot:
             # PTB 22.8 supports managed bots but predates Bot API 10.5's setMySettings.
-            if await bot.do_api_request("setMySettings", {"can_manage_bots": True}) is not True:
+            if (
+                await _response(bot.do_api_request("setMySettings", {"can_manage_bots": True}))
+                is not True
+            ):
                 raise ChannelConfigError("Enable Bot Management Mode in BotFather and try again.")
 
     async def managed_token(self, bot_id: str) -> str:
         async with self._bot() as bot:
-            token: str = await bot.get_managed_bot_token(user_id=int(bot_id))
+            token: str = await _response(bot.get_managed_bot_token(user_id=int(bot_id)))
             return token

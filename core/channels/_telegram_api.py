@@ -426,10 +426,17 @@ def _classify_telegram_error(
         unsent = isinstance(error.__cause__, _UNSENT_REQUEST_ERRORS)
         channel_error.retryable = not write or unsent
         channel_error.possibly_delivered = write and not unsent
+    if (retry_after := _retry_after_seconds(error)) is not None:
+        channel_error.retryable = True
+        channel_error.retry_after = retry_after
+    return channel_error
+
+
+def _retry_after_seconds(error: BaseException) -> float | None:
+    """PTB can expose the same flood-control hint as a number or a timedelta."""
     retry_after = getattr(error, "retry_after", None)
     if isinstance(retry_after, timedelta):
         retry_after = retry_after.total_seconds()
     if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool):
-        channel_error.retryable = True
-        channel_error.retry_after = float(retry_after)
-    return channel_error
+        return float(retry_after)
+    return None
