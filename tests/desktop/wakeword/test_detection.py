@@ -52,7 +52,7 @@ def _engine_with_scripted_head(
     """A real engine whose feature stream and phrase head are scripted per chunk."""
     features = Mock()
     features.process.return_value = ["features"]
-    head = Mock()
+    head = Mock(window_size=16)
     head.scores.side_effect = [[score] for score in head_scores]
     monkeypatch.setattr(engine_module, "_create_feature_stream", Mock(return_value=features))
     monkeypatch.setattr(engine_module, "_create_phrase_head", Mock(return_value=head))
