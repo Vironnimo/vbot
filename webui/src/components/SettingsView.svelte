@@ -681,7 +681,7 @@
   {:else if panelId === 'access'}
     <Panel {devicesRefreshToken} {onToast} />
   {:else if panelId === 'computers'}
-    <Panel {onToast} />
+    <Panel {agentsRefreshToken} {onToast} />
   {:else if panelId === 'desktop_connection'}
     <Panel {onToast} />
   {:else if panelId === 'computer_sharing'}

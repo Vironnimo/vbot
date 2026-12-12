@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
+import ssl
 import threading
 from collections.abc import AsyncIterator, Iterator, MutableMapping
 from datetime import UTC, datetime, timedelta
@@ -41,6 +43,7 @@ from server.rpc import methods
 from server.rpc.methods import dispatch_rpc
 from tests.server.app_test_support import ServerStubRuntime
 from tests.server.rpc_test_support_runtime import StubJobService
+from tests.server.test_tls import _write_certificate
 
 _PUBLIC_URL = "https://vbot.example.org"
 _PROXY = "10.0.0.2"
@@ -409,8 +412,85 @@ def test_modes_without_login_ignore_credentials(served: Any) -> None:
     assert status["mode"] == "lan" and status["principal"] == "open"
     assert pairing.status_code == 409 and pairing.json()["error"]["code"] == "auth_disabled"
     assert ticket["error"]["code"] == "auth_disabled"
+    assert _rpc(client, "devices.android_setup")["error"]["code"] == "auth_disabled"
     # Devices of an earlier authenticated period stay manageable from the home network.
     assert _rpc(client, "devices.list", **lan) == {"ok": True, "result": {"devices": []}}
+
+
+def test_android_setup_returns_only_the_https_origin_and_direct_leaf_fingerprint(
+    served: Any, tmp_path: Path
+) -> None:
+    cert, _ = _write_certificate(tmp_path, 1)
+    other = Path(cert).read_text()
+    cert, key = _write_certificate(tmp_path, 2)
+    leaf = Path(cert).read_text()
+    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(leaf)).hexdigest()
+    Path(cert).write_text(leaf + other)
+    direct = access_config("authenticated", public_url=_PUBLIC_URL, tls_cert=cert, tls_key=key)
+    _, client = served(direct)
+    assert _rpc(client, "devices.android_setup")["result"] == {
+        "url": _PUBLIC_URL,
+        "certificate_sha256": fingerprint,
+    }
+    _, proxy = served(_authenticated())
+    assert _rpc(proxy, "devices.android_setup")["result"] == {"url": _PUBLIC_URL}
+
+
+def test_android_pairing_needs_https_and_revocation_closes_the_phone_link(
+    served: Any, tmp_path: Path
+) -> None:
+    _, client = served(_authenticated())
+    insecure = {"x-test-peer": "127.0.0.1"}
+    refused = client.post(
+        "/api/auth/pair/start", json={"kind": "android", "name": "Phone"}, headers=insecure
+    )
+    assert refused.status_code == 403
+    started = _pair(client, kind="android")
+    assert _rpc(client, "devices.approve", {"code": started["code"]})["ok"]
+    assert _poll(client, started, **insecure).status_code == 403
+    approved = _poll(client, started).json()
+    token = approved["token"]
+    device_id = approved["device"]["id"]
+    assert approved["device"]["kind"] == "android"
+    stored = DeviceStore(tmp_path / "data-0")
+    stored.load()
+    assert [device.kind for device in stored.devices()] == ["android"]
+    record = json.loads(stored.path.read_text())["devices"][0]
+    assert (record["kind"], record["native_platform"]) == ("desktop", "android")
+    assert (
+        client.get(_PROTECTED, headers={**insecure, "Authorization": f"Bearer {token}"}).status_code
+        == 401
+    )
+    bearer = {**_INTERNET, "Authorization": f"Bearer {token}"}
+    native_cookie = {**_INTERNET, "Cookie": f"__Host-vbot_device={token}"}
+    assert client.get(_PROTECTED, headers=native_cookie).status_code == 401
+    ticket = _rpc(client, "auth.login_ticket", {"name": "Phone WebView"}, **bearer)["result"]
+    response = client.get(ticket["path"], headers=_INTERNET, follow_redirects=False)
+    browser = {**_INTERNET, "Cookie": f"__Host-vbot_device={_cookie(response)}"}
+    assert client.get(_PROTECTED, headers=browser).status_code == 404
+    hello = {
+        "type": "hello",
+        "protocol": 1,
+        "computer_id": "pc_phone",
+        "name": "Phone",
+        "instance_id": "inst_phone",
+        "key": "x" * 43,
+        "platform": "android",
+        "capabilities": [],
+    }
+    for headers, platform in ((browser, "android"), (bearer, "linux")):
+        with client.websocket_connect("/ws/computers", headers=headers) as websocket:
+            websocket.send_json({**hello, "platform": platform})
+            assert websocket.receive_json()["error"]["code"] == "computer_identity_conflict"
+    with client.websocket_connect("/ws/computers", headers=bearer) as websocket:
+        websocket.send_json(hello)
+        assert websocket.receive_json()["type"] == "welcome"
+        revoked = _rpc(client, "devices.revoke", {"id": device_id})
+        assert device_id in revoked["result"]["revoked"]
+        with pytest.raises(WebSocketDisconnect) as ended:
+            websocket.receive_text()
+        assert ended.value.code == 4401
+    assert client.get(_PROTECTED, headers=browser).status_code == 401
 
 
 def test_a_browser_pairs_once_by_code_and_signs_in_with_its_cookie(

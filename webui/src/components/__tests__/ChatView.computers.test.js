@@ -21,6 +21,13 @@ const { default: ComputerContextHost } =
 const computers = [
   { id: 'server', name: 'Server', online: true, capabilities: ['terminal'] },
   {
+    id: 'pc_phone',
+    name: 'Pixel',
+    platform: 'android',
+    online: true,
+    capabilities: ['extension:android:files'],
+  },
+  {
     id: 'pc_laptop',
     name: 'Work laptop',
     online: true,
@@ -171,6 +178,9 @@ describe('ChatView computer selection', () => {
     await waitForCondition(() => moreButton());
     openComputers();
     await chooseComputer('Work laptop');
+    expect(document.querySelector('[role="dialog"]').textContent).not.toContain(
+      'Pixel',
+    );
     const serverGrant = document.querySelector(
       '[role="checkbox"][aria-label="Server"]',
     );

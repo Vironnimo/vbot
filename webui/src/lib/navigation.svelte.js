@@ -830,6 +830,7 @@ export function createNavigator({
       return handleInput;
     },
     back,
+    closeTopLayer,
     cancelPendingMove,
     destroy,
     forget,

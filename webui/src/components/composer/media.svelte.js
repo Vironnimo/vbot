@@ -730,6 +730,7 @@ export function createComposerMedia(context) {
   }
   return {
     destroy,
+    addFiles: _handleFiles,
     leaveDraft,
     restoreMedia,
     uploadFile,

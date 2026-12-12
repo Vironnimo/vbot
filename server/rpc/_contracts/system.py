@@ -1008,6 +1008,7 @@ SERVICE_EXCLUSIONS = {
         "that request's principal."
     ),
     "devices.list": "Device administration requires a signed-in request principal.",
+    "devices.android_setup": "Android setup requires a signed-in request principal.",
     "devices.rename": "Device administration requires a signed-in request principal.",
     "devices.revoke": "Revoking a Device requires a signed-in request principal.",
     "devices.revoke_others": "The identity of the Device to keep comes from the signed-in request.",
@@ -1016,6 +1017,8 @@ SERVICE_EXCLUSIONS = {
     "devices.approve": "Pairing approval is an authenticated operator decision.",
     "devices.deny": "Pairing denial is an authenticated operator decision.",
     "computers.remove": "Computer trust removal requires an authenticated operator principal.",
+    "computers.phone_agents": "Phone access grants are visible only to signed-in operators.",
+    "computers.set_phone_agent": "Only signed-in operators can change phone access grants.",
     "computers.check_ssh_directory": "Only the operator can select an SSH destination to check.",
     "application.update_continuation": (
         "Private installation control protocol, authorized by a control token "

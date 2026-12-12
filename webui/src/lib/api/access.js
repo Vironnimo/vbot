@@ -127,6 +127,10 @@ export function listDevices(options = {}) {
   return rpc('devices.list', {}, options);
 }
 
+export function getAndroidSetup(options = {}) {
+  return rpc('devices.android_setup', {}, options);
+}
+
 export function renameDevice(id, name, options = {}) {
   requireNonEmptyString(id, 'Device id must be a non-empty string');
   return rpc('devices.rename', { id, name }, options);

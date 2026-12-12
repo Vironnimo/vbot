@@ -1,9 +1,15 @@
 # Computer Agent-facing Text
 
-Reasons for selection and execution failures from `core/computers/computers.py`, surfaced by Terminal and Computer Use. Native operation-specific failures belong to those owners. These rows describe contract-derived failure modes, not observed Model Evals; the regression evidence is `tests/core/computers/test_computers.py` and `tests/server/test_computer_socket.py`.
+Reasons for selection and execution failures from `core/computers/computers.py`, surfaced by Terminal, Computer Use and the phone Tools. Native operation-specific failures belong to those owners. These rows describe contract-derived failure modes, not observed Model Evals; the regression evidence is `tests/core/computers/test_computers.py` and `tests/server/test_computer_socket.py`.
 
 | Text | Reason |
 |---|---|
+| `Only phone Tools can use an Android phone.` | A Session or native Computer call cannot acquire phone authority through a Computer id. |
+| `Ask the user to grant this Agent access to the intended phone in Settings.` | Neither a Project Agent nor another Identity Agent can borrow the grant. Gives the user the place to choose the right identity. |
+| `Set phone to the intended phone's ID.` and `Granted phones: ...` | A misspelled name or multiple granted phones leave no safe default. The choices reveal only authorized targets, even when some are offline. |
+| `Ask the user to reconnect the Android app ...` | Only reconnecting the intended phone can recover an offline target. |
+| `Ask the user to enable ... on ...` | A reachable phone can withhold an individual capability. Identifies where the user can enable it. |
+| `Phone access was withdrawn.` and `The operation might have run. Check its effects before repeating it.` | A pending call can lose authorization after dispatch. The withheld result does not prove that the file stayed unchanged. |
 | `Computer {computer_id!r} is not registered.` | An explicit missing target must not silently resolve to the server or a similar Computer. Names the value the caller must correct. |
 | `No request was sent.` | Distinguishes selection or availability failure before execution from an operation whose effects need inspection. |
 | `Ask the user to connect the intended computer.` | Connecting a missing target requires the user. |

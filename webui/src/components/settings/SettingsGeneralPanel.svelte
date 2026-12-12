@@ -192,6 +192,9 @@
   }
 
   function accessorLabel(accessor) {
+    if (accessor === 'android') {
+      return t('settings.general.clients.accessor.android');
+    }
     if (accessor === 'browser') {
       return t('settings.general.clients.accessor.browser');
     }

@@ -75,6 +75,10 @@ While App's `secretStore` projection (`data_store.status` `secrets`, `webui/app-
 
 ## Access and devices
 
+In Add device, **Show Android setup QR code** requests `devices.android_setup` on demand. The browser generates the image locally (`lib/qrImage.js`) from only the server's HTTPS URL and optional `certificate_sha256`. Copy Android setup code copies the same payload for manual entry. Pairing still requires code review and approval. The Android app also offers a link from this section to native connection and sharing settings.
+
+The System page's Computers section (`settings/SettingsComputersPanel.svelte`) offers Agent access for registered Android phones, including offline phones and phones with nothing currently shared. `PhoneAgentsDialog.svelte` reads `computers.phone_agents` on open and when either the Agent roster or the computer catalog refreshes. Allow and Revoke immediately call `computers.set_phone_agent` with the Agent id and creation timestamp. Tool access and the phone's own sharing choices still apply. `lib/computers.svelte.js` excludes Android from Session and Terminal computer choices.
+
 `settings/SettingsAccessPanel.svelte` is the System page's Access & devices section (section id `access`; helpers in `settingsView/access.js`, text in `lib/i18n/access.js`). It reads `/api/auth/status` and `devices.list` on mount and whenever `devicesRefreshToken` changes: the server's `devices` invalidation (a Device paired, renamed, revoked or expired, a pairing decided, here or elsewhere) and every replay gap bump it (`webui/app-shell.md`). Each read is versioned: an older reply or failure, and every reply after unmount, cannot replace the current projection. It has no timer of its own.
 
 - The access mode is host configuration: shown read-only with its label and a description, the three modes compared behind the "?", and `vbot application access show` with a Copy button. Changing it takes `vbot application access set` and a restart on the server's computer; no RPC changes the mode (`access.md`).

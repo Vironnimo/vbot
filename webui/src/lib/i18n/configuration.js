@@ -233,6 +233,7 @@ export default Object.freeze({
   'settings.general.clients.thisWindow': 'This window',
   'settings.general.clients.connectedAt': 'Connected {time}',
   'settings.general.clients.accessor.browser': 'Browser',
+  'settings.general.clients.accessor.android': 'Android',
   'settings.general.clients.accessor.desktop': 'Desktop',
   'settings.general.clients.accessor.tray': 'vBot tray',
   'settings.general.clients.accessor.tui': 'Terminal',

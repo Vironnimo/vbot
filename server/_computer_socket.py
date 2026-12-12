@@ -1,4 +1,4 @@
-"""Native Desktop connection: bounded requests, exact identity and no mutation replay."""
+"""Native app connection: bounded requests, exact identity and no mutation replay."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ async def serve_computer_socket(websocket: Any, computers: ComputerRegistry) -> 
     """Only native clients register; the existing access guard owns server admission."""
     principal = scope_principal(websocket.scope)
     if principal is None or websocket.headers.get("origin"):
-        await _close(websocket, 4403, "Native Desktop connection required")
+        await _close(websocket, 4403, "Native app connection required")
         return
     await websocket.accept()
     try:
@@ -43,6 +43,11 @@ async def serve_computer_socket(websocket: Any, computers: ComputerRegistry) -> 
             raise ValueError("Computer registration timed out") from error
         if not isinstance(hello, dict):
             raise ComputerError("computer_protocol", "Computer registration must be an object.")
+        is_phone = principal.device is not None and principal.device.kind == "android"
+        if (hello.get("platform") == "android") != is_phone:
+            raise ComputerError(
+                "computer_identity_conflict", "This Device cannot register that platform."
+            )
         connection = await computers.connect(hello, actor=principal.actor)
         link = asyncio.create_task(
             _exchange(
@@ -152,7 +157,7 @@ async def _send(websocket: Any, connection: ComputerConnection) -> None:
             return
         request_id, frame = outgoing
         future = connection.pending.get(request_id)
-        if future is None or future.cancelled():
+        if future is None or future.done():
             continue
         async with asyncio.timeout(_WRITE_TIMEOUT):
             await websocket.send_text(frame)

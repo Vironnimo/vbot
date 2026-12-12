@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from server.clients import (
+    ACCESSOR_ANDROID,
     ACCESSOR_BROWSER,
     ACCESSOR_DESKTOP,
     ACCESSOR_TRAY,
@@ -42,6 +43,7 @@ def test_register_lists_each_connection_with_the_row_contract_oldest_first() -> 
             at + timedelta(minutes=30),
             at + timedelta(minutes=45),
             at + timedelta(hours=2),
+            at + timedelta(hours=3),
         )
     )
     registry = ClientRegistry(now_provider=lambda: next(clock))
@@ -55,7 +57,9 @@ def test_register_lists_each_connection_with_the_row_contract_oldest_first() -> 
         connection_id="tui-a", accessor="tui", user_agent="vBot-TUI/0.4.19 (Linux)"
     )
 
-    assert registry.list() == [unknown, overlap, tray, desktop, tui]
+    android = registry.register(connection_id="phone", accessor="android", user_agent="Android")
+    assert registry.list() == [unknown, overlap, tray, desktop, tui, android]
+    assert android.accessor == ACCESSOR_ANDROID
     assert tui.accessor == ACCESSOR_TUI
     assert unknown.id != overlap.id
     assert (unknown.accessor, overlap.accessor, tray.accessor) == (

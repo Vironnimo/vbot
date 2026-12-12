@@ -435,7 +435,13 @@ def _register_terminal_change_bridge(state: Any) -> Any:
 
 def _register_computer_change_bridge(state: Any) -> Any:
     def changed(_computer_id: str, event: str, _data: dict[str, Any]) -> None:
-        if event in {"connected", "disconnected", "removed", "capabilities_changed"}:
+        if event in {
+            "connected",
+            "disconnected",
+            "removed",
+            "capabilities_changed",
+            "phone_agents_changed",
+        }:
             publish_resource_changed(state, RESOURCE_KIND_COMPUTERS)
 
     return state.runtime.computers.subscribe(changed)

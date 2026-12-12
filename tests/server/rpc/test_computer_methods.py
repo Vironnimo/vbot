@@ -8,15 +8,66 @@ from pathlib import Path
 
 import pytest
 
+from core.agents import AgentStore
 from core.computers import ComputerRegistry
 from core.computers.ssh import SshDirectory
 from server._app_lifecycle import _register_computer_change_bridge
 from server.access import bound_principal
-from server.access._principal import HOST
+from server.access._principal import HOST, OPEN
 from server.events import ServerEventBus
 from server.extension_services import extension_service_context
+from tests.core.agents.agents_test_support import store as store
+from tests.core.agents.agents_test_support import template_dir as template_dir
 from tests.core.computers.test_computers import hello
 from tests.server.rpc_test_support import StubAdapter, make_state, rpc_error, rpc_result
+
+
+@pytest.mark.asyncio
+async def test_phone_agents_are_an_authenticated_operator_decision(
+    tmp_path: Path, store: AgentStore
+) -> None:
+    agent = store.create("assistant", "Assistant")
+    state = make_state(tmp_path, StubAdapter())
+    state.event_bus = ServerEventBus()
+    registry = ComputerRegistry(agents=store)
+    state.runtime.computers = registry
+    hello_phone = hello(platform="android", capabilities=[], name="Phone")
+    conn = await registry.connect(hello_phone, actor="dev_0123456789abcdef")
+    computer_id = conn.info.id
+    unsubscribe = _register_computer_change_bridge(state)
+    method = "computers.set_phone_agent"
+    params = {
+        "id": computer_id,
+        "agent_id": agent.id,
+        "created_at": agent.created_at,
+        "allowed": True,
+    }
+    assert (await rpc_error(state, method, **params))["code"] == "access_denied"
+    with bound_principal(OPEN):
+        assert (await rpc_error(state, method, **params))["code"] == "access_denied"
+    with bound_principal(HOST, agent_cli=True):
+        assert (await rpc_error(state, method, **params))["code"] == "access_denied"
+    with bound_principal(HOST):
+        with extension_service_context():
+            assert (await rpc_error(state, method, **params))["code"] == "access_denied"
+        assert (await rpc_error(state, method, **{**params, "allowed": "yes"}))[
+            "code"
+        ] == "invalid_request"
+        choices = await rpc_result(state, "computers.phone_agents", id=computer_id)
+        row = {"id": agent.id, "name": agent.name, "created_at": agent.created_at}
+        assert choices == {"agents": [{**row, "allowed": False}]}
+        assert await rpc_result(state, method, **params) == {"agents": [{**row, "allowed": True}]}
+        denied = await rpc_error(
+            state,
+            "session.set_execution",
+            agent_id=agent.id,
+            session_id="main",
+            execution={"computer_id": computer_id, "allowed_computer_ids": [computer_id]},
+        )
+        assert denied["code"] == "invalid_request"
+    assert [event["payload"] for event in state.event_bus.events] == [{"kind": "computers"}]
+    unsubscribe()
+    registry.close()
 
 
 @pytest.mark.asyncio

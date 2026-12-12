@@ -1,6 +1,7 @@
 <script>
   import brandMark from '../assets/vbot-mark.webp?inline';
   import { t } from '$lib/i18n.js';
+  import { isAndroidAccessor } from '$lib/clientIdentity.js';
   import Button from './ui/Button.svelte';
   import ContributionSurface from './extensions/ContributionSurface.svelte';
   import ContributionIcon from './extensions/ContributionIcon.svelte';
@@ -508,6 +509,35 @@
       >
         {#each group.items as item (item.id)}
           {@render navItemButton(item)}
+          {#if item.id === 'settings' && isAndroidAccessor()}
+            <a
+              class="app-shell__nav-item app-shell__nav-item--mobile-secondary"
+              href="vbot://settings"
+              aria-label={t('settings.access.androidSettings')}
+              use:tooltip={{
+                text: t('settings.access.androidSettings'),
+                placement: 'right',
+              }}
+              onclick={() => {
+                mobileNavOpen = false;
+                tabletMenuOpen = false;
+              }}
+            >
+              <svg
+                class="app-shell__nav-icon"
+                width="15"
+                height="15"
+                viewBox="0 0 16 16"
+                aria-hidden="true"
+              >
+                <rect x="4" y="1" width="8" height="14" rx="1.5" />
+                <path d="M7 12.5h2" />
+              </svg>
+              <span class="app-shell__nav-label"
+                >{t('settings.access.androidSettings')}</span
+              >
+            </a>
+          {/if}
         {/each}
       </div>
     {/each}

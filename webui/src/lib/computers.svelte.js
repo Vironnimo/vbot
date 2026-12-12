@@ -49,6 +49,11 @@ export function computerDescription(computer) {
     const labels = capabilities.map((name) => {
       if (name === 'terminal') return 'Terminal';
       if (name === 'computer_use') return 'Computer Use';
+      if (name === 'extension:android:files') return t('computers.phone.files');
+      if (name === 'extension:android:calendar')
+        return t('computers.phone.calendar');
+      if (name === 'extension:android:contacts')
+        return t('computers.phone.contacts');
       return name;
     });
     description = t('computers.capabilitiesEnabled', {
@@ -65,6 +70,11 @@ export function computerDescription(computer) {
     description = t('computers.computerUseOnly');
   } else {
     description = t('computers.noCapabilities');
+  }
+  if (computer.platform === 'android') {
+    description = t('computers.phone.description', {
+      capabilities: description,
+    });
   }
   return computer.online
     ? description
@@ -86,7 +96,8 @@ export function computersWithSelection(computers, ids = []) {
       });
     }
   }
-  return result;
+  // Android access belongs to an Agent, never to a Session or terminal.
+  return result.filter((computer) => computer.platform !== 'android');
 }
 
 export function computerOptions(computers, selected = [], capability = null) {

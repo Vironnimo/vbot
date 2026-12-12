@@ -2,6 +2,7 @@ import { isDesktopAccessor } from './desktopBridge.js';
 
 export const ACCESSOR_BROWSER = 'browser';
 export const ACCESSOR_DESKTOP = 'desktop';
+export const ACCESSOR_ANDROID = 'android';
 
 let documentConnectionId;
 
@@ -12,8 +13,16 @@ export function resolveClientConnectionId() {
   return documentConnectionId;
 }
 
-// Which app surface this window is — Desktop shell vs. plain browser.
+// The Android app keeps its user-agent suffix across reloads, even after
+// navigation has removed the initial query. This is only a presentation hint.
+export function isAndroidAccessor() {
+  return /(?:^|\s)vBotAndroid\/\d+(?:\s|$)/.test(
+    globalThis.navigator?.userAgent ?? '',
+  );
+}
+
 export function resolveAccessorType() {
+  if (isAndroidAccessor()) return ACCESSOR_ANDROID;
   return isDesktopAccessor() ? ACCESSOR_DESKTOP : ACCESSOR_BROWSER;
 }
 

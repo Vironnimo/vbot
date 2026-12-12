@@ -172,6 +172,7 @@ from core.tools.execute_code import register_execute_code_tool
 from core.tools.live import LIVE_TOOL_FAMILY, LiveToolHosts, register_live_tools
 from core.tools.load_tools import register_load_tools_tool
 from core.tools.peer_session import register_peer_session_tool
+from core.tools.phone import register_phone_tools
 from core.tools.portal import register_portal_tool
 from core.tools.portal_registry import PortalRegistry
 from core.tools.secrets import register_secrets_tool
@@ -927,7 +928,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         )
         # Analyzes restricted Sessions' commands; its analyzer starts on first use.
         runtime._command_checker = CommandChecker(_command_analyzer)
-        runtime._computers = ComputerRegistry(runtime._storage.data_dir)
+        runtime._computers = ComputerRegistry(runtime._storage.data_dir, agents=runtime._agents)
         runtime._terminal_manager = _build_terminal_manager(runtime)
         if runtime._operational_producers == "enabled":
             runtime._start_terminal_manager()
@@ -1182,6 +1183,9 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             subagents=runtime._subagent_coordinator,
             scratch_areas=runtime._scratch_areas,
             command_checker=runtime._command_checker,
+        )
+        register_phone_tools(
+            runtime._tools, runtime._computers, runtime._calendar_service.system_timezone_name
         )
         register_status_tool(
             runtime._tools,

@@ -1,0 +1,169 @@
+"""Android Tools at the boundary between Agent calls and native Computer operations."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from core.computers import ComputerError, ComputerRegistry
+from core.tools.phone import register_phone_tools
+from core.tools.tools import JsonObject, ToolDefinitionProfileContext, ToolRegistry
+from tests.core.tools.tools_test_support import dispatch_as_executor, make_context
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def computers() -> Mock:
+    registry = Mock(spec=ComputerRegistry)
+    registry.phone_ready.return_value = True
+    registry.has_phone_grant.return_value = True
+    registry.call_phone = AsyncMock()
+    return registry
+
+
+@pytest.fixture
+def tools(computers: Mock) -> ToolRegistry:
+    registry = ToolRegistry()
+    register_phone_tools(registry, computers, lambda: "Europe/Berlin")
+    return registry
+
+
+async def test_phone_offer_is_scoped_to_agent_project_and_live_capability(
+    tools: ToolRegistry, computers: Mock
+) -> None:
+    computers.has_phone_grant.side_effect = lambda agent, project, capability: (
+        agent == "agent-1" and project is None and capability != "extension:android:contacts"
+    )
+    computers.phone_ready.side_effect = lambda cap: cap != "extension:android:calendar"
+
+    async def offered(agent_id: str, project: str | None = None) -> list[str]:
+        entries = await tools.provider_definitions_async(
+            profile_context=ToolDefinitionProfileContext(agent_id, project)
+        )
+        return [entry["name"] for entry in entries]
+
+    assert await offered("agent-1") == ["phone_files"]
+    assert await offered("agent-2") == []
+    assert await offered("agent-1", "project") == []
+    # A previous offer is no authority to make a later call.
+    computers.call_phone.side_effect = ComputerError("phone_not_allowed", "revoked")
+    context = make_context("phone_files")
+    denied = await dispatch_as_executor(tools, context, {"action": "list"})
+    assert denied["error"]["code"] == "phone_not_allowed"
+    computers.call_phone.assert_awaited_once_with(
+        context, None, "extension:android:files", "list", {"path": "", "offset": 0}
+    )
+
+
+async def test_files_round_trip_relative_names_and_exact_text(
+    tools: ToolRegistry, computers: Mock
+) -> None:
+    path = "Notes/a.txt"
+    original = " a  \r\n"
+    computers.call_phone.side_effect = [
+        {"files": [{"name": "a.txt", "directory": False}], "next_offset": 50},
+        {"content": original},
+        {"created": True},
+        {"edited": True},
+    ]
+    ctx = make_context("phone_files")
+    page = await dispatch_as_executor(tools, ctx, {"action": "list", "path": "Notes"})
+    assert "a.txt" in page["data"]["content"] and "50" in page["data"]["content"]
+    read = await dispatch_as_executor(tools, ctx, {"action": "read", "path": path})
+    assert read["data"]["content"].endswith(original)
+    create = await dispatch_as_executor(
+        tools, ctx, {"action": "create", "phone": "Pixel", "filePath": path, "text": original}
+    )
+    assert create["ok"]
+    computers.call_phone.assert_awaited_with(
+        ctx, "Pixel", "extension:android:files", "create", {"path": path, "content": original}
+    )
+    edit = await dispatch_as_executor(
+        tools, ctx, {"action": "edit", "path": path, "old_text": original, "new_string": ""}
+    )
+    assert edit["ok"]
+    computers.call_phone.assert_awaited_with(
+        ctx,
+        None,
+        "extension:android:files",
+        "edit",
+        {"path": path, "old_string": original, "new_string": ""},
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"action": "delete", "path": "x"},
+        {"action": "create", "path": "../x", "content": "text"},
+        {"action": "create", "path": "x", "file_path": "y", "content": "text"},
+        {"action": "create", "path": "x", "content": "text", "dryRun": True},
+        {"action": "edit", "path": "x", "old_string": "old"},
+    ],
+)
+async def test_files_refuse_unsafe_effects_before_network(
+    tools: ToolRegistry, computers: Mock, arguments: JsonObject
+) -> None:
+    result = await dispatch_as_executor(tools, make_context("phone_files"), arguments)
+    assert result["error"]["code"] == "invalid_arguments"
+    computers.call_phone.assert_not_awaited()
+
+
+async def test_unconfirmed_write_never_claims_success_or_replays(
+    tools: ToolRegistry, computers: Mock
+) -> None:
+    computers.call_phone.return_value = {"created": False}
+    result = await dispatch_as_executor(
+        tools, make_context("phone_files"), {"action": "create", "path": "x", "content": ""}
+    )
+    assert result["error"]["code"] == "phone_invalid_result"
+    computers.call_phone.assert_awaited_once()
+
+
+async def test_calendar_uses_the_local_day_but_preserves_android_all_day_dates(
+    tools: ToolRegistry, computers: Mock
+) -> None:
+    # March 29, 2026 in Berlin is 23 hours long.
+    ctx = make_context("phone_calendar")
+    computers.call_phone.return_value = {
+        "events": [
+            {"title": "All day", "start": 1774742400000, "end": 1774828800000, "all_day": True},
+            {"title": "Timed", "start": 1774746000000, "end": 1774749600000, "all_day": False},
+        ]
+    }
+    page = await dispatch_as_executor(tools, ctx, {"when": "2026-03-29"})
+    computers.call_phone.assert_awaited_once_with(
+        ctx,
+        None,
+        "extension:android:calendar",
+        "list",
+        {"start": 1774738800000, "end": 1774821600000, "zone": "Europe/Berlin", "offset": 0},
+    )
+    text = page["data"]["content"]
+    assert "2026-03-30" not in text and "2026-03-29T03:00:00+02:00" in text
+    rejected = await dispatch_as_executor(tools, ctx, {"when": "2026-03-01..2026-04-01"})
+    assert rejected["error"]["code"] == "invalid_arguments"
+    computers.call_phone.assert_awaited_once()
+
+
+async def test_contact_search_by_name_returns_numbers_and_emails(
+    tools: ToolRegistry, computers: Mock
+) -> None:
+    ctx = make_context("phone_contacts")
+    contact = {"name": "Eva", "phones": ["+49555"], "emails": ["eva@example.test"]}
+    computers.call_phone.return_value = {"contacts": [contact]}
+    page = await dispatch_as_executor(tools, ctx, {"name": "Eva", "offset": "50"})
+    computers.call_phone.assert_awaited_once_with(
+        ctx, None, "extension:android:contacts", "search", {"query": "Eva", "offset": 50}
+    )
+    text = page["data"]["content"]
+    assert all(value in text for value in ("Eva", "+49555", "eva@example.test"))
+    result = await dispatch_as_executor(
+        tools, make_context("phone_contacts", programmatic=True), {"query": "Eva"}
+    )
+    assert result["data"] == {"contacts": [contact]}
+    refused = await dispatch_as_executor(tools, ctx, {"query": "  "})
+    assert refused["error"]["code"] == "invalid_arguments"
+    assert computers.call_phone.await_count == 2

@@ -332,6 +332,55 @@ describe('DebugView', () => {
     expect(getBodyBlockText()).not.toContain('"trace":"a"');
   });
 
+  it('offers only a user-activated, one-shot Android trace download', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'WebView vBotAndroid/1',
+    );
+    const entry = traceListEntry({ trace_id: 'sample' });
+    const trace = fullTraceFixture(entry);
+    debugTraceListMock.mockResolvedValue({ traces: [entry] });
+    debugTraceGetMock.mockResolvedValue({ trace });
+    mountedComponent = mountDebugView({ target: document.body });
+    flushSync();
+    await waitForText(entry.model_id);
+    clickTraceRow(entry.trace_id);
+    const selector = 'a[href="vbot://save-trace"]';
+    await waitForCondition(() => document.querySelector(selector));
+    const link = document.querySelector(selector);
+    expect(link.getAttribute('aria-label')).toBe(t('debug.downloadTrace'));
+    expect(window.vbotAndroidTakeTrace).toBeUndefined();
+    const activation = { isActive: false };
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: activation,
+    });
+    try {
+      vi.useFakeTimers();
+      // Suppress jsdom navigation in place of the native WebView handler.
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.click();
+      expect(window.vbotAndroidTakeTrace).toBeUndefined();
+      activation.isActive = true;
+      link.click();
+      const take = window.vbotAndroidTakeTrace;
+      expect(take()).toEqual({
+        name: 'trace-sample.json',
+        text: JSON.stringify(trace, null, 2),
+      });
+      expect(window.vbotAndroidTakeTrace).toBeUndefined();
+      expect(take()).toBeNull();
+      link.click();
+      vi.advanceTimersByTime(10_000);
+      expect(window.vbotAndroidTakeTrace).toBeUndefined();
+      link.click();
+      await unmount(mountedComponent);
+      mountedComponent = null;
+      expect(window.vbotAndroidTakeTrace).toBeUndefined();
+    } finally {
+      delete navigator.userActivation;
+    }
+  });
+
   it('opens the Request in readable JSON and preserves exact raw and formatted alternatives', async () => {
     const parse = vi.spyOn(JSON, 'parse');
     const stringify = vi.spyOn(JSON, 'stringify');
@@ -378,6 +427,12 @@ describe('DebugView', () => {
         .getAttribute('aria-selected'),
     ).toBe('true');
     expect(document.querySelector('.json-string').textContent).toBe('hi');
+    expect(document.querySelector('a[href="vbot://save-trace"]')).toBeNull();
+    expect(
+      document.querySelector(
+        `button[aria-label="${t('debug.downloadTrace')}"]`,
+      ),
+    ).toBeTruthy();
     await switchToDetailTabWhenReady('request');
     flushSync();
     await waitForBodyText('"prompt":"hi"');

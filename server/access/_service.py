@@ -30,7 +30,7 @@ from core.access.devices import (
 from core.access.local_token import is_local_access_token
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
-from core.utils.workers import OrderedWorker, cancel_and_wait
+from core.utils.workers import BoundedWorkerPool, OrderedWorker, cancel_and_wait
 from server.access._connections import LiveConnections
 from server.access._limits import RateLimit, RefusalLog, SlidingWindow
 from server.access._pairing import (
@@ -54,6 +54,7 @@ from server.access._rules import (
 _LOGGER = get_logger("server.access")
 # Device store writes run in submission order, off the Event Loop.
 _DEVICE_WRITES = OrderedWorker(name="access-devices")
+_CERT_READS = BoundedWorkerPool(name="access-certificates", max_workers=1)
 _DEVICE_RECHECK_SECONDS = 30.0
 
 AUTH_REQUIRED = "auth_required"
@@ -348,6 +349,8 @@ class AccessService:
         kind = body.get("kind")
         if kind not in DEVICE_KINDS:
             raise AccessError(INVALID_REQUEST, f"kind must be one of {', '.join(DEVICE_KINDS)}")
+        if kind == "android" and not facts.secure:
+            raise AccessError(ACCESS_DENIED, "Android pairing requires HTTPS", status=403)
         try:
             name = normalize_device_name(body.get("name"))
         except ValueError as exc:
@@ -399,6 +402,8 @@ class AccessService:
         request = self.pairings.poll(request_id, poll_secret)
         if request is None:
             return {"status": "expired"}, None
+        if request.kind == "android" and not facts.secure:
+            raise AccessError(ACCESS_DENIED, "Android pairing requires HTTPS", status=403)
         if request.state == "pending":
             return {"status": "pending", "expires_in": self.pairings.expires_in(request)}, None
         if request.state == "denied":
@@ -507,6 +512,20 @@ class AccessService:
                 status=404,
             )
         return request
+
+    async def android_setup(self, principal: Principal) -> dict[str, Any]:
+        """Return only the configured HTTPS origin and, for direct TLS, its leaf pin."""
+        self._require_authenticated_mode()
+        _require_signed_in(principal)
+        details: dict[str, Any] = {"url": self.config.public_url}
+        cert = self.config.tls_cert
+        # A proxy can present a different certificate at the public address.
+        if cert and not self.config.trusted_proxies:
+            try:
+                details["certificate_sha256"] = await _CERT_READS.run(_leaf_fingerprint, cert)
+            except OSError, ValueError:
+                raise AccessError(ACCESS_DENIED, "Cannot read the server certificate") from None
+        return details
 
     # Login tickets -------------------------------------------------------------
 
@@ -677,6 +696,8 @@ class AccessService:
         now = self._utc_now()
         outcome, device = ("invalid", None) if store is None else store.lookup(token, now=now)
         if outcome == "valid" and device is not None and store is not None:
+            if device.kind == "android" and (from_cookie or not enforcing or not facts.secure):
+                return self._refused("invalid_token", enforcing, clear_cookie=from_cookie)
             if store.record_use(device.id, _client_text(facts), now=now):
                 self._schedule_flush(store)
             return Authentication(Principal("device", device))
@@ -825,6 +846,15 @@ class AccessService:
                 f"'With login (internet)'; this server runs '{self.config.label}'",
                 status=409,
             )
+
+
+def _leaf_fingerprint(cert: str) -> str:
+    # A configured chain starts with the leaf. Never send PEM contents to a client.
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+
+    leaf = x509.load_pem_x509_certificate(Path(cert).read_bytes())
+    return leaf.fingerprint(hashes.SHA256()).hex()
 
 
 def _ticket_next(value: Any) -> str:
