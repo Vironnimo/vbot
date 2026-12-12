@@ -70,9 +70,6 @@ _CUSTOM_MODEL_DIRECTORY_NAME = "wakewords"
 _CUSTOM_MODEL_METADATA_SUFFIX = ".json"
 _CUSTOM_MODEL_FILE_SUFFIX = ".tflite"
 _CUSTOM_MODEL_LABEL_LIMIT = 80
-# The narrow Hey Nabu peak can fall between 80 ms strides. Sample the
-# same classifier at 16 ms intervals without changing its threshold.
-_HEY_NABU_OFFSETS_MS = (16, 32, 48, 64)
 _BUNDLED_HEY_NABU_PATH = Path(__file__).with_name("models") / "hey_nabu_v2.tflite"
 
 
@@ -589,16 +586,13 @@ class MultiWakewordEngine:
     def start(self) -> None:
         """Load all detector heads and their one shared feature extractor."""
         self.stop()
-        features: Any = None
         models: list[tuple[WakewordModelDescriptor, Any]] = []
         try:
-            features = _create_feature_stream()
             for descriptor in self._descriptors:
                 models.append((descriptor, _create_detector(descriptor)))
+            features = _create_feature_stream(max(head.window_size for _, head in models))
         except Exception:
             _close_models(models)
-            if features is not None:
-                features.close()
             raise
         self._features = features
         self._models = models
@@ -634,7 +628,11 @@ class MultiWakewordEngine:
         if self._features is None or not self._models:
             return None
         self._chunk += 1
-        embeddings = self._features.process(audio_chunk)
+        check_rearm = any(
+            not self._armed[group] and self._chunk >= ready_at
+            for group, ready_at in self._rearm_at.items()
+        )
+        windows = self._features.process(audio_chunk, active=speech_present or check_rearm)
         best_match: WakewordMatch | None = None
         best_ratio = 0.0
         scores: dict[str, float] = {}
@@ -643,14 +641,7 @@ class MultiWakewordEngine:
             threshold = self._thresholds[descriptor.id]
             group = self._arm_groups[descriptor.id]
             # Multiple alignments still cast only one vote per 80 ms chunk.
-            check_rearm = not self._armed[group] and self._chunk >= self._rearm_at[group]
-            windows = model.scores(
-                embeddings,
-                features=self._features,
-                chunk=audio_chunk,
-                active=speech_present or check_rearm,
-            )
-            raw_score = max(map(_clamp_score, windows), default=0.0)
+            raw_score = max(map(_clamp_score, model.scores(windows)), default=0.0)
             if raw_score >= threshold:
                 groups_below_threshold[group] = False
             score = raw_score if speech_present else 0.0
@@ -689,8 +680,6 @@ class MultiWakewordEngine:
         """Start a fresh audio stream, retaining the loaded native models."""
         if self._features is not None:
             self._features.reset()
-        for _descriptor, model in self._models:
-            model.reset()
         self._arm_all()
         self._reset_recent_scores()
 
@@ -740,10 +729,10 @@ def _create_detector(descriptor: WakewordModelDescriptor) -> Any:
     )
 
 
-def _create_feature_stream() -> Any:
+def _create_feature_stream(window_size: int) -> Any:
     from desktop.wakeword._openwakeword import FeatureStream
 
-    return FeatureStream()
+    return FeatureStream(window_size)
 
 
 def _create_phrase_head(descriptor: WakewordModelDescriptor) -> Any:
@@ -757,8 +746,7 @@ def _create_phrase_head(descriptor: WakewordModelDescriptor) -> Any:
     try:
         if descriptor.builtin:
             return PhraseHead(builtin_model_path(descriptor.target))
-        offsets = _HEY_NABU_OFFSETS_MS if descriptor.id == "builtin/hey_nabu" else ()
-        return PhraseHead(Path(descriptor.target), offsets_ms=offsets)
+        return PhraseHead(Path(descriptor.target))
     except (OSError, RuntimeError, ValueError) as exc:
         raise WakewordModelError(
             f"Wakeword model is not loadable: {descriptor.label}",

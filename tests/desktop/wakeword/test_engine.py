@@ -58,7 +58,7 @@ class ScriptedFeatures:
         self.closed = False
         self.resets = 0
 
-    def process(self, chunk: bytes) -> list[str]:
+    def process(self, chunk: bytes, *, active: bool) -> list[str]:
         self.chunks.append(chunk)
         return [f"features-{len(self.chunks)}-{frame}" for frame in range(self.frames)]
 
@@ -77,11 +77,9 @@ class ScriptedHead:
         self._constant = constant
         self.frames: list[str] = []
         self.closed = False
-        self.resets = 0
+        self.window_size = 16
 
-    def scores(
-        self, frames: list[str], *, features: ScriptedFeatures, chunk: bytes, active: bool
-    ) -> list[float]:
+    def scores(self, frames: list[str]) -> list[float]:
         self.frames.extend(frames)
         return [
             self._constant if self._constant is not None else next(self._scores) for _ in frames
@@ -89,9 +87,6 @@ class ScriptedHead:
 
     def close(self) -> None:
         self.closed = True
-
-    def reset(self) -> None:
-        self.resets += 1
 
 
 class ScriptedModels:
@@ -104,7 +99,8 @@ class ScriptedModels:
         monkeypatch.setattr(engine_module, "_create_feature_stream", self._features)
         monkeypatch.setattr(engine_module, "_create_phrase_head", self._head)
 
-    def _features(self) -> ScriptedFeatures:
+    def _features(self, window_size: int) -> ScriptedFeatures:
+        assert window_size == max(head.window_size for head in self.heads.values())
         return self.features
 
     def _head(self, descriptor: WakewordModelDescriptor) -> ScriptedHead:
@@ -459,6 +455,7 @@ def test_catalog_hosts_the_maximum_number_of_phrases_with_own_sensitivities(
     models.heads.clear()
     models.heads[model_ids[5]] = ScriptedHead(constant=0.7)
     models.heads[imported[1].id] = ScriptedHead(constant=0.5)
+    models.heads[imported[1].id].window_size = 24
 
     engine = _started(catalog, phrases)
 
@@ -529,7 +526,8 @@ def test_engine_matches_nothing_before_start_or_without_features(
     assert engine.detect(b"audio") is None
 
 
-def test_engine_rejects_an_unsupported_detector_kind_and_releases_features(
+def test_engine_rejects_an_unsupported_detector_kind_and_releases_loaded_heads(
+    catalog: WakewordModelCatalog,
     models: ScriptedModels,
 ) -> None:
     descriptor = WakewordModelDescriptor(
@@ -541,13 +539,13 @@ def test_engine_rejects_an_unsupported_detector_kind_and_releases_features(
         target="verifier.onnx",
         kind="speaker_verifier",
     )
-    engine = MultiWakewordEngine((descriptor,), {})
+    engine = MultiWakewordEngine((catalog.resolve(HEY), descriptor), {})
 
     with pytest.raises(WakewordModelError) as raised:
         engine.start()
 
     assert raised.value.error_code == "wakeword_model_unavailable"
-    assert models.features.closed
+    assert models.heads[HEY].closed
     assert engine.detect(b"audio") is None
 
 
@@ -629,7 +627,7 @@ def test_engine_reset_forgets_a_disconnected_stream_without_reloading_models(
 
     assert engine.detect(b"after the gap") == expected
     assert len(models.created) == 1
-    assert models.features.resets == models.heads[OKAY].resets == 1
+    assert models.features.resets == 1
     assert not models.features.closed and not models.heads[OKAY].closed
 
 
@@ -758,6 +756,7 @@ def _detect_file(
     [
         ([OKAY], "okay_nabu.wav", True, [OKAY]),
         ([HEY], "hey_nabu.wav", True, [HEY]),
+        (["builtin/hey_jarvis"], "unrelated_hey_jarvis.wav", True, ["builtin/hey_jarvis"]),
         (NABU_IDS, "okay_nabu.wav", True, 1),
         (NABU_IDS, "hey_nabu.wav", True, 1),
         (NABU_IDS, "okay_nabu.wav", False, 1),
@@ -767,6 +766,7 @@ def _detect_file(
     ids=[
         "okay-gated",
         "hey-gated",
+        "jarvis-gated",
         "both-okay-gated",
         "both-hey-gated",
         "both-okay-open",
@@ -774,7 +774,7 @@ def _detect_file(
         "both-unrelated-open",
     ],
 )
-def test_bundled_nabu_models_activate_once_per_phrase_on_real_audio(
+def test_models_activate_once_per_phrase_on_real_audio(
     real_models: WakewordModelCatalog,
     model_ids: list[str],
     fixture_name: str,
@@ -783,7 +783,7 @@ def test_bundled_nabu_models_activate_once_per_phrase_on_real_audio(
 ) -> None:
     engine = real_models.create_engine([PhraseConfig(model_id) for model_id in model_ids])
 
-    delays = (0, 16, 32, 48, 64) if model_ids == [HEY] else (0,)
+    delays = (0, 16, 32, 48, 64) if len(model_ids) == 1 else (0,)
     for delay_ms in delays:
         matches = _detect_file(
             engine, FIXTURES / fixture_name, _speech_gate() if gated else None, delay_ms=delay_ms
@@ -793,6 +793,19 @@ def test_bundled_nabu_models_activate_once_per_phrase_on_real_audio(
             assert set(matches) <= set(NABU_IDS)
         else:
             assert matches == expected, delay_ms
+
+
+def test_import_and_catalog_share_scores_across_pauses_and_offsets(tmp_path: Path) -> None:
+    pytest.importorskip("pyopen_wakeword")
+    catalog = WakewordModelCatalog(tmp_path / "settings.json")
+    imported = catalog.import_model("copy.tflite", Path(catalog.resolve(HEY).target).read_bytes())
+    observed: list[dict[str, float]] = []
+    engine = catalog.create_engine(
+        [PhraseConfig(HEY), PhraseConfig(imported.id)], score_listener=observed.append
+    )
+    _detect_file(engine, FIXTURES / "hey_nabu.wav", _speech_gate(), delay_ms=32)
+    assert max(frame[HEY] for frame in observed) > 0.65
+    assert all(frame[HEY] == pytest.approx(frame[imported.id]) for frame in observed)
 
 
 # okay_nabu sustains its score for about a second and dips below high
@@ -882,7 +895,7 @@ def test_engine_scores_real_audio_like_pyopen_wakeword(
     from desktop.wakeword import _openwakeword
 
     # Compare the native 80 ms alignment with upstream on both models.
-    monkeypatch.setattr(engine_module, "_HEY_NABU_OFFSETS_MS", ())
+    monkeypatch.setattr(_openwakeword, "_OFFSETS", (0,))
     if not xnnpack:
         monkeypatch.setattr(_openwakeword._TfLite, "create_xnnpack_delegate", lambda _self: None)
     for fixture_name in fixture_names:
