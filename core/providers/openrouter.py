@@ -47,7 +47,6 @@ from core.providers._openrouter_constants import (
     OPENROUTER_MAX_HISTORY_CACHE_BREAKPOINTS,
     OPENROUTER_RESPONSES_ENDPOINT,
     REASONING_NEWLINE_RUN_PATTERN,
-    SUPPLEMENTARY_OUTPUT_MODALITIES,
     VIDEO_MODELS_ENDPOINT,
 )
 from core.providers._openrouter_policy import (
@@ -94,6 +93,7 @@ from core.providers.http import (
 from core.providers.openai_compatible import (
     OpenAICompatibleAdapter,
 )
+from core.providers.providers import ConnectionConfig
 from core.providers.wire_profile import Protocol
 from core.settings.settings import parse_openrouter_routing
 from core.usage import request_token_count
@@ -109,7 +109,6 @@ __all__ = [
     "OPENROUTER_RESPONSES_ENDPOINT",
     "OpenRouterAdapter",
     "REASONING_NEWLINE_RUN_PATTERN",
-    "SUPPLEMENTARY_OUTPUT_MODALITIES",
     "VIDEO_MODELS_ENDPOINT",
 ]
 
@@ -505,21 +504,11 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         return _openrouter_routing_options(payload, model_specific=bool(model_id))
 
     @classmethod
-    def supplementary_discovery_params(cls) -> list[dict[str, str]]:
-        """Return query-parameter dicts for supplementary model fetches.
-
-        The OpenRouter ``/models`` endpoint defaults to returning only
-        text-output models.  Dedicated STT, TTS, image-, audio-, video-,
-        and text-embedding-generation models are excluded unless the
-        ``output_modalities`` query parameter is set to ``transcription``,
-        ``speech``, ``image``, ``audio``, ``video``, or ``embeddings``
-        respectively.
-
-        Each dict returned here is appended as query parameters to the
-        models endpoint URL during discovery, and the resulting models
-        are merged into the main catalog (deduplicated by ``model_id``).
-        """
-        return [{"output_modalities": m} for m in SUPPLEMENTARY_OUTPUT_MODALITIES]
+    def discovery_params(cls, *, connection: ConnectionConfig | None = None) -> dict[str, str]:
+        """Fetch all supported outputs together. The default listing is text only."""
+        return {
+            "output_modalities": "text,transcription,speech,image,audio,video,embeddings,decisions"
+        }
 
     @classmethod
     async def discover_task_models(
@@ -655,8 +644,17 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
     ) -> Model:
         """Normalize one OpenRouter ``/models`` entry into a vBot ``Model``."""
 
-        if raw.get("endpoints") == ["/api/v1/batches"]:
+        # Authenticated listings can include private account configurations.
+        # They must not be published as Models in the shared catalog.
+        model_id = _read_string(raw, "id")
+        if "@preset/" in model_id:
+            raise CatalogEntrySkipped("OpenRouter Presets belong to the Account")
+        endpoints = raw.get("endpoints")
+        if endpoints == ["/api/v1/batches"]:
             raise CatalogEntrySkipped("OpenRouter exposes this Model only through its Batch API")
+        if endpoints == ["/api/alpha/extractions"]:
+            # The catalog also labels extraction-only Models as Decisions.
+            raise CatalogEntrySkipped("This Model only supports OpenRouter's Extractions API")
         architecture = _read_mapping(raw, "architecture")
         top_provider = _read_mapping(raw, "top_provider")
         supported_parameters = _read_string_list(raw, "supported_parameters")
@@ -672,7 +670,6 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         # every model entry — providers omit it, not raise, when irrelevant.
         supported_voices = _read_optional_string_list(raw, "supported_voices")
         task_types = _openrouter_task_types(raw, input_modalities, output_modalities)
-        model_id = _read_string(raw, "id")
 
         return Model(
             model_id=model_id,

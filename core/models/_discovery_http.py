@@ -266,7 +266,7 @@ def _get_supplementary_params(adapter_class: Any) -> list[dict[str, str]]:
     """Return supplementary query-parameter dicts from the adapter, if any.
 
     Adapters that require additional API calls to discover task-specific
-    models (e.g. OpenRouter's STT/TTS models) can define a class method
+    models can define a class method
     ``supplementary_discovery_params()`` returning a list of query-param
     dicts.  Each dict is appended to the models endpoint URL for a
     supplementary fetch.

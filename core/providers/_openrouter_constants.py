@@ -22,16 +22,6 @@ OPENROUTER_CACHE_BREAKPOINT_LIMIT = 4
 
 OPENROUTER_MAX_HISTORY_CACHE_BREAKPOINTS = 3
 
-SUPPLEMENTARY_OUTPUT_MODALITIES = (
-    "transcription",
-    "speech",
-    "image",
-    "audio",
-    "video",
-    "embeddings",
-    "decisions",
-)
-
 IMAGE_MODELS_ENDPOINT = "/images/models"
 
 VIDEO_MODELS_ENDPOINT = "/videos/models"

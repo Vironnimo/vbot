@@ -753,7 +753,8 @@ _CODEX_HEADERS = {
             _secondary_openrouter,
             None,
             API_KEY,
-            "https://openrouter.ai/api/v1/models",
+            "https://openrouter.ai/api/v1/models?output_modalities="
+            "text%2Ctranscription%2Cspeech%2Cimage%2Caudio%2Cvideo%2Cembeddings%2Cdecisions",
             {"X-Title": "vBot", "x-api-key": f"Token {API_KEY}"},
             id="selected-connection-auth",
         ),
