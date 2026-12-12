@@ -652,10 +652,10 @@ class FactoryJobExecution:
     async def _cancel(self, run: Json) -> tuple[Json, asyncio.Task[None] | None]:
         if run["state"] in FINAL_JOB_RUN_STATES:
             return run, None
-        closing = run["state"] == "running"
+        closing = run["state"] == "running" or bool(run["session_address"])
         updated = await self._finish(run, "cancelled", closing=closing)
         _LOGGER.info("Factory job run cancelled (run=%s prev=%s)", updated["id"], run["state"])
-        if closing or run["session_address"]:
+        if closing:
             task = self.service.spawn(self._close(updated))
             if run["group_id"] not in self._launching:
                 return updated, task

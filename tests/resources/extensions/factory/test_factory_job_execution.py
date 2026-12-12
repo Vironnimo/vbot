@@ -409,8 +409,9 @@ async def test_reply_run_resumes_needs_attention_and_delivers_to_same_session(
     assert (await store.jobs.get_run(run["id"]))["question"] == "Which port?"
 
 
+@pytest.mark.parametrize("state", ["running", "needs_attention", "queued"])
 async def test_cancel_run_transitions_cancelled_and_frees_wip(
-    tmp_path: Path, factory_store: FactoryStore
+    tmp_path: Path, factory_store: FactoryStore, state: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     engine, store, _, groups, service, factory, worker = await _setup(tmp_path, factory_store)
     job = await store.jobs.create_job(
@@ -420,7 +421,31 @@ async def test_cancel_run_transitions_cancelled_and_frees_wip(
     engine.service.limit = 1
     await engine.schedule()
 
-    cancelled = await engine.cancel_run(run["id"])
+    if state == "running":
+        cancelled = await engine.cancel_run(run["id"])
+    else:
+        context = _request_context(run["group_id"])
+        await engine.report(context, {"state": "needs_attention", "question": "Proceed?"})
+        await engine.run_finished(context, outcome="success")
+        if state == "queued":
+            await engine.reply_run(run["id"], "Yes", attempt=1, request_id="answer")
+        with monkeypatch.context() as patch:
+            patch.setattr(groups, "close_group", AsyncMock(side_effect=OSError))
+            with pytest.raises(OSError):
+                await engine.cancel_run(run["id"])
+        cancelled = await store.jobs.get_run(run["id"])
+        attempt = await store.jobs.attempts.get(cancelled)
+        assert attempt and attempt["next_check"]
+        assert run["id"] in await store.jobs.attempts.due(startup=True)
+        monkeypatch.setattr(
+            "resources.extensions.factory._job_attempts.utc_now_timestamp",
+            lambda: attempt["next_check"],
+        )
+        tasks = []
+        monkeypatch.setattr(service, "spawn", lambda coro: tasks.append(asyncio.create_task(coro)))
+        await engine.recheck()
+        await asyncio.gather(*tasks)
+        assert not await store.jobs.attempts.due(startup=True)
     assert cancelled["state"] == "cancelled"
     assert await store.jobs.working_count() == 0
     assert (run["group_id"], "cancelled") in groups.closed

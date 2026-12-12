@@ -331,9 +331,13 @@ class JobAttempts:
         def write(conn: sqlite3.Connection) -> Json:
             result = {"state": state, "summary": summary, "question": question, "reason": reason}
             updated = _change_run(conn, run, finishing=False, acknowledged=False, **result)
+            if closing and not _get(conn, run):
+                # Older Jobs can have a bound Session without an input receipt.
+                _insert(conn, run, "", origin=run["origin"])
             conn.execute(
-                "UPDATE factory_job_attempts SET phase=?, next_check=?, result_json=?, "
-                "settled_at=? WHERE job_run_id=? AND attempt=? AND settled_at IS NULL",
+                "UPDATE factory_job_attempts SET phase=?, next_check=?, "
+                "result_json=COALESCE(result_json, ?), settled_at=COALESCE(settled_at, ?) "
+                "WHERE job_run_id=? AND attempt=? AND (settled_at IS NULL OR ?)",
                 (
                     "closing" if closing else "settled",
                     _deadline() if closing else None,
@@ -341,6 +345,7 @@ class JobAttempts:
                     utc_now_timestamp(),
                     run["id"],
                     run["attempt"],
+                    closing,
                 ),
             )
             _return(conn, updated)
