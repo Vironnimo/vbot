@@ -10,6 +10,7 @@ from PIL import Image
 
 from core.attachments.images import ImageConverter, PixelExactImageData
 from core.chat._request_history import _restore_in_run_tool_result_content
+from core.chat._request_images import RequestImageBudget
 from core.chat.block_resolver import ContentBlockResolver
 from core.chat.content_blocks import ContentBlock, MediaBlock
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
@@ -43,8 +44,18 @@ async def test_exact_tool_pixels_survive_storage_and_replay_alongside_ordinary_i
 
     def capture(context: ToolContext, _args: JsonObject) -> JsonObject:
         image = {"filename": "view.png", "media_type": "image/png", "base64": encoded}
-        context.result_media.extend([{**image, "preserve_pixels": True}, image])
-        return tool_success({"content": "captured"})
+        context.result_media.extend(
+            [
+                {
+                    **image,
+                    "preserve_pixels": True,
+                    "screenshot_target": "a" * 64,
+                    "screenshot_id": "shot_1",
+                },
+                image,
+            ]
+        )
+        return tool_success({"content": 'captured screenshot_id="shot_1"'})
 
     adapter = FakeAdapter(
         [
@@ -84,6 +95,9 @@ async def test_exact_tool_pixels_survive_storage_and_replay_alongside_ordinary_i
             ordinary, exact, copy = parts
             assert all("preserve_pixels" not in block for block in parts)
             _assert_exact_pixels(exact["base64"])
+            assert exact["base64"].screenshot_target == "a" * 64
+            assert exact["base64"].screenshot_id == "shot_1"
+            assert "screenshot_target" not in exact
             assert ordinary == copy
             with Image.open(io.BytesIO(base64.b64decode(ordinary["base64"]))) as resized:
                 assert resized.size == (2048, 32)
@@ -98,16 +112,44 @@ async def test_live_only_exact_image_survives_fallback_without_lossy_conversion(
         "media_type": "image/png",
         "base64": base64.b64encode(raw).decode("ascii"),
         "preserve_pixels": True,
+        "screenshot_target": "b" * 64,
+        "screenshot_id": "shot_1",
     }
     parts = await ContentBlockResolver.resolve_tool_image(
         media, frozenset({"image"}), frozenset({"image/png"}), ImageConverter()
     )
     _assert_exact_pixels(parts[0]["base64"])
-    tool: JsonObject = {"id": "msg_x", "role": "tool", "tool_call_id": "a", "content": "{}"}
-    live = [{**tool, TOOL_RESULT_CONTENT_BLOCKS_FIELD: [dict(part) for part in parts]}]
+    repeated = await ContentBlockResolver.resolve_tool_image(
+        {**media, "screenshot_id": "shot_2"},
+        frozenset({"image"}),
+        frozenset({"image/png"}),
+        ImageConverter(),
+    )
+    tools = [
+        {"id": f"msg_{i}", "role": "tool", "tool_call_id": str(i), "content": f"shot_{i}"}
+        for i in (1, 2)
+    ]
+    live = RequestImageBudget().project(
+        [
+            {**tool, TOOL_RESULT_CONTENT_BLOCKS_FIELD: blocks}
+            for tool, blocks in zip(tools, [parts, repeated], strict=True)
+        ]
+    )
+    assert live[-1][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["type"] == "text"
+    text_only = await _restore_in_run_tool_result_content(
+        [dict(tool) for tool in tools],
+        live,
+        input_modalities=frozenset({"text"}),
+        wire_media_types=frozenset(),
+    )
+    assert all(
+        block["type"] == "text"
+        for message in text_only
+        for block in message[TOOL_RESULT_CONTENT_BLOCKS_FIELD]
+    )
     for mime in ("image/webp", "image/jpeg"):
         live = await _restore_in_run_tool_result_content(
-            [dict(tool)],
+            [dict(tool) for tool in tools],
             live,
             input_modalities=frozenset({"image"}),
             wire_media_types=frozenset({mime}),
@@ -115,5 +157,10 @@ async def test_live_only_exact_image_survives_fallback_without_lossy_conversion(
         blocks = live[0][TOOL_RESULT_CONTENT_BLOCKS_FIELD]
         if mime == "image/webp":
             _assert_exact_pixels(blocks[0]["base64"])
+            assert live[-1][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["type"] == "text"
         else:
-            assert all(block["type"] == "text" for block in blocks)
+            assert all(
+                block["type"] == "text"
+                for message in live
+                for block in message[TOOL_RESULT_CONTENT_BLOCKS_FIELD]
+            )

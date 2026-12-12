@@ -6,7 +6,7 @@ from copy import deepcopy
 
 import pytest
 
-from core.attachments.images import image_payload_digest
+from core.attachments.images import OriginalImageData, PixelExactImageData, image_payload_digest
 from core.chat.wire_shaping import RequestImageBudget, limit_request_images
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 
@@ -64,7 +64,7 @@ def test_without_a_limit_every_image_stays_and_the_request_prefix_is_stable() ->
     assert _native_image_calls(grown) == [*[f"call-{index}" for index in range(200)], "call-0"]
 
 
-def test_count_limit_retires_the_oldest_down_to_half_then_preserves_the_prefix() -> None:
+def test_count_limit_makes_room_for_another_step_and_protects_user_images() -> None:
     budget = RequestImageBudget()
     original = [_resolved_image_result(i) for i in range(10)]
     original[0] = _as_user_message({**original[0], "id": "reference"})
@@ -73,9 +73,9 @@ def test_count_limit_retires_the_oldest_down_to_half_then_preserves_the_prefix()
 
     bounded = budget.project(expanded, image_limit=10, remember=True)
 
-    # One image over the limit retires down to five, across user and Tool roles.
-    assert _native_image_calls(bounded) == [f"call-{i}" for i in range(6, 11)]
-    assert all(block["type"] != "media" for block in bounded[0]["content"])
+    # One over the limit, one more slot for the next step.
+    assert _native_image_calls(bounded) == [f"call-{i}" for i in range(3, 11)]
+    assert bounded[0] == original[0]
     assert _native_image_calls(original) == [f"call-{i}" for i in range(1, 10)]
     budget.record_delivered(bounded)
     continued = budget.project([*bounded, _resolved_image_result(11)], image_limit=10)
@@ -95,7 +95,7 @@ def test_fresh_images_keep_the_first_blocks_and_every_path(role: str) -> None:
     if role == "user":
         fresh = _as_user_message({**fresh, "id": "user-current"})
 
-    # Delivered images give way, however far below half the limit that leaves.
+    # Delivered images give way before fresh ones.
     bounded = budget.project([*delivered, fresh], image_limit=4)
     assert _native_image_calls(bounded) == ([] if role == "user" else ["call-3"])
     assert bounded[-1] == fresh
@@ -130,17 +130,17 @@ def test_projection_commits_nothing_until_asked() -> None:
     # A projection without remember (e.g. for Compaction) does not commit retirement.
     budget.record_delivered(original)
     projected = budget.project([*original, _resolved_image_result(4)], image_limit=4)
-    assert _native_image_calls(projected) == ["call-3", "call-4"]
+    assert _native_image_calls(projected) == ["call-2", "call-3", "call-4"]
     assert budget.project(original) == original
     assert budget.take_unsaved_pin() is None
 
 
 @pytest.mark.parametrize(
     ("max_bytes", "kept"),
-    [(40, ["call-7", "call-8"]), (None, ["call-5", "call-6", "call-7", "call-8"])],
+    [(40, ["call-6", "call-7", "call-8"]), (None, [f"call-{i}" for i in range(2, 9)])],
     ids=["known-limit", "unknown-limit"],
 )
-def test_body_rejection_retires_image_data_down_to_half(
+def test_body_rejection_uses_known_excess_or_small_batches(
     max_bytes: int | None, kept: list[str]
 ) -> None:
     budget = RequestImageBudget()
@@ -174,6 +174,85 @@ def test_oversized_replacement_omits_only_the_affected_image() -> None:
     )
     assert _native_image_calls(smaller) == ["call-0", "call-2"]
     assert budget.project(messages) == smaller
+
+
+def test_screenshot_reference_requires_identical_visible_pixels_and_target() -> None:
+    def frame(index: int, data: str = "AAAA", target: str = "a") -> dict:
+        shot = f"shot_{index}"
+        encoded = PixelExactImageData(data, screenshot_id=shot, screenshot_target=target * 64)
+        return {
+            **_resolved_image_result(index, encoded),
+            "name": "computer",
+            "content": f'current screenshot_id="{shot}"',
+        }
+
+    budget = RequestImageBudget()
+    source = [frame(0), frame(1), frame(2, "AAAB"), frame(3, "AAAB", "b")]
+    visible = budget.project(source)
+    assert _native_image_calls(visible) == ["call-0", "call-2", "call-3"]
+    assert visible[1]["content"] == source[1]["content"]
+    assert "shot_0" in visible[1][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["text"]
+    restored_frame = budget.project(visible[1:])
+    assert restored_frame == source[1:]
+    assert (
+        restored_frame[0][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["base64"].screenshot_id == "shot_1"
+    )
+    assert budget.project(deepcopy(visible)) == visible
+
+    budget.record_delivered(visible)
+    smaller = budget.project(visible, image_limit=2, remember=True)
+    assert _native_image_calls(smaller) == ["call-2", "call-3"]
+    assert "shot_0" not in smaller[1][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["text"]
+    restored = RequestImageBudget()
+    restored.restore(budget.take_unsaved_pin(), budget.take_unsaved_delivery_pin())
+    assert restored.project(source) == smaller
+    assert _native_image_calls(restored.project([*source, frame(4)]))[-1] == "call-4"
+
+
+def test_repeated_read_requires_same_original_and_preserves_simultaneous_comparisons() -> None:
+    def read(index: int, digest: bytes = b"a", path: str = "a.png") -> list[dict]:
+        call = {"id": f"call-{index}", "name": "read", "arguments": {"path": path}}
+        return [
+            {"role": "assistant", "tool_calls": [call]},
+            _resolved_image_result(index, OriginalImageData("AAAA", digest)),
+        ]
+
+    comparison = read(3)
+    comparison[0]["tool_calls"].extend(read(4)[0]["tool_calls"])
+    comparison.append(read(4)[1])
+    proxied = read(5)
+    call = proxied[0]["tool_calls"][0]
+    proxied[0]["tool_calls"] = [{"id": call["id"], "name": "call_tool", "arguments": call}]
+    source = [*read(0, b"other"), *read(1), *read(2, path="b.png"), *comparison, *proxied]
+    assert _native_image_calls(limit_request_images(source)) == [f"call-{i}" for i in range(5)]
+
+    # The first member becomes a lone repeat when its comparison partner is
+    # rejected. The retried request and a reloaded Session must already agree.
+    comparison[-1][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["base64"] = "BBBB"
+    subset = [*read(1), *comparison]
+    budget = RequestImageBudget()
+    retry = budget.shrink(
+        subset, max_bytes=None, image_digest=image_payload_digest("image/png", "BBBB")
+    )
+    budget.record_delivered(retry)
+    restored = RequestImageBudget()
+    restored.restore(budget.take_unsaved_pin(), budget.take_unsaved_delivery_pin())
+    assert restored.project(subset) == retry
+
+
+def test_hard_pressure_retires_screens_before_files_and_never_reserves_a_huge_image() -> None:
+    user = _as_user_message({**_resolved_image_result(0), "id": "user"})
+    file = _resolved_image_result(1, "A" * 800)
+    screen = {**_resolved_image_result(2, "B" * 100), "name": "computer"}
+    budget = RequestImageBudget()
+    budget.record_delivered([user, file, screen])
+    source = [user, file, screen, _resolved_image_result(3, "C" * 100)]
+    for smaller in (
+        budget.project(source, image_limit=3),
+        budget.shrink(source, max_bytes=1100, size_bytes=1150),
+    ):
+        assert _native_image_calls(smaller) == ["call-1", "call-3"]
+        assert smaller[0] == user
 
 
 def test_measured_overflow_keeps_a_fresh_prefix_and_only_suggests_available_reads() -> None:

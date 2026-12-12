@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from core.chat._request_history import _prepare_request_context
+from core.chat._request_images import expand_repeated_images
 from core.chat._run_state import RequestState, refresh_run_permissions
 from core.chat._step_outcomes import (
     _prepare_assistant_context,
@@ -143,10 +144,10 @@ class ModelStepBoundary:
             masker = self._dependencies.secret_masker_for(
                 session.address, passed_only=context.subagent_session
             )
-            hook_messages = messages
+            hook_messages = await _CHAT_TRANSFORM_WORKERS.run(expand_repeated_images, messages)
             if masker:
                 hook_messages = await _CHAT_TRANSFORM_WORKERS.run(
-                    mask_request_messages, messages, masker
+                    mask_request_messages, hook_messages, masker
                 )
             system_contents = [
                 message["content"]

@@ -4,6 +4,8 @@ Why each sentence of the context-command note (`core/chat/_context_commands.py`)
 
 | Text | Reason |
 |---|---|
+| `Same pixels as screenshot_id="shot_..."` (`core/chat/_request_images.py`) | The new Computer Use state and coordinate reference are current. Point to the visible matching pixels so a missing second copy does not prompt another capture. |
+| `Same image as the last visible read of this file.` | A repeated read succeeded and its contents still match. Without the link to the visible copy, a Model can mistake the path-only result for a failed read. |
 | `This image was shown to you earlier and is now omitted.` (`core/chat/_request_images.py`) | Marks a delivered image retired by a limit or by soft compaction. It says the Agent has seen it, so the Agent relies on its earlier findings instead of assuming it never saw the image; no reason is given because the Agent cannot act on it. |
 | `Use read on the path below to view it again.` | The Agent can recover the pixels when it needs them again; offered only when the `read` Tool and a server path are available. |
 | `This image was omitted to fit the request.` (`core/chat/_request_images.py`) | A Tool may have succeeded even though its pixels never reached the Model. Distinguish a deferred image from one seen earlier. |

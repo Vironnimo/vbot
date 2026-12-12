@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from core.attachments.images import image_payload_digest
+from core.attachments.images import OriginalImageData, PixelExactImageData, image_payload_digest
 from core.chat.messages import JsonObject
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
+from core.tools.on_demand import CALL_TOOL_NAME
+from core.utils.ids import is_safe_id
 
 # Compaction starts a new epoch without it.
 PINNED_IMAGE_RETIREMENT_SLOT = "pinned_image_retirement"
@@ -43,6 +46,60 @@ class _Omission(StrEnum):
         return f"[{_OMITTED_NOTE}{_READ_SEPARATELY if can_read_file else ''}]"
 
 
+class _Repeat(dict[str, object]):
+    """A wire text block. Recheck its source when projecting a changed live view."""
+
+    original: JsonObject
+
+    def __init__(
+        self,
+        block: JsonObject,
+        source: _ImageKey,
+        source_data: str,
+        source_id: str | None,
+        screenshot_id: str | None,
+    ):
+        note = (
+            f'[Same pixels as screenshot_id="{source_id}".]'
+            if source_id
+            else "[Same image as the last visible read of this file.]"
+        )
+        super().__init__(type="text", text=note)
+        # A long sequence of unchanged screenshots must retain just one payload.
+        original = block.original if isinstance(block, _Repeat) else block
+        self.original = {**original, "base64": source_data}
+        self.screenshot_id = screenshot_id
+        self.source = source
+
+
+def original_image_block(block: JsonObject) -> JsonObject:
+    """Reapply route capabilities to a live-only image before matching it again."""
+    if not isinstance(block, _Repeat):
+        return block
+    data = block.original["base64"]
+    if not isinstance(data, PixelExactImageData):
+        return block.original
+    tagged = PixelExactImageData(
+        data,
+        data.max_output_bytes,
+        data.original_digest,
+        data.screenshot_target,
+        block.screenshot_id,
+    )
+    return {**block.original, "base64": tagged}
+
+
+def expand_repeated_images(messages: list[JsonObject]) -> list[JsonObject]:
+    """Expose every active image to context hooks, including copies they can redact."""
+    field = TOOL_RESULT_CONTENT_BLOCKS_FIELD
+    result = list(messages)
+    for index, message in enumerate(messages):
+        blocks = message.get(field)
+        if isinstance(blocks, list) and any(isinstance(block, _Repeat) for block in blocks):
+            result[index] = {**message, field: list(map(original_image_block, blocks))}
+    return result
+
+
 @dataclass(frozen=True)
 class _RequestImage:
     message_index: int
@@ -50,6 +107,54 @@ class _RequestImage:
     block_index: int
     key: _ImageKey | None
     size: int
+    batch: int
+    screenshot: bool
+    screenshot_id: str | None
+    origin: str | None
+    original_digest: bytes | None
+
+
+@dataclass
+class _VisibleImage:
+    """One transmitted image and the exact matches now referring to it."""
+
+    slots: list[_RequestImage]
+
+    @property
+    def latest(self) -> _RequestImage:
+        return self.slots[-1]
+
+    @property
+    def keys(self) -> list[_ImageKey]:
+        return [slot.key for slot in self.slots if slot.key is not None]
+
+    def delivered(self, evidence: set[_ImageKey]) -> bool:
+        return all(slot.key in evidence for slot in self.slots)
+
+
+def _tool_origin(call: JsonObject, message: JsonObject) -> tuple[str | None, bool]:
+    """Use the nearest assistant batch, since a Provider can reuse call ids."""
+    name = call.get("name", message.get("name"))
+    args = call.get("arguments")
+    if name == CALL_TOOL_NAME and isinstance(args, dict):
+        name, args = args.get("name"), args.get("arguments")
+    if not isinstance(args, dict):
+        args = {}
+    if name == "read":
+        path = args.get("path")
+        return (path if isinstance(path, str) and path else None), False
+    # Full frames carry a target. Without one, treat an ambiguous batch that
+    # includes a zoom as intentional images. Older screenshots have no target.
+    actions = args.get("actions")
+    if (
+        name == "computer_batch"
+        and isinstance(actions, list)
+        and any(isinstance(action, dict) and action.get("action") == "zoom" for action in actions)
+    ):
+        return None, False
+    return None, name in ("computer", "computer_batch", "computer_apps") and args.get(
+        "action"
+    ) != "zoom"
 
 
 def _request_images(
@@ -57,38 +162,104 @@ def _request_images(
 ) -> list[_RequestImage]:
     images: list[_RequestImage] = []
     active: dict[tuple[str, str], str] = {}
+    calls: dict[str, JsonObject] = {}
+    assistant = -1
     for message_index, message in enumerate(messages):
         role = message.get("role")
+        if role == "assistant":
+            assistant = message_index
+            calls = {
+                call["id"]: call
+                for call in message.get("tool_calls") or ()
+                if isinstance(call, dict) and isinstance(call.get("id"), str)
+            }
         if role not in {"user", "tool"}:
             continue
         field = TOOL_RESULT_CONTENT_BLOCKS_FIELD if role == "tool" else "content"
         content = message.get(field)
         if not isinstance(content, list):
             continue
-        for block_index, block in enumerate(content):
-            if (
-                isinstance(block, dict)
-                and block.get("type") == "media"
-                and str(block.get("media_type", "")).startswith("image/")
-                and isinstance(block.get("base64"), str)
+        call_id = message.get("tool_call_id")
+        call = calls.get(call_id) if role == "tool" and isinstance(call_id, str) else None
+        batch = assistant if call is not None else message_index
+        path, computer = _tool_origin(call or {}, message) if role == "tool" else (None, False)
+        for block_index, slot in enumerate(content):
+            block = slot.original if isinstance(slot, _Repeat) else slot
+            if not isinstance(block, dict) or block.get("type") != "media":
+                continue
+            data = block.get("base64")
+            if not isinstance(data, str) or not str(block.get("media_type", "")).startswith(
+                "image/"
             ):
-                identity = message.get("id") or message.get("tool_call_id")
-                key: _ImageKey | None = None
-                if isinstance(identity, str) and identity:
-                    # Both inputs are immutable strings. Keep their references only
-                    # for this request, including when a hook replaces the pixels.
-                    payload = (block["media_type"], block["base64"])
-                    digest = digests.get(payload)
-                    if digest is None:
-                        digest = digests[payload] = image_payload_digest(*payload)
-                    active[payload] = digest
-                    key = (str(role), identity, block_index, digest)
-                images.append(
-                    _RequestImage(message_index, field, block_index, key, len(block["base64"]))
+                continue
+            identity = message.get("id") or call_id
+            key: _ImageKey | None = None
+            if isinstance(identity, str) and identity:
+                payload = (block["media_type"], data)
+                digest = digests.get(payload)
+                if digest is None:
+                    digest = digests[payload] = image_payload_digest(*payload)
+                active[payload] = digest
+                key = (str(role), identity, block_index, digest)
+            exact = data if role == "tool" and isinstance(data, PixelExactImageData) else None
+            target = exact.screenshot_target if exact else None
+            shot_id = (
+                slot.screenshot_id
+                if isinstance(slot, _Repeat)
+                else exact.screenshot_id
+                if exact
+                else None
+            )
+            if (
+                not target
+                or not shot_id
+                or not is_safe_id(shot_id)
+                or shot_id not in str(message.get("content"))
+            ):
+                target = shot_id = None
+            images.append(
+                _RequestImage(
+                    message_index,
+                    field,
+                    block_index,
+                    key,
+                    len(data),
+                    batch,
+                    computer or bool(target),
+                    shot_id,
+                    target or path,
+                    data.original_digest if isinstance(data, OriginalImageData) else None,
                 )
+            )
     digests.clear()
     digests.update(active)
     return images
+
+
+def _visible_images(images: list[_RequestImage]) -> list[_VisibleImage]:
+    """Match only unchanged reads and identified screenshots outside comparisons."""
+    batches = Counter(image.batch for image in images)
+    visible: list[_VisibleImage] = []
+    prior: dict[tuple[bool, str], _VisibleImage] = {}
+    for image in images:
+        if image.origin and image.key is not None:
+            origin = (image.screenshot, image.origin)
+            earlier = prior.get(origin)
+            if (
+                earlier is not None
+                and batches[image.batch] == 1
+                and earlier.latest.key is not None
+                and earlier.latest.key[3] == image.key[3]
+                and (image.screenshot_id or image.original_digest is not None)
+                and earlier.latest.original_digest == image.original_digest
+            ):
+                earlier.slots.append(image)
+                continue
+            prior[origin] = item = _VisibleImage([image])
+        else:
+            item = _VisibleImage([image])
+        visible.append(item)
+    return visible
 
 
 def _retirement_addresses(pin: JsonObject | None) -> set[_ImageAddress]:
@@ -139,12 +310,10 @@ def retain_delivery_pin(pin: JsonObject | None, messages: list[JsonObject]) -> J
 class RequestImageBudget:
     """Which images a Session's requests still carry, shared by rebuilds and fallback.
 
-    Every image stays in every request until a Provider limit forces room: a
-    documented image count (``image_limit``) or a rejected body size. Then the
-    oldest delivered images are retired until the request holds at most half
-    that limit, so retirements stay rare and the request prefix before the
-    oldest retired image stays cached. When even the new images do not fit,
-    omit them from the end, without acknowledging them as delivered.
+    Keep every distinct image until a real limit or soft compaction. References
+    to unchanged images remain valid only while the matching pixels are present.
+    Under pressure retire delivered copies, screenshots, other Tool images and
+    user images in that order. Defer fresh images only if necessary.
 
     The retired addresses and payload hashes persist in the Session's prompt epoch
     (``PINNED_IMAGE_RETIREMENT_SLOT``), so later Runs render the same notes,
@@ -223,13 +392,19 @@ class RequestImageBudget:
         self._unsaved_delivery = False
         return {"images": [list(key) for key in sorted(self._delivered)]}
 
-    def delivered_images(self, messages: list[JsonObject]) -> list[tuple[_ImageKey, int]]:
-        """Delivered images of *messages* in request order, with their message index."""
-        return [
-            (image.key, image.message_index)
-            for image in _request_images(messages, self._digests)
-            if image.key is not None and image.key in self._delivered
-        ]
+    def delivered_images(self, messages: list[JsonObject]) -> list[_VisibleImage]:
+        """Visible images and their exact matches, newest occurrence last."""
+        visible = _visible_images(
+            [
+                slot
+                for slot in _request_images(messages, self._digests)
+                if slot.key not in self._omissions
+            ]
+        )
+        return sorted(
+            (item for item in visible if item.delivered(self._delivered)),
+            key=lambda item: item.latest.message_index,
+        )
 
     def is_retired(self, key: _ImageKey) -> bool:
         return self._omissions.get(key) is _Omission.DELIVERED
@@ -244,13 +419,18 @@ class RequestImageBudget:
         return changed
 
     def can_retire(self, messages: list[JsonObject]) -> bool:
-        return bool(self._delivered) and any(
-            image.key in self._delivered and image.key not in self._omissions
-            for image in _request_images(messages, self._digests)
-        )
+        return bool(self._delivered) and bool(self.delivered_images(messages))
 
     def record_delivered(self, messages: list[JsonObject]) -> None:
-        delivered = {image.key for image in _request_images(messages, self._digests) if image.key}
+        delivered: set[_ImageKey] = set()
+        for image in _request_images(messages, self._digests):
+            block = messages[image.message_index][image.field][image.block_index]
+            # An accepted reference acknowledges the same pixels at both slots
+            # only if the matching source was actually in the sent prefix.
+            if isinstance(block, _Repeat) and block.source not in delivered:
+                continue
+            if image.key is not None:
+                delivered.add(image.key)
         if not delivered and not self._delivered:
             return
         retained = retain_delivery_pin({"images": [list(key) for key in self._delivered]}, messages)
@@ -284,9 +464,7 @@ class RequestImageBudget:
     ) -> list[JsonObject]:
         """Retire delivered images first, then omit a fresh suffix on further rejection.
 
-        Retires the oldest delivered images until the image data takes at most
-        half of *max_bytes*, or half of its current size when the limit is
-        unknown. Recheck the actual body after each reduction.
+        Recheck the actual body after each reduction.
         """
         return self._project(
             messages,
@@ -309,92 +487,146 @@ class RequestImageBudget:
         size_bytes: int | None = None,
         image_digest: str | None = None,
     ) -> list[JsonObject]:
-        if image_limit is None and not shrink and not self._omissions:
-            return list(messages)
         images = _request_images(messages, self._digests)
         active = [image for image in images if image.key not in self._omissions]
+        visible = _visible_images(active)
         selected: dict[_RequestImage, _Omission] = {}
-        if shrink or (image_limit is not None and len(active) > image_limit):
-            delivered = [image for image in active if image.key in self._delivered]
-            fresh = [image for image in active if image.key not in self._delivered]
-            if image_digest is not None:
-                # One replacement exceeded a per-image ceiling, not the body limit.
-                for image in active:
-                    if image.key is not None and image.key[3] == image_digest:
-                        selected[image] = (
-                            _Omission.DELIVERED
-                            if image.key in self._delivered
-                            else _Omission.TOO_LARGE
-                        )
-            elif image_limit is not None and len(active) > image_limit:
-                remaining = max(image_limit // 2, len(fresh))
-                selected.update(
-                    dict.fromkeys(delivered[: len(active) - remaining], _Omission.DELIVERED)
-                )
-                selected.update(dict.fromkeys(fresh[image_limit:], _Omission.DEFERRED))
-            elif shrink:
-                selected = _body_omissions(delivered, fresh, max_bytes, size_bytes)
+        if shrink or (image_limit is not None and len(visible) > image_limit):
+            selected = _pressure_omissions(
+                visible, self._delivered, image_limit, max_bytes, size_bytes, image_digest
+            )
+            # A single-image rejection can leave just one member of a comparison.
+            # Match against the same surviving slots a replay of these pins sees.
+            visible = _visible_images([image for image in active if image not in selected])
             if remember:
-                # A hook can supply blocks without a stable message identity.
-                # Omit those occurrences for this request only.
                 for image, selected_reason in selected.items():
                     if image.key is not None:
                         self._omissions[image.key] = selected_reason
                         self._unsaved = True
 
+        repeats = {slot: item.slots[0] for item in visible for slot in item.slots[1:]}
         result = list(messages)
         for image in images:
             reason = selected.get(image)
             if reason is None and image.key is not None:
                 reason = self._omissions.get(image.key)
-            if reason is None:
-                continue
             index, field_name = image.message_index, image.field
-            if result[index] is messages[index]:
-                result[index] = {**messages[index], field_name: list(messages[index][field_name])}
             blocks = result[index][field_name]
-            # Resolved attachments are followed by their path note. Hook media
-            # need not be file-backed, and SSH cannot access server files.
-            following = image.block_index + 1
-            can_read = (
-                self.can_read_files
-                and following < len(blocks)
-                and isinstance(blocks[following], dict)
-                and "Path: " in str(blocks[following].get("text", ""))
-            )
-            blocks[image.block_index] = {"type": "text", "text": reason.note(can_read)}
+            block = blocks[image.block_index]
+            replacement: JsonObject
+            source = repeats.get(image)
+            if reason is not None:
+                # A hook's image need not be file-backed. SSH cannot access server files.
+                following = image.block_index + 1
+                can_read = (
+                    self.can_read_files
+                    and following < len(blocks)
+                    and isinstance(blocks[following], dict)
+                    and "Path: " in str(blocks[following].get("text", ""))
+                )
+                replacement = {"type": "text", "text": reason.note(can_read)}
+            elif source is not None and source.key is not None:
+                if isinstance(block, _Repeat) and block.source == source.key:
+                    continue
+                source_block = result[source.message_index][source.field][source.block_index]
+                replacement = _Repeat(
+                    block,
+                    source.key,
+                    source_block["base64"],
+                    source.screenshot_id,
+                    image.screenshot_id,
+                )
+            else:
+                replacement = original_image_block(block)
+            if replacement is not block:
+                if result[index] is messages[index]:
+                    result[index] = {**messages[index], field_name: list(blocks)}
+                result[index][field_name][image.block_index] = replacement
         return result
 
 
-def _body_omissions(
-    delivered: list[_RequestImage],
-    fresh: list[_RequestImage],
+def _pressure_omissions(
+    visible: list[_VisibleImage],
+    evidence: set[_ImageKey],
+    image_limit: int | None,
     max_bytes: int | None,
     size_bytes: int | None,
+    image_digest: str | None,
 ) -> dict[_RequestImage, _Omission]:
-    """Recheck the exact body after making room, before withholding any new images."""
-    if delivered:
-        remaining = sum(image.size for image in delivered) + sum(image.size for image in fresh)
-        target = (max_bytes if max_bytes is not None else remaining) // 2
-        retired = {}
-        for image in delivered:
-            retired[image] = _Omission.DELIVERED
-            remaining -= image.size
-            if remaining <= target:
-                break
-        return retired
-    if len(fresh) <= 1:
-        return dict.fromkeys(fresh, _Omission.TOO_LARGE)
-    # Avoid rebuilding a huge known overflow once per image. The actual wire
-    # may pack images more tightly. For an unknown 413 remove just the last one.
-    excess = size_bytes - max_bytes if size_bytes and max_bytes else 0
-    start = len(fresh)
-    while start > 1:
-        start -= 1
-        excess -= fresh[start].size
-        if excess <= 0:
+    """Free the measured excess plus room for a similar step, capped at 1/8."""
+    omitted: dict[_RequestImage, _Omission] = {}
+
+    def omit(item: _VisibleImage, unseen: _Omission) -> None:
+        for slot in item.slots:
+            omitted[slot] = _Omission.DELIVERED if slot.key in evidence else unseen
+
+    if image_digest is not None:
+        for item in visible:
+            if item.latest.key is not None and item.latest.key[3] == image_digest:
+                omit(item, _Omission.TOO_LARGE)
+        return omitted
+
+    counting = image_limit is not None and len(visible) > image_limit
+
+    def cost(item: _VisibleImage) -> int:
+        return 1 if counting else item.latest.size
+
+    # Repeated pixels with a fresh observation are still needed in this request.
+    delivered = [item for item in visible if item.delivered(evidence)]
+    fresh = [item for item in visible if not item.delivered(evidence)]
+    total = sum(map(cost, visible))
+    limit = image_limit if counting else max_bytes
+    if limit is None:
+        # A gateway 413 supplies no ceiling. Make progress in bounded batches.
+        excess = max(1, (total + 4) // 5) if delivered else 1
+        reserve = 0
+    else:
+        measured = total if counting or size_bytes is None else size_bytes
+        excess = max(1, measured - limit)
+        incoming = sum(map(cost, fresh)) or total // max(1, len(visible))
+        reserve = min(incoming, max(int(limit >= 4), limit // 8))
+
+    # When the same pixels occur in multiple Results preserve the newest copy.
+    newest: dict[tuple[bytes, str], _VisibleImage] = {}
+    for item in sorted(visible, key=lambda group: group.latest.message_index):
+        slot = item.latest
+        if slot.original_digest is not None and slot.key is not None:
+            newest[slot.original_digest, slot.key[3]] = item
+
+    def priority(item: _VisibleImage) -> tuple[int, int]:
+        slot = item.latest
+        assert slot.key is not None
+        duplicate = (
+            slot.original_digest is not None
+            and newest[slot.original_digest, slot.key[3]] is not item
+        )
+        tier = 0 if duplicate else 1 if slot.screenshot else 2 if slot.key[0] == "tool" else 3
+        return tier, slot.message_index
+
+    last_tier = -1
+    for item in sorted(delivered, key=priority):
+        tier = priority(item)[0]
+        if excess <= 0 and (
+            tier != last_tier
+            or tier == 3
+            or reserve + excess <= 0
+            or cost(item) > max(limit // 4 if limit else 0, reserve + excess)
+        ):
             break
-    return dict.fromkeys(fresh[start:], _Omission.DEFERRED)
+        omit(item, _Omission.DELIVERED)
+        excess -= cost(item)
+        last_tier = tier
+    # Always remeasure the body before withholding any fresh payload.
+    if excess > 0 and (counting or not delivered):
+        if not counting and len(fresh) == 1:
+            omit(fresh[0], _Omission.TOO_LARGE)
+        else:
+            for item in reversed(fresh if counting else fresh[1:]):
+                omit(item, _Omission.DEFERRED)
+                excess -= cost(item)
+                if excess <= 0:
+                    break
+    return omitted
 
 
 def limit_request_images(

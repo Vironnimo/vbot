@@ -21,6 +21,7 @@ from core.chat._message_history import (
     _session_has_any_content_blocks,
     effective_compaction_messages,
 )
+from core.chat._request_images import original_image_block
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.content_blocks import ContentBlock, MediaBlock
 from core.chat.messages import (
@@ -337,7 +338,7 @@ def _restore_live_tool_content(
             continue
         content = [
             block
-            for block in rich
+            for block in map(original_image_block, rich)
             if block.get("type") != "media"
             or input_modalities is None
             or "image" in input_modalities
