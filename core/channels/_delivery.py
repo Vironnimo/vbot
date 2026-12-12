@@ -208,9 +208,12 @@ async def telegram_action(
     if action.action in ("edit", "delete"):
         if action.message_id is None:
             raise ChannelConfigError("Use the message_id returned by telegram.")
-        author = await state.run_async(
-            state.telegram_message_origin, channel_id, bot_id, chat_id, action.message_id
+        route = await state.run_async(
+            state.telegram_message_route, channel_id, bot_id, chat_id, action.message_id
         )
+        # A message ID identifies its chat-wide target. Bind replacement buttons
+        # to its recorded topic even if the editor is in another one.
+        author, thread_id = route if route else (None, None)
         owner = None
         if (
             author is not None

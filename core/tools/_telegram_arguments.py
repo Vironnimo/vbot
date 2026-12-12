@@ -208,7 +208,7 @@ _FIELDS = {
         "poll_explanation",
     },
     "forward": {"topic_id", "from_chat_id", "message_id", "silent"},
-    "edit": {"message_id", "text", "caption", "parse_mode"},
+    "edit": {"message_id", "text", "caption", "parse_mode", "buttons"},
     "delete": {"message_id"},
     "react": {"message_id", "emoji"},
     "pin": {"message_id", "silent"},
@@ -334,8 +334,13 @@ def validate_telegram_arguments(call: JsonObject) -> None:
             )
         if "file_paths" in fields and "checklist" in fields:
             raise ToolContractError("Send the checklist as a separate text message from the files.")
-    if action == "edit" and len(fields & {"text", "caption"}) != 1:
-        raise ToolContractError("Edit either text or caption in one call.")
+    if action == "edit":
+        if {"text", "caption"} <= fields:
+            raise ToolContractError("Edit either text or caption in one call.")
+        if not fields & {"text", "caption", "buttons"}:
+            raise ToolContractError("To edit a message, supply text, caption or buttons.")
+        if "parse_mode" in fields and not fields & {"text", "caption"}:
+            raise ToolContractError("For a buttons-only edit, omit parse_mode.")
     if action in ("send", "edit") and (
         reason := stand_in_message_refusal(call, tool_name="telegram")
     ):

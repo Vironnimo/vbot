@@ -1160,6 +1160,21 @@ class ChannelStateStore:
         thread_id: str | None | EllipsisType = ...,
     ) -> RouteFacts | None:
         """Look up a bot-owned message, optionally checking the exact topic (including None)."""
+        route = self.telegram_message_route(
+            channel_id, bot_id, chat_id, message_id, thread_id=thread_id
+        )
+        return route[0] if route else None
+
+    def telegram_message_route(
+        self,
+        channel_id: str,
+        bot_id: int,
+        chat_id: str,
+        message_id: int,
+        *,
+        thread_id: str | None | EllipsisType = ...,
+    ) -> tuple[RouteFacts, str | None] | None:
+        """Read the sender and actual topic together for message edits."""
         channel_id = _normalize_channel_id(channel_id)
         bot_id = _telegram_id(bot_id, "Telegram bot id", minimum=1)
         message_id = _telegram_id(message_id, "Telegram message id", minimum=1)
@@ -1175,12 +1190,13 @@ class ChannelStateStore:
             ).fetchone()
         if row is None or (thread_id is not ... and row["thread_id"] != topic):
             return None
-        return RouteFacts(
+        origin = RouteFacts(
             agent_id=row["agent_id"],
             session_id=row["session_id"],
             generation_id=row["generation_id"],
             agent_identity=row["agent_identity"],
         )
+        return origin, row["thread_id"]
 
     # -- Telegram polling watermark ---------------------------------------------------
 
