@@ -1,7 +1,7 @@
 """Responses over WebSocket: one request's exchange and the sockets that outlive it.
 
-The ChatGPT Codex backend (``/codex/responses``) and the OpenAI Platform
-(``/v1/responses``, its documented WebSocket mode) speak the same protocol.
+ChatGPT Codex, the OpenAI Platform and OpenCode Go share this transport.
+Go inherits unchanged request options and limits the reconstructed context.
 
 A request that extends the previous request and its response unchanged
 continues it on the same socket with ``previous_response_id`` and only the new
@@ -108,6 +108,7 @@ _FRESH_SOCKET_CODES = frozenset(
 )
 # The latest output limit travels on every response.create, including continuations.
 _PER_RESPONSE_FIELDS = frozenset({"input", "previous_response_id", "max_output_tokens"})
+_GO_FRAME_LIMIT = 32 * 1024 * 1024
 _AUTH_HANDSHAKE_STATUSES = frozenset({401, 403})
 _UPGRADE_REQUIRED_STATUS = 426
 _EMPTY_UNCOMPRESSED_BLOCK = b"\x00\x00\xff\xff"
@@ -204,6 +205,31 @@ def responses_request_digest(
         # Keep their sockets separate when input carries the standing prompt.
         fields += item_digests[0]
     return ResponsesRequestDigest(fields, item_digests)
+
+
+def _string_length(value: Any) -> int:
+    """Cheap lower bound on UTF-8 bytes, including inline image data."""
+    if isinstance(value, str):
+        return str.__len__(value)
+    if isinstance(value, dict):
+        return sum(map(_string_length, value.values()))
+    if isinstance(value, list | tuple):
+        return sum(map(_string_length, value))
+    return 0
+
+
+def opencode_go_request_digest(
+    payload: Mapping[str, Any], string_digests: ResponsesStringDigests
+) -> ResponsesRequestDigest | None:
+    # Go limits the entire context as well as each frame. Skip the handshake,
+    # hashing and frame encoding if even the string values exceed that budget.
+    if _string_length(payload) > _GO_FRAME_LIMIT:
+        return None
+    digest = responses_request_digest(payload, string_digests)
+    # A changed budget travels on the next frame. Dropping it entirely needs
+    # a full frame because Go inherits omitted options.
+    fields = digest.fields + bytes(["max_output_tokens" in payload])
+    return ResponsesRequestDigest(fields, digest.items)
 
 
 def _json_digest(value: Any, string_digests: ResponsesStringDigests | None) -> bytes:
@@ -785,9 +811,11 @@ class _ResponsesWebSocketTransportError(NetworkError):
         events_received: bool,
         handshake_status: int | None = None,
         message_too_big: bool = False,
+        delivery_uncertain: bool = False,
     ) -> None:
         super().__init__(message)
         self.events_received = events_received
+        self.delivery_uncertain = delivery_uncertain
         self.handshake_status = handshake_status
         self.message_too_big = message_too_big
 
@@ -853,6 +881,7 @@ def _render_websocket_message(
     deflate: _PrecompressedDeflate | None,
     size_limit: int | None,
     turn_token: str | None,
+    opencode_go: bool,
 ) -> _ResponsesMessage:
     """Chain ``payload`` to ``continuation``, encode it and deflate it if negotiated.
 
@@ -864,6 +893,14 @@ def _render_websocket_message(
     """
 
     request = _continued_request(payload, digest, continuation)
+    if opencode_go and request is not payload:
+        # Go inherits every unchanged setting, including tools, on this socket.
+        # client_metadata is per turn. The budget can change on each request.
+        request = {
+            key: value
+            for key, value in request.items()
+            if key in _PER_RESPONSE_FIELDS or key == "client_metadata"
+        }
     if turn_token is not None:
         # Routing belongs to this frame, outside the canonical request digest.
         metadata = request.get("client_metadata")
@@ -910,7 +947,11 @@ def _completed_continuation(
     """The continuation a completed exchange establishes, if its output is proven."""
 
     completed_response = state.completed_response
-    if digest.items is None or not isinstance(completed_response, Mapping):
+    if (
+        digest.items is None
+        or not isinstance(completed_response, Mapping)
+        or completed_response.get("status") != "completed"
+    ):
         return None
     response_id = completed_response.get("id")
     response_items = completed_response.get("output")
@@ -958,7 +999,9 @@ class ResponsesWebSocket:
         transports: ResponsesTransports,
         connection: ResponsesConnectionKey,
         turn_state_for: Callable[[str, str], CodexTurnState | None],
+        opencode_go: bool = False,
     ) -> None:
+        self._opencode_go = opencode_go
         self._turn_state_for = turn_state_for
         self._base_url = base_url
         self._endpoint_path = endpoint_path
@@ -1034,13 +1077,10 @@ class ResponsesWebSocket:
     ) -> AsyncGenerator[dict[str, Any]]:
         """Stream ``payload``'s response, continuing the Session's socket where it can.
 
-        ``digest`` is ``payload``'s :func:`responses_request_digest`. Before any
-        Provider event, a lost continuation, an ended connection or
-        a transport failure retries once in full on a fresh socket. A
-        :class:`_ResponsesWebSocketTransportError` without events means the caller
-        may send the same request another way (SSE): the Connection failed
-        repeatedly, answered HTTP 426, or refused the credentials, or the
-        backend refuses a message this large.
+        A lost checkpoint, a connection limit or a transport failure can
+        retry once in full on a fresh socket. A transport error with neither
+        events nor uncertain delivery permits HTTP fallback. On Go, a
+        disconnected socket after dispatch alone cannot prove non-delivery.
         """
 
         url = self._websocket_url()
@@ -1096,7 +1136,7 @@ class ResponsesWebSocket:
                     # The SSE request owns credential recovery.
                     raise
                 unavailable = self._transports.record_websocket_failure(self._connection)
-                if error.events_received or unavailable or fresh:
+                if error.events_received or error.delivery_uncertain or unavailable or fresh:
                     raise
             else:
                 if self._transports.is_current_connection(self._connection, token):
@@ -1142,8 +1182,9 @@ class ResponsesWebSocket:
         capture = None
         message_size: int | None = None
         unsent = False
+        dispatched = False
         events_received = False
-        model_output_received = False
+        restart_allowed = True
         completed = False
         try:
             message = await _REQUEST_BODY_WORKERS.run(
@@ -1152,13 +1193,17 @@ class ResponsesWebSocket:
                 digest,
                 pooled.continuation,
                 pooled.deflate,
-                self._transports.websocket_message_limit(self._connection),
+                _GO_FRAME_LIMIT + 1
+                if self._opencode_go
+                else self._transports.websocket_message_limit(self._connection),
                 turn.value if turn is not None else None,
+                self._opencode_go,
             )
             message_size = len(message.text)
             if message.data is None:
-                # The socket stays intact for the Session's next request.
-                unsent = True
+                # Preserve a previous checkpoint, but a new Go socket has
+                # only 30 seconds to send its first frame.
+                unsent = not self._opencode_go or pooled.continuation is not None
                 raise _ResponsesWebSocketTransportError(
                     f"Responses WebSocket refuses {message_size}-byte requests",
                     events_received=False,
@@ -1184,6 +1229,7 @@ class ResponsesWebSocket:
                 continued=continued,
             )
             sending = time.perf_counter()
+            dispatched = True
             send_result = pooled.websocket.send(message.data, text=True)
             if inspect.isawaitable(send_result):
                 await send_result
@@ -1212,15 +1258,20 @@ class ResponsesWebSocket:
                 if not isinstance(event, Mapping):
                     raise ValueError("Responses WebSocket event must be an object")
                 event_data = dict(event)
+                event_type = event_data.get("type")
+                event_name = event_type if isinstance(event_type, str) else ""
                 code = _responses_error_code(event_data)
                 if (
                     code in _FRESH_SOCKET_CODES
-                    and not model_output_received
+                    and restart_allowed
+                    and (not self._opencode_go or event_name == "error")
                     and (continued or code != "previous_response_not_found")
                 ):
                     raise _FreshSocketRequiredError(code)
-                event_type = event_data.get("type")
-                event_name = event_type if isinstance(event_type, str) else ""
+                if self._opencode_go and event_name.startswith("response."):
+                    # Go reserves connection rejections for an error frame
+                    # before a turn starts. response.failed may carry Usage.
+                    restart_allowed = False
                 usage = responses_error_usage_delta(event_name, event_data, state)
                 if usage is not None:
                     yield usage
@@ -1252,9 +1303,14 @@ class ResponsesWebSocket:
                         output_items[index] = final_item
                 # Even an item without visible text changes decoder state. A new exchange
                 # cannot reuse the state or retract deltas such as opaque Reasoning.
-                model_output_received = model_output_received or bool(deltas) or bool(output_items)
+                if deltas or output_items:
+                    restart_allowed = False
                 if any(delta.get("type") == "finish" for delta in deltas):
-                    pooled.continuation = _completed_continuation(digest, state, output_items)
+                    pooled.continuation = (
+                        _completed_continuation(digest, state, output_items)
+                        if not self._opencode_go or event_name == "response.completed"
+                        else None
+                    )
                     completed = True
                 for delta in deltas:
                     yield delta
@@ -1276,11 +1332,17 @@ class ResponsesWebSocket:
                 and exc.rcvd.code == CloseCode.MESSAGE_TOO_BIG
             ):
                 too_big = True
-                self._transports.record_message_too_big(self._connection, message_size)
+                # Go also closes with 1009 for a full context or shared capacity.
+                # Even a tiny delta can hit it, so it is no per-frame limit.
+                if not self._opencode_go:
+                    self._transports.record_message_too_big(self._connection, message_size)
             transport_error = _ResponsesWebSocketTransportError(
                 f"Responses WebSocket failed: {exc}",
                 events_received=events_received,
                 message_too_big=too_big,
+                # Go may have accepted a generation even before the first
+                # event. Leave uncertain delivery to Chat's recovery budget.
+                delivery_uncertain=self._opencode_go and dispatched and not too_big,
             )
             if capture is not None:
                 capture.record_error(transport_error)

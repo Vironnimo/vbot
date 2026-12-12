@@ -29,7 +29,7 @@ from core.providers._wire_learning import (
     execute_learning_from_rejections,
     stream_learning_from_rejections,
 )
-from core.providers.errors import NetworkError, ProviderError, in_band_error_text
+from core.providers.errors import NetworkError, ProviderError
 from core.providers.http import (
     PreparedRequest,
     RequestPlan,
@@ -177,16 +177,9 @@ class GeminiCompatibleAdapter(OpenAICompatibleAdapter):
                         ):
                             # Gemini can report its HTTP-like error code after
                             # the SSE response has already opened with 200.
-                            # Apply the owning Provider's normal access/retry
-                            # policy just as for an establishment failure.
-                            message = error.get("message")
-                            self._classify_http_status(
-                                code,
-                                detail=in_band_error_text(
-                                    message if isinstance(message, str) else None, error
-                                ),
-                                response_headers=response.headers,
-                            )
+                            # Preserve the same error envelope the owning
+                            # Provider inspects on an HTTP status failure.
+                            self._handle_gemini_error_status(code, data, response.headers)
                     for delta in decoder.normalize(raw):
                         yield delta
                 if not decoder.finished:

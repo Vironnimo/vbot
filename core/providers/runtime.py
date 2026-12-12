@@ -507,6 +507,7 @@ class ProviderRuntime:
         from core.providers.lmstudio import LMStudioAdapter
         from core.providers.ollama import OllamaAdapter
         from core.providers.openai import OpenAIAdapter
+        from core.providers.opencode_go import OpenCodeGoAdapter
         from core.providers.openrouter import OpenRouterAdapter
 
         extra_kwargs: dict[str, Any] = {"http_transport": http_transport}
@@ -522,8 +523,8 @@ class ProviderRuntime:
             )
         if adapter_class is OpenRouterAdapter:
             extra_kwargs["routing"] = self._storage.load_openrouter_routing_settings()
-        if adapter_class is OpenAIAdapter:
-            # A Session's Codex socket and continuation outlive the Run's Adapter.
+        if adapter_class in (OpenAIAdapter, OpenCodeGoAdapter):
+            # A Session's Responses socket and continuation outlive the Run's Adapter.
             extra_kwargs["responses_transports"] = self._responses_transports
             extra_kwargs["responses_connection"] = (provider_id, connection_config.id)
 

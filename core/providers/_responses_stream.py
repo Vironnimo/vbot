@@ -46,6 +46,8 @@ from core.providers.errors import (
     usage_limit_error,
 )
 from core.providers.http import (
+    HttpErrorStatusHandler,
+    classify_http_status,
     iter_stream_lines,
     parse_sse_json_data,
     split_stream_lines,
@@ -69,6 +71,7 @@ class ResponsesStreamState:
     display_timezone: tzinfo = UTC
     usage_extras: Callable[[Any], dict[str, Any]] | None = None
     on_metadata_headers: Callable[[Iterable[tuple[str, object]]], None] | None = None
+    on_error_status: HttpErrorStatusHandler | None = None
     tool_call_ids_by_output_index: dict[int, str] = field(default_factory=dict)
     item_id_to_call_id: dict[str, str] = field(default_factory=dict)
     tool_call_order: list[str] = field(default_factory=list)
@@ -221,6 +224,7 @@ def normalize_responses_stream_event(
     if event_type in RESPONSES_ERROR_EVENTS:
         raise _classify_responses_stream_error(
             event_data,
+            on_error_status=state.on_error_status,
             lenient_unknown=state.lenient_unknown_errors,
             rejected_requests_fatal=state.rejected_requests_fatal,
             display_timezone=state.display_timezone,
@@ -756,6 +760,7 @@ def _responses_error_message(event_data: Mapping[str, Any]) -> str:
 def _classify_responses_stream_error(
     event_data: Mapping[str, Any],
     *,
+    on_error_status: HttpErrorStatusHandler | None = None,
     lenient_unknown: bool = False,
     rejected_requests_fatal: bool = False,
     display_timezone: tzinfo = UTC,
@@ -776,14 +781,24 @@ def _classify_responses_stream_error(
     error_mapping = error if isinstance(error, Mapping) else {}
     facts = _responses_error_facts(payload, error_mapping)
     status = _error_status(payload)
+    detail = in_band_error_text(None, facts)
+    if status is not None and on_error_status is not None:
+        headers = _frame_headers(event_data.get("headers"))
+        headers.update(_frame_headers(error_mapping.get("headers")))
+        on_error_status(status, detail, httpx.Headers(headers, encoding="utf-8"))
+    if status == 413:
+        # A gateway can deliver the request-size rejection after the upgrade.
+        classify_http_status(status, idempotent=False, detail=detail)
     reported_wait = _reported_wait(event_data, error_mapping, status)
     usage_limit = usage_limit_error(
         error_mapping,
-        in_band_error_text(None, facts),
+        detail,
         reported_wait=reported_wait,
         display_timezone=display_timezone,
     )
     if usage_limit is not None:
+        if status is not None:
+            usage_limit.status_code = status
         return usage_limit
     error_type = _first_non_empty_string(
         payload.get("error_type"),
@@ -816,6 +831,8 @@ def _classify_responses_stream_error(
     )
     if classified.retryable and classified.retry_after is None:
         classified.retry_after = reported_wait
+    if status is not None and 400 <= status <= 599:
+        classified.status_code = status
     return classified
 
 
