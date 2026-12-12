@@ -780,7 +780,11 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 plan,
                 lazy_body=True,
                 digest=partial(
-                    responses_request_digest, string_digests=self._responses_string_digests
+                    responses_request_digest,
+                    string_digests=self._responses_string_digests,
+                    message_limit=self._responses_transports.websocket_message_limit(
+                        self._responses_connection
+                    ),
                 ),
             )
         return stream_learning_from_rejections(

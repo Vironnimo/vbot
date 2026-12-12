@@ -144,6 +144,8 @@ class ResponsesRequestDigest:
 
     fields: bytes
     items: tuple[bytes, ...] | None
+    # A full frame can exceed a learned limit while its continuation fits.
+    full_frame_too_big: bool = False
 
 
 class ResponsesStringDigests:
@@ -185,11 +187,14 @@ def _string_digest(value: str) -> bytes:
 
 
 def responses_request_digest(
-    payload: Mapping[str, Any], string_digests: ResponsesStringDigests | None = None
+    payload: Mapping[str, Any],
+    string_digests: ResponsesStringDigests | None = None,
+    *,
+    message_limit: int | None = None,
 ) -> ResponsesRequestDigest:
     """Digest one request in its preparation hop, off the Event Loop.
 
-    Every item is inspected once per request, however often the request is sent.
+    Every item is hashed once per request, however often the request is sent.
     Large immutable strings may reuse their content's digest.
     """
     items = payload.get("input")
@@ -197,14 +202,44 @@ def responses_request_digest(
         {key: value for key, value in payload.items() if key not in _PER_RESPONSE_FIELDS},
         string_digests,
     )
+    too_big = message_limit is not None and (
+        _minimum_json_bytes({"type": "response.create", **payload}) >= message_limit
+    )
     if not isinstance(items, list):
-        return ResponsesRequestDigest(fields, None)
+        return ResponsesRequestDigest(fields, None, too_big)
     item_digests = tuple(_json_digest(item, string_digests) for item in items)
     if item_digests and isinstance(items[0], Mapping) and items[0].get("role") == "developer":
         # Chat and auxiliary requests can have identical tools and options.
         # Keep their sockets separate when input carries the standing prompt.
         fields += item_digests[0]
-    return ResponsesRequestDigest(fields, item_digests)
+    return ResponsesRequestDigest(fields, item_digests, too_big)
+
+
+def _minimum_json_bytes(value: Any) -> int:
+    """Lower bound for compact UTF-8 frames, without copying inline images.
+
+    Count a byte per character and the framing. Unicode and JSON escaping
+    may cost more. The exact check after rendering still owns that boundary.
+    """
+    if isinstance(value, str):
+        return str.__len__(value) + 2
+    if type(value) is dict:
+        return (
+            2
+            + max(0, len(value) - 1)
+            + len(value)
+            + sum(map(_minimum_json_bytes, value))
+            + sum(map(_minimum_json_bytes, value.values()))
+        )
+    if type(value) is list or type(value) is tuple:
+        return 2 + max(0, len(value) - 1) + sum(map(_minimum_json_bytes, value))
+    if value is None or value is True:
+        return 4
+    if value is False:
+        return 5
+    if type(value) is int:
+        return len(str(value))
+    return 0
 
 
 def _string_length(value: Any) -> int:
@@ -862,15 +897,16 @@ def _handshake_status(error: BaseException) -> int | None:
     return status if isinstance(status, int) and not isinstance(status, bool) else None
 
 
-def _responses_error_code(event: Mapping[str, Any]) -> str | None:
-    response = event.get("response")
-    payload = response if isinstance(response, Mapping) else event
-    error = payload.get("error")
+def _socket_rejection_code(event: Mapping[str, Any]) -> str | None:
+    # A wrapped response is a Model failure and can include billable Usage.
+    if event.get("type") != "error" or isinstance(event.get("response"), Mapping):
+        return None
+    error = event.get("error")
     if isinstance(error, Mapping):
         code = error.get("code")
         if isinstance(code, str) and code:
             return code
-    code = payload.get("code")
+    code = event.get("code")
     return code if isinstance(code, str) and code else None
 
 
@@ -1162,7 +1198,12 @@ class ResponsesWebSocket:
         output_items: dict[int | None, dict[str, Any] | None],
     ) -> AsyncGenerator[dict[str, Any]]:
         if not fresh and self._preconnect is not None:
-            await self._finish_preconnect(route, handshake)
+            if digest.full_frame_too_big:
+                # The speculative handshake cannot provide a continuation.
+                self._transports.discard_preconnect(self._preconnect)
+                self._preconnect = None
+            else:
+                await self._finish_preconnect(route, handshake)
             if not self._transports.is_current_connection(self._connection, token):
                 raise _ResponsesWebSocketTransportError(
                     "Responses WebSocket Connection changed during the handshake",
@@ -1173,6 +1214,14 @@ class ResponsesWebSocket:
             if fresh
             else self._transports.take(key, route=route, handshake=handshake, digest=digest)
         )
+        if digest.full_frame_too_big and not (pooled and pooled.saved_items(digest)):
+            if pooled is not None:
+                await self._transports.release(pooled, reusable=True)
+            raise _ResponsesWebSocketTransportError(
+                "Full Responses WebSocket request reaches the Connection's message limit",
+                events_received=False,
+                message_too_big=True,
+            )
         turn = self._turn_state_for(route[0], route[2])
         state.on_metadata_headers = turn.capture if turn is not None else None
         if pooled is None:
@@ -1260,17 +1309,18 @@ class ResponsesWebSocket:
                 event_data = dict(event)
                 event_type = event_data.get("type")
                 event_name = event_type if isinstance(event_type, str) else ""
-                code = _responses_error_code(event_data)
+                code = _socket_rejection_code(event_data)
                 if (
                     code in _FRESH_SOCKET_CODES
                     and restart_allowed
-                    and (not self._opencode_go or event_name == "error")
                     and (continued or code != "previous_response_not_found")
                 ):
                     raise _FreshSocketRequiredError(code)
-                if self._opencode_go and event_name.startswith("response."):
-                    # Go reserves connection rejections for an error frame
-                    # before a turn starts. response.failed may carry Usage.
+                if event_name.startswith("response.") and (
+                    self._opencode_go or event_name != "response.metadata"
+                ):
+                    # The turn has started. A failed response can carry Usage,
+                    # even when its error code also describes socket rejection.
                     restart_allowed = False
                 usage = responses_error_usage_delta(event_name, event_data, state)
                 if usage is not None:
