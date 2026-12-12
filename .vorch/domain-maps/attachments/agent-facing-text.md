@@ -4,6 +4,7 @@ Why each sentence of the Agent-facing text the Attachments domain owns exists: t
 
 | Text | Reason |
 | --- | --- |
+| `[For the current Model, {note}.]` | Identifies the final copy after a wire repair or Messages size adjustment. The adjacent path note describes the earlier preparation and can carry different dimensions. |
 | `a converted copy was prepared as {media_type}` | Identifies the prepared format without claiming the Model has seen the pixels. Request limits can still omit the copy and keep this path note. |
 | `The server could not load the library needed to process this image.` | A missing decoder affects this server. Requesting another copy of the same input would repeat the failure. |
 | `resized from ... to ... pixels to fit the destination limits` | The Model needs the shown copy's dimensions when interpreting image coordinates; reduction can be required by dimensions or encoded size. The surrounding note states that the original file is unchanged. |

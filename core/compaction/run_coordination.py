@@ -465,7 +465,10 @@ class CompactionRunCoordinator:
             if context_window is None and not provider_overflow:
                 if forced:
                     run.emit(COMPACTION_ABORTED_EVENT, {"reason": "context_window_unavailable"})
-                return current_state
+                    return current_state
+                return await self._soft_compact(
+                    context, target, current_state, continuation_request_messages, allow_soft
+                )
             input_limit = target.adapter.input_token_limit(target.model_id)
             capacity = (
                 context_capacity(context_window, input_limit) if context_window else input_limit

@@ -308,6 +308,22 @@ async def test_call_service_reports_changed_states_as_lines(
         ({"service": "Light.Turn_On"}, "/api/services/light/turn_on", {}),
         ({"domain": "light.turn_on"}, "/api/services/light/turn_on", {}),
         ({"domain": "light", "service": "light.turn_on"}, "/api/services/light/turn_on", {}),
+        # An empty target adds nothing to independently targeted calls.
+        (
+            {"action": "light.turn_on", "target": {}, "entity_id": "light.kitchen"},
+            "/api/services/light/turn_on",
+            {"entity_id": "light.kitchen"},
+        ),
+        (
+            {"action": "light.turn_on", "target": "", "data": {"entity_id": "light.kitchen"}},
+            "/api/services/light/turn_on",
+            {"entity_id": "light.kitchen"},
+        ),
+        (
+            {"action": "light.turn_on", "target": [], "data": {"area_id": "kitchen"}},
+            "/api/services/light/turn_on",
+            {"area_id": "kitchen"},
+        ),
         # Empty optional data requests the same service without extra fields.
         (
             {"domain": "light", "service": "turn_on", "data": []},
@@ -423,7 +439,9 @@ async def test_call_service_reads_other_call_shapes_exactly(
         ({"domain": "light", "service": "turn/on"}, "is not a Home Assistant service name"),
         ({"action": "light.turn_on", "target": {"floor": "1"}}, "target cannot hold floor"),
         ({"action": "light.turn_on", "target": ""}, "target is empty"),
-        ({"action": "light.turn_on", "target": {}}, "target is empty"),
+        ({"action": "light.turn_on", "target": {}, "data": {"brightness": 1}}, "target is empty"),
+        ({"action": "light.turn_on", "target": {}, "data": {"area_id": []}}, "area_id"),
+        ({"action": "light.turn_on", "target": {}, "entity_id": None}, "entity_id"),
         (
             {
                 "action": "light.turn_on",

@@ -116,7 +116,7 @@ Tests: `tests/core/providers/test_openrouter_costs.py` protects both wires, zero
 
 ### Space Bunny Alpha (2026-09-24; left the catalog 2026-10-08)
 
-- Raw `reasoning: {enabled: false}` on `stealth/space-bunny-alpha` returned HTTP 400, "Reasoning is mandatory for this endpoint and cannot be disabled." This is the evidence for the mandatory mapping above: a Model whose catalog declares mandatory Reasoning sends its cheapest effort (`low`) with `include_reasoning: true` for Agent effort `none`. The response also reported zero `reasoning_tokens` despite visible Reasoning, so that counter cannot deny Reasoning transport. `test_mandatory_reasoning_model_never_renders_off` now pins the mapping on `openai/gpt-6.1-sol`.
+- Raw `reasoning: {enabled: false}` on `stealth/space-bunny-alpha` returned HTTP 400, "Reasoning is mandatory for this endpoint and cannot be disabled." This is the evidence for the mandatory mapping above: a Model whose catalog declares mandatory Reasoning uses its lowest supported effort (`low` here) for Agent effort `none`. The response also reported zero `reasoning_tokens` despite visible Reasoning, so that counter cannot deny Reasoning transport. `test_mandatory_reasoning_model_never_renders_off` now pins the mapping on `openai/gpt-6.1-sol`.
 
 ### Union Alpha verification (2026-09-16)
 

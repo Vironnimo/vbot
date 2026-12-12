@@ -224,6 +224,9 @@ MCP_MESSAGES = {
         "The MCP Extension is not running, so nothing was run. Try once more, and if it fails "
         "again, tell the user that the MCP Extension is not running."
     ),
+    "cancelled_before_send": (
+        "Nothing was run. The MCP request was cancelled before it was sent. Try once more."
+    ),
     "unreachable": (
         "The MCP connection {connection} is not available ({detail}), so nothing was run. "
         "The next call reconnects: try once more, and if it fails again, tell the user that "

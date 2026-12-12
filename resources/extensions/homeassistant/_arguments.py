@@ -147,6 +147,12 @@ def _lift_target(arguments: dict[str, Any]) -> None:
                 "Pass a target object with one intended value per field."
             ) from error
     if target in (None, "", {}, []):
+        # The service repair below still validates every supplied selector.
+        data = arguments.get("data")
+        if "entity_id" in arguments or (
+            isinstance(data, dict) and any(key in data for key in ("entity_id", *TARGET_FIELDS))
+        ):
+            return
         raise ToolContractError(
             "ha_call_service was not run: target is empty. Name the intended target, "
             "or omit target for a service without one."

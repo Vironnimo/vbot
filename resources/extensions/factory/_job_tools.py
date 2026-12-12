@@ -192,7 +192,9 @@ class FactoryJobTools:
                 async with self.service.lock:
                     run = await self.service.records().jobs.get_run(run_id)
                     await authorize(run)
-                    answer = await job_execution.answer(run)
+                answer = await job_execution.answer(run)
+                async with self.service.lock:
+                    await authorize(run)
                 part = answer[offset : offset + 8000]
                 result: Json = {
                     "run": compact_runs([run])[0],

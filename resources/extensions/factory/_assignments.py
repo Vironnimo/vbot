@@ -513,11 +513,11 @@ class AssignmentStore:
         await self.database.write_async(write)
 
     async def revise(self, assignment_id: str, brief: str) -> Json:
-        _text(brief, "brief", required=True)
+        normalized = _text(brief, "brief", required=True)
 
         def write(db: sqlite3.Connection) -> Json:
             current = active(db, assignment_id)
-            if current["brief"] == brief:
+            if current["brief"].strip() == normalized:
                 return current
             if not current["brief_revision"]:
                 raise _error("missing_brief", "Read the original assignment before revising it.")
