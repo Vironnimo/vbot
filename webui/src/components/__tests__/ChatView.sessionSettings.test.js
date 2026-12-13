@@ -4,6 +4,7 @@ import { ApiClientError } from '../../lib/apiErrors.js';
 
 import {
   agentPill,
+  contextCompactionButton,
   createAgent,
   createChatRpcMock,
   findButtonByText,
@@ -13,6 +14,7 @@ import {
   getSessionPermissionsMock,
   handledCommand,
   listedSessions,
+  message,
   openSessionList,
   projectChatProps,
   rpcCalls,
@@ -30,6 +32,11 @@ import {
 } from './ChatView.support.js';
 import { createChatViewParentHarness } from './ChatView.parent.support.svelte.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
+import {
+  assistantRun,
+  outputItem,
+  reasoningItem,
+} from './timelineItems.support.js';
 
 const SONNET = 'openrouter/anthropic/claude-sonnet-4';
 const MINI = 'openrouter/openai/gpt-4o-mini';
@@ -370,6 +377,7 @@ describe('ChatView Session settings', () => {
 
   it('persists Fast per Session, follows external changes, and clears it for an unsupported Model', async () => {
     let enabled = true;
+    let failFastWrite = false;
     let storedModel = FAST;
     getSessionMock.mockImplementation(async () => ({
       session: {
@@ -384,6 +392,7 @@ describe('ChatView Session settings', () => {
     });
     rpcMock.mockImplementation((method, params) => {
       if (method === 'session.set_fast_mode') {
+        if (failFastWrite) throw new Error('fast-save-failure');
         enabled = params.enabled;
         return { fast_mode: enabled };
       }
@@ -416,12 +425,22 @@ describe('ChatView Session settings', () => {
     await waitForCondition(
       () => picker('Fast mode')?.getAttribute('aria-pressed') === 'true',
     );
+    failFastWrite = true;
     await choose('Model', SONNET);
     await waitForCondition(() => picker('Fast mode') === null);
-    await waitForCondition(
-      () => rpcCalls('session.set_fast_mode').length === 2,
-    );
+    await waitForCondition(() => footer()?.textContent.includes('Save'));
     expect(rpcCalls('session.set_fast_mode')[1].enabled).toBe(false);
+    // Another view switches Models while only the Fast write needs a retry.
+    storedModel = R1;
+    props.sessionInvalidations = [
+      { id: 2, scope: { agent_id: 'alpha', session_id: 'session-1' } },
+    ];
+    await waitForCondition(() => pickerText('Model') === R1);
+    failFastWrite = false;
+    findButtonByText('Save').click();
+    await waitForCondition(() => !enabled);
+    expect(rpcCalls('session.set_agent_overrides')).toHaveLength(1);
+    expect(storedModel).toBe(R1);
   });
 
   it('rereads Session settings after a draft and rejects the earlier pending read', async () => {
@@ -867,49 +886,73 @@ describe('ChatView Session settings', () => {
           expect(rpcCalls('chat.stream')[1].new_session).toEqual({
             working_project_id: 'vbot',
             permission_profile: 'full_access',
-            agent_overrides: { model: SONNET, thinking_effort: 'high' },
+            agent_overrides: { model: SONNET, thinking_effort: 'max' },
           });
         }
       },
     );
 
-    it('drops a held Model after /model changes the Agent Model', async () => {
-      rpcMock.mockImplementation(
-        settingsRpcMock({
-          agents: [draftAgent()],
-          streamHandler: streamResponses({
-            [`/model ${R1}`]: handledCommand(`Model set to ${R1}`, {
-              output: 'toast',
-              data: { command: 'model', agent_id: 'alpha', model: R1 },
+    it.each([false, true])(
+      'releases the submitted draft Model after /model, keeping a newer choice (%s)',
+      async (newerChoice) => {
+        const agent = draftAgent();
+        const reply = Promise.withResolvers();
+        rpcMock.mockImplementation(
+          settingsRpcMock({
+            agents: [agent],
+            streamHandler: streamResponses({
+              [`/model ${R1}`]: reply.promise,
+              'First message': {
+                ...runningRun('run-first'),
+                session_id: 'created-alpha',
+              },
             }),
-            'First message': {
-              ...runningRun('run-first'),
-              session_id: 'created-alpha',
-            },
           }),
-        }),
-      );
-      await chat.mountChat({ projects: PROJECTS }, { ready: null });
-      await choose('Model', MINI);
-      expect(pickerText('Model')).toBe(MINI);
-      const agentReads = rpcCalls('agent.list').length;
+        );
+        await chat.mountChat({ projects: PROJECTS }, { ready: null });
+        await choose('Model', MINI);
+        expect(pickerText('Model')).toBe(MINI);
+        expect(picker('Thinking effort')).toBeNull();
+        expect(rpcCalls('agent.update')).toEqual([
+          { id: 'alpha', model: MINI },
+        ]);
+        sendComposerMessage(`/model ${R1}`);
+        await waitForCondition(() => rpcCalls('chat.stream').length === 1);
+        if (newerChoice) await choose('Model', SONNET);
+        const agentReads = rpcCalls('agent.list').length;
+        agent.model = R1;
+        reply.resolve(
+          handledCommand(`Model set to ${R1}`, {
+            output: 'toast',
+            data: { command: 'model', agent_id: 'alpha', model: R1 },
+          }),
+        );
+        await waitForCondition(
+          () => rpcCalls('agent.list').length > agentReads,
+        );
+        await waitForCondition(
+          () => pickerText('Model') === (newerChoice ? SONNET_NAME : R1),
+        );
+        expect(pickerText('Thinking effort')).toBe(
+          newerChoice ? 'medium' : 'high',
+        );
+        sendComposerMessage('First message');
+        await waitForCondition(() => rpcCalls('chat.stream').length === 2);
 
-      sendComposerMessage(`/model ${R1}`);
-      await waitForCondition(() => pickerText('Model') === R1);
-      await waitForCondition(() => rpcCalls('agent.list').length > agentReads);
-      sendComposerMessage('First message');
-      await waitForCondition(() => rpcCalls('chat.stream').length === 2);
-
-      expect(rpcCalls('chat.stream')[1]).toEqual({
-        agent_id: 'alpha',
-        new_session: {
-          working_project_id: 'vbot',
-          agent_overrides: { model: R1 },
-        },
-        content: 'First message',
-        input_id: expect.any(String),
-      });
-    });
+        expect(rpcCalls('chat.stream')[1]).toEqual({
+          agent_id: 'alpha',
+          new_session: {
+            working_project_id: 'vbot',
+            agent_overrides: {
+              model: newerChoice ? SONNET : R1,
+              thinking_effort: 'medium',
+            },
+          },
+          content: 'First message',
+          input_id: expect.any(String),
+        });
+      },
+    );
   });
 
   describe('existing Session', () => {
@@ -1223,7 +1266,75 @@ describe('ChatView Session settings', () => {
       },
     );
 
-    it('writes Model and effort changes at once and offers the levels of the effective Model', async () => {
+    it.each(['chat.edit', 'chat.stream'])(
+      'waits for the selected Model before starting an edit or manual Compaction (%s)',
+      async (rpc) => {
+        const write = Promise.withResolvers();
+        const base = settingsRpcMock({
+          usage: { input_tokens: 1000, output_tokens: 100 },
+          sessionMessages: {
+            'session-1': [
+              { ...message('first', 'Hello', 'user'), editable: true },
+            ],
+          },
+        });
+        rpcMock.mockImplementation(async (method, params) => {
+          if (method === 'session.set_agent_overrides') await write.promise;
+          if (method === rpc) return runningRun('new-model');
+          return base(method, params);
+        });
+        await chat.mountChat();
+        await choose('Model', R1);
+        if (rpc === 'chat.edit') {
+          document.querySelector('.message-edit').click();
+          flushSync();
+          setInputValue(
+            document.querySelector('.message-edit-form textarea'),
+            'Revised',
+          );
+          flushSync();
+          document.querySelector('.message-edit-actions .btn-primary').click();
+        } else {
+          contextCompactionButton().click();
+        }
+        await settle();
+        expect(rpcCalls(rpc)).toHaveLength(0);
+        write.resolve();
+        await waitForCondition(() => rpcCalls(rpc).length === 1);
+        expect(rpcCalls(rpc)[0].content).toBe(
+          rpc === 'chat.edit' ? 'Revised' : '/compact',
+        );
+      },
+    );
+
+    it('shows only offered effort levels after /model and leaves the saved preference alone', async () => {
+      let model = SONNET;
+      getSessionMock.mockImplementation(async () => ({
+        session: {
+          id: 'session-1',
+          agent_overrides: { model, thinking_effort: 'none' },
+        },
+      }));
+      rpcMock.mockImplementation(
+        settingsRpcMock({
+          streamHandler: () => {
+            model = R1;
+            return handledCommand('Changed', {
+              data: { command: 'model', model },
+            });
+          },
+        }),
+      );
+      await chat.mountChat();
+      await waitForCondition(() => pickerText('Thinking effort') === 'none');
+      sendComposerMessage(`/model ${R1}`);
+      await waitForCondition(() => pickerText('Model') === R1);
+      expect(pickerText('Thinking effort')).toBe('high');
+      expect(await pickerOptions('Thinking effort')).toEqual(['high', 'max']);
+      expect(rpcCalls('session.set_agent_overrides')).toHaveLength(0);
+    });
+
+    it('keeps the chosen effort and the earlier Runs’ readable Reasoning across Model changes', async () => {
       let stored = { model: SONNET };
       getSessionMock.mockImplementation(async () => ({
         session: {
@@ -1236,6 +1347,28 @@ describe('ChatView Session settings', () => {
       const base = settingsRpcMock({
         agents: [createAgent({ model: `${R1}::default` })],
         overrides: stored,
+        sessionItems: {
+          'session-1': [
+            assistantRun(
+              'readable',
+              [
+                reasoningItem('Earlier reasoning'),
+                outputItem('First answer', { messages: [{ model: R1 }] }),
+              ],
+              { source: 'history', status: 'completed' },
+            ),
+            assistantRun(
+              'hidden',
+              [
+                outputItem('Hello', {
+                  id: 'second-answer',
+                  messages: [{ model: SONNET, thinking_effort: 'low' }],
+                }),
+              ],
+              { source: 'history', status: 'completed' },
+            ),
+          ],
+        },
       });
       rpcMock.mockImplementation(async (method, params) => {
         const result = await base(method, params);
@@ -1255,10 +1388,13 @@ describe('ChatView Session settings', () => {
         'high',
       ]);
 
+      const readable = document.querySelector('.reasoning-block');
+      readable.open = true;
+      readable.dispatchEvent(new Event('toggle'));
+      flushSync();
       await choose('Thinking effort', 'medium');
       expect(pickerText('Thinking effort')).toBe('medium');
-      // Returning to the Agent's Model snaps medium to its nearest level and
-      // saves that effort in the same override write.
+      // The next Model starts at high. Only the displayed level changes.
       await choose('Model', R1);
       await waitForCondition(
         () => rpcCalls('session.set_agent_overrides').length === 2,
@@ -1266,34 +1402,33 @@ describe('ChatView Session settings', () => {
       expect(pickerText('Model')).toBe(R1);
       expect(pickerText('Thinking effort')).toBe('high');
       expect(await pickerOptions('Thinking effort')).toEqual(['high', 'max']);
-      // A Model without reasoning hides the effort and drops the Session's.
       await choose('Model', MINI);
-      await waitForCondition(
-        () => rpcCalls('session.set_agent_overrides').length === 3,
-      );
-
-      expect(rpcCalls('session.set_agent_overrides')).toEqual([
-        {
-          agent_id: 'alpha',
-          session_id: 'session-1',
-          agent_overrides: { thinking_effort: 'medium' },
-          remember: true,
-        },
-        {
-          agent_id: 'alpha',
-          session_id: 'session-1',
-          agent_overrides: { model: R1, thinking_effort: 'high' },
-          remember: true,
-        },
-        {
-          agent_id: 'alpha',
-          session_id: 'session-1',
-          agent_overrides: { model: MINI, thinking_effort: null },
-          remember: true,
-        },
-      ]);
       expect(pickerText('Model')).toBe(MINI);
       expect(picker('Thinking effort')).toBeNull();
+      expect(document.querySelectorAll('.reasoning-block')).toHaveLength(1);
+      expect(document.querySelector('.reasoning-body').textContent).toContain(
+        'Earlier reasoning',
+      );
+      await choose('Model', SONNET);
+      await waitForCondition(
+        () => rpcCalls('session.set_agent_overrides').length === 4,
+      );
+      expect(pickerText('Thinking effort')).toBe('medium');
+      expect(document.querySelectorAll('.reasoning-block')).toHaveLength(1);
+
+      expect(rpcCalls('session.set_agent_overrides')).toEqual(
+        [
+          { thinking_effort: 'medium' },
+          { model: R1 },
+          { model: MINI },
+          { model: SONNET },
+        ].map((agent_overrides) => ({
+          agent_id: 'alpha',
+          session_id: 'session-1',
+          agent_overrides,
+          remember: true,
+        })),
+      );
     });
   });
 

@@ -150,6 +150,10 @@ class StubAgent:
 
 
 class StubAgents:
+    @contextmanager
+    def lifecycle_guard(self) -> Iterator[None]:
+        yield
+
     def __init__(
         self,
         agent: StubAgent,
@@ -433,6 +437,9 @@ class StubModelChecker:
         if model in self.unusable:
             raise ModelConfigurationError(f"model is not usable in this instance: {model}")
 
+    def require_chat_configured(self, model: str) -> None:
+        self.require_configured(model)
+
 
 class StubAgentResolver:
     """Resolver seam the chat loop calls; identity path delegates to ``StubAgents``.
@@ -521,6 +528,9 @@ class StubAgentResolver:
     def require_model_configured(self, model: str) -> None:
         self.models.require_configured(model)
 
+    def require_chat_model_configured(self, model: str) -> None:
+        self.models.require_chat_configured(model)
+
     async def require_model_configured_async(self, model: str) -> None:
         self.models.require_configured(model)
 
@@ -552,9 +562,9 @@ class StubAgentResolver:
         return await self._overrides.capture_session_settings_async(address, agent)
 
     def remember_session_settings(
-        self, address: SessionAddress, changes: Mapping[str, Any]
+        self, address: SessionAddress, changes: Mapping[str, Any], *, reset_model: bool = False
     ) -> AgentOverrides:
-        return self._overrides.remember_session_settings(address, changes)
+        return self._overrides.remember_session_settings(address, changes, reset_model=reset_model)
 
     def update_session_overrides(
         self, address: SessionAddress, changes: Mapping[str, Any]

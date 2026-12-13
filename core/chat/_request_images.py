@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
 from core.attachments.images import OriginalImageData, PixelExactImageData, image_payload_digest
-from core.chat.messages import JsonObject
+from core.chat.messages import ChatMessage, JsonObject
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.tools.on_demand import CALL_TOOL_NAME
 from core.utils.ids import is_safe_id
@@ -306,6 +307,29 @@ def retain_delivery_pin(pin: JsonObject | None, messages: list[JsonObject]) -> J
     return {"images": [list(key) for key in kept]} if kept else None
 
 
+def _different_image_route(
+    pin: JsonObject, model_reference: str, history: Sequence[ChatMessage]
+) -> bool:
+    """Only carry unseen omissions over to the route that imposed them."""
+    route = pin.get("deferred_route")
+    if isinstance(route, str):
+        return route != model_reference
+    # Older pins lack an exact route. Compare only what the last accepted
+    # Assistant turn recorded, since a public Model can omit its Connection.
+    for message in reversed(history):
+        if message.role != "assistant" or message.interrupted or not message.model:
+            continue
+        if message.reasoning_scope:
+            return message.reasoning_scope != model_reference
+        bare, _, connection = model_reference.rpartition("::")
+        return message.model not in (
+            bare,
+            f"{bare}::{connection.partition(':')[0]}",
+            model_reference,
+        )
+    return False
+
+
 @dataclass
 class RequestImageBudget:
     """Which images a Session's requests still carry, shared by rebuilds and fallback.
@@ -328,25 +352,47 @@ class RequestImageBudget:
     _omissions: dict[_ImageKey, _Omission] = field(default_factory=dict)
     can_read_files: bool = False
     _restored: bool = False
+    _model_reference: str | None = None
     _unsaved: bool = False
     _unsaved_delivery: bool = False
     _digests: dict[tuple[str, str], str] = field(default_factory=dict, repr=False, compare=False)
 
-    @property
-    def restored(self) -> bool:
-        return self._restored
+    def restored_for(self, model_reference: str | None) -> bool:
+        # A rebuild without an explicit target keeps the in-flight budget.
+        return self._restored and (
+            model_reference is None or self._model_reference == model_reference
+        )
 
     def restore(
         self,
         retirement_pin: JsonObject | None,
         delivery_pin: JsonObject | None,
+        *,
+        model_reference: str | None = None,
+        history: Sequence[ChatMessage] = (),
     ) -> None:
-        """Restore retired addresses and exact acknowledged image keys."""
+        """Start from committed evidence, discarding speculative limits on fallback."""
         self._restored = True
-        self._delivered.update(_image_keys(delivery_pin))
+        self._model_reference = model_reference
+        self._unsaved = self._unsaved_delivery = False
+        self._delivered = _image_keys(delivery_pin)
+        self._omissions.clear()
+        if retirement_pin is None:
+            return
+        retry_unseen = (
+            model_reference is not None
+            and (retirement_pin.get("deferred") or retirement_pin.get("too_large"))
+            and _different_image_route(retirement_pin, model_reference, history)
+        )
         for reason in _Omission:
-            self._omissions.update(dict.fromkeys(_image_keys(retirement_pin, reason.value), reason))
-        if retirement_pin is not None and "payloads" not in retirement_pin:
+            keys = _image_keys(retirement_pin, reason.value)
+            if retry_unseen and reason is not _Omission.DELIVERED and keys:
+                # The next accepted request replaces the old omissions even
+                # if all images now fit.
+                self._unsaved = True
+                continue
+            self._omissions.update(dict.fromkeys(keys, reason))
+        if "payloads" not in retirement_pin:
             # Legacy pins recorded only addresses. Delivery evidence identifies
             # the old bytes; without it an image must be delivered afresh.
             addresses = _retirement_addresses(retirement_pin)
@@ -356,10 +402,12 @@ class RequestImageBudget:
             if addresses:
                 self._unsaved = True
 
-    def new_epoch(self, delivery_pin: JsonObject | None) -> RequestImageBudget:
+    def new_epoch(
+        self, delivery_pin: JsonObject | None, *, model_reference: str | None = None
+    ) -> RequestImageBudget:
         """Project a fresh epoch without changing this epoch's retirement state."""
         budget = RequestImageBudget(can_read_files=self.can_read_files)
-        budget.restore(None, delivery_pin)
+        budget.restore(None, delivery_pin, model_reference=model_reference)
         budget._delivered.update(self._delivered)
         return budget
 
@@ -375,7 +423,7 @@ class RequestImageBudget:
         retired = {
             key[:3] for key, reason in self._omissions.items() if reason is _Omission.DELIVERED
         }
-        return {
+        pin: JsonObject = {
             "images": [list(address) for address in sorted(retired)],
             **{
                 reason.value: [
@@ -384,6 +432,9 @@ class RequestImageBudget:
                 for reason in _Omission
             },
         }
+        if self._model_reference and (pin["deferred"] or pin["too_large"]):
+            pin["deferred_route"] = self._model_reference
+        return pin
 
     def take_unsaved_delivery_pin(self) -> JsonObject | None:
         """Return acknowledged keys when new delivery evidence needs persisting."""

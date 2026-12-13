@@ -213,6 +213,16 @@ def _notice(command: str, text: str) -> CommandOutcome:
     return CommandOutcome(command=command, feedback=CommandFeedback(kind="notice", text=text))
 
 
+def _session_change(
+    project_id: str | None, agent_id: str, session_id: str
+) -> CommandResourceChange:
+    """Name the exact Session a command changed; identity Agents omit the project."""
+    scope = {"agent_id": agent_id, "session_id": session_id}
+    if project_id is not None:
+        scope["project_id"] = project_id
+    return CommandResourceChange(kind="sessions", scope=scope)
+
+
 class CommandDispatcher:
     """Prepares and executes Built-in and Extension Commands before Chat Runs."""
 
@@ -281,9 +291,10 @@ class CommandDispatcher:
         ),
         "model": CommandSpec(
             "model",
-            "Show or permanently set this agent's model (/model reset to clear).",
+            "Show or set this agent's model for this and new sessions. "
+            "Use /model reset to clear it.",
             argument="optional",
-            argument_hint="model name, or reset",
+            argument_hint="provider/model, or reset to use the default",
             catalog_result="state_change",
             execution_mode="immediate",
             argument_execution_mode="serialized",
@@ -380,6 +391,7 @@ class CommandDispatcher:
         self._stop_all = stop_all
         self._trigger_service = trigger_service
         self._goals = goals
+        self._on_change: CommandChangeObserver | None = None
         self._takeovers = (
             TakeoverFollowUps(
                 sessions,
@@ -391,6 +403,14 @@ class CommandDispatcher:
             )
             if sessions is not None and agents is not None and automation_references is not None
             else None
+        )
+        model_command = partial(
+            _command_status._execute_model,
+            agent_resolver=agent_resolver,
+            agents=agents,
+            projects=projects,
+            sessions=sessions,
+            automation_references=automation_references,
         )
         self._execution_commands: dict[str, CommandExecutionHandler] = {
             "agent": partial(
@@ -427,12 +447,7 @@ class CommandDispatcher:
                 storage=storage,
                 trigger_service=trigger_service,
             ),
-            "model": partial(
-                _command_status._execute_model,
-                agent_resolver=agent_resolver,
-                agents=agents,
-                projects=projects,
-            ),
+            "model": model_command,
             "new": partial(
                 _command_builtin._execute_new,
                 agent_resolver=agent_resolver,
@@ -471,12 +486,7 @@ class CommandDispatcher:
         }
         self._session_less_commands: dict[str, SessionLessCommandHandler] = {
             "help": self._execute_help,
-            "model": partial(
-                _command_status._execute_model_without_session,
-                agent_resolver=agent_resolver,
-                agents=agents,
-                projects=projects,
-            ),
+            "model": model_command,
             "new": _command_builtin._execute_new_without_session,
             "status": partial(
                 _command_status._execute_status_without_session,
@@ -581,7 +591,9 @@ class CommandDispatcher:
             secret_argument=spec.secret_argument,
         )
 
-    def start_takeover_recovery(self, on_change: CommandChangeObserver) -> None:
+    def start(self, on_change: CommandChangeObserver) -> None:
+        """Publish changes for Commands without an RPC observer and recover takeovers."""
+        self._on_change = on_change
         if self._takeovers is not None:
             self._takeovers.start(on_change)
 
@@ -591,6 +603,7 @@ class CommandDispatcher:
         return await self._takeovers.recover(on_change)
 
     async def close_takeover_recovery(self) -> None:
+        self._on_change = None
         if self._takeovers is not None:
             await self._takeovers.aclose()
 
@@ -647,7 +660,16 @@ class CommandDispatcher:
             command_text = prepared.text or " ".join(
                 part for part in (f"/{prepared.name}", prepared.argument) if part
             )
-            return await handler(replace(context, command_text=command_text), prepared.argument)
+            return await handler(
+                replace(
+                    context,
+                    command_text=command_text,
+                    on_change=context.on_change
+                    if context.on_change is not None
+                    else self._on_change,
+                ),
+                prepared.argument,
+            )
         registered = self._extension_commands[prepared.name]
         return await self._execute_extension_command(registered, context, prepared.argument)
 
@@ -738,10 +760,7 @@ class CommandDispatcher:
                 raise
         if await self._remove_unused_session(address, session.generation_id):
             return NewSessionCommandResult(outcome)
-        scope = {"agent_id": context.agent_id, "session_id": session.id}
-        if context.project_id is not None:
-            scope["project_id"] = context.project_id
-        created = CommandResourceChange(kind="sessions", scope=scope)
+        created = _session_change(context.project_id, context.agent_id, session.id)
         return NewSessionCommandResult(
             replace(outcome, resource_changes=(created, *outcome.resource_changes)),
             session_id=session.id,

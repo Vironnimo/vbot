@@ -693,6 +693,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             ),
             temporary_agents=runtime._temporary_agents,
             sessions=runtime._chat_sessions,
+            snapshot_barrier=runtime._snapshot_barrier,
         )
         # Creating the bootstrap Agent and the built-in Agents enters the snapshot
         # barrier on the calling thread, the Event Loop in the server lifespan. It never

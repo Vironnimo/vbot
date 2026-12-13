@@ -455,7 +455,7 @@ async def test_provider_media_overflow_defers_fresh_images_until_reopened(
 async def test_prior_images_are_retired_only_after_an_accepted_response(
     resources_dir: Path, start_runtime: StartRuntime, first_outcome: str
 ) -> None:
-    _isolate_from_compaction(resources_dir)
+    _isolate_from_compaction(resources_dir, second_model=True)
     attempted = asyncio.Event()
     image_limit: int | None = 1
 
@@ -508,24 +508,41 @@ async def test_prior_images_are_retired_only_after_an_accepted_response(
         first_run = False
         await runtime.chat_loop.send("coder", image, session_id="image-delivery")
         messages = adapter.requests[-1].messages
+
+        def visible_uploads(request: list[JsonObject]) -> list[bool]:
+            return [
+                any(part.get("type") == "media" for part in message["content"])
+                for message in request
+                if message.get("role") == "user" and isinstance(message.get("content"), list)
+            ]
+
         # Only accepted inputs give way to new ones. Otherwise both are fresh
         # and the first image must be shown before the second, even after failure.
-        assert [
-            any(part.get("type") == "media" for part in message["content"])
-            for message in messages
-            if message.get("role") == "user" and isinstance(message.get("content"), list)
-        ] == ([False, True] if first_outcome == "success" else [True, False])
+        assert visible_uploads(messages) == [first_outcome != "success", first_outcome == "success"]
 
         image_limit = None
         await runtime.chat_loop.send("coder", "Continue.", session_id="image-delivery")
         assert _image_parts(adapter.requests[-1].messages) == _image_parts(messages)
 
+        # A different Model can receive deferred images. An acknowledged image
+        # already retired to make room stays retired on that route as well.
+        runtime.agent_resolver.update_session_overrides(
+            session_address("coder", "image-delivery"),
+            {"model": "fake-provider/other-vision"},
+        )
+        await runtime.chat_loop.send("coder", "Compare.", session_id="image-delivery")
+        switched = adapter.requests[-1]
+        assert switched.model_id == "other-vision"
+        assert visible_uploads(switched.messages) == [first_outcome != "success", True]
 
-def _isolate_from_compaction(resources_dir: Path) -> None:
+
+def _isolate_from_compaction(resources_dir: Path, *, second_model: bool = False) -> None:
     """Give the vision Model a Context large enough that no image Run compacts."""
     model_file = resources_dir / "models" / "fake-provider.json"
     catalog = json.loads(model_file.read_text(encoding="utf-8"))
     catalog["models"]["fake-model-vision"]["context_window"] = 1_000_000
+    if second_model:
+        catalog["models"]["other-vision"] = catalog["models"]["fake-model-vision"]
     model_file.write_text(json.dumps(catalog), encoding="utf-8")
 
 

@@ -24,7 +24,7 @@ import builtins
 import json
 import os
 import shutil
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -861,6 +861,27 @@ class ProjectStore:
             # An empty entry keeps its unknown fields on write, or is left out.
             overrides[agent_id] = updated_override
             return self._project_with_overrides(project, overrides)
+
+        return self._edit_project(project_id, edit)
+
+    def set_start_settings(
+        self, project_id: str, agent_id: str, changes: Mapping[str, Any]
+    ) -> Project:
+        """Publish the Model and effort of one composer choice in one Anchor write."""
+        if set(changes) - {"model", "thinking_effort"}:
+            raise ProjectError("Only Model and thinking effort are start settings")
+
+        def edit(project: Project) -> Project:
+            current = project.overrides.get(agent_id, {})
+            updated = dict(current)
+            for field, value in changes.items():
+                if value is None:
+                    updated.pop(field, None)
+                else:
+                    updated[field] = value
+            if updated == current:
+                return project
+            return self._project_with_overrides(project, {**project.overrides, agent_id: updated})
 
         return self._edit_project(project_id, edit)
 

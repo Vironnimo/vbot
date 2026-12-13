@@ -1051,7 +1051,33 @@ def capture_missing_access(
         "SELECT s.session_key" + _INHERITED_ACCESS + " AND s.project_id = ? AND s.agent_id = ?",
         (ARCHIVE_KIND_SESSION, project_id or "", agent_id),
     ).fetchall()
+    _bind_metadata(connection, rows, bind)
 
+
+def capture_missing_start_settings(
+    connection: sqlite3.Connection,
+    project_id: str | None,
+    agent_id: str,
+    bind: Callable[[JsonObject], None],
+) -> None:
+    """Only live, user-managed Sessions still inheriting Model or effort need a write."""
+    rows = connection.execute(
+        "SELECT s.session_key FROM sessions s "
+        "WHERE s.state = 'live' AND s.project_id = ? AND s.agent_id = ? "
+        "AND (json_extract(s.agent_overrides_json, '$.model') IS NULL "
+        "OR coalesce(json_extract(s.agent_overrides_json, '$.thinking_effort'), '') = '') "
+        "AND NOT EXISTS (SELECT 1 FROM temporary_session_bindings t "
+        "WHERE t.session_key = s.session_key)",
+        (project_id or "", agent_id),
+    ).fetchall()
+    _bind_metadata(connection, rows, bind)
+
+
+def _bind_metadata(
+    connection: sqlite3.Connection,
+    rows: Sequence[sqlite3.Row],
+    bind: Callable[[JsonObject], None],
+) -> None:
     for (session_key,) in rows:
         row = _store_values._metadata_row(connection, session_key)
         _, _, storage = metadata_change(row, bind)

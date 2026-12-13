@@ -635,19 +635,6 @@ def _carry_reported_reasoning_tokens(message: ChatMessage, data: JsonObject) -> 
         data[REPORTED_REASONING_TOKENS_FIELD] = count
 
 
-def _strip_assistant_reasoning_fields(messages: list[JsonObject]) -> None:
-    """Remove ``reasoning``/``reasoning_meta`` from assistant request entries.
-
-    Used when a Run switches providers mid-run: reasoning metadata produced by
-    the old provider is stale by definition and must never be replayed to the
-    new provider.
-    """
-    keys = ("reasoning", "reasoning_meta", "reasoning_scope")
-    for index, message in enumerate(messages):
-        if message.get("role") == "assistant" and any(key in message for key in keys):
-            messages[index] = {key: value for key, value in message.items() if key not in keys}
-
-
 def matching_live_messages(
     rebuilt: list[JsonObject], live: list[JsonObject], role: str
 ) -> Iterator[tuple[int, JsonObject]]:

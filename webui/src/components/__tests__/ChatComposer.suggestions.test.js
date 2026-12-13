@@ -252,6 +252,18 @@ describe('ChatComposer suggestions', () => {
         '/model anthropic/claude-sonnet-4::api-key',
       );
       expect(composerInput().value).toBe('');
+
+      typeInComposer('/model openai/gpt-5.2');
+      await settle();
+      expect(suggestionOptions('model')[0].textContent).toContain(
+        'Automatic connection',
+      );
+      expect(suggestionOptions('model')[1].textContent).toContain(
+        'openai/gpt-5.2::api-key',
+      );
+      pressKey('Enter');
+      await settle();
+      expect(onSendMessage).toHaveBeenLastCalledWith('/model openai/gpt-5.2');
     });
 
     it('does not open the model popup for other slash text', async () => {

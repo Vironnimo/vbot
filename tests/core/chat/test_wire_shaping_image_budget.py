@@ -7,6 +7,7 @@ from copy import deepcopy
 import pytest
 
 from core.attachments.images import OriginalImageData, PixelExactImageData, image_payload_digest
+from core.chat.messages import ChatMessage
 from core.chat.wire_shaping import RequestImageBudget, limit_request_images
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 
@@ -89,6 +90,8 @@ def test_count_limit_makes_room_for_another_step_and_protects_user_images() -> N
 def test_fresh_images_keep_the_first_blocks_and_every_path(role: str) -> None:
     delivered = [_resolved_image_result(i) for i in range(3)]
     budget = RequestImageBudget()
+    route = "provider/vision::primary"
+    budget.restore(None, None, model_reference=route)
     budget.record_delivered(delivered)
     fresh = _resolved_image_result(3)
     fresh[TOOL_RESULT_CONTENT_BLOCKS_FIELD] *= 3
@@ -115,9 +118,17 @@ def test_fresh_images_keep_the_first_blocks_and_every_path(role: str) -> None:
     assert pin is not None and len(pin["deferred"]) == 1
     assert delivery is not None and pin["deferred"][0] not in delivery["images"]
     restored = RequestImageBudget()
-    restored.restore(pin, delivery)
+    restored.restore(pin, delivery, model_reference=route)
     assert restored.project(source) == bounded
     assert restored.new_epoch(delivery).project(source) == source
+
+    # A fallback to a different Connection reconsiders the never-sent block.
+    # Only Compaction can also restore the already-retired images above.
+    restored.restore(pin, delivery, model_reference="provider/vision::other")
+    assert restored.project(source) == [*bounded[:-1], fresh]
+    replaced = restored.take_unsaved_pin()
+    assert replaced is not None and not replaced["deferred"]
+    assert replaced["payloads"] == pin["payloads"]
 
 
 def test_projection_commits_nothing_until_asked() -> None:
@@ -274,6 +285,13 @@ def test_measured_overflow_keeps_a_fresh_prefix_and_only_suggests_available_read
         restored.restore(pin, None)
         assert restored.project(source)[:-1] == limited[:-1]
         assert restored.project(source)[-1] == source[-1]
+
+        # A pin without a recorded route can still follow a Model switch.
+        history = [ChatMessage.assistant(content="Done", model="provider/small")]
+        restored.restore(pin, None, history=history, model_reference="provider/small::api-key")
+        assert restored.project(source)[:-1] == limited[:-1]
+        restored.restore(pin, None, history=history, model_reference="provider/large::api-key")
+        assert restored.project(source) == source
 
 
 def test_retirements_and_acknowledged_images_persist() -> None:

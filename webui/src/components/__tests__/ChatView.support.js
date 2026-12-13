@@ -93,6 +93,7 @@ vi.mock('$lib/api.js', () =>
         refuse_approvals: refuseApprovals,
       }),
     getSession: (...args) => getSessionMock(...args),
+    editChatMessage: (params) => rpcMock('chat.edit', params),
     markSessionRead: (agentId, sessionId, through) =>
       rpcMock('session.mark_read', {
         agent_id: agentId,

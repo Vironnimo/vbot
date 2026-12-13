@@ -183,21 +183,19 @@ class SessionResolution:
         )
 
     def capture_session_settings(
-        self, address: SessionAddress, agent: RuntimeAgent, *, capture_access: bool = True
+        self, address: SessionAddress, agent: RuntimeAgent
     ) -> AgentOverrides:
         """Fill uncaptured start settings, preserving concurrent explicit choices."""
         if self._owner._sessions is None:
             raise AgentResolutionError("Session Agent overrides are unavailable")
 
         def capture(metadata: Any) -> None:
-            stored = metadata.get(AGENT_OVERRIDES_META_KEY) or {}
-            settings = AgentOverrides.from_stored(stored).capture(agent)
-            metadata[AGENT_OVERRIDES_META_KEY] = {**stored, **settings.as_dict()}
+            self._bind_start_settings(metadata, agent)
 
         sessions = self._owner._sessions
         _, updated = sessions.ensure_metadata(address, capture)
         saved = AgentOverrides.from_stored(updated.get(AGENT_OVERRIDES_META_KEY))
-        if not capture_access or not saved.inherits_access:
+        if not saved.inherits_access:
             return saved
         # The resolved Run may already include Session Grants or inline overrides.
         if getattr(agent, "builtin", None) or hasattr(agent, "extension_rules"):
@@ -484,6 +482,13 @@ class SessionResolution:
                 **captured.session_metadata()[AGENT_OVERRIDES_META_KEY],
             }
 
+    @staticmethod
+    def _bind_start_settings(metadata: dict[str, Any], agent: RuntimeAgent) -> None:
+        stored = dict(metadata.get(AGENT_OVERRIDES_META_KEY) or {})
+        stored.pop("thinking_effort_default", None)
+        settings = AgentOverrides.from_stored(stored).capture(agent)
+        metadata[AGENT_OVERRIDES_META_KEY] = {**stored, **settings.as_dict()}
+
     def preserve_agent_sessions(self, project_id: str | None, agent_id: str) -> None:
         """Keep existing Sessions' choices before changing their Agent's start values.
 
@@ -493,11 +498,15 @@ class SessionResolution:
         """
         if self._owner._sessions is None:
             return
+        self._preserve_start_settings(project_id, agent_id)
+
+    def _preserve_start_settings(self, project_id: str | None, agent_id: str) -> RuntimeAgent:
+        assert self._owner._sessions is not None
         agent = self._owner.resolve_agent(project_id, agent_id, require_model=False)
-        for address in self._owner._sessions.list_addresses(
-            project_id, agent_id=agent_id, exclude_owner_managed=True
-        ):
-            self.capture_session_settings(address, agent, capture_access=False)
+        self._owner._sessions.capture_missing_start_settings(
+            project_id, agent_id, lambda metadata: self._bind_start_settings(metadata, agent)
+        )
+        return agent
 
     async def capture_session_settings_async(
         self, address: SessionAddress, agent: RuntimeAgent
@@ -510,39 +519,63 @@ class SessionResolution:
         return result
 
     def remember_session_settings(
-        self, address: SessionAddress, changes: Mapping[str, Any]
+        self, address: SessionAddress, changes: Mapping[str, Any], *, reset_model: bool = False
     ) -> AgentOverrides:
         """Set this Session's choices and the Agent's start values for new Sessions."""
         if set(changes) - {"model", "thinking_effort"}:
             raise ValueError("Only model and thinking_effort can be remembered for new Sessions")
-        requested = AgentOverrides(
-            **{key: value for key, value in changes.items() if value is not None}
-        )
-        if requested.model is not None:
-            self._owner.require_model_configured(requested.model)
+        if reset_model and "model" in changes:
+            raise ValueError("A Model cannot be set and reset together")
         if "model" in changes and changes["model"] is None:
             raise ValueError("A remembered Model must be selected explicitly")
+        patch = self._validated_patch(changes)
+        if reset_model:
+            patch["model"] = None
         if self._owner._sessions is None:
             raise AgentResolutionError("Session Agent overrides are unavailable")
         self._owner._sessions.get(address)
-        self.preserve_agent_sessions(address.project_id, address.agent_id)
-        agent_changes = dict(changes)
-        if address.project_id is None:
-            self._owner._agents.update(address.agent_id, **agent_changes)
-        else:
-            for field, value in agent_changes.items():
-                if value is None:
-                    # A cleared effort follows the Project and shared defaults again.
-                    self._owner._projects.clear_override(
-                        address.project_id, address.agent_id, field
-                    )
-                else:
-                    self._owner._projects.set_override(
-                        address.project_id, address.agent_id, field, value
-                    )
-        self.update_session_overrides(address, changes)
-        agent = self._owner.resolve_agent(address.project_id, address.agent_id, require_model=False)
-        return self.capture_session_settings(address, agent)
+        project_id, agent_id = address.project_id, address.agent_id
+        agent = self._preserve_start_settings(project_id, agent_id)
+
+        # A reset follows the lower tiers. Read repository sources before entering
+        # the snapshot barrier, and never expose an uncaptured Session in between.
+        if project_id is not None:
+            projects = self._owner._projects
+            project = projects.get(project_id)
+            current = project.overrides.get(agent_id, {})
+            previous = {key: current.get(key) for key in patch}
+            cleared = {key for key, value in patch.items() if value is None}
+            if cleared.intersection(current):
+                remaining = {key: value for key, value in current.items() if key not in cleared}
+                agent = self._owner.resolve_agent(
+                    project_id,
+                    agent_id,
+                    require_model=False,
+                    project_snapshot=replace(
+                        project, overrides={**project.overrides, agent_id: remaining}
+                    ),
+                )
+            with self._owner._snapshot_barrier.compound_mutation():
+                projects.set_start_settings(project_id, agent_id, patch)
+                try:
+                    return self._write_overrides(address, patch, capture_from=agent)
+                except Exception:
+                    projects.set_start_settings(project_id, agent_id, previous)
+                    raise
+
+        agents = self._owner._agents
+        with self._owner._snapshot_barrier.compound_mutation(), agents.lifecycle_guard():
+            saved = agents.get_raw(agent_id)
+            agent_changes = dict(patch)
+            if reset_model:
+                agent_changes["model"] = ""
+            result = agents.update_with_metadata(agent_id, **agent_changes)
+            try:
+                agent = self._owner._identity_with_permissions(result.agent)
+                return self._write_overrides(address, patch, capture_from=agent)
+            except Exception:
+                agents.restore_update(saved, result)
+                raise
 
     def _session_value(self, address: SessionAddress, key: str) -> Any:
         """Return one metadata value of *address*, ``None`` for a missing Session."""
@@ -605,6 +638,9 @@ class SessionResolution:
         vBot added survive. Every value is validated first, a Model also for
         usability, so an invalid change writes nothing.
         """
+        return self._write_overrides(address, self._validated_patch(changes))
+
+    def _validated_patch(self, changes: Mapping[str, Any]) -> dict[str, Any]:
         unknown = sorted(set(changes) - set(AGENT_OVERRIDE_FIELDS))
         if unknown:
             raise ValueError("unknown Agent override: " + ", ".join(unknown))
@@ -612,25 +648,38 @@ class SessionResolution:
             **{name: value for name, value in changes.items() if value is not None}
         )
         if requested.model is not None:
-            self._owner._model_checker.require_configured(requested.model)
+            self._owner.require_chat_model_configured(requested.model)
+        normalized = requested.as_dict()
+        return {key: normalized.get(key) for key in changes}
+
+    def _write_overrides(
+        self,
+        address: SessionAddress,
+        patch: Mapping[str, Any],
+        *,
+        capture_from: RuntimeAgent | None = None,
+    ) -> AgentOverrides:
         if self._owner._sessions is None:
             raise AgentResolutionError("Session Agent overrides are unavailable")
-        normalized = requested.as_dict()
 
         def mutate(metadata: Any) -> None:
             stored = metadata.get(AGENT_OVERRIDES_META_KEY)
             merged = dict(stored) if isinstance(stored, dict) else {}
             # The retired Provider default flag of older versions.
             merged.pop("thinking_effort_default", None)
-            for name in changes:
-                if name in normalized:
-                    merged[name] = normalized[name]
+            for name, value in patch.items():
+                if value is not None:
+                    merged[name] = value
                 else:
                     merged.pop(name, None)
             if merged:
                 metadata[AGENT_OVERRIDES_META_KEY] = merged
             else:
                 metadata.pop(AGENT_OVERRIDES_META_KEY, None)
+            if capture_from is not None:
+                self._bind_start_settings(metadata, capture_from)
+                if not getattr(capture_from, "builtin", None):
+                    self._bind_access(metadata, capture_from)
 
         updated = self._owner._sessions.mutate_metadata(address, mutate)
         return AgentOverrides.from_stored(updated.get(AGENT_OVERRIDES_META_KEY))
@@ -664,9 +713,12 @@ class SessionResolution:
             resolved = self._owner.session_profile_rules(overrides)
             changes["permission_rules"] = resolved.rules_over(agent.permission_rules)
         if require_model and overrides.model is not None:
-            self._owner._model_checker.require_configured(
-                overrides.model, defer_workspace_access=stored_model and bool(agent.fallback_models)
-            )
+            if stored_model:
+                self._owner._model_checker.require_configured(
+                    overrides.model, defer_workspace_access=bool(agent.fallback_models)
+                )
+            else:
+                self._owner.require_chat_model_configured(overrides.model)
         if isinstance(agent, ConfigAgent):
             return replace(agent, **changes)
         from core.agents.agents import Agent

@@ -1,7 +1,6 @@
 import { onDestroy, untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 
-import { effortForReasoning, reasoningForModelValue } from '$lib/agentForm.js';
 import { parseAgentAddress } from '$lib/agentAddress.js';
 import { t } from '$lib/i18n.js';
 import { modelSupportsFastMode } from '$lib/modelSelection.js';
@@ -96,10 +95,11 @@ export function createSessionSettings(context) {
           if (Object.keys(changes).length) {
             const saved =
               shown.kind === 'draft'
-                ? await writeDefaults(shown, changes)
+                ? await writeDefaults(shown, changes, () =>
+                    acknowledge(owner.key, changes),
+                  )
                 : await writeOverrides(shown, changes);
             if (!saved) return false;
-            acknowledge(owner.key, changes);
           }
           return true;
         } finally {
@@ -140,7 +140,7 @@ export function createSessionSettings(context) {
     unsaved = next;
   }
 
-  async function writeDefaults(shown, changes, onWritten = () => {}) {
+  async function writeDefaults(shown, changes, onWritten) {
     const { agentId, projectId } = parseAgentAddress(shown.agentAddress);
     try {
       if (projectId) {
@@ -334,7 +334,7 @@ export function createSessionSettings(context) {
         team: false,
         value: row?.workingProjectId ?? null,
       },
-      modelKnown: Boolean(row) || Object.hasOwn(changes, 'model'),
+      modelKnown: Boolean(row?.overrides) || Object.hasOwn(changes, 'model'),
       model: override('model'),
       thinkingEffort: override('thinking_effort'),
       fastMode: changes.fast_mode ?? row?.fastMode ?? false,
@@ -539,53 +539,47 @@ export function createSessionSettings(context) {
     const request = Object.fromEntries(
       Object.entries(overrides).map(([field, value]) => [field, value || null]),
     );
+    // A Model change can also turn off Fast. A failed second write must
+    // never replay the first one over a newer Model choice in another view.
+    function accept(submitted, patch) {
+      rows = {
+        ...rows,
+        [writes.key]: { ...rows[writes.key], ...patch },
+      };
+      acknowledge(writes.key, submitted);
+    }
     writes.revision += 1;
     writes.active += 1;
     try {
-      const result = Object.keys(request).length
-        ? await context.chatController.setSessionAgentOverrides(
-            shown.agentAddress,
-            shown.sessionId,
-            request,
-            { remember: true },
-          )
-        : null;
+      if (Object.keys(request).length) {
+        const result = await context.chatController.setSessionAgentOverrides(
+          shown.agentAddress,
+          shown.sessionId,
+          request,
+          { remember: true },
+        );
+        accept(overrides, { overrides: result.agent_overrides });
+        await context.refreshAgentDefaults(shown.agentAddress);
+      }
       if (fastMode !== undefined) {
         await context.chatController.setSessionFastMode(
           shown.agentAddress,
           shown.sessionId,
           fastMode,
         );
+        accept({ fast_mode: fastMode }, { fastMode });
       }
-      const executionResult =
-        execution !== undefined
-          ? await context.chatController.setSessionExecution(
-              shown.agentAddress,
-              shown.sessionId,
-              execution,
-            )
-          : null;
-      const row = rows[writes.key];
-      const saved = isRecord(result?.agent_overrides)
-        ? result.agent_overrides
-        : (row?.overrides ?? {});
-      rows = {
-        ...rows,
-        [writes.key]: {
-          workingProjectId: row?.workingProjectId ?? null,
-          sshDirectory: row?.sshDirectory ?? null,
-          projectKnown: row?.projectKnown === true,
-          overrides: saved,
-          goal: row?.goal ?? null,
-          plan: row?.plan ?? null,
-          fastMode: fastMode ?? row?.fastMode ?? false,
-          execution: executionResult
-            ? normalizeExecution(executionResult.execution)
-            : row?.execution,
-        },
-      };
-      if (Object.keys(request).length)
-        await context.refreshAgentDefaults(shown.agentAddress);
+      if (execution !== undefined) {
+        const result = await context.chatController.setSessionExecution(
+          shown.agentAddress,
+          shown.sessionId,
+          execution,
+        );
+        accept(
+          { execution },
+          { execution: normalizeExecution(result.execution) },
+        );
+      }
       return true;
     } catch (error) {
       context.onError(
@@ -727,20 +721,12 @@ export function createSessionSettings(context) {
       };
       drafts = next;
     },
-    // Keep the effort on the nearest level the next Model offers, saving both
-    // choices in the same write.
+    // The effort is a separate preference. A temporary switch to a Model
+    // with fewer levels or no Reasoning must leave it available on return.
     selectModel(value) {
       const changes = { model: value };
       if (view?.fastMode && !modelSupportsFastMode(value, catalog?.models)) {
         changes.fast_mode = false;
-      }
-      const effort = view?.thinkingEffort ?? '';
-      const nextEffort = effortForReasoning(
-        effort,
-        reasoningForModelValue(value || view?.defaultModel, catalog?.models),
-      );
-      if (nextEffort !== effort) {
-        changes.thinking_effort = nextEffort;
       }
       selectOverrides(changes);
     },
@@ -875,12 +861,15 @@ export function createSessionSettings(context) {
       else next[draft.key] = remaining;
       drafts = next;
     },
-    // `/model <value|reset>` wrote the Agent's Model and cleared the
-    // Session's own: a draft drops the Model it held, a Session reads its
-    // overrides again, and the Agent's defaults are refreshed.
-    modelCommandApplied({ agentAddress, draftKey = '', sessionKey = '' }) {
-      if (draftKey && drafts[draftKey]?.model) {
-        updateDraft(draftKey, { model: '' });
+    // `/model <value|reset>` updates the Agent's Model and captures it on
+    // an existing Session. A draft follows the refreshed Agent defaults
+    // unless the user picked a different Model while the command was in flight.
+    modelCommandApplied({ agentAddress, draft, sessionKey = '' }) {
+      if (
+        draft?.agentOverrides?.model &&
+        drafts[draft.key]?.model === draft.agentOverrides.model
+      ) {
+        updateDraft(draft.key, { model: '' });
       }
       if (sessionKey) {
         if (current?.key === sessionKey) {

@@ -185,6 +185,9 @@ class FakeAgentResolver:
         if model in self.unusable_models:
             raise ModelConfigurationError(f"model is not usable in this instance: {model}")
 
+    def require_chat_configured(self, model: str) -> None:
+        self.require_configured(model)
+
     async def resolve_delegated_agent_async(
         self, project_id, agent_id, *, caller_model, allow_ssh=True
     ):

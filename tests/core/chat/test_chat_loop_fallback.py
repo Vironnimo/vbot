@@ -20,7 +20,7 @@ from core.chat._request_builder import RequestBuilder
 from core.chat._request_history import _restore_in_run_tool_result_content
 from core.chat._tool_epoch import tool_change_from_note
 from core.chat.errors import ModelAccessError
-from core.chat.messages import ModelFallback
+from core.chat.messages import ChatMessage, ModelFallback, ToolCall
 from core.model_tasks import TASK_IMAGE_UNDERSTANDING
 from core.providers.account_catalogs import ModelAccountRoutes
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
@@ -49,12 +49,14 @@ from core.tools.file_state import FileReadState
 from core.tools.load_tools import register_load_tools_tool
 from core.tools.read import register_read_tool
 from core.utils.errors import ConfigError, ProviderError
+from tests.core.chat.chat_loop_compaction_test_support import CompactOnceService
 from tests.core.chat.chat_loop_support import (
     ClosingStubAdapter,
     StubAdapter,
     StubAgent,
     StubModels,
     StubRuntime,
+    StubStorage,
     build_chat_loop,
     event_types,
     history,
@@ -564,6 +566,9 @@ async def test_fallback_failure_persists_the_fallback_error(tmp_path: Path) -> N
 
 @pytest.mark.asyncio
 async def test_fallback_request_strips_primary_provider_reasoning_meta(tmp_path: Path) -> None:
+    prior = {"content_blocks": [{"type": "redacted_thinking", "data": "fallback-only"}]}
+    prior_tool = {"content_blocks": [{"type": "redacted_thinking", "data": "fallback-tool"}]}
+    live_tool = {"content_blocks": [{"type": "redacted_thinking", "data": "fallback-live"}]}
     primary = StubAdapter(
         [
             {
@@ -578,32 +583,68 @@ async def test_fallback_request_strips_primary_provider_reasoning_meta(tmp_path:
     fallback = StubAdapter(
         [
             {
+                "reasoning_meta": live_tool,
+                "tool_calls": [{"id": "call_2", "name": "probe", "arguments": {"value": "y"}}],
+            },
+            {
                 "content": "Done",
                 "reasoning": "Fallback reasoning",
                 "reasoning_meta": {"content_blocks": [{"type": "thinking", "signature": "fb"}]},
                 "tool_calls": None,
-            }
+            },
         ]
     )
     tools = _probe_tools(lambda _context, arguments: tool_success({"value": arguments["value"]}))
-    runtime = _fallback_runtime(tmp_path, primary, fallback, allowed_tools=["probe"], tools=tools)
+    runtime = _fallback_runtime(
+        tmp_path,
+        primary,
+        fallback,
+        allowed_tools=["probe"],
+        tools=tools,
+        # Only the fallback has a known window. Compact on its Tool continuation.
+        models=StubModels({("anthropic", "claude-sonnet-4"): 128_000}),
+        storage=StubStorage({"auto": True}, data_dir=tmp_path),
+    )
+    session = runtime.chat_sessions.create("coder", session_id="session-one")
+    session.append_many(
+        [
+            ChatMessage.user("Earlier"),
+            ChatMessage.assistant(model=FALLBACK, content=None, reasoning_meta=prior),
+            ChatMessage.assistant(
+                model=FALLBACK,
+                content=None,
+                reasoning_scope=FALLBACK,
+                reasoning_meta=prior_tool,
+                tool_calls=[ToolCall(id="old", name="probe", arguments={})],
+            ),
+            ChatMessage.tool(tool_call_id="old", name="probe", content="earlier result"),
+        ]
+    )
 
-    assistant = await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
+    loop = build_chat_loop(runtime, compaction_service=cast(Any, CompactOnceService()))
+    assistant = await loop.send("coder", "Hi", session_id=session.id)
 
     assert assistant.content == "Done"
     assert assistant.reasoning_scope == FALLBACK
+    assert any(message.role == "compaction_checkpoint" for message in session.load())
     # The primary's own Tool-continuation request still round-trips its meta.
-    assert any(
-        "reasoning_meta" in message
-        for message in primary.requests[1]["messages"]
-        if message.get("role") == "assistant"
-    )
-    # The fallback Provider never sees the primary's reasoning fields.
+    assert "primary-opaque" in str(primary.requests[1]["messages"])
+    assert "fallback-only" not in str(primary.requests)
+    assert "fallback-tool" not in str(primary.requests)
+    # The fallback regains its own earlier opaque turns, never the primary's,
+    # both on the switch itself and on the post-Compaction continuation.
+    assert len(fallback.requests) == 2
+    for index, request in enumerate(fallback.requests):
+        messages = request["messages"]
+        assistants = [m for m in messages if m["role"] == "assistant"]
+        assert assistants[0]["reasoning_meta"] == prior
+        assert assistants[1]["reasoning_meta"] == prior_tool
+        assert assistants[2]["tool_calls"][0]["id"] == "call_1"
+        assert "reasoning" not in assistants[2] and "reasoning_meta" not in assistants[2]
+        assert "primary-opaque" not in str(messages)
+        if index == 1:
+            assert assistants[3]["reasoning_meta"] == live_tool
     fallback_messages = fallback.requests[0]["messages"]
-    fallback_assistants = [m for m in fallback_messages if m.get("role") == "assistant"]
-    assert fallback_assistants
-    assert all("reasoning" not in m and "reasoning_meta" not in m for m in fallback_assistants)
-    assert "primary-opaque" not in str(fallback_messages)
     # The completed Tool turn's readable work survives the route change only as
     # explicitly provider-neutral context, after its Tool Result.
     portable_notes = [
@@ -612,7 +653,9 @@ async def test_fallback_request_strips_primary_provider_reasoning_meta(tmp_path:
         if message.get("role") == "user"
         and "Primary readable reasoning" in message.get("content", "")
     ]
-    tool_result_index = next(i for i, m in enumerate(fallback_messages) if m.get("role") == "tool")
+    tool_result_index = next(
+        i for i, m in enumerate(fallback_messages) if m.get("tool_call_id") == "call_1"
+    )
     assert len(portable_notes) == 1
     assert portable_notes[0] > tool_result_index
 

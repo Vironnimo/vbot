@@ -766,9 +766,9 @@ export default Object.freeze({
   'chat.sessionSettings.projectMissing':
     'This Project is no longer registered.',
   'chat.sessionSettings.modelHint':
-    'The Model for this Session. Changes also become the start value for new Sessions of this Agent; other Sessions keep their choices.',
+    'Your choice applies from the next Run in this Session. It also becomes the default for new Sessions with this Agent. Other Sessions keep their Models.',
   'chat.sessionSettings.effortHint':
-    'The thinking effort for this Session. Changes also become the start value for new Sessions of this Agent; other Sessions keep their choices.',
+    'Your choice applies from the next Run and becomes the default for new Sessions with this Agent. Switching Models keeps your preference and shows the closest supported level.',
   'chat.sessionSettings.saveError': 'The Session setting could not be saved.',
   'chat.sessionSettings.speed': 'Output speed',
   'chat.sessionSettings.speedValue': '{rate} tok/s',
@@ -884,7 +884,8 @@ export default Object.freeze({
   'fileAutocomplete.truncated': 'list truncated — keep typing',
   'fileAutocomplete.ignored': 'ignored',
   'modelAutocomplete.label': 'Model suggestions',
-  'modelAutocomplete.eyebrow': 'Models',
+  'modelAutocomplete.eyebrow': 'Models · also sets the Agent default',
+  'chat.sessionSettings.automaticConnection': 'Automatic connection',
   'chat.fileMention.label': 'Mentioned file',
   'chat.fileMention.path': 'Path',
   'chat.fileMention.content': 'Content',

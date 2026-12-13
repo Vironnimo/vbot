@@ -19,6 +19,7 @@ from cli.tui.completion import (
     trigger_for,
 )
 from cli.tui.mentions import can_start_mention, format_mention
+from cli.tui.models import model_reference
 from cli.tui.state import Conversation
 from cli.tui.transport import ClientError
 
@@ -89,7 +90,11 @@ class ComposerSuggestions:
             self.state.kind = ""
             self.state.suggestions = []
             return
-        kinds = {"commands": "Commands and Skills", "models": "Models", "files": "Server files"}
+        kinds = {
+            "commands": "Commands and Skills",
+            "models": "Models · also sets the agent default",
+            "files": "Server files",
+        }
         title = f"{kinds[trigger.kind]} · ↑↓ choose · Enter use · Esc close"
         self.state.kind = trigger.kind
         self.state.suggestions = suggestions
@@ -107,7 +112,7 @@ class ComposerSuggestions:
         if trigger.kind == "commands":
             return command_suggestions(catalog)
         if trigger.kind == "models":
-            return model_suggestions(catalog)
+            return model_suggestions(catalog, current=model_reference(self.app, view))
         return file_suggestions(catalog)
 
     def load_catalog(self, view: Conversation, kind: str) -> None:

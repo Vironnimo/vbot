@@ -109,7 +109,15 @@ def matching(suggestions: list[Suggestion], query: str) -> list[Suggestion]:
     words = query.casefold().split()
     if not words:
         return list(suggestions)
-    return [item for item in suggestions if all(word in item.label.casefold() for word in words)]
+    matches = [item for item in suggestions if all(word in item.label.casefold() for word in words)]
+    if matches and matches[0].kind == "model":
+        if words == ["reset"]:
+            return []
+        # Enter must not replace a complete id with a current Connection pin
+        # or a longer Model name that happens to contain it.
+        typed = query.strip()
+        matches.sort(key=lambda item: item.value != typed)
+    return matches
 
 
 def command_suggestions(items: list[JsonObject]) -> list[Suggestion]:
@@ -130,11 +138,11 @@ def command_suggestions(items: list[JsonObject]) -> list[Suggestion]:
     return result
 
 
-def model_suggestions(models: list[JsonObject]) -> list[Suggestion]:
+def model_suggestions(models: list[JsonObject], *, current: str | None = None) -> list[Suggestion]:
     """Offer the chat Models with the reference a `/model` message needs."""
     return [
         Suggestion(label, reference, "model", send=True)
-        for label, reference in model_choices(models)
+        for label, reference in model_choices(models, current=current)
     ]
 
 

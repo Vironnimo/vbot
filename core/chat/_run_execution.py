@@ -69,7 +69,7 @@ from core.chat.model_resolution import parse_bare_model
 from core.chat.recovery import RouteHealth, RoutePatience
 from core.chat.streaming import model_fallback_scope
 from core.chat.usage import latest_session_context_usage
-from core.chat.wire_shaping import _strip_assistant_reasoning_fields, extend_request_with_notes
+from core.chat.wire_shaping import extend_request_with_notes
 from core.computers.policy import delegated_ssh_authority
 from core.extensions import HookContext, SessionRequestContext
 from core.performance import measure, session_track
@@ -1150,8 +1150,5 @@ class RunExecution:
                 context.session_snapshot.active_messages
             ),
             live_messages=context.request_state.messages if context.request_state else [],
+            route_changed=True,
         )
-        # Rebuilding applies the new route's media and Tool capabilities. The
-        # persisted previous tool cycle may still carry Provider-specific
-        # reasoning, which must never cross the Provider boundary.
-        _strip_assistant_reasoning_fields(context.request_state.messages)
