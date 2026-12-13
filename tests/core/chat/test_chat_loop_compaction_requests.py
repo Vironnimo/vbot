@@ -11,10 +11,12 @@ from typing import Any, cast, override
 import pytest
 
 from core.chat import ChatMessage
+from core.chat._effort_epoch import EffortPin
 from core.chat._request_history import _restore_in_run_tool_result_content
 from core.chat.local_date import local_date_reminder
 from core.compaction import TOOL_RESULT_COMPACTED_FIELD, CompactionService
 from core.extensions import ExtensionRegistry
+from core.prompts.pinned_context import PINNED_THINKING_EFFORT_SLOT
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.providers.errors import ProviderUsageLimitError
 from core.sessions import SessionAddress
@@ -197,6 +199,57 @@ async def test_compaction_routes_session_context_through_selected_adapter(
             active.requests[0]["kwargs"]["_test_context"]["prompt_cache_affinity_id"]
             == f"repo:{affinity}"
         )
+
+
+@pytest.mark.asyncio
+async def test_manual_compaction_uses_the_new_window_and_the_effort_of_its_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("core.utils.tokens._load_estimation_encoding", lambda: None)
+    active = RecordingCompactionAdapter([], summaries=["Earlier work"])
+    monkeypatch.setattr(
+        active,
+        "supports_readable_reasoning_replay",
+        lambda model_id, *, thinking_effort: thinking_effort == "high",
+    )
+    runtime = real_compaction_runtime(
+        tmp_path,
+        active,
+        {"enabled": False, "strategy": {"type": "summary_tail", "tail_tokens": 15_000}},
+        agent=StubAgent(id="coder", model="openai/small", thinking_effort="high"),
+        models=StubModels({("openai", "small"): 8_000}),
+    )
+    session = runtime.chat_sessions.create("coder", session_id="manual")
+    runtime.chat_sessions.ensure_prompt_pin(
+        session.address,
+        PINNED_THINKING_EFFORT_SLOT,
+        EffortPin.start("none").to_payload(),
+        lambda _: True,
+    )
+    for index in range(4):
+        session.append(ChatMessage.user(f"Old task {index} " + "x" * 4_400))
+        session.append(
+            ChatMessage.assistant(
+                model="other/large",
+                content="answer " + "y" * 4_400,
+                reasoning=f"trace {index}",
+                reasoning_meta={"signature": "foreign"},
+                usage={"context_usage": {"tokens": 9_000, "context_window": 100_000}},
+            )
+        )
+    loop = build_chat_loop(runtime, compaction_service=CompactionService())
+    run = await loop.start_compaction_run("coder", session.id)
+    await run.wait()
+    [summary] = active.stream_requests
+    assert summary["kwargs"]["thinking_effort"] == "none"
+    first = next(m for m in summary["messages"] if m["role"] == "assistant")
+    assert first["content"].startswith("trace 0\n\nanswer ")
+    assert "reasoning" not in first and "reasoning_meta" not in first
+    assert "Old task 3" not in str(summary["messages"])
+    # The display keeps the last Assistant step until the new Model answers.
+    assert run.terminal_payload_extras["context_usage"]["context_window"] == 100_000
+    assert run.terminal_payload_extras["context_usage"]["tokens"] < 8_000
 
 
 @pytest.mark.asyncio

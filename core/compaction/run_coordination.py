@@ -55,6 +55,51 @@ _LOGGER = get_logger("compaction.coordination")
 AUTO_COMPACTION_COMMIT_ATTEMPTS = 3
 
 
+def _compaction_pressure(
+    target: ContextTarget,
+    state: RequestState,
+    default_effort: str | None,
+    request_input: RequestInput,
+    settings: CompactionSettings,
+    *,
+    context_window: int | None,
+    input_limit: int | None,
+    provider_overflow: bool = False,
+) -> tuple[str | None, int]:
+    """Apply the current route's hard limits to both automatic and manual Compaction."""
+    effort = state.effort.current if state.effort is not None else default_effort
+    reservation = target.adapter.minimum_output_tokens(target.model_id, effort)
+    window_full = context_window is not None and request_input.tokens >= context_window
+    reason = None
+    if provider_overflow:
+        reason = "provider_context_overflow"
+    elif input_limit is not None and request_input.upper_bound > input_limit:
+        reason = "input_limit"
+    elif (
+        context_window is not None
+        and reservation > 0
+        and request_input.upper_bound > context_window - reservation
+    ):
+        reason = "output_reservation"
+    elif window_full and settings.trigger == TRIGGER_INPUT_TOKENS:
+        # A fixed token trigger can exceed a newly selected Model's window.
+        reason = "context_window"
+    if not (reason or window_full) or settings.strategy != "summary_tail":
+        return reason, 0
+
+    # A fresh estimate needs room for its margin, prompt and Tool definitions.
+    # An unknown remote limit still needs a nonempty Head even if the configured
+    # Tail would cover the entire history.
+    room = context_capacity(context_window, input_limit) if context_window else input_limit
+    room = room or request_input.tokens
+    if context_window is not None:
+        room = min(room, context_window - reservation)
+    return reason, max(
+        1 if provider_overflow else MIN_AUTO_COMPACTION_RECLAIM_TOKENS,
+        request_input.tokens - room + RequestInput.estimate(room).margin,
+    )
+
+
 class ManualCompactionRequest(Protocol):
     """Materialized Chat operation retained for one manual Compaction."""
 
@@ -63,12 +108,6 @@ class ManualCompactionRequest(Protocol):
 
     @property
     def request_inputs(self) -> object: ...
-
-    @property
-    def active_adapter(self) -> Any: ...
-
-    @property
-    def active_model_id(self) -> str: ...
 
     @property
     def active_provider_id(self) -> str: ...
@@ -279,6 +318,13 @@ class CompactionRunCoordinator:
                 )
                 # The same rule as a Run: the Session's newest measurement plus the
                 # corrected change of the exact request being compacted.
+                target = request.active_target
+                context_window = await self._host.run_transform(
+                    self._host.resolve_context_window, agent, target
+                )
+                input_limit = target.adapter.input_token_limit(target.model_id)
+                # Size the Tail against this target. The Session display still
+                # names the Model of its last Assistant step until a new reply.
                 accounting = self._host.context_accounting(messages)
                 context_usage = await self._host.run_transform(
                     accounting.project,
@@ -290,6 +336,16 @@ class CompactionRunCoordinator:
                 )
                 run.terminal_payload_extras["context_usage"] = context_usage
                 context_tokens_before = int(context_usage["tokens"])
+                request_input = projected_request_input(context_usage)
+                _, required_head_tokens = _compaction_pressure(
+                    target,
+                    request.request_state,
+                    agent.thinking_effort,
+                    request_input,
+                    settings,
+                    context_window=context_window,
+                    input_limit=input_limit,
+                )
                 checkpoint = await compaction_service.compact(
                     messages,
                     session_address=session.address,
@@ -310,17 +366,18 @@ class CompactionRunCoordinator:
                     instruction=instruction,
                     request_messages=request.request_state.messages,
                     trigger=COMPACTION_TRIGGER_MANUAL,
-                    active_adapter=request.active_adapter,
-                    active_model_id=request.active_model_id,
+                    active_adapter=target.adapter,
+                    active_model_id=target.model_id,
                     active_tools=request.request_state.tools,
                     active_thinking_effort=agent.thinking_effort,
                     active_effort=request.request_state.effort,
                     model_shell_name=request.request_state.model_shell_name,
                     server_files=request.request_state.model_shell_name is None,
                     estimate_factor=accounting.factor(request.active_target),
-                    active_context=projected_request_input(context_usage),
+                    active_context=request_input,
+                    required_head_tokens=required_head_tokens,
                     summary_model_reference=f"{request.summary_provider_id}/{request.summary_model_id}",
-                    active_model_reference=f"{request.active_provider_id}/{request.active_model_id}",
+                    active_model_reference=f"{request.active_provider_id}/{target.model_id}",
                 )
             finally:
                 if request is not None:
@@ -502,29 +559,17 @@ class CompactionRunCoordinator:
                 settings.threshold,
                 settings=settings,
             )
-            # Compact before the request could exceed a hard limit, including the
-            # estimation margin of its estimated part: the Provider's input limit,
-            # or the room a stable thinking budget needs in the window.
             request_input = projected_request_input(effective_context_usage)
-            effort = current_state.effort
-            reservation = target.adapter.minimum_output_tokens(
-                target.model_id, effort.current if effort is not None else agent.thinking_effort
+            limit_reason, required_head_tokens = _compaction_pressure(
+                target,
+                current_state,
+                agent.thinking_effort,
+                request_input,
+                settings,
+                context_window=context_window,
+                input_limit=input_limit,
+                provider_overflow=provider_overflow,
             )
-            limit_reason: str | None = None
-            window_full = context_window is not None and input_tokens >= context_window
-            if provider_overflow:
-                limit_reason = "provider_context_overflow"
-            elif input_limit is not None and request_input.upper_bound > input_limit:
-                limit_reason = "input_limit"
-            elif (
-                context_window is not None
-                and reservation > 0
-                and request_input.upper_bound > context_window - reservation
-            ):
-                limit_reason = "output_reservation"
-            elif window_full and settings.trigger == TRIGGER_INPUT_TOKENS:
-                # A fixed token trigger can exceed a newly selected Model's window.
-                limit_reason = "context_window"
             if limit_reason is not None:
                 should_compact = True
                 if not forced:
@@ -548,19 +593,6 @@ class CompactionRunCoordinator:
             ):
                 return current_state
             minimum_reclaim = 1 if provider_overflow else MIN_AUTO_COMPACTION_RECLAIM_TOKENS
-            required_head_tokens = 0
-            if (limit_reason or window_full) and settings.strategy == "summary_tail":
-                # The rebuilt request is estimated afresh. Leave room for its
-                # margin, counting the prompt and Tool definitions against the
-                # same budget as history. An unknown remote limit still needs
-                # a nonempty Head even when the configured Tail covers it all.
-                room = capacity or input_tokens
-                if context_window is not None:
-                    room = min(room, context_window - reservation)
-                required_head_tokens = max(
-                    minimum_reclaim,
-                    input_tokens - room + RequestInput.estimate(room).margin,
-                )
             has_new_context = await self._host.run_transform(
                 self._host.compaction_service.has_new_compactable_context,
                 session_messages,

@@ -497,6 +497,11 @@ class _ModelTarget:
     def direct_inputs(self) -> str:
         return direct_inputs_suffix(self.input_modalities, self.wire_media_types)
 
+    def supports_readable_replay(self, effort: str) -> bool:
+        return self.adapter.supports_readable_reasoning_replay(
+            self.model_id, thinking_effort=effort or None
+        )
+
 
 @dataclass
 class _RunExecutionContext:
@@ -930,7 +935,9 @@ class RequestBuildInputs:
     # Derived from the resolved model target serving this request.
     replay_policy: ReasoningReplayPolicy = DEFAULT_REASONING_REPLAY_POLICY
     reasoning_scope_model: str | None = None
-    readable_replay: bool = False
+    # A Run adopts its admitted effort before sending. Manual Compaction
+    # sends the effort folded from the prompt epoch instead.
+    readable_replay: Callable[[str], bool] | None = None
     input_modalities: frozenset[str] | None = None
     wire_media_types: frozenset[str] = frozenset()
     max_image_bytes: int | None = None
@@ -996,12 +1003,11 @@ class RequestBuildInputs:
         Tools are always measured on the Run's primary route, so a Compaction
         on a fallback target pins what the primary route offers.
         """
+        admitted_effort = thinking_effort(context.agent)
         return cls(
             replay_policy=target.replay_policy,
             reasoning_scope_model=target.model_reference,
-            readable_replay=target.adapter.supports_readable_reasoning_replay(
-                target.model_id, thinking_effort=thinking_effort(context.agent) or None
-            ),
+            readable_replay=lambda _current: target.supports_readable_replay(admitted_effort),
             input_modalities=target.input_modalities,
             wire_media_types=target.wire_media_types,
             max_image_bytes=target.max_image_bytes,
