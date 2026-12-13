@@ -18,6 +18,7 @@ from core.skills import ArchivedSkill, SkillAuthoringService
 from core.skills.policy import SkillPackageRef
 from core.skills.skills import SkillRegistry
 from core.tools import SKILL_TOOL_NAME, ToolContractError, definition_change_announced, tool_failure
+from core.tools import _programmatic_results as bridge
 from core.tools.model_names import SHELL_MODEL_NAME
 from core.tools.skill import SKILL_PARTIAL_INSTRUCTIONS_NOTE, load_skill_content
 from tests.core.tools.skill_test_support import SkillTool
@@ -385,6 +386,11 @@ def test_already_active_skill_is_not_loaded_again(tmp_path: Path) -> None:
             "text": "The Skill was already active; it was not loaded again.",
         }
     ]
+    repeated = tool.call(
+        {"name": "debugging"}, activation_hook=ActivationRecorder(accept=False), programmatic=True
+    )["data"]
+    assert repeated["status"] == "already_active"
+    assert repeated["content"] == "# Debugging\n\nInvestigate failures methodically."
 
 
 @pytest.mark.parametrize(
@@ -514,6 +520,26 @@ def test_long_text_arrives_in_pages_that_end_with_the_next_call(
     else:
         assert later["content"].endswith("END")
         assert "END" not in content
+
+    # The script receives the requested text. The Session gets the same
+    # bounded activation as a direct call, with the same continuation.
+    script_recorder = ActivationRecorder()
+    full = tool.call(first_call, activation_hook=script_recorder, programmatic=True)["data"]
+    assert full["content"] == text
+    assert script_recorder.activations == first_recorder.activations
+    selected = tool.call({**first_call, "offset": "1:2", "limit": 1}, programmatic=True)["data"]
+    assert selected["content"] == text.splitlines(keepends=True)[0][1:]
+
+
+def test_programmatic_skill_over_the_wire_limit_does_not_activate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = debugging_tool(tmp_path)
+    recorder = ActivationRecorder()
+    monkeypatch.setattr(bridge, "MAX_RESPONSE_BYTES", 100)
+    result = tool.call({"name": "debugging"}, activation_hook=recorder, programmatic=True)
+    assert result["error"]["code"] == "code_result_too_large"
+    assert recorder.activations == {}
 
 
 @pytest.mark.parametrize(

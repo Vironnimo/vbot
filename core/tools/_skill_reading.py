@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from difflib import SequenceMatcher
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Literal
@@ -15,6 +15,7 @@ from core.skills.skills import (
     format_skill_activation_context,
     scan_skill_resources,
 )
+from core.tools import _read_programmatic
 from core.tools._read_text import DEFAULT_LINE_LIMIT, ReadPosition, render_text_window
 from core.tools.shell import format_shell_env_usage
 from core.tools.tools import (
@@ -105,19 +106,19 @@ def load_skill_content(
     resource_directory: str | None = None,
     limit: int | None = None,
     shell: Literal["local", "ssh"] | None = "local",
+    programmatic: bool = False,
 ) -> JsonObject:
     """Load the instruction body and activation metadata for one Skill file.
 
     Instructions longer than one page (50 KB or 2000 lines, as ``read`` pages a
     file) load as their first page, led by ``SKILL_PARTIAL_INSTRUCTIONS_NOTE`` and
-    ended by the ``skill`` call that continues them. Both the Tool result and the
-    Session's Skill context carry only that page.
+    ended by the ``skill`` call that continues them. Python gets the requested
+    body from the same read. Its separate activation note stays on the first page.
     """
     skill_directory = skill_file.resolve().parent
     directory = resource_directory or skill_directory.as_posix()
-    body, partial = _skill_instructions_window(
-        skill_name, skill_file, ReadPosition(1), directory, limit
-    )
+    instructions = _read_skill_body(skill_name, skill_file, directory)
+    body, partial = _skill_page(skill_name, instructions, ReadPosition(1), limit)
     if partial:
         body = f"{SKILL_PARTIAL_INSTRUCTIONS_NOTE}\n\n{body}"
     resources = scan_skill_resources(skill_directory)
@@ -142,7 +143,9 @@ def load_skill_content(
         environment_access=environment_access,
     )
     result: JsonObject = {
-        "content": body,
+        "content": _read_programmatic.read_text(instructions, {"limit": limit})["content"]
+        if programmatic and partial
+        else body,
         "activation_content": activation_content,
     }
     if presented_resources:
@@ -162,36 +165,44 @@ def load_skill_instructions_page(
     position: ReadPosition,
     resource_directory: str | None = None,
     limit: int | None = None,
+    *,
+    python_notes: list[str] | None = None,
 ) -> str:
     """Return the page of a Skill's instructions that starts at *position*."""
-    page, _ = _skill_instructions_window(
-        skill_name, skill_file, position, resource_directory, limit
-    )
+    directory = resource_directory or skill_file.resolve().parent.as_posix()
+    body = _read_skill_body(skill_name, skill_file, directory)
+    if python_notes is not None:
+        selected = _read_programmatic.read_text(
+            body, {"offset": position.line, "character": position.character, "limit": limit}
+        )
+        return _selected_content(selected, python_notes)
+    page, _ = _skill_page(skill_name, body, position, limit)
     return page
 
 
-def _skill_instructions_window(
-    skill_name: str,
-    skill_file: Path,
-    position: ReadPosition,
-    resource_directory: str | None,
-    limit: int | None,
-) -> tuple[str, bool]:
-    """Page the instruction body exactly as activation presents it.
+def _selected_content(selected: JsonObject, notes: list[str]) -> str:
+    """Keep the offset repair note outside the text a program processes."""
+    if note := selected.get("note"):
+        notes.append(note)
+    return str(selected["content"])
 
-    Line numbers count lines of the body after its frontmatter, with ``{baseDir}``
-    replaced, so an activation's continuation offset addresses the same text.
-    """
-    directory = resource_directory or skill_file.resolve().parent.as_posix()
-    body = _read_skill_body(skill_name, skill_file).replace(SKILL_BASE_DIR_MARKER, directory)
+
+def _skill_page(
+    skill_name: str,
+    text: str,
+    position: ReadPosition,
+    limit: int | None,
+    file_path: str | None = None,
+) -> tuple[str, bool]:
+    """Render a Model page with the exact next call for this body or file."""
     return render_text_window(
-        body,
+        text,
         position.line,
         limit,
         number=False,
         max_page_lines=DEFAULT_LINE_LIMIT,
         start_character=position.character,
-        continuation=_continuation_call(skill_name, None, limit),
+        continuation=_continuation_call(skill_name, file_path, limit),
     )
 
 
@@ -226,12 +237,14 @@ def load_skill_file(
     position: ReadPosition | None = None,
     resource_directory: str | None = None,
     limit: int | None = None,
+    *,
+    python_notes: list[str] | None = None,
 ) -> JsonObject:
-    """Read one page of a UTF-8 package file by skill-relative path.
+    """Read a UTF-8 package file by skill-relative path.
 
     A file longer than one page (50 KB or 2000 lines) returns the page that starts
     at *position* (default: the first line), ended by the ``skill`` call that
-    continues it.
+    continues it. Python reads the selected range without the Model page limit.
     """
     normalized = package_relative_path(file_path, skill_name, skill_file.parent, resource_directory)
     start = position or ReadPosition(1)
@@ -254,7 +267,21 @@ def load_skill_file(
         detail = _file_choices(files) if files else "This directory contains no Skill resources."
         raise ValueError(f"Skill '{skill_name}' path '{normalized}' is a directory. {detail}")
     try:
-        content = candidate.read_text(encoding="utf-8")
+        if python_notes is None:
+            page, _ = _skill_page(
+                skill_name, candidate.read_text(encoding="utf-8"), start, limit, normalized
+            )
+        else:
+            with candidate.open(encoding="utf-8", newline="") as file:
+
+                def chunks() -> Iterator[str]:
+                    # The offset repair can revisit the start of this same file.
+                    file.seek(0)
+                    while chunk := file.read(64 * 1024):
+                        yield chunk
+
+                selected = _read_programmatic.window(chunks, start, limit)
+            page = _selected_content(selected, python_notes)
     except UnicodeDecodeError as error:
         displayed = (
             f"{resource_directory}/{normalized}" if resource_directory else candidate.as_posix()
@@ -265,15 +292,6 @@ def load_skill_file(
             f"'{displayed}' as directed by the Skill; "
             "for a text file, save it as UTF-8 before reading it again."
         ) from error
-    page, _ = render_text_window(
-        content,
-        start.line,
-        limit,
-        number=False,
-        max_page_lines=DEFAULT_LINE_LIMIT,
-        start_character=start.character,
-        continuation=_continuation_call(skill_name, normalized, limit),
-    )
     return {"name": skill_name, "file_path": normalized, "content": page}
 
 
@@ -326,7 +344,9 @@ def _continued_skill_result(skill_name: str, content: str, notes: list[str]) -> 
     return tool_success(data)
 
 
-def _already_active_result(skill_name: str, notes: list[str]) -> JsonObject:
+def _already_active_result(
+    skill_name: str, notes: list[str], *, content: str | None = None
+) -> JsonObject:
     data: JsonObject = {
         "name": skill_name,
         "status": SKILL_STATUS_ALREADY_ACTIVE,
@@ -337,6 +357,8 @@ def _already_active_result(skill_name: str, notes: list[str]) -> JsonObject:
     }
     if notes:
         data["note"] = " ".join(notes)
+    if content is not None:
+        data["content"] = content
     return tool_success(data)
 
 
@@ -369,7 +391,7 @@ def package_relative_path(
     return file_path
 
 
-def _read_skill_body(skill_name: str, skill_file: Path) -> str:
+def _read_skill_body(skill_name: str, skill_file: Path, directory: str) -> str:
     try:
         content = skill_file.read_text(encoding="utf-8")
     except UnicodeDecodeError as error:
@@ -378,7 +400,7 @@ def _read_skill_body(skill_name: str, skill_file: Path) -> str:
             "Save SKILL.md as UTF-8 before loading it again."
         ) from error
     _, body, _ = split_skill_document(content)
-    return body.strip()
+    return body.strip().replace(SKILL_BASE_DIR_MARKER, directory)
 
 
 def _invalid_file_message(skill_name: str, file_path: str) -> str:

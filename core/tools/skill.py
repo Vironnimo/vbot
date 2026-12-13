@@ -23,6 +23,8 @@ from core.skills.skills import (
     format_skill_catalog_entries,
     resolve_package_resource,
 )
+from core.tools._programmatic_results import fits_response, result_too_large
+from core.tools._read_programmatic import ReadTooLargeError
 from core.tools._read_text import ReadPosition
 from core.tools._skill_reading import (
     _ARCHIVE_REASONS,
@@ -551,7 +553,10 @@ def make_skill_handler(
                     position,
                     skill.resource_directory,
                     limit,
+                    python_notes=notes if context.programmatic else None,
                 )
+            except ReadTooLargeError:
+                return result_too_large()
             except OSError as error:
                 return _skill_read_failure(skill_name, file_path, error)
             except ValueError as error:
@@ -572,7 +577,10 @@ def make_skill_handler(
                     position,
                     skill.resource_directory,
                     limit,
+                    python_notes=notes if context.programmatic else None,
                 )
+            except ReadTooLargeError:
+                return result_too_large()
             except OSError as error:
                 return _skill_read_failure(skill_name, "SKILL.md", error)
             except ValueError as error:
@@ -590,7 +598,10 @@ def make_skill_handler(
                 else None,
                 resource_directory=skill.resource_directory,
                 limit=limit,
+                programmatic=context.programmatic,
             )
+        except ReadTooLargeError:
+            return result_too_large()
         except OSError as error:
             return _skill_read_failure(skill_name, "SKILL.md", error)
         except ValueError as error:
@@ -609,10 +620,15 @@ def make_skill_handler(
                 f"Skill '{skill_name}' has no instructions. "
                 "Add instructions to SKILL.md before loading it.",
             )
+        loaded = _loaded_skill_result(skill_name, data, notes)
+        if context.programmatic and not await run_tool_worker(fits_response, loaded):
+            return result_too_large()
         newly_activated = context.activate_skill(skill_name, activation_content, skill.package_ref)
         if newly_activated is False:
-            return _already_active_result(skill_name, notes)
-        return _loaded_skill_result(skill_name, data, notes)
+            return _already_active_result(
+                skill_name, notes, content=content if context.programmatic else None
+            )
+        return loaded
 
     return skill_handler
 

@@ -430,6 +430,22 @@ def test_replace_and_remove_address_entries_by_text(workspace: Path) -> None:
     assert files(workspace)[0] == "- Project Atlas uses pytest with xdist.\n"
 
 
+@pytest.mark.parametrize("programmatic", [False, True])
+def test_memory_confirmation_quotes_full_entries_for_python(
+    workspace: Path, programmatic: bool
+) -> None:
+    first = "a" * 250
+    added, removed = run(
+        workspace,
+        {"action": "add", "scope": "agent", "content": first + "\nlast"},
+        {"action": "remove", "scope": "agent", "old_text": first},
+        programmatic=programmatic,
+    )
+    for result in (added, removed):
+        assert ("a" * 150) in content(result)
+        assert (first + " last" in content(result)) is programmatic
+
+
 def test_the_user_sees_each_changed_entry_and_its_memory_revision(
     workspace: Path, tmp_path: Path
 ) -> None:
