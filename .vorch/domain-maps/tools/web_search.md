@@ -6,6 +6,8 @@ Searches the public web through the configured first-party search provider and r
 
 ## Interfaces
 
+In `code_mode`, Python receives the same numbered results in `content` with the complete extracted snippets and date strings, including times when supplied. The display date and 400-character description limit below apply to direct Tool calls. Provider selection, filters, count, paging and transport limits apply in both modes. Search does not open the linked pages.
+
 - Tool name: `web_search`
 - Registration: `register_web_search_tool(registry, credential_resolver, settings_resolver=None)`
 - Model-facing schema: required non-empty `query`; optional `domains` (one to ten site names), `count` (1-20), `page` (1-10, 1-based), and provider-neutral `recency` (`day`, `week`, `month`, or `year`). When `count` is omitted, the settings default applies (`web_search.default_count`, 12 out of the box), so `count` has no schema default; its description names that number instead through a definition profile (`definition_profile_resolver`, keyed by the count; invalid Settings name the built-in 12). Definitions are pinned per prompt epoch, so the resolver runs when a pin is built or the live catalog is measured, not per request; `web_search` declares no `announce_changes`, so a changed setting reaches a Session only with its next prompt epoch (`tools.md` -> Tool changes in a Session). `page` keeps the schema default `1`, which the handler also applies.

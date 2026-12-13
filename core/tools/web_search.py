@@ -399,7 +399,7 @@ def _shortened(text: str) -> str:
     return f"{cut}..."
 
 
-def _results_text(results: list[dict[str, Any]]) -> str:
+def _results_text(results: list[dict[str, Any]], *, programmatic: bool) -> str:
     """Render results as numbered blocks: title, URL, then date and description."""
     blocks = []
     for number, result in enumerate(results, start=1):
@@ -408,14 +408,12 @@ def _results_text(results: list[dict[str, Any]]) -> str:
         lines = [f"{number}. {title}"]
         if url and url != title:
             lines.append(url)
-        detail = " - ".join(
-            part
-            for part in (
-                _display_date(result.get("page_age")),
-                _shortened(_normalize_text(result.get("description"))),
-            )
-            if part
-        )
+        date = _normalize_text(result.get("page_age"))
+        description = _normalize_text(result.get("description"))
+        if not programmatic:
+            date = _display_date(date)
+            description = _shortened(description)
+        detail = " - ".join(part for part in (date, description) if part)
         if detail:
             lines.append(detail)
         blocks.append("\n".join(lines))
@@ -457,13 +455,14 @@ def _engines_did_not_answer(
     )
 
 
-def _model_view(
+def _result_view(
     payload: dict[str, Any],
     *,
     domains: list[str],
     exclude: list[str],
     next_page: int | None,
     notes: list[str],
+    programmatic: bool,
 ) -> JsonObject:
     results = payload.get("results")
     results = results if isinstance(results, list) else []
@@ -482,7 +481,9 @@ def _model_view(
         data["note"] = note
     if next_page is not None and results and payload.get("more_results_available") is True:
         data["more"] = f"More results are available with page {next_page}."
-    data["content"] = _results_text(results) or _no_results(domains, recency)
+    data["content"] = _results_text(results, programmatic=programmatic) or _no_results(
+        domains, recency
+    )
     return data
 
 
@@ -641,12 +642,13 @@ async def web_search_handler(
             "URL filter: " + " ".join(clause.operator() for clause in request.path_clauses)
         )
     context.add_display_count(len(results), "results")
-    data = _model_view(
+    data = _result_view(
         payload,
         domains=request.domains,
         exclude=request.exclude,
         next_page=page + 1 if alternative is None and page < MAX_WEB_SEARCH_PAGE else None,
         notes=notes,
+        programmatic=context.programmatic,
     )
     _record_display(context, results, data)
     return tool_success(data)

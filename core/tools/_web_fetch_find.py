@@ -93,7 +93,7 @@ def looks_like_pattern(find: str) -> bool:
     return _PATTERN_SYNTAX.search(find) is not None
 
 
-def _alternatives(find: str) -> tuple[str, ...]:
+def pipe_alternatives(find: str) -> tuple[str, ...]:
     """Return the alternatives a ``|`` between two characters separates; none without one."""
     if not _ALTERNATION.search(find):
         return ()
@@ -353,7 +353,7 @@ def find_spans(text: str, find: str, *, markdown: bool, offset: int = 0) -> Foun
     """
     readable = _readable(text, markdown)
     matches = list(_matches(text, readable, find, markdown=markdown, offset=offset))
-    alternatives = () if matches else _alternatives(find)
+    alternatives = () if matches else pipe_alternatives(find)
     for alternative in alternatives:
         matches.extend(_matches(text, readable, alternative, markdown=markdown, offset=offset))
     matches.sort(key=lambda match: (match.start, match.end))

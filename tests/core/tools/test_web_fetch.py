@@ -316,6 +316,10 @@ async def test_several_urls_share_one_page_budget(tmp_path: Path, fetched: list[
     small = await fetch(tmp_path, {"urls": urls, "max_chars": 300})
     assert small["data"]["content"].count("characters 1-300 of 33000") == len(urls)
 
+    python = replace(make_context(tmp_path), programmatic=True)
+    full = await web_fetch_registry().dispatch(python, {"urls": urls})
+    assert full["data"]["content"].count("Long text. " * 3000) == len(urls)
+
 
 @pytest.mark.asyncio
 async def test_all_urls_failing_is_a_failure_naming_each(

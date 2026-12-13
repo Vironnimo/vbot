@@ -83,6 +83,12 @@ async def test_continuations_recover_all_unicode_text_with_one_fetch(tmp_path, m
         # A copied continuation object under "next" is accepted as the call itself.
         response = await tool.dispatch(context, {"next": follow_up})
     assert "".join(parts) == body
+    python = replace(context, programmatic=True)
+    full = (await tool.dispatch(python, {"ref": data["ref"]}))["data"]
+    assert full["content"] == body and "more" not in full
+    selected = await tool.dispatch(python, {"ref": data["ref"], "offset": 3, "max_chars": 7})
+    assert selected["data"]["content"] == body[3:10]
+    assert continuation(selected["data"]) == {"ref": data["ref"] + ".m.10"}
     assert len(calls) == 1 and len(parts) > 1
 
 
@@ -460,7 +466,7 @@ async def test_find_in_plain_text_keeps_its_asterisks_and_pipes(tmp_path, monkey
 async def test_search_continuations_recover_all_matches_without_fetching(
     tmp_path, monkeypatch, scope
 ):
-    body = "\n".join("Filler " * 100 + f"Needle{i:02d}" for i in range(30))
+    body = "\n".join("Filler " * 220 + f"Needle{i:02d}" for i in range(30))
     network = AsyncMock(return_value=make_result(text=body))
     monkeypatch.setattr("core.tools._public_http._http_get", network)
     tool, context = web_fetch_registry(), make_context(tmp_path)
@@ -484,6 +490,12 @@ async def test_search_continuations_recover_all_matches_without_fetching(
         cursors.add(follow_up["ref"])
         response = await tool.dispatch(context, {"more": data["more"]})
     assert found == {f"Needle{i:02d}" for i in range(30)}
+    python = replace(context, programmatic=True)
+    for query in ("Needle", ["Needle", "Needle28"], "Needle|Missing"):
+        full = await tool.dispatch(python, {"ref": data["ref"], "find": query, "scope": scope})
+        assert "more" not in full["data"]
+        assert sorted(found) == re.findall(r"Needle[0-9]{2}", full["data"]["content"])
+        assert not read_on_calls(full["data"]["content"])
     network.assert_awaited_once()
 
 

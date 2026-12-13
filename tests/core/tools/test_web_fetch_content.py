@@ -7,7 +7,7 @@ from __future__ import annotations
 import builtins
 import json
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
@@ -17,6 +17,7 @@ import pytest
 import core.tools.read_extract as read_extract_module
 from core.attachments import AttachmentTooLargeError
 from core.tools._public_http import PublicResponse
+from tests.core.tools.read_test_support import xlsx_bytes
 from tests.core.tools.web_fetch_test_support import (
     assert_failure_envelope,
     assert_success_envelope,
@@ -437,6 +438,32 @@ async def test_non_html_responses_become_text_or_a_binary_notice(
         # The address and extraction notices cannot establish a match in the document.
         found = await fetch(tmp_path, {"ref": data["ref"], "find": "example.com"})
         assert found["ok"] and "shown" not in found["data"]
+
+
+@pytest.mark.asyncio
+async def test_python_reads_whole_values_in_json_and_spreadsheets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool, context = web_fetch_registry(), replace(make_context(tmp_path), programmatic=True)
+    body = json.dumps({"payload": "data:text/plain;base64,YQ==", "text": "x" * 33_000})
+    _serve(monkeypatch, content_type="application/json", text=body)
+    direct = assert_success_envelope(
+        await tool.dispatch(make_context(tmp_path), {"url": "https://example.com/api"})
+    )
+    assert "[embedded data omitted]" in direct["content"]
+    data = assert_success_envelope(await tool.dispatch(context, {"url": "https://example.com/api"}))
+    assert data["content"] == body
+    part = assert_success_envelope(
+        await tool.dispatch(context, {"ref": data["ref"], "max_chars": 31_000})
+    )
+    assert part["content"] == body[:31_000] and "note" not in part
+
+    monkeypatch.setattr(read_extract_module, "_MAX_ROWS_PER_SHEET", 1)
+    _serve(monkeypatch, content_type="application/octet-stream", content=xlsx_bytes())
+    sheet = assert_success_envelope(
+        await tool.dispatch(context, {"url": "https://example.com/data.xlsx"})
+    )
+    assert "Bob\t42\t=1+2\tIW2=9" in sheet["content"]
 
 
 @pytest.mark.asyncio
