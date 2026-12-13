@@ -751,8 +751,8 @@ def _current_command_statuses(
     reports its current status, also one whose hand-off result is not saved
     yet (its Tool batch still runs). A recorded ``running`` that is not one of
     them has no status: the command ended without a delivered result (vBot
-    restarted), or it belongs to another Session, as in a fork, which shares
-    its source's History but not its commands. The list names the Session's
+    restarted), or it belongs to another Session. Inherited records are
+    excluded before folding. The list names the Session's
     commands whose shell exited while processes they started still run, with
     their current process descriptions.
     """
@@ -837,6 +837,7 @@ def _project_chat_history(
             {"messages": messages, "runs": list(history.runs), "incremental": history.incremental},
             active_snapshot,
             child_limit,
+            fork_point=page.fork_point,
             context_messages=history.context_messages if newest else (),
             file_delivery=file_delivery,
         )

@@ -164,6 +164,36 @@ describe('server Timeline projection', () => {
     ).toEqual([finished]);
   });
 
+  it('keeps inherited Tools in History but out of Activity and Sub-Agent reconciliation', () => {
+    const gap = { id: 'gap', type: 'history_gap', before: 'cmd', position: -1 };
+    const inherited = assistantRun(
+      'source',
+      [gap, toolItem({ id: 'cmd', name: 'bash', position: 1 })],
+      {
+        inherited: true,
+        status: 'completed',
+        window_start: 1,
+      },
+    );
+    const own = assistantRun('own', [toolItem({ name: 'subagent' })]);
+    const session = { ...state([inherited, own]), historyGeneration: 'g' };
+    const work = timelineToolRuns(session.timelineItems, []);
+    expect(work.map((run) => run.runId)).toEqual(['own']);
+    expect(
+      mergeRunChildPage(session, {
+        run_id: 'source',
+        history_generation: 'g',
+        before: 'cmd',
+        items: [toolItem({ id: 'sub', name: 'subagent', position: 0 })],
+      }),
+    ).toBe(true);
+    expect(session.timelineItems[0].tools.map((tool) => tool.id)).toEqual([
+      'sub',
+      'cmd',
+    ]);
+    expect(timelineToolRuns(session.timelineItems, work)).toBe(work);
+  });
+
   it('gives the viewport bounded parts of a single long Run with stable identities', () => {
     const children = Array.from({ length: 1000 }, (_, position) =>
       outputItem(`step ${position}`, { id: `step-${position}`, position }),

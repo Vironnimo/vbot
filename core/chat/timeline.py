@@ -29,7 +29,10 @@ _DISPLAY_ROWS = {
 
 
 def history_timeline(
-    messages: Sequence[JsonObject], *, run_statuses: Mapping[str, str] | None = None
+    messages: Sequence[JsonObject],
+    *,
+    run_statuses: Mapping[str, str] | None = None,
+    fork_point: int = 0,
 ) -> list[JsonObject]:
     """Project complete Run segments from public Session History records."""
     items: list[JsonObject] = []
@@ -129,6 +132,10 @@ def history_timeline(
                 continue
         if run is None:
             run = RunTimeline(str(run_id), timestamp=message.get("timestamp"), history=True)
+            # A fork never continues an inherited Run. Mark the whole row so
+            # windows loaded later share the same provenance as its first page.
+            if message.get("history_sequence", fork_point) < fork_point:
+                run.run["inherited"] = True
         event: JsonObject = {
             "run_id": run.run_id,
             "sequence": 0,

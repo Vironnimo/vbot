@@ -207,6 +207,42 @@ describe('ChatAssistantRun', () => {
       );
     }
 
+    it('shows inherited calls as expandable results without live work or controls', () => {
+      const spawn = subAgentChild({ status: 'success' });
+      const shell = bashChild({
+        status: 'success',
+        withResult: true,
+        result: {
+          ok: true,
+          data: { command_id: 'cmd_test', status: 'running' },
+        },
+      });
+      run.mount({
+        item: assistantRun({
+          inherited: true,
+          status: 'completed',
+          items: [spawn, shell],
+        }),
+        subAgentStatuses: { 'runTool:run-child': 'read' },
+        commandStatuses: { cmd_test: { status: 'running' } },
+        onCancelSubAgent: vi.fn(),
+        onStopBackgroundCommand: vi.fn(),
+      });
+
+      expect(document.querySelectorAll('details.run-tool-event')).toHaveLength(
+        2,
+      );
+      expect(
+        document.querySelector(
+          '.te-spinner, .tool-row-action, .subagent-activity',
+        ),
+      ).toBeNull();
+      setDisclosureOpen('details.run-tool-event');
+      expect(
+        document.querySelector('details.run-tool-event').textContent,
+      ).toContain('Inspect');
+    });
+
     it('offers no background action without server capability', () => {
       run.mount({
         item: assistantRun({ items: [bashChild({ id: 'bash-2' })] }),

@@ -1073,6 +1073,13 @@ describe('background command rows', () => {
     ).toBe(new Date(timing.started_at).getTime());
     expect(
       latestLiveClockStart(
+        [{ ...handedOff[0], inherited: true }],
+        {},
+        { cmd_one: state('running') },
+      ),
+    ).toBeNull();
+    expect(
+      latestLiveClockStart(
         handedOff,
         {},
         { cmd_one: state('running') },

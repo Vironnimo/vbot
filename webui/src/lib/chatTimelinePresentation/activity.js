@@ -433,7 +433,7 @@ export const latestLiveClockStart = (
     if (ms !== null && (latest === null || ms > latest)) latest = ms;
   }
   for (const assistantRun of timelineItems ?? []) {
-    if (assistantRun?.type !== 'assistant_run') {
+    if (assistantRun?.type !== 'assistant_run' || assistantRun.inherited) {
       continue;
     }
     if (

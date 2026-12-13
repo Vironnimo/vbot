@@ -533,6 +533,7 @@ class SessionMessagePage:
     before_cursor: str | None = None
     record_sequences: tuple[int, ...] = ()
     record_run_ids: tuple[str | None, ...] = ()
+    fork_point: int = 0  # Earlier sequences are inherited, even after materialization.
 
     @property
     def editable_message_ids(self) -> frozenset[str]:

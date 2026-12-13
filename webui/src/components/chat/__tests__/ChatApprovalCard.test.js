@@ -417,4 +417,17 @@ describe('approval rows in the Run', () => {
       tray.querySelector('[data-approval-id="approval-child"] button'),
     );
   });
+
+  it('keeps a frozen Run interrupted while its source awaits approval', () => {
+    const item = assistantRun({
+      inherited: true,
+      status: 'interrupted',
+      items: [bashChild({ status: 'interrupted' })],
+    });
+    mountRun(item.items, [approval()], { item });
+    expect(document.querySelector('.run-approval-wait')).toBeNull();
+    expect(document.querySelector('.run-footer').textContent).toContain(
+      t('chat.runStatus.interrupted'),
+    );
+  });
 });

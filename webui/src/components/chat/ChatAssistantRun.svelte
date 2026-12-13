@@ -125,7 +125,10 @@
   } = $props();
 
   const approvals = getContext('permissionApprovals');
-  const pendingApprovals = $derived(approvals?.requests ?? []);
+  // A frozen /btw Run keeps the source's Run id, not its pending requests.
+  const pendingApprovals = $derived(
+    item.inherited ? [] : (approvals?.requests ?? []),
+  );
   const waitingForApproval = $derived(
     pendingApprovals.some((request) => request.run_id === item.runId),
   );
@@ -322,19 +325,23 @@
     return toolNameForRunTool(tool);
   }
 
+  // An inherited call shows the recorded Tool result, never the state of
+  // work that the call started in another Session.
+  function commandState(tool) {
+    if (item.inherited) return null;
+    return backgroundCommandRowState(
+      tool,
+      backgroundCommandStatuses,
+      commandStatuses,
+    );
+  }
+
   // The dot state a Tool row shows, also summarized by the Working line.
   function toolRowStatus(tool) {
-    if (isSubAgentSpawnTool(tool)) {
+    if (!item.inherited && isSubAgentSpawnTool(tool)) {
       return subAgentDotStatus(tool, subAgentStatuses);
     }
-    if (isSubAgentSendTool(tool)) return toolStatus(tool);
-    return (
-      backgroundCommandRowState(
-        tool,
-        backgroundCommandStatuses,
-        commandStatuses,
-      )?.dotStatus ?? toolStatus(tool)
-    );
+    return commandState(tool)?.dotStatus ?? toolStatus(tool);
   }
 
   function thoughtsLabel(count) {
@@ -472,7 +479,7 @@
     {#snippet approvalCards(child)}
       <!-- A Tool row says it waits for approval, a Sub-Agent row that its
            Session does; the request is answered in the composer tray only. -->
-      {#if !viewState.readOnly}
+      {#if pendingApprovals.length && !viewState.readOnly}
         {@const subAgent = isSubAgentSpawnTool(child)}
         {@const waiting = subAgent
           ? approvalsInSubAgent(child)
@@ -518,7 +525,7 @@
           onOpenChange={(open) => onReasoningOpenChange(child.id, open)}
         />
       {:else if child.type === 'tool_call'}
-        {#if isSubAgentSpawnTool(child)}
+        {#if !item.inherited && isSubAgentSpawnTool(child)}
           {@const dotStatus = subAgentDotStatus(child, subAgentStatuses)}
           {@const subAgentTimeLabel = subAgentToolStatusLabel(
             child,
@@ -654,7 +661,7 @@
               loadRaw={rawCallLoader(child)}
             />
           </details>
-        {:else if isSubAgentSendTool(child)}
+        {:else if !item.inherited && isSubAgentSendTool(child)}
           {@const sendStatus = toolStatus(child)}
           {@const sendTimeLabel = toolStatusLabel(child, nowMs)}
           {@const sendStatusDetails = () =>
@@ -740,20 +747,18 @@
             />
           </details>
         {:else}
-          {@const isToolCancellable = isRowCancellable({
-            kind: 'tool_call',
-            toolName: toolNameForRunTool(child),
-            toolStatus: toolStatus(child),
-            streaming: Boolean(child.streaming),
-          })}
+          {@const isToolCancellable =
+            !item.inherited &&
+            isRowCancellable({
+              kind: 'tool_call',
+              toolName: toolNameForRunTool(child),
+              toolStatus: toolStatus(child),
+              streaming: Boolean(child.streaming),
+            })}
           {@const preparing = isToolPreparing(child)}
           {@const rowPresentation = toolRowPresentation(child)}
           {@const callsLabel = calls.length ? codeCallsLabel(calls) : ''}
-          {@const commandRowState = backgroundCommandRowState(
-            child,
-            backgroundCommandStatuses,
-            commandStatuses,
-          )}
+          {@const commandRowState = commandState(child)}
           {@const rowDotStatus =
             commandRowState?.outcomeDotStatus ?? toolStatus(child)}
           {@const rowTimeLabel = commandRowState

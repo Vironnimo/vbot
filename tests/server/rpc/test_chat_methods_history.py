@@ -856,6 +856,43 @@ async def test_history_reports_the_current_statuses_of_the_sessions_background_c
     assert "subagent_background_commands" not in older
 
 
+@pytest.mark.asyncio
+async def test_fork_inherits_the_tool_rows_but_not_their_background_work(history: _History) -> None:
+    source = history.session()
+    original = source.start_run("source-run")
+    _handed_off_command(original, "source-call", "cmd_source")
+    complete_run(original, _summary("source-run", "source-end"))
+    source.add_note(_delivery_note("cmd_source", 3))
+
+    fork = await history.sessions.fork(source.address)
+    own = fork.start_run("own-run")
+    _handed_off_command(own, "own-call", "cmd_own")
+    complete_run(own, _summary("own-run", "own-end"))
+    fork.add_note(_delivery_note("cmd_own", 0))
+
+    page = await history.read(method="chat.timeline", session_id=fork.id, limit=1, child_limit=1)
+    assert page["background_command_statuses"] == {"cmd_own": "completed"}
+    (local,) = [row for row in page["items"] if row["type"] == "assistant_run"]
+    assert local["runId"] == "own-run" and not local.get("inherited")
+
+    # Detaching the shared prefix does not turn its work into the fork's own.
+    history.sessions.delete(source.address)
+    older = await history.read(
+        method="chat.timeline", session_id=fork.id, before=page["next_before"]
+    )
+    (inherited,) = [row for row in older["items"] if row["type"] == "assistant_run"]
+    assert inherited["inherited"] is True
+    assert inherited["items"][0]["toolCallId"] == "source-call"
+
+    review = await history.sessions.fork(fork.address, run_kind=RunKind.REFLECTION)
+    full = await history.read(method="chat.timeline", session_id=review.id, child_limit=1)
+    assert full["background_command_statuses"] == {}
+    assert [row["inherited"] for row in full["items"] if row["type"] == "assistant_run"] == [
+        True,
+        True,
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Paging and cursors
 # ---------------------------------------------------------------------------
@@ -928,6 +965,7 @@ async def test_side_chat_pages_its_own_messages_and_defaults_to_the_full_convers
     ]
     if method == "chat.timeline":
         inherited = next(row for row in full["items"] if row["type"] == "assistant_run")
+        assert inherited["inherited"] is True
         assert inherited["status"] == inherited["items"][0]["status"] == "interrupted"
 
     params = {"session_id": side.id, "include_inherited": False, "limit": 1}

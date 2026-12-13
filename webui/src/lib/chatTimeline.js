@@ -16,11 +16,13 @@ export function visibleTimelineItemsForRender(sessionState) {
   );
 }
 
-// The Activity panel and Sub-Agent reconciliation follow Tool calls only.
+// The Activity panel and Sub-Agent reconciliation follow only this Session's
+// Tool calls. Inherited Runs stay in the transcript, including later child pages.
 // Retain their input while a Run's text grows or an unrelated row changes.
 export function timelineToolRuns(items, previous) {
   const runs = items.filter(
-    (item) => item.type === 'assistant_run' && item.tools?.length,
+    (item) =>
+      item.type === 'assistant_run' && !item.inherited && item.tools?.length,
   );
   if (
     runs.length === previous.length &&

@@ -391,7 +391,8 @@ def chat_history_snapshot(
     if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0):
         raise ChatSessionError("message page limit must be a positive integer")
     state, full_view = _store_history.current_view(connection, address)
-    floor = 0 if include_inherited else _store_history.own_floor(state)
+    fork_point = _store_history.own_floor(state)
+    floor = 0 if include_inherited else fork_point
     ranges = _store_lineage.clip(full_view, floor, _store_lineage.MAX_SEQ) if floor else full_view
     generation = str(state["generation_id"])
     incremental = _can_append(state, after) and after is not None and after[1] >= floor
@@ -513,7 +514,8 @@ def chat_history_snapshot(
             ranges,
             tool_names=background_tool_names,
             note_marker=background_note_marker,
-            lower=after[1] if incremental and after is not None else 0,
+            # The transcript includes inherited calls, but their work belongs to the source.
+            lower=max(fork_point, after[1]) if incremental and after is not None else fork_point,
             upper=through,
         )
     else:
@@ -534,6 +536,7 @@ def chat_history_snapshot(
                     else None
                 ),
                 record_sequences=tuple(int(row["seq"]) for row in batch.rows),
+                fork_point=fork_point,
                 record_run_ids=tuple(
                     None if row["run_key"] is None else batch.run_ids[int(row["run_key"])]
                     for row in batch.rows

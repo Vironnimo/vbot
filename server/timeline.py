@@ -177,6 +177,7 @@ def project_timeline_history(
     active_run_snapshot: JsonObject | None = None,
     child_limit: int | None = None,
     *,
+    fork_point: int = 0,
     context_messages: Sequence[ChatMessage] = (),
     file_delivery: Any | None = None,
 ) -> JsonObject:
@@ -205,6 +206,7 @@ def project_timeline_history(
         response["last_usage"] = last_usage
     items = history_timeline(
         history_response.get("messages") or [],
+        fork_point=fork_point,
         run_statuses={
             row["run_id"]: row["status"]
             for row in history_response.get("runs", [])
