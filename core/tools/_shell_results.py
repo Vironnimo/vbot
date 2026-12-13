@@ -18,10 +18,13 @@ import json
 import re
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 from core.permissions import PermissionBoundary
+from core.tools import _programmatic_results
 from core.tools._background_tasks_arguments import BACKGROUND_TASKS_TOOL_NAME
+from core.tools._command_output import complete_output
 from core.tools.command_manager import (
     COMMAND_HEAD_CHARS,
     COMMAND_TAIL_CHARS,
@@ -41,9 +44,12 @@ from core.tools.shell_hints import (
 from core.tools.tools import (
     JsonObject,
     ToolContext,
+    tool_failure,
+    tool_success,
 )
 from core.utils.file_status import is_dir_strict
 from core.utils.paths import model_path
+from core.utils.workers import OwnerWorkerPools
 
 from ._shell_hint_code import _pipeline_code, _top_level_split, _top_level_statements
 from ._shell_hint_pipeline import reported_powershell_error_hint
@@ -57,6 +63,7 @@ ToolNames = Callable[[str], bool]
 # the Agent can call them, also as On-demand Tools it has not loaded.
 _CALLABLE_TOOLS = frozenset({BACKGROUND_TASKS_TOOL_NAME, TERMINAL_TOOL_NAME})
 _WINDOWS = sys.platform == "win32"
+COMMAND_LOG_READ = OwnerWorkerPools[Path](name="command_log_read", max_workers=1)
 
 # An ended command's output is shown whole up to SHELL_OUTPUT_CHARS characters.
 # Longer output shows its first lines within SHELL_OUTPUT_HEAD_CHARS and its last
@@ -367,7 +374,6 @@ def ended_result(
     *,
     subagent: str | None = None,
     permissions: PermissionBoundary,
-    programmatic: bool = False,
 ) -> JsonObject:
     """The result data of an ended command, fields in order and omitted when empty.
 
@@ -378,8 +384,6 @@ def ended_result(
     ``output``, ``failed_programs``, ``hint``, and for processes it left running
     ``command_id``, ``still_running`` and ``next``. *subagent* is the Sub-Agent
     whose Session ran the command when an Agent above it reads the result.
-    Programmatic calls also get a truncation flag and, for cut output, the
-    complete local log path when available.
     """
     not_run = not_run_problem(report)
     if not_run is not None:
@@ -400,22 +404,9 @@ def ended_result(
             if hexadecimal := exit_code_hex(report.exit_code):
                 data["exit_code_hex"] = hexadecimal
     can_page = names(BACKGROUND_TASKS_TOOL_NAME)
-    output, truncated = _command_output(report, can_page=can_page)
+    output = command_output_text(report, can_page=can_page)
     if output:
         data["output"] = output
-    if programmatic:
-        data["truncated"] = truncated
-        # A script can parse this file instead of the preview only once it
-        # holds the full stream. SSH output stays behind its paging checks.
-        if (
-            truncated
-            and report.finished
-            and report.stop_reason is None
-            and not report.ssh_host
-            and report.log_path is not None
-            and lost_output(report) is None
-        ):
-            data["log_file"] = model_path(report.log_path)
     if encoding := output_encoding_note(report):
         data["notes"] = [encoding]
     failed = failed_programs(report)
@@ -569,13 +560,55 @@ def failure_hint(
 # Output
 
 
+async def programmatic_output(report: CommandReport, data: JsonObject) -> JsonObject | None:
+    """Replace the Model preview with complete output or return a Tool failure.
+
+    Compute diagnostics against the same bounded preview as a direct call.
+    The full text still goes through normal Tool result hooks and masking.
+    """
+    if report.not_run is not None:
+        return None
+    transcript = report.transcript
+    whole = transcript.whole_lines()
+    if not report.output_incomplete and whole is not None:
+        data["output"] = "\n".join(whole)
+        return None
+    path = report.log_path
+    if (
+        not report.output_incomplete
+        and path is not None
+        and report.log_loss is None
+        and transcript.raw_sha256 is not None
+    ):
+
+        def read_output() -> str:
+            limit = _programmatic_results.MAX_RESPONSE_BYTES
+            if max(transcript.head_cut, transcript.tail_cut, transcript.total_lines - 1) > limit:
+                raise OverflowError
+            output = complete_output(path, transcript, limit)
+            if not _programmatic_results.fits_response(tool_success({**data, "output": output})):
+                raise OverflowError
+            return output
+
+        try:
+            data["output"] = await COMMAND_LOG_READ.for_owner(path).run(read_output)
+        except OverflowError:
+            return _programmatic_results.result_too_large()
+        except OSError:
+            pass
+        else:
+            return None
+    code = f" (exit code {data['exit_code']})" if "exit_code" in data else ""
+    return tool_failure(
+        "output_unavailable",
+        f"Command {report.command_id} has status {data['status']}{code}. "
+        "Its complete output is unavailable. Check its effects before repeating it.",
+        retryable=False,
+    )
+
+
 def command_output_text(report: CommandReport, *, can_page: bool = True) -> str:
-    """The ended command's preview, including its omission marker if cut."""
-    return _command_output(report, can_page=can_page)[0]
-
-
-def _command_output(report: CommandReport, *, can_page: bool) -> tuple[str, bool]:
-    """Return the preview and whether it omitted any output.
+    """The output for a result: whole up to ``SHELL_OUTPUT_CHARS`` characters.
 
     Longer output keeps its first lines within ``SHELL_OUTPUT_HEAD_CHARS`` and
     its last lines within the rest, with one marker line between them that says
@@ -585,7 +618,7 @@ def _command_output(report: CommandReport, *, can_page: bool) -> tuple[str, bool
     transcript = report.transcript
     whole = transcript.whole_lines()
     if whole is not None and _text_chars(whole) <= SHELL_OUTPUT_CHARS:
-        return "\n".join(whole), False
+        return "\n".join(whole)
     head = list(transcript.head)
     # The marker stands between head and tail, so no line break counts there.
     room = SHELL_OUTPUT_CHARS - _text_chars(head)
@@ -598,13 +631,14 @@ def _command_output(report: CommandReport, *, can_page: bool) -> tuple[str, bool
         cut = transcript.head_cut + tail_cut
     if not omitted and not cut:
         # Only the newline joining the two parts fell outside the budget.
-        return "\n".join([*head, *tail]), False
+        return "\n".join([*head, *tail])
     marker = f"[... {_omission(omitted, cut)} omitted{_full_output(report, can_page=can_page)} ...]"
-    return "\n".join([*head, marker, *tail]), True
+    return "\n".join([*head, marker, *tail])
 
 
-def running_output(report: CommandReport) -> tuple[str, bool]:
-    """Return the newest output within the running limits and whether it was cut.
+def running_output_text(report: CommandReport) -> str:
+    """The newest output of a running command: its last lines within the running
+    limits, after a marker for what came before.
 
     The marker only counts: the result's ``next`` names the log file
     (``running_output_note``), and a marker naming it too said it twice.
@@ -617,10 +651,9 @@ def running_output(report: CommandReport) -> tuple[str, bool]:
         lines, first_cut = lines[-SHELL_RUNNING_OUTPUT_LINES:], 0
     kept, cut = _last_lines(lines, first_cut, SHELL_RUNNING_OUTPUT_CHARS)
     earlier = transcript.total_lines - len(kept)
-    truncated = bool(earlier or cut)
-    if truncated:
+    if earlier or cut:
         kept.insert(0, f"[... {_omission(earlier, cut, earlier=True)} omitted ...]")
-    return "\n".join(kept), truncated
+    return "\n".join(kept)
 
 
 def _last_lines(lines: Sequence[str], first_cut: int, room: int) -> tuple[list[str], int]:
@@ -999,6 +1032,7 @@ def _fold_result(statuses: JsonObject, content: str) -> None:
 
 
 __all__ = [
+    "COMMAND_LOG_READ",
     "BACKGROUND_TASKS_TOOL_NAME",
     "COMMAND_STATUS_NOTE_MARKER",
     "COMMAND_STATUS_TOOL_NAMES",
@@ -1027,8 +1061,9 @@ __all__ = [
     "output_encoding_note",
     "process_text",
     "processes_text",
+    "programmatic_output",
     "running_output_note",
-    "running_output",
+    "running_output_text",
     "silence_note",
     "stop_action",
     "stopped_because",

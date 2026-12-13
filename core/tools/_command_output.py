@@ -27,14 +27,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import os
-from collections.abc import Awaitable, Callable
+import stat
+import sys
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from core.sessions import SessionAddress
 from core.storage.temp_files import TemporaryFileLease, TemporaryFileManager, artifact_owner
+from core.utils.file_status import is_link_status
 from core.utils.workers import settle_before_cancelling
 
 from ._command_cleaning import OutputCleaner, OutputLines
@@ -165,6 +169,11 @@ class CommandOutput:
         self._uncleaned: _Uncleaned | None = None
         # The interpretation and pending bytes after the last acknowledged update.
         self._decoder_state: DecoderState | None = None
+        self._raw_bytes = 0
+        # A digest computed from the log itself during restart recovery
+        # cannot establish what a previous server received from the pipe.
+        self._raw_hash = hashlib.sha256() if log is not None else None
+        self._eof = False
         self._ended = False
         self._closed = False
 
@@ -209,6 +218,11 @@ class CommandOutput:
             raise
         self._lines.apply(update)
         self._decoder_state = update.decoder_state
+        # A write can run ahead of the transcript. Commit its prefix only when
+        # the matching clean lines are visible in the same report.
+        self._raw_bytes += len(data)
+        if self._raw_hash is not None:
+            self._raw_hash.update(data)
 
     async def end(self) -> None:
         """The output ended: complete the line still being written.
@@ -227,6 +241,7 @@ class CommandOutput:
                 raise
             self._lines.apply(update)
             self._decoder_state = update.decoder_state
+            self._eof = True
             return
         self._uncleaned.end()
 
@@ -251,6 +266,13 @@ class CommandOutput:
             head_cut=head_cut,
             tail_cut=tail_cut,
             inferred_encoding=None if decoding is None else decoding.inferred_encoding,
+            raw_bytes=self._raw_bytes,
+            raw_sha256=(
+                self._raw_hash.hexdigest()
+                if self._raw_hash is not None and self._uncleaned is None
+                else None
+            ),
+            eof=self._eof,
         )
 
     def latest(self, lines: int) -> str:
@@ -398,7 +420,45 @@ class _Uncleaned:
             self._lines.add_text(text.replace("\r\n", "\n"))
 
 
-__all__ = ["CommandLog", "CommandOutput", "LogSnapshot", "command_output_host", "read_log"]
+def complete_output(path: Path, transcript: CommandTranscript, limit: int) -> str:
+    """Rebuild the clean text of one immutable report from its log prefix (blocking)."""
+    expected = path.lstat()
+    if is_link_status(expected) or not stat.S_ISREG(expected.st_mode) or expected.st_nlink != 1:
+        raise OSError("Expected a regular command log with no links")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    if sys.platform != "win32":
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path, flags)
+    try:
+        if not os.path.samestat(expected, os.fstat(fd)):
+            raise OSError("Command log changed while opening")
+
+        def prefix() -> Iterator[bytes]:
+            digest = hashlib.sha256()
+            remaining = transcript.raw_bytes
+            while remaining:
+                data = os.read(fd, min(remaining, _RECOVERY_CHUNK_BYTES))
+                if not data:
+                    raise OSError("Command log ended early")
+                remaining -= len(data)
+                digest.update(data)
+                yield data
+            if digest.hexdigest() != transcript.raw_sha256:
+                raise OSError("Command log no longer matches the captured output")
+
+        return OutputCleaner.complete_text(prefix(), final=transcript.eof, limit=limit)
+    finally:
+        os.close(fd)
+
+
+__all__ = [
+    "CommandLog",
+    "CommandOutput",
+    "LogSnapshot",
+    "command_output_host",
+    "complete_output",
+    "read_log",
+]
 
 
 def open_log(
