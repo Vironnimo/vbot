@@ -1019,7 +1019,7 @@ export function commandOutcome(
   const modelChange =
     response.data?.command === 'model' &&
     typeof response.data.model === 'string'
-      ? { modelChanged: true }
+      ? { appliedModel: response.data.model }
       : {};
   if (response.output === 'transient') {
     return { kind: 'transient', reply: response.reply, ...modelChange };

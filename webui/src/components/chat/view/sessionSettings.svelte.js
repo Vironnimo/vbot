@@ -785,7 +785,9 @@ export function createSessionSettings(context) {
           ? { workingProjectId }
           : {}),
         agentOverrides: {
-          model: settings.model || defaults.model || undefined,
+          // A reset explicitly leaves resolution to the server, even when
+          // the roster still shows the previous default.
+          model: (settings.model ?? defaults.model) || undefined,
           ...(effort ? { thinking_effort: effort } : {}),
         },
       };
@@ -862,14 +864,23 @@ export function createSessionSettings(context) {
       drafts = next;
     },
     // `/model <value|reset>` updates the Agent's Model and captures it on
-    // an existing Session. A draft follows the refreshed Agent defaults
-    // unless the user picked a different Model while the command was in flight.
-    modelCommandApplied({ agentAddress, draft, sessionKey = '' }) {
-      if (
-        draft?.agentOverrides?.model &&
-        drafts[draft.key]?.model === draft.agentOverrides.model
-      ) {
-        updateDraft(draft.key, { model: '' });
+    // an existing Session. The next send can precede the roster refresh.
+    // Keep a newer local choice if one was made while the command ran.
+    modelCommandApplied({ agentAddress, draft, model, sessionKey = '' }) {
+      if (draft) {
+        const selected = drafts[draft.key];
+        if (
+          !selected?.model ||
+          selected.model === draft.agentOverrides?.model
+        ) {
+          updateDraft(draft.key, {
+            model,
+            ...(selected?.fast_mode &&
+            !modelSupportsFastMode(model, catalog?.models)
+              ? { fast_mode: false }
+              : {}),
+          });
+        }
       }
       if (sessionKey) {
         if (current?.key === sessionKey) {

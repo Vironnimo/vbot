@@ -892,59 +892,76 @@ describe('ChatView Session settings', () => {
       },
     );
 
-    it.each([false, true])(
-      'releases the submitted draft Model after /model, keeping a newer choice (%s)',
-      async (newerChoice) => {
+    it.each([
+      { argument: R1, pick: false, newerChoice: false },
+      { argument: R1, pick: true, newerChoice: false },
+      { argument: R1, pick: true, newerChoice: true },
+      { argument: 'reset', pick: true, newerChoice: false },
+    ])(
+      'sends the confirmed draft Model before the roster refresh after /model $argument (picked $pick, edited $newerChoice)',
+      async ({ argument, pick, newerChoice }) => {
         const agent = draftAgent();
         const reply = Promise.withResolvers();
-        rpcMock.mockImplementation(
-          settingsRpcMock({
-            agents: [agent],
-            streamHandler: streamResponses({
-              [`/model ${R1}`]: reply.promise,
-              'First message': {
-                ...runningRun('run-first'),
-                session_id: 'created-alpha',
-              },
-            }),
+        const refresh = Promise.withResolvers();
+        let holdRefresh = false;
+        const model = argument === 'reset' ? '' : argument;
+        const base = settingsRpcMock({
+          agents: [agent],
+          streamHandler: streamResponses({
+            [`/model ${argument}`]: reply.promise,
+            'First message': {
+              ...runningRun('run-first'),
+              session_id: 'created-alpha',
+            },
           }),
-        );
+        });
+        rpcMock.mockImplementation(async (method, params) => {
+          if (method === 'agent.list' && holdRefresh) await refresh.promise;
+          return structuredClone(await base(method, params));
+        });
         await chat.mountChat({ projects: PROJECTS }, { ready: null });
-        await choose('Model', MINI);
-        expect(pickerText('Model')).toBe(MINI);
-        expect(picker('Thinking effort')).toBeNull();
-        expect(rpcCalls('agent.update')).toEqual([
-          { id: 'alpha', model: MINI },
-        ]);
-        sendComposerMessage(`/model ${R1}`);
+        await waitForCondition(() => pickerText('Model') === SONNET_NAME);
+        if (pick) {
+          await choose('Model', MINI);
+          expect(pickerText('Model')).toBe(MINI);
+          expect(picker('Thinking effort')).toBeNull();
+          expect(rpcCalls('agent.update')).toEqual([
+            { id: 'alpha', model: MINI },
+          ]);
+        }
+        sendComposerMessage(`/model ${argument}`);
         await waitForCondition(() => rpcCalls('chat.stream').length === 1);
         if (newerChoice) await choose('Model', SONNET);
         const agentReads = rpcCalls('agent.list').length;
-        agent.model = R1;
+        holdRefresh = true;
+        agent.model = model || SONNET;
         reply.resolve(
-          handledCommand(`Model set to ${R1}`, {
+          handledCommand('Changed', {
             output: 'toast',
-            data: { command: 'model', agent_id: 'alpha', model: R1 },
+            data: { command: 'model', agent_id: 'alpha', model },
           }),
         );
         await waitForCondition(
           () => rpcCalls('agent.list').length > agentReads,
         );
-        await waitForCondition(
-          () => pickerText('Model') === (newerChoice ? SONNET_NAME : R1),
-        );
-        expect(pickerText('Thinking effort')).toBe(
-          newerChoice ? 'medium' : 'high',
-        );
+        if (model) {
+          await waitForCondition(
+            () => pickerText('Model') === (newerChoice ? SONNET_NAME : R1),
+          );
+          expect(pickerText('Thinking effort')).toBe(
+            newerChoice ? 'medium' : 'high',
+          );
+        }
         sendComposerMessage('First message');
         await waitForCondition(() => rpcCalls('chat.stream').length === 2);
+        refresh.resolve();
 
         expect(rpcCalls('chat.stream')[1]).toEqual({
           agent_id: 'alpha',
           new_session: {
             working_project_id: 'vbot',
             agent_overrides: {
-              model: newerChoice ? SONNET : R1,
+              ...(model ? { model: newerChoice ? SONNET : model } : {}),
               thinking_effort: 'medium',
             },
           },
