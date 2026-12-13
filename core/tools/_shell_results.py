@@ -47,6 +47,7 @@ from core.utils.paths import model_path
 
 from ._shell_hint_code import _pipeline_code, _top_level_split, _top_level_statements
 from ._shell_hint_pipeline import reported_powershell_error_hint
+from ._shell_hint_programs import rg_replace_hint
 
 SHELL_TOOL_NAME = BASH_TOOL_NAME
 TERMINAL_TOOL_NAME = "terminal"
@@ -535,6 +536,14 @@ def failure_hint(
             "The shell exited with code 0, but the listed programs exited with errors. "
             "Check their output and what completed before retrying."
         )
+    # A successful search can transform its matches even when an earlier
+    # command failed. Preserve the explanation for both parts of the output.
+    if (
+        report.exit_code == 0
+        and not report.powershell_error
+        and (replacement := rg_replace_hint(report.command, output))
+    ):
+        hint = replacement if hint is None else f"{hint} {replacement}"
     jobs = ended_jobs_hint(report.command) if report.jobs_ended else None
     if jobs is not None:
         hint = jobs if hint is None else f"{hint} {jobs}"

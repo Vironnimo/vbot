@@ -410,6 +410,10 @@ cancellation. Durable regressions live in `test_powershell.py` and `test_shell_e
 
 ## Failure hints (`shell_hints.py`)
 
+- On exit 0 without a PowerShell error, a top-level `rg -rn` search with a
+  visible standalone `n` gets a replacement hint alongside any earlier
+  program failure. File listings and explicit replacement overrides are excluded.
+
 - An emitted PowerShell error that reached the host despite a normal exit 0 adds
   `powershell_error: true` to the shell result and `background_tasks status`. Their
   details show one error notice, and the background delivery carries the same hint.
