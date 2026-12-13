@@ -54,6 +54,8 @@ Interactive accessors opt into `chat.timeline {child_limit: 1..200}` and the mat
 
 Public projection recursively removes opaque Provider fields and internal file references, signs allowed file links and keeps displayed text consistent with its canonical Message. Extension streams additionally grant only verified file URLs and recheck the current owner/page registration after awaited work. Stream responses explicitly close their generators and pending waits on disconnect, send failure and shutdown.
 
+On a `compaction_separator`, `message.content` carries only the generated summary. For both History and live updates, `server/timeline.py` uses `core.compaction.compaction_summary_text` to remove the known checkpoint framing and any prefixed overflow notice. Unframed text passes through verbatim. Raw History, Run events and the Model's checkpoint Projection keep their original content.
+
 WebUI and TUI own formatting, local drafts, scroll/selection, disclosure and navigation. `/ws` remains the lifecycle/activity/invalidation channel; high-volume transcript content uses the selected Run's timeline stream. Closing either accessor detaches from server work.
 
 ## Source and verification

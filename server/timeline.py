@@ -17,6 +17,7 @@ from typing import Any, cast, override
 
 from core.chat.messages import ChatMessage
 from core.chat.timeline import history_timeline
+from core.compaction import compaction_summary_text
 from core.runs import Run, RunStatus, RunTimeline
 from core.sessions import SessionAddress
 from core.utils.workers import finish_despite_cancel
@@ -634,7 +635,7 @@ _MISSING = object()
 def _synchronize_public_text(
     items: list[JsonObject], *, partial: bool = False, compact: bool = True
 ) -> list[JsonObject]:
-    """Keep the signed answer in the row, leaving metadata with its Message."""
+    """Project signed answers and unframed Compaction summaries onto displayed rows."""
     result = items
     for index, item in enumerate(items):
         updated = item
@@ -644,6 +645,13 @@ def _synchronize_public_text(
                 updated = {**item, "items": children, "events": []}
             elif children is not item["items"]:
                 updated = {**item, "items": children}
+        elif item.get("type") == "compaction_separator":
+            target = item.get("set", item)
+            message = target.get("message")
+            if message and isinstance(content := message.get("content"), str):
+                message = {**message, "content": compaction_summary_text(content)}
+                target = {**target, "message": message}
+                updated = {**item, "set": target} if partial else target
         elif item.get("type") == "assistant_output":
             target = item.get("set", item)
             messages = target.get("messages") or []

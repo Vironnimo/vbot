@@ -954,15 +954,27 @@ def _request_prefix_before_tail(
     return tuple(dict(item) for item in request_messages[:request_start])
 
 
+_REFERENCE_PREFIXES = (
+    COMPACTION_REFERENCE_PREFIX,
+    COMPACTION_CONTINUATION_REFERENCE_PREFIX,
+    _LEGACY_COMPACTION_REFERENCE_PREFIX,
+)
+
+
+def compaction_summary_text(content: str) -> str:
+    """Unwrap one stored checkpoint for display, preserving unframed text verbatim."""
+    prefix, _, body = content.partition("\n")
+    end = f"\n{COMPACTION_SUMMARY_END_MARKER}"
+    if prefix not in _REFERENCE_PREFIXES or not body.endswith(end):
+        return content
+    return body.removesuffix(end).removeprefix(f"{OVERFLOW_SUMMARY_NOTICE}\n\n")
+
+
 def _summary_body(summary: str) -> str:
     """Return the Model's summary without framing or delimiters it copied from its request."""
 
     body = _strip_outer_system_reminder_tags(summary)
-    for prefix in (
-        COMPACTION_REFERENCE_PREFIX,
-        COMPACTION_CONTINUATION_REFERENCE_PREFIX,
-        _LEGACY_COMPACTION_REFERENCE_PREFIX,
-    ):
+    for prefix in _REFERENCE_PREFIXES:
         if body.startswith(prefix):
             body = body.removeprefix(prefix).lstrip()
     if body.endswith(COMPACTION_SUMMARY_END_MARKER):

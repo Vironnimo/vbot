@@ -17,7 +17,13 @@ from starlette.requests import ClientDisconnect
 
 from core.chat import ChatMessage
 from core.chat.events import _emit_message_event, _emit_streaming_assistant_events
+from core.chat.messages import COMPACTION_SUMMARY_END_MARKER
 from core.chat.output_files import AssistantFileReference
+from core.compaction._overflow import OVERFLOW_SUMMARY_NOTICE
+from core.compaction.compaction import (
+    COMPACTION_CONTINUATION_REFERENCE_PREFIX,
+    COMPACTION_REFERENCE_PREFIX,
+)
 from core.runs import Run, RunTimeline
 from core.sessions import SessionAddress
 from server import timeline
@@ -579,6 +585,48 @@ async def test_late_user_placement_and_controls_have_explicit_patches() -> None:
         controls_update = data(await anext(stream))
         assert controls_update["state"]["controls"] == idle["state"]["controls"]
         assert controls_update["state"]["controls_sequence"] == active.last_sequence
+
+
+@pytest.mark.asyncio
+async def test_compaction_separator_shows_only_generated_text_live_and_from_history() -> None:
+    active = run()
+    summary = f"    Indented text\n\n{COMPACTION_SUMMARY_END_MARKER}\nQuoted above."
+    framed = (
+        f"{COMPACTION_CONTINUATION_REFERENCE_PREFIX}\n{summary}\n{COMPACTION_SUMMARY_END_MARKER}"
+    )
+    checkpoint = ChatMessage.compaction_checkpoint(
+        summary=framed, projection=[], compacted_token_count=100
+    ).to_dict()
+    active.emit("compaction_started")
+    async with aclosing(
+        sse_timeline(SimpleNamespace(file_delivery=None), active, batch_interval_seconds=0)
+    ) as stream:
+        await anext(stream)
+        active.emit("compaction_completed", {"message": checkpoint})
+        patch = data(await anext(stream))
+        assert patch["child_updates"][0]["set"]["message"]["content"] == summary
+
+    history = project_timeline_history(
+        {
+            "messages": [
+                {**checkpoint, "history_run_id": active.id},
+                {
+                    **checkpoint,
+                    "id": "standalone",
+                    "content": (
+                        f"{COMPACTION_REFERENCE_PREFIX}\n{OVERFLOW_SUMMARY_NOTICE}\n\n"
+                        f"{summary}\n{COMPACTION_SUMMARY_END_MARKER}"
+                    ),
+                },
+                {**checkpoint, "id": "unframed", "content": summary},
+            ]
+        }
+    )
+    saved_run, standalone, unframed = history["items"]
+    assert saved_run["items"][0]["message"]["content"] == summary
+    assert standalone["message"]["content"] == summary
+    assert unframed["message"]["content"] == summary
+    assert history["messages"][0]["content"] == checkpoint["content"] == framed
 
 
 @pytest.mark.asyncio
