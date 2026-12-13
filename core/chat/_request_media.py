@@ -90,17 +90,20 @@ class RequestMedia:
             )
         image_budget = inputs.image_budget or RequestImageBudget()
         image_budget.can_read_files = can_read_files
-        if not image_budget.restored and prompt_state is None:
+        restore_budget = not image_budget.restored_for(inputs.reasoning_scope_model)
+        if restore_budget and prompt_state is None:
             prompt_state = await self._sessions.run_async(
                 self._sessions.prompt_state_snapshot, session.address
             )
 
         def limit_history() -> list[JsonObject]:
-            if not image_budget.restored:
+            if restore_budget:
                 assert prompt_state is not None
                 image_budget.restore(
                     prompt_state.pins.get(PINNED_IMAGE_RETIREMENT_SLOT),
                     prompt_state.pins.get(PINNED_IMAGE_DELIVERY_SLOT),
+                    model_reference=inputs.reasoning_scope_model,
+                    history=effective_messages,
                 )
             return limit_request_images(
                 request_messages,

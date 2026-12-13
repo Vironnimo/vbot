@@ -746,6 +746,7 @@ class RequestBuilder:
         *,
         inputs: RequestBuildInputs,
         live_messages: list[JsonObject] | None,
+        route_changed: bool = False,
     ) -> _RequestState:
         """Rebuild an active Run's request without losing its live-only state.
 
@@ -753,14 +754,15 @@ class RequestBuilder:
         request: current-Run native Reasoning (stripped from history under
         ``current_run``) and Run-local Tool media. Steering, stale-Compaction
         recovery, post-Compaction projection and Model fallback all rebuild
-        through this one path; fallback strips native Reasoning afterward.
+        through this path. On a route change only the rebuilt history can
+        supply native Reasoning: the live fields belong to the previous route.
         """
         state = await self.build_request_state(agent, session, inputs=inputs)
         messages = state.messages
         if live_messages is not None:
-            messages = await self.media.restore_tool_results(
-                _restore_in_run_assistant_reasoning(messages, live_messages), live_messages, inputs
-            )
+            if not route_changed:
+                messages = _restore_in_run_assistant_reasoning(messages, live_messages)
+            messages = await self.media.restore_tool_results(messages, live_messages, inputs)
         return replace(state, messages=messages)
 
     async def persist_image_retirement(

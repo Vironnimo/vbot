@@ -945,7 +945,9 @@ class ChatCompactionHost:
         delivery_pin = await self.sessions.run_async(
             self.sessions.prompt_pin, session.address, PINNED_IMAGE_DELIVERY_SLOT
         )
-        image_budget = (inputs.image_budget or RequestImageBudget()).new_epoch(delivery_pin)
+        image_budget = (inputs.image_budget or RequestImageBudget()).new_epoch(
+            delivery_pin, model_reference=inputs.reasoning_scope_model
+        )
         # The new epoch lists every Tool offered now and shows every dynamic
         # block as it renders now; the commit persists both pins. On-demand
         # Tools the Agent called in the ending epoch stay in its Tool list;

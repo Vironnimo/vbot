@@ -7,6 +7,7 @@ requests to a recording adapter; the chat-loop behavior itself is covered by the
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from datetime import UTC, datetime
@@ -82,6 +83,127 @@ async def test_agent_sends_message_and_persists_assistant_response(
         assert request.messages[1]["content"] == "Hello"
         assert messages[1].content in request.messages[2]["content"]
         assert request.messages[2]["content"].startswith("<system-reminder>")
+
+
+@pytest.mark.asyncio
+async def test_switching_model_during_a_tool_turn_applies_to_the_waiting_run(
+    start_runtime: StartRuntime,
+) -> None:
+    working, release = asyncio.Event(), asyncio.Event()
+
+    async def work(_context: Any, _arguments: JsonObject) -> JsonObject:
+        working.set()
+        await release.wait()
+        return tool_success({"value": "from the previous Model"})
+
+    adapter = FakeAdapter(
+        [
+            {"content": None, "tool_calls": [{"id": "call_1", "name": "work", "arguments": {}}]},
+            {"content": "Done."},
+            {"content": "Continued."},
+        ]
+    )
+    with start_runtime(adapter) as runtime:
+        runtime.agents.create(
+            "coder",
+            model="fake-provider/fake-model-v1",
+            thinking_effort="low",
+            tool_access={"mode": "selected", "allowed": ["work"]},
+        )
+        runtime.tools.register("work", "Work.", {"type": "object"}, work)
+        address = runtime.chat_sessions.create("coder").address
+        loop = runtime.chat_loop
+        active = await loop.start_run("coder", "Start.", session_id=address.session_id)
+        try:
+            await working.wait()
+            queued = await loop.queue_run("coder", "Continue.", session_id=address.session_id)
+            await runtime.chat_sessions.run_async(
+                runtime.agent_resolver.remember_session_settings,
+                address,
+                {"model": "fake-provider/fake-model-vision", "thinking_effort": "high"},
+            )
+        finally:
+            release.set()
+            await active.wait()
+        resumed = await queued.future
+        await resumed.wait()
+
+        assert [(r.model_id, r.kwargs["thinking_effort"]) for r in adapter.requests] == [
+            ("fake-model-v1", "low"),
+            ("fake-model-v1", "low"),
+            ("fake-model-vision", "high"),
+        ]
+        messages = adapter.requests[-1].messages
+        assert "fake-model-vision" in messages[0]["content"]
+        assert any(
+            m["role"] == "tool" and "from the previous Model" in m["content"] for m in messages
+        )
+        assert [m.model for m in history(runtime, address.session_id) if m.role == "assistant"] == [
+            "fake-provider/fake-model-v1",
+            "fake-provider/fake-model-v1",
+            "fake-provider/fake-model-vision",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_switching_between_readable_and_encrypted_reasoning_keeps_each_routes_history(
+    start_runtime: StartRuntime,
+) -> None:
+    async def work(_context: Any, _arguments: JsonObject) -> JsonObject:
+        return tool_success({"value": "recorded result"})
+
+    readable = "Check the intermediate value."
+    signed = {"signature": "route-one-signature"}
+    encrypted = {"response_output": [{"type": "reasoning", "encrypted_content": "route-two-only"}]}
+    adapter = FakeAdapter(
+        [
+            {
+                "reasoning": readable,
+                "reasoning_meta": signed,
+                "tool_calls": [{"id": "first", "name": "work", "arguments": {}}],
+            },
+            {"reasoning": "Already answered.", "content": "First answer."},
+            {
+                "reasoning_meta": encrypted,
+                "tool_calls": [{"id": "second", "name": "work", "arguments": {}}],
+            },
+            {"content": "Second answer."},
+            {"content": "Back on the first Model."},
+            {"content": "Back on the second Model."},
+        ]
+    )
+    first, second = "fake-provider/fake-model-v1", "fake-provider/fake-model-vision"
+    with start_runtime(adapter) as runtime:
+        runtime.agents.create(
+            "coder", model=first, tool_access={"mode": "selected", "allowed": ["work"]}
+        )
+        runtime.tools.register("work", "Work.", {"type": "object"}, work)
+        address = runtime.chat_sessions.create("coder").address
+        for model in (first, second, first, second):
+            await runtime.chat_sessions.run_async(
+                runtime.agent_resolver.update_session_overrides, address, {"model": model}
+            )
+            await runtime.chat_loop.send("coder", "Continue.", session_id=address.session_id)
+
+        # Cross-route requests retain Tool context, without duplicating answer
+        # reasoning or exposing the original Provider's private state.
+        for index in (2, 5):
+            incoming = str(adapter.requests[index].messages)
+            assert incoming.count(readable) == 1
+            assert "Already answered." not in incoming
+            assert "route-one-signature" not in incoming
+        for index, own in ((4, signed), (5, encrypted)):
+            messages = adapter.requests[index].messages
+            assert [m["tool_call_id"] for m in messages if m["role"] == "tool"] == [
+                "first",
+                "second",
+            ]
+            assert [m["reasoning_meta"] for m in messages if "reasoning_meta" in m] == [own]
+        assert "route-two-only" not in str(adapter.requests[4].messages)
+        assert [m.reasoning for m in history(runtime, address.session_id) if m.tool_calls] == [
+            readable,
+            None,
+        ]
 
 
 @pytest.mark.asyncio
