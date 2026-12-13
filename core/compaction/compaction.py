@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -39,7 +40,10 @@ from core.compaction._estimates import (
     _model_request_input_budget,
     _request_estimator,
 )
-from core.compaction._model_request import _send_streaming_model_request
+from core.compaction._model_request import (
+    MODEL_REQUEST_TIMEOUT_SECONDS,
+    _send_streaming_model_request,
+)
 from core.compaction._overflow import OVERFLOW_SUMMARY_NOTICE
 from core.compaction._tail import (
     _is_compaction_checkpoint_note,
@@ -59,6 +63,7 @@ from core.compaction.errors import (
 )
 from core.models.pricing import TokenPricing, price_usage
 from core.providers.adapter import request_input_budget, session_request_context
+from core.providers.errors import ProviderUsageLimitError
 from core.providers.providers import RequestInput
 from core.providers.reasoning import REASONING_REPLAY_NONE, ReasoningReplayPolicy
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
@@ -546,88 +551,99 @@ class CompactionService:
                     active_adapter=active_adapter,
                     active_model_id=active_model_id,
                 )
-                same_target = adapter is active_adapter and model_id == active_model_id
-                # Internal task, not the agent's voice: no sampling parameters,
-                # so the Provider's own defaults apply. On the active target the
-                # Run's reasoning setting stays (``active_effort``, else the
-                # Agent's), because a changed setting renders a different prompt
-                # and loses the Run's Provider prompt cache.
-                request_options: dict[str, Any] = {"model_id": model_id}
-                request_options.update(
-                    session_request_context(
-                        adapter,
-                        session_address,
-                        working_project_id=working_project_id,
-                        lineage_id=prompt_cache_affinity_id,
-                        generation_id=session_generation_id,
-                        kind="compaction",
-                    )
-                )
-
-                def project(
-                    masker: SecretMasker,
-                ) -> tuple[list[JsonObject], list[JsonObject], JsonObject]:
-                    foreign_policy = None
-                    if not same_target:
-                        foreign_policy = (
-                            adapter.reasoning_replay_policy(model_id)
-                            if adapter.supports_readable_reasoning_replay(model_id)
-                            else REASONING_REPLAY_NONE
-                        )
-                    shaped, tools = _prepare_compaction_model_request(
-                        plan,
-                        active_tools,
-                        foreign_policy=foreign_policy,
-                        masker=masker,
-                        shell_name=model_shell_name,
-                    )
-                    shaped, effort = route_effort(
-                        active_effort if same_target else None,
-                        shaped,
-                        adapter=adapter,
-                        model_id=model_id,
-                        fallback=active_thinking_effort if same_target else "",
-                    )
-                    return shaped, tools, effort
-
-                current_masker = await COMPACTION_WORKERS.run(self._secret_masker, session_address)
-                model_messages, model_tools, effort_options = await COMPACTION_WORKERS.run(
-                    project, current_masker
-                )
-
-                def refresh_projection() -> tuple[list[JsonObject], list[JsonObject]] | None:
-                    nonlocal current_masker
-                    masker = self._secret_masker(session_address)
-                    if masker is current_masker:
-                        return None
-                    current_masker = masker
-                    fresh_messages, fresh_tools, _ = project(masker)
-                    return fresh_messages, fresh_tools
-
-                request_options.update(effort_options)
-                if active_tools is not None:
-                    request_options["tools"] = model_tools
                 reference = (
                     summary_model_reference
                     if plan.model_target == "summary"
                     else active_model_reference
                 )
-                model_input = await COMPACTION_WORKERS.run(
-                    _model_request_input_budget,
-                    adapter,
-                    model_id,
-                    model_messages,
-                    request_options.get("tools"),
-                    factor=(
+                deadline: float | None = None
+
+                async def request_from(
+                    adapter: Any, model_id: str, reference: str | None
+                ) -> JsonObject:
+                    nonlocal deadline
+                    same_target = adapter is active_adapter and model_id == active_model_id
+                    # Internal task, not the agent's voice: no sampling parameters,
+                    # so the Provider's own defaults apply. On the active target the
+                    # Run's reasoning setting stays (``active_effort``, else the
+                    # Agent's), because a changed setting renders a different prompt
+                    # and loses the Run's Provider prompt cache.
+                    request_options: dict[str, Any] = {"model_id": model_id}
+                    request_options.update(
+                        session_request_context(
+                            adapter,
+                            session_address,
+                            working_project_id=working_project_id,
+                            lineage_id=prompt_cache_affinity_id,
+                            generation_id=session_generation_id,
+                            kind="compaction",
+                        )
+                    )
+
+                    def project(
+                        masker: SecretMasker,
+                    ) -> tuple[list[JsonObject], list[JsonObject], JsonObject]:
+                        foreign_policy = None
+                        if not same_target:
+                            foreign_policy = (
+                                adapter.reasoning_replay_policy(model_id)
+                                if adapter.supports_readable_reasoning_replay(model_id)
+                                else REASONING_REPLAY_NONE
+                            )
+                        shaped, tools = _prepare_compaction_model_request(
+                            plan,
+                            active_tools,
+                            foreign_policy=foreign_policy,
+                            masker=masker,
+                            shell_name=model_shell_name,
+                        )
+                        shaped, effort = route_effort(
+                            active_effort if same_target else None,
+                            shaped,
+                            adapter=adapter,
+                            model_id=model_id,
+                            fallback=active_thinking_effort if same_target else "",
+                        )
+                        return shaped, tools, effort
+
+                    current_masker = await COMPACTION_WORKERS.run(
+                        self._secret_masker, session_address
+                    )
+                    model_messages, model_tools, effort_options = await COMPACTION_WORKERS.run(
+                        project, current_masker
+                    )
+
+                    def refresh_projection() -> tuple[list[JsonObject], list[JsonObject]] | None:
+                        nonlocal current_masker
+                        masker = self._secret_masker(session_address)
+                        if masker is current_masker:
+                            return None
+                        current_masker = masker
+                        fresh_messages, fresh_tools, _ = project(masker)
+                        return fresh_messages, fresh_tools
+
+                    request_options.update(effort_options)
+                    if active_tools is not None:
+                        request_options["tools"] = model_tools
+                    factor = (
                         estimate_factor if same_target else self._input_estimate_factor(reference)
-                    ),
-                    planned=plan.model_messages,
-                    active_request=request_messages or (),
-                    active_context=active_context if same_target else None,
-                )
-                try:
+                    )
+                    model_input = await COMPACTION_WORKERS.run(
+                        _model_request_input_budget,
+                        adapter,
+                        model_id,
+                        model_messages,
+                        request_options.get("tools"),
+                        factor=factor,
+                        planned=plan.model_messages,
+                        active_request=request_messages or (),
+                        active_context=active_context if same_target else None,
+                    )
+                    prior_deadline = deadline
+                    if prior_deadline is None:
+                        deadline = asyncio.get_running_loop().time() + MODEL_REQUEST_TIMEOUT_SECONDS
                     with request_input_budget(model_id, model_input.budget):
-                        response = await _send_streaming_model_request(
+                        return await _send_streaming_model_request(
                             adapter,
                             model_messages,
                             request_options,
@@ -635,16 +651,29 @@ class CompactionService:
                             usage_recorder=self._usage_recorder,
                             model_reference=reference,
                             input_estimate=model_input.estimated,
-                            estimate_factor=(
-                                estimate_factor
-                                if same_target
-                                else self._input_estimate_factor(reference)
-                            ),
+                            estimate_factor=factor,
+                            deadline=prior_deadline,
                             session_address=session_address,
                             run_id=run_id,
                             owner_name=owner_name,
                             group_id=group_id,
                         )
+
+                try:
+                    try:
+                        response = await request_from(adapter, model_id, reference)
+                    except ProviderUsageLimitError:
+                        # Some Providers report no reset. A separate Summary Model
+                        # can still be on the exhausted Account after a switch.
+                        if (
+                            adapter is active_adapter
+                            or active_adapter is None
+                            or not active_model_id
+                        ):
+                            raise
+                        model_id = active_model_id
+                        reference = active_model_reference
+                        response = await request_from(active_adapter, model_id, reference)
                 except CompactionError as error:
                     error.model = reference or model_id
                     raise
