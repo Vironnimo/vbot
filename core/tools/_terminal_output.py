@@ -32,7 +32,6 @@ from ._terminal_updates import TerminalUpdate, TerminalUpdates
 from ._terminal_workers import TerminalWorkers, terminal_mask_workers
 
 _READ_CHUNK_CHARS = 4096
-_TOOL_UPDATE_CHARS = 30_000
 _REPLAY_PIECE_BYTES = 1 << 20
 _REPLAY_LOCKED_BYTES = 1 << 16
 _REDRAW_RETRY_MAX_SECONDS = 5.0
@@ -123,7 +122,7 @@ class TerminalOutput:
         self,
         *,
         running: bool,
-        limit: int,
+        limit: int | None,
         capture_keys: bool = False,
         end: int | None = None,
         masker: SecretMasker | None = None,
@@ -227,6 +226,7 @@ class TerminalOutput:
         generation: int,
         masker: SecretMasker,
         incremental: bool = False,
+        update_limit: int | None = None,
     ) -> dict[str, Any]:
         """Return protected new PTY output or an explicit screen/history observation.
 
@@ -246,7 +246,7 @@ class TerminalOutput:
         if incremental:
             update = await self.read_update(
                 running=not info.finished,
-                limit=_TOOL_UPDATE_CHARS,
+                limit=update_limit,
                 capture_keys=True,
                 masker=masker,
             )

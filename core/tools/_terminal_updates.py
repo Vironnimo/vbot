@@ -222,7 +222,7 @@ class TerminalUpdates:
         *,
         masker: SecretMasker,
         running: bool,
-        limit: int,
+        limit: int | None,
         capture_keys: bool = False,
         end: int | None = None,
     ) -> TerminalUpdate:
@@ -233,7 +233,9 @@ class TerminalUpdates:
             stop = min(self.end if not running else complete, end if end is not None else self.end)
             if start >= stop:
                 return TerminalUpdate(start, start, "")
-            left = max(start, self._floor, stop - limit)
+            left = max(start, self._floor)
+            if limit is not None:
+                left = max(left, stop - limit)
             floor = self._floor
             needed = context
             runs = []
@@ -326,7 +328,7 @@ class TerminalUpdates:
         omitted = start < floor or (
             left > start and any(r.text and r.start < left and r.end > start for r in runs)
         )
-        if len(body) > limit:
+        if limit is not None and len(body) > limit:
             # Removing sensitive spans can expand a short slice into a marker,
             # and concealed wide glyphs occupy two cells. Never cut this result.
             return TerminalUpdate(start, stop, "", True)

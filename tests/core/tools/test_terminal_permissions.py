@@ -408,9 +408,16 @@ async def test_an_attachment_cannot_keep_a_terminal_outside_the_sessions_current
     terminal_manager, factory = manager
     factory.initial_output = "previously available output"
     terminal = _Terminal(manager, work, FakeAnalyzer(plan("fake-tui")), restricted(work))
-    started = await terminal({"action": "start", "command": "fake-tui"}, restricted=False)
+    started = await terminal(
+        {"action": "start", "command": "fake-tui", "args": ["x" * 100, "private argument"]},
+        restricted=False,
+    )
     terminal_id = started["data"]["terminal_id"]
     columns = terminal_manager.terminal(terminal_id, _OWNER).columns
+    python = replace(make_context(work, permissions=terminal.permissions), programmatic=True)
+    listed = await call(terminal_manager, python, {"action": "list"})
+    assert listed["data"]["terminals"][0]["program"].endswith("...")
+    assert "private argument" not in str(listed)
 
     for arguments in (
         {"action": "wait", "pattern": "previously available"},
