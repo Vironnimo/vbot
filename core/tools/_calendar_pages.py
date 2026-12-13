@@ -12,11 +12,16 @@ from itertools import chain
 from typing import Any
 
 from core.tools._calendar_arguments import DEFAULT_FREE_TIME_MINUTES, CalendarCallRefusedError
+from core.tools._programmatic_results import MAX_RESPONSE_BYTES
 
 PAGE_MAX_CHARACTERS = 30_000
 # Headers, the continuation token and its ready-to-send call are budgeted below.
 type Position = tuple[str, ...]
 type Record = tuple[Position, str]
+
+
+class CalendarResultTooLargeError(Exception):
+    """The remaining records alone exceed the Python response limit."""
 
 
 def catalog_identity(events: Iterable[Any], jobs: dict[str, str], timezone: str) -> str:
@@ -119,10 +124,11 @@ class CalendarPage:
         records: Iterator[Record],
         data: dict[str, Any],
         *,
-        visible_length: Callable[[dict[str, Any]], int],
+        visible_length: Callable[[dict[str, Any]], int] | None,
     ) -> dict[str, Any]:
-        """Consume only this page and one lookahead record, including oversized records."""
+        """Page Model text or consume the remaining query for Python in one pass."""
         content = ""
+        remaining_bytes = MAX_RESPONSE_BYTES
         first = True
         returned = 0
         data = {**data, "complete": False}
@@ -135,6 +141,14 @@ class CalendarPage:
                 )
             first = False
             remaining = text[offset:]
+            if visible_length is None:
+                # Occurrences can expand far beyond the size of the stored series.
+                remaining_bytes -= len(remaining.encode("utf-8"))
+                if remaining_bytes < 0:
+                    raise CalendarResultTooLargeError
+                content += remaining
+                returned += 1
+                continue
             token = self._token(position, offset)
             continuation = {
                 "next_cursor": token,

@@ -64,7 +64,8 @@ def test_pages_split_large_records_losslessly_and_refuse_stale_cursors(tool, mon
     event = tool.service.create_event(
         title="Details", start="2030-01-01", description=description, kind="reminder"
     )
-    call = {"action": "list", "time_min": "2030-01-01", "time_max": "2031-01-01"}
+    request = {"action": "list", "time_min": "2030-01-01", "time_max": "2031-01-01"}
+    call = request
     bodies = []
     cursor = None
     while True:
@@ -82,6 +83,14 @@ def test_pages_split_large_records_losslessly_and_refuse_stale_cursors(tool, mon
     assert "kind: reminder" in content and "start: 2030-01-01" in content
     assert "\nend:" not in content
     assert cursor is not None
+    whole, _ = tool.call(request, programmatic=True)
+    assert whole["data"]["complete"] and whole["data"]["occurrences"] == 1
+    assert whole["data"]["content"] == content
+    rest, _ = tool.call({"action": "list", "cursor": cursor}, programmatic=True)
+    assert rest["data"]["content"] == bodies[-1]
+    monkeypatch.setattr("core.tools._calendar_pages.MAX_RESPONSE_BYTES", len(description))
+    large, _ = tool.call(request, programmatic=True)
+    assert large["error"]["code"] == "code_result_too_large"
     asyncio.run(tool.service.update_event(event.id, title="Changed"))
     failed, _ = tool.call({"action": "list", "cursor": cursor})
     assert failed["error"]["code"] == "invalid_arguments"

@@ -280,6 +280,9 @@ def test_list_shows_every_job_as_a_readable_block(tmp_path: Path) -> None:
     assert "last_outcome: success (answered [SILENT])" in digest
     assert "prompt: Write the digest." in digest
     assert "Keep it short." not in digest
+    python, _ = tool.call({"action": "list"}, programmatic=True)
+    assert python["data"]["jobs"] == 2
+    assert "Write the digest.\n  Keep it short." in python["data"]["content"]
     assert json.loads(digest[digest.index('{"action":"list"') :].split(" shows", 1)[0]) == {
         "action": "list",
         "id": quiet.id,

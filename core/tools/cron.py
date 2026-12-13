@@ -64,6 +64,7 @@ from core.tools._cron_arguments import (
 from core.tools._cron_run_options import EXECUTION_FIELDS, execution_changes, execution_fields
 from core.tools._cron_timezone import zoned_schedule
 from core.tools._durations import LATE_LIMITS_FIELD, late_limit_refusal, with_late_limits_note
+from core.tools._programmatic_results import MAX_RESPONSE_BYTES, result_too_large
 from core.tools.call_syntax import spelling
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
 from core.tools.tools import (
@@ -444,7 +445,7 @@ async def _run_cron_action(
         if action == "create":
             return await _handle_create(cron_service, context, arguments, session_ancestors)
         if action == "list":
-            return _handle_list(cron_service, arguments)
+            return _handle_list(cron_service, arguments, programmatic=context.programmatic)
         if action == "update":
             return await _handle_update(cron_service, context, arguments, session_ancestors)
         if action == "delete":
@@ -615,7 +616,9 @@ async def _handle_create(
     return _job_success(cron_service, job, notes, secret=secret)
 
 
-def _handle_list(cron_service: CronService, arguments: JsonObject) -> JsonObject:
+def _handle_list(
+    cron_service: CronService, arguments: JsonObject, *, programmatic: bool
+) -> JsonObject:
     if "id" in arguments:
         job = cron_service.get_job(arguments["id"])
         if "event_id" in arguments and job.event_id != arguments["event_id"]:
@@ -632,9 +635,18 @@ def _handle_list(cron_service: CronService, arguments: JsonObject) -> JsonObject
     zone = named_timezone(cron_service.system_timezone_name())
     data: JsonObject = {"jobs": len(jobs), "timezone": cron_service.system_timezone_name()}
     if jobs:
-        data["content"] = "\n\n".join(
-            _job_block(cron_service, job, zone, full_prompt="id" in arguments) for job in jobs
-        )
+        blocks = []
+        remaining = MAX_RESPONSE_BYTES
+        for job in jobs:
+            block = _job_block(
+                cron_service, job, zone, full_prompt=programmatic or "id" in arguments
+            )
+            if programmatic:
+                remaining -= len(block.encode("utf-8"))
+                if remaining < 0:
+                    return result_too_large()
+            blocks.append(block)
+        data["content"] = "\n\n".join(blocks)
     return tool_success(data)
 
 
