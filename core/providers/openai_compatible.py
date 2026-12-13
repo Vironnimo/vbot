@@ -159,6 +159,12 @@ _BUDGET_CHAT_WIRE: ContextVar[
 ] = ContextVar("budget_chat_wire", default=None)
 
 
+def _strips_readable_reasoning(profile: WireProfile, described: ReasoningIntent) -> bool:
+    return profile.replay.strip_when_off and (
+        profile.reasoning.supported is False or described.kind == REASONING_INTENT_OFF
+    )
+
+
 class OpenAICompatibleAdapter(ProviderAdapter):
     """Adapter for OpenAI-compatible API providers.
 
@@ -367,6 +373,22 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             return OPENAI_REASONING_KEYS
         return self.wire_profile(model_id).response.reasoning_fields
 
+    @override
+    def supports_readable_reasoning_replay(
+        self, model_id: str, *, thinking_effort: str | None = None
+    ) -> bool:
+        profile = self.wire_profile(model_id)
+        # Multi-protocol Adapters use this serializer only on Chat Completions.
+        return (
+            profile.protocol == "chat_completions"
+            and profile.reasoning.supported is not False
+            and profile.replay.history_field is not None
+            and self.reasoning_replay_fidelity(model_id) != REASONING_REPLAY_FIDELITY_META_ONLY
+            and not _strips_readable_reasoning(
+                profile, self.describe_reasoning_render(model_id, thinking_effort)
+            )
+        )
+
     def _format_assistant_message(
         self,
         message: dict[str, Any],
@@ -563,11 +585,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             provider_label=self._config.name,
         )
         replay = profile.replay
-        if (
-            replay.strip_when_off
-            and replay.history_field is not None
-            and (profile.reasoning.supported is False or described.kind == REASONING_INTENT_OFF)
-        ):
+        if replay.history_field is not None and _strips_readable_reasoning(profile, described):
             # Reasoning is off for this request: earlier turns' readable
             # reasoning must not reach the wire either.
             for message in payload["messages"]:

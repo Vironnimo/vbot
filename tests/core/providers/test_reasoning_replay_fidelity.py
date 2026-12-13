@@ -81,13 +81,14 @@ def _config(provider_id: str) -> ProviderConfig:
 
 
 @pytest.mark.parametrize(
-    ("build_adapter", "model_id", "expected"),
+    ("build_adapter", "model_id", "expected", "readable"),
     [
         # OpenRouter's documented contract: reasoning_details supersede plaintext.
         pytest.param(
             lambda: OpenRouterAdapter(_config("openrouter"), API_KEY),
             "anthropic/claude",
             REASONING_REPLAY_FIDELITY_META_PREFERRED,
+            True,
             id="openrouter-inherits-meta-preferred",
         ),
         # The M2.x key-wire captures reasoning_details; meta must keep winning.
@@ -95,6 +96,7 @@ def _config(provider_id: str) -> ProviderConfig:
             lambda: MiniMaxAdapter(_config("minimax"), API_KEY),
             "minimax-m2.5",
             REASONING_REPLAY_FIDELITY_META_PREFERRED,
+            True,
             id="minimax-key-wire-declares-nothing-narrower",
         ),
         # The subscription speaks Messages: only signed thinking blocks replay.
@@ -107,6 +109,7 @@ def _config(provider_id: str) -> ProviderConfig:
             ),
             "MiniMax-M2.7",
             REASONING_REPLAY_FIDELITY_META_ONLY,
+            False,
             id="minimax-subscription-messages-meta-only",
         ),
         # Copilot's Messages wire carries only signed thinking blocks.
@@ -116,40 +119,48 @@ def _config(provider_id: str) -> ProviderConfig:
             ),
             "claude-sonnet-4.6",
             REASONING_REPLAY_FIDELITY_META_ONLY,
+            False,
             id="github-copilot-messages-meta-only",
         ),
         pytest.param(
             lambda: KimiAdapter(_config("kimi"), API_KEY),
             "kimi-k3",
             REASONING_REPLAY_FIDELITY_READABLE_ONLY,
+            True,
             id="kimi-readable-only",
         ),
+        # Without a catalog lookup the Cloud profile disables Reasoning.
         pytest.param(
             lambda: OllamaCloudAdapter(
                 _config("ollama-cloud"), "ollama-secret", connection_mode=OLLAMA_CLOUD_MODE
             ),
             "glm-5.2",
             REASONING_REPLAY_FIDELITY_READABLE_ONLY,
-            id="ollama-cloud-readable-only",
+            False,
+            id="ollama-cloud-without-catalog",
         ),
         pytest.param(
             lambda: AnthropicCompatibleAdapter(_config("anthropic-compatible"), "secret"),
             "claude",
             REASONING_REPLAY_FIDELITY_META_ONLY,
+            False,
             id="anthropic-compatible-meta-only",
         ),
         pytest.param(
             lambda: MistralAdapter(_config("mistral"), API_KEY),
             "mistral-large",
             REASONING_REPLAY_FIDELITY_META_ONLY,
+            False,
             id="mistral-meta-only",
         ),
     ],
 )
 def test_wire_declares_its_reasoning_replay_fidelity(
-    build_adapter: Callable[[], ProviderAdapter], model_id: str, expected: str
+    build_adapter: Callable[[], ProviderAdapter], model_id: str, expected: str, readable: bool
 ) -> None:
-    assert build_adapter().reasoning_replay_fidelity(model_id) == expected
+    adapter = build_adapter()
+    assert adapter.reasoning_replay_fidelity(model_id) == expected
+    assert adapter.supports_readable_reasoning_replay(model_id) is readable
 
 
 @pytest.mark.parametrize(
