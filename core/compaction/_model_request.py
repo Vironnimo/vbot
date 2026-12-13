@@ -87,6 +87,7 @@ async def _send_streaming_model_request(
     messages: list[dict[str, Any]],
     request_options: dict[str, Any],
     *,
+    deadline: float | None = None,
     refresh_projection: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]] | None]
     | None = None,
     usage_recorder: UsageRecorder | None = None,
@@ -180,7 +181,11 @@ async def _send_streaming_model_request(
             capacity is None or counted.budget.tokens <= capacity,
         )
 
-    budget = asyncio.timeout(MODEL_REQUEST_TIMEOUT_SECONDS)
+    budget = (
+        asyncio.timeout_at(deadline)
+        if deadline is not None
+        else asyncio.timeout(MODEL_REQUEST_TIMEOUT_SECONDS)
+    )
     try:
         async with budget:
             transient_retries = 0

@@ -892,59 +892,76 @@ describe('ChatView Session settings', () => {
       },
     );
 
-    it.each([false, true])(
-      'releases the submitted draft Model after /model, keeping a newer choice (%s)',
-      async (newerChoice) => {
+    it.each([
+      { argument: R1, pick: false, newerChoice: false },
+      { argument: R1, pick: true, newerChoice: false },
+      { argument: R1, pick: true, newerChoice: true },
+      { argument: 'reset', pick: true, newerChoice: false },
+    ])(
+      'sends the confirmed draft Model before the roster refresh after /model $argument (picked $pick, edited $newerChoice)',
+      async ({ argument, pick, newerChoice }) => {
         const agent = draftAgent();
         const reply = Promise.withResolvers();
-        rpcMock.mockImplementation(
-          settingsRpcMock({
-            agents: [agent],
-            streamHandler: streamResponses({
-              [`/model ${R1}`]: reply.promise,
-              'First message': {
-                ...runningRun('run-first'),
-                session_id: 'created-alpha',
-              },
-            }),
+        const refresh = Promise.withResolvers();
+        let holdRefresh = false;
+        const model = argument === 'reset' ? '' : argument;
+        const base = settingsRpcMock({
+          agents: [agent],
+          streamHandler: streamResponses({
+            [`/model ${argument}`]: reply.promise,
+            'First message': {
+              ...runningRun('run-first'),
+              session_id: 'created-alpha',
+            },
           }),
-        );
+        });
+        rpcMock.mockImplementation(async (method, params) => {
+          if (method === 'agent.list' && holdRefresh) await refresh.promise;
+          return structuredClone(await base(method, params));
+        });
         await chat.mountChat({ projects: PROJECTS }, { ready: null });
-        await choose('Model', MINI);
-        expect(pickerText('Model')).toBe(MINI);
-        expect(picker('Thinking effort')).toBeNull();
-        expect(rpcCalls('agent.update')).toEqual([
-          { id: 'alpha', model: MINI },
-        ]);
-        sendComposerMessage(`/model ${R1}`);
+        await waitForCondition(() => pickerText('Model') === SONNET_NAME);
+        if (pick) {
+          await choose('Model', MINI);
+          expect(pickerText('Model')).toBe(MINI);
+          expect(picker('Thinking effort')).toBeNull();
+          expect(rpcCalls('agent.update')).toEqual([
+            { id: 'alpha', model: MINI },
+          ]);
+        }
+        sendComposerMessage(`/model ${argument}`);
         await waitForCondition(() => rpcCalls('chat.stream').length === 1);
         if (newerChoice) await choose('Model', SONNET);
         const agentReads = rpcCalls('agent.list').length;
-        agent.model = R1;
+        holdRefresh = true;
+        agent.model = model || SONNET;
         reply.resolve(
-          handledCommand(`Model set to ${R1}`, {
+          handledCommand('Changed', {
             output: 'toast',
-            data: { command: 'model', agent_id: 'alpha', model: R1 },
+            data: { command: 'model', agent_id: 'alpha', model },
           }),
         );
         await waitForCondition(
           () => rpcCalls('agent.list').length > agentReads,
         );
-        await waitForCondition(
-          () => pickerText('Model') === (newerChoice ? SONNET_NAME : R1),
-        );
-        expect(pickerText('Thinking effort')).toBe(
-          newerChoice ? 'medium' : 'high',
-        );
+        if (model) {
+          await waitForCondition(
+            () => pickerText('Model') === (newerChoice ? SONNET_NAME : R1),
+          );
+          expect(pickerText('Thinking effort')).toBe(
+            newerChoice ? 'medium' : 'high',
+          );
+        }
         sendComposerMessage('First message');
         await waitForCondition(() => rpcCalls('chat.stream').length === 2);
+        refresh.resolve();
 
         expect(rpcCalls('chat.stream')[1]).toEqual({
           agent_id: 'alpha',
           new_session: {
             working_project_id: 'vbot',
             agent_overrides: {
-              model: newerChoice ? SONNET : R1,
+              ...(model ? { model: newerChoice ? SONNET : model } : {}),
               thinking_effort: 'medium',
             },
           },
@@ -1307,32 +1324,58 @@ describe('ChatView Session settings', () => {
       },
     );
 
-    it('shows only offered effort levels after /model and leaves the saved preference alone', async () => {
-      let model = SONNET;
-      getSessionMock.mockImplementation(async () => ({
-        session: {
-          id: 'session-1',
-          agent_overrides: { model, thinking_effort: 'none' },
-        },
-      }));
-      rpcMock.mockImplementation(
-        settingsRpcMock({
-          streamHandler: () => {
-            model = R1;
-            return handledCommand('Changed', {
-              data: { command: 'model', model },
-            });
+    it.each([
+      ['none', R1, 'high', ['high', 'max']],
+      ['medium', R1, 'high', ['low', 'high', 'max']],
+      ['xhigh', R1, 'max', ['low', 'high', 'max']],
+      ['none', R1 + '::api-key:spare', 'low', ['low', 'high', 'max']],
+    ])(
+      'shows the routed effort for %s after /model %s without rewriting it',
+      async (saved, target, sent, levels) => {
+        let model = SONNET;
+        const routed = saved !== 'none' || target !== R1;
+        const routeModel = {
+          ...catalogModel(R1, {
+            supported: true,
+            levels: ['low', 'high', 'max'],
+          }),
+          wire_profiles: {
+            'api-key': {
+              effort_map: { none: 'low', medium: 'high', xhigh: 'max' },
+            },
           },
-        }),
-      );
-      await chat.mountChat();
-      await waitForCondition(() => pickerText('Thinking effort') === 'none');
-      sendComposerMessage(`/model ${R1}`);
-      await waitForCondition(() => pickerText('Model') === R1);
-      expect(pickerText('Thinking effort')).toBe('high');
-      expect(await pickerOptions('Thinking effort')).toEqual(['high', 'max']);
-      expect(rpcCalls('session.set_agent_overrides')).toHaveLength(0);
-    });
+        };
+        routeModel.capabilities.effort_map = {
+          none: 'high',
+          medium: 'high',
+          xhigh: 'max',
+        };
+        getSessionMock.mockImplementation(async () => ({
+          session: {
+            id: 'session-1',
+            agent_overrides: { model, thinking_effort: saved },
+          },
+        }));
+        rpcMock.mockImplementation(
+          settingsRpcMock({
+            models: routed ? [MODELS[0], routeModel] : MODELS,
+            streamHandler: () => {
+              model = target;
+              return handledCommand('Changed', {
+                data: { command: 'model', model },
+              });
+            },
+          }),
+        );
+        await chat.mountChat();
+        await waitForCondition(() => pickerText('Model') === SONNET_NAME);
+        sendComposerMessage(`/model ${target}`);
+        await waitForCondition(() => pickerText('Model').includes(R1));
+        expect(pickerText('Thinking effort')).toBe(sent);
+        expect(await pickerOptions('Thinking effort')).toEqual(levels);
+        expect(rpcCalls('session.set_agent_overrides')).toHaveLength(0);
+      },
+    );
 
     it('keeps the chosen effort and the earlier Runs’ readable Reasoning across Model changes', async () => {
       let stored = { model: SONNET };

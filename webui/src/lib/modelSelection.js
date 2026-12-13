@@ -470,14 +470,26 @@ export function modelProviderLimits(
   };
 }
 
-/** Whether the selected Model route offers the Session's Fast mode. */
-export function modelSupportsFastMode(selectedValue, models = []) {
+function modelRoute(selectedValue, models) {
   const { model, connectionLocalId } = parseModelSelectionValue(selectedValue);
   const entry = models.find((candidate) => candidate.id === model);
-  return connectionLocalId
-    ? entry?.wire_profiles?.[connectionLocalId.split(':')[0]]?.fast_mode ===
-        true
-    : entry?.fast_mode === true;
+  const pinned = Boolean(connectionLocalId);
+  const wire = pinned
+    ? entry?.wire_profiles?.[connectionLocalId.split(':')[0]]
+    : undefined;
+  return { entry, pinned, wire };
+}
+
+/** Whether the selected Model route offers the Session's Fast mode. */
+export function modelSupportsFastMode(selectedValue, models = []) {
+  const { entry, pinned, wire } = modelRoute(selectedValue, models);
+  return (pinned ? wire : entry)?.fast_mode === true;
+}
+
+/** Levels rendered differently from the saved preference on this Connection. */
+export function modelEffortMap(selectedValue, models = []) {
+  const { entry, wire } = modelRoute(selectedValue, models);
+  return wire?.effort_map ?? entry?.capabilities?.effort_map ?? {};
 }
 
 /**

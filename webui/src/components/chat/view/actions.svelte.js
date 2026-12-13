@@ -213,10 +213,11 @@ export function createChatViewActions(context) {
       options,
     );
     if (outcome.kind === 'failed') throw new Error(outcome.error);
-    if (outcome.modelChanged) {
+    if (outcome.appliedModel !== undefined) {
       context.sessionSettings.modelCommandApplied({
         agentAddress: sessionState.agentId,
         sessionKey: sessionState.key,
+        model: outcome.appliedModel,
       });
     }
     if (isDisplayedSessionCurrent(presentation)) {
@@ -244,9 +245,10 @@ export function createChatViewActions(context) {
     if (sessionState) {
       context.sessionSettings.draftSent(draft, sessionState);
     }
-    if (outcome.modelChanged) {
+    if (outcome.appliedModel !== undefined) {
       context.sessionSettings.modelCommandApplied({
         agentAddress: draft.agentAddress,
+        model: outcome.appliedModel,
         draft: sessionState ? null : draft,
         sessionKey: sessionState?.key ?? '',
       });

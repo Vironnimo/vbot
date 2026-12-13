@@ -15,6 +15,8 @@ from core.models.models import Capabilities, Model, narrow_chat_input_tasks
 from core.models.query import ModelQuery
 from core.providers.account_catalogs import ModelAccountRoutes, account_model_routes
 from core.providers.accounts import ConnectionRef
+from core.providers.reasoning import REASONING_INTENT_EFFORT, THINKING_EFFORT_ORDER
+from core.providers.reasoning_dialects import describe_profile_reasoning
 from core.providers.wire_profile import WireProfile
 from core.statistics import ModelRouteUse
 from core.utils.errors import ConfigError, StorageError
@@ -377,6 +379,25 @@ def _wire_input_capabilities(profile: WireProfile, catalog: Capabilities) -> Cap
     )
 
 
+def _effort_map(profile: WireProfile) -> dict[str, str]:
+    """Canonical levels this route sends differently from the saved preference."""
+    wire = profile.reasoning
+    if wire.supported is False or wire.dialect == "none":
+        return {}
+    levels: dict[str, str] = {}
+    for effort in THINKING_EFFORT_ORDER:
+        rendered = describe_profile_reasoning(profile, effort)
+        level = rendered.effort_level
+        if (
+            rendered.kind == REASONING_INTENT_EFFORT
+            and level is not None
+            and level in THINKING_EFFORT_ORDER
+            and level != effort
+        ):
+            levels[effort] = level
+    return levels
+
+
 def _attach_model_wires(
     response: JsonObject,
     model: Model,
@@ -415,6 +436,14 @@ def _attach_model_wires(
             "task_types": list(selected.task_types),
             "vision": selected.vision,
         }
+        # A pinned Connection can snap differently, including an explicit
+        # empty map when only the bare route remaps levels.
+        effort_map = _effort_map(profile)
+        if not profiles:
+            if effort_map:
+                capabilities["effort_map"] = effort_map
+        elif effort_map != capabilities.get("effort_map", {}):
+            wire["effort_map"] = effort_map
         if not compact:
             effective["supported_parameters"] = list(
                 profile.effective_parameters(advertised.supported_parameters)

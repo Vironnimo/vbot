@@ -647,14 +647,15 @@ def _restore_in_run_assistant_reasoning(
     policy-aware path as fresh runs, which strips current-run reasoning under
     ``current_run``. The live request list still carries those fields, so every
     rebuilt assistant entry whose ``id`` matches a live entry gets its
-    ``reasoning``/``reasoning_meta`` restored — all current-run turns, not just
-    the latest tool continuation. Under ``none`` the live entries carry no
-    reasoning, so this is a no-op.
+    reasoning fields and their reported token count restored. Under ``none``
+    the live entries carry no reasoning, so this is a no-op.
     """
     restored = rebuilt_messages
     for index, message in matching_live_messages(rebuilt_messages, current_messages, "assistant"):
         fields = {key: message[key] for key in ("reasoning", "reasoning_meta") if message.get(key)}
         if fields:
+            if REPORTED_REASONING_TOKENS_FIELD in message:
+                fields[REPORTED_REASONING_TOKENS_FIELD] = message[REPORTED_REASONING_TOKENS_FIELD]
             if restored is rebuilt_messages:
                 restored = list(rebuilt_messages)
             restored[index] = {**restored[index], **fields}
@@ -961,7 +962,7 @@ def notes_missing_from_request(
         rendered.clear()
 
     for part in _history_request_parts(
-        history, replay_policy=replay_policy, agent_model=agent_model
+        history, replay_policy=replay_policy, agent_model=agent_model, live_turns=request_indices
     ):
         if isinstance(part, tuple):
             group.extend(part)

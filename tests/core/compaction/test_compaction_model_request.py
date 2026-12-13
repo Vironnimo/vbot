@@ -31,7 +31,11 @@ from core.providers.adapter import (
     resolve_request_input_budget,
 )
 from core.providers.anthropic import AnthropicAdapter
-from core.providers.errors import NetworkError, ProviderContextOverflowError
+from core.providers.errors import (
+    NetworkError,
+    ProviderContextOverflowError,
+    ProviderUsageLimitError,
+)
 from core.providers.ollama import OllamaAdapter
 from core.providers.openai_compatible import OpenAICompatibleAdapter
 from core.providers.providers import RequestInput
@@ -96,6 +100,39 @@ async def test_compaction_consumes_canonical_stream_without_raw_wire_normalizati
     assert result.role == "compaction_checkpoint"
     assert "SUMMARY SENTINEL" in str(result.content)
     assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_exhausted_summary_account_rebuilds_once_for_the_active_model() -> None:
+    class Limited(StubAdapter):
+        @override
+        async def stream(self, messages, **kwargs):
+            self.requests.append({"messages": messages, **kwargs})
+            yield {"type": "heartbeat"}
+            raise ProviderUsageLimitError("quota exhausted")
+
+    active, limited = StubAdapter(), Limited()
+    messages = [user("u1", "old"), assistant("a1", "answer"), user("u2", "now")]
+    request = provider_request(messages)
+    original = next(m for m in request if m["role"] == "assistant")
+    original.update(reasoning="trace", reasoning_meta={"signature": "bound"})
+    checkpoint = await compact(
+        messages,
+        request_messages=request,
+        summary_adapter=limited,
+        summary_model_id="summary",
+        summary_model_reference="a/summary",
+        active_adapter=active,
+        active_model_id="active",
+        active_model_reference="b/active",
+        active_thinking_effort="high",
+    )
+    [attempt] = limited.requests
+    [recovered] = active.requests
+    assert "bound" not in str(attempt["messages"])
+    assert original in recovered["messages"]
+    assert recovered["thinking_effort"] == "high"
+    assert checkpoint.usage and checkpoint.usage["model_call"]["model"] == "b/active"
 
 
 @pytest.mark.asyncio

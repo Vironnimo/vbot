@@ -10,17 +10,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 from core.agents import skill_subject_id
 from core.chat._boundaries import _finish_visible_boundary
-from core.chat._effort_epoch import thinking_effort
 from core.chat._request_builder import (
     RequestBuilder,
 )
 from core.chat._request_epoch import ActiveWorkSnapshot, _finalize_compaction_checkpoint
 from core.chat._request_images import PINNED_IMAGE_DELIVERY_SLOT, retain_delivery_pin
-from core.chat._request_targets import (
-    _resolve_image_resolution,
-    _resolve_request_image_limit,
-    _resolved_model_reference,
-)
 from core.chat._run_permissions import (
     RunPermissions,
     live_run_permission_boundary,
@@ -32,6 +26,7 @@ from core.chat._run_state import (
     RequestBuildInputs,
     RequestState,
     _CompactionPromptRefresh,
+    _ModelTarget,
     has_open_goal,
     is_subagent_session,
     resolve_run_agent,
@@ -47,14 +42,8 @@ from core.chat._soft_compaction import (
     plan_edits,
 )
 from core.chat._tool_epoch import called_tool_names
-from core.chat.content_blocks import direct_inputs_suffix
 from core.chat.messages import ChatMessage, JsonObject
-from core.chat.model_resolution import (
-    _model_input_modalities_for_target,
-    _resolve_agent_connection,
-    _split_agent_model,
-)
-from core.chat.usage import ContextRoute, RequestContextUsage
+from core.chat.usage import RequestContextUsage
 from core.chat.wire_shaping import PINNED_IMAGE_RETIREMENT_SLOT, RequestImageBudget
 from core.compaction.errors import CompactionPromptChangedError
 from core.memory import DEFAULT_MEMORY_PROMPT_MODE
@@ -73,7 +62,6 @@ from core.prompts.pinned_context import (
     stamp_prompt_files_read,
 )
 from core.prompts.prompts import project_memory_visible
-from core.providers.accounts import ConnectionRef
 from core.providers.adapter import close_inactive_adapter
 from core.secrets.agent_secrets import EMPTY_MASKER
 from core.sessions import ChatSession, PromptEpoch
@@ -107,11 +95,8 @@ class ManualCompactionRequest:
     request_state: RequestState
     request_inputs: RequestBuildInputs
     refresh_permissions: Callable[[], Awaitable[RunPermissions]]
-    active_adapter: Any
     active_provider_id: str
-    active_model_id: str
-    # The route the manual Compaction measures the Session's Context for.
-    active_target: ContextRoute
+    active_target: _ModelTarget
     summary_adapter: Any
     summary_provider_id: str
     summary_model_id: str
@@ -205,32 +190,27 @@ class ChatCompactionHost:
         from core.chat._run_state import require_session_working_directory
 
         await require_session_working_directory(self._dependencies, session.address)
-        provider_id, connection_id = await self.run_transform(
-            _resolve_agent_connection, self._dependencies, agent
-        )
-        adapter: Any | None = None
+        target = await self._requests.targets.for_agent(agent)
+        adapter = target.adapter
         summary_adapter: Any | None = None
-        _model_provider_id, model_id = _split_agent_model(agent.model)
         excluded_accounts = self._requests.targets.health.exhausted_accounts()
 
-        def acquire_adapters() -> tuple[str, str]:
+        def acquire_summary() -> tuple[str, str]:
             # Retain ownership before a worker result can be lost to cancellation.
-            nonlocal adapter, summary_adapter
-            adapter = self._dependencies.get_adapter(ConnectionRef(provider_id, connection_id))
+            nonlocal summary_adapter
             summary_adapter, summary_model, summary_provider = self.resolve_summary_adapter(
                 agent,
                 adapter,
-                model_id,
+                target.model_id,
                 settings,
-                active_provider_id=provider_id,
-                active_connection_id=connection_id,
+                active_provider_id=target.provider_id,
+                active_connection_id=target.connection_id,
                 excluded_accounts=excluded_accounts,
             )
             return summary_model, summary_provider
 
         try:
-            summary_model_id, summary_provider_id = await self.run_transform(acquire_adapters)
-            assert adapter is not None
+            summary_model_id, summary_provider_id = await self.run_transform(acquire_summary)
 
             def check_ssh() -> None:
                 ceiling = self._dependencies.agent_resolver.session_overrides(
@@ -303,12 +283,6 @@ class ChatCompactionHost:
                 run.project_id,
                 skill_project_id=skill_project_id,
             )
-            model_reference = _resolved_model_reference(
-                self._dependencies,
-                provider_id,
-                connection_id,
-                model_id,
-            )
             subagent_session = await self.run_transform(
                 is_subagent_session, self._dependencies.sessions, session.address
             )
@@ -374,23 +348,18 @@ class ChatCompactionHost:
                 prompt_context,
                 run.project_id,
             )
-            modalities = _model_input_modalities_for_target(
-                self._dependencies, provider_id, model_id
-            )
-            wire_media = adapter.wire_media_support(model_id)
             inputs = RequestBuildInputs(
                 ssh_directory=ssh_directory,
-                replay_policy=adapter.reasoning_replay_policy(model_id),
-                reasoning_scope_model=model_reference,
-                readable_replay=adapter.supports_readable_reasoning_replay(
-                    model_id, thinking_effort=thinking_effort(agent) or None
-                ),
-                input_modalities=modalities,
-                wire_media_types=wire_media,
-                model_direct_inputs=direct_inputs_suffix(modalities, wire_media),
-                max_image_bytes=self._requests.targets.image_size_limit(adapter, model_id),
-                image_resolution=_resolve_image_resolution(adapter, model_id),
-                max_request_images=_resolve_request_image_limit(adapter, model_id),
+                replay_policy=target.replay_policy,
+                reasoning_scope_model=target.model_reference,
+                readable_replay=target.supports_readable_replay,
+                input_modalities=target.input_modalities,
+                wire_media_types=target.wire_media_types,
+                model_direct_inputs=target.direct_inputs,
+                max_image_bytes=target.max_image_bytes,
+                image_resolution=target.image_resolution,
+                max_request_images=target.max_request_images,
+                tool_route_model_family=target.model_family,
                 agent_body=agent_body,
                 project_context=prompt_context,
                 working_project_context=working_project_context,
@@ -415,10 +384,8 @@ class ChatCompactionHost:
                 request_state=state,
                 request_inputs=inputs,
                 refresh_permissions=refresh_permissions,
-                active_adapter=adapter,
-                active_provider_id=provider_id,
-                active_model_id=model_id,
-                active_target=ContextRoute(adapter, model_id, model_reference),
+                active_provider_id=target.provider_id,
+                active_target=target,
                 summary_adapter=summary_adapter,
                 summary_provider_id=summary_provider_id,
                 summary_model_id=summary_model_id,
@@ -428,7 +395,7 @@ class ChatCompactionHost:
             raise
 
     async def close_manual_request(self, request: ManualCompactionRequest) -> None:
-        await self._close_manual_adapters(request.active_adapter, request.summary_adapter)
+        await self._close_manual_adapters(request.active_target.adapter, request.summary_adapter)
 
     async def _close_manual_adapters(self, active: Any, summary: Any) -> None:
         adapters = (active, summary) if active is not summary else (active,)

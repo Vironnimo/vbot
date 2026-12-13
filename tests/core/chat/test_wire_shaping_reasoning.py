@@ -264,20 +264,35 @@ def test_route_switch_uses_a_readable_field_only_for_eligible_history(
     answer = _reasoning_answer("prior/model", "Done.")
     # Recurring message ids and timestamps must not move reasoning-only work past a note.
     answer = replace(answer, id=previous.id)
-    messages = [_question(), previous, ChatMessage.note("Context."), answer]
+    messages = [
+        _question(),
+        ChatMessage.note("Before."),
+        previous,
+        ChatMessage.note("Context."),
+        answer,
+    ]
     request = _embed_notes_into_request(
         messages, replay_policy=replay_policy, agent_model=scope, readable_replay=True
     )
-    assert [entry["role"] for entry in request] == ["user", "assistant", "user", "assistant"]
-    assert request[1].get("content") == (None if native else previous.reasoning)
-    assert request[3]["content"] == ("Done." if native else "Readable thinking.\n\nDone.")
-    for entry in (request[1], request[3]):
+    assert [entry["role"] for entry in request] == [
+        "user",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert request[2].get("content") == (None if native else previous.reasoning)
+    assert request[4]["content"] == ("Done." if native else "Readable thinking.\n\nDone.")
+    for entry in (request[2], request[4]):
         assert entry.get("reasoning") == (previous.reasoning if native else None)
         assert "reasoning_meta" not in entry and REPORTED_REASONING_TOKENS_FIELD not in entry
     assert history_request_messages(messages, request) == request
     assert not notes_missing_from_request(
         messages, request, replay_policy=replay_policy, agent_model=scope
     )
+    # Compaction has the actual request but no route policy. The sent
+    # reasoning-only turn still separates the two groups of notes.
+    assert not notes_missing_from_request(messages, request)
 
 
 def test_route_switch_keeps_interrupted_work_as_text_and_skips_blank_or_opaque_turns() -> None:
@@ -376,6 +391,8 @@ def test_rebuilt_requests_restore_reasoning_only_for_live_in_run_turns() -> None
         {"id": "tool-one", "role": "tool", "tool_call_id": "call_one", "content": "{}"},
         turn("assistant-one", "call_one", reasoning="Second step.", reasoning_meta={"s": "two"}),
     ]
+    live[0][REPORTED_REASONING_TOKENS_FIELD] = 999
+    live[2][REPORTED_REASONING_TOKENS_FIELD] = 0
     rebuilt = [
         {"role": "user", "content": "<system-reminder>\nSummary.\n</system-reminder>"},
         turn("assistant-one", "call_one"),
@@ -394,6 +411,13 @@ def test_rebuilt_requests_restore_reasoning_only_for_live_in_run_turns() -> None
         "Second step.",
     ]
     assert restored[4]["reasoning_meta"] == {"s": "two"}
+    assert [entry.get(REPORTED_REASONING_TOKENS_FIELD) for entry in restored] == [
+        None,
+        None,
+        999,
+        None,
+        0,
+    ]
 
 
 @pytest.mark.parametrize(
