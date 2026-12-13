@@ -708,7 +708,15 @@ async def test_assignment_leaders_only_see_and_resume_their_own_jobs(
     assert (await harness.call({"action": "runs"}, context=leader_a))["data"]["runs"][0][
         "attempt"
     ] == 1
-    assert (await harness.call({"action": "result", "run_id": run["id"]}, context=leader_a))["ok"]
+    monkeypatch.setattr(
+        harness.service.job_execution,
+        "answer",
+        AsyncMock(return_value="X" * 8100 + "end-of-report"),
+    )
+    read = {"action": "result", "run_id": run["id"], "offset": 1}
+    assert (await harness.call(read, context=leader_a))["data"]["next_offset"] == 8001
+    full = await harness.call(read, context=replace(leader_a, programmatic=True))
+    assert "end-of-report" in full["data"]["text"] and "next_offset" not in full["data"]
     queued = await harness.call(answer, context=leader_a)
     assert queued["data"]["run"]["reply_origin"] == "leader"
     assert queued["data"]["run"]["state"] == "queued"

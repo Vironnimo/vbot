@@ -25,6 +25,8 @@ When preserving protocol binary content for a bound Session, MCP publishes its A
 
 Programmatic Tool calls (`ToolContext.programmatic`, `tools/registry-dispatch.md`) receive the complete preserved MCP payload as their success data: content blocks and `structuredContent` remain in protocol form, including fields the Model view omits. This projection has no Model-size clipping or `complete`/`value` management wrapper; binary content still uses the Attachment store and the same omission markers. Programmatic failures keep their full diagnostic text instead of a bounded read receipt. Discovery, authorization, output-schema validation and failure codes use the ordinary connection path. Coverage: `test_mcp_results.py`.
 
+For Python, catalog searches include all matching entries and their full descriptions, multi-target describe includes every requested definition, and saved reads return whole values in place of previews. Search and read still apply explicit offsets, limits and field selections. The Python bridge bounds the complete response (`tools/execute_code.md`). Direct Model calls retain the pages and previews described here.
+
 Explicit resource subscriptions belong to the MCP connection. Sessions that use the same connection share its subscriptions and catalog changes. Configure separate connections when the Sessions belong to different trust domains (user decision, 2026-11-21).
 
 ## Connection lifecycle and call outcomes

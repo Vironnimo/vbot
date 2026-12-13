@@ -431,7 +431,7 @@ def _start(conn: sqlite3.Connection, assignment: Json, args: Json, candidates: l
     }
 
 
-def _reveal(conn: sqlite3.Connection, item: Json, args: Json) -> Json:
+def _reveal(conn: sqlite3.Connection, item: Json, args: Json, *, full: bool) -> Json:
     selected = _ids(args, "entry_ids")
     members = views.roster(conn, item)
     submitted = {p["participant_id"] for p in members if p["status"] == "submitted"}
@@ -483,6 +483,7 @@ def _reveal(conn: sqlite3.Connection, item: Json, args: Json) -> Json:
         conn,
         views.discussion(conn, item["assignment_id"], item["id"]),
         participant_id=item["leader_participant_id"],
+        full=full,
     )
     result.update(
         text="Published the selected revisions together.",
@@ -583,7 +584,13 @@ def _contribute(conn: sqlite3.Connection, item: Json, actor: Json, args: Json, a
 
 
 def _act(
-    conn: sqlite3.Connection, actor: Json, args: Json, action: str, candidates: list[Json]
+    conn: sqlite3.Connection,
+    actor: Json,
+    args: Json,
+    action: str,
+    candidates: list[Json],
+    *,
+    full: bool,
 ) -> Json:
     current = assignments.active(conn, actor["assignment_id"])
     participant_id = actor["participant"]["id"]
@@ -607,6 +614,7 @@ def _act(
             participant_id=participant_id,
             after=_selector(args, "after"),
             entry_id=_selector(args, "entry_id"),
+            full=full,
         )
     if action == "close":
         conn.execute("UPDATE factory_discussions SET state='closed' WHERE id=?", (item["id"],))
@@ -621,7 +629,7 @@ def _act(
                 "already_published",
                 "Already published. Read the entries or start another round.",
             )
-        return _reveal(conn, item, args)
+        return _reveal(conn, item, args, full=full)
     if action in {"invite", "revoke"}:
         if item["state"] != "discussion":
             raise FactoryError("independent_round", "Choose the discussion roster at reveal.")
@@ -659,7 +667,7 @@ async def board_tool(service: FactoryExtension, context: ToolContext, arguments:
             database = service.records().database
 
             def handle(conn: sqlite3.Connection) -> Json:
-                result = _act(conn, actor, arguments, action, candidates)
+                result = _act(conn, actor, arguments, action, candidates, full=context.programmatic)
                 if action in {"submit", "verify"}:
                     assignments.progress(conn, assignment_id)
                 elif action not in {"list", "read"}:

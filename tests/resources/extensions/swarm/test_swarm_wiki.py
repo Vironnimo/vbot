@@ -369,6 +369,14 @@ async def test_wiki_bounded_reads_search_and_frozen_pagination(board):
     result = (await invoke(board, {"action": "read", "page_id": page_ids[0]}))["data"]
     assert len(result["content"]) == 20000
     assert result["shown"] == "Characters 0 to 20000 of 20513."
+    full = await invoke(board, {"action": "read", "page_id": page_ids[0]}, programmatic=True)
+    assert full["data"]["content"] == content and "more" not in full["data"]
+    selected = await invoke(
+        board,
+        {"action": "read", "page_id": page_ids[0], "offset": 4, "limit": 20100},
+        programmatic=True,
+    )
+    assert selected["data"]["content"] == content[4:20104]
     await invoke(
         board,
         {"action": "update", "page_id": page_ids[0], "expected_revision": 1, "content": "changed"},
@@ -1305,6 +1313,11 @@ async def test_wiki_read_with_query_names_the_lines_that_contain_it(board):
     start = content.index(lines[118])
     assert around["data"]["content"] == content[start : start + 2000]
     assert around["data"]["found"] == result["data"]["found"]
+    complete = await invoke(
+        board, {"action": "read", "page_id": page_id, "query": "module"}, programmatic=True
+    )
+    assert complete["data"]["content"] == content
+    assert lines[-1] in complete["data"]["found"]
     assert continuation(around["data"]["more"]) == {
         "action": "read",
         "page_id": page_id,

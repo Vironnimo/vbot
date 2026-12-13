@@ -1041,7 +1041,9 @@ class ComputerUseService:
         async def work(access: Access, agent: Any, desktop: Desktop) -> str:
             action = arguments.get("action")
             if action == "list":
-                return await self._on_worker(_listing, desktop, arguments.get("query"))
+                return await self._on_worker(
+                    _listing, desktop, arguments.get("query"), context.programmatic
+                )
             if action == "windows":
                 return await self._on_worker(desktop.windows, arguments.get("query"))
             if action == "request":

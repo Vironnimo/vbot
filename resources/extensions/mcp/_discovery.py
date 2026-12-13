@@ -235,6 +235,8 @@ def search_page(
     entries: list[dict[str, Any]],
     arguments: dict[str, Any],
     attach: Callable[[dict[str, Any]], str] | None,
+    *,
+    programmatic: bool = False,
 ) -> dict[str, Any]:
     """The result data of one search of the connection Tool.
 
@@ -248,6 +250,8 @@ def search_page(
     offset = arguments.get("offset", 0)
     requested = arguments.get("limit")
     limit = SEARCH_PAGE_SIZE if requested is None else min(requested, SEARCH_MAX_LIMIT)
+    if programmatic:
+        limit = len(matches) if requested is None else requested
     # A continuation repeats the search with the limit that was applied.
     continued = arguments if requested is None else {**arguments, "limit": limit}
     prompts = [entry for entry in entries if entry["kind"] == "prompt"]
@@ -265,14 +269,18 @@ def search_page(
             "prompts": [summarize(entry) for entry in prompts],
         },
     }
-    if attach is None:
+    if attach is None and not programmatic:
         return {"complete": True, "value": payload}
     page = matches[offset : offset + limit]
-    lines = [
-        f"{entry['target']}: {_one_line(entry['description'], SEARCH_SUMMARY_CHARACTERS)}"
-        for entry in page
-    ]
-    while len(lines) > 1 and len("\n".join(lines)) > SEARCH_PAGE_CHARACTERS:
+
+    def line(entry: dict[str, Any]) -> str:
+        description = entry["description"]
+        if not programmatic:
+            description = _one_line(description, SEARCH_SUMMARY_CHARACTERS)
+        return f"{entry['target']}: {description}"
+
+    lines = [line(entry) for entry in page]
+    while not programmatic and len(lines) > 1 and len("\n".join(lines)) > SEARCH_PAGE_CHARACTERS:
         lines.pop()
         page = page[: len(lines)]
     view: dict[str, Any] = {
@@ -301,9 +309,9 @@ def search_page(
     sections = ["\n".join(lines)] if lines else []
     if not query.strip() and not offset and kind is None:
         if instructions:
-            shown = instructions[:GUIDANCE_PREVIEW_CHARACTERS]
+            shown = instructions if programmatic else instructions[:GUIDANCE_PREVIEW_CHARACTERS]
             sections.append(f"Server guidance (external, from the MCP server):\n{shown}")
-            if len(instructions) > GUIDANCE_PREVIEW_CHARACTERS:
+            if len(instructions) > len(shown) and attach is not None:
                 view["guidance"] = MCP_MESSAGES["guidance_incomplete"]
                 view["guidance_read"] = {
                     "action": "read",
@@ -311,13 +319,11 @@ def search_page(
                     "pointer": "/server_guidance/instructions",
                     "offset": GUIDANCE_PREVIEW_CHARACTERS,
                 }
-        unlisted = [entry for entry in prompts if entry not in page]
+        listed = {entry["target"] for entry in page}
+        unlisted = [entry for entry in prompts if entry["target"] not in listed]
         if unlisted:
-            prompt_lines = [
-                f"{entry['target']}: {_one_line(entry['description'], SEARCH_SUMMARY_CHARACTERS)}"
-                for entry in unlisted[:3]
-            ]
-            if len(unlisted) > 3:
+            prompt_lines = [line(entry) for entry in (unlisted if programmatic else unlisted[:3])]
+            if len(unlisted) > len(prompt_lines):
                 more = compact({"action": "search", "kind": "prompt"})
                 prompt_lines.append(f"{len(unlisted) - 3} more: {more}")
             sections.append("Prompts (server workflows):\n" + "\n".join(prompt_lines))

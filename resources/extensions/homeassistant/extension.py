@@ -335,7 +335,6 @@ async def _handle_list_entities(
     arguments: JsonObject,
     client: HomeAssistantClient,
 ) -> JsonObject:
-    del context
     domain = str(arguments.get("domain") or "")
     area = str(arguments.get("area") or "")
     after = str(arguments.get("after") or "")
@@ -354,12 +353,18 @@ async def _handle_list_entities(
     ]
     if not matched:
         return tool_success({"count": 0, "note": _no_match_note(entries, domain, area)})
-    if not domain and not area and not after and len(matched) > LINE_LIMIT:
+    if (
+        not context.programmatic
+        and not domain
+        and not area
+        and not after
+        and len(matched) > LINE_LIMIT
+    ):
         content, note = domain_overview(matched)
         return tool_success({"count": len(matched), "note": note, "content": content})
     data: JsonObject = {"count": len(matched)}
     start = bisect_right(matched, after, key=lambda entry: entry["entity_id"]) if after else 0
-    page = matched[start : start + LINE_LIMIT]
+    page = matched[start:] if context.programmatic else matched[start : start + LINE_LIMIT]
     if start + len(page) < len(matched):
         following: JsonObject = {
             key: arguments[key] for key in ("domain", "area") if key in arguments
@@ -480,7 +485,6 @@ async def _handle_list_services(
     arguments: JsonObject,
     client: HomeAssistantClient,
 ) -> JsonObject:
-    del context
     domain = str(arguments.get("domain") or "")
     service = str(arguments.get("service") or "")
 
@@ -510,10 +514,16 @@ async def _handle_list_services(
                 domain, service, services, "", (HA_LIST_SERVICES_NAME, {"domain": domain})
             )
         return tool_success(
-            {"count": 1, **data, "content": service_detail(domain, service, definition)}
+            {
+                "count": 1,
+                **data,
+                "content": service_detail(domain, service, definition, full=context.programmatic),
+            }
         )
     lines = [
-        service_line(name, definition)
+        service_detail(domain, name, definition, full=True)
+        if context.programmatic
+        else service_line(name, definition)
         for name, definition in sorted(services.items())
         if isinstance(definition, dict)
     ]

@@ -112,6 +112,10 @@ async def test_long_unfiltered_list_returns_counts_per_domain_and_a_page_per_dom
     overview = assert_success_envelope(await dispatch(tools, HA_LIST_ENTITIES_NAME, {}))
     assert overview["count"] == 120
     assert overview["content"] == "light: 60\nsensor: 60"
+    full = assert_success_envelope(
+        await dispatch(tools, HA_LIST_ENTITIES_NAME, {}, programmatic=True)
+    )
+    assert full["content"].splitlines() == [f"{entry['entity_id']}: on" for entry in many]
     assert '{"domain":"light"}' in overview["note"] and '{"area":"kitchen"}' in overview["note"]
 
     _mock_states(many + [{"entity_id": f"light.extra_{i:02d}", "state": "off"} for i in range(50)])

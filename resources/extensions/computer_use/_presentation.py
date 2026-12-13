@@ -16,7 +16,7 @@ _STOPPED_ADVICE = (
 )
 
 
-def _listing(desktop: Desktop, query: Any) -> str:
+def _listing(desktop: Desktop, query: Any, programmatic: bool) -> str:
     """The text of ``computer_apps list``; runs on the desktop worker thread."""
     target, access = desktop.target, desktop.access
     apps = target.apps()
@@ -44,10 +44,11 @@ def _listing(desktop: Desktop, query: Any) -> str:
         found = sorted(
             {app.name: app for app in apps if text in app.name.casefold()}.values(), key=_name
         )
-        shown = ", ".join(described(app) for app in found[:_LIST_LIMIT])
+        selected = found if programmatic else found[:_LIST_LIMIT]
+        shown = ", ".join(described(app) for app in selected)
         more = (
             f", and {len(found) - _LIST_LIMIT} more; use a longer query"
-            if len(found) > _LIST_LIMIT
+            if len(found) > len(selected)
             else ""
         )
         lines.append(f'Installed apps matching "{query.strip()}": {shown or "none"}{more}.')

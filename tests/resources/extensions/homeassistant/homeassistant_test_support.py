@@ -82,13 +82,14 @@ def no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return attempts
 
 
-def make_context(tool_name: str) -> ToolContext:
+def make_context(tool_name: str, *, programmatic: bool = False) -> ToolContext:
     return ToolContext(
         agent_id="agent-1",
         session_id="session-1",
         run_id="run-1",
         tool_call_id="call-1",
         tool_name=tool_name,
+        programmatic=programmatic,
         tool_call_index=0,
         workspace=Path("/tmp/workspace"),
         vbot_root=Path("/tmp/app"),
@@ -98,11 +99,13 @@ def make_context(tool_name: str) -> ToolContext:
 
 
 async def dispatch(
-    registry: ToolRegistry, tool_name: str, arguments: dict[str, Any]
+    registry: ToolRegistry, tool_name: str, arguments: dict[str, Any], *, programmatic: bool = False
 ) -> dict[str, Any]:
     """Dispatch a call with the same validation envelope as ``ToolExecutor``."""
     try:
-        return await registry.dispatch(make_context(tool_name), arguments)
+        return await registry.dispatch(
+            make_context(tool_name, programmatic=programmatic), arguments
+        )
     except ToolContractError as error:
         return tool_failure("invalid_arguments", str(error), retryable=False)
 

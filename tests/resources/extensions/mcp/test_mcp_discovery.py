@@ -234,6 +234,10 @@ async def test_describe_shows_several_targets_in_order_within_its_size(
     sizes = [len(json.dumps(item, separators=(",", ":"))) for item in (shown[0], shown[2])]
     monkeypatch.setattr(discovery, "DESCRIBE_CHARACTERS", max(sizes) + 1)
     limited = await dispatch(registry, host, {"action": "describe", "targets": names})
+    full = await dispatch(
+        registry, host, {"action": "describe", "targets": names}, programmatic=True
+    )
+    assert full["data"] == page["data"]
     inspect = shown[2]["target"]
     assert [item["target"] for item in limited["data"]["targets"]] == [
         shown[0]["target"],
@@ -336,6 +340,13 @@ async def test_search_ranks_partial_matches_and_paginates(context_service, host)
     names = [target.split(":")[1] for target in targets(result) + targets(following)]
     assert len(set(names)) == 14
     assert "next" not in following["data"]
+    all_matches = await dispatch(registry, host, {"action": "search"}, programmatic=True)
+    assert len(targets(all_matches)) == 14
+    assert "next" not in all_matches["data"]
+    selected = await dispatch(
+        registry, host, {"action": "search", "offset": 3, "limit": 4}, programmatic=True
+    )
+    assert targets(selected) == targets(all_matches)[3:7]
 
 
 @pytest.mark.asyncio

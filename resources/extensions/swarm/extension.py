@@ -403,7 +403,7 @@ class SwarmExtension:
                 )
             roster = Roster.of(swarm, binding.participant_id)
             data["content"] = messages_text(
-                prepared["entries"], roster, swarm["main_discussion_id"]
+                prepared["entries"], roster, swarm["main_discussion_id"], full=context.programmatic
             )
             return tool_success(with_notes(data, notes))
         except SwarmStoreError as error:

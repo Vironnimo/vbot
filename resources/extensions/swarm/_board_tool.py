@@ -325,7 +325,9 @@ class BoardCall:
                 continuation["limit"] = query["limit"]
             data["older"] = _older(page.entries, query.get("limit", PAGE_LIMIT), continuation)
         if page.entries:
-            data["content"] = page_text(page.entries, self.roster, self.main)
+            data["content"] = page_text(
+                page.entries, self.roster, self.main, full=self.context.programmatic
+            )
         return data
 
     async def post(self, arguments: Json) -> Json:
@@ -460,7 +462,9 @@ class BoardCall:
                 },
             )
         if recent["entries"]:
-            result["content"] = page_text(recent["entries"], self.roster, self.main)
+            result["content"] = page_text(
+                recent["entries"], self.roster, self.main, full=self.context.programmatic
+            )
         return result
 
     async def leave(self, arguments: Json) -> Json:
@@ -480,10 +484,14 @@ class BoardCall:
         # Each correction replaces one reference; three attempts cover all of them.
         for _ in range(3):
             try:
-                return await self.store.read_posts(self.sid, self.pid, **query)
+                return await self.store.read_posts(
+                    self.sid, self.pid, full_page=self.context.programmatic, **query
+                )
             except SwarmStoreError as error:
                 await self._correct_read(error, query)
-        return await self.store.read_posts(self.sid, self.pid, **query)
+        return await self.store.read_posts(
+            self.sid, self.pid, full_page=self.context.programmatic, **query
+        )
 
     async def _correct_read(self, error: SwarmStoreError, query: Json) -> None:
         """Replace a unique read-only reference match in ``query``, or raise the explanation."""

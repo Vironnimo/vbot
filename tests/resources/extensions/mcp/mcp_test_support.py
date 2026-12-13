@@ -68,6 +68,7 @@ def context(
     agent: str = "alice",
     project: str | None = None,
     session: str | None = "session",
+    programmatic: bool = False,
 ) -> ToolContext:
     """A call of the connection Tool in *session*; ``None`` is a call outside any Session."""
     call = ToolContext(
@@ -77,6 +78,7 @@ def context(
         run_id="run",
         tool_call_id="call",
         tool_name=CONNECTION_TOOL,
+        programmatic=programmatic,
         tool_call_index=0,
         workspace=host.data_dir,
         vbot_root=host.data_dir,

@@ -219,7 +219,11 @@ class AssignmentTools:
                         key: item[key]
                         for key in ("id", "title", "state", "result_revision", "waiting_reason")
                     }
-                    | {"outcome": item["outcome"][:250]}
+                    | {
+                        "outcome": item["outcome"]
+                        if context.programmatic
+                        else item["outcome"][:250]
+                    }
                     for item in rows
                 ],
                 **({"next_after": next_after} if next_after else {}),

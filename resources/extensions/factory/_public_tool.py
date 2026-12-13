@@ -250,7 +250,7 @@ class FactoryPublicTool:
             return await self._handle_factory_action(context, action, arguments)
         if action in _MEMBER_ACTIONS:
             return await self._handle_member_action(context, action, arguments)
-        return await self._handle_job_action(action, arguments)
+        return await self._handle_job_action(context, action, arguments)
 
     async def _handle_factory_action(
         self, context: ToolContext, action: str, arguments: Json
@@ -485,7 +485,7 @@ class FactoryPublicTool:
             }
         )
 
-    async def _handle_job_action(self, action: str, arguments: Json) -> Json:
+    async def _handle_job_action(self, context: ToolContext, action: str, arguments: Json) -> Json:
         if action != "list_runs":
             job_action = "list" if action == "list_jobs" else action.removesuffix("_job")
             async with self.service.lock:
@@ -542,7 +542,7 @@ class FactoryPublicTool:
             {
                 "text": f"{len(runs)} job run(s).",
                 "factory_id": factory_id,
-                "runs": compact_runs(runs),
+                "runs": compact_runs(runs, programmatic=context.programmatic),
             }
         )
 

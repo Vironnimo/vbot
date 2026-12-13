@@ -185,7 +185,7 @@ def service_fields(definition: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return fields
 
 
-def _field_hint(field: dict[str, Any]) -> str:
+def _field_hint(field: dict[str, Any], *, full: bool) -> str:
     selector = field.get("selector")
     kind, config = ("", None)
     if isinstance(selector, dict) and selector:
@@ -195,7 +195,12 @@ def _field_hint(field: dict[str, Any]) -> str:
         unit = config.get("unit_of_measurement")
         return f"{config['min']}-{config['max']}" + (f" {unit}" if unit else "")
     choices = config.get("options")
-    if kind == "select" and isinstance(choices, list) and 0 < len(choices) <= _SELECT_OPTION_LIMIT:
+    if (
+        kind == "select"
+        and isinstance(choices, list)
+        and choices
+        and (full or len(choices) <= _SELECT_OPTION_LIMIT)
+    ):
         options: list[str] = []
         for choice in choices:
             value = choice.get("value") if isinstance(choice, dict) else choice
@@ -209,13 +214,13 @@ def _field_hint(field: dict[str, Any]) -> str:
     example = field.get("example")
     if example not in (None, ""):
         text = example if isinstance(example, str) else call_text(example)
-        if len(text) <= _HINT_CHARACTERS:
+        if full or len(text) <= _HINT_CHARACTERS:
             return f"e.g. {text}"
     return kind
 
 
-def _field_label(name: str, field: dict[str, Any]) -> str:
-    hint = _field_hint(field)
+def _field_label(name: str, field: dict[str, Any], *, full: bool = False) -> str:
+    hint = _field_hint(field, full=full)
     return f"{name}{'*' if field.get('required') else ''}" + (f" ({hint})" if hint else "")
 
 
@@ -230,12 +235,14 @@ def service_line(name: str, definition: dict[str, Any]) -> str:
     return line + _response_text(definition)
 
 
-def service_detail(domain: str, name: str, definition: dict[str, Any]) -> str:
+def service_detail(domain: str, name: str, definition: dict[str, Any], *, full: bool) -> str:
     """Return one service with a line per field, including field descriptions."""
     lines = [f"{domain}.{name}: {str(definition.get('description') or '').strip()}".rstrip(": ")]
     for key, field in service_fields(definition).items():
         description = str(field.get("description") or "").strip()
-        lines.append(f"- {_field_label(key, field)}" + (f": {description}" if description else ""))
+        lines.append(
+            f"- {_field_label(key, field, full=full)}" + (f": {description}" if description else "")
+        )
     if response := _response_text(definition):
         lines.append(response.strip())
     return "\n".join(lines)

@@ -225,7 +225,7 @@ async def test_versioned_decision_receipt_and_feedback_against_old_result(team: 
     await _receive(h, execution)
     publish = {
         "action": "publish",
-        "outcome": "Two previews",
+        "outcome": "Two previews " * 25 + "done",
         "evidence": "revision a",
         "options": [{"title": "blue"}, {"title": "green"}],
         "question": "Which?",
@@ -234,6 +234,8 @@ async def test_versioned_decision_receipt_and_feedback_against_old_result(team: 
     }
     current = await h.call(publish, context=context)
     assert current["ok"], current
+    listed = await h.call({"action": "list"}, context=replace(context, programmatic=True))
+    assert listed["data"]["assignments"][0]["outcome"] == publish["outcome"]
     assert not (await h.call({"action": "finish"}, context=context))["ok"]
     answer = {
         "assignment_id": aid,

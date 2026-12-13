@@ -343,6 +343,17 @@ async def test_text_read_over_the_maximum_says_what_it_applied_and_continues_wit
     assert "limit" not in continued["data"]
     assert continued["data"]["content"] == text[7000:11000]
     assert continued["data"]["next"]["limit"] == 4000
+    full = await dispatch(registry, host, call, programmatic=True)
+    assert full["data"]["content"] == text and "next" not in full["data"]
+    selected = await dispatch(
+        registry, host, {**call, "offset": 3000, "limit": 10000}, programmatic=True
+    )
+    assert selected["data"]["content"] == text[3000:13000]
+    assert selected["data"]["next"]["offset"] == 13000
+    root = await dispatch(
+        registry, host, {"action": "read", "result_id": identifier}, programmatic=True
+    )
+    assert root["data"]["entries"][0]["value"] == payload["content"]
 
 
 @pytest.mark.asyncio
@@ -431,9 +442,11 @@ async def test_a_result_that_fails_its_output_schema_reads_as_the_servers_proble
 
 
 @pytest.mark.asyncio
-async def test_oversized_selection_asks_for_a_narrower_read(host):
-    store = ContentStore(host)
-    payload = {"key" * 3000: "retained"}
+async def test_oversized_selection_asks_for_a_narrower_read(context_service, host):
+    service, registry, _, _ = context_service
+    store = service.content
+    key = "key" * 3000
+    payload = {key: [0] * 4000}
     receipt, _ = await store.present(payload, context(host), "example")
     saved = await store.load_result(receipt["result_id"], context(host), "example")
 
@@ -446,6 +459,13 @@ async def test_oversized_selection_asks_for_a_narrower_read(host):
         "guidance": READ_TOO_LARGE,
     }
     assert saved["payload"] == payload
+    call = {**receipt["read"], "pointer": "/" + key}
+    expanded = await dispatch(registry, host, call, programmatic=True)
+    assert expanded["error"]["code"] == "code_result_too_large"
+    selected = await dispatch(registry, host, {**call, "limit": 1}, programmatic=True)
+    assert selected["data"]["entries"] == [
+        {"pointer": "/" + key + "/0", "complete": True, "value": 0}
+    ]
 
 
 @pytest.mark.asyncio
