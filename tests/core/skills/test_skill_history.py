@@ -855,6 +855,29 @@ def test_legacy_archive_without_target_history_does_not_guess_a_holder(
     assert (root / "guide" / "SKILL.md").is_file()
 
 
+def test_support_file_history_uses_the_spelling_on_disk(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    service.create(root, "demo", skill_document(), writer=AGENT)
+    path = "references/Notes/Guide.md"
+    alias = path.lower()
+    service.write_file(root, "demo", path, "original", writer=AGENT)
+    if not (root / "demo" / alias).is_file():
+        pytest.skip("case-sensitive filesystem")
+    updated = service.write_file(root, "demo", alias, "edited", writer=AGENT)
+    patched = service.rewrite(root, "demo", alias, str.upper, writer=AGENT)
+    removed = service.remove_file(root, "demo", alias, writer=AGENT)
+    assert [updated.revision, patched.revision, removed.revision] == [3, 4, 5]
+    assert [(r.actor, r.files[0].path, r.files[0].change) for r in service.history(root)[:3]] == [
+        ("agent", path, "deleted"),
+        ("agent", path, "updated"),
+        ("agent", path, "updated"),
+    ]
+    service.revert(root, [3, 4, 5], writer=HUMAN_WRITER)
+    assert (root / "demo" / path).read_bytes() == b"original"
+    assert service.history(root)[0].kind == "revert"
+
+
 def test_revert_returns_files_to_their_earlier_text(
     service: SkillAuthoringService, root: Path
 ) -> None:
