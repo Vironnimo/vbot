@@ -240,6 +240,15 @@ class _SyntheticFirstStepAdapter:
     def reasoning_replay_policy(self, model_id: str) -> str:
         return str(self._delegate.reasoning_replay_policy(model_id))
 
+    def supports_readable_reasoning_replay(
+        self, model_id: str, *, thinking_effort: str | None = None
+    ) -> bool:
+        return bool(
+            self._delegate.supports_readable_reasoning_replay(
+                model_id, thinking_effort=thinking_effort
+            )
+        )
+
     def wire_media_support(self, model_id: str) -> frozenset[str]:
         return frozenset(self._delegate.wire_media_support(model_id))
 
