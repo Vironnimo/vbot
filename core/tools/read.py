@@ -387,7 +387,7 @@ def make_read_handler(
             return replace(result, stamp=stamp)
         result = _checked(context, result)
         if result.get("ok") is True and stamp is not None:
-            file_state.record_stamp(context.session_generation_id, resolved, stamp)
+            file_state.record_tool_read(context, resolved, stamp)
         return result
 
     def read_resolved(
@@ -638,18 +638,14 @@ def make_read_handler(
                 if len(transcripts) > 8:
                     transcripts.popitem(last=False)
             if result.get("ok") is True and prepared.stamp is not None:
-                file_state.record_stamp(
-                    context.session_generation_id, prepared.resolved, prepared.stamp
-                )
+                file_state.record_tool_read(context, prepared.resolved, prepared.stamp)
         else:
             result = prepared
         if observation is not None and observation.resolved is not None:
             context.record_worked_paths(observation.resolved)
             context.result_media.extend(observation.media)
             if result.get("ok") and observation.stamp is not None:
-                file_state.record_stamp(
-                    context.session_generation_id, observation.resolved, observation.stamp
-                )
+                file_state.record_tool_read(context, observation.resolved, observation.stamp)
         return result
 
     return read_handler

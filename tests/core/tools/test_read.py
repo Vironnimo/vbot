@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import re
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -968,8 +969,13 @@ async def test_python_read_checks_the_response_before_recording_a_stamp(
         path.write_bytes(b"first\n" + data)
         failure(await tools.dispatch(script, {"path": path.name}), "code_result_too_large")
         assert state.check_stale("session-1", path.resolve()) is StaleReason.NEVER_READ
+    receipts: list[Callable[[], None]] = []
+    script = replace(script, result_persisted_hook=receipts.append)
     page = await tools.dispatch(script, {"path": path.name, "limit": 1})
     assert page["data"] == {"content": "first\n", "next_offset": 2}
+    assert state.check_stale("session-1", path.resolve()) is StaleReason.NEVER_READ
+    [persisted] = receipts
+    persisted()
     assert state.check_stale("session-1", path.resolve()) is None
 
 

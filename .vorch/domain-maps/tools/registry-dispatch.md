@@ -41,7 +41,7 @@ Whatever argument repair (`argument_normalizer`, shared normalization) and valid
 
 ## ToolContext
 
-Use `after_result_persisted(callback, requires_output=True)` for a terminal screen or background command observation. When a Python call ends in an error, including one raised by the final size check, Chat skips those acknowledgements. Ordinary callbacks still run for persisted failures.
+Use `after_result_persisted(callback, requires_output=True)` for observations such as a terminal screen, background command or file read. When Chat replaces a Python call's output with an error, including one raised by the final size check, it skips those acknowledgements. A Tool's own delivered error can carry observations such as a file's current content. Ordinary callbacks still run for persisted failures.
 
 Dispatch exposes its eventual ignored-field notice as `ToolContext.ignored_fields_note` before running the handler, so Tools that cap their final envelopes can reserve its encoded size. Dispatch appends it to the result once.
 

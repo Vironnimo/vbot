@@ -598,7 +598,7 @@ def _guard_failure(
         and (stamp := snapshot.stamp) is not None
         and _snapshot(path) == snapshot
     ):
-        state.record_stamp(context.session_generation_id, path, stamp)
+        state.record_tool_read(context, path, stamp)
         # A CRLF file shows plain line breaks, as read shows it.
         plain = [plain_line_end(line) for line in lines]
         result["content"] = "".join(add_line_numbers(plain, 1)).rstrip("\n")

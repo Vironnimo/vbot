@@ -44,6 +44,7 @@ from core.utils.paths import model_path
 
 if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
+    from core.tools._tool_context import ToolContext
 
 # A file identity and the stamp of the content shown to the Model.
 type FileRead = tuple[FileKey, FileStamp]
@@ -153,6 +154,20 @@ class FileReadState:
             return
         key = resolved if isinstance(resolved, tuple) else file_key(resolved)
         self._record(generation_id, key, stamp, unseen=False)
+
+    def record_tool_read(
+        self, context: ToolContext, resolved: FileTarget | FileKey, stamp: FileStamp
+    ) -> None:
+        """Only grant a script read authority once its observation survives dispatch."""
+        generation_id = context.session_generation_id
+        if context.programmatic and context.result_persisted_hook is not None:
+            # Keep the identity, not an SSH file's open channel or buffered bytes.
+            key = resolved if isinstance(resolved, tuple) else file_key(resolved)
+            context.after_result_persisted(
+                lambda: self.record_stamp(generation_id, key, stamp), requires_output=True
+            )
+        else:
+            self.record_stamp(generation_id, resolved, stamp)
 
     def record_ssh_read(
         self,

@@ -1083,7 +1083,7 @@ class ToolContext:
         """Run after persistence. An output receipt needs the actual observation."""
         if self.result_persisted_hook is None:
             return
-        if not requires_output:
+        if not requires_output or not self.programmatic:
             self.result_persisted_hook(callback)
             return
 
@@ -1094,7 +1094,7 @@ class ToolContext:
         self.result_persisted_hook(acknowledge)
 
     def _withhold_output(self) -> None:
-        """An error replaced the observation. Keep receipts for other effects."""
+        """Discard script observations replaced by dispatch, not delivered Tool errors."""
         object.__setattr__(self, "_output_withheld", True)
 
     def record_delivery_receipt(
