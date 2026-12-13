@@ -250,7 +250,11 @@ class AgentOverrides:
         return cls(
             # A ``thinking_effort_default`` flag of older versions (the retired
             # Provider default) is ignored: the Session inherits the Agent's effort.
-            **{name: value.get(name) for name in AGENT_OVERRIDE_FIELDS},
+            **{
+                name: value.get(name)
+                for name in AGENT_OVERRIDE_FIELDS
+                if name != "thinking_effort" or value.get(name) != ""
+            },
             permission_ceiling=value.get("permission_ceiling"),
             permission_rules=value.get("permission_rules"),
             permission_profile=value.get("permission_profile"),

@@ -580,6 +580,15 @@ class SessionStore:
             )
         )
 
+    def capture_missing_start_settings(
+        self, project_id: str | None, agent_id: str, bind: Callable[[JsonObject], None]
+    ) -> None:
+        self._execute_write(
+            lambda connection: _store_mutations.capture_missing_start_settings(
+                connection, project_id, agent_id, bind
+            )
+        )
+
     def retarget_metadata_value(
         self,
         agent_id: str,

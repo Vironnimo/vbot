@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from core.agents import SKILL_AGENT_CREATED_AT_KEY
+from core.database import SnapshotBarrier
 from core.permissions import (
     PERMISSION_RULE_PARTS,
     PermissionCeiling,
@@ -168,13 +169,9 @@ class SessionMetadataStore(Protocol):
         self, project_id: str | None, agent_id: str, bind: Callable[[dict[str, Any]], None]
     ) -> None: ...
 
-    def list_addresses(
-        self,
-        project_id: str | None = None,
-        *,
-        agent_id: str | None = None,
-        exclude_owner_managed: bool = False,
-    ) -> list[SessionAddress]: ...
+    def capture_missing_start_settings(
+        self, project_id: str | None, agent_id: str, bind: Callable[[dict[str, Any]], None]
+    ) -> None: ...
 
     def get(self, address: SessionAddress) -> Any: ...
 
@@ -219,9 +216,11 @@ class AgentResolver:
         tool_names: Callable[[], tuple[str, ...]] | None = None,
         temporary_agents: Any | None = None,
         sessions: SessionMetadataStore | None = None,
+        snapshot_barrier: SnapshotBarrier | None = None,
     ) -> None:
         self._agents = agents
         self._projects = projects
+        self._snapshot_barrier = snapshot_barrier or SnapshotBarrier()
         self._model_checker = model_checker
         self._global_agent_defaults = global_agent_defaults
         self._permission_profiles = permission_profiles
@@ -710,10 +709,12 @@ class AgentResolver:
         return await self._session_resolution.capture_session_settings_async(address, agent)
 
     def remember_session_settings(
-        self, address: SessionAddress, changes: Mapping[str, Any]
+        self, address: SessionAddress, changes: Mapping[str, Any], *, reset_model: bool = False
     ) -> AgentOverrides:
-        """Set this Session's choices and the Agent's start values for new Sessions."""
-        return self._session_resolution.remember_session_settings(address, changes)
+        """Remember choices for this and new Sessions. Only /model reset clears the default."""
+        return self._session_resolution.remember_session_settings(
+            address, changes, reset_model=reset_model
+        )
 
     def update_session_overrides(
         self, address: SessionAddress, changes: Mapping[str, Any]
@@ -1195,7 +1196,7 @@ class AgentResolver:
         self._model_checker.require_configured(model)
 
     def require_chat_model_configured(self, model: str) -> None:
-        """Require a configured Model supporting Chat for owned identity execution."""
+        """Require a configured Model supporting Chat for a new selection."""
         self._model_checker.require_chat_configured(model)
 
     async def require_model_configured_async(self, model: str) -> None:
@@ -1280,6 +1281,7 @@ def build_agent_resolver(
     tool_names: Callable[[], tuple[str, ...]] | None = None,
     temporary_agents: Any | None = None,
     sessions: SessionMetadataStore | None = None,
+    snapshot_barrier: SnapshotBarrier | None = None,
 ) -> AgentResolver:
     """Assemble an :class:`AgentResolver` from the runtime services.
 
@@ -1304,6 +1306,7 @@ def build_agent_resolver(
         tool_names=tool_names,
         temporary_agents=temporary_agents,
         sessions=sessions,
+        snapshot_barrier=snapshot_barrier,
     )
 
 

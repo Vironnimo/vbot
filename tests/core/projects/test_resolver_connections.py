@@ -264,7 +264,11 @@ def test_remembered_start_values_leave_other_sessions_unchanged(
     resolver = _resolver(agents, projects, _openai_configured())
     sessions = agents._session_manager()
     # A Session from before settings were captured must also keep its values.
-    older = sessions.create("worker", project_id=project_id).address
+    older = sessions.create(
+        "worker",
+        project_id=project_id,
+        metadata={"agent_overrides": {"thinking_effort": "", "future": True}},
+    ).address
     current = sessions.create("worker", project_id=project_id).address
     resolver.capture_session_settings(current, resolver.resolve_agent(project_id, "worker"))
 
@@ -273,6 +277,7 @@ def test_remembered_start_values_leave_other_sessions_unchanged(
     )
     old_agent = resolver.resolve_agent(project_id, "worker", session_id=older.session_id)
     assert (old_agent.model, old_agent.thinking_effort) == ("openai/gpt-5.2", "high")
+    assert sessions.metadata_value(older, "agent_overrides")["future"] is True
     # A cleared effort follows the next default: the repository's for a Team
     # member, the shared one for an Identity Agent.
     new_agent = resolver.resolve_agent(project_id, "worker")
@@ -294,6 +299,44 @@ def test_remembered_start_values_leave_other_sessions_unchanged(
         resolver.remember_session_settings(current, {"model": "openai/ghost"})
     assert resolver.resolve_agent(project_id, "worker").model == "openai/gpt-mini"
     assert resolver.session_overrides(current).model == "openai/gpt-mini"
+    reset = resolver.remember_session_settings(current, {}, reset_model=True)
+    assert reset.model == ("openai/gpt-5.2" if project_scope else None)
+    assert reset.thinking_effort == "low"
+    assert resolver.session_overrides(later).model == "openai/gpt-mini"
+
+
+@pytest.mark.parametrize("project_scope", [False, True], ids=["identity", "team"])
+def test_remembering_rolls_back_start_values_if_the_session_write_fails(
+    agents: AgentStore, projects: ProjectStore, repo: Path, project_scope: bool, monkeypatch
+) -> None:
+    if project_scope:
+        _write_agent(repo, "worker.md", model="openai/gpt-5.2")
+        _project(projects, repo)
+    else:
+        agents.create("worker", model="openai/gpt-5.2")
+    project_id = "vbot" if project_scope else None
+    resolver = _resolver(agents, projects, _openai_configured())
+    sessions = agents._session_manager()
+    current = sessions.create("worker", project_id=project_id).address
+    before = resolver.capture_session_settings(
+        current, resolver.resolve_agent(project_id, "worker")
+    )
+
+    def refuse_write(address, _mutation):
+        assert address == current
+        raise OSError("Session write failed")
+
+    monkeypatch.setattr(sessions, "mutate_metadata", refuse_write)
+    with pytest.raises(OSError):
+        resolver.remember_session_settings(
+            current, {"model": "openai/gpt-mini", "thinking_effort": "high"}
+        )
+    assert resolver.session_overrides(current) == before
+    if project_scope:
+        assert not projects.get("vbot").overrides.get("worker")
+    else:
+        raw = agents.get_raw("worker")
+        assert (raw.model, raw.thinking_effort) == ("openai/gpt-5.2", None)
 
 
 @pytest.mark.parametrize("legacy_agent", [False, True])
@@ -405,10 +448,11 @@ def test_a_librarian_session_runs_on_the_skills_of_its_bound_agent(
 
 
 def test_session_overrides_reject_invalid_values_before_writing(
-    agents: AgentStore, projects: ProjectStore
+    agents: AgentStore, projects: ProjectStore, monkeypatch
 ) -> None:
     agents.create("identity", model="openai/gpt-5.2")
-    resolver = _resolver(agents, projects, _openai_configured())
+    checker = _openai_configured()
+    resolver = _resolver(agents, projects, checker)
     sessions = agents._session_manager()
     session = sessions.create("identity")
     address = SessionAddress(None, "identity", session.id)
@@ -420,6 +464,21 @@ def test_session_overrides_reject_invalid_values_before_writing(
     for invalid in ({"thinking_effort": "extreme"}, {"temperature": 3}, {"unknown": "x"}):
         with pytest.raises(ValueError):
             resolver.update_session_overrides(address, invalid)
+    with monkeypatch.context() as native_only:
+        catalog = SimpleNamespace(
+            connections=(),
+            allows_connection=lambda _: True,
+            capabilities=SimpleNamespace(task_types=("image_generation",)),
+        )
+        native_only.setattr(checker._models, "get", lambda *_: catalog)
+        for save in (resolver.update_session_overrides, resolver.remember_session_settings):
+            with pytest.raises(ModelConfigurationError):
+                save(address, {"model": "openai/gpt-mini"})
+        with pytest.raises(ModelConfigurationError):
+            resolver.resolve_agent(
+                None, "identity", new_session_overrides=AgentOverrides(model="openai/gpt-mini")
+            )
+    assert agents.get("identity").model == "openai/gpt-5.2"
     assert sessions.metadata_value(address, "agent_overrides") is None
 
     # A stored Model that can no longer run fails the Session's resolution.

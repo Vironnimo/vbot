@@ -1480,6 +1480,12 @@ class ChatSessionManager:
         """Bind inherited access for live and individually archived Sessions."""
         self._store.capture_missing_access(project_id, agent_id, bind)
 
+    def capture_missing_start_settings(
+        self, project_id: str | None, agent_id: str, bind: Callable[[JsonObject], None]
+    ) -> None:
+        """Bind inherited Model and effort of live, user-managed Sessions together."""
+        self._store.capture_missing_start_settings(project_id, agent_id, bind)
+
     def retarget_metadata_value(
         self,
         agent_id: str,
