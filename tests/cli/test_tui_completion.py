@@ -93,16 +93,25 @@ def test_a_command_without_an_argument_is_submitted_when_it_is_chosen() -> None:
 def test_models_offer_the_reference_a_model_message_needs() -> None:
     rows = model_suggestions(
         [
-            {"id": "openai/gpt-5.2", "name": "GPT-5.2"},
+            {
+                "id": "openai/gpt-5.2",
+                "name": "GPT-5.2",
+                "wire_profiles": {"api": {}, "subscription": {}},
+                "available_accounts": {"subscription": ["personal"]},
+            },
             {"provider_id": "groq", "model_id": "llama-4", "name": "Llama 4"},
             {"summary": "not a model"},
-        ]
+        ],
+        current="openai/gpt-5.2::subscription:personal",
     )
 
     assert [(row.value, row.send) for row in rows] == [
+        ("openai/gpt-5.2::subscription:personal", True),
         ("openai/gpt-5.2", True),
         ("groq/llama-4", True),
     ]
+    assert matching(rows, "openai/gpt-5.2")[0].value == "openai/gpt-5.2"
+    assert matching(rows, "openai/gpt-5.2::subscription:personal") == [rows[0]]
 
 
 def test_files_offer_the_server_path_itself() -> None:

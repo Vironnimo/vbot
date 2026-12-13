@@ -10,6 +10,7 @@ from textual.widgets import TextArea
 
 from cli.tui.app import ConversationApp
 from cli.tui.dialogs import Picker
+from cli.tui.models import model_reference
 from tests.cli.test_tui import Server
 
 type JsonObject = dict[str, Any]
@@ -205,13 +206,58 @@ async def test_model_picker_marks_the_effective_model() -> None:
         assert isinstance(app.screen, Picker)
         assert server.model_list_requests == 1
         assert app.screen.choices == [
-            ("GPT-5.2 · openai/gpt-5.2 · current", "openai/gpt-5.2"),
+            (f"GPT-5.2 · {server.effective_model} · current", server.effective_model),
+            ("GPT-5.2 · openai/gpt-5.2 · automatic connection", "openai/gpt-5.2"),
             ("Claude Sonnet 4 · anthropic/claude-sonnet-4", "anthropic/claude-sonnet-4"),
             ("Llama 4 · groq/llama-4", "groq/llama-4"),
         ]
 
-        await pilot.press("escape")
+        await pilot.press("enter")
         await pilot.pause()
+        assert app.conversation is not None
+        assert app.conversation.overrides == {"model": server.effective_model}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later_choice", [None, "openai/gpt-5.2::other"])
+async def test_draft_model_command_replaces_only_the_submitted_choice(
+    later_choice: str | None,
+) -> None:
+    selected = "anthropic/claude-sonnet-4"
+
+    class CommandServer(ModelServer):
+        @override
+        async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
+            if method == "chat.stream":
+                assert params is not None and params["content"] == f"/model {selected}"
+                self.sent.set()
+                await self.release_send.wait()
+                self.effective_model = selected
+                return {"command_handled": True, "data": {"command": "model", "model": selected}}
+            return await super().rpc(method, params)
+
+    server = CommandServer()
+    server.release_send.clear()
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        view = app.conversation
+        assert view is not None
+        view.overrides = {"model": "openai/gpt-5.2", "thinking_effort": "minimal"}
+        app.query_one("#composer", TextArea).insert("/model claude")
+        await pilot.pause()
+        await pilot.press("enter")
+        await server.sent.wait()
+        if later_choice:
+            view.overrides["model"] = later_choice
+        server.release_send.set()
+        await pilot.pause()
+        await app.navigation.refresh_scheduled()
+        await pilot.pause()
+        assert view.session is None
+        assert view.overrides.get("model") == later_choice
+        assert model_reference(app, view) == (later_choice or selected)
+        assert view.overrides["thinking_effort"] == "minimal"
 
 
 @pytest.mark.asyncio

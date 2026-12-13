@@ -43,7 +43,7 @@ def effective_value(app: ConversationApp, view: Conversation, field: str) -> Any
     return configured_value(app, view, field)
 
 
-def _model_reference(app: ConversationApp, view: Conversation) -> str | None:
+def model_reference(app: ConversationApp, view: Conversation) -> str | None:
     value = effective_value(app, view, "model")
     return value if isinstance(value, str) and value else None
 
@@ -73,9 +73,21 @@ def model_choices(models: Any, *, current: str | None = None) -> list[tuple[str,
             reference = f"{provider}/{model_id}"
         if not isinstance(reference, str) or not reference:
             continue
-        label = f"{row.get('name') or model_id or reference} · {reference}"
-        if reference.partition("::")[0] == current_base:
+        name = row.get("name") or model_id or reference
+        label = f"{name} · {reference}"
+        if current == reference:
             label += " · current"
+        elif current and reference == current_base:
+            # A bare Model can use a different Connection (even a paid one).
+            # Keep the exact pin selectable separately from automatic routing.
+            connection, _, account = current.partition("::")[2].partition(":")
+            profiles = row.get("wire_profiles")
+            accounts = (row.get("available_accounts") or {}).get(connection)
+            if (profiles is None or connection in profiles) and (
+                not account or accounts is None or account in accounts
+            ):
+                choices.append((f"{name} · {current} · current", current))
+            label += " · automatic connection"
         choices.append((label, reference))
     return choices
 
@@ -138,11 +150,12 @@ async def menu(app: ConversationApp) -> None:
     if view is None or not view.available:
         return
     key = view.key
-    current_model = _model_reference(app, view)
+    current_model = model_reference(app, view)
     model_label = current_model or "not configured"
     operation = await app.push_screen_wait(
         Picker(
-            f"Session settings · Model {model_label} · effort {_current_effort_label(app, view)}",
+            f"Session settings · Model {model_label} · "
+            f"preferred effort {_current_effort_label(app, view)}",
             [
                 ("Choose Model", "model"),
                 ("Choose thinking effort", "thinking_effort"),

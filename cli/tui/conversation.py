@@ -556,6 +556,9 @@ class ConversationController:
         ):
             view = self.app.conversation
             self.app._start(lambda: self.refresh(view), group="refresh", exclusive=True)
+        elif self.app.conversation and not self.roster_loaded:
+            # A draft inherits its Agent's latest Model until its first message.
+            self.app._start(self.load_roster, group="roster", exclusive=True)
 
     async def resource_changed(self, payload: JsonObject) -> None:
         scope = payload.get("scope") or {}

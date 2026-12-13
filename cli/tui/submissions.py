@@ -516,6 +516,20 @@ class SubmissionController:
         if text and kept_draft(text):
             self.history.append(text)
             self.history = self.history[-100:]
+        data = result.get("data") or {}
+        if (
+            result.get("command_handled")
+            and data.get("command") == "model"
+            and "model" in data
+            and view.session is None
+        ):
+            # Follow the new Agent default unless a later F4 choice superseded
+            # this command. A bare /model is a read and has no Model field.
+            sent = submitted["request"]["new_session"].get("agent_overrides", {})
+            if view.overrides.get("model") == sent.get("model"):
+                view.overrides.pop("model", None)
+            self.app.navigation.invalidate_roster()
+            self.app.navigation.schedule_refresh()
         self.accept(view, submitted)
         await self._admitted(view, result)
 
