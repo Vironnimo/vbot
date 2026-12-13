@@ -7,6 +7,7 @@ import json
 import re
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -195,6 +196,12 @@ async def test_status_pages_the_whole_buffer_by_absolute_start_line(
     assert len(capped["history"].splitlines()) == 100
     assert capped["scrollback"]["newer_request"] == request(100, 100)
     assert capped.get("note")
+    python = replace(context, programmatic=True)
+    page = (await call(terminal_manager, python, request(0, 150)))["data"]
+    assert len(page["history"].splitlines()) == 150
+    assert page["scrollback"]["newer_request"] == request(150, 150)
+    programs = (await call(terminal_manager, python, {"action": "list"}))["data"]["terminals"]
+    assert programs[0]["program"] == "fake-tui " + "long-" * 1000
 
     # A full-screen view keeps no terminal history, and status says so.
     await _render(terminal_manager, factory, terminal_id, "\x1b[?1049h\x1b[Hfull-screen view")

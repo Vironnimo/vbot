@@ -305,7 +305,7 @@ def _binary_notice(url: str, media_type: str, size_bytes: int) -> JsonObject:
 
 
 def _fetch_document_result(
-    url: str, media_type: str, sniffed: str, data: bytes
+    url: str, media_type: str, sniffed: str, data: bytes, *, programmatic: bool
 ) -> JsonObject | None:
     """Render a fetched PDF/Office/notebook as text, or ``None`` to fall through.
 
@@ -319,7 +319,7 @@ def _fetch_document_result(
     if kind is None:
         return None
     try:
-        extracted = extract_document_text(data, kind)
+        extracted = extract_document_text(data, kind, programmatic=programmatic)
     except ExtractionLimitExceededError as error:
         return tool_failure("document_too_large", str(error), retryable=False)
     except ExtractionError as error:
@@ -332,7 +332,9 @@ def _fetch_document_result(
             retryable=False,
         )
 
-    return tool_success({"content": extracted.strip(), "url": url, "source": "document"})
+    # A trailing tab can be an empty spreadsheet cell.
+    content = extracted if programmatic else extracted.strip()
+    return tool_success({"content": content, "url": url, "source": "document"})
 
 
 def _redirect_stub_message(url: str, target: str) -> str:
@@ -344,6 +346,7 @@ def _shape_success(
     result: PublicResponse,
     *,
     output_mode: WebFetchOutput,
+    programmatic: bool,
 ) -> JsonObject:
     """Turn a successful fetch into an image / binary-notice / text envelope."""
     media_type = _response_media_type(result.headers)
@@ -361,7 +364,9 @@ def _shape_success(
     # A PDF/Word/Excel document becomes readable text instead of a binary notice.
     # Detection is by sniffed type first (a fetched URL often has no usable
     # extension); a malformed binary document fails.
-    document = _fetch_document_result(final_url, media_type, sniffed, result.content)
+    document = _fetch_document_result(
+        final_url, media_type, sniffed, result.content, programmatic=programmatic
+    )
     if document is not None:
         return document
 
@@ -382,7 +387,9 @@ def _shape_success(
             raw_body
             if output_mode == "raw"
             else clean_service_text(
-                raw_body, include_links=not (output_mode == "text" and "markdown" in media_type)
+                raw_body,
+                include_links=not (output_mode == "text" and "markdown" in media_type),
+                programmatic=programmatic,
             )
         )
         if output_mode != "raw" and (target := client_redirect(final_url, raw_body)):
@@ -453,6 +460,8 @@ async def _direct_fetch(
     attachment_store: Any,
     hosts: HostSlots,
     permissions: PermissionBoundary,
+    *,
+    programmatic: bool,
 ) -> tuple[JsonObject, bool, bool]:
     """Return the direct result, recovery eligibility, and positive static app-shell evidence."""
     try:
@@ -463,7 +472,9 @@ async def _direct_fetch(
         return _refused(error.refusal), False, False
     except PublicFetchError as error:
         return error.failure(), error.recoverable, False
-    shaped = await run_tool_worker(_shape_success_for_mode, attachment_store, result, output_mode)
+    shaped = await run_tool_worker(
+        _shape_success, attachment_store, result, output_mode=output_mode, programmatic=programmatic
+    )
     if not shaped["ok"] and shaped["error"]["code"] == "rate_limited":
         # Full HTML extraction can recognize a firewall title beyond the transport's prefix.
         hosts.firewall_blocked(urlparse(result.url).hostname or result.url)
@@ -517,12 +528,6 @@ def _refused(refusal: PermissionRefusal, outcome: str = _PAGE_NOT_FETCHED) -> Js
     return tool_failure("permission_denied", refusal.message(outcome=outcome), retryable=False)
 
 
-def _shape_success_for_mode(
-    attachment_store: Any, result: PublicResponse, output_mode: WebFetchOutput
-) -> JsonObject:
-    return _shape_success(attachment_store, result, output_mode=output_mode)
-
-
 _PROMPT_NOTE = (
     "web_fetch returns page text and does not answer prompts; read the content for the answer."
 )
@@ -545,7 +550,7 @@ class _Request:
     notes: tuple[str, ...]
 
 
-def _parse_request(arguments: JsonObject) -> _Request:
+def _parse_request(arguments: JsonObject, *, programmatic: bool) -> _Request:
     urls: list[Any] = [arguments["url"]] if "url" in arguments else list(arguments.get("urls", []))
     ref = arguments.get("ref")
     if not urls and ref is None:
@@ -594,7 +599,8 @@ def _parse_request(arguments: JsonObject) -> _Request:
     if "timeout" in arguments:
         notes.append("timeout had no effect. web_fetch uses its own request time limits.")
     if "max_chars" in arguments:
-        view["max_chars"] = min(MAX_CHARS, max(MIN_CHARS, arguments["max_chars"]))
+        requested = arguments["max_chars"]
+        view["max_chars"] = requested if programmatic else min(MAX_CHARS, max(MIN_CHARS, requested))
         if arguments["max_chars"] != view["max_chars"]:
             notes.append(f"max_chars {arguments['max_chars']} was limited to {view['max_chars']}.")
     if ref is not None:
@@ -729,13 +735,15 @@ def _multi_page_result(urls: tuple[str, ...], results: list[JsonObject]) -> Json
             "None of the pages could be fetched.\n" + "\n".join(lines),
             retryable=any(failure["error"].get("retryable") for failure in failures),
         )
-    sections: list[str] = []
+    lines = []
     artifacts: list[JsonObject] = []
     for index, (url, result) in enumerate(zip(urls, results, strict=True), start=1):
-        header = f"[{index}/{len(urls)}] {url}"
+        if lines:
+            lines.append("")
+        lines.append(f"[{index}/{len(urls)}] {url}")
         if not result["ok"]:
             error = result["error"]
-            sections.append(f"{header}\nError ({error['code']}): {error['message']}")
+            lines.append(f"Error ({error['code']}): {error['message']}")
             continue
         data = result["data"]
         facts = [
@@ -743,9 +751,9 @@ def _multi_page_result(urls: tuple[str, ...], results: list[JsonObject]) -> Json
             for key, value in data.items()
             if key != "content" and isinstance(value, str) and not (key == "url" and value == url)
         ]
-        sections.append("\n".join([header, *facts, "", data["content"]]))
+        lines.extend([*facts, "", data["content"]])
         artifacts.extend(result["artifacts"])
-    return tool_success({"content": "\n\n".join(sections)}, artifacts=artifacts)
+    return tool_success({"content": "\n".join(lines)}, artifacts=artifacts)
 
 
 def make_web_fetch_handler(
@@ -773,7 +781,9 @@ def make_web_fetch_handler(
     browser_paths: OrderedDict[tuple[str, str, str], float] = OrderedDict()
     service_pauses: OrderedDict[tuple[str, int], tuple[float, str]] = OrderedDict()
 
-    def estimate_factor(context: ToolContext) -> float:
+    def estimate_factor(context: ToolContext) -> float | None:
+        if context.programmatic:
+            return None
         if input_estimate_factor is None or not context.agent_model:
             return 1.0
         return input_estimate_factor(context.agent_model)
@@ -788,7 +798,7 @@ def make_web_fetch_handler(
             last_pages.popitem(last=False)
 
     async def render(
-        url: str, output: WebFetchOutput, permissions: PermissionBoundary
+        url: str, output: WebFetchOutput, permissions: PermissionBoundary, *, programmatic: bool
     ) -> JsonObject | str:
         """Read ``url`` in the local browser; a string says why it could not.
 
@@ -810,7 +820,13 @@ def make_web_fetch_handler(
             return str(error)
         if (refused := hop_refusal(permissions, url, response.url)) is not None:
             return _refused(refused)
-        shaped = await run_tool_worker(_shape_success_for_mode, attachment_store, response, output)
+        shaped = await run_tool_worker(
+            _shape_success,
+            attachment_store,
+            response,
+            output_mode=output,
+            programmatic=programmatic,
+        )
         if not shaped["ok"]:
             if shaped["error"]["code"] == "rate_limited":
                 hosts.firewall_blocked(urlparse(response.url).hostname or response.url)
@@ -826,6 +842,8 @@ def make_web_fetch_handler(
         output: WebFetchOutput,
         settings: Mapping[str, Any],
         permissions: PermissionBoundary,
+        *,
+        programmatic: bool,
     ) -> tuple[JsonObject, bool]:
         """Render an established app path or read directly and identify a JavaScript shell."""
         scope = _browser_scope(url)
@@ -846,7 +864,7 @@ def make_web_fetch_handler(
                 async with hosts.hold(host) as probe:
                     if probe is None:
                         attempted = True
-                        rendered = await render(url, output, permissions)
+                        rendered = await render(url, output, permissions, programmatic=programmatic)
                         if not isinstance(rendered, str) and rendered["ok"]:
                             return rendered, False
                         browser_paths.pop(scope, None)
@@ -855,7 +873,7 @@ def make_web_fetch_handler(
             except PublicFetchError as error:
                 return error.failure(), False
         result, recoverable, shell = await _direct_fetch(
-            url, output, attachment_store, hosts, permissions
+            url, output, attachment_store, hosts, permissions, programmatic=programmatic
         )
         if (
             result["ok"]
@@ -866,7 +884,7 @@ def make_web_fetch_handler(
             or not browser.available()
         ):
             return result, recoverable
-        rendered = await render(url, output, permissions)
+        rendered = await render(url, output, permissions, programmatic=programmatic)
         if not isinstance(rendered, str):
             if (
                 shell
@@ -883,7 +901,7 @@ def make_web_fetch_handler(
         return result, recoverable
 
     async def service(
-        url: str, output: str, provider: str, permissions: PermissionBoundary
+        url: str, output: str, provider: str, permissions: PermissionBoundary, *, programmatic: bool
     ) -> JsonObject:
         variable = WEB_FETCH_CREDENTIALS[provider]
         # A blank value counts as missing, as in web_search and the Settings key status.
@@ -915,7 +933,9 @@ def make_web_fetch_handler(
                 raise FetchServiceError(wall)
             if target := client_redirect(data["url"], data["content"], title=data.get("title", "")):
                 raise FetchServiceError(_redirect_stub_message(data["url"], target))
-            data["content"] = clean_service_text(data["content"], include_links=output != "text")
+            data["content"] = clean_service_text(
+                data["content"], include_links=output != "text", programmatic=programmatic
+            )
             return tool_success(data)
         except (FetchServiceError, PublicFetchError, ValueError) as error:
             if isinstance(error, FetchServiceError) and error.cooldown is not None:
@@ -966,14 +986,22 @@ def make_web_fetch_handler(
         )
         service_failure = None
         if prefer:
-            result = await service(url, output, provider, permissions)
+            result = await service(
+                url, output, provider, permissions, programmatic=context.programmatic
+            )
             if not result["ok"]:
                 service_failure = result["error"]["message"]
-                result, _ = await direct(url, host, output, settings, permissions)
+                result, _ = await direct(
+                    url, host, output, settings, permissions, programmatic=context.programmatic
+                )
         else:
-            result, recoverable = await direct(url, host, output, settings, permissions)
+            result, recoverable = await direct(
+                url, host, output, settings, permissions, programmatic=context.programmatic
+            )
             if enabled and recoverable and not hosts.is_paused(host):
-                recovered = await service(url, output, provider, permissions)
+                recovered = await service(
+                    url, output, provider, permissions, programmatic=context.programmatic
+                )
                 if recovered["ok"]:
                     result = recovered
                 else:
@@ -1064,7 +1092,7 @@ def make_web_fetch_handler(
 
     async def web_fetch_handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
         try:
-            request = _parse_request(arguments)
+            request = _parse_request(arguments, programmatic=context.programmatic)
         except ValueError as error:
             return tool_failure("invalid_arguments", str(error), retryable=False)
         sited = _with_site(request, last_pages.get(page_owner(context)))
@@ -1081,9 +1109,11 @@ def make_web_fetch_handler(
             result = await fetch_one(context, manager, url, request.output, request.view)
             remember(context, [result])
         else:
-            budget = request.view.get("max_chars", DEFAULT_MAX_CHARS)
-            per_page = min(budget, _MULTI_PAGE_BUDGET // len(request.urls))
-            view = {**request.view, "max_chars": per_page}
+            view = request.view
+            if not context.programmatic:
+                budget = view.get("max_chars", DEFAULT_MAX_CHARS)
+                per_page = min(budget, _MULTI_PAGE_BUDGET // len(request.urls))
+                view = {**view, "max_chars": per_page}
             results = await asyncio.gather(
                 *(
                     fetch_one(context, manager, url, request.output, view, only=False)
@@ -1091,9 +1121,11 @@ def make_web_fetch_handler(
                 )
             )
             remember(context, list(results))
-            return _with_notes(_multi_page_result(request.urls, list(results)), notes)
+            combined = await run_tool_worker(_multi_page_result, request.urls, list(results))
+            return _with_notes(combined, notes)
         if (
-            result["ok"]
+            not context.programmatic
+            and result["ok"]
             and "more" in result["data"]
             and "find" not in request.view
             and request.view.get("max_chars", DEFAULT_MAX_CHARS) > len(result["data"]["content"])

@@ -33,10 +33,18 @@ from core.utils.timestamps import named_timezone
 
 
 class _CalendarRead:
-    def __init__(self, calendar: CalendarProjection, jobs: dict[str, str], now: datetime) -> None:
+    def __init__(
+        self,
+        calendar: CalendarProjection,
+        jobs: dict[str, str],
+        now: datetime,
+        *,
+        programmatic: bool = False,
+    ) -> None:
         self._calendar = calendar
         self._jobs = jobs
         self._now = now
+        self._visible_length = None if programmatic else _visible_length
 
     def _list(self, arguments: JsonObject) -> JsonObject:
         page, start, end = self._page(arguments, days=30)
@@ -67,7 +75,7 @@ class _CalendarRead:
             "window": _window_text(start, end, self._zone()),
             "window_timezone": self._calendar.system_timezone_name(),
         }
-        return tool_success(page.read(content(), data, visible_length=_visible_length))
+        return tool_success(page.read(content(), data, visible_length=self._visible_length))
 
     def _matching(
         self, event: CalendarEvent, start: datetime, end: datetime, query: str, position: Position
@@ -112,7 +120,7 @@ class _CalendarRead:
                 )
         return tool_success(
             page.read(
-                iter([((item_id,), _fields_text(fields))]), {}, visible_length=_visible_length
+                iter([((item_id,), _fields_text(fields))]), {}, visible_length=self._visible_length
             )
         )
 
@@ -137,7 +145,9 @@ class _CalendarRead:
                     )
                 yield position, "\n\n" + _fields_text(fields)
 
-        return tool_success(page.read(records(), {"events": 0}, visible_length=_visible_length))
+        return tool_success(
+            page.read(records(), {"events": 0}, visible_length=self._visible_length)
+        )
 
     def _find_free_time(self, arguments: JsonObject) -> JsonObject:
         page, start, end = self._page(arguments, days=7)
@@ -159,7 +169,7 @@ class _CalendarRead:
             "window": _window_text(start, end, self._zone()),
             "timezone": self._calendar.system_timezone_name(),
         }
-        result = page.read(records(), data, visible_length=_visible_length)
+        result = page.read(records(), data, visible_length=self._visible_length)
         if not result["free"]:
             result["note"] = f"No free span of {length_text(duration)} or more in this window."
         return tool_success(result)

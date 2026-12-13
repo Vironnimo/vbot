@@ -17,8 +17,9 @@ from core.tools._shell_results import (
     holding_stage,
     not_run_problem,
     output_encoding_note,
-    running_output,
+    programmatic_output,
     running_output_note,
+    running_output_text,
     silence_note,
     stop_action,
 )
@@ -98,7 +99,7 @@ async def background_result(
         )
         report = commands.report(report.command_id)
         recovery_failed = True
-    return shell_result(
+    return await shell_result(
         call,
         report,
         names,
@@ -109,7 +110,7 @@ async def background_result(
     )
 
 
-def shell_result(
+async def shell_result(
     call: _ShellCall,
     report: CommandReport,
     names: ToolNames,
@@ -134,19 +135,15 @@ def shell_result(
                 f"{shell_name} was not run: {problem}",
                 retryable=retryable,
             )
-        data = ended_result(
-            report, names, permissions=context.permissions, programmatic=context.programmatic
-        )
+        data = ended_result(report, names, permissions=context.permissions)
         record_command_stop(context, report)
         if waited is not None and "hint" not in data:
             data["hint"] = waited
     else:
         data = {"status": "running", "command_id": report.command_id}
-        output, truncated = running_output(report)
+        output = running_output_text(report)
         if output:
             data["output"] = output
-        if context.programmatic:
-            data["truncated"] = truncated
         data["next"] = _running_next(
             report, names, reason=reason, wait_seconds=call.wait_seconds, idle=idle
         )
@@ -166,6 +163,8 @@ def shell_result(
                 f"{running_output_note(report, can_page=names(BACKGROUND_TASKS_TOOL_NAME))} "
                 f"If you no longer need it, {stop_action(report, names)}."
             ).rstrip()
+    if context.programmatic and (error := await programmatic_output(report, data)):
+        return error
     return tool_success(data)
 
 

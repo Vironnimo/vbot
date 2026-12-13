@@ -36,8 +36,10 @@ from core.tools._calendar_arguments import (
     refusal,
     render_call,
 )
+from core.tools._calendar_pages import CalendarResultTooLargeError
 from core.tools._calendar_read import _CalendarRead, _not_a_time
 from core.tools._cron_arguments import render_call as render_cron_call
+from core.tools._programmatic_results import result_too_large
 from core.tools.contracts import ToolContract, compile_tool_contract
 from core.tools.cron import default_job_delivery
 from core.tools.tools import (
@@ -313,21 +315,21 @@ class _CalendarTool(_CalendarRead):
                 )
             if action in _REFERENCE_ACTIONS and "id" not in arguments:
                 raise CalendarCallRefusedError(_missing_id(action, arguments))
-            if action in {"list", "get", "search"}:
-                reader = _CalendarRead(self._calendar.projection(), self._jobs, self._now)
-                return await _CALENDAR_READS.run(getattr(reader, "_" + action), arguments)
-            if action == "find_free_time":
-                return await _CALENDAR_READS.run(
-                    _CalendarRead(
-                        self._calendar.projection(), self._jobs, self._now
-                    )._find_free_time,
-                    arguments,
+            if action in READ_ACTIONS:
+                reader = _CalendarRead(
+                    self._calendar.projection(),
+                    self._jobs,
+                    self._now,
+                    programmatic=context.programmatic,
                 )
+                return await _CALENDAR_READS.run(getattr(reader, "_" + action), arguments)
             if action == "create":
                 return await self._create(context, arguments)
             if action == "update":
                 return await self._update(context, arguments)
             return await self._delete(arguments)
+        except CalendarResultTooLargeError:
+            return result_too_large()
         except CalendarCallRefusedError as error:
             return tool_failure("invalid_arguments", str(error))
         except CalendarEventNotFoundError:

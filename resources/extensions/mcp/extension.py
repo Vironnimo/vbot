@@ -29,6 +29,7 @@ from core.extensions import ExtensionAPI
 from core.extensions.operations import PENDING_INPUTS_RESOURCE, ExtensionHost
 from core.secrets.agent_secrets import EMPTY_MASKER
 from core.storage import SettingsConflictError
+from core.tools._programmatic_results import result_too_large
 from core.tools.availability import resolve_tool_access
 from core.tools.contracts import declared_parameters
 from core.tools.tools import (
@@ -639,7 +640,11 @@ class MCPService:
                 codes.pop() if len(codes) == 1 else "mcp_unknown_target",
                 MCP_MESSAGES["describe_failed"].format(problems=problems),
             )
-        return tool_success(describe_page(outcomes, complete=not context.result_payloads_available))
+        return tool_success(
+            describe_page(
+                outcomes, complete=context.programmatic or not context.result_payloads_available
+            )
+        )
 
     async def _read(
         self,
@@ -672,7 +677,11 @@ class MCPService:
                 **document,
                 "payload": await self.content.protect(document["payload"], context),
             }
-            page = await run_tool_worker(self.content.read_result, document, arguments)
+            page = await run_tool_worker(
+                self.content.read_result, document, arguments, programmatic=context.programmatic
+            )
+        except OverflowError:
+            return result_too_large()
         except ValueError as error:
             return tool_failure("invalid_arguments", str(error))
         return tool_success(page)
@@ -722,6 +731,7 @@ class MCPService:
                 arguments,
                 # Outside a Session nothing reads a saved result later: return everything.
                 attach if context.result_payloads_available else None,
+                programmatic=context.programmatic,
             )
         )
 

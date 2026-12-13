@@ -75,7 +75,7 @@ def _edits_status(outcomes: list[Json]) -> str:
     return "\n".join([head, *lines])
 
 
-def _found(content: str, query: str) -> tuple[str, tuple[int, int] | None]:
+def _found(content: str, query: str, *, full: bool = False) -> tuple[str, tuple[int, int] | None]:
     """Name the lines of ``content`` that contain ``query``, ignoring case.
 
     When no line holds a query of several words as written, name the lines that
@@ -83,22 +83,24 @@ def _found(content: str, query: str) -> tuple[str, tuple[int, int] | None]:
     and character position of the first match, if any.
     """
 
-    hits, first = _lines_with(content, [query.casefold()])
+    hits, first = _lines_with(content, [query.casefold()], full=full)
     header = text.WIKI_READ_FOUND
     words = query_words(query)
     if not hits and len(words) > 1:
-        hits, first = _lines_with(content, words)
+        hits, first = _lines_with(content, words, full=full)
         header = text.WIKI_READ_FOUND_WORDS
     if not hits:
         none = text.WIKI_READ_FOUND_NONE_WORDS if len(words) > 1 else text.WIKI_READ_FOUND_NONE
         return none.format(query=query, call=_call({"action": "list", "query": query})), None
-    shown = [header.format(query=query), *hits[:_FOUND_LINES]]
-    if len(hits) > _FOUND_LINES:
+    shown = [header.format(query=query), *(hits if full else hits[:_FOUND_LINES])]
+    if not full and len(hits) > _FOUND_LINES:
         shown.append(text.WIKI_READ_FOUND_MORE.format(count=len(hits) - _FOUND_LINES))
     return "\n".join(shown), first
 
 
-def _lines_with(content: str, terms: list[str]) -> tuple[list[str], tuple[int, int] | None]:
+def _lines_with(
+    content: str, terms: list[str], *, full: bool
+) -> tuple[list[str], tuple[int, int] | None]:
     """Return the lines holding every casefolded term, and where the first match starts."""
 
     hits: list[str] = []
@@ -109,7 +111,9 @@ def _lines_with(content: str, terms: list[str]) -> tuple[list[str], tuple[int, i
         positions = [folded.find(term) for term in terms]
         if all(position >= 0 for position in positions):
             first = first or (number, offset + min(min(positions), len(line)))
-            clipped = line if len(line) <= _FOUND_LINE_CHARS else line[:_FOUND_LINE_CHARS] + "..."
+            clipped = (
+                line if full or len(line) <= _FOUND_LINE_CHARS else line[:_FOUND_LINE_CHARS] + "..."
+            )
             hits.append(text.WIKI_READ_FOUND_LINE.format(line=number, offset=offset, text=clipped))
         offset += len(line) + 1
     return hits, first
@@ -284,8 +288,10 @@ def _passage(passage: Json) -> str:
     return str(passage["text"]) + (f"\n{text.WIKI_TRUNCATED}" if passage["truncated"] else "")
 
 
-def _bounded_diff(before: str, after: str) -> str:
+def _bounded_diff(before: str, after: str, *, full: bool = False) -> str:
     lines = list(unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=1))[2:]
+    if full:
+        return "\n".join(lines)
     shown: list[str] = []
     size = 0
     for line in lines:

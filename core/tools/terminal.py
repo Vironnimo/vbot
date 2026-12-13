@@ -16,10 +16,12 @@ from core.permissions import CommandChecker, PermissionDenied
 from core.projects import ProjectStore
 from core.sessions import SessionAddress
 from core.tools._permission_preflight import authorize_command, authorize_paths
+from core.tools._programmatic_results import fits_response, result_too_large
 from core.tools._terminal_arguments import (
     normalize_terminal_arguments,
 )
 from core.tools._terminal_launch import integrated_shell_kind
+from core.tools._tool_workers import run_tool_worker
 from core.tools._workdir import (
     ProjectWorkdirError,
     is_project_workdir,
@@ -112,6 +114,7 @@ from ._terminal_results import (
     _PAUSED_TEXT,
     _REPLY_PENDING_TEXT,
     _RESULT_MASKER,
+    _TERMINAL_PREVIEW_CHARS,
     _agent_state,
     _attachment,
     _background_task_refusal,
@@ -128,7 +131,6 @@ from ._terminal_results import (
     _not_found_program_message,
     _not_owned_message,
     _prefix,
-    _short_program,
     _status_result,
     _terminal_facts,
     _terminal_info,
@@ -611,6 +613,17 @@ def _start_argv(
     )
 
 
+async def _new_output(
+    manager: TerminalManager, context: ToolContext, terminal_id: str, owner: TerminalOwner
+) -> JsonObject:
+    return await manager.snapshot(
+        terminal_id,
+        owner,
+        incremental=True,
+        update_limit=None if context.programmatic else _TERMINAL_PREVIEW_CHARS,
+    )
+
+
 async def _started_result(
     terminal_manager: TerminalManager,
     context: ToolContext,
@@ -625,7 +638,7 @@ async def _started_result(
     screen_withheld = False
     try:
         await terminal_manager.wait_for_startup(terminal_id)
-        snapshot = await terminal_manager.snapshot(terminal_id, owner, incremental=True)
+        snapshot = await _new_output(terminal_manager, context, terminal_id, owner)
     except Exception as error:
         # The program runs: a screen that cannot be read must not hide that.
         data = _unread_output_result(
@@ -669,18 +682,11 @@ async def _handle_list(
     holders = await _subagent_holders(subagents, owner, terminals)
     rows: list[JsonObject] = []
     for info in terminals:
-        row: JsonObject = {
-            "terminal_id": info.terminal_id,
-            "computer_id": info.computer_id,
-            "computer_name": info.computer_name,
-            "computer_online": info.computer_online,
-            "call_name": info.call_name,
-            "program": _short_program(info.program),
-            "state": _agent_state(info),
-            "exit_code": info.exit_code if info.finished else None,
-            **_attachment_fields(info, owner, holders),
-        }
-        rows.append({key: value for key, value in row.items() if value not in (None, "")})
+        row = _terminal_facts(
+            info, owner, full_program=context.programmatic and may_attach(context.permissions, info)
+        )
+        row.update(_attachment_fields(info, owner, holders))
+        rows.append(row)
     data: JsonObject = {"terminals": rows}
     if arguments.get("computer_id"):
         data["note"] = (
@@ -758,7 +764,7 @@ def _handle_attach(
         origin_run_id=context.run_id,
         execution_owner=context.execution_owner,
     )
-    data = _terminal_facts(info, owner)
+    data = _terminal_facts(info, owner, full_program=context.programmatic)
     if not changed:
         data["note"] = "The terminal was already attached to this Session; nothing changed."
     elif data["state"] == "running":
@@ -774,7 +780,11 @@ def _handle_detach(
     terminal_id = required_string(arguments.get("terminal_id"), field_name="terminal_id")
     owner = _owner(context)
     info = terminal_manager.detach(terminal_id, owner)
-    return tool_success(_terminal_facts(info, owner))
+    return tool_success(
+        _terminal_facts(
+            info, owner, full_program=context.programmatic and may_attach(context.permissions, info)
+        )
+    )
 
 
 async def _handle_status(
@@ -790,17 +800,23 @@ async def _handle_status(
         arguments.get("lines"), field_name="lines", default=default_lines, minimum=0
     )
     assert requested_lines is not None
-    lines = min(requested_lines or default_lines, TERMINAL_STATUS_MAX_LINES)
+    lines = requested_lines or default_lines
+    if not context.programmatic:
+        lines = min(lines, TERMINAL_STATUS_MAX_LINES)
     owner = _owner(context)
     info = _terminal_info(terminal_manager, terminal_id)
     holders = await _subagent_holders(subagents, owner, [info])
-    snapshot = None
-    if await _screen_allowed(terminal_manager, context, terminal_id):
-        snapshot = await terminal_manager.read(terminal_id, lines=lines, start_line=start_line)
-    if snapshot is None or not await _screen_allowed(terminal_manager, context, terminal_id):
+
+    def hidden() -> JsonObject:
         info = _terminal_info(terminal_manager, terminal_id)
         facts = {**_terminal_facts(info, owner), **_attachment_fields(info, owner, holders)}
         return tool_success({**facts, "note": screen_hidden_note()})
+
+    if not await _screen_allowed(terminal_manager, context, terminal_id):
+        return hidden()
+    snapshot = await terminal_manager.read(terminal_id, lines=lines, start_line=start_line)
+    if not await _screen_allowed(terminal_manager, context, terminal_id):
+        return hidden()
     info = _terminal_info(terminal_manager, terminal_id)
     attached_here = info.attachment == owner
     if attached_here:
@@ -811,9 +827,8 @@ async def _handle_status(
         unseen_from=None if start_line is not None else _unseen_from(snapshot, attached_here),
         unseen_by_you=attached_here,
         requested_start=start_line,
+        programmatic=context.programmatic,
     )
-    if attached_here and start_line is None:
-        _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
     if requested_lines > lines:
         _with_notes(
             data,
@@ -826,7 +841,19 @@ async def _handle_status(
         data.update(_attachment_fields(info, owner, holders))
         if not info.finished and start_line is None:
             data["next"] = _not_attached_text(info, terminal_id)
-    return tool_success(data)
+    result = tool_success(data)
+    if context.programmatic and lines:
+        # A dense ANSI history can exceed the bridge limit. Never acknowledge
+        # output the program cannot receive.
+        _computer_result(result, allowed=allowed_computers(context))
+        fits = await run_tool_worker(fits_response, result)
+        if not await _screen_allowed(terminal_manager, context, terminal_id):
+            return hidden()
+        if not fits:
+            return result_too_large()
+    if attached_here and start_line is None:
+        _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
+    return result
 
 
 async def _handle_wait(
@@ -863,7 +890,7 @@ async def _handle_wait(
     notes.extend(_wait_ended_notes(ended, pattern=pattern is not None, seconds=seconds))
     if capped and ended == "timeout":
         notes.append(_capped_wait_note())
-    snapshot = await terminal_manager.snapshot(terminal_id, owner, incremental=True)
+    snapshot = await _new_output(terminal_manager, context, terminal_id, owner)
     await context.revalidate_permissions()
     data = _update_result(snapshot)
     _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
@@ -871,7 +898,7 @@ async def _handle_wait(
     if ended == "timeout" and pattern is None and data["state"] == "running":
         data["next"] = "New output and exit arrive automatically."
     if matched:
-        data["matched"] = _matched_line(matched[0])
+        data["matched"] = _matched_line(matched[0], programmatic=context.programmatic)
     return tool_success(_with_notes(data, notes))
 
 
@@ -909,9 +936,12 @@ async def _wait_unless_released(context: ToolContext, waiting: Awaitable[str]) -
     return "user"
 
 
-def _matched_line(line: str) -> str:
+def _matched_line(line: str, *, programmatic: bool) -> str:
     """The line a pattern matched, as a result shows it."""
-    line = _layout_text(line).strip()
+    line = _layout_text(line)
+    if programmatic:
+        return line
+    line = line.strip()
     if len(line) <= _MATCHED_LINE_CHARS:
         return line
     return _prefix(line, _MATCHED_LINE_CHARS - 3) + "..."
@@ -1102,7 +1132,7 @@ async def _handle_input(
                 seconds=seconds,
                 after_quiet=None if key_unsent == "ended" else int(sent["quiet_boundaries"]),
             )
-        snapshot = await terminal_manager.snapshot(terminal_id, owner, incremental=True)
+        snapshot = await _new_output(terminal_manager, context, terminal_id, owner)
     except Exception as error:
         # The input was sent: a screen that cannot be read must not hide that.
         data = _unread_output_result(
@@ -1130,7 +1160,7 @@ async def _handle_input(
         # Its work ended only by evidence: it can go on without declaring it.
         data["next"] = _PAUSED_TEXT
     if matched:
-        data["matched"] = _matched_line(matched[0])
+        data["matched"] = _matched_line(matched[0], programmatic=context.programmatic)
     result = _with_notes({**data, **typed}, notes)
     if "next" in result:
         # What to do next closes the result, after what was typed.
@@ -1160,7 +1190,7 @@ async def _handle_resize(
     changed = await terminal_manager.resize(
         terminal_id, owner, columns=columns, rows=rows, seconds=TERMINAL_REPLY_SECONDS
     )
-    snapshot = await terminal_manager.snapshot(terminal_id, owner, incremental=True)
+    snapshot = await _new_output(terminal_manager, context, terminal_id, owner)
     if not await _screen_allowed(terminal_manager, context, terminal_id, owner):
         current = _terminal_info(terminal_manager, terminal_id)
         return tool_success({**_terminal_facts(current, owner), "note": screen_hidden_note()})
@@ -1189,7 +1219,7 @@ async def _handle_kill(
     if after.exit_code is not None:
         data["exit_code"] = after.exit_code
     if before.finished:
-        snapshot = await terminal_manager.snapshot(terminal_id, owner, incremental=True)
+        snapshot = await _new_output(terminal_manager, context, terminal_id, owner)
         if await _screen_allowed(terminal_manager, context, terminal_id, owner):
             data = _update_result(snapshot)
             _acknowledge_after_persistence(terminal_manager, context, owner, snapshot)
@@ -1247,7 +1277,7 @@ def _acknowledge_after_persistence(
         if ended:
             terminal_manager.acknowledge_exit(terminal_id, owner)
 
-    context.after_result_persisted(acknowledge)
+    context.after_result_persisted(acknowledge, requires_output=True)
 
 
 def _resolve_workdir(

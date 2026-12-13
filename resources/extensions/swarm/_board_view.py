@@ -336,15 +336,17 @@ def _opening(value: str) -> str:
     return cut.rstrip()
 
 
-def page_text(posts: Iterable[Json], roster: Roster, main_id: str) -> str:
-    """Render the posts of a read page; posts the reader has seen show compactly."""
+def page_text(posts: Iterable[Json], roster: Roster, main_id: str, *, full: bool = False) -> str:
+    """Render a read page, abbreviating seen posts only for the Model."""
 
     return "\n\n".join(
-        post_block(post, roster, main_id, with_discussion=False, page=True) for post in posts
+        post_block(post, roster, main_id, with_discussion=False, page=not full) for post in posts
     )
 
 
-def messages_text(posts: Iterable[Json], roster: Roster, main_id: str) -> str:
+def messages_text(
+    posts: Iterable[Json], roster: Roster, main_id: str, *, full: bool = False
+) -> str:
     """Render delivered messages in order, under a heading per run of one discussion."""
 
     blocks: list[str] = []
@@ -353,7 +355,7 @@ def messages_text(posts: Iterable[Json], roster: Roster, main_id: str) -> str:
         if post["discussion_id"] != current:
             current = post["discussion_id"]
             blocks.append(text.MESSAGES_IN.format(discussion=post_discussion_label(post, main_id)))
-        blocks.append(post_block(post, roster, main_id, with_discussion=False, opening=True))
+        blocks.append(post_block(post, roster, main_id, with_discussion=False, opening=not full))
     return "\n\n".join(blocks)
 
 

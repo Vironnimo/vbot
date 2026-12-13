@@ -22,6 +22,8 @@ Argument repair runs before contract validation and before any request. Identifi
 
 Results are compact text: `count` or `service`/`changed` fields plus a `content` body of lines, rendered verbatim by the Provider text rendering. An entity line is `entity_id: state[ unit] (Friendly Name)`.
 
+In `code_mode`, entity lists show every match after the requested cursor. Service lists for a domain include complete descriptions, field details, valid option lists and examples. The overview, page and hint limits below apply to direct Model calls. Service execution keeps the same target readback limit in both modes.
+
 ### `ha_list_entities`
 
 - `GET /api/states`. Optional `domain` and `area`; empty values count as omitted. Aliases `room`, `name`, `query`, `search`, `text` -> `area`. An entity id given as `domain` refuses naming the `ha_get_state` call.

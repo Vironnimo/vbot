@@ -25,9 +25,6 @@ from core.recall import (
 )
 from core.runs import RunKind
 from core.sessions import ChatSessionManager, SessionAddress
-from core.tools._session_recall_results import (
-    SESSION_SEARCH_EXCERPT_MAX_CHARS,
-)
 from core.tools.session_search import (
     SESSION_SEARCH_RESULT_MAX_BYTES,
     SESSION_SEARCH_TOOL_NAME,
@@ -349,18 +346,14 @@ async def test_sync_extension_search_runs_outside_event_loop(tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize("programmatic", [True, False])
-async def test_multiple_large_excerpts_stay_within_result_limit(
+async def test_only_the_model_view_fits_excerpts_to_the_context_budget(
     tmp_path: Path, programmatic: bool
 ) -> None:
     sessions = ChatSessionManager(tmp_path)
-    for index in range(10):
+    texts = [f"needle-{index} " + ("🌲" * (2100 if index == 9 else 1600)) for index in range(10)]
+    for index, text in enumerate(texts):
         session = sessions.create("coder", session_id=f"large-excerpt-{index}")
-        session.append(
-            ChatMessage.user(
-                f"needle-{index} " + ("🌲" * 1600),
-                timestamp=timestamp(index + 1),
-            )
-        )
+        session.append(ChatMessage.user(text, timestamp=timestamp(index + 1)))
 
     lookup = AsyncMock(return_value=True)
     registry = ToolRegistry()
@@ -374,7 +367,7 @@ async def test_multiple_large_excerpts_stay_within_result_limit(
         programmatic=programmatic,
     )
     allowed = ["session_search", "skill", "bash"]
-    # Each individual Message fits. Only clipping the combined page needs a read path.
+    # This first Message fits in either projection.
     success(
         await dispatch_as_executor(
             registry, context, {"query": "needle", "session_id": "large-excerpt-0"}, allowed
@@ -384,16 +377,12 @@ async def test_multiple_large_excerpts_stay_within_result_limit(
     arguments = {"query": "needle", "tag": "x"}
     result = await dispatch_as_executor(registry, context, arguments, allowed)
     data = success(result)
-    lookup.assert_awaited_once()
-    assert "references/session-search.md" in data["guidance"]
-
     if programmatic:
-        assert len(data["items"]) == 10
-        assert all(
-            len(item["excerpt"]["text"]) <= SESSION_SEARCH_EXCERPT_MAX_CHARS
-            for item in data["items"]
-        )
+        lookup.assert_not_awaited()
+        assert sorted(item["excerpt"]["text"] for item in data["items"]) == texts
     else:
+        lookup.assert_awaited_once()
+        assert "references/session-search.md" in data["guidance"]
         assert all(f"needle-{index} " in data["content"] for index in range(10))
     direct = await session_search_handler(
         context, arguments, CanonicalSessionRecallBackend(sessions)
@@ -401,7 +390,7 @@ async def test_multiple_large_excerpts_stay_within_result_limit(
     for envelope in (result, direct):
         assert success(envelope)["note"].count('"tag"') == 1
         encoded = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()
-        assert len(encoded) <= SESSION_SEARCH_RESULT_MAX_BYTES
+        assert (len(encoded) > SESSION_SEARCH_RESULT_MAX_BYTES) is programmatic
 
 
 async def test_page_can_fit_wider_excerpts_that_cover_each_others_context(

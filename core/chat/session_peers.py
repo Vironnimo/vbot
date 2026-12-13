@@ -170,13 +170,12 @@ class SessionPeers:
             not own and descriptor.recall_visibility == "subagent"
         ):
             raise excluded()
+        title = str(summary.get("title") or summary.get("auto_title") or "Untitled Session")
         return SessionPeer(
             address=address,
             generation_id=version[0],
             id=self.reference(address, version[0]),
-            title=str(summary.get("title") or summary.get("auto_title") or "Untitled Session")[
-                :200
-            ],
+            title=title if context.programmatic else title[:200],
             working_project_id=binding.project_id,
             last_active_at=str(summary["last_active_at"]),
         )
@@ -188,6 +187,7 @@ class SessionPeers:
         cursor: str | None = None,
         limit: int = 15,
         project: str | None = None,
+        full_text_bytes: int | None = None,
     ) -> JsonObject:
         await self.sessions.run_async(self._check_caller, context)
         state = self._list_cursor(cursor, project)
@@ -202,17 +202,24 @@ class SessionPeers:
         )
         active_set = set(active)
         items: builtins.list[JsonObject] = []
+
+        async def collect(address: SessionAddress) -> None:
+            nonlocal full_text_bytes
+            row = await self._list_item(context, address, project, full_text_bytes)
+            if row is not None:
+                items.append(row)
+                if full_text_bytes is not None:
+                    full_text_bytes -= len(row.get("progress", "").encode("utf-8"))
+
         if state.get("phase") == "active":
             after = state.get("after")
             for address in sorted(active, key=_address_key):
                 if after is not None and _address_key(address) <= tuple(after):
                     continue
                 state["after"] = list(_address_key(address))
-                row = await self._list_item(context, address, project)
-                if row is not None:
-                    items.append(row)
-                    if len(items) == limit:
-                        return self._listed(items, project, state)
+                await collect(address)
+                if len(items) == limit:
+                    return self._listed(items, project, state)
             state = {"project": project, "phase": "idle"}
         grouping = SessionProjectGrouping((project,), _BUILTINS) if project else None
         scanned = 0
@@ -249,9 +256,7 @@ class SessionPeers:
                     address.session_id,
                 ]
                 if address not in active_set:
-                    row = await self._list_item(context, address, project)
-                    if row is not None:
-                        items.append(row)
+                    await collect(address)
                 if len(items) == limit:
                     more = index + 1 < len(page.sessions) or page.next_cursor is not None
                     return self._listed(items, project, state if more else None)
@@ -260,13 +265,24 @@ class SessionPeers:
         return self._listed(items, project, state)
 
     async def _list_item(
-        self, context: ToolContext, address: SessionAddress, project: str | None
+        self,
+        context: ToolContext,
+        address: SessionAddress,
+        project: str | None,
+        full_text_bytes: int | None,
     ) -> JsonObject | None:
         try:
             peer = await self.sessions.run_async(self._peer, context, address, None, False)
             if project and peer.working_project_id != project:
                 return None
-            page = await self._page(peer, limit=1, max_text_chars=300, include_peer_messages=False)
+            page = await self._page(
+                peer,
+                limit=1,
+                max_text_chars=300,
+                include_peer_messages=False,
+                include_latest_user=False,
+                full_text_bytes=full_text_bytes,
+            )
             result = self._identity(peer)
             result["last_active_at"] = peer.last_active_at
             if page.latest_completion_status is not None:
@@ -328,7 +344,13 @@ class SessionPeers:
         return value
 
     async def read(
-        self, context: ToolContext, id: str, *, cursor: str | None = None, limit: int = 8
+        self,
+        context: ToolContext,
+        id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 8,
+        full_text_bytes: int | None = None,
     ) -> JsonObject:
         peer = await self.resolve(context, id)
         before = None
@@ -344,7 +366,9 @@ class SessionPeers:
         peer = await self.sessions.run_async(
             self._peer, context, peer.address, peer.generation_id, False
         )
-        page = await self._page(peer, limit=limit, before_sequence=before)
+        page = await self._page(
+            peer, limit=limit, before_sequence=before, full_text_bytes=full_text_bytes
+        )
         result = self._read_result(peer, page)
         if page.has_more and page.messages:
             result["next_cursor"] = _encode(
@@ -412,6 +436,7 @@ class SessionPeers:
         *,
         cursor: str | None = None,
         timeout: int = 60,
+        full_text_bytes: int | None = None,
     ) -> JsonObject:
         peer = await self.resolve(context, id)
         caller = _caller(context)
@@ -483,7 +508,12 @@ class SessionPeers:
                 # while a wait was suspended.
                 peer = await self.resolve(context, id)
                 page = await self._page(
-                    peer, limit=20, after_sequence=baseline["next"], include_peer_messages=False
+                    peer,
+                    limit=20,
+                    after_sequence=baseline["next"],
+                    include_peer_messages=False,
+                    include_latest_user=False,
+                    full_text_bytes=full_text_bytes,
                 )
                 if page.cursor_floor_sequence > baseline["next"]:
                     raise SessionPeerError(

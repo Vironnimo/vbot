@@ -18,6 +18,8 @@ from core.attachments import AttachmentError, AttachmentTooLargeError, sniff_med
 from core.computers.ssh import SshError
 from core.model_tasks import SpeechError
 from core.storage.layout import DataDirectoryLayout
+from core.tools import _programmatic_results as bridge
+from core.tools import _read_programmatic as program
 from core.tools._path_suggestions import missing_file_message
 from core.tools._permission_preflight import authorize_paths
 from core.tools._read_arguments import (
@@ -49,6 +51,7 @@ from core.tools._ssh_files import (
 )
 from core.tools._swarm_references import wiki_page_call
 from core.tools._tool_display import _builtin_display
+from core.tools._tool_results import with_call_note
 from core.tools._tool_workers import run_tool_worker_guarded
 from core.tools.arguments import optional_int
 from core.tools.contracts import ToolContractError
@@ -103,6 +106,15 @@ class _PreparedAudio:
     media_type: str
     # Read stamp captured before the bytes; recorded after a successful transcription.
     stamp: FileStamp | None = None
+
+
+def _checked(context: ToolContext, result: JsonObject) -> JsonObject:
+    """Do not record read authority for text that Python cannot receive."""
+    if context.programmatic and result.get("ok"):
+        note = context.ignored_fields_note
+        if not bridge.fits_response(with_call_note(result, note) if note else result):
+            return bridge.result_too_large()
+    return result
 
 
 READ_TOOL_DESCRIPTION = (
@@ -236,7 +248,12 @@ def make_read_handler(
     ) -> JsonObject | _PreparedAudio:
         try:
             with file_access(context) as ssh:
-                return prepare_file(context, arguments, ssh, observation)
+                result = prepare_file(context, arguments, ssh, observation)
+                if ssh is not None and not isinstance(result, _PreparedAudio):
+                    return _checked(context, result)
+                return result
+        except program.ReadTooLargeError:
+            return bridge.result_too_large()
         except OSError as error:
             if observation is None:
                 raise
@@ -288,7 +305,7 @@ def make_read_handler(
                         return tool_failure(
                             "invalid_arguments", f"{label} is a directory. Omit pattern to list it."
                         )
-                    return _list_ssh_directory(remote, arguments, label)
+                    return _list_ssh_directory(remote, arguments, label, context)
                 if not stat.S_ISREG(info.mode):
                     return tool_failure("not_a_file", f"{label} is neither a file nor a directory.")
                 # Render and stamp the very same bytes. SFTP v3 timestamps have
@@ -356,7 +373,7 @@ def make_read_handler(
                     else "Omit pattern to list the directory, then read a file from the list."
                 )
                 return tool_failure("invalid_arguments", f"{label} is a directory. {advice}")
-            return _list_directory(resolved, arguments, label, context)
+            return _checked(context, _list_directory(resolved, arguments, label, context))
         if not stat.S_ISREG(status.st_mode):
             return tool_failure("not_a_file", f"{label} is neither a file nor a directory.")
 
@@ -368,8 +385,9 @@ def make_read_handler(
         result = read_resolved(context, arguments, resolved, label, context.result_media)
         if isinstance(result, _PreparedAudio):
             return replace(result, stamp=stamp)
+        result = _checked(context, result)
         if result.get("ok") is True and stamp is not None:
-            file_state.record_stamp(context.session_generation_id, resolved, stamp)
+            file_state.record_tool_read(context, resolved, stamp)
         return result
 
     def read_resolved(
@@ -394,7 +412,15 @@ def make_read_handler(
             try:
                 if filtering:
                     content = render_matching_path(
-                        resolved, arguments, label, command_log=command_log
+                        resolved,
+                        arguments,
+                        label,
+                        command_log=command_log,
+                        programmatic=context.programmatic,
+                    )
+                elif context.programmatic:
+                    return tool_success(
+                        program.read_path(resolved, arguments, command_log=command_log)
                     )
                 else:
                     content = render_text_path(resolved, arguments, command_log=command_log)
@@ -544,6 +570,7 @@ def make_read_handler(
                 arguments,
                 label,
                 identified=identifies_document(media_type) or _looks_binary(probe),
+                programmatic=context.programmatic,
             )
             if extracted is not None:
                 return extracted
@@ -598,34 +625,40 @@ def make_read_handler(
                     if observation is not None:
                         await check_ssh_access()
                     return recognized
-            result = await run_tool_worker(_transcription_page, prepared, transcript, arguments)
+            result = await run_tool_worker(
+                _transcription_page, prepared, transcript, arguments, context
+            )
             if observation is not None:
                 await check_ssh_access()
+            if not result.get("ok"):
+                return result
             if result["data"].get("next_offset") is not None and len(transcript) <= 2_000_000:
                 transcripts[key] = transcript
                 transcripts.move_to_end(key)
                 if len(transcripts) > 8:
                     transcripts.popitem(last=False)
             if result.get("ok") is True and prepared.stamp is not None:
-                file_state.record_stamp(
-                    context.session_generation_id, prepared.resolved, prepared.stamp
-                )
+                file_state.record_tool_read(context, prepared.resolved, prepared.stamp)
         else:
             result = prepared
         if observation is not None and observation.resolved is not None:
             context.record_worked_paths(observation.resolved)
             context.result_media.extend(observation.media)
             if result.get("ok") and observation.stamp is not None:
-                file_state.record_stamp(
-                    context.session_generation_id, observation.resolved, observation.stamp
-                )
+                file_state.record_tool_read(context, observation.resolved, observation.stamp)
         return result
 
     return read_handler
 
 
 def _read_extracted_document(
-    raw: bytes, kind: str, arguments: JsonObject, label: str, *, identified: bool
+    raw: bytes,
+    kind: str,
+    arguments: JsonObject,
+    label: str,
+    *,
+    identified: bool,
+    programmatic: bool,
 ) -> JsonObject | None:
     """Return rendered text for a PDF/Office/notebook file, or ``None`` to fall through.
 
@@ -638,7 +671,7 @@ def _read_extracted_document(
     layer) becomes an explicit note.
     """
     try:
-        extracted = extract_document_text(raw, kind)
+        extracted = extract_document_text(raw, kind, programmatic=programmatic)
     except ExtractionLimitExceededError as error:
         return tool_failure(
             "document_too_large",
@@ -658,8 +691,12 @@ def _read_extracted_document(
     header = f"[Extracted text from {label} ({document_label(kind)})]:"
     try:
         if arguments.get("pattern") is not None:
-            page = render_matching_text(extracted, arguments, label, prefix=f"{header}\n")
+            page = render_matching_text(
+                extracted, arguments, label, prefix=f"{header}\n", programmatic=programmatic
+            )
             return tool_success(page.data())
+        if programmatic:
+            return tool_success(program.read_text(extracted, arguments))
         position = read_position(arguments)
         limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
     except ValueError as error:
@@ -717,7 +754,14 @@ async def _read_audio(speech_service: Any, audio: _PreparedAudio) -> str | JsonO
     return result.text or ""
 
 
-def _transcription_page(audio: _PreparedAudio, text: str, arguments: JsonObject) -> JsonObject:
+def _transcription_page(
+    audio: _PreparedAudio, text: str, arguments: JsonObject, context: ToolContext
+) -> JsonObject:
+    if context.programmatic:
+        try:
+            return _checked(context, tool_success(program.read_text(text, arguments)))
+        except program.ReadTooLargeError:
+            return bridge.result_too_large()
     if not text.strip():
         return tool_success(
             {"content": f"[No speech recognized in {audio.label} ({_size_text(len(audio.raw))}).]"}
@@ -787,7 +831,9 @@ class _RemoteEntry:
         return self
 
 
-def _list_ssh_directory(resolved: SshFile, arguments: JsonObject, label: str) -> JsonObject:
+def _list_ssh_directory(
+    resolved: SshFile, arguments: JsonObject, label: str, context: ToolContext
+) -> JsonObject:
     entries = []
     for name, attributes in resolved.files.client.listdir_attr(str(resolved)):
         if stat.S_ISLNK(attributes.mode):
@@ -801,6 +847,8 @@ def _list_ssh_directory(resolved: SshFile, arguments: JsonObject, label: str) ->
                 continue
         entries.append(_RemoteEntry(name, attributes.mode, attributes.size))
     try:
+        if context.programmatic:
+            return tool_success(program.directory_data(entries, arguments, label))
         return tool_success(render_directory_listing(entries, arguments, label).data())
     except ValueError as error:
         return tool_failure("invalid_arguments", str(error))
@@ -815,7 +863,18 @@ def _list_directory(
     """
     try:
         with os.scandir(resolved) as scan:
-            entries = list(scan)
+            if context.programmatic and "limit" not in arguments and "offset" not in arguments:
+                # Every direct name must appear either in content or among the
+                # denied entries. Stop before retaining an oversized listing.
+                entries = []
+                available = bridge.MAX_RESPONSE_BYTES
+                for entry in scan:
+                    available -= len(entry.name.encode("utf-8")) + 1
+                    if available < 0:
+                        return bridge.result_too_large()
+                    entries.append(entry)
+            else:
+                entries = list(scan)
     except OSError as error:
         return tool_failure(
             "file_read_error",
@@ -838,6 +897,8 @@ def _list_directory(
         key=lambda name: (not name.endswith("/"), name.casefold()),
     )
     try:
+        if context.programmatic:
+            return tool_success(program.directory_data(readable, arguments, label, hidden))
         page = render_directory_listing(
             readable, arguments, label, note=listing_note(hidden) if hidden else ""
         )

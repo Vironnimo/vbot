@@ -23,6 +23,9 @@ from tests.resources.extensions.computer_use.computer_use_test_support import (
     model_text,
     window,
 )
+from tests.resources.extensions.computer_use.computer_use_test_support import (
+    app as installed_app,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -84,6 +87,11 @@ async def test_by_default_every_app_takes_input_without_approval(computer: Harne
     listing = model_text(await computer.call("computer_apps", {"action": "list"}))
     assert listing.startswith("Access: you may operate every app; no approval is needed.\n")
     assert "Running apps: File Explorer, Google Chrome, Notepad, Paint, Slack, vBot, " in listing
+    computer.target.apps_.extend(installed_app(f"Viewer {i:02}", running=False) for i in range(30))
+    search = {"action": "list", "query": "viewer"}
+    assert "Viewer 29" not in model_text(await computer.call("computer_apps", search))
+    script = computer.context_for("computer_apps", programmatic=True)
+    assert "Viewer 29" in model_text(await computer.call("computer_apps", search, script))
     result = await computer.call("computer_apps", {"action": "request", "apps": ["Slack"]})
     assert model_text(result).startswith("No approval is needed: you may operate every app.")
     assert computer.api.operations.pending_inputs() == []  # type: ignore[misc]

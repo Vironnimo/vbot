@@ -915,7 +915,7 @@ class ShellTool:
         report = self._commands.report(command_id)
         if report.ended and not report.still_running:
             waited = await waited_hint(self._commands, self._subagents, context, report)
-            return shell_result(call, report, names, context, waited=waited)
+            return await shell_result(call, report, names, context, waited=waited)
         # Listed from now on, so the user and the Agent can see and stop it; a
         # command that ended is delivered by this result, not later.
         report = self._commands.to_background(command_id, deliver=not report.ended)

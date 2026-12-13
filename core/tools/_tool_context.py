@@ -358,6 +358,7 @@ class ToolContext:
     note_hook: ToolNoteHook | None = None
     skill_activation_hook: ToolSkillActivationHook | None = None
     result_persisted_hook: ToolResultPersistedHook | None = None
+    _output_withheld: bool = field(default=False, init=False, repr=False, compare=False)
     delivery_receipt_hook: ToolDeliveryReceiptHook | None = field(
         default=None, repr=False, compare=False
     )
@@ -1076,11 +1077,25 @@ class ToolContext:
             raise RuntimeError("Programmatic Tool calls are unavailable outside an active Run")
         return await self.tool_call_hook(self, name, arguments, positional)
 
-    def after_result_persisted(self, callback: ToolResultPersistedCallback) -> None:
-        """Run *callback* only after this Tool Result enters Session history."""
+    def after_result_persisted(
+        self, callback: ToolResultPersistedCallback, *, requires_output: bool = False
+    ) -> None:
+        """Run after persistence. An output receipt needs the actual observation."""
         if self.result_persisted_hook is None:
             return
-        self.result_persisted_hook(callback)
+        if not requires_output or not self.programmatic:
+            self.result_persisted_hook(callback)
+            return
+
+        def acknowledge() -> None:
+            if not self._output_withheld:
+                callback()
+
+        self.result_persisted_hook(acknowledge)
+
+    def _withhold_output(self) -> None:
+        """Discard script observations replaced by dispatch, not delivered Tool errors."""
+        object.__setattr__(self, "_output_withheld", True)
 
     def record_delivery_receipt(
         self,

@@ -241,6 +241,8 @@ class WikiCall:
             if type(limit) is not int or limit < 1:
                 raise SwarmStoreError("invalid_arguments", field="limit")
             maximum = _MAX_LIMIT[action]
+            if self.context.programmatic and action == "read":
+                maximum = _TEXT_CHARS
             if limit > maximum:
                 arguments["limit"] = maximum
                 self.notes.append(LIMIT_CLAMPED.format(requested=limit, maximum=maximum))
@@ -375,7 +377,11 @@ class WikiCall:
         for attempt in range(2):
             try:
                 return await self.store.wiki(
-                    self.sid, self.pid, arguments, expected_epoch=self.epoch
+                    self.sid,
+                    self.pid,
+                    arguments,
+                    expected_epoch=self.epoch,
+                    full_read=self.context.programmatic,
                 )
             except SwarmStoreError as error:
                 if (
@@ -576,7 +582,9 @@ class WikiCall:
         rendered = _read(data)
         if self.find:
             content = rendered.pop("content", None)
-            found, _ = _found(await self._full_content(data), self.find)
+            found, _ = _found(
+                await self._full_content(data), self.find, full=self.context.programmatic
+            )
             rendered["found"] = found
             if content is not None:
                 rendered["content"] = content
@@ -593,7 +601,9 @@ class WikiCall:
             raise AgentCallError("invalid_arguments", message)
         rendered = _metadata(data)
         if self.find:
-            rendered["found"] = _found(await self._full_content(data), self.find)[0]
+            rendered["found"] = _found(
+                await self._full_content(data), self.find, full=self.context.programmatic
+            )[0]
         if since == revision:
             rendered["changes"] = text.WIKI_CHANGES_NONE.format(since=since)
             return rendered
@@ -617,17 +627,19 @@ class WikiCall:
 
         assert self.find is not None
         content = await self._full_content(data)
-        found, first = _found(content, self.find)
+        found, first = _found(content, self.find, full=self.context.programmatic)
         if first is None:
             rendered = _metadata(data)
             rendered["found"] = found
             return rendered
         line, position = first
         starts = [0, *(index + 1 for index, char in enumerate(content) if char == "\n")]
-        limit = arguments.get("limit", _AROUND_CHARS)
+        limit = arguments.get("limit", len(content) if self.context.programmatic else _AROUND_CHARS)
         # The lead before the match stays a small part of the window, so it shows the match.
         lead = min(_AROUND_CHARS_BEFORE, limit // 5)
         start = max(starts[max(0, line - 1 - _AROUND_LINES_BEFORE)], position - lead)
+        if self.context.programmatic and "limit" not in arguments:
+            start = 0
         end = min(len(content), start + limit)
         next_call = {**arguments, "revision": data["revision"], "offset": end}
         rendered = _read(
@@ -662,7 +674,7 @@ class WikiCall:
         if changes is None:
             return None
         authors = spoken_list(changes["authors"])
-        diff = _bounded_diff(changes["before"], changes["after"])
+        diff = _bounded_diff(changes["before"], changes["after"], full=self.context.programmatic)
         if not diff:
             return text.WIKI_CHANGES_SAME.format(since=since, authors=authors), ""
         return text.WIKI_CHANGES.format(since=since, authors=authors), diff

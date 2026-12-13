@@ -47,7 +47,9 @@ async def test_hit_includes_question_and_final_answer_without_loading_history(
     tool = ChatMessage.tool(
         tool_call_id="call", name="bash", content="private machine output" * 10000
     )
-    answer = ChatMessage.assistant(model="test", content="Correction: keep thirty days.")
+    answer = ChatMessage.assistant(
+        model="test", content="Explanation. " * 85 + "Correction: keep thirty days."
+    )
     session.append_many([question, interim, tool, answer])
     # Earlier imports persisted foreign activity as searchable Assistant text.
     imported_output = ExternalEntry(
@@ -300,13 +302,13 @@ async def test_search_masks_original_message_ranges_for_the_receiving_session(
             lifetime="session",
             session_id=session_id,
         )
-    sessions.set_title(session.address, "x" * 193 + "{{secret:SOURCE_ONLY}}")
+    sessions.set_title(session.address, "x" * 170 + "{{secret:SOURCE_ONLY}} end")
     text = "needle " * 213 + "origin-private-token " + "needle " * 30 + "reader-private-token"
     question = ChatMessage.user(text)
     session.append_many(
         [
             question,
-            ChatMessage.assistant(model="test", content="a" * 789 + "{{secret:SOURCE_ONLY}}"),
+            ChatMessage.assistant(model="test", content="a" * 789 + "{{secret:SOURCE_ONLY}} end"),
         ]
     )
     backend = HybridRecallBackend(RecallBackendContext(tmp_path, sessions))
@@ -327,9 +329,9 @@ async def test_search_masks_original_message_ranges_for_the_receiving_session(
     assert excerpts[0]["end_char"] <= 1500
     assert "[redacted] needle" in excerpts[1]["text"]
     assert excerpts[1]["text"].endswith("{{secret:READER}}")
-    assert hits[0]["context"][0]["text"] == "a" * 789 + "[redacted]"
-    assert hits[0]["context"][0]["truncated"]
-    assert "SOURCE" not in data["sessions"][0]["title"]
+    assert hits[0]["context"][0]["text"] == "a" * 789 + "[redacted] end"
+    assert hits[0]["context"][0]["truncated"] is False
+    assert data["sessions"][0]["title"] == "x" * 170 + "[redacted] end"
     # Both Passages need the same answer. The Model sees its masked prefix once.
     assert model_view["content"].count("a" * 789 + "[redacted]") == 1
     assert "origin-private-token" not in model_view["content"]

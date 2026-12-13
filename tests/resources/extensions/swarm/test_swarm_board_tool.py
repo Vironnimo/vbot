@@ -877,6 +877,12 @@ async def test_board_clamps_page_size_and_drops_paging_fields_it_cannot_use(boar
     assert "(2 shown)" in cut["data"]["page"]
     rest = continuation(cut["data"]["older"])
     assert cut["data"]["older"] == BOARD_OLDER_CUT.format(count=2, limit=20, call=json.dumps(rest))
+    for peer in (0, 2):
+        complete, _ = await dispatch(
+            board, {"action": "read", "limit": 3}, peer=peer, programmatic=True
+        )
+        assert all(str(index) * 10_000 in complete["data"]["content"] for index in range(3))
+        assert "paged" not in complete["data"]["content"]
     assert (await dispatch(board, rest, peer=2))[0]["data"]["content"].count("\n\n[#") == 4
 
 

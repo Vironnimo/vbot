@@ -566,7 +566,7 @@ def _mutate(
             )
             return {
                 "content": f"The {_NAMES[target]} entry already reads that way; nothing changed."
-                + _line_note(content, change.previous)
+                + _line_note(context, content, change.previous)
             }
         verb = "Merged into an existing entry in" if change.merged else "Replaced in"
         shown = {"op": "replaced", "previous": change.previous, "text": change.current}
@@ -580,15 +580,19 @@ def _mutate(
     return {
         "content": (
             f"{verb} {_NAMES[target]} ({used}/{budget} chars used). Previous text: "
-            + _quote(_preview(change.previous))
-            + _line_note(content, change.current)
+            + _result_entry(context, change.previous)
+            + _line_note(context, content, change.current)
         )
     }
 
 
-def _line_note(sent: str | None, stored: str | None) -> str:
+def _result_entry(context: ToolContext, text: str) -> str:
+    return _quote(text if context.programmatic else _preview(text))
+
+
+def _line_note(context: ToolContext, sent: str | None, stored: str | None) -> str:
     if sent is not None and stored is not None and len(sent.splitlines(keepends=True)) > 1:
-        return f" Stored on one line: {_quote(_preview(stored))}."
+        return f" Stored on one line: {_result_entry(context, stored)}."
     return ""
 
 
@@ -625,7 +629,7 @@ def _add(
         )
         return {
             "content": f"{_NAMES[scope]} already has this entry; nothing changed."
-            + _line_note(content, entry.content)
+            + _line_note(context, content, entry.content)
         }
     context.add_display_memory_changes(
         scope, [{"op": "added", "text": entry.content}], revision=entry.revision
@@ -634,7 +638,7 @@ def _add(
     used, budget = entry.usage
     return {
         "content": f"Added to {_NAMES[scope]} ({used}/{budget} chars used)."
-        + _line_note(content, entry.content)
+        + _line_note(context, content, entry.content)
     }
 
 

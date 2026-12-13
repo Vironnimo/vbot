@@ -231,7 +231,7 @@ def make_project_handler(
                 "\n" + "\n".join(notices) if notices else " See the file notices below."
             )
         for file_key, stamp in read_paths:
-            file_state.record_stamp(context.session_generation_id, file_key, stamp)
+            file_state.record_tool_read(context, file_key, stamp)
         return tool_success(data)
 
     def project_handler(context: ToolContext, arguments: JsonObject) -> JsonObject:

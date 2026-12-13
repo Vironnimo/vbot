@@ -61,11 +61,13 @@ class SkillTool:
         allowed_skills: list[str] | None = None,
         run_kind: RunKind | None = None,
         skill_agent_id: str | None = None,
+        programmatic: bool = False,
     ) -> dict[str, Any]:
         """Call the Tool as ``coder``; ``skill_agent_id`` binds a Librarian Session."""
         context = ToolContext(
             agent_id="coder",
             skill_agent_id=skill_agent_id,
+            programmatic=programmatic,
             session_id="session-one",
             run_id="run-one",
             tool_call_id="call-one",

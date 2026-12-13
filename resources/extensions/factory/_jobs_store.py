@@ -221,8 +221,8 @@ def receipt_position(receipt: str) -> tuple[str, int | str] | None:
     return None
 
 
-def compact_runs(runs: list[Json]) -> list[Json]:
-    """Return status and short outcome previews for Agent-facing Run lists."""
+def compact_runs(runs: list[Json], *, programmatic: bool = False) -> list[Json]:
+    """Keep the same Run fields in both modes and shorten outcomes only for the Model."""
     fields = (
         "id",
         "job_id",
@@ -242,7 +242,7 @@ def compact_runs(runs: list[Json]) -> list[Json]:
         item = {key: run.get(key) for key in fields}
         for key in ("summary", "question", "reason"):
             value = run.get(key) or ""
-            item[key] = value if len(value) <= 400 else value[:399] + "…"
+            item[key] = value if programmatic or len(value) <= 400 else value[:399] + "…"
         results.append(item)
     return results
 

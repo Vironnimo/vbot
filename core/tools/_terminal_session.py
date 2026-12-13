@@ -615,6 +615,7 @@ class TerminalSession:
         lines: int,
         start_line: int | None,
         incremental: bool = False,
+        update_limit: int | None = None,
         owner: TerminalOwner | None = None,
     ) -> dict[str, Any]:
         generation = self._output.attachment_generation
@@ -640,6 +641,7 @@ class TerminalSession:
                     generation=generation,
                     masker=masker,
                     incremental=incremental,
+                    update_limit=update_limit,
                 )
                 check_attachment()
                 if masker.same_terminal_protection(self._services.masker or EMPTY_MASKER):

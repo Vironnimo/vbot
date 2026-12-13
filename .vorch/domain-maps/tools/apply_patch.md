@@ -154,7 +154,11 @@ Every parsed source and destination is preflighted together before the first ope
   individual lines were dropped.
   Coverage:
   `test_apply_patch_reports.py::test_a_clean_change_names_its_places_and_shows_only_removals`.
-- The changed regions as they are now, with `read`-style gutters (touching
+- For `code_mode`, the shared `apply_patch`, `edit` and `write` report lists all
+  changed line ranges, unchanged steps, warnings and failures in `content`.
+  It omits the Model's changed-region preview. Failure diagnostics still use
+  excerpts and the user-facing diff keeps its own display limits.
+- On direct calls the changed regions as they are now, with `read`-style gutters (touching
   regions merge; more than two keep first and last plus an omission line; long
   lines show a window with an `N:C|` gutter), follow such a line (`Updated X
   (places):`) only when the written text differs from what the call sent: a copy

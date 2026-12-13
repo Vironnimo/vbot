@@ -70,6 +70,7 @@ class _FileReport:
     line_count: int = 0
     notes: list[str] = field(default_factory=list)
     syntax_warning: str | None = None
+    programmatic: bool = False
 
 
 def _gutter(number: int | str, text: str) -> str:
@@ -122,7 +123,7 @@ def _after_preview(change: TextLineDiff) -> list[str]:
     return lines
 
 
-def _changed_places(change: TextLineDiff) -> tuple[str, bool]:
+def _changed_places(change: TextLineDiff, *, programmatic: bool) -> tuple[str, bool]:
     """Name the changed lines, such as ``lines 4, 12-13; removed line 7``.
 
     Changed and added lines carry their numbers in ``after``. Removed lines carry
@@ -154,7 +155,7 @@ def _changed_places(change: TextLineDiff) -> tuple[str, bool]:
     named = 0
     parts: list[str] = []
     for lead, spans in (("", changed), ("removed ", removed), ("replaced ", shortened)):
-        shown = spans[: _NAMED_PLACES - named]
+        shown = spans if programmatic else spans[: _NAMED_PLACES - named]
         if not shown:
             continue
         named += len(shown)
@@ -178,9 +179,10 @@ def file_report(
     destination: str | None = None,
     mask: Callable[[str], str],
     change: TextLineDiff,
+    programmatic: bool,
 ) -> _FileReport:
     """Describe one file's net effect; ``None`` text means absent or not text."""
-    report = _FileReport(label, kind, destination)
+    report = _FileReport(label, kind, destination, programmatic=programmatic)
     if kind == "deleted":
         return report
     if kind in {"created", "replaced"}:
@@ -190,12 +192,13 @@ def file_report(
         warning = warning_for_written_file(path, text) if after is not None else None
         report.syntax_warning = warning
         if _may_have_escaped_breaks(path, text):
-            report.notes.extend(_escaped_breaks(enumerate(lines, 1)))
+            report.notes.extend(_escaped_breaks(enumerate(lines, 1), programmatic=programmatic))
         return report
     if before is None or after is None or before == after:
         return report
-    report.preview = _after_preview(change.for_text(mask(before), mask(after)))
-    report.places, report.removed = _changed_places(change)
+    if not programmatic:
+        report.preview = _after_preview(change.for_text(mask(before), mask(after)))
+    report.places, report.removed = _changed_places(change, programmatic=programmatic)
     report.syntax_warning = warning_for_edited_file(path, before, after)
     if _may_have_escaped_breaks(path, after):
         # Warnings concern changed text, not changes that only affected its ending.
@@ -207,7 +210,7 @@ def file_report(
             if tag != "equal"
             for number in range(first, last)
         ]
-        report.notes.extend(_escaped_breaks(written))
+        report.notes.extend(_escaped_breaks(written, programmatic=programmatic))
     return report
 
 
@@ -215,7 +218,7 @@ def _may_have_escaped_breaks(path: PurePath, text: str) -> bool:
     return "\\n" in text and path.suffix.casefold() not in _ESCAPED_BREAK_SUFFIXES
 
 
-def _escaped_breaks(lines: Iterable[tuple[int, str]]) -> list[str]:
+def _escaped_breaks(lines: Iterable[tuple[int, str]], *, programmatic: bool) -> list[str]:
     """Note written lines that hold many escaped line breaks outside a string.
 
     The text is written as sent; the note says that the text after the first
@@ -233,8 +236,9 @@ def _escaped_breaks(lines: Iterable[tuple[int, str]]) -> list[str]:
             found.append((number, count))
     if not found:
         return []
-    numbers = [str(number) for number, _ in found[:_ESCAPED_BREAK_LINES]]
-    if len(found) > _ESCAPED_BREAK_LINES:
+    shown = found if programmatic else found[:_ESCAPED_BREAK_LINES]
+    numbers = [str(number) for number, _ in shown]
+    if len(found) > len(shown):
         numbers.append(f"{len(found) - _ESCAPED_BREAK_LINES} more")
     where = (
         f"Line {numbers[0]} holds"
@@ -275,7 +279,7 @@ def _file_text(report: _FileReport, *, partial: bool) -> str:
     """Render one file's section; an Update shows its regions only where needed."""
     plural = "" if report.line_count == 1 else "s"
     size = f"{report.line_count} line{plural}" if report.line_count else "empty"
-    shown = (
+    shown = not report.programmatic and (
         partial or report.removed or any(isinstance(note, DeviationNote) for note in report.notes)
     )
     places = f" ({report.places})" if report.places else ""
@@ -285,7 +289,7 @@ def _file_text(report: _FileReport, *, partial: bool) -> str:
         lines = [f"Replaced the content of {report.label} ({size})."]
     elif report.kind == "deleted":
         lines = [f"Deleted {report.label}."]
-    elif report.kind == "moved" and report.preview:
+    elif report.kind == "moved" and (report.preview or report.programmatic and report.places):
         head = f"Updated {report.label}{places} and moved it to {report.destination}"
         lines = [f"{head}:", *report.preview] if shown else [f"{head}."]
     elif report.kind == "moved":
@@ -754,7 +758,7 @@ def patch_result(
         f"The changes to {path} cancel each other out, so it is the same as before."
         for path in cancelled
     )
-    if files or failed:
+    if files or failed or context.programmatic:
         notes.extend(_no_op_text(entry) for entry in no_ops)
     else:
         # Say once per file why nothing was written.

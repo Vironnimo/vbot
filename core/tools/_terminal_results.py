@@ -172,7 +172,7 @@ def _first_screen_pending_text(terminal_id: str) -> str:
 
 # A normal 100-line history page and even the largest plain viewport fit.
 # Limit dense ANSI on whole rows so a style or grapheme never gets split.
-_TERMINAL_PAGE_CHARS = 30_000
+_TERMINAL_PREVIEW_CHARS = 30_000
 _ALTERNATE_SCREEN_NOTE = (
     "The program shows a full-screen view (alternate screen), which keeps no terminal "
     "history; to see earlier content, use the program's own scrolling or paging."
@@ -220,14 +220,14 @@ def _log_text(path: str, *, complete: bool, end_line: int | None = None) -> str:
 
 def _bounded_rows(text: str, *, newest: bool = False, prefix: str = "") -> tuple[str, int]:
     """Keep contiguous rows under the display budget, admitting at least one whole row."""
-    if len(text) + len(prefix) <= _TERMINAL_PAGE_CHARS:
+    if len(text) + len(prefix) <= _TERMINAL_PREVIEW_CHARS:
         return prefix + text, 0
     rows = text.split("\n")
     used = len(prefix)
     kept = 0
     for row in reversed(rows) if newest else rows:
         size = len(row) + int(kept > 0)
-        if kept and used + size > _TERMINAL_PAGE_CHARS:
+        if kept and used + size > _TERMINAL_PREVIEW_CHARS:
             break
         used += size
         kept += 1
@@ -282,6 +282,7 @@ def _status_result(
     unseen_from: int | None,
     unseen_by_you: bool,
     requested_start: int | None,
+    programmatic: bool,
 ) -> JsonObject:
     """Render the viewport or one addressed page of retained history."""
     include_screen = requested_start is None
@@ -292,15 +293,17 @@ def _status_result(
             if value := snapshot.get(key):
                 projected[key] = value
         if program := snapshot.get("program"):
-            projected["program"] = _short_program(program)
+            projected["program"] = _shown_program(program, full=programmatic)
     else:
         projected.pop("size_change", None)
     page = dict(snapshot.get("scrollback") or {})
     prefix = page.pop("ansi_prefix", "")
-    history = page.pop("text", "").removeprefix(prefix)
+    history = page.pop("text", "")
     shown_from = page.get("start_line")
-    if history and isinstance(shown_from, int):
-        history, omitted = _bounded_rows(history, newest=requested_start is None, prefix=prefix)
+    if not programmatic and history and isinstance(shown_from, int):
+        history, omitted = _bounded_rows(
+            history.removeprefix(prefix), newest=requested_start is None, prefix=prefix
+        )
         if omitted and requested_start is None:
             page["previous_start_line"] = shown_from
             shown_from += omitted
@@ -435,14 +438,16 @@ def _attachment(info: TerminalInfo, owner: TerminalOwner) -> str:
     return "no" if info.attachment is None else "other"
 
 
-def _terminal_facts(info: TerminalInfo, owner: TerminalOwner) -> JsonObject:
+def _terminal_facts(
+    info: TerminalInfo, owner: TerminalOwner, *, full_program: bool = False
+) -> JsonObject:
     facts: JsonObject = {
         "terminal_id": info.terminal_id,
         "computer_id": info.computer_id,
         "computer_name": info.computer_name,
         "computer_online": info.computer_online,
         "call_name": info.call_name,
-        "program": _short_program(info.program),
+        "program": _shown_program(info.program, full=full_program),
         "state": _agent_state(info),
         "exit_code": info.exit_code if info.finished else None,
         "attached": _attachment(info, owner),
@@ -450,8 +455,11 @@ def _terminal_facts(info: TerminalInfo, owner: TerminalOwner) -> JsonObject:
     return {key: value for key, value in facts.items() if value not in (None, "")}
 
 
-def _short_program(program: str) -> str:
-    lines = _layout_text(program).strip().splitlines()
+def _shown_program(program: str, *, full: bool) -> str:
+    protected = _layout_text(program)
+    if full:
+        return protected
+    lines = protected.strip().splitlines()
     first = lines[0] if lines else program
     if len(lines) > 1 or len(first) > _PROGRAM_CHARS:
         return _prefix(first, _PROGRAM_CHARS - 3) + "..."

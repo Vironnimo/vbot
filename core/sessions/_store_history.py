@@ -20,7 +20,7 @@ from itertools import chain, groupby
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
-from core.sessions import _store_codec, _store_lineage, _store_values
+from core.sessions import _store_codec, _store_conversation, _store_lineage, _store_values
 from core.sessions._store_compression import decode_payload
 from core.sessions._types import (
     SKILL_CONTEXT_NOTE_PREFIX,
@@ -861,6 +861,7 @@ def recall_context(
     *,
     message_index: int | None = None,
     include_source: bool = False,
+    full_text_bytes: int | None = None,
 ) -> list[JsonObject]:
     """Read the enclosing question and final answer of one current hit.
 
@@ -868,6 +869,7 @@ def recall_context(
     hit. An anchor an edit replaced returns no context. Public ids may repeat;
     without a sequence, an ambiguous id returns no context. With include_source,
     return the full anchor and neighbors so the reader can mask before clipping.
+    full_text_bytes requests complete neighbors within the supplied byte limit.
     """
     state = _store_values._find_live(connection, address)
     if state is None:
@@ -903,28 +905,42 @@ def recall_context(
             wanted.update(value for value in (first, answer) if value is not None and value != seq)
     elif anchor[0]["role"] != "compaction_checkpoint":
         return []
-    text_column = _RECALL_TEXT if include_source else f"substr({_RECALL_TEXT}, 1, 801)"
+    if full_text_bytes is not None:
+        # A source needed only to mask a Passage is outside the returned context.
+        text_column = (
+            f"CASE WHEN e.seq = {seq} THEN {_RECALL_TEXT} END" if include_source else "NULL"
+        )
+    else:
+        text_column = _RECALL_TEXT if include_source else f"substr({_RECALL_TEXT}, 1, 801)"
     rows = [
         row
         for value in sorted(wanted)
         for row in _store_lineage.ordered_rows(
             connection,
             ranges,
-            columns=f"e.seq, e.entry_id, e.role, e.created_at, {text_column} AS text",
+            columns=f"e.entry_key, e.seq, e.entry_id, e.role, e.created_at, {text_column} AS text",
             lower=value,
             upper=value + 1,
         )
     ]
+    full = (
+        {}
+        if full_text_bytes is None
+        else _store_conversation.full_text(
+            connection, [row for row in rows if row["seq"] != seq], full_text_bytes
+        )
+    )
+    clipped = not include_source and full_text_bytes is None
     return [
         {
             "message_index": int(row["seq"]),
             "message_id": str(row["entry_id"]),
             "role": str(row["role"]),
             "timestamp": str(row["created_at"]),
-            "text": str(row["text"]) if include_source else str(row["text"])[:800],
-            "truncated": not include_source and len(str(row["text"])) > 800,
+            "text": text[:800] if clipped else text,
+            "truncated": clipped and len(text) > 800,
             **({"anchor": True} if include_source and row["seq"] == seq else {}),
         }
         for row in rows
-        if row["text"]
+        if (text := full.get(row["entry_key"], row["text"]))
     ]

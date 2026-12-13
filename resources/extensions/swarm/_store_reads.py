@@ -141,6 +141,7 @@ def _read_posts(
     limit: int,
     before: str | None = None,
     offset: int = 0,
+    full_page: bool = False,
 ) -> Page:
     with db._read() as connection:
         _participant(connection, swarm_id, participant_id)
@@ -183,6 +184,7 @@ def _read_posts(
             limit,
             before_sequence=before_sequence,
             skip=offset,
+            full_page=full_page,
         )
 
 
@@ -325,6 +327,7 @@ def _post_page(
     *,
     before_sequence: int | None = None,
     skip: int = 0,
+    full_page: bool = False,
 ) -> Page:
     high_water = _post_high_water(connection, swarm_id, discussion_id)
     scope = f"{swarm_id}:{participant_id}:{discussion_id}"
@@ -354,8 +357,12 @@ def _post_page(
         (participant_id, swarm_id, discussion_id, high_water, limit + 1, offset),
     ).fetchall()
     # Posts the reader has seen show compactly, so they count with that length.
-    selected = _budgeted_rows(
-        rows, limit, batch_chars, size=lambda post: page_chars(post, participant_id)
+    selected = (
+        rows[:limit]
+        if full_page
+        else _budgeted_rows(
+            rows, limit, batch_chars, size=lambda post: page_chars(post, participant_id)
+        )
     )
     values = [_post(row) for row in reversed(selected)]
     more = len(rows) > len(selected)

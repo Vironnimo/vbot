@@ -399,6 +399,11 @@ async def test_job_crud_with_trigger_sync_and_trigger_run_lifecycle(
     preview = runs["data"]["runs"][0]
     assert {"prompt", "trigger_event", "input_note"}.isdisjoint(preview)
     assert preview["summary"] == summary[:399] + "…"
+    full = await harness.call(
+        {"action": "list_runs", "project_id": "project", "job_id": job_id},
+        context=harness.context(programmatic=True),
+    )
+    assert full["data"]["runs"] == [{**preview, "summary": summary}]
     assert (await factory_store.jobs.get_run(run["id"]))["summary"] == summary
     named_runs = await harness.call(
         {"action": "list_runs", "project_id": "project", "name": "Nightly Check"}

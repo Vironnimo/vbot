@@ -241,7 +241,8 @@ async def test_membership_revocation_fences_cached_mentions_replies_and_cursors(
         assert not (await h.call({"action": action, **fields}, context=b))["ok"]
     spoof = replace(a, session_id=b.session_id)
     assert not (await h.call({"action": "read", **scope}, context=spoof))["ok"]
-    history = await board.call(a, "post", **scope, text="Not for late readers", mentions=[first])
+    original = "Not for late readers " * 20 + "end"
+    history = await board.call(a, "post", **scope, text=original, mentions=[first])
     assert not history["notified"]
     await board.call(leader, "invite", **scope, participants=[second], history="new")
     prior = history["entry_id"]
@@ -257,6 +258,9 @@ async def test_membership_revocation_fences_cached_mentions_replies_and_cursors(
     page = await board.call(b, "read", **scope)
     assert [entry["id"] for entry in page["entries"]] == [reply["entry_id"]]
     assert prior not in str(page) and "Not for late readers" not in str(page)
+    assert await board.call(replace(b, programmatic=True), "read", **scope) == page
+    thread = await board.call(replace(a, programmatic=True), "read", **scope)
+    assert thread["entries"][-1]["quote"] == original
     assert [live for _, live in await board.notices(second)] == [True, True]
     await board.call(leader, "revoke", **scope, participants=[second])
     assert not (await h.call({"action": "read", **scope}, context=b))["ok"]

@@ -53,6 +53,7 @@ class _DispatchedTool:
         self,
         arguments: Any,
         *,
+        programmatic: bool = False,
         project_id: str | None = None,
         reply_surface: ReplySurface | None = None,
         permissions: PermissionBoundary = PermissionBoundary.UNRESTRICTED,
@@ -65,6 +66,7 @@ class _DispatchedTool:
         return asyncio.run(
             self.call_async(
                 arguments,
+                programmatic=programmatic,
                 project_id=project_id,
                 reply_surface=reply_surface,
                 permissions=permissions,
@@ -75,6 +77,7 @@ class _DispatchedTool:
         self,
         arguments: Any,
         *,
+        programmatic: bool = False,
         project_id: str | None = None,
         reply_surface: ReplySurface | None = None,
         permissions: PermissionBoundary = PermissionBoundary.UNRESTRICTED,
@@ -86,6 +89,7 @@ class _DispatchedTool:
             run_id="run-one",
             tool_call_id="call-one",
             tool_name=self.tool_name,
+            programmatic=programmatic,
             tool_call_index=0,
             workspace=self.workspace,
             vbot_root=self.workspace,

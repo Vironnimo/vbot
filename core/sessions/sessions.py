@@ -1148,8 +1148,14 @@ class ChatSessionManager:
         after_sequence: int | None = None,
         max_text_chars: int = 2000,
         include_peer_messages: bool = True,
+        full_text_bytes: int | None = None,
+        include_latest_user: bool = True,
     ) -> SessionConversationPage:
-        """Read bounded current conversation text without hydrating Tool history."""
+        """Read current conversation text without hydrating Tool history.
+
+        With full_text_bytes, return the selected messages and requested task
+        whole or raise SessionPageTooLargeError. Ingress provenance stays bounded.
+        """
         return self._store.conversation_page(
             address,
             expected_generation_id=expected_generation_id,
@@ -1158,6 +1164,8 @@ class ChatSessionManager:
             after_sequence=after_sequence,
             max_text_chars=max_text_chars,
             include_peer_messages=include_peer_messages,
+            full_text_bytes=full_text_bytes,
+            include_latest_user=include_latest_user,
         )
 
     def create_bound_temporary_session(
@@ -1569,10 +1577,15 @@ class ChatSessionManager:
         *,
         message_index: int | None = None,
         include_source: bool = False,
+        full_text_bytes: int | None = None,
     ) -> builtins.list[JsonObject]:
         """Return the bounded question/final-answer context for a past Message."""
         return self._store.recall_context(
-            address, message_id, message_index=message_index, include_source=include_source
+            address,
+            message_id,
+            message_index=message_index,
+            include_source=include_source,
+            full_text_bytes=full_text_bytes,
         )
 
     def search_messages(

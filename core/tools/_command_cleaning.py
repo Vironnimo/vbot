@@ -39,7 +39,7 @@ import itertools
 import re
 from array import array
 from collections import deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import NamedTuple
 
 from ._command_decoding import CommandOutputDecoder, DecoderState
@@ -234,9 +234,12 @@ class OutputLines:
     fails.
     """
 
-    def __init__(self, *, head_chars: int, tail_chars: int) -> None:
+    def __init__(
+        self, *, head_chars: int, tail_chars: int, emit: Callable[[str], None] | None = None
+    ) -> None:
         self._head_chars = head_chars
         self._tail_chars = tail_chars
+        self._emit = emit
         self._head: list[str] = []
         # The head's characters plus one line break each.
         self._head_used = 0
@@ -388,6 +391,11 @@ class OutputLines:
 
     def _add(self, text: str, chars: int, start: str | None) -> None:
         """Add a completed line: its text, or for a long line its end and start."""
+        if self._emit is not None:
+            if len(text) != chars:
+                raise OverflowError
+            self._emit(text)
+            return
         self._total += 1
         if not self._head_closed:
             if self._head_used + chars <= self._head_chars:
@@ -403,6 +411,9 @@ class OutputLines:
 
     def _add_lines(self, lines: list[str]) -> None:
         """Add whole completed lines at once."""
+        if self._emit is not None:
+            self._emit("\n".join(lines))
+            return
         index = 0
         while index < len(lines) and not self._head_closed:
             line = lines[index]
@@ -495,10 +506,39 @@ class OutputCleaner:
     Each call returns how the lines changed (``OutputUpdate``).
     """
 
-    def __init__(self, *, head_chars: int, tail_chars: int) -> None:
+    def __init__(
+        self, *, head_chars: int, tail_chars: int, emit: Callable[[str], None] | None = None
+    ) -> None:
         self._filter = _EscapeFilter()
-        self._lines = OutputLines(head_chars=head_chars, tail_chars=tail_chars)
+        self._lines = OutputLines(head_chars=head_chars, tail_chars=tail_chars, emit=emit)
         self._ended = False
+
+    @classmethod
+    def complete_text(cls, chunks: Iterator[bytes], *, final: bool, limit: int) -> str:
+        """Clean a log prefix without retaining a Python object per line.
+
+        A running snapshot can end inside an escape or multibyte character.
+        Flush undecided bytes only after the actual pipe reached EOF.
+        """
+        text = bytearray()
+
+        def emit(lines: str) -> None:
+            if len(text) + len(lines) > limit:
+                raise OverflowError
+            text.extend(lines.encode())
+            if len(text) > limit:
+                raise OverflowError
+            text.append(10)
+
+        cleaner = cls(head_chars=0, tail_chars=limit, emit=emit)
+        for chunk in chunks:
+            cleaner._decode(chunk)
+        if final:
+            cleaner._decode(b"", final=True)
+        cleaner._lines.end()
+        if text:
+            text.pop()
+        return text.decode()
 
     def feed(self, data: bytes) -> OutputUpdate:
         """Add output bytes."""

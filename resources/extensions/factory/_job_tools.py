@@ -195,9 +195,9 @@ class FactoryJobTools:
                 answer = await job_execution.answer(run)
                 async with self.service.lock:
                     await authorize(run)
-                part = answer[offset : offset + 8000]
+                part = answer[offset:] if context.programmatic else answer[offset : offset + 8000]
                 result: Json = {
-                    "run": compact_runs([run])[0],
+                    "run": compact_runs([run], programmatic=context.programmatic)[0],
                     "text": _data("Job worker result", part)
                     if part
                     else "No answer at this offset.",
@@ -227,7 +227,7 @@ class FactoryJobTools:
             async with self.service.lock:
                 actor = await self._authenticate_leader(context)
                 response = await settle_before_cancelling(
-                    self._dispatch_leader_action(actor, action, arguments)
+                    self._dispatch_leader_action(context, actor, action, arguments)
                 )
                 if action == "trigger":
                     context.request_turn_end()
@@ -237,7 +237,9 @@ class FactoryJobTools:
         except FactoryError as error:
             return tool_failure(error.code, str(error))
 
-    async def _dispatch_leader_action(self, actor: Json, action: str, arguments: Json) -> Json:
+    async def _dispatch_leader_action(
+        self, context: ToolContext, actor: Json, action: str, arguments: Json
+    ) -> Json:
         jobs_store = self.service.records().jobs
         factory_id = actor["factory"]["id"]
         if action in {"list", "get", "create", "update", "delete", "trigger"}:
@@ -269,4 +271,9 @@ class FactoryJobTools:
             job_id=job_id or None,
             limit=limit,
         )
-        return tool_success({"text": f"{len(runs)} job run(s).", "runs": compact_runs(runs)})
+        return tool_success(
+            {
+                "text": f"{len(runs)} job run(s).",
+                "runs": compact_runs(runs, programmatic=context.programmatic),
+            }
+        )

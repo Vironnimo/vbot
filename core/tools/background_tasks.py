@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from core.permissions import PermissionBoundary
@@ -43,6 +42,7 @@ from core.tools._background_tasks_arguments import (
 )
 from core.tools._shell_display import command_result_details, record_command_stop
 from core.tools._shell_results import (
+    COMMAND_LOG_READ,
     TERMINAL_TOOL_NAME,
     ToolNames,
     duration,
@@ -54,8 +54,9 @@ from core.tools._shell_results import (
     output_location,
     process_text,
     processes_text,
-    running_output,
+    programmatic_output,
     running_output_note,
+    running_output_text,
     silence_note,
     stop_call,
 )
@@ -79,9 +80,6 @@ from core.tools.tools import (
     tool_success,
 )
 from core.utils.paths import model_path
-from core.utils.workers import OwnerWorkerPools
-
-_COMMAND_LOG_READ = OwnerWorkerPools[Path](name="command_log_read", max_workers=1)
 
 if TYPE_CHECKING:
     # Imported for annotations only: ``core.subagents`` imports the Tool package.
@@ -198,7 +196,7 @@ class BackgroundTasksTool:
             return await self._output_page(context, task_id, arguments, tree)
         no_effect = arguments.get(NO_EFFECT_FIELDS) or {}
         if action == "list":
-            data = self._list(caller, tree, can_send=context.can_call(SUBAGENT_TOOL_NAME))
+            data = self._list(caller, tree, context)
             ignored = _no_effect_notes(no_effect, shown="list")
             if ignored:
                 data["notes"] = [*ignored, *data.get("notes", [])]
@@ -343,7 +341,8 @@ class BackgroundTasksTool:
             return tool_failure("task_not_found", self._not_found(task_id, action, tree))
         subagent = tree.sessions[report.owner]
         if action == "status":
-            return self._status(context, report, subagent, names)
+            data = self._status(context, report, subagent, names)
+            return await self._command_result(context, report, data, subagent)
         return await self._stop(context, report, subagent, names, tree)
 
     async def _output_page(
@@ -369,7 +368,7 @@ class BackgroundTasksTool:
             window = normalize_read_arguments(
                 {k: arguments[k] for k in ("offset", "limit") if k in arguments}
             )
-            page = await _COMMAND_LOG_READ.for_owner(report.log_path).run(
+            page = await COMMAND_LOG_READ.for_owner(report.log_path).run(
                 render_text_path, report.log_path, window, command_log=True
             )
         except ValueError as error:
@@ -389,9 +388,9 @@ class BackgroundTasksTool:
 
     # list
 
-    def _list(self, caller: SessionAddress, tree: _Tree, *, can_send: bool) -> JsonObject:
+    def _list(self, caller: SessionAddress, tree: _Tree, context: ToolContext) -> JsonObject:
         reports = [r for r in self._commands.commands(tree.sessions) if tree.permits(r)]
-        shown = tree.subagents[:_SUBAGENT_ROWS_SHOWN]
+        shown = tree.subagents if context.programmatic else tree.subagents[:_SUBAGENT_ROWS_SHOWN]
         rows = [_subagent_fields(item, local_files=tree.ssh_host is None) for item in shown]
         rows.extend(_command_row(report, tree.sessions[report.owner]) for report in reports)
         data: JsonObject = {"tasks": rows}
@@ -410,9 +409,11 @@ class BackgroundTasksTool:
                     "your running commands as a new message; calling list again does not make them "
                     "finish faster."
                 )
-            if can_send and any(_is_resumable_unfinished(item) for item in shown):
+            if context.can_call(SUBAGENT_TOOL_NAME) and any(
+                _is_resumable_unfinished(item) for item in shown
+            ):
                 notes.append(_LIST_RESUME_NOTE)
-        if len(tree.subagents) > _SUBAGENT_ROWS_SHOWN:
+        if len(tree.subagents) > len(shown):
             notes.append(
                 f"Showing the first {_SUBAGENT_ROWS_SHOWN} of {len(tree.subagents)} Sub-Agents. "
                 "Use status with a Sub-Agent id from its run result to check it directly."
@@ -435,13 +436,11 @@ class BackgroundTasksTool:
         if report.ended:
             record_command_stop(context, report, subagent=subagent)
             self._checks.pop(report.command_id, None)
-            if subagent is None:
-                self._acknowledge_when_persisted(context, report.command_id)
             return _ended(report, subagent, names, context.permissions)
         data: JsonObject = {"status": "running", "command_id": report.command_id}
         if subagent is not None:
             data["subagent"] = subagent
-        output, _ = running_output(report)
+        output = running_output_text(report)
         if output:
             data["output"] = output
         if encoding := output_encoding_note(report):
@@ -503,9 +502,6 @@ class BackgroundTasksTool:
                 "same way, tell the user.",
                 retryable=True,
             )
-        # Every stop result shows the command's end; its own Session needs no delivery.
-        if subagent is None:
-            self._acknowledge_when_persisted(context, command_id)
         context.add_display_results([_shown_task(_command_row(report, subagent))])
         record_command_stop(context, report, subagent=subagent, stopped_here=stopped_here)
         data = _ended(report, subagent, names, context.permissions)
@@ -525,11 +521,31 @@ class BackgroundTasksTool:
                 notes.append(f"Sub-Agent {subagent} receives a message about this stop.")
         if notes:
             data["notes"] = [*notes, *data.get("notes", [])]
+        return await self._command_result(context, report, data, subagent)
+
+    async def _command_result(
+        self, context: ToolContext, report: CommandReport, data: JsonObject, subagent: str | None
+    ) -> JsonObject:
+        if context.programmatic:
+            error = await programmatic_output(report, data)
+            if report.ssh_host is not None:
+                await context.revalidate_permissions(force_refresh=True)
+                context.permissions.require_ssh_access()
+                if context.ssh_directory is None or context.ssh_directory.host != report.ssh_host:
+                    return tool_failure(
+                        "task_not_found", "This command belongs to another SSH host."
+                    )
+            if error is not None:
+                return error
+        if report.ended and subagent is None:
+            self._acknowledge_when_persisted(context, report.command_id)
         return data
 
     def _acknowledge_when_persisted(self, context: ToolContext, command_id: str) -> None:
         """Once this result showing the end is stored, nothing more is delivered."""
-        context.after_result_persisted(lambda: self._commands.acknowledge(command_id))
+        context.after_result_persisted(
+            lambda: self._commands.acknowledge(command_id), requires_output=True
+        )
 
     # Lookups and errors
 

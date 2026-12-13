@@ -82,7 +82,10 @@ async def test_terminal_reports_a_menu_selection_drawn_only_in_color(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("alternate", [False, True])
 async def test_status_keeps_the_entire_styled_viewport_and_pages_only_history(
-    manager: tuple[TerminalManager, AdapterFactory], tmp_path: Path, alternate: bool
+    manager: tuple[TerminalManager, AdapterFactory],
+    tmp_path: Path,
+    alternate: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     terminal, factory = manager
     # Each whole row fits, but all the color changes together exceed one Tool result.
@@ -99,8 +102,15 @@ async def test_status_keeps_the_entire_styled_viewport_and_pages_only_history(
     )
     assert start["ok"], start["error"]
     assert "status" in start["data"]["note"]
+    terminal_id = start["data"]["terminal_id"]
+    # Before either receipt is durable, Python can still read the entire update.
+    python = replace(context, programmatic=True)
+    wait = {"action": "wait", "terminal_id": terminal_id, "pattern": "31: RG", "timeout": 1}
+    update = (await call(terminal, python, wait))["data"]
+    assert update["output"] == factory.initial_output
     callbacks.pop()()
-    status_request = {"action": "status", "terminal_id": start["data"]["terminal_id"]}
+    callbacks.pop()()
+    status_request = {"action": "status", "terminal_id": terminal_id}
     data = (await call(terminal, context, status_request))["data"]
     assert (data["columns"], data["rows"]) == (200, height)
     assert len(data["screen"]) > 30_000
@@ -121,6 +131,13 @@ async def test_status_keeps_the_entire_styled_viewport_and_pages_only_history(
         prior = (await call(terminal, context, scrollback["older_request"]))["data"]
         assert prior["history"].split("\n") == lines[: prior["scrollback"]["end_line"]]
         assert prior["scrollback"]["newer_request"]["start_line"] == prior["scrollback"]["end_line"]
+        full = (await call(terminal, python, {**status_request, "lines": height}))["data"]
+        assert full["history"].split("\n") == lines[:height]
+        callbacks.clear()
+        monkeypatch.setattr("core.tools._programmatic_results.MAX_RESPONSE_BYTES", 512)
+        refused = await call(terminal, python, {**status_request, "lines": height})
+        assert refused["error"]["code"] == "code_result_too_large"
+        assert not callbacks
 
 
 @pytest.mark.asyncio

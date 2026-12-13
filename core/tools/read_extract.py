@@ -165,7 +165,7 @@ def ensure_document_input_size(size_bytes: int) -> int:
     return _MAX_DOCUMENT_EXTRACTED_BYTES
 
 
-def extract_document_text(data: bytes, kind: str) -> str:
+def extract_document_text(data: bytes, kind: str, *, programmatic: bool = False) -> str:
     """Render document bytes as plain text.
 
     ``kind`` is one that ``detect_extractable_document`` returned for the file.
@@ -179,7 +179,7 @@ def extract_document_text(data: bytes, kind: str) -> str:
         return _extract_ipynb(data)
     if kind == "docx":
         return _extract_docx(data, budget)
-    return _extract_xlsx(data, budget)
+    return _extract_xlsx(data, budget, programmatic=programmatic)
 
 
 def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
@@ -350,17 +350,20 @@ def _extract_docx(data: bytes, budget: _ExtractionBudget) -> str:
     return "\n".join(paragraphs)
 
 
-def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> str:
+def _extract_xlsx(data: bytes, budget: _ExtractionBudget, *, programmatic: bool) -> str:
     """Render each worksheet as tab-separated rows, sheets separated by headers."""
     shared_strings = _load_shared_strings(data, budget)
     sheets = _resolve_worksheet_targets(data, budget)
 
+    # A small shared-string table can be referenced millions of times. Bound the
+    # expanded text independently of the archive when lifting the preview row cap.
+    output = _ExtractionBudget() if programmatic else None
     rendered_sheets: list[str] = []
     for sheet_name, member in sheets:
         sheet_xml = _read_zip_member(data, member, budget)
         if sheet_xml is None:
             continue
-        rows = _render_worksheet_rows(_parse_xml(sheet_xml), shared_strings)
+        rows = _render_worksheet_rows(_parse_xml(sheet_xml), shared_strings, output)
         body = "\n".join(rows)
         rendered_sheets.append(f"# Sheet: {sheet_name}\n{body}")
 
@@ -447,19 +450,23 @@ def _fallback_worksheet_targets(data: bytes) -> list[tuple[str, str]]:
     return [(Path(member).stem, member) for member in sorted(members)]
 
 
-def _render_worksheet_rows(root: ElementTree.Element, shared_strings: list[str]) -> list[str]:
+def _render_worksheet_rows(
+    root: ElementTree.Element, shared_strings: list[str], output: _ExtractionBudget | None
+) -> list[str]:
     rows: list[str] = []
     for row in root.iter():
         if _local_name(row.tag) != "row":
             continue
-        if len(rows) >= _MAX_ROWS_PER_SHEET:
+        if output is None and len(rows) >= _MAX_ROWS_PER_SHEET:
             rows.append("… [truncated]")
             break
-        rows.append(_render_row_cells(row, shared_strings))
+        rows.append(_render_row_cells(row, shared_strings, output))
     return rows
 
 
-def _render_row_cells(row: ElementTree.Element, shared_strings: list[str]) -> str:
+def _render_row_cells(
+    row: ElementTree.Element, shared_strings: list[str], output: _ExtractionBudget | None
+) -> str:
     cells_by_column: dict[int, str] = {}
     outside: list[str] = []
     max_column = 0
@@ -469,15 +476,21 @@ def _render_row_cells(row: ElementTree.Element, shared_strings: list[str]) -> st
         column = _column_index(cell.attrib.get("r", ""))
         if column == 0:
             continue
+        value = _cell_text(cell, shared_strings)
+        if output is not None:
+            output.consume(len(value.encode("utf-8")))
         if column > _MAX_COLUMNS:
             # Sparse far-right cells stay addressable without allocating thousands of tabs.
-            value = _cell_text(cell, shared_strings)
             if value:
                 outside.append(f"{cell.attrib['r']}={value}")
+                if output is not None:
+                    output.consume(len(cell.attrib["r"].encode("utf-8")) + 2)
             continue
-        cells_by_column[column] = _cell_text(cell, shared_strings)
+        cells_by_column[column] = value
         max_column = max(max_column, column)
 
+    if output is not None:
+        output.consume(max(1, max_column))
     fields = [cells_by_column.get(column, "") for column in range(1, max_column + 1)]
     return "\t".join([*fields, *outside])
 

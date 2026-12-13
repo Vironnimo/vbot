@@ -149,6 +149,11 @@ async def test_list_services_with_domain_shows_compact_fields() -> None:
         "hvac_mode (off|heat)"
     )
     assert weather["content"].endswith("Fields: type* (daily) Returns data.")
+    full = assert_success_envelope(
+        await dispatch(tools, HA_LIST_SERVICES_NAME, {"domain": "light"}, programmatic=True)
+    )
+    assert "Adjusts their properties as well." in full["content"]
+    assert "Brightness in percent." in full["content"]
 
     # Unsupported option metadata cannot supply a real list of choices.
     fields = {

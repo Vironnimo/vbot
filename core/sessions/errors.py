@@ -42,6 +42,10 @@ class SessionPageCursorError(ChatSessionError):
     """Raised when a bounded Session read references an invalid page anchor."""
 
 
+class SessionPageTooLargeError(ChatSessionError):
+    """The selected conversation text exceeds the caller's full-page byte limit."""
+
+
 class AccessorInputConflictError(ChatSessionError):
     """A stable Accessor input id was reused for a different original request."""
 

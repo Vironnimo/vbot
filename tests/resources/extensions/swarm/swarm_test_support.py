@@ -85,12 +85,15 @@ async def call(board, arguments, peer=0, *, tool_call_id=None):
     return result, context
 
 
-async def dispatch(board, arguments, peer=0, *, name="swarm_board", tool_call_id=None):
+async def dispatch(
+    board, arguments, peer=0, *, name="swarm_board", tool_call_id=None, programmatic=False
+):
     """Run a call through production dispatch, as the Model's Tool Call would."""
 
     context = replace(
         board.contexts[peer],
         tool_name=name,
+        programmatic=programmatic,
         tool_call_id=tool_call_id or new_id("call"),
         session_tool_grants=(name,),
     )
@@ -177,12 +180,13 @@ def delivery_request(board, peer, *, run_id=None):
 # Wiki ------------------------------------------------------------------------------------------
 
 
-async def invoke(fixture, arguments, peer=0, *, tool_call_id=None):
+async def invoke(fixture, arguments, peer=0, *, tool_call_id=None, programmatic=False):
     """Run one swarm_wiki Tool Call through production dispatch."""
 
     context = replace(
         fixture.contexts[peer],
         tool_name="swarm_wiki",
+        programmatic=programmatic,
         tool_call_id=tool_call_id or new_id("call"),
         session_tool_grants=("swarm_wiki",),
     )

@@ -15,7 +15,13 @@ from core.storage.temp_files import (
     TemporaryFileManager,
     artifact_owner,
 )
-from core.tools._web_fetch_find import MAX_FIND_CHARS, find_spans, literal_spans, looks_like_pattern
+from core.tools._web_fetch_find import (
+    MAX_FIND_CHARS,
+    find_spans,
+    literal_spans,
+    looks_like_pattern,
+    pipe_alternatives,
+)
 from core.tools.tools import ToolContext, tool_failure, tool_success
 from core.utils.edit_distance import edit_distance
 from core.utils.tokens import estimate_tokens
@@ -113,10 +119,10 @@ def _continuation(ref: str, scope: str, offset: int) -> str:
     return f"{ref}.{'p' if scope == 'page' else 'm'}.{offset}"
 
 
-def _bounded(text: str, max_chars: int, max_tokens: float) -> str:
+def _bounded(text: str, max_chars: int, max_tokens: float | None) -> str:
     """The longest prefix within *max_chars* whose estimate stays within *max_tokens*."""
     candidate = text[:max_chars]
-    if estimate_tokens(candidate)[0] <= max_tokens:
+    if max_tokens is None or estimate_tokens(candidate)[0] <= max_tokens:
         return candidate
     low, high = 0, len(candidate)
     while low < high:
@@ -276,7 +282,7 @@ def _read_text(
     scope: str,
     offset: int,
     max_chars: int,
-    max_tokens: float,
+    max_tokens: float | None,
 ) -> dict[str, Any]:
     ref = snapshot["ref"]
     content = _bounded(text[offset:], max_chars, max_tokens)
@@ -331,25 +337,28 @@ def _include_window(
     text: str,
     windows: list[tuple[int, int]],
     window: tuple[int, int],
-    max_chars: int,
-    max_tokens: float,
-) -> bool:
-    """Add the passage only if the merged excerpts still fit both output limits."""
-    merged: list[tuple[int, int]] = []
-    for first, last in sorted([*windows, window]):
-        if merged and first <= merged[-1][1] + len(_PASSAGE_SEPARATOR):
-            merged[-1] = (merged[-1][0], max(merged[-1][1], last))
-        else:
-            merged.append((first, last))
-    length = sum(last - first for first, last in merged) + (len(merged) - 1) * len(
-        _PASSAGE_SEPARATOR
-    )
-    if length > max_chars:
-        return False
-    if estimate_tokens(_passages_text(text, merged))[0] > max_tokens:
-        return False
-    windows[:] = merged
-    return True
+    remaining: int,
+    max_tokens: float | None,
+) -> int | None:
+    """Merge a fitting passage and return its cost without rebuilding the full page."""
+    first, last = window
+    gap = len(_PASSAGE_SEPARATOR)
+    left = bisect_right(windows, first, key=itemgetter(0))
+    if left and first <= windows[left - 1][1] + gap:
+        left -= 1
+    right = bisect_right(windows, last + gap, key=itemgetter(0))
+    replaced = windows[left:right]
+    if replaced:
+        first = min(first, replaced[0][0])
+        last = max(last, replaced[-1][1])
+    cost = last - first + (gap if windows else 0) - sum(b - a + gap for a, b in replaced)
+    if cost > remaining:
+        return None
+    windows[left:right] = [(first, last)]
+    if max_tokens is not None and estimate_tokens(_passages_text(text, windows))[0] > max_tokens:
+        windows[left : left + 1] = replaced
+        return None
+    return cost
 
 
 def _passages_text(text: str, windows: list[tuple[int, int]]) -> str:
@@ -363,7 +372,7 @@ def _find_terms(
     offset: int,
     terms: list[str],
     max_chars: int,
-    max_tokens: float,
+    max_tokens: float | None,
 ) -> dict[str, Any]:
     markdown = snapshot.get("source") not in _PLAIN_SOURCES
     streams = {
@@ -377,7 +386,8 @@ def _find_terms(
     pending: dict[str, tuple[int, int]] = {}
     active = streams.copy()
     share = max_chars // len(active)
-    token_share = max_tokens / len(active)
+    token_share = max_tokens / len(active) if max_tokens is not None else None
+    remaining = max_chars
     before, after = _CODE_PASSAGE if snapshot.get("source") == "direct" else _PROSE_PASSAGE
     size = (min(before, share // 5), min(after, share // 2))
     while active:
@@ -393,14 +403,15 @@ def _find_terms(
                     first = span[0]
                     end = max(span[1], first + len(_bounded(text[first:last], share, token_share)))
                 window = (first, end)
-                fits = _include_window(text, windows, window, max_chars, max_tokens)
-                if not fits and not shown[term]:
+                cost = _include_window(text, windows, window, remaining, max_tokens)
+                if cost is None and not shown[term]:
                     # Keep a rare term's first hit when its text fits without context.
-                    fits = _include_window(text, windows, span, max_chars, max_tokens)
-                if not fits:
+                    cost = _include_window(text, windows, span, remaining, max_tokens)
+                if cost is None:
                     pending[term] = span
                     del active[term]
                     continue
+                remaining -= cost
             shown[term] += 1
 
     # A passage accepted for a later term can also reveal hits of a term that
@@ -580,12 +591,13 @@ def _past_the_end(snapshot: dict[str, Any], scope: str, offset: int) -> str:
 
 
 def read_page(
-    snapshot: dict[str, Any], arguments: dict[str, Any], estimate_factor: float = 1.0
+    snapshot: dict[str, Any], arguments: dict[str, Any], estimate_factor: float | None = 1.0
 ) -> dict[str, Any]:
     """Return a contiguous part or literal search hits with copyable follow-up calls.
 
     The part holds about ``MAX_CONTENT_TOKENS`` tokens of the calling Model:
-    *estimate_factor* corrects the shared estimator for it.
+    *estimate_factor* corrects the shared estimator for it. Python has no
+    calling Model budget (None), only the explicit request and snapshot bounds.
     """
     find = arguments.get("find")
     ref = arguments.get("ref", snapshot["ref"])
@@ -597,8 +609,14 @@ def read_page(
         return tool_failure(
             "invalid_arguments", _past_the_end(snapshot, scope, offset), retryable=False
         )
-    max_chars = arguments.get("max_chars", DEFAULT_MAX_CHARS)
-    max_tokens = MAX_CONTENT_TOKENS / estimate_factor if estimate_factor > 0 else MAX_CONTENT_TOKENS
+    if estimate_factor is None:
+        max_chars = arguments.get("max_chars", MAX_SAVED_CHARS)
+        max_tokens = None
+    else:
+        max_chars = arguments.get("max_chars", DEFAULT_MAX_CHARS)
+        max_tokens = (
+            MAX_CONTENT_TOKENS / estimate_factor if estimate_factor > 0 else MAX_CONTENT_TOKENS
+        )
     data: dict[str, Any] = {
         key: snapshot[key]
         for key in ("url", "title", "author", "published")
@@ -615,6 +633,18 @@ def read_page(
             notes.append("Read find as a JSON list of search terms.")
     if isinstance(find, list) and len(find) == 1:
         find = find[0]
+    if max_tokens is None and isinstance(find, str):
+        # Stream single searches too. No passage count limit or read-on text
+        # belongs in the passages a program receives.
+        alternatives = pipe_alternatives(find)
+        markdown = snapshot.get("source") not in _PLAIN_SOURCES
+        if (
+            alternatives
+            and next(literal_spans(text, find, markdown=markdown, offset=offset), None) is None
+        ):
+            find = list(alternatives)
+        else:
+            find = [find]
     if not text and snapshot.get("source") == "document":
         data["content"] = (
             "This document has no extractable text. Use a version with selectable text."
@@ -622,6 +652,7 @@ def read_page(
     elif isinstance(find, list):
         data.update(_find_terms(snapshot, text, scope, offset, find, max_chars, max_tokens))
     elif find:
+        assert max_tokens is not None
         data.update(_find_text(snapshot, text, scope, offset, find, max_chars, max_tokens))
     else:
         data.update(_read_text(snapshot, text, scope, offset, max_chars, max_tokens))

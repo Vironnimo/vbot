@@ -4,7 +4,7 @@ The `project` Tool lets an Identity Agent load a registered Project's current in
 
 ## Ownership and definition
 
-`core/tools/project.py` owns the definition, handler, errors, result framing, and display. `ProjectStore` supplies Project records, `SystemPromptManager` renders files and Skills, and Runtime supplies effective Project Skills and shared `FileReadState`. Lookup, rendering, and read stamping run through the cancellation-safe Tool worker boundary. Chat uses the ordinary persisted Tool Result as the context carrier.
+`core/tools/project.py` owns the definition, handler, errors, result framing, and display. `ProjectStore` supplies Project records, `SystemPromptManager` renders files and Skills, and Runtime supplies effective Project Skills and shared `FileReadState`. Lookup, rendering and stamp capture run through the cancellation-safe Tool worker boundary. Chat uses the ordinary persisted Tool Result as the context carrier. For Python, `FileReadState` records the reads when that result is persisted, so a withheld response grants no read authority.
 
 The open model schema has one required string, `project_id`. A `ToolDefinitionProfile` appends registered ids and display names in the user's Project order as `- id: Display Name` (only `- id` when equal). Display names collapse whitespace. The list identifies Projects without checking repository reachability or granting access to their files. Profile identity depends on the rendered choices. An unreadable catalog keeps the Tool visible and says the list is unavailable; an empty valid catalog says no loadable Projects are available. Catalog failures and recovery log once per condition transition.
 

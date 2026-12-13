@@ -151,6 +151,7 @@ def _entries(
     history_after: int,
     after: str,
     entry_id: str,
+    full: bool,
 ) -> Json:
     # Each cursor is the exact ID of a visible contribution. A raw sequence would
     # reveal hidden activity, and a private cursor cannot cross the reveal.
@@ -179,14 +180,15 @@ def _entries(
     rows = conn.execute(
         "SELECT c.id,c.author_id,c.kind,c.created_at,c.run_id,c.model_request_id,c.model,"
         "c.generation_id,t.text,t.evidence,coalesce(r.id,'') AS reply_to, "
-        "CASE WHEN length(q.text)>280 THEN substr(q.text,1,280)||'...' ELSE q.text END AS quote, "
+        "CASE WHEN ? OR length(q.text)<=280 THEN q.text "
+        "ELSE substr(q.text,1,280)||'...' END AS quote, "
         "r.author_id AS quoted_author_id "
         "FROM factory_contributions c JOIN factory_contribution_text t ON c.id=t.entry_id "
         "LEFT JOIN factory_contributions r ON r.discussion_id=c.discussion_id "
         "AND r.id=c.reply_to AND r.published>? "
         "LEFT JOIN factory_contribution_text q ON r.id=q.entry_id "
         f"WHERE {where} ORDER BY {position} LIMIT 21",
-        (history_after, *params),
+        (full, history_after, *params),
     ).fetchall()
     if entry_id and not rows:
         raise unavailable()
@@ -194,7 +196,7 @@ def _entries(
     remaining = 24000
     for row in rows[:20]:
         remaining -= len(row["text"]) + len(row["evidence"])
-        if remaining < 0 and entries:
+        if not full and remaining < 0 and entries:
             break
         mentions = [
             r[0]
@@ -217,6 +219,7 @@ def read(
     participant_id: str,
     after: str = "",
     entry_id: str = "",
+    full: bool = False,
 ) -> Json:
     """An empty reader is reserved for the operator management projection."""
     history_after = -1
@@ -258,6 +261,7 @@ def read(
                 history_after=history_after,
                 after=after,
                 entry_id=entry_id,
+                full=full,
             )
         )
         if leader and item["revealed_at"]:

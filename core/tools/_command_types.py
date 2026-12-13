@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -113,6 +113,11 @@ class CommandTranscript:
     tail_cut: int = 0
     # A non-UTF encoding inferred for invalid UTF-8 bytes in this text view.
     inferred_encoding: str | None = None
+    # Proof of which bytes the pipe delivered, independent of the displayed
+    # transcript (which restart recovery can also derive from log windows).
+    raw_bytes: int = field(default=0, compare=False, repr=False)
+    raw_sha256: str | None = field(default=None, compare=False, repr=False)
+    eof: bool = field(default=False, compare=False, repr=False)
 
     @property
     def omitted_lines(self) -> int:

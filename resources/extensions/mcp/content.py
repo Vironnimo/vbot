@@ -22,6 +22,7 @@ from typing import Any
 from core.attachments import AttachmentTooLargeError, AttachmentTypeNotAllowedError
 from core.extensions.operations import ExtensionHost
 from core.secrets._references import REFERENCE_PATTERN
+from core.tools._programmatic_results import MAX_RESPONSE_BYTES
 from core.tools.tools import ToolContext, ToolRegistry, read_media_artifact, run_tool_worker
 from core.utils.ids import is_safe_id, new_id
 
@@ -326,7 +327,9 @@ class ContentStore:
                 return outline
         return {"type": json_kind(value), "characters": len(encoded)}
 
-    def read_result(self, document: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
+    def read_result(
+        self, document: dict[str, Any], arguments: dict[str, Any], *, programmatic: bool = False
+    ) -> dict[str, Any]:
         identifier = arguments["result_id"]
         pointer = arguments.get("pointer", "")
         try:
@@ -341,13 +344,15 @@ class ContentStore:
         fields = arguments.get("fields")
         offset = arguments.get("offset", 0)
         default_limit = RESULT_READ_CHARACTERS if isinstance(value, str) else RESULT_READ_ENTRIES
+        if programmatic and isinstance(value, (str, list, dict)):
+            default_limit = len(value)
         limit = arguments.get("limit", default_limit)
         if fields is not None and not isinstance(value, (dict, list)):
             raise ValueError(_inapplicable(arguments, value, ("fields",), "objects and lists"))
         response: dict[str, Any] = {"result_id": identifier, "pointer": pointer}
         if isinstance(value, str):
             capped = None
-            if limit > RESULT_READ_CHARACTERS:
+            if not programmatic and limit > RESULT_READ_CHARACTERS:
                 capped = READ_LIMIT.format(requested=limit, applied=RESULT_READ_CHARACTERS)
                 limit = RESULT_READ_CHARACTERS
                 # The continuation asks for the applied limit, not the refused excess.
@@ -361,6 +366,8 @@ class ContentStore:
                     page["next"] = {**arguments, "offset": end}
                 # The Model reads the text verbatim as the body below these fields.
                 page["content"] = value[offset : offset + limit]
+                if programmatic:
+                    return page
                 # Escaped characters can outgrow the view; a shorter page still advances.
                 if limit == 1 or _fits(page):
                     return self._bounded_read(page)
@@ -372,15 +379,26 @@ class ContentStore:
                     _inapplicable(arguments, value, ("offset", "limit"), "text, objects and lists")
                 )
             response["value"] = value
-            return self._bounded_read(response)
-        candidates = list(value.items()) if isinstance(value, dict) else list(enumerate(value))
-        if fields is not None and isinstance(value, dict):
-            candidates = [(key, item) for key, item in candidates if key in fields]
+            return response if programmatic else self._bounded_read(response)
+        keys: range | list[Any]
+        if isinstance(value, list):
+            keys = range(len(value))
+        else:
+            keys = [key for key in value if fields is None or key in fields]
+        selected = keys[offset : offset + limit]
+        # Every wire entry repeats the pointer plus at least 40 bytes of
+        # framing. Reject impossible expansions before allocating the copies.
+        if programmatic and len(selected) * (len(pointer) + 40) > MAX_RESPONSE_BYTES:
+            raise OverflowError
         entries: list[dict[str, Any]] = []
-        for key, item in candidates[offset : offset + limit]:
+        for key in selected:
+            item = value[key]
             item_pointer = pointer + "/" + pointer_part(str(key))
             if fields is not None and isinstance(item, dict) and isinstance(value, list):
                 item = {field: item[field] for field in fields if field in item}
+            if programmatic:
+                entries.append({"pointer": item_pointer, "complete": True, "value": item})
+                continue
             encoded = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
             entry: dict[str, Any] = {"pointer": item_pointer}
             if len(encoded) > RESULT_PREVIEW_CHARACTERS:
@@ -400,11 +418,11 @@ class ContentStore:
             ):
                 break
             entries.append(entry)
-        response.update(entries=entries, offset=offset, total=len(candidates))
-        end = min(offset + len(entries), len(candidates))
-        if end < len(candidates):
+        response.update(entries=entries, offset=offset, total=len(keys))
+        end = min(offset + len(entries), len(keys))
+        if end < len(keys):
             response["next"] = {**arguments, "offset": end}
-        return self._bounded_read(response)
+        return response if programmatic else self._bounded_read(response)
 
     @staticmethod
     def _bounded_read(response: dict[str, Any]) -> dict[str, Any]:

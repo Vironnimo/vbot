@@ -136,10 +136,13 @@ class Tasks:
         *,
         owner: SessionAddress = OWNER,
         tools: tuple[str, ...] = (SHELL_TOOL_NAME, "terminal", SUBAGENT),
+        programmatic: bool = False,
     ) -> JsonObject:
         """One call as the executor sends it; a call that waits on time fails the test."""
         allowed = [BACKGROUND_TASKS_TOOL_NAME, *tools]
         context = self.context(owner)
+        if programmatic:
+            context = dataclasses.replace(context, programmatic=True, parent_tool_name="code_mode")
         self.contexts.append(context)
         return await asyncio.wait_for(
             dispatch_as_executor(self.registry, context, arguments, allowed), 5
@@ -320,6 +323,15 @@ async def test_list_shows_the_subagents_then_the_commands_of_this_session_and_it
     assert (
         data(await tasks.call({"action": "status", "id": "sub_grandchild"}))["status"] == "working"
     )
+    full = data(await tasks.call({"action": "list"}, programmatic=True))
+    assert [row["id"] for row in full["tasks"]] == [
+        "sub_child",
+        "sub_grandchild",
+        child,
+        ended,
+        running,
+    ]
+    assert "notes" not in full
 
 
 # --- status ------------------------------------------------------------------

@@ -33,9 +33,10 @@ class FetchServiceError(Exception):
         self.cooldown = cooldown
 
 
-def clean_service_text(text: str, *, include_links: bool = True) -> str:
-    """Embedded bytes are not readable page content and can consume huge Context."""
-    text = _DATA_URI.sub("[embedded data omitted]", text)
+def clean_service_text(text: str, *, include_links: bool, programmatic: bool) -> str:
+    """Keep embedded data intact for Python, including values inside JSON strings."""
+    if not programmatic:
+        text = _DATA_URI.sub("[embedded data omitted]", text)
     if not include_links:
         text = _MARKDOWN_LINK.sub(r"\1", text)
     return text

@@ -54,6 +54,8 @@ class ReadPage:
     content: str
     next_offset: int | str | None = None
     search_incomplete: bool = False
+    note: str | None = None
+    invalid_utf8: bool = False
 
     def prefixed(self, text: str) -> ReadPage:
         return replace(self, content=text + self.content)
@@ -64,6 +66,10 @@ class ReadPage:
             data["next_offset"] = self.next_offset
         if self.search_incomplete:
             data["search_complete"] = False
+        if self.note:
+            data["note"] = self.note
+        if self.invalid_utf8:
+            data["invalid_utf8"] = True
         return data
 
 
@@ -173,14 +179,15 @@ class _LogDecoding:
     the most lines.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, track_lines: bool = True) -> None:
         self._decoders: list[CommandOutputDecoder] = []
+        self._track_lines = track_lines
 
     def open(self, resolved: FileTarget) -> _LogBytes:
         return self.decode(resolved.open("rb", buffering=0))
 
     def decode(self, raw: IO[bytes]) -> _LogBytes:
-        decoder = CommandOutputDecoder(ansi_fallback=True)
+        decoder = CommandOutputDecoder(track_lines=self._track_lines, ansi_fallback=True)
         self._decoders.append(decoder)
         return _LogBytes(raw, decoder)
 

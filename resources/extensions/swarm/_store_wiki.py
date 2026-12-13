@@ -78,7 +78,7 @@ _FIELDS = {
 }
 
 
-def _validate(arguments: Json) -> str:
+def _validate(arguments: Json, *, full_read: bool) -> str:
     action = arguments.get("action")
     if not isinstance(action, str) or action not in _FIELDS:
         raise SwarmStoreError("invalid_arguments", field="action")
@@ -97,7 +97,7 @@ def _validate(arguments: Json) -> str:
         if field in {"revision", "expected_revision", "offset", "limit"}:
             minimum = 0 if field == "offset" else 1
             maximum = (
-                20000
+                (_TEXT_CHARS if full_read else 20000)
                 if field == "limit" and action == "read"
                 else 100
                 if field == "limit"
@@ -359,8 +359,11 @@ def wiki(
     actor_id: str | None,
     arguments: Json,
     expected_epoch: int | None,
+    full_read: bool = False,
 ) -> Json:
-    action = _validate(arguments)
+    action = _validate(arguments, full_read=full_read)
+    if full_read and action == "read" and "limit" not in arguments:
+        arguments = {**arguments, "limit": _TEXT_CHARS}
 
     def operation(connection: sqlite3.Connection) -> Json:
         swarm = connection.execute("SELECT state FROM swarms WHERE id=?", (swarm_id,)).fetchone()

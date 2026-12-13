@@ -38,4 +38,6 @@ A paged search of one displayed timeline orders candidates by stored timestamp a
 
 ## Recall context
 
+The optional `full_text_bytes` requests complete neighboring texts within a byte limit. The store checks their size before reading them, as for `conversation_page` (see `sessions/history-api.md`). An optional source Message for Secret masking is separate from those neighbors.
+
 `ChatSessionManager.recall_context` reads a bounded enclosing User question and last searchable Assistant text before the next User Message, excluding the hit. Its optional `message_index` selects the exact current-view sequence together with the public Message id; an inactive anchor returns no context. Without a sequence, a repeated public id is ambiguous and returns no context rather than selecting the latest occurrence. Search passes the canonical sequence and caches context by id and sequence, including inherited and materialized history. Tests: `tests/core/tools/test_session_search_context.py`.

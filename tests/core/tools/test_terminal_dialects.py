@@ -916,6 +916,12 @@ async def test_pattern_waits_through_quiet_output_and_reads_invalid_syntax_as_te
         result = await terminal({**arguments, "pattern": pattern})
         assert result["data"]["matched"] == braces
         assert "note" not in result["data"]
+    wrapped = " " * 2 + "long" * 150 + " done"
+    adapter.emit(wrapped + "\r\n")
+    wait = {**arguments, "pattern": "long done"}
+    assert (await terminal(wait))["data"]["matched"].endswith("...")
+    python = dataclasses.replace(terminal.context, programmatic=True)
+    assert (await terminal(wait, python))["data"]["matched"] == wrapped
 
 
 @pytest.mark.asyncio

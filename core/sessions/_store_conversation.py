@@ -11,7 +11,7 @@ from core.sessions._types import (
     SessionConversationMessage,
     SessionConversationPage,
 )
-from core.sessions.errors import SessionNotFoundError
+from core.sessions.errors import SessionNotFoundError, SessionPageTooLargeError
 
 _TEXT = (
     "(SELECT COALESCE(t.content, t.search_text, '') FROM entry_text AS t "
@@ -51,6 +51,8 @@ def conversation_page(
     after_sequence: int | None,
     max_text_chars: int,
     include_peer_messages: bool,
+    full_text_bytes: int | None,
+    include_latest_user: bool,
 ) -> SessionConversationPage:
     """Read text and continuation facts in one transaction, bounded in SQLite."""
     if not 1 <= limit <= 100 or not 1 <= max_text_chars <= 20_000:
@@ -64,7 +66,7 @@ def conversation_page(
         raise SessionNotFoundError("The Session reference belongs to an earlier generation")
     ranges = _store_lineage.view_ranges(connection, int(state["session_key"]))
     columns = (
-        "e.seq, e.entry_id, e.role, e.created_at, e.cron_approval_scope, "
+        "e.entry_key, e.seq, e.entry_id, e.role, e.created_at, e.cron_approval_scope, "
         f"substr({_TEXT}, 1, {max_text_chars + 1}) AS text, "
         f"{_SENDER_KIND} AS sender_kind, {_SENDER_ID} AS sender_id, e.subagent_reply_target, "
         f"{_SENDER_ROLE} AS sender_role, {_RUN_KIND} AS run_kind, "
@@ -88,13 +90,21 @@ def conversation_page(
     rows = rows[:limit]
     if after_sequence is None:
         rows.reverse()
-    latest_user = _store_lineage.ordered_rows(
-        connection,
-        ranges,
-        columns=columns,
-        where=f"e.role = 'user' AND {_HAS_TEXT} AND COALESCE({_SENDER_KIND}, 'user') <> 'session'",
-        descending=True,
-        limit=1,
+    latest_user = []
+    if include_latest_user:
+        latest_user = _store_lineage.ordered_rows(
+            connection,
+            ranges,
+            columns=columns,
+            where=f"e.role = 'user' AND {_HAS_TEXT} "
+            f"AND COALESCE({_SENDER_KIND}, 'user') <> 'session'",
+            descending=True,
+            limit=1,
+        )
+    full = (
+        {}
+        if full_text_bytes is None
+        else full_text(connection, [*rows, *latest_user], full_text_bytes)
     )
     # Ingress authority needs the actual latest User carrier, not the last
     # non-peer human task. Empty input still carries provenance.
@@ -132,8 +142,10 @@ def conversation_page(
         history_revision=int(state["history_revision"]),
         next_sequence=int(state["next_seq"]),
         cursor_floor_sequence=int(state["cursor_floor_seq"]),
-        messages=tuple(_message(row, max_text_chars) for row in rows),
-        latest_user=_message(latest_user[0], max_text_chars) if latest_user else None,
+        messages=tuple(_message(row, max_text_chars, full.get(row["entry_key"])) for row in rows),
+        latest_user=_message(latest_user[0], max_text_chars, full.get(latest_user[0]["entry_key"]))
+        if latest_user
+        else None,
         latest_input=_message(latest_input[0], max_text_chars) if latest_input else None,
         latest_message_sequence=int(latest_message[0]["seq"]) if latest_message else None,
         latest_response_sequence=int(latest_response[0]["seq"]) if latest_response else None,
@@ -143,15 +155,34 @@ def conversation_page(
     )
 
 
-def _message(row: sqlite3.Row, limit: int) -> SessionConversationMessage:
+def full_text(
+    connection: sqlite3.Connection, rows: list[sqlite3.Row], budget: int
+) -> dict[int, str]:
+    """Read selected User/Assistant text in the same snapshot after sizing it in SQL."""
+    if not rows:
+        return {}
+    keys = [row["entry_key"] for row in rows]
+    where = f"FROM entry_text WHERE entry_key IN ({','.join('?' for _ in keys)})"
+    size = connection.execute(
+        f"SELECT sum(COALESCE(octet_length(content), octet_length(search_text), 0)) {where}",
+        keys,
+    ).fetchone()[0]
+    if size is not None and size > budget:
+        raise SessionPageTooLargeError
+    return dict(
+        connection.execute(f"SELECT entry_key, COALESCE(content, search_text, '') {where}", keys)
+    )
+
+
+def _message(row: sqlite3.Row, limit: int, full: str | None = None) -> SessionConversationMessage:
     text = str(row["text"] or "")
     return SessionConversationMessage(
         sequence=int(row["seq"]),
         message_id=str(row["entry_id"]),
         role=str(row["role"]),
         timestamp=str(row["created_at"]),
-        text=text[:limit],
-        truncated=len(text) > limit,
+        text=full if full is not None else text[:limit],
+        truncated=full is None and len(text) > limit,
         sender_kind=str(row["sender_kind"]) if row["sender_kind"] is not None else None,
         sender_id=str(row["sender_id"]) if row["sender_id"] is not None else None,
         sender_role=row["sender_role"],

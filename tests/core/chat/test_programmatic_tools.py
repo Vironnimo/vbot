@@ -13,9 +13,10 @@ import core.tools.execute_code as execute_code
 from core.chat._model_step import ModelStepBoundary
 from core.chat.wire_shaping import _embed_notes_into_request
 from core.extensions import ExtensionRegistry
-from core.runs import RunCancelledError
+from core.runs import TOOL_CALL_RESULT_EVENT, RunCancelledError
 from core.sessions import SessionAddress
 from core.tools import ToolContext, ToolRegistry, tool_success
+from core.tools import _programmatic_results as bridge
 from core.tools._code_process import CodeExecutionResult
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 from tests.core.chat.tool_dispatch_test_support import ToolDispatchHarness, call
@@ -63,12 +64,15 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
     acknowledgements: list[str] = []
     payload_ids: list[str] = []
     denied = False
+    intermediate = "private intermediate body" * 3000
 
     def probe(context: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
         contexts.append(context)
         payload_ids.append(context.attach_result_payload({"complete": [1, 2, 3]}))
-        context.after_result_persisted(lambda: acknowledgements.append(context.tool_call_id))
-        return tool_success({"intermediate": "private intermediate body", "arguments": arguments})
+        context.after_result_persisted(
+            lambda: acknowledgements.append(context.tool_call_id), requires_output=True
+        )
+        return tool_success({"intermediate": intermediate, "arguments": arguments})
 
     runtime = _runtime(tmp_path, probe)
     hooks: list[str] = []
@@ -81,7 +85,7 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
     async def worker(_code: str, **kwargs: Any) -> CodeExecutionResult:
         nonlocal denied
         result = await kwargs["invoke"]("probe", {"value": 7})
-        assert result["data"]["intermediate"] == "private intermediate body"
+        assert result["data"]["intermediate"] == intermediate
         assert acknowledgements == [contexts[0].tool_call_id]
         assert await runtime.chat_sessions.tool_result_payload_async(
             _ADDRESS, payload_ids[0], owner_name="tool:probe"
@@ -106,6 +110,7 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
     messages = runtime.chat_sessions.get(_ADDRESS).load()
     children = [message for message in messages if message.programmatic]
     assert [message.role for message in children] == ["assistant", "tool", "assistant", "tool"]
+    assert json.loads(str(children[1].content))["data"]["intermediate"] == intermediate
     assert all(message.parent_tool_call_id == "program" for message in children)
     invocations = runtime.chat_sessions.get(_ADDRESS).tool_invocations_since().invocations
     assert len(invocations) == run.tool_call_count == 3
@@ -121,6 +126,45 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
     assert "pcall_" not in wire_text
     assert "selected" in wire_text and '"name": "code_mode"' in wire_text
     assert all(not message.get("programmatic") for message in wire)
+
+
+@pytest.mark.asyncio
+async def test_script_result_over_the_wire_limit_fails_once_in_history_and_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bridge, "MAX_RESPONSE_BYTES", 512)
+    received: list[dict[str, Any]] = []
+    receipts: list[str] = []
+
+    def probe(context: ToolContext, _arguments: dict[str, Any]) -> dict[str, Any]:
+        context.after_result_persisted(lambda: receipts.append("effect"))
+        context.after_result_persisted(lambda: receipts.append("output"), requires_output=True)
+        # The text fits until the wire encoder escapes the quotes.
+        return tool_success({"text": '"' * 300})
+
+    async def worker(_code: str, **kwargs: Any) -> CodeExecutionResult:
+        received.append(await kwargs["invoke"]("probe", {}))
+        return CodeExecutionResult("completed", 0, "caught\n", "", 1, 1, [])
+
+    monkeypatch.setattr(execute_code, "run_python", worker)
+    runtime = _runtime(tmp_path, probe)
+    run = await build_chat_loop(runtime).start_run("coder", "go", session_id="session-one")
+    await run.wait()
+    [result] = received
+    assert result["error"]["code"] == "code_result_too_large"
+    assert receipts == ["effect"]
+    [event] = [
+        event
+        for event in await runtime.timelines.events(run)
+        if event.type == TOOL_CALL_RESULT_EVENT and event.payload.get("programmatic")
+    ]
+    assert event.payload["result"] == result
+    [stored] = [
+        msg
+        for msg in runtime.chat_sessions.get(_ADDRESS).load()
+        if msg.programmatic and msg.role == "tool"
+    ]
+    assert json.loads(str(stored.content)) == result
 
 
 @pytest.mark.asyncio

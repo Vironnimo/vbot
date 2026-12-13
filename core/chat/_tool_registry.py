@@ -32,6 +32,7 @@ from core.tools import (
     tool_failure,
     tool_failure_for_exception,
 )
+from core.tools._programmatic_results import fits_response, result_too_large
 from core.tools._tool_display import small_projection_inputs
 from core.tools.availability import MEMORY_TOOL_NAME
 from core.tools.memory import is_memory_read_action
@@ -158,6 +159,7 @@ class _EmittingToolRegistry(ToolRegistry):
                 context.tool_name,
                 type(error).__name__,
             )
+            context._withhold_output()
             return (
                 tool_failure(
                     "secret_capture_failed",
@@ -175,7 +177,13 @@ class _EmittingToolRegistry(ToolRegistry):
             visible = display
             if labels := display.get("secrets_used"):
                 visible = {**display, "secrets_used": project_secret_use_labels(labels, masker)}
-            return _leaving_call(masker, result), _leaving_call(masker, visible)
+            protected = _leaving_call(masker, result)
+            # Hooks, masking and JSON escaping can all change the final size.
+            # The event, persisted child and Python must report the same outcome.
+            if context.programmatic and not fits_response(protected):
+                context._withhold_output()
+                return result_too_large(), _empty_tool_display_payload()
+            return protected, _leaving_call(masker, visible)
 
         return await project(for_session)
 
@@ -409,9 +417,12 @@ class _EmittingToolRegistry(ToolRegistry):
                 self._extension_registry is not None
                 and self._extension_registry.has_tool_result_handlers
             ):
+                was_successful = result.get("ok") is True
                 result = await self._finish_result_hooks(
                     context, effective_arguments, result, result_contract
                 )
+                if was_successful and result.get("ok") is not True:
+                    context._withhold_output()
             if result.get("ok") is True:
                 context._commit_owned_effects()
             context._commit_worked_paths()
@@ -577,6 +588,7 @@ class _EmittingToolRegistry(ToolRegistry):
         started_perf: float,
     ) -> JsonObject:
         """Finish the lifecycle of a call whose hooks or bookkeeping raised."""
+        context._withhold_output()
         result = tool_failure_for_exception(
             context.tool_name, error, model_name=context.model_tool_name()
         )
@@ -723,6 +735,7 @@ class _EmittingToolRegistry(ToolRegistry):
             )
         except Exception as error:
             # The failure envelope replaces whatever the handler staged.
+            context._withhold_output()
             if self._result_payloads is not None:
                 self._result_payloads.discard_result_payloads(context.tool_call_id)
             return tool_failure_for_exception(

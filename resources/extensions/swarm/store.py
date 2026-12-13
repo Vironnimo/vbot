@@ -534,6 +534,7 @@ class SwarmStore:
         limit: int = 20,
         before: str | None = None,
         offset: int = 0,
+        full_page: bool = False,
     ) -> Page:
         """Read one post, or a page of a discussion's posts ending at its newest post.
 
@@ -563,6 +564,7 @@ class SwarmStore:
             _limit(limit),
             before,
             offset,
+            full_page,
         )
 
     async def post_suggestions(self, swarm_id: str, value: str) -> list[Json]:
@@ -745,10 +747,11 @@ class SwarmStore:
         arguments: Json,
         *,
         expected_epoch: int | None = None,
+        full_read: bool = False,
     ) -> Json:
         from ._store_wiki import wiki
 
-        return await self._run(wiki, swarm_id, actor_id, arguments, expected_epoch)
+        return await self._run(wiki, swarm_id, actor_id, arguments, expected_epoch, full_read)
 
     async def wiki_pages(self, swarm_id: str, containing: str | None = None) -> list[Json]:
         """Return every Wiki page's ID, current title and deletion state.

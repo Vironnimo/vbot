@@ -4,6 +4,7 @@ written for other search Tools, refusals before searching, and the result view."
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -753,7 +754,7 @@ async def test_results_read_as_a_numbered_list_and_show_the_user_linked_entries(
 ) -> None:
     registry = web_search_registry()
     context = make_context(tmp_path)
-    long_text = "word " * 150
+    long_text = "word " * 150 + "final detail"
     with respx.mock() as router:
         router.get(BRAVE_ENDPOINT).respond(
             200,
@@ -772,7 +773,14 @@ async def test_results_read_as_a_numbered_list_and_show_the_user_linked_entries(
             },
         )
         result = await registry.dispatch(context, {"query": "release notes"})
+        full = await registry.dispatch(
+            replace(make_context(tmp_path), programmatic=True),
+            {"query": "release notes", "count": 1},
+        )
 
+    full_content = assert_success_envelope(full)["content"]
+    assert long_text in full_content and "2026-09-01T08:30:00Z" in full_content
+    assert "https://example.com/b" not in full_content
     content = assert_success_envelope(result)["content"]
     notice, first, second = content.split("\n\n")
     assert notice and "\n" not in notice

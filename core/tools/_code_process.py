@@ -18,6 +18,7 @@ from typing import Any, BinaryIO, Literal, cast
 
 import psutil  # type: ignore[import-untyped]
 
+from core.tools._programmatic_results import MAX_RESPONSE_BYTES, encode_message, result_too_large
 from core.tools._tool_results import tool_failure, tool_failure_for_exception, tool_success
 from core.tools._tool_workers import run_tool_worker, run_tool_worker_guarded
 from core.tools.contracts import JsonObject
@@ -33,7 +34,6 @@ from core.utils.workers import cancel_and_wait, finish_despite_cancel
 
 MAX_TOOL_CALLS = 1000
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
-MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_OUTPUT_BYTES = 64 * 1024
 MAX_STDERR_BYTES = 16 * 1024
 MAX_LOG_BYTES = 8 * 1024 * 1024
@@ -117,17 +117,12 @@ class _Bridge:
                     self.finished.set_result(code)
             else:
                 result = await self._call(request)
-                encoded = await run_tool_worker(_encode, result)
-            if len(encoded) > MAX_RESPONSE_BYTES:
-                name = str(request.get("name", "Tool"))
-                result = tool_failure(
-                    "code_result_too_large",
-                    "The Tool ran, but its result exceeds the Python bridge's 32 MiB limit. "
-                    "Request a smaller page or range. Check the current state before "
-                    "repeating a call that changes anything.",
-                )
-                self._record_failure(name, result)
-                encoded = _encode(result)
+                encoded = await run_tool_worker(encode_message, result)
+                if len(encoded) > MAX_RESPONSE_BYTES:
+                    result = result_too_large()
+                    encoded = encode_message(result)
+                if result.get("ok") is not True:
+                    self._record_failure(str(request.get("name", "Tool")), result)
             writer.write(encoded)
             await writer.drain()
         except OSError, ValueError, TimeoutError:
@@ -150,15 +145,13 @@ class _Bridge:
         if self.closed or self.finished.done():
             return tool_failure("code_execution_ended", "The Python execution has ended.")
         if self.calls >= MAX_TOOL_CALLS:
-            result = tool_failure(
+            return tool_failure(
                 "code_tool_limit",
                 f"The Python execution reached its {MAX_TOOL_CALLS} Tool-call limit.",
             )
-            self._record_failure(name, result)
-            return result
         self.calls += 1
         try:
-            result = await self.invoke(name, arguments, positional)
+            return await self.invoke(name, arguments, positional)
         except asyncio.CancelledError:
             self._record_failure(
                 name,
@@ -168,10 +161,7 @@ class _Bridge:
             )
             raise
         except Exception as error:
-            result = tool_failure_for_exception(name, error)
-        if result.get("ok") is not True:
-            self._record_failure(name, result)
-        return result
+            return tool_failure_for_exception(name, error)
 
     def _record_failure(self, name: str, result: JsonObject) -> None:
         self.failure_count += 1
@@ -203,16 +193,7 @@ class _Bridge:
             self.writers.clear()
 
 
-def _encode(value: JsonObject) -> bytes:
-    return (
-        json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(
-            "utf-8"
-        )
-        + b"\n"
-    )
-
-
-_CONTROL_REPLY = _encode(tool_success({}))
+_CONTROL_REPLY = encode_message(tool_success({}))
 
 
 def new_program_path(temporary_dir: Path | None = None) -> Path:
@@ -469,7 +450,7 @@ async def run_python(
                 asyncio.create_task(capture(process.stderr, stderr)),
             ]
             bootstrap = {"path": str(program_path)}
-            process.stdin.write(_encode(bootstrap))
+            process.stdin.write(encode_message(bootstrap))
             await process.stdin.drain()
             process.stdin.close()
             exit_task = asyncio.create_task(wait_for_exit(process))

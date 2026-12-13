@@ -176,6 +176,8 @@ from the WebUI default Policy because the catalog carries no global Policy
 
 ## Invariants that affect changes
 
+For `code_mode`, Board reads retain the requested post count without the Model's character budget. Read, join and inbox responses include the full posts, even when delivery would show an opening or a reference to a seen post. The configured delivery batch and receipt rules still apply. Wiki reads can return the whole selected revision, all matching lines and the complete revision diff. An explicit offset or limit still selects a range. Presentation limits below describe direct Model calls.
+
 The human UI calls reusable profiles "Swarms" and their executions "Runs";
 management operations and persistence retain their profile/swarm identifiers.
 Profiles are versioned, revision-checked starting configurations. A started Swarm

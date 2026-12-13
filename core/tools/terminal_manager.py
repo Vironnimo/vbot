@@ -983,12 +983,15 @@ class TerminalManager:
         lines: int = TERMINAL_STATUS_DEFAULT_LINES,
         start_line: int | None = None,
         incremental: bool = False,
+        update_limit: int | None = None,
     ) -> dict[str, Any]:
         """Return the screen and one history page.
 
         ``start_line`` is an absolute history line; omit it for the lines
         directly above the screen. The ``observation`` entry identifies the
-        shown screen for ``acknowledge_screen``.
+        shown screen for ``acknowledge_screen``. An incremental read returns
+        retained, protected output since the attachment's previous receipt,
+        optionally restricted to its newest ``update_limit`` characters.
         """
         if not 1 <= lines <= TERMINAL_STATUS_MAX_LINES:
             raise ValueError(f"lines must be between 1 and {TERMINAL_STATUS_MAX_LINES}")
@@ -996,7 +999,11 @@ class TerminalManager:
             raise ValueError("start_line must be a non-negative integer")
         session = self._attached(terminal_id, owner)
         return await session.snapshot(
-            lines=lines, start_line=start_line, incremental=incremental, owner=owner
+            lines=lines,
+            start_line=start_line,
+            incremental=incremental,
+            update_limit=update_limit,
+            owner=owner,
         )
 
     async def read(
@@ -1011,8 +1018,10 @@ class TerminalManager:
         Reading attaches nothing and acknowledges nothing: no Agent's
         deliveries change.
         """
-        if not (lines == 0 and start_line is None) and not 1 <= lines <= TERMINAL_STATUS_MAX_LINES:
-            raise ValueError(f"lines must be between 1 and {TERMINAL_STATUS_MAX_LINES}")
+        # The emulator clips the requested range to its retained rows before
+        # collecting them. Only the Model view has a smaller page limit.
+        if lines < 0 or (lines == 0 and start_line is not None):
+            raise ValueError("An addressed history page needs at least one line")
         if start_line is not None and start_line < 0:
             raise ValueError("start_line must be a non-negative integer")
         return await self._get(terminal_id).snapshot(lines=lines, start_line=start_line)
