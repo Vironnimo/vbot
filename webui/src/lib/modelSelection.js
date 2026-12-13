@@ -273,13 +273,44 @@ export function buildModelSelectOptions({
   };
   const catalogOptions = models.flatMap((model) => {
     if (modelOnly) {
+      const option = {
+        value: model.id,
+        label: model.id,
+        labelLead: modelIdLead(model.id),
+        isUnavailable: false,
+        ...modelOptionFields(model),
+      };
+      // The Session picker offers automatic routing, but a saved route can
+      // still pin a usable Connection or Account. Keep that exact selection
+      // alongside the ordinary option that lets the user release the pin.
+      if (model.id !== selectedModel.model || !selectedModel.connectionLocalId)
+        return [option];
+      const { localId, accountId } = splitConnectionSuffix(
+        selectedModel.connectionLocalId,
+      );
+      const connection = connectionsAllowedForModel(
+        model,
+        connectionsByProvider[model.provider_id] ?? [],
+      ).find(
+        (entry) => connectionLocalIdFromConnectionId(entry.id) === localId,
+      );
+      if (
+        !connection ||
+        (accountId &&
+          !usableConnectionAccounts(connection, model).some(
+            (account) => account.id === accountId,
+          ))
+      )
+        return [option];
       return [
         {
-          value: model.id,
-          label: model.id,
-          labelLead: modelIdLead(model.id),
-          isUnavailable: false,
-          ...modelOptionFields(model),
+          ...option,
+          value: selectedValue,
+          label: `${model.id} (${connectionDisplayLabel(selectedConnectionId, connections)})`,
+        },
+        {
+          ...option,
+          label: `${model.id} (${t('chat.sessionSettings.automaticConnection')})`,
         },
       ];
     }

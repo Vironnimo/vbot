@@ -379,6 +379,19 @@ describe('buildModelSelectOptions', () => {
       expect(selectModelValue(selected, buildModelSelectOptions(catalog))).toBe(
         value,
       );
+
+      const sessionOptions = buildModelSelectOptions({
+        ...catalog,
+        selectedModelValue: selected,
+        modelOnly: true,
+      });
+      expect(selectModelValue(selected, sessionOptions)).toBe(selected);
+      expect(
+        sessionOptions.find((option) => option.value === selected),
+      ).toMatchObject({ isUnavailable: Boolean(unavailable) });
+      expect(sessionOptions.map((option) => option.value)).toContain(
+        parseModelSelectionValue(selected).model,
+      );
     },
   );
 

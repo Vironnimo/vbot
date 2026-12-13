@@ -25,6 +25,7 @@
   import {
     THINKING_EFFORT_OPTIONS,
     effortOptionsForReasoning,
+    inheritedEffortForReasoning,
     reasoningForModelValue,
   } from '$lib/agentForm.js';
   import { activeLocaleTag, t } from '$lib/i18n.js';
@@ -289,8 +290,8 @@
           ]
         : [];
     }
-    // Canonical `provider/model` values: the Session leaves Connection
-    // routing to the Runtime. `model.list` lists only usable Models.
+    // Keep an existing pin visible. New choices leave Connection routing
+    // to the Runtime.
     const [, ...catalogOptions] = buildModelSelectOptions({
       models,
       connections,
@@ -326,7 +327,11 @@
       // Without a catalog name, an option already labelled with the id shows
       // it as is, its provider path muted.
       if (!name && option.labelLead) return option;
-      return { ...option, triggerLabel: name || model };
+      return {
+        ...option,
+        triggerLabel: name || model,
+        disabled: option.isUnavailable,
+      };
     }),
   );
   let modelTooltip = $derived.by(() => {
@@ -467,24 +472,26 @@
       (Boolean(view.catalog) || view.catalogFailed) &&
       reasoning?.supported !== false,
   );
+  // Show the closest offered level without overwriting the saved preference.
+  let selectedEffort = $derived(
+    inheritedEffortForReasoning(
+      view.thinkingEffort || view.defaultThinkingEffort,
+      reasoning,
+    ),
+  );
   let effortOptions = $derived.by(() => {
     const levels = effortOptionsForReasoning(reasoning);
     // The Agent's own effort is marked like its default Project.
     const agentDefault = t('chat.sessionSettings.agentDefault');
-    const defaultEffort = view.defaultThinkingEffort ?? '';
-    const options = levels.map((level) => ({
+    const defaultEffort = inheritedEffortForReasoning(
+      view.defaultThinkingEffort,
+      reasoning,
+    );
+    return levels.map((level) => ({
       value: level,
       label: effortLabel(level),
       secondaryLabel: level === defaultEffort ? agentDefault : '',
     }));
-    if (view.thinkingEffort && !levels.includes(view.thinkingEffort)) {
-      options.push({
-        value: view.thinkingEffort,
-        label: effortLabel(view.thinkingEffort),
-        disabled: true,
-      });
-    }
-    return options;
   });
   let effortTooltip = $derived({
     title: t('chat.sessionSettings.thinkingEffort'),
@@ -763,7 +770,7 @@
         <path d="M6 13h4" />
       </svg>
       <Dropdown
-        value={view.thinkingEffort || view.defaultThinkingEffort || ''}
+        value={selectedEffort}
         options={effortOptions}
         ariaLabel={t('chat.sessionSettings.thinkingEffort')}
         triggerClass="session-settings__picker"

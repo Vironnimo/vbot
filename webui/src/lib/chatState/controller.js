@@ -1014,8 +1014,8 @@ export function commandOutcome(
       return { kind: 'draft', agentAddress, reply: response.reply };
     }
   }
-  // `/model <value|reset>` wrote the Agent's Model (`data.model`) and cleared
-  // the Session's own Model; bare `/model` only reports it.
+  // `/model <value|reset>` captures the Agent's new Model on an existing
+  // Session. Bare `/model` only reports it.
   const modelChange =
     response.data?.command === 'model' &&
     typeof response.data.model === 'string'

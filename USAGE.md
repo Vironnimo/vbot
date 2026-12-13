@@ -860,6 +860,14 @@ One Session admits one active Run. New messages sent while it is busy enter its 
 
 The composer accepts plain text, uploaded attachments, `@` file mentions, Built-in Commands, and Skill triggers. Image, audio, video, and text/file inputs are normalized into content blocks; Provider adapters receive only formats they support. Audio transcription is cached on the attachment after its first successful transcription.
 
+To switch Models mid-conversation, choose a Model below the message box or send `/model provider/model`. The next Run uses that Model with the existing history. An active Run keeps its Model, including for a Steer. A message still waiting in the Queue picks up the change when its own Run starts.
+
+Your preferred thinking effort stays saved. The picker shows a level the current Model supports and disappears for Models without Reasoning. Switching back restores your preferred level unless you chose a new one.
+
+Readable Reasoning stays with the original reply in the conversation. The new Model gets the answers and Tool results. It can also receive quoted excerpts of completed Reasoning that explains a Tool call or was the only readable output. Encrypted Reasoning and signatures stay with the original Model, Connection and Account. Returning to that combination allows reuse where the Provider supports it.
+
+The WebUI picker and `/model` also set the default for new Sessions with this Agent. Other existing Sessions keep their Models. To change only the current Session, use F4 in the TUI or `vbot chat --agent AGENT --session SESSION_ID --model PROVIDER/MODEL "Continue"`.
+
 Built-in Commands are owned by Chat and work in the WebUI; Channels support the same set except `/agent`:
 
 | Command | Behavior |
@@ -869,7 +877,7 @@ Built-in Commands are owned by Chat and work in the WebUI; Channels support the 
 | `/stop` | Cancel the active Run for this Session |
 | `/new` | Create and move to a new Session after the current Run finishes |
 | `/rename [title]` | Set the Session title; no title clears it |
-| `/model` | Show the effective Model; `/model <value>` sets it and `/model reset` clears the override |
+| `/model` | Show the selected Model and its source. `/model reset` clears the Agent's Model override and applies the resulting default to this Session. |
 | `/agent` | Show available personal and Project Team Agents |
 | `/agent <address> [task]` | Move the whole Session to another Agent and optionally start a takeover task; unavailable through Channels |
 | `/handoff [agent:<address>] [instruction]` | Create a fresh target Session with an Agent-generated handoff and start the receiving Agent |

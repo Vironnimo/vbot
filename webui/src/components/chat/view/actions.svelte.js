@@ -247,7 +247,7 @@ export function createChatViewActions(context) {
     if (outcome.modelChanged) {
       context.sessionSettings.modelCommandApplied({
         agentAddress: draft.agentAddress,
-        draftKey: sessionState ? '' : draft.key,
+        draft: sessionState ? null : draft,
         sessionKey: sessionState?.key ?? '',
       });
     }
@@ -380,6 +380,11 @@ export function createChatViewActions(context) {
     }
     compactionSubmissions = [...compactionSubmissions, key];
     try {
+      if (
+        context.sessionSettings.hasPending(key) &&
+        !(await context.sessionSettings.flush(key))
+      )
+        return;
       await sendActionCommand(agent, sessionState, '/compact');
     } finally {
       compactionSubmissions = compactionSubmissions.filter(
@@ -394,7 +399,13 @@ export function createChatViewActions(context) {
 
   const handleEditMessage = async (messageId, content) => {
     const sessionState = context.target.activeSessionState;
-    const presentation = captureDisplayedSession(sessionState?.key ?? '');
+    if (!sessionState) return false;
+    const presentation = captureDisplayedSession(sessionState.key);
+    if (
+      context.sessionSettings.hasPending(sessionState.key) &&
+      !(await context.sessionSettings.flush(sessionState.key))
+    )
+      return false;
     const outcome = await context.chatController.editMessage(
       sessionState,
       messageId,
