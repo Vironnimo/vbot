@@ -1192,6 +1192,7 @@ class SessionStore:
         *,
         message_index: int | None = None,
         include_source: bool = False,
+        full_text_bytes: int | None = None,
     ) -> builtins.list[JsonObject]:
         """Return bounded conversation text beside a search anchor."""
         return self._read(
@@ -1201,6 +1202,7 @@ class SessionStore:
                 message_id,
                 message_index=message_index,
                 include_source=include_source,
+                full_text_bytes=full_text_bytes,
             )
         )
 
@@ -1400,6 +1402,8 @@ class SessionStore:
         after_sequence: int | None = None,
         max_text_chars: int = 2000,
         include_peer_messages: bool = True,
+        full_text_bytes: int | None = None,
+        include_latest_user: bool = True,
     ) -> SessionConversationPage:
         """Return bounded current User/Assistant text with generation checks."""
         return self._read(
@@ -1412,6 +1416,8 @@ class SessionStore:
                 after_sequence=after_sequence,
                 max_text_chars=max_text_chars,
                 include_peer_messages=include_peer_messages,
+                full_text_bytes=full_text_bytes,
+                include_latest_user=include_latest_user,
             )
         )
 

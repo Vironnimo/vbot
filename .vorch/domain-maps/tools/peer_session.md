@@ -79,8 +79,11 @@ still resolves `message_session` and `peer_sessions` to `peer_session`.
 canonical Session list (all Projects, or one Project's grouping with the filter)
 with a bounded scan. Its progress omits incoming peer messages and labels the
 source role so a human task is not mistaken for Assistant progress. `read` carries
-the latest human task independently of its page, preserves peer-message attribution
-and bounds message text to 2,000 characters. These reads use Sessions'
+the latest human task independently of its page and preserves peer-message attribution.
+The Model sees up to 300 characters of progress and 2,000 per task or message.
+Python in `code_mode` receives the complete progress, task and message texts on the
+selected page, including replies from `wait`. The same page counts, filters and
+cursors apply. Oversized pages fail at the Python response limit. These reads use Sessions'
 generation-checked conversation projection (`sessions/history-api.md`) without
 taking another Session's write lease: reciprocal Tools must still finish while Chat
 holds each caller's own write lease.

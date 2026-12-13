@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import inspect
+import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
@@ -31,7 +32,9 @@ from core.sessions import (
     SessionAddress,
     recall_visibilities,
 )
+from core.sessions.errors import SessionPageTooLargeError
 from core.tools._named_zones import local_readings
+from core.tools._programmatic_results import result_too_large
 from core.tools._session_recall_results import (
     SESSION_SEARCH_RESULT_MAX_BYTES as SESSION_SEARCH_RESULT_MAX_BYTES,
 )
@@ -267,17 +270,21 @@ async def session_search_handler(
             )
             context.presentation_details.extend(_search_display_results(data))
             emitted = _search_result_text(data)
-        _LOGGER.debug(
-            "Searched Sessions (backend=%s count=%s has_more=%s formatted_bytes=%s duration_ms=%s)",
-            resolved_name,
-            len(data.get("items", [])) if isinstance(data.get("items"), list) else 0,
-            data.get("has_more", False),
-            _serialized_result_bytes(emitted),
-            round((time.perf_counter() - started) * 1000),
-        )
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            _LOGGER.debug(
+                "Searched Sessions (backend=%s count=%s has_more=%s "
+                "formatted_bytes=%s duration_ms=%s)",
+                resolved_name,
+                len(data["items"]),
+                data["has_more"],
+                await run_tool_worker(_serialized_result_bytes, emitted),
+                round((time.perf_counter() - started) * 1000),
+            )
         if call_note and not _arguments_prepared:
             emitted["note"] = call_note
         return tool_success(emitted)
+    except SessionPageTooLargeError:
+        return result_too_large()
     except ToolContractError as error:
         return tool_failure("invalid_arguments", str(error))
     except RecallSearchError as error:
@@ -502,6 +509,7 @@ async def _search_sessions(
         excluded_session_ids=excluded_session_ids,
         allowed_session_ids=frozenset({session_id}) if session_id is not None else tree,
         masker=secret_masker_for(context) if secret_masker_for else EMPTY_MASKER,
+        programmatic=context.programmatic,
     )
     if session_id is not None and not hits:
         # A Session can disappear or change visibility while the backend ranks its Messages.

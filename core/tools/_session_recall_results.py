@@ -19,6 +19,8 @@ from core.sessions import (
     SessionAddress,
     recall_visibilities,
 )
+from core.sessions.errors import SessionPageTooLargeError
+from core.tools._programmatic_results import MAX_RESPONSE_BYTES
 from core.tools._session_search_arguments import SESSION_SEARCH_DEFAULT_LIMIT
 from core.tools.tools import (
     JsonObject,
@@ -138,7 +140,7 @@ async def _render_search_page(
             "fails again, report the failure.",
         )
 
-    def make_page(count: int, excerpt_chars: int) -> tuple[JsonObject, bool]:
+    def make_page(count: int, excerpt_chars: int | None) -> tuple[JsonObject, bool]:
         selected = hits[:count]
         items = [
             _hit_item(
@@ -173,16 +175,28 @@ async def _render_search_page(
         )
         return data, not items or incomplete or mixed
 
+    count = min(len(hits), limit)
+    if programmatic:
+        # A Passage can be part of a Message. Return the entire selected unit
+        # while keeping its source boundaries and the backend's ranking.
+        candidate, needs_read_path = await run_tool_worker(make_page, count, None)
+        if (
+            needs_read_path
+            and lookup_docs_skill is not None
+            and (skill := await lookup_docs_skill())
+        ):
+            request = replace(request, docs_skill=skill)
+            candidate, _ = await run_tool_worker(make_page, count, None)
+        return candidate
+
     def size(candidate: JsonObject) -> int:
-        emitted = candidate if programmatic else _search_result_text(candidate)
-        return _serialized_result_bytes(emitted)
+        return _serialized_result_bytes(_search_result_text(candidate))
 
     budget = SESSION_SEARCH_RESULT_MAX_BYTES
     if call_note:
-        # Both projections have a nonempty data object. Measure the exact extra
+        # The projection has a nonempty data object. Measure the exact extra
         # JSON field, including its separator and any escaping, once.
         budget -= len((',"note":' + json.dumps(call_note, ensure_ascii=False)).encode("utf-8"))
-    count = min(len(hits), limit)
     maximum = min(
         max((len(hit.text) for hit in hits[:count]), default=0), SESSION_SEARCH_EXCERPT_MAX_CHARS
     )
@@ -211,7 +225,7 @@ async def _render_search_page(
                 full_size = size(full)
                 if full_size <= budget:
                     return full
-            if _minimum_page_bytes(full, programmatic) > budget:
+            if _minimum_page_bytes(full) > budget:
                 continue
             unmasked = all(
                 session_contexts[hit.session_id].excerpts[hit] is None for hit in selected
@@ -243,11 +257,8 @@ async def _render_search_page(
     return await run_tool_worker(fit_oversized_page)
 
 
-def _minimum_page_bytes(data: JsonObject, programmatic: bool) -> int:
+def _minimum_page_bytes(data: JsonObject) -> int:
     """Skip a hit count when its fixed fields and required context alone exceed the cap."""
-    if programmatic:
-        items = [{**item, "excerpt": {}} for item in data["items"]]
-        return _serialized_result_bytes({**data, "items": items, "guidance": ""})
     fixed = {
         key: data[key]
         for key in ("agent_id", "project_id", "period", "degradation_reason")
@@ -427,14 +438,18 @@ def _hit_item(
     hit: RecallSearchHit,
     rank: int,
     *,
-    excerpt_chars: int,
+    excerpt_chars: int | None,
     target: JsonObject,
     context: list[JsonObject],
     project: Callable[[int, int], str] | None,
 ) -> JsonObject:
-    start, end = _excerpt_bounds(hit, excerpt_chars)
+    start, end = (
+        (0, len(hit.text)) if excerpt_chars is None else _excerpt_bounds(hit, excerpt_chars)
+    )
     if project is None:
         shown = hit.text[start:end]
+    elif excerpt_chars is None:
+        shown = project(start, end)
     else:
         shown, end = _bounded_window(project, start, end, excerpt_chars)
     single_message = hit.end_message_id in (None, hit.message_id)
@@ -497,6 +512,7 @@ def _search_context_for_hits(
     excluded_session_ids: tuple[str, ...],
     allowed_session_ids: frozenset[str] | None = None,
     masker: SecretMasker = EMPTY_MASKER,
+    programmatic: bool = False,
 ) -> tuple[list[RecallSearchHit], list[JsonObject], dict[str, _SearchSessionContext]]:
     """Describe the Sessions of *hits* and keep the hits this search may return.
 
@@ -527,13 +543,17 @@ def _search_context_for_hits(
         title = source.metadata.get("title") or source.metadata.get("auto_title")
         descriptor: JsonObject = {"agent_id": agent_id, "session_id": session_id}
         if isinstance(title, str) and title.strip():
-            title = compact_text(masker.mask(title))
-            descriptor["title"], _ = _bounded_window(
-                masker.slice_projector(title),
-                0,
-                min(len(title), SESSION_DESCRIPTOR_TITLE_MAX_CHARS),
-                SESSION_DESCRIPTOR_TITLE_MAX_CHARS,
-            )
+            title = masker.mask(title)
+            if programmatic:
+                descriptor["title"] = title
+            else:
+                title = compact_text(title)
+                descriptor["title"], _ = _bounded_window(
+                    masker.slice_projector(title),
+                    0,
+                    min(len(title), SESSION_DESCRIPTOR_TITLE_MAX_CHARS),
+                    SESSION_DESCRIPTOR_TITLE_MAX_CHARS,
+                )
         loaded[session_id] = _SearchSessionContext(
             descriptor=descriptor,
             conversations={},
@@ -545,10 +565,13 @@ def _search_context_for_hits(
     sources_by_anchor: dict[
         tuple[str, str, int | None], tuple[str, Callable[[int, int], str] | None]
     ] = {}
+    remaining = MAX_RESPONSE_BYTES
     for hit in hits:
         context = loaded.get(hit.session_id)
         if context is None:
             continue
+        if programmatic and len(hit.text) > remaining:
+            raise SessionPageTooLargeError
         target: JsonObject = {"agent_id": agent_id}
         if include_subagents and context.is_subagent:
             target["include_subagents"] = True
@@ -559,6 +582,7 @@ def _search_context_for_hits(
                 hit.message_id,
                 message_index=hit.message_index,
                 include_source=bool(masker),
+                full_text_bytes=remaining if programmatic else None,
             )
             context.conversations[anchor] = []
             for item in neighbors:
@@ -569,7 +593,9 @@ def _search_context_for_hits(
                         masker.protected_slice_projector(text),
                     )
                     continue
-                if masker:
+                if programmatic:
+                    item = {**item, "text": masker.mask(text)}
+                elif masker:
                     shown, end = _bounded_window(
                         masker.slice_projector(text), 0, min(len(text), 800), 800
                     )
@@ -594,6 +620,15 @@ def _search_context_for_hits(
             continue
         else:
             context.excerpts[hit] = masker.protected_slice_projector(hit.text)
+        if programmatic:
+            # Stop accumulating neighboring messages before serialization.
+            # The bridge checks the final masked, JSON-encoded envelope.
+            remaining -= len(hit.text.encode("utf-8"))
+            remaining -= sum(
+                len(part["text"].encode("utf-8")) for part in context.conversations[anchor]
+            )
+            if remaining < 0:
+                raise SessionPageTooLargeError
         kept.append(hit)
         targets.append(target)
     return kept, targets, loaded

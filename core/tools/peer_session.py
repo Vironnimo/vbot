@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 from core.chat.errors import ChatError
 from core.chat.session_peers import SessionPeerError, SessionPeers
 from core.runs import RunError
+from core.sessions.errors import SessionPageTooLargeError
+from core.tools._programmatic_results import MAX_RESPONSE_BYTES, result_too_large
 from core.tools.arguments import optional_int, optional_string, required_string
 from core.tools.call_syntax import SpellingAliases, is_placeholder, normalize_call_arguments
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
@@ -155,6 +157,7 @@ def _normalize(arguments: Any) -> Any:
 def register_peer_session_tool(registry: ToolRegistry, peers: SessionPeers, chat: ChatLoop) -> None:
     async def handle(context: ToolContext, arguments: JsonObject) -> JsonObject:
         action = required_string(arguments.get("action"), field_name="action")
+        full_text_bytes = MAX_RESPONSE_BYTES if context.programmatic else None
         try:
             if action == "list":
                 limit, note = _limit(arguments, 15)
@@ -162,6 +165,7 @@ def register_peer_session_tool(registry: ToolRegistry, peers: SessionPeers, chat
                     context,
                     cursor=optional_string(arguments.get("cursor"), field_name="cursor"),
                     limit=limit,
+                    full_text_bytes=full_text_bytes,
                     project=optional_string(arguments.get("project"), field_name="project") or None,
                 )
                 _append_note(data, note)
@@ -186,6 +190,7 @@ def register_peer_session_tool(registry: ToolRegistry, peers: SessionPeers, chat
                         target,
                         cursor=optional_string(arguments.get("cursor"), field_name="cursor"),
                         limit=limit,
+                        full_text_bytes=full_text_bytes,
                     )
                     _append_note(data, note)
                     if data.get("task", {}).get("truncated") or any(
@@ -203,6 +208,7 @@ def register_peer_session_tool(registry: ToolRegistry, peers: SessionPeers, chat
                         target,
                         cursor=optional_string(arguments.get("cursor"), field_name="cursor"),
                         timeout=timeout,
+                        full_text_bytes=full_text_bytes,
                     )
                     _append_note(data, note)
                 else:
@@ -210,6 +216,8 @@ def register_peer_session_tool(registry: ToolRegistry, peers: SessionPeers, chat
                         f'Unknown action "{action}". Use list, read, send or wait.'
                     )
             return tool_success(data)
+        except SessionPageTooLargeError:
+            return result_too_large()
         except SessionPeerError as error:
             return tool_failure(error.code, str(error))
 

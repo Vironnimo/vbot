@@ -249,6 +249,34 @@ async def test_peer_read_paginates_and_keeps_the_human_task(peer_harness: PeerHa
     assert "note" not in older["data"]
 
 
+async def test_peer_program_keeps_complete_messages_on_the_requested_page(
+    peer_harness: PeerHarness, monkeypatch: pytest.MonkeyPatch
+):
+    h = peer_harness
+    peer = h.create("reviewer", "review")
+    task = "Human task " * 300
+    answer = "答" * 25_000 + " end"
+    peer.append(ChatMessage.user(task))
+    context = h.context(programmatic=True)
+    [row] = (await h.call({"action": "list"}, context=context))["data"]["items"]
+    assert row["progress"] == task
+    peer.append(ChatMessage.assistant(model="test", content=answer, reasoning="PRIVATE"))
+
+    read = {"action": "read", "id": row["id"], "limit": 1}
+    page = (await h.call(read, context=context))["data"]
+    assert page["task"]["text"] == task and "next_cursor" in page
+    [message] = page["messages"]
+    assert message["text"] == answer and "truncated" not in message
+    assert "PRIVATE" not in json.dumps(page)
+    wait = {"action": "wait", "id": row["id"], "cursor": row["cursor"], "timeout": 0}
+    changed = (await h.call(wait, context=context))["data"]
+    assert changed["messages"] == [message]
+
+    # Even though the text fits by character count, it exceeds the UTF-8 byte limit.
+    monkeypatch.setattr("core.tools.peer_session.MAX_RESPONSE_BYTES", len(answer.encode()) - 1)
+    assert (await h.call(read, context=context))["error"]["code"] == "code_result_too_large"
+
+
 async def test_peer_wait_ignores_old_results_and_own_sent_input_without_skipping_pages(
     peer_harness: PeerHarness,
 ):

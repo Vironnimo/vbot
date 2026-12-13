@@ -39,7 +39,13 @@ class Peers:
         self.wait_timeouts: list[int] = []
 
     async def list(
-        self, context: ToolContext, *, cursor: str | None, limit: int, project: str | None
+        self,
+        context: ToolContext,
+        *,
+        cursor: str | None,
+        limit: int,
+        project: str | None,
+        full_text_bytes: int | None,
     ) -> dict[str, Any]:
         self.list_limits.append(limit)
         return {"items": []}
@@ -52,13 +58,25 @@ class Peers:
         return self.target
 
     async def read(
-        self, context: ToolContext, id: str, *, cursor: str | None = None, limit: int = 8
+        self,
+        context: ToolContext,
+        id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 8,
+        full_text_bytes: int | None = None,
     ) -> dict[str, Any]:
         assert id == self.target.id
         return {"id": id, "cursor": "before-send", "messages": []}
 
     async def wait(
-        self, context: ToolContext, id: str, *, cursor: str | None, timeout: int
+        self,
+        context: ToolContext,
+        id: str,
+        *,
+        cursor: str | None,
+        timeout: int,
+        full_text_bytes: int | None,
     ) -> dict[str, Any]:
         assert id == self.target.id
         self.wait_timeouts.append(timeout)
