@@ -115,7 +115,7 @@ describe('RecentSessions', () => {
   });
 
   it('shows ten Sessions, pages through more and back, and reloads with the Session list', async () => {
-    const listed = Array.from({ length: 15 }, (_, index) => ({
+    const listed = Array.from({ length: 105 }, (_, index) => ({
       id: `s-${index}`,
       agent_address: 'alpha',
       title: `Topic ${index}`,
@@ -123,9 +123,22 @@ describe('RecentSessions', () => {
         Date.UTC(2026, 11, 1, 0, 30 - index),
       ).toISOString(),
     }));
-    api.listSessions.mockImplementation(async (_addresses, { limit }) => ({
-      sessions: listed.slice(0, limit),
-    }));
+    api.listSessions.mockImplementation(
+      async (_addresses, { limit, cursor }) => {
+        if (limit > 100) throw new Error('session.list limit exceeded');
+        const start = cursor
+          ? listed.findIndex((row) => row.id === cursor.session_id) + 1
+          : 0;
+        const sessions = listed.slice(start, start + limit);
+        return {
+          sessions,
+          next_cursor:
+            start + limit < listed.length
+              ? { session_id: sessions.at(-1).id }
+              : null,
+        };
+      },
+    );
     const props = await mountRecents();
     const named = (label) =>
       [...document.querySelectorAll('button')].find(
@@ -140,13 +153,28 @@ describe('RecentSessions', () => {
     await settle();
     expect(rows()).toHaveLength(10);
     expect(document.querySelector('[role="alert"]')).not.toBeNull();
-    const requestedLimit = api.listSessions.mock.lastCall[1].limit;
+    const requestedPage = api.listSessions.mock.lastCall[1];
+    expect(requestedPage.cursor).toEqual({ session_id: 's-9' });
     named(t('common.retry')).click();
     await settle();
-    expect(api.listSessions.mock.lastCall[1].limit).toBe(requestedLimit);
+    expect(api.listSessions.mock.lastCall[1]).toEqual(requestedPage);
     expect(document.querySelector('[role="alert"]')).toBeNull();
-    expect(rows()).toHaveLength(15);
+    for (let count = 20; count <= 100; count += 10) {
+      expect(rows()).toHaveLength(count);
+      named(t('navigation.recentSessionsMore')).click();
+      await settle();
+    }
+    expect(rows().map((row) => row.textContent.trim())).toEqual(
+      listed.map((row) => row.title),
+    );
     expect(named(t('navigation.recentSessionsMore'))).toBeUndefined();
+
+    // Reloading the expanded list also needs more than one RPC page.
+    listed[0].title = 'Changed';
+    props.source = { ...props.source, reloadToken: 1 };
+    await settle();
+    expect(rows()[0].textContent.trim()).toBe('Changed');
+    expect(rows()).toHaveLength(105);
 
     named(t('navigation.recentSessionsLess')).click();
     flushSync();
@@ -159,7 +187,7 @@ describe('RecentSessions', () => {
     expect(props.onNewSession).toHaveBeenCalledOnce();
 
     const reads = api.listSessions.mock.calls.length;
-    props.source = { ...props.source, reloadToken: 1 };
+    props.source = { ...props.source, reloadToken: 2 };
     await settle();
     expect(api.listSessions).toHaveBeenCalledTimes(reads + 1);
 
