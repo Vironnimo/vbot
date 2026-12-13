@@ -354,6 +354,7 @@ _INPUT_REDIRECTION_ERROR = "ParserError: The '<' operator is reserved for future
     ("command", "output", "exit_code", "expected", "notice_level"),
     [
         ("make", _MISSING_MAKE, 127, "`make`", "info"),
+        ("cd src; rg -rn 'needle' . | Select-Object -First 1", "f.py:def n()", 0, "rg -n", "info"),
         ("python -c \"print('$field')\"", "\n", 0, "`$field`", "info"),
         (
             "$object = [pscustomobject]@{id=1}; $object.total += 2; 'done'",
@@ -543,6 +544,42 @@ async def test_powershell_error_signal_survives_exit_zero(
     assert ("hint" in payload) is emitted
     if emitted:
         assert payload["hint"] in shell.sink.bodies[0]
+
+
+@pytest.mark.parametrize(
+    ("command", "output", "earlier_failure"),
+    [
+        ("rg missing file 2>$null; rg -rn needle src", "f.py:def n()", True),
+        ("rg -rn --files src", "src/n.py", False),
+        ("rg -rn needle --replace name src", "f.py:n = name", False),
+        ("rg -rn needle -rnew src", "f.py:n = new", False),
+        ("rg -r n needle src", "f.py:def n()", False),
+        ("echo 'n; rg -rn needle src'; # rg -rn needle src", "n; rg -rn needle src", False),
+        ("rg -rn absent .; echo done", "done", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_rg_replacement_hint_respects_output_mode_and_prior_errors(
+    shell: Shell,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    output: str,
+    earlier_failure: bool,
+) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+    call = shell.call({"command": command})
+    process = await shell.started()
+    if earlier_failure:
+        process.tree.exits = [ProgramExit("rg.exe", 2)]
+    process.write(output)
+    process.exit(0)
+    result = data(await shell.returned(call))
+    assert result["output"] == output
+    if earlier_failure:
+        assert result["failed_programs"] == ["rg.exe exited with code 2"]
+        assert "2>$null" in result["hint"] and "rg -n" in result["hint"]
+    else:
+        assert "hint" not in result
 
 
 @pytest.mark.asyncio

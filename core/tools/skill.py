@@ -489,6 +489,7 @@ def make_skill_handler(
                     position,
                     limit,
                     context.can_call("skill_manage"),
+                    context.skill_project_id is None and context.can_call("project"),
                 ),
             )
         skill_name, named_file = located
@@ -778,6 +779,7 @@ def _not_found_message(
     position: ReadPosition,
     limit: int | None,
     can_manage: bool,
+    can_load_project: bool,
 ) -> str:
     names = sorted(_allowed_skill_names(skill_registry, allowed_skills))
     lead = f"Skill not found: {requested}."
@@ -805,6 +807,10 @@ def _not_found_message(
     if suggestions:
         quoted = ", ".join(f'"{name}"' for name in suggestions)
         return f"{lead} Did you mean one of: {quoted}?"
+    if can_load_project:
+        lead += (
+            " If this is a Project Skill, load its Project with project first, then retry skill."
+        )
     if can_manage:
         lead += " skill loads existing Skills. skill_manage creates new ones."
     if not names:

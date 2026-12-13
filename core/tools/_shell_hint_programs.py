@@ -10,15 +10,18 @@ from core.utils.edit_distance import edit_distance
 from . import _shell_hint_common as _common
 from ._shell_hint_code import (
     _POWERSHELL_NOT_RECOGNIZED,
+    _pipeline_code,
     _powershell_code,
     _quoted_in,
     _skipped_before,
+    _top_level_statements,
 )
 from ._shell_hint_common import (
     _BASH_SYNTAX_HINT,
     _READ_TOOL,
     _TERMINAL_TOOL,
     _Failure,
+    _scan_window,
 )
 
 # A title in place of a command: one line of at least three plain words that
@@ -380,6 +383,33 @@ def _hint_select_string_recurse(failure: _Failure) -> str | None:
     if not _SELECT_STRING_RECURSE.search(_powershell_code(failure.command).flat):
         return None
     return _SELECT_STRING_RECURSE_HINT
+
+
+def rg_replace_hint(command: str, output: str) -> str | None:
+    """A grep-style -rn silently replaces matches in ripgrep's output."""
+    if "-rn" not in command or not re.search(r"\bn\b", _scan_window(output)):
+        return None
+    flat = _pipeline_code(command, powershell=_common._POWERSHELL)
+    if not _common._POWERSHELL and "<<" in flat:
+        return None  # The body of a Bash here-document can look like commands.
+    for start, end in _top_level_statements(flat):
+        # Inspect the original stage for quoted options after the literal -rn.
+        pipe = flat.find("|", start, end)
+        stage = command[start : pipe if pipe >= 0 else end]
+        search = re.match(r"[ \t]*rg(?:\.exe)?[ \t]+-rn[ \t]+", stage)
+        if not search:
+            continue
+        # A different output mode or a later replacement can hide this one.
+        if re.search(
+            r"""(?<!\S)['"]?(?:--(?:files|count|quiet|json|replace)\b|-[lcqr])""",
+            stage[search.end() :],
+        ):
+            continue
+        return (
+            "With rg -rn, -r replaces each match with n in the output. "
+            "Use rg -n for recursive search with line numbers."
+        )
+    return None
 
 
 _CONFLICT = re.compile(r"^CONFLICT |Automatic merge failed|needs merge", re.M)

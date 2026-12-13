@@ -292,6 +292,9 @@ function Get-AssignedProducer($Use, $Name) {
             $element.GetCommandName() -notin 'Select-String', 'Select-Object' -or $functions.Contains($element.GetCommandName())) { return $null }
         foreach ($arg in $element.CommandElements) {
             if ($arg -is [System.Management.Automation.Language.CommandParameterAst] -and -not $arg.Argument) { continue }
+            # A literal before/after pair for Select-String -Context has no expressions.
+            if ($arg -is [System.Management.Automation.Language.ArrayLiteralAst] -and
+                $arg.Extent.Text -match '^[0-9]+\s*,\s*[0-9]+$') { continue }
             if ($arg -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -and
                 $arg -isnot [System.Management.Automation.Language.ConstantExpressionAst]) { return $null }
         }
@@ -705,6 +708,8 @@ function Get-Analysis([string]$Text) {
         $first = $parseErrors[0]
         $result.syntax_error = @{
             id = $first.ErrorId; line = $first.Extent.StartLineNumber; column = $first.Extent.StartColumnNumber
+            brace_paths = $first.ErrorId -eq 'MissingArgument' -and $first.Extent.Text -eq ',' -and
+                $Text.Substring(0, $first.Extent.StartOffset) -match '[/\\]\{[^{}\s,]+$'
             backslash_quote = [bool]($tokens | Where-Object {
                 $_.Kind -eq 'StringExpandable' -and $_.Text.Contains('\"')
             } | Select-Object -First 1)

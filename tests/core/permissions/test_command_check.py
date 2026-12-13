@@ -568,6 +568,18 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "bits-destination-outside-denied-subtree-stays-allowed",
                 ),
                 ("pytest -q | Select-String passed", None, "native-output-is-text"),
+                (
+                    "$lines=git diff -- src; $lines | Select-String fix -Context 1,2 | "
+                    "Select-Object -First 10",
+                    None,
+                    "immediately-searched-native-output-is-text",
+                ),
+                (
+                    "$lines=git diff -- src; $lines[0]=Get-Item a; "
+                    "$lines | Select-String fix -Context 1,2",
+                    "unanalyzable",
+                    "modified-native-output-can-contain-file-objects",
+                ),
                 (r'rg "prefix\"label" src', "unanalyzable", "misquoted-pattern"),
                 (r'rg "prefix\"value\":" src', "unsafe_form", "misquoted-pattern-bound-as-path"),
                 (r'rg "word|leading \"/\"|suffix" src', "unsafe_form", "misquoted-network-path"),
@@ -759,7 +771,7 @@ async def test_shell_deny_matches_native_children_and_powershell_aliases(
 
 @pytest.mark.skipif(sys.platform != "win32" or _PWSH is None, reason="PowerShell's own parser")
 @pytest.mark.asyncio
-async def test_ripgrep_refusal_distinguishes_misquoted_patterns(
+async def test_powershell_search_refusals_distinguish_syntax_and_binding_errors(
     real_analyzer: CommandAnalyzer, tmp_path: Path
 ) -> None:
     work = tmp_path / "work"
@@ -789,6 +801,26 @@ async def test_ripgrep_refusal_distinguishes_misquoted_patterns(
     assert unrelated.hint is None
 
     assert await assess(r"""rg -n 'alpha|beta|"\\*"' first.txt second.txt""") is None
+
+    brace_paths = await assess("rg term src/{first,second}.py")
+    other_syntax = await assess("rg term src/(")
+    assert brace_paths and other_syntax and brace_paths.reason == "unanalyzable"
+    assert brace_paths.hint and brace_paths.hint != other_syntax.hint
+    assert await assess("rg term src/first.py src/second.py") is None
+
+    generic = await assess("Select-String -Pattern term -Unknown src")
+    assert generic and generic.reason == "unanalyzable"
+    for line in (
+        "Select-String -Path src -Pattern term -Recurse",
+        "git diff -- src | Select-String -Pattern term -Context2:2",
+        r'Select-String -Path src -Pattern "prefix|\"label\"|suffix"',
+    ):
+        invalid = await assess(line)
+        assert invalid and invalid.reason == "unanalyzable"
+        assert invalid.hint and invalid.hint != generic.hint
+    assert (
+        await assess("Get-ChildItem -File -Recurse src | Select-String term -Context 2,2") is None
+    )
 
     literal_path = await assess(r"""rg -n 'alpha|beta|\"\\*\"' '\*\'""")
     assert literal_path is not None and literal_path.reason == "protected_location"

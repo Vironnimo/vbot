@@ -697,6 +697,8 @@ class CommandChecker:
                         location="vbot_cli",
                         hint=(
                             "Run vbot in its own shell call with literal arguments and file paths."
+                            " To process the output, redirect it with > to a new file and"
+                            " read that file in a separate call."
                         ),
                     )
                 continue
