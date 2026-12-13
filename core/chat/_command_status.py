@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime, tzinfo
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -13,10 +12,12 @@ from core.chat.commands import (
     CommandExecutionContext,
     CommandFeedback,
     CommandOutcome,
+    CommandResourceChange,
     NewSessionCommandContext,
     _command_session_io,
     _has_exception_name,
     _require_dependency,
+    _session_change,
 )
 from core.chat.messages import ChatMessage
 from core.chat.status_report import (
@@ -46,9 +47,11 @@ from core.sessions import (
 )
 from core.settings.settings import effective_timezone_name
 from core.utils.timestamps import named_timezone
+from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.agents import AgentStore
+    from core.automation import AutomationReferences
     from core.models.models import ModelRegistry
     from core.projects import AgentResolver, ProjectStore, RuntimeAgent
     from core.providers.providers import ProviderRegistry
@@ -65,7 +68,7 @@ _IDENTITY_MODEL_ORIGINS: dict[str | None, str] = {
 
 _PROJECT_MODEL_ORIGINS: dict[str | None, str] = {
     "session": "this session",
-    "override": "override (set via /model)",
+    "override": "project agent override",
     "agent": "agent file in repo",
     "project_default": "project default",
     "global_default": "global default",
@@ -73,92 +76,117 @@ _PROJECT_MODEL_ORIGINS: dict[str | None, str] = {
 
 MODEL_RESET_TOKEN = "reset"
 
-_MISSING = object()
-
-
-def _stored_agent_model(agents: Any, agent_id: str) -> object:
-    getter = getattr(agents, "get_raw", None) or getattr(agents, "get", None)
-    if not callable(getter):
-        return _MISSING
-    return getattr(getter(agent_id), "model", _MISSING)
-
-
-def _stored_project_override(projects: Any, project_id: str, agent_id: str, field: str) -> object:
-    getter = getattr(projects, "get", None)
-    if not callable(getter):
-        return _MISSING
-    project = getter(project_id)
-    overrides = getattr(project, "overrides", {})
-    if not isinstance(overrides, Mapping):
-        return None
-    agent_override = overrides.get(agent_id, {})
-    if not isinstance(agent_override, Mapping):
-        return None
-    return agent_override.get(field)
-
 
 async def _execute_model(
-    context: CommandExecutionContext,
+    context: CommandExecutionContext | NewSessionCommandContext,
     argument: str | None,
     *,
     agent_resolver: AgentResolver | None,
     agents: AgentStore | None,
     projects: ProjectStore | None,
+    sessions: ChatSessionManager | None,
+    automation_references: AutomationReferences | None,
 ) -> CommandOutcome:
+    """Read or change the Model, leaving a draft's local overrides with its accessor."""
     if argument is None:
         return await _model_summary_outcome(
             context.agent_id,
             context.project_id,
             agent_resolver=agent_resolver,
-            session_id=context.session_id,
+            session_id=context.session_id if isinstance(context, CommandExecutionContext) else None,
+            new_session_overrides=(
+                context.agent_overrides if isinstance(context, NewSessionCommandContext) else None
+            ),
         )
-    outcome = await _set_model(
-        context.agent_id,
-        context.project_id,
-        argument,
-        agent_resolver=agent_resolver,
-        agents=agents,
-        projects=projects,
-    )
-    # The Agent's Model is what this Session runs next, so a Session Model
-    # override stops shadowing it.
-    await _require_dependency(agent_resolver, "AgentResolver").update_session_overrides_async(
-        SessionAddress(context.project_id, context.agent_id, context.session_id), {"model": None}
-    )
+
     resolver = _require_dependency(agent_resolver, "AgentResolver")
-    agent = await resolver.resolve_agent_async(
-        context.project_id, context.agent_id, require_model=False
-    )
-    await resolver.capture_session_settings_async(
-        SessionAddress(context.project_id, context.agent_id, context.session_id), agent
-    )
-    return outcome
+    sessions = _require_dependency(sessions, "ChatSessionManager")
+    references = _require_dependency(automation_references, "AutomationReferences")
+    is_reset = argument.lower() == MODEL_RESET_TOKEN
+    model = "" if is_reset else argument
+    agent_id, project_id = context.agent_id, context.project_id
+
+    async def save() -> CommandOutcome:
+        selected, changed = await sessions.run_async(
+            _apply_model_setting,
+            context,
+            model,
+            resolver=resolver,
+            agents=agents,
+            projects=projects,
+        )
+        changes = []
+        if isinstance(context, CommandExecutionContext):
+            changes.append(_session_change(project_id, agent_id, context.session_id))
+        if changed:
+            changes.append(CommandResourceChange(kind="projects" if project_id else "agents"))
+            _LOGGER.info(
+                "Agent model configuration %s (agent=%s field=model)",
+                "reset" if is_reset else "updated",
+                format_agent_address(agent_id, project_id),
+            )
+        # Publish inside cancellation settlement. The RPC observer deduplicates
+        # the same final facts, and a Channel uses the dispatcher's observer.
+        for change in changes:
+            context.report_change(change)
+
+        action = "reset" if is_reset else "set"
+        target = f" to {selected}" if selected else ""
+        scope = "new sessions with this agent"
+        if isinstance(context, CommandExecutionContext):
+            scope = f"this session and {scope}"
+        text = f"Model {action}{target} for {scope}."
+        if isinstance(context, CommandExecutionContext) and not selected:
+            text += " No default model is configured."
+        return CommandOutcome(
+            command="model",
+            feedback=CommandFeedback(kind="notice", text=text),
+            facts={"agent_id": agent_id, "model": model},
+            resource_changes=tuple(changes),
+        )
+
+    async with references.lock:
+        return await settle_before_cancelling(save())
 
 
-async def _execute_model_without_session(
-    context: NewSessionCommandContext,
-    argument: str | None,
+def _apply_model_setting(
+    context: CommandExecutionContext | NewSessionCommandContext,
+    model: str,
     *,
-    agent_resolver: AgentResolver | None,
+    resolver: AgentResolver,
     agents: AgentStore | None,
     projects: ProjectStore | None,
-) -> CommandOutcome:
-    """``/model`` for a new Session: the Model its first Run would use, or the Agent's."""
-    if argument is None:
-        return await _model_summary_outcome(
-            context.agent_id,
-            context.project_id,
-            agent_resolver=agent_resolver,
-            new_session_overrides=context.agent_overrides,
+) -> tuple[str | None, bool]:
+    """Return the selected Model and whether the Agent's own setting changed."""
+    agent_id, project_id = context.agent_id, context.project_id
+    if project_id is None:
+        agents = _require_dependency(agents, "AgentStore")
+        previous = agents.get_raw(agent_id).model
+    else:
+        projects = _require_dependency(projects, "ProjectStore")
+        previous = projects.get(project_id).overrides.get(agent_id, {}).get("model") or ""
+    if isinstance(context, CommandExecutionContext):
+        stored = resolver.remember_session_settings(
+            SessionAddress(project_id, agent_id, context.session_id),
+            {"model": model} if model else {},
+            reset_model=not model,
         )
-    return await _set_model(
-        context.agent_id,
-        context.project_id,
-        argument,
-        agent_resolver=agent_resolver,
-        agents=agents,
-        projects=projects,
-    )
+        return stored.model, previous != model
+
+    if model:
+        resolver.require_chat_model_configured(model)
+    if previous != model:
+        resolver.preserve_agent_sessions(project_id, agent_id)
+        if project_id is None:
+            assert agents is not None
+            agents.update(agent_id, model=model)
+        else:
+            assert projects is not None
+            if model:
+                projects.set_override(project_id, agent_id, "model", model)
+            else:
+                projects.clear_override(project_id, agent_id, "model")
+    return model, previous != model
 
 
 async def _model_summary_outcome(
@@ -185,72 +213,6 @@ async def _model_summary_outcome(
             ),
         ),
     )
-
-
-async def _set_model(
-    agent_id: str,
-    project_id: str | None,
-    argument: str,
-    *,
-    agent_resolver: AgentResolver | None,
-    agents: AgentStore | None,
-    projects: ProjectStore | None,
-) -> CommandOutcome:
-    raw = argument.strip()
-    is_reset = raw.lower() == MODEL_RESET_TOKEN
-    model = "" if is_reset else raw
-    changed = await _COMMAND_WORKERS.run(
-        partial(
-            _apply_model_setting, agent_resolver=agent_resolver, agents=agents, projects=projects
-        ),
-        agent_id,
-        project_id,
-        model,
-        is_reset,
-    )
-    if changed:
-        _LOGGER.info(
-            "Agent model configuration %s (agent=%s field=model)",
-            "reset" if is_reset else "updated",
-            format_agent_address(agent_id, project_id),
-        )
-    return CommandOutcome(
-        command="model",
-        feedback=CommandFeedback(
-            kind="notice", text="Model reset." if is_reset else f"Model set to {model}."
-        ),
-        facts={"agent_id": agent_id, "model": model},
-    )
-
-
-def _apply_model_setting(
-    agent_id: str,
-    project_id: str | None,
-    model: str,
-    is_reset: bool,
-    *,
-    agent_resolver: AgentResolver | None,
-    agents: AgentStore | None,
-    projects: ProjectStore | None,
-) -> bool:
-    resolver = _require_dependency(agent_resolver, "AgentResolver")
-    if not is_reset:
-        resolver.require_model_configured(model)
-    resolver.preserve_agent_sessions(project_id, agent_id)
-    if project_id is None:
-        agents = _require_dependency(agents, "AgentStore")
-        previous_model = _stored_agent_model(agents, agent_id)
-        agents.update(agent_id, model=model)
-        return previous_model is _MISSING or previous_model != model
-    if is_reset:
-        projects = _require_dependency(projects, "ProjectStore")
-        previous_model = _stored_project_override(projects, project_id, agent_id, "model")
-        projects.clear_override(project_id, agent_id, "model")
-        return previous_model is _MISSING or previous_model is not None
-    projects = _require_dependency(projects, "ProjectStore")
-    previous_model = _stored_project_override(projects, project_id, agent_id, "model")
-    projects.set_override(project_id, agent_id, "model", model)
-    return previous_model is _MISSING or previous_model != model
 
 
 async def _execute_status(

@@ -22,6 +22,7 @@ from core.chat.commands import (
     _extract_text,
     _notice,
     _require_dependency,
+    _session_change,
     _verify_command_session,
     create_side_chat,
     parse_agent_argument,
@@ -76,16 +77,6 @@ BUILTIN_HANDOFF_REFUSAL = "Cannot handoff to {name}, an Agent built into vBot."
 BUILTIN_MOVE_REFUSAL = (
     "{name} is built into vBot and keeps its own Sessions: none can move to it or away from it."
 )
-
-
-def _session_change(
-    project_id: str | None, agent_id: str, session_id: str
-) -> CommandResourceChange:
-    """Name the exact Session a command changed; identity Agents omit the project."""
-    scope = {"agent_id": agent_id, "session_id": session_id}
-    if project_id is not None:
-        scope["project_id"] = project_id
-    return CommandResourceChange(kind="sessions", scope=scope)
 
 
 def _build_handoff_prompt(base_instruction: str, instruction: str | None) -> str:

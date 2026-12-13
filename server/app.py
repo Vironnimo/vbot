@@ -305,7 +305,7 @@ def create_app(
             if effective_safe_mode is None:
                 await app_runtime.chat_loop.restore_accessor_inputs()
                 await _fire_extension_startup(app_runtime)
-                app_runtime.command_dispatcher.start_takeover_recovery(
+                app_runtime.command_dispatcher.start(
                     lambda change: publish_resource_changed(
                         app.state, change.kind, scope=dict(change.scope)
                     )

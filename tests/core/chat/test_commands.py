@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
-from core.agents import AgentPlacement
-from core.chat import CommandDispatcher, CommandOutcome, ReplySurface
+from core.agents import AgentPlacement, AgentStore
+from core.chat import (
+    CommandDispatcher,
+    CommandExecutionContext,
+    CommandOutcome,
+    CommandResourceChange,
+    NewSessionCommandContext,
+    ReplySurface,
+)
 from core.chat.commands import (
     AgentArgument,
     HandoffArgument,
@@ -21,7 +29,7 @@ from core.chat.content_blocks import MediaBlock, TextBlock
 from core.chat.status_report import STATUS_PLACEHOLDER
 from core.projects import AgentOverrides, AgentResolver, ModelConfigurationError, ProjectStore
 from core.runs import ChatRunManager, Run, RunCancelledError
-from core.sessions import SessionAddress
+from core.sessions import ChatSessionManager, SessionAddress
 from tests.core.chat.commands_test_support import (
     _execute,
     _execute_sync,
@@ -31,6 +39,7 @@ from tests.core.chat.commands_test_support import (
     _StubProjects,
     _StubResolver,
 )
+from tests.core.projects.resolver_test_support import _openai_configured, _write_agent
 
 
 class _StubStoredAgent:
@@ -320,7 +329,7 @@ def test_agent_is_unavailable_on_every_channel_form(message: str) -> None:
     [
         (None, "openai/gpt-5.2", "agent", ("openai/gpt-5.2", "agent configuration")),
         (None, None, None, ("not configured", STATUS_PLACEHOLDER)),
-        ("vbot", "openai/gpt-mini", "override", ("openai/gpt-mini", "override (set via /model)")),
+        ("vbot", "openai/gpt-mini", "override", ("openai/gpt-mini", "override")),
         ("vbot", "openai/gpt-5.2", "agent", ("agent file in repo",)),
         ("vbot", "openai/gpt-5.2", "project_default", ("project default",)),
         ("vbot", "openai/gpt-5.2", "global_default", ("global default",)),
@@ -438,198 +447,144 @@ async def test_execute_compact_exposes_the_compaction_run_as_primary() -> None:
     assert result.runs[0].run is run
 
 
-class _RecordingAgents:
-    def __init__(self) -> None:
-        self.updates: list[tuple[str, dict[str, Any]]] = []
-
-    def update(self, agent_id: str, **changes: Any) -> Any:
-        self.updates.append((agent_id, changes))
-        return SimpleNamespace(id=agent_id, **changes)
-
-
-class _RecordingProjects:
-    def __init__(self) -> None:
-        self.set_calls: list[tuple[str, str, str, Any]] = []
-        self.clear_calls: list[tuple[str, str, str]] = []
-
-    def set_override(self, project_id: str, agent_id: str, field: str, value: Any) -> Any:
-        self.set_calls.append((project_id, agent_id, field, value))
-        return SimpleNamespace(project_id=project_id)
-
-    def clear_override(self, project_id: str, agent_id: str, field: str) -> Any:
-        self.clear_calls.append((project_id, agent_id, field))
-        return SimpleNamespace(project_id=project_id)
-
-
-class _ConfiguredModels:
-    """Model-validation stub (only the configured set is usable) with in-memory Session
-    Agent overrides."""
-
-    def __init__(
-        self, configured: set[str], *, agents: _RecordingAgents, projects: _RecordingProjects
-    ) -> None:
-        self._configured = configured
-        self._agents = agents
-        self._projects = projects
-        self.session_overrides: dict[SessionAddress, dict[str, Any]] = {}
-
-    def _agent(self, project_id: str | None, agent_id: str) -> Any:
-        model = "openai/gpt-5.2"
-        if project_id is None:
-            for target, changes in self._agents.updates:
-                if target == agent_id:
-                    model = changes.get("model") or "openai/gpt-5.2"
-        else:
-            for project, target, field, value in self._projects.set_calls:
-                if (project, target, field) == (project_id, agent_id, "model"):
-                    model = value
-            if (project_id, agent_id, "model") in self._projects.clear_calls:
-                model = "openai/gpt-5.2"
-        return _make_agent(model=model)
-
-    def preserve_agent_sessions(self, project_id: str | None, agent_id: str) -> None:
-        for address, values in self.session_overrides.items():
-            if (address.project_id, address.agent_id) == (project_id, agent_id):
-                values.update(
-                    AgentOverrides.from_stored(values)
-                    .capture(self._agent(project_id, agent_id))
-                    .as_dict()
-                )
-
-    async def resolve_agent_async(
-        self, project_id: str | None, agent_id: str, *, require_model: bool
-    ) -> Any:
-        return self._agent(project_id, agent_id)
-
-    async def capture_session_settings_async(
-        self, address: SessionAddress, agent: Any
-    ) -> AgentOverrides:
-        stored = self.session_overrides.setdefault(address, {})
-        captured = AgentOverrides.from_stored(stored).capture(agent)
-        stored.update(captured.as_dict())
-        return captured
-
-    def require_model_configured(self, model: str) -> None:
-        if model not in self._configured:
-            raise ModelConfigurationError(f"model is not configured: {model}")
-
-    async def update_session_overrides_async(
-        self, address: SessionAddress, changes: dict[str, Any]
-    ) -> None:
-        stored = self.session_overrides.setdefault(address, {})
-        for name, value in changes.items():
-            if value is None:
-                stored.pop(name, None)
-            else:
-                stored[name] = value
-
-
-_SESSION_OVERRIDES = {"model": "openai/gpt-mini", "thinking_effort": "high"}
-
-
 def _model_dispatcher(
-    agents: _RecordingAgents, projects: _RecordingProjects, resolver: _ConfiguredModels
-) -> CommandDispatcher:
-    return CommandDispatcher(
+    root: Path, project_id: str | None = None
+) -> tuple[CommandDispatcher, AgentResolver, ChatSessionManager]:
+    sessions = ChatSessionManager(root, maintain_search=False)
+
+    def defaults() -> dict[str, Any]:
+        return {"model": "openai/gpt-5.2"}
+
+    agents = AgentStore(root, defaults_provider=defaults, sessions=sessions)
+    projects = ProjectStore(root, sessions=sessions)
+    if project_id is None:
+        agents.create("coder")
+    else:
+        repo = root / "repo"
+        _write_agent(repo, "coder.md", model="openai/gpt-5.2")
+        projects.create(project_id, "vBot", repo)
+    resolver = AgentResolver(agents, projects, _openai_configured(), defaults, sessions=sessions)
+    dispatcher = CommandDispatcher(
         ChatRunManager(),
-        agent_resolver=cast(AgentResolver, resolver),
-        agents=cast(Any, agents),
-        projects=cast(ProjectStore, projects),
-        models=cast(Any, SimpleNamespace()),
+        agent_resolver=resolver,
+        agents=agents,
+        projects=projects,
+        sessions=sessions,
+        automation_references=cast(Any, SimpleNamespace(lock=asyncio.Lock())),
     )
+    return dispatcher, resolver, sessions
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("message", "project_id", "agent_updates", "override_sets", "override_clears", "facts"),
-    [
-        # An identity Session writes the Agent's own model.
-        pytest.param(
-            "/model openai/gpt-5",
-            None,
-            [("coder", {"model": "openai/gpt-5"})],
-            [],
-            [],
-            {"agent_id": "coder", "model": "openai/gpt-5"},
-            id="identity",
-        ),
-        # Reset writes an empty model (the global default) and skips validation.
-        pytest.param(
-            "/model reset",
-            None,
-            [("coder", {"model": ""})],
-            [],
-            [],
-            {"agent_id": "coder", "model": ""},
-            id="identity-reset",
-        ),
-        # A Project Session writes a per-Agent override instead.
-        pytest.param(
-            "/model openai/gpt-5",
-            "vbot",
-            [],
-            [("vbot", "coder", "model", "openai/gpt-5")],
-            [],
-            None,
-            id="project",
-        ),
-        # The reset token is case-insensitive.
-        pytest.param(
-            "/model RESET",
-            "vbot",
-            [],
-            [],
-            [("vbot", "coder", "model")],
-            None,
-            id="project-reset",
-        ),
-    ],
-)
+@pytest.mark.usefixtures("current_format_data_directory")
+@pytest.mark.parametrize("project_id", [None, "vbot"])
 async def test_model_value_writes_the_identity_model_or_project_override(
-    message: str,
-    project_id: str | None,
-    agent_updates: list[tuple[str, dict[str, Any]]],
-    override_sets: list[tuple[str, str, str, Any]],
-    override_clears: list[tuple[str, str, str]],
-    facts: dict[str, Any] | None,
+    tmp_path: Path, project_id: str | None
 ) -> None:
-    agents, projects = _RecordingAgents(), _RecordingProjects()
-    resolver = _ConfiguredModels({"openai/gpt-5"}, agents=agents, projects=projects)
-    session = SessionAddress(project_id=project_id, agent_id="coder", session_id="session-one")
-    resolver.session_overrides[session] = dict(_SESSION_OVERRIDES)
-    dispatcher = _model_dispatcher(agents, projects, resolver)
-
-    result = await _execute(dispatcher, message, project_id=project_id)
-
-    assert agents.updates == agent_updates
-    assert projects.set_calls == override_sets
-    assert projects.clear_calls == override_clears
-    # The Session runs the Agent's Model next; its other overrides stay.
-    assert resolver.session_overrides[session] == {
-        "model": "openai/gpt-5.2" if message.lower().endswith("reset") else "openai/gpt-5",
-        "thinking_effort": "high",
-    }
-    if facts is not None:
-        assert result.facts == facts
-    assert result.feedback is not None
-    assert result.feedback.kind == "notice"
+    dispatcher, resolver, sessions = _model_dispatcher(tmp_path, project_id)
+    other = sessions.create("coder", project_id=project_id).address
+    session = sessions.create("coder", project_id=project_id).address
+    resolver.update_session_overrides(session, {"thinking_effort": "high"})
+    scope = {"agent_id": "coder", "session_id": session.session_id}
+    if project_id:
+        scope["project_id"] = project_id
+    expected = (
+        CommandResourceChange("sessions", scope),
+        CommandResourceChange("projects" if project_id else "agents"),
+    )
+    published: list[CommandResourceChange] = []
+    for argument, selected in [
+        ("openai/gpt-mini", "openai/gpt-mini"),
+        ("RESET", "openai/gpt-5.2"),
+    ]:
+        published.clear()
+        result = await _execute(
+            dispatcher,
+            f"/model {argument}",
+            project_id=project_id,
+            session_id=session.session_id,
+            on_change=published.append,
+        )
+        assert resolver.resolve_agent(project_id, "coder").model == selected
+        assert resolver.session_overrides(session).as_dict() == {
+            "model": selected,
+            "thinking_effort": "high",
+        }
+        assert resolver.session_overrides(other).model == "openai/gpt-5.2"
+        assert result.facts == {
+            "agent_id": "coder",
+            "model": "" if argument == "RESET" else selected,
+        }
+        assert result.feedback is not None and result.feedback.kind == "notice"
+        assert selected in result.feedback.text
+        assert result.resource_changes == tuple(published) == expected
 
 
 @pytest.mark.asyncio
-async def test_model_value_writes_nothing_when_the_resolver_refuses_the_model() -> None:
-    # The resolver's Model checker owns usability, including forbidden pinned
-    # Connections (tests/core/projects/test_resolver_connections.py).
-    agents, projects = _RecordingAgents(), _RecordingProjects()
-    resolver = _ConfiguredModels({"openai/gpt-5"}, agents=agents, projects=projects)
-    session = SessionAddress(project_id=None, agent_id="coder", session_id="session-one")
-    resolver.session_overrides[session] = dict(_SESSION_OVERRIDES)
-    dispatcher = _model_dispatcher(agents, projects, resolver)
+@pytest.mark.usefixtures("current_format_data_directory")
+async def test_model_changes_for_drafts_and_channels_have_different_scopes(tmp_path: Path) -> None:
+    dispatcher, resolver, sessions = _model_dispatcher(tmp_path)
+    draft = NewSessionCommandContext(
+        agent_id="coder",
+        project_id=None,
+        reply_surface=ReplySurface.webui(),
+        session_id="unclaimed",
+        agent_overrides=AgentOverrides(model="openai/gpt-5.2"),
+    )
+    result = await dispatcher.execute_for_new_session(
+        _prepared(dispatcher, "/model openai/gpt-mini"), draft
+    )
+    assert result.session_id is None and sessions.list("coder") == []
+    assert resolver.resolve_agent(None, "coder").model == "openai/gpt-mini"
+    assert result.outcome.resource_changes == (CommandResourceChange("agents"),)
+    assert result.outcome.feedback is not None
+    assert "openai/gpt-mini" in result.outcome.feedback.text
 
+    # Channel dispatch has no RPC observer. A changed Session still needs
+    # invalidation even when the Agent already defaults to this Model.
+    session = sessions.create("coder").address
+    resolver.update_session_overrides(session, {"model": "openai/gpt-5.2"})
+    published: list[CommandResourceChange] = []
+    dispatcher.start(published.append)
+    try:
+        await dispatcher.execute(
+            _prepared(dispatcher, "/model openai/gpt-mini"),
+            CommandExecutionContext(
+                agent_id="coder",
+                project_id=None,
+                session_id=session.session_id,
+                reply_surface=ReplySurface.channel(
+                    platform="telegram", platform_display_name="Telegram", channel_id="test"
+                ),
+            ),
+        )
+    finally:
+        await dispatcher.close_takeover_recovery()
+    assert resolver.session_overrides(session).model == "openai/gpt-mini"
+    assert published == [
+        CommandResourceChange("sessions", {"agent_id": "coder", "session_id": session.session_id})
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
+async def test_model_value_writes_nothing_when_the_resolver_refuses_the_model(
+    tmp_path: Path,
+) -> None:
+    dispatcher, resolver, sessions = _model_dispatcher(tmp_path)
+    session = sessions.create("coder").address
+    previous = resolver.update_session_overrides(session, {"model": "openai/gpt-mini"})
+    published: list[CommandResourceChange] = []
     with pytest.raises(ModelConfigurationError):
-        await _execute(dispatcher, "/model openai/ghost")
-
-    assert (agents.updates, projects.set_calls, projects.clear_calls) == ([], [], [])
-    assert resolver.session_overrides[session] == _SESSION_OVERRIDES
+        await _execute(
+            dispatcher,
+            "/model openai/ghost",
+            session_id=session.session_id,
+            on_change=published.append,
+        )
+    assert not published
+    assert resolver.resolve_agent(None, "coder").model == "openai/gpt-5.2"
+    assert resolver.session_overrides(session) == previous
 
 
 class _RecordingTitles:
