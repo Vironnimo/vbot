@@ -17,8 +17,8 @@ from core.tools._shell_results import (
     holding_stage,
     not_run_problem,
     output_encoding_note,
+    running_output,
     running_output_note,
-    running_output_text,
     silence_note,
     stop_action,
 )
@@ -134,15 +134,19 @@ def shell_result(
                 f"{shell_name} was not run: {problem}",
                 retryable=retryable,
             )
-        data = ended_result(report, names, permissions=context.permissions)
+        data = ended_result(
+            report, names, permissions=context.permissions, programmatic=context.programmatic
+        )
         record_command_stop(context, report)
         if waited is not None and "hint" not in data:
             data["hint"] = waited
     else:
         data = {"status": "running", "command_id": report.command_id}
-        output = running_output_text(report)
+        output, truncated = running_output(report)
         if output:
             data["output"] = output
+        if context.programmatic:
+            data["truncated"] = truncated
         data["next"] = _running_next(
             report, names, reason=reason, wait_seconds=call.wait_seconds, idle=idle
         )

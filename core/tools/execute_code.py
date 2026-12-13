@@ -64,7 +64,9 @@ CODE_MODE_PARAMETERS: JsonObject = {
                 "`vbot_tools.ToolError`. Only the standard library and local modules are "
                 "available. Inside a script that also reads text files or runs commands, use "
                 "`open()` and `subprocess` instead of `tools.read` or shell calls, and use "
-                "`tools.read` for documents such as PDFs. MCP results keep `content` blocks and "
+                "`tools.read` for documents such as PDFs. For shell results with `truncated=True`, "
+                "read `log_file` if present for the full raw output. "
+                "MCP results keep `content` blocks and "
                 "`structuredContent`. Each call starts fresh in the working directory and stops "
                 "after 300 seconds."
             ),

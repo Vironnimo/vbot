@@ -367,6 +367,7 @@ def ended_result(
     *,
     subagent: str | None = None,
     permissions: PermissionBoundary,
+    programmatic: bool = False,
 ) -> JsonObject:
     """The result data of an ended command, fields in order and omitted when empty.
 
@@ -377,6 +378,8 @@ def ended_result(
     ``output``, ``failed_programs``, ``hint``, and for processes it left running
     ``command_id``, ``still_running`` and ``next``. *subagent* is the Sub-Agent
     whose Session ran the command when an Agent above it reads the result.
+    Programmatic calls also get a truncation flag and, for cut output, the
+    complete local log path when available.
     """
     not_run = not_run_problem(report)
     if not_run is not None:
@@ -397,9 +400,22 @@ def ended_result(
             if hexadecimal := exit_code_hex(report.exit_code):
                 data["exit_code_hex"] = hexadecimal
     can_page = names(BACKGROUND_TASKS_TOOL_NAME)
-    output = command_output_text(report, can_page=can_page)
+    output, truncated = _command_output(report, can_page=can_page)
     if output:
         data["output"] = output
+    if programmatic:
+        data["truncated"] = truncated
+        # A script can parse this file instead of the preview only once it
+        # holds the full stream. SSH output stays behind its paging checks.
+        if (
+            truncated
+            and report.finished
+            and report.stop_reason is None
+            and not report.ssh_host
+            and report.log_path is not None
+            and lost_output(report) is None
+        ):
+            data["log_file"] = model_path(report.log_path)
     if encoding := output_encoding_note(report):
         data["notes"] = [encoding]
     failed = failed_programs(report)
@@ -554,7 +570,12 @@ def failure_hint(
 
 
 def command_output_text(report: CommandReport, *, can_page: bool = True) -> str:
-    """The output for a result: whole up to ``SHELL_OUTPUT_CHARS`` characters.
+    """The ended command's preview, including its omission marker if cut."""
+    return _command_output(report, can_page=can_page)[0]
+
+
+def _command_output(report: CommandReport, *, can_page: bool) -> tuple[str, bool]:
+    """Return the preview and whether it omitted any output.
 
     Longer output keeps its first lines within ``SHELL_OUTPUT_HEAD_CHARS`` and
     its last lines within the rest, with one marker line between them that says
@@ -564,7 +585,7 @@ def command_output_text(report: CommandReport, *, can_page: bool = True) -> str:
     transcript = report.transcript
     whole = transcript.whole_lines()
     if whole is not None and _text_chars(whole) <= SHELL_OUTPUT_CHARS:
-        return "\n".join(whole)
+        return "\n".join(whole), False
     head = list(transcript.head)
     # The marker stands between head and tail, so no line break counts there.
     room = SHELL_OUTPUT_CHARS - _text_chars(head)
@@ -577,14 +598,13 @@ def command_output_text(report: CommandReport, *, can_page: bool = True) -> str:
         cut = transcript.head_cut + tail_cut
     if not omitted and not cut:
         # Only the newline joining the two parts fell outside the budget.
-        return "\n".join([*head, *tail])
+        return "\n".join([*head, *tail]), False
     marker = f"[... {_omission(omitted, cut)} omitted{_full_output(report, can_page=can_page)} ...]"
-    return "\n".join([*head, marker, *tail])
+    return "\n".join([*head, marker, *tail]), True
 
 
-def running_output_text(report: CommandReport) -> str:
-    """The newest output of a running command: its last lines within the running
-    limits, after a marker for what came before.
+def running_output(report: CommandReport) -> tuple[str, bool]:
+    """Return the newest output within the running limits and whether it was cut.
 
     The marker only counts: the result's ``next`` names the log file
     (``running_output_note``), and a marker naming it too said it twice.
@@ -597,9 +617,10 @@ def running_output_text(report: CommandReport) -> str:
         lines, first_cut = lines[-SHELL_RUNNING_OUTPUT_LINES:], 0
     kept, cut = _last_lines(lines, first_cut, SHELL_RUNNING_OUTPUT_CHARS)
     earlier = transcript.total_lines - len(kept)
-    if earlier or cut:
+    truncated = bool(earlier or cut)
+    if truncated:
         kept.insert(0, f"[... {_omission(earlier, cut, earlier=True)} omitted ...]")
-    return "\n".join(kept)
+    return "\n".join(kept), truncated
 
 
 def _last_lines(lines: Sequence[str], first_cut: int, room: int) -> tuple[list[str], int]:
@@ -1007,7 +1028,7 @@ __all__ = [
     "process_text",
     "processes_text",
     "running_output_note",
-    "running_output_text",
+    "running_output",
     "silence_note",
     "stop_action",
     "stopped_because",

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import errno
+import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -13,6 +16,7 @@ from core.computers.ssh import SshDirectory
 from core.sessions import SessionAddress
 from core.subagents import SubAgentState
 from core.tools import _command_decoding as command_decoding_module
+from core.tools import _command_output as command_output_module
 from core.tools import _shell_hint_common as shell_hint_common
 from core.tools._powershell import (
     REQUEST_UNREADABLE_EXIT_CODE,
@@ -259,7 +263,9 @@ async def test_long_output_keeps_its_first_and_last_characters_and_names_the_log
     process.write(text)
     process.exit(0)
 
-    output = data(await shell.returned(call))["output"].split("\n")
+    result = data(await shell.returned(call))
+    assert "truncated" not in result and "log_file" not in result
+    output = result["output"].split("\n")
     if omission is None:
         assert output == lines
         return
@@ -278,6 +284,43 @@ async def test_long_output_keeps_its_first_and_last_characters_and_names_the_log
         assert lines[-1].endswith(shown_tail[0])
     else:
         assert shown_tail == lines[-tail:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["whole", "truncated", "partial-log", "running", "ssh"])
+async def test_code_mode_can_parse_shell_json_from_a_complete_local_log(
+    shell: Shell, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    context = dataclasses.replace(
+        shell.context(),
+        programmatic=True,
+        parent_tool_name="code_mode",
+        ssh_directory=SshDirectory("devbox", "C:/remote", "windows") if case == "ssh" else None,
+    )
+    monkeypatch.setattr(shell, "context", lambda: context)
+    if case == "partial-log":
+
+        def partial_write(fd: int, content: bytes) -> tuple[int, OSError]:
+            return os.write(fd, content[:8]), OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(command_output_module, "_write_all", partial_write)
+
+    # A marker printed by the command is data. Only an actual cut counts.
+    payload = {"text": "[... 8 lines omitted ...]" if case == "whole" else "x" * 38_000}
+    call = shell.call({"command": "report --json"})
+    process = await shell.started()
+    process.write(json.dumps(payload) + "\n")
+    if case != "running":
+        process.exit(0)
+    result = data(await shell.returned(call))
+    assert result["truncated"] is (case != "whole")
+    if case == "truncated":
+        assert result["log_file"] in result["output"]
+        assert json.loads(Path(result["log_file"]).read_bytes()) == payload
+    else:
+        assert "log_file" not in result
+        if case == "whole":
+            assert json.loads(result["output"]) == payload
 
 
 @pytest.mark.asyncio

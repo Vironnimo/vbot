@@ -54,8 +54,8 @@ from core.tools._shell_results import (
     output_location,
     process_text,
     processes_text,
+    running_output,
     running_output_note,
-    running_output_text,
     silence_note,
     stop_call,
 )
@@ -441,7 +441,7 @@ class BackgroundTasksTool:
         data: JsonObject = {"status": "running", "command_id": report.command_id}
         if subagent is not None:
             data["subagent"] = subagent
-        output = running_output_text(report)
+        output, _ = running_output(report)
         if output:
             data["output"] = output
         if encoding := output_encoding_note(report):
