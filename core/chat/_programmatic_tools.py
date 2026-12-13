@@ -10,10 +10,11 @@ from dataclasses import replace
 from typing import Any, override
 
 from core.chat._skill_activation import _active_skill_env_keys
-from core.chat._step_outcomes import tool_result_facts
+from core.chat._step_outcomes import tool_result_fact
 from core.chat._tool_context import ToolDispatchContext
 from core.chat._tool_registry import _EmittingToolRegistry, _leaving_call
 from core.chat._tool_result_projection import _read_media_outputs
+from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.messages import ChatMessage, JsonObject, ToolCall
 from core.sessions.history import _skill_context_note_content, project_tool_context_id
 from core.skills.policy import SkillPackageRef
@@ -26,6 +27,7 @@ from core.tools import (
     called_tool_name,
     tool_failure,
 )
+from core.tools._tool_display import small_projection_inputs
 from core.tools.on_demand import CALL_TOOL_NAME
 from core.utils.ids import new_id
 from core.utils.json_schema import validator_for_schema
@@ -207,11 +209,26 @@ class ProgrammaticTools(_EmittingToolRegistry):
             skill_env_keys=_active_skill_env_keys(self._context.session, registry),
         )
         result = await super().dispatch(context, arguments, allowed_tools)
+        return await settle_before_cancelling(self._complete(context, declaration, result))
+
+    async def _complete(
+        self, context: ToolContext, declaration: ChatMessage, result: JsonObject
+    ) -> JsonObject:
+        # A Python result can span many MiB. Keep large encodes off the Event
+        # Loop and inside the same cancellation boundary as the durable write.
+        def encode() -> str:
+            return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+        content = (
+            encode()
+            if small_projection_inputs(result)
+            else await _CHAT_TRANSFORM_WORKERS.run(encode)
+        )
         message = replace(
             ChatMessage.tool(
                 tool_call_id=context.tool_call_id,
                 name=context.tool_name,
-                content=json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+                content=content,
                 timing=self.timing_for_call(context.tool_call_id),
                 tool_display=self.display_for_completed_call(context.tool_call_id),
             ),
@@ -227,13 +244,11 @@ class ProgrammaticTools(_EmittingToolRegistry):
         ]
         if self._parent.tool_name == CALL_TOOL_NAME:
             self._parent.result_media.extend(native_media)
-        facts = self._context.with_result_payloads(tool_result_facts([message]))
+        facts = self._context.with_result_payloads({context.tool_call_id: tool_result_fact(result)})
         messages = [message]
         if note := self._skill_notes.pop(context.tool_call_id, None):
             messages.append(note)
-        await settle_before_cancelling(
-            self._context.persist_activity(declaration.id, messages, facts, media)
-        )
+        await self._context.persist_activity(declaration.id, messages, facts, media)
         project_note = (
             self._context.project_id is None and project_tool_context_id(message) is not None
         )

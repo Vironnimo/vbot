@@ -340,10 +340,11 @@ async def test_python_output_is_bounded_and_log_keeps_the_printed_data(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("limit", "value", "calls", "error_code"),
+    ("limit", "value", "calls", "error_code", "failed"),
     [
-        ("MAX_RESPONSE_BYTES", 512, 1, "code_result_too_large"),
-        ("MAX_TOOL_CALLS", 0, 0, "code_tool_limit"),
+        ("MAX_RESPONSE_BYTES", 512, 1, "code_result_too_large", False),
+        ("MAX_RESPONSE_BYTES", 512, 1, "code_result_too_large", True),
+        ("MAX_TOOL_CALLS", 0, 0, "code_tool_limit", False),
     ],
 )
 async def test_python_bridge_limits_report_failures_without_replaying(
@@ -353,13 +354,15 @@ async def test_python_bridge_limits_report_failures_without_replaying(
     value: int,
     calls: int,
     error_code: str,
+    failed: bool,
 ) -> None:
     invoked: list[str] = []
     monkeypatch.setattr(_code_process, limit, value)
 
     async def invoke(name: str, _arguments: JsonObject, _positional: list[Any]) -> JsonObject:
         invoked.append(name)
-        return tool_success({"large": "x" * 1000})
+        # A failed Tool whose error is itself too large still counts only once.
+        return tool_failure("failed", "\n" * 350) if failed else tool_success({"large": "x" * 1000})
 
     result = await run_python(
         """from vbot_tools import tools, ToolError

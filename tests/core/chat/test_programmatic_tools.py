@@ -63,12 +63,13 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
     acknowledgements: list[str] = []
     payload_ids: list[str] = []
     denied = False
+    intermediate = "private intermediate body" * 3000
 
     def probe(context: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
         contexts.append(context)
         payload_ids.append(context.attach_result_payload({"complete": [1, 2, 3]}))
         context.after_result_persisted(lambda: acknowledgements.append(context.tool_call_id))
-        return tool_success({"intermediate": "private intermediate body", "arguments": arguments})
+        return tool_success({"intermediate": intermediate, "arguments": arguments})
 
     runtime = _runtime(tmp_path, probe)
     hooks: list[str] = []
@@ -81,7 +82,7 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
     async def worker(_code: str, **kwargs: Any) -> CodeExecutionResult:
         nonlocal denied
         result = await kwargs["invoke"]("probe", {"value": 7})
-        assert result["data"]["intermediate"] == "private intermediate body"
+        assert result["data"]["intermediate"] == intermediate
         assert acknowledgements == [contexts[0].tool_call_id]
         assert await runtime.chat_sessions.tool_result_payload_async(
             _ADDRESS, payload_ids[0], owner_name="tool:probe"
@@ -106,6 +107,7 @@ async def test_script_dispatch_preserves_authority_payloads_and_hides_intermedia
     messages = runtime.chat_sessions.get(_ADDRESS).load()
     children = [message for message in messages if message.programmatic]
     assert [message.role for message in children] == ["assistant", "tool", "assistant", "tool"]
+    assert json.loads(str(children[1].content))["data"]["intermediate"] == intermediate
     assert all(message.parent_tool_call_id == "program" for message in children)
     invocations = runtime.chat_sessions.get(_ADDRESS).tool_invocations_since().invocations
     assert len(invocations) == run.tool_call_count == 3

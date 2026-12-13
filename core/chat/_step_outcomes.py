@@ -410,30 +410,33 @@ def tool_result_facts(tool_messages: Sequence[ChatMessage]) -> dict[str, ToolRes
                 result = json.loads(message.content)
             except TypeError, ValueError:
                 result = None
-        if not isinstance(result, dict) or not isinstance(result.get("ok"), bool):
-            facts[message.tool_call_id] = ToolResultFacts(status="completed")
-            continue
-        if result["ok"]:
-            facts[message.tool_call_id] = ToolResultFacts(status="completed", ok=True)
-            continue
-        error = result.get("error")
-        error = error if isinstance(error, dict) else {}
-        code = error.get("code")
-        code = code if isinstance(code, str) and code else None
-        retryable = error.get("retryable")
-        attempts = error.get("attempts_made")
-        facts[message.tool_call_id] = ToolResultFacts(
-            status="cancelled" if code in _CANCELLED_TOOL_CODES else "failed",
-            ok=False,
-            error_code=code,
-            error_retryable=retryable if isinstance(retryable, bool) else None,
-            error_attempts=(
-                attempts
-                if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts >= 0
-                else None
-            ),
-        )
+        facts[message.tool_call_id] = tool_result_fact(result)
     return facts
+
+
+def tool_result_fact(result: object) -> ToolResultFacts:
+    """Read an envelope directly when the caller already has its decoded data."""
+    if not isinstance(result, dict) or not isinstance(result.get("ok"), bool):
+        return ToolResultFacts(status="completed")
+    if result["ok"]:
+        return ToolResultFacts(status="completed", ok=True)
+    error = result.get("error")
+    error = error if isinstance(error, dict) else {}
+    code = error.get("code")
+    code = code if isinstance(code, str) and code else None
+    retryable = error.get("retryable")
+    attempts = error.get("attempts_made")
+    return ToolResultFacts(
+        status="cancelled" if code in _CANCELLED_TOOL_CODES else "failed",
+        ok=False,
+        error_code=code,
+        error_retryable=retryable if isinstance(retryable, bool) else None,
+        error_attempts=(
+            attempts
+            if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts >= 0
+            else None
+        ),
+    )
 
 
 def _terminal_outcome_error(
