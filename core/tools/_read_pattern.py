@@ -13,6 +13,7 @@ from contextlib import closing
 from itertools import chain
 from typing import IO, override
 
+from core.tools._read_programmatic import _Content
 from core.tools._read_regex import RegexWorker
 from core.tools._read_text import (
     _INVALID_UTF8,
@@ -78,10 +79,15 @@ class _SearchInput(io.RawIOBase):
 
 
 def render_matching_path(
-    resolved: FileTarget, arguments: JsonObject, label: str, *, command_log: bool = False
+    resolved: FileTarget,
+    arguments: JsonObject,
+    label: str,
+    *,
+    command_log: bool = False,
+    programmatic: bool = False,
 ) -> ReadPage:
     encoding = arguments.get("encoding")
-    log = _LogDecoding() if command_log and encoding is None else None
+    log = _LogDecoding(track_lines=not programmatic) if command_log and encoding is None else None
     with resolved.open("rb") as raw, io.BufferedReader(_SearchInput(raw)) as limited:
         source = io.BufferedReader(log.decode(limited)) if log else limited
         errors = _UTF8_ERRORS if not log and encoding in (None, "utf-8", "utf-8-sig") else "replace"
@@ -90,17 +96,27 @@ def render_matching_path(
         ) as stream:
             chunks = iter(lambda: stream.read(_TEXT_STREAM_CHUNK_CHARACTERS), "")
             return _render_matches(
-                _complete_lines(chunks, strip_bom=True), arguments, label, log=log
+                _complete_lines(chunks, strip_bom=True),
+                arguments,
+                label,
+                log=log,
+                programmatic=programmatic,
             )
 
 
-def render_matching_text(text: str, arguments: JsonObject, label: str, *, prefix: str) -> ReadPage:
+def render_matching_text(
+    text: str, arguments: JsonObject, label: str, *, prefix: str, programmatic: bool = False
+) -> ReadPage:
     chunks = (
         text[start : start + _TEXT_STREAM_CHUNK_CHARACTERS]
         for start in range(0, len(text), _TEXT_STREAM_CHUNK_CHARACTERS)
     )
     return _render_matches(
-        _complete_lines(chunks, strip_bom=False), arguments, label, prefix=prefix
+        _complete_lines(chunks, strip_bom=False),
+        arguments,
+        label,
+        prefix=prefix,
+        programmatic=programmatic,
     )
 
 
@@ -263,6 +279,7 @@ def _render_matches(
     *,
     prefix: str = "",
     log: _LogDecoding | None = None,
+    programmatic: bool = False,
 ) -> ReadPage:
     """Show numbered matching lines with their filter, context and decoding notes."""
     pattern = arguments["pattern"]
@@ -277,9 +294,10 @@ def _render_matches(
             "offset counts back from the end, which pattern cannot use; omit offset or "
             "give the line to start searching at"
         )
-    max_lines = (
-        optional_int(arguments.get("limit"), field_name="limit", minimum=1) or DEFAULT_LINE_LIMIT
-    )
+    limit = optional_int(arguments.get("limit"), field_name="limit", minimum=1)
+    max_lines = limit or DEFAULT_LINE_LIMIT
+    plain = _Content() if programmatic else None
+    plain_lines = 0
 
     shown: list[str] = []
     notes = _Utf8Notes()
@@ -293,10 +311,18 @@ def _render_matches(
 
     def show(number: int, text: str) -> None:
         nonlocal last_shown, resume_at, shown_bytes
+        nonlocal plain_lines
         if resume_at is not None:
             return
         character = position.character if number == position.line else 1
         text = text[character - 1 :]
+        if plain is not None:
+            if limit is not None and plain_lines >= limit:
+                resume_at = number
+                return
+            plain.append(text + "\n")
+            plain_lines += 1
+            return
         continuation = None
         if len(text) > _MATCH_LINE_CHARACTERS:
             continuation = f"{number}:{character + _MATCH_LINE_CHARACTERS}"
@@ -352,7 +378,12 @@ def _render_matches(
                     after -= 1
                 elif context and resume_at is None:
                     start = position.character - 1 if number == position.line else 0
-                    before.append((number, text[: start + _MATCH_LINE_CHARACTERS + 1]))
+                    before.append(
+                        (
+                            number,
+                            text if programmatic else text[: start + _MATCH_LINE_CHARACTERS + 1],
+                        )
+                    )
 
     except _SearchLimitError as error:
         incomplete = (
@@ -360,6 +391,14 @@ def _render_matches(
             f"Read without pattern from offset={unsearched_line} to inspect the remaining text.]\n"
         )
 
+    if plain is not None:
+        return ReadPage(
+            plain.buffer.getvalue(),
+            resume_at,
+            search_incomplete=bool(incomplete),
+            note=(incomplete + note).strip() or None,
+            invalid_utf8=plain.invalid_utf8,
+        )
     scope = f" from line {position.line} on" if position.line > 1 else ""
     quoted = json.dumps(pattern, ensure_ascii=False)
     if len(quoted.encode("utf-8")) > 4096:

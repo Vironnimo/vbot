@@ -15,6 +15,7 @@ from unittest.mock import Mock
 import pytest
 
 import core.tools._command_decoding as command_decoding_module
+import core.tools._programmatic_results as bridge
 import core.tools._read_text as read_text_module
 import core.tools.read as read_module
 import core.tools.read_extract as read_extract_module
@@ -307,6 +308,11 @@ async def test_a_directory_is_listed_and_paged_without_being_stamped(
     cursor = first["data"]["next_offset"]
     rest = await read(tmp_path, {"path": "folder", "offset": cursor})
     assert content(rest).splitlines()[1] == entries[cursor - 1].name + "/"
+    script = replace(make_context(tmp_path), programmatic=True)
+    all_entries = await read(tmp_path, {"path": "folder"}, context=script)
+    assert content(all_entries).splitlines() == [entry.name + "/" for entry in entries]
+    page = await read(tmp_path, {"path": "folder", "offset": -2, "limit": 1}, context=script)
+    assert page["data"] == {"content": entries[-2].name + "/", "next_offset": len(entries)}
 
 
 @pytest.mark.asyncio
@@ -447,6 +453,11 @@ async def test_permission_rules_name_refused_entries_in_listings_and_suggestions
     # past its bound it counts the rest and still names the folder.
     assert "secrets/" in note and "0.key" in note and "5.key" not in note
     assert "more" in note and "permission rules" in note
+    script = await read(work, {"path": "."}, context=replace(restricted, programmatic=True))
+    assert script["data"] == {
+        "content": "notes.txt  1 B",
+        "permission_denied": ["secrets/", *(f"{i}.key" for i in range(6))],
+    }
     assert "secrets" in content(await read(work, {"path": "."}, context=full))
     assert "secrets" in shown
     if missing == "secret":
@@ -916,6 +927,53 @@ async def test_line_windows_name_the_call_that_continues_them(
 
 
 @pytest.mark.asyncio
+async def test_python_reads_exact_source_windows_without_model_pagination(tmp_path: Path) -> None:
+    source = "one\r\n" + "é" * 65_530 + "\r\n" + "row\r" * 2_500 + "last"
+    (tmp_path / "source.txt").write_bytes(source.encode())
+    script = replace(make_context(tmp_path), programmatic=True)
+
+    async def data(**arguments: Any) -> dict[str, Any]:
+        result = await read(tmp_path, {"path": "source.txt", **arguments}, context=script)
+        assert result["ok"]
+        response = result["data"]
+        assert isinstance(response, dict)
+        return response
+
+    assert await data() == {"content": source}
+    assert await data(offset="2:3", limit=1) == {
+        "content": "é" * 65_528 + "\r\n",
+        "next_offset": 3,
+    }
+    assert await data(offset=-2) == {"content": "row\rlast"}
+    assert await data(offset=10_000) == {"content": ""}
+    assert await data(pattern="é", context=1) == {"content": "one\n" + "é" * 65_530 + "\nrow\n"}
+    assert await data(pattern="row") == {"content": "row\n" * 2_500}
+    assert await data(pattern="row", limit=1) == {"content": "row\n", "next_offset": 4}
+    (tmp_path / "source.txt").write_bytes(b"bad:\xff")
+    assert await data() == {"content": "bad:\ufffd", "invalid_utf8": True}
+    (tmp_path / "source.txt").write_bytes(b"")
+    assert await data() == {"content": ""}
+
+
+@pytest.mark.asyncio
+async def test_python_read_checks_the_response_before_recording_a_stamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bridge, "MAX_RESPONSE_BYTES", 512)
+    path = tmp_path / "data.txt"
+    script = replace(make_context(tmp_path), programmatic=True)
+    state = FileReadState()
+    tools = read_registry(file_state=state)
+    for data in (b"x" * 600, b'"' * 300):
+        path.write_bytes(b"first\n" + data)
+        failure(await tools.dispatch(script, {"path": path.name}), "code_result_too_large")
+        assert state.check_stale("session-1", path.resolve()) is StaleReason.NEVER_READ
+    page = await tools.dispatch(script, {"path": path.name, "limit": 1})
+    assert page["data"] == {"content": "first\n", "next_offset": 2}
+    assert state.check_stale("session-1", path.resolve()) is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("decimal_boundary", [False, True])
 async def test_short_lines_count_their_gutters_against_the_page_budget(
     tmp_path: Path, decimal_boundary: bool
@@ -1122,7 +1180,8 @@ async def test_audio_is_transcribed(tmp_path: Path, transcript: str) -> None:
 @pytest.mark.asyncio
 async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> None:
     (tmp_path / "voice.mp3").write_bytes(_AUDIO)
-    speech = FakeSpeech(text="a" * 60_000 + "\nlast")
+    transcript = "a" * 60_000 + "\nlast"
+    speech = FakeSpeech(text=transcript)
     registry = read_registry(speech=speech)
     ctx = make_context(tmp_path)
     first = await registry.dispatch(ctx, {"path": "voice.mp3", "limit": 1})
@@ -1132,6 +1191,8 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
     )
     assert content(final).endswith("\nlast")
     assert len(speech.calls) == 1
+    script = await registry.dispatch(replace(ctx, programmatic=True), {"path": "voice.mp3"})
+    assert script["data"] == {"content": transcript}
 
 
 @pytest.mark.asyncio
@@ -1268,6 +1329,20 @@ async def test_documents_are_read_as_their_extracted_text(
     result = await read(tmp_path, {"path": name})
 
     assert content(result) == f"[Extracted text from {name} {expected}"
+
+
+@pytest.mark.asyncio
+async def test_python_reads_all_extracted_rows_and_obeys_explicit_ranges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(read_extract_module, "_MAX_ROWS_PER_SHEET", 1)
+    (tmp_path / "people.xlsx").write_bytes(xlsx_bytes())
+    script = replace(make_context(tmp_path), programmatic=True)
+    result = await read(tmp_path, {"path": "people.xlsx"}, context=script)
+    assert result["data"] == {"content": f"# Sheet: People\n{_SHEET}"}
+    result = await read(tmp_path, {"path": "people.xlsx", "offset": 2, "limit": 1}, context=script)
+    assert result["data"] == {"content": "Name\tAge\n", "next_offset": 3}
+    assert "[truncated]" in content(await read(tmp_path, {"path": "people.xlsx"}))
 
 
 def _locked_pdf() -> bytes:

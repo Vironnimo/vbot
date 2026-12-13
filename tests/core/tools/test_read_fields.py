@@ -455,6 +455,12 @@ async def test_a_limited_pattern_search_identifies_the_first_unchecked_line(
     assert page["data"]["search_complete"] is False
     assert "offset=2" in content(page) and "1| hit" in content(page)
     assert "2| " not in content(page) and "3| " not in content(page)
+    script = await read_registry().dispatch(
+        replace(make_context(project), programmatic=True), arguments
+    )
+    assert script["data"]["search_complete"] is False
+    assert script["data"]["content"] == "hit\n"
+    assert script["data"]["note"]
 
     notebook = project / "notes.ipynb"
     notebook.write_text(json.dumps({"cells": [{"cell_type": "markdown", "source": ["long line"]}]}))

@@ -1246,6 +1246,7 @@ def file_reports(
             destination=destination,
             mask=context._mask_output_text,
             change=diff,
+            programmatic=context.programmatic,
         )
         display = context.add_display_file_change
         if uses_builtin_file_display(context, display):

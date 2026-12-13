@@ -92,6 +92,19 @@ def test_a_clean_change_names_its_places_and_shows_only_removals(tmp_path, hunks
     assert text(result) == result_text
 
 
+@pytest.mark.asyncio
+async def test_python_receives_all_changed_places_and_the_failed_step(tmp_path):
+    source = tmp_path / "file.txt"
+    source.write_bytes("".join(f"line {n}\n" for n in range(1, 15)).encode())
+    changes = [f"@@\n-line {n}\n+value {n}" for n in range(1, 14, 2)]
+    patch = update("\n".join([*changes, "@@\n-absent\n+unused"]))
+    result = await registry().dispatch(context(tmp_path, programmatic=True), {"patch": patch})
+    assert result["ok"] and edit_outcome(text(result)) == "partial"
+    assert "1, 3, 5, 7, 9, 11, 13" in text(result)
+    assert "hunk 8" in text(result)
+    assert source.read_text(encoding="utf-8").count("value") == 7
+
+
 LABEL_OLD = '        "Savings 2 % p.a.": pd.Series('
 LABEL_NEW = '        "Savings 2 % p.a. (1 year = 365 days)": pd.Series('
 LABELS = f"# Concurrent explanation\n{LABEL_NEW}\n            values,\n        )\n"
