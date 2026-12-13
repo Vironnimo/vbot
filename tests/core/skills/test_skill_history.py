@@ -906,6 +906,56 @@ def test_revert_returns_files_to_their_earlier_text(
     assert not (root / "demo" / "references" / "b.md").exists()
 
 
+def test_grouped_revert_simulates_file_and_directory_replacements(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    service.create(root, "demo", skill_document(), writer=AGENT)
+    name = "references/index"
+    path = root / "demo" / name
+    service.write_file(root, "demo", name, "original", writer=AGENT)
+    service.remove_file(root, "demo", name, writer=AGENT)
+    service.write_file(root, "demo", f"{name}/part/entries.md", "entries", writer=AGENT)
+    # Even an untracked empty folder prevents the parent from being pruned.
+    extra = path / "extra"
+    extra.mkdir()
+    for attempt in (service.check_revert, service.revert):
+        with pytest.raises(SkillAuthoringError) as error:
+            attempt(root, [3, 4], writer=HUMAN_WRITER)
+        assert not isinstance(error.value, SkillRevertIncompleteError)
+        assert (path / "part/entries.md").is_file()
+    extra.rmdir()
+    service.check_revert(root, [3, 4], writer=HUMAN_WRITER)
+    restored = service.revert(root, [3, 4], writer=HUMAN_WRITER)
+    assert path.read_bytes() == b"original"
+    service.revert(root, [r.id for r in restored], writer=HUMAN_WRITER)
+    assert (path / "part/entries.md").read_bytes() == b"entries"
+    assert service.history(root)[0].kind == "revert"
+
+
+def test_replay_of_one_external_revision_replacing_a_directory(
+    service: SkillAuthoringService, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service.create(root, "demo", skill_document(), writer=AGENT)
+    service.write_file(root, "demo", "references/index", "before", writer=AGENT)
+    path = root / "demo/references/index"
+    path.unlink()
+    path.mkdir()
+    (path / "entry").write_bytes(b"outside")
+    external = service.history(root)[0]
+
+    def interrupt(*_args: object) -> None:
+        raise OSError("cursor unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(revert_module, "write_cursor", interrupt)
+        with pytest.raises(SkillRevertIncompleteError):
+            service.revert(root, [external.id], writer=HUMAN_WRITER)
+    assert path.read_bytes() == b"before"
+    [restored] = service.revert(root, [external.id], writer=HUMAN_WRITER)
+    service.revert(root, [restored.id], writer=HUMAN_WRITER)
+    assert (path / "entry").read_bytes() == b"outside"
+
+
 @pytest.mark.parametrize("outside_change", [None, "edit", "remove"])
 def test_retry_resumes_a_partial_revert_and_keeps_newer_outside_changes(
     service: SkillAuthoringService,
