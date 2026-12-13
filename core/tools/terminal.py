@@ -1277,7 +1277,7 @@ def _acknowledge_after_persistence(
         if ended:
             terminal_manager.acknowledge_exit(terminal_id, owner)
 
-    context.after_result_persisted(acknowledge)
+    context.after_result_persisted(acknowledge, requires_output=True)
 
 
 def _resolve_workdir(

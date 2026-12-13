@@ -32,6 +32,7 @@ from core.tools import (
     tool_failure,
     tool_failure_for_exception,
 )
+from core.tools._programmatic_results import fits_response, result_too_large
 from core.tools._tool_display import small_projection_inputs
 from core.tools.availability import MEMORY_TOOL_NAME
 from core.tools.memory import is_memory_read_action
@@ -175,7 +176,12 @@ class _EmittingToolRegistry(ToolRegistry):
             visible = display
             if labels := display.get("secrets_used"):
                 visible = {**display, "secrets_used": project_secret_use_labels(labels, masker)}
-            return _leaving_call(masker, result), _leaving_call(masker, visible)
+            protected = _leaving_call(masker, result)
+            # Hooks, masking and JSON escaping can all change the final size.
+            # The event, persisted child and Python must report the same outcome.
+            if context.programmatic and not fits_response(protected):
+                return result_too_large(), _empty_tool_display_payload()
+            return protected, _leaving_call(masker, visible)
 
         return await project(for_session)
 
@@ -664,6 +670,8 @@ class _EmittingToolRegistry(ToolRegistry):
         fingerprint: str,
         error_code: Any,
     ) -> None:
+        if context.programmatic and result.get("ok") is not True:
+            context._withhold_output()
         self._run.emit(
             TOOL_CALL_RESULT_EVENT,
             {

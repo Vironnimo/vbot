@@ -41,6 +41,8 @@ Whatever argument repair (`argument_normalizer`, shared normalization) and valid
 
 ## ToolContext
 
+Use `after_result_persisted(callback, requires_output=True)` for a terminal screen or background command observation. When a Python call ends in an error, including one raised by the final size check, Chat skips those acknowledgements. Ordinary callbacks still run for persisted failures.
+
 Dispatch exposes its eventual ignored-field notice as `ToolContext.ignored_fields_note` before running the handler, so Tools that cap their final envelopes can reserve its encoded size. Dispatch appends it to the result once.
 
 `ToolContext.call_tool(name, arguments, positional=())` dispatches a programmatic child through Chat's current Run (positional values fill the Tool's parameters in schema order); `tool_calls_available` reports whether that callback is wired. Children inherit the admitted Tool contracts, Permission Boundary, Session Grants and live denials. The usual Extension hooks and secret masking apply. Chat gives each parent a separate `ToolBatch`, preserving child serial barriers without placing children behind their waiting parent. `parent_tool_name` identifies the immediate host-dispatched parent; `call_tool` uses the same child path, retaining Python recursion checks and forwarding its target envelope and request media (`tools/call_tool.md`). `programmatic=True` lets result owners return complete structured data for the script; it grants no authority. Child Results, payloads and owned receipts settle before the script receives its envelope, with `after_result_persisted` firing at that boundary (`core/chat/_programmatic_tools.py`; tests `tests/core/chat/test_programmatic_tools.py`).

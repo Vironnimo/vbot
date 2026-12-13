@@ -543,7 +543,9 @@ class BackgroundTasksTool:
 
     def _acknowledge_when_persisted(self, context: ToolContext, command_id: str) -> None:
         """Once this result showing the end is stored, nothing more is delivered."""
-        context.after_result_persisted(lambda: self._commands.acknowledge(command_id))
+        context.after_result_persisted(
+            lambda: self._commands.acknowledge(command_id), requires_output=True
+        )
 
     # Lookups and errors
 
