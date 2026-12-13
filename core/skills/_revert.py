@@ -11,6 +11,7 @@ reverts of the same change) never block. Each reverted revision records one
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import stat
 from collections.abc import Collection, Sequence
@@ -623,9 +624,9 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
                 stat.S_ISDIR(status.st_mode) or target.resolve().parts != target.parts
             ):
                 continue
-            if status is None and not is_dir_strict(target.parent):
-                continue
-        state = file_state(target)
+            state = file_state(target) if status is not None else None
+        else:
+            state = file_state(target)
         digest = state.digest if state is not None else None
         if digest != record.after:
             if digest != record.before:
@@ -641,7 +642,7 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
         if record.after is None:
             _remove_empty_parents(target.parent, source)
         for directory in target.parents:
-            if exists_strict(directory, follow_symlinks=False):
+            if is_dir_strict(directory):
                 sync_directory(directory)
             if directory == source:
                 break
@@ -649,12 +650,20 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
 
 def _remove_empty_parents(directory: Path, package: Path) -> None:
     while directory != package and package in directory.parents:
-        try:
-            directory.rmdir()
-        except OSError:
-            return
+        # A retry can start between two rmdir calls. Walk past missing
+        # parents, but stop at a file already restored by this same step.
+        status = stat_or_none(directory, follow_symlinks=False)
+        if status is not None:
+            if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+                return
+            try:
+                directory.rmdir()
+            except OSError as error:
+                if error.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                    return
+                raise
+            sync_directory(directory.parent)
         directory = directory.parent
-        sync_directory(directory)
 
 
 def _digests(states: dict[str, FileState]) -> dict[str, str]:

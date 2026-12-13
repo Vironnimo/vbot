@@ -906,8 +906,9 @@ def test_revert_returns_files_to_their_earlier_text(
     assert not (root / "demo" / "references" / "b.md").exists()
 
 
+@pytest.mark.parametrize("interrupted_at", ["sync", "rmdir"])
 def test_grouped_revert_simulates_file_and_directory_replacements(
-    service: SkillAuthoringService, root: Path
+    service: SkillAuthoringService, root: Path, monkeypatch: pytest.MonkeyPatch, interrupted_at: str
 ) -> None:
     service.create(root, "demo", skill_document(), writer=AGENT)
     name = "references/index"
@@ -925,7 +926,24 @@ def test_grouped_revert_simulates_file_and_directory_replacements(
         assert (path / "part/entries.md").is_file()
     extra.rmdir()
     service.check_revert(root, [3, 4], writer=HUMAN_WRITER)
-    restored = service.revert(root, [3, 4], writer=HUMAN_WRITER)
+
+    # Stop after pruning part/ but before pruning index/ or advancing the cursor.
+    original = revert_module.sync_directory if interrupted_at == "sync" else Path.rmdir
+
+    def interrupt(directory: Path) -> None:
+        if directory == path:
+            raise PermissionError("simulated directory failure")
+        original(directory)
+
+    with monkeypatch.context() as patch:
+        if interrupted_at == "sync":
+            patch.setattr(revert_module, "sync_directory", interrupt)
+        else:
+            patch.setattr(Path, "rmdir", interrupt)
+        with pytest.raises(SkillRevertIncompleteError):
+            service.revert(root, [3, 4], writer=HUMAN_WRITER)
+    assert path.is_dir() and not list(path.iterdir())
+    restored = SkillAuthoringService().revert(root, [3, 4], writer=HUMAN_WRITER)
     assert path.read_bytes() == b"original"
     service.revert(root, [r.id for r in restored], writer=HUMAN_WRITER)
     assert (path / "part/entries.md").read_bytes() == b"entries"
