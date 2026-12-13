@@ -187,9 +187,25 @@ describe('RecentSessions', () => {
     expect(props.onNewSession).toHaveBeenCalledOnce();
 
     const reads = api.listSessions.mock.calls.length;
+    const refresh = Promise.withResolvers();
+    api.listSessions.mockReturnValueOnce(refresh.promise);
     props.source = { ...props.source, reloadToken: 2 };
     await settle();
     expect(api.listSessions).toHaveBeenCalledTimes(reads + 1);
+    // Reveal cached rows while the ten-row refresh is still in flight.
+    named(t('navigation.recentSessionsMore')).click();
+    await settle();
+    expect(rows()).toHaveLength(20);
+    refresh.resolve({
+      sessions: listed.slice(0, 10),
+      next_cursor: { session_id: 's-9' },
+    });
+    await settle();
+    expect(api.listSessions.mock.lastCall[1].cursor).toEqual({
+      session_id: 's-9',
+    });
+    expect(rows()).toHaveLength(20);
+    expect(named(t('navigation.recentSessionsMore'))).not.toBeUndefined();
 
     api.listSessions.mockRejectedValueOnce(new Error('roster unavailable'));
     props.source = { ...props.source, roster: [ROSTER[1]] };

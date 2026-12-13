@@ -51,7 +51,7 @@ export function createRecentSessions(context) {
 
   const load = async (reasons) => {
     const listed = untrack(() => addresses);
-    const limit = untrack(() => context.limit);
+    let limit = untrack(() => context.limit);
     const version = ++loadVersion;
     if (listed.length === 0) {
       rows = [];
@@ -87,6 +87,12 @@ export function createRecentSessions(context) {
         add(result?.pinned ?? []);
         add(result?.sessions ?? []);
         cursor = result?.next_cursor ?? null;
+        // Less can leave cached pages available. If Show more reveals them
+        // during a smaller refresh, finish that prefix before replacing it.
+        limit = Math.max(
+          limit,
+          untrack(() => context.limit),
+        );
       } while (cursor && collected.size < limit);
       readLimit = limit;
       rows = recentSessions([...collected.values()], limit);
