@@ -159,6 +159,20 @@ def test_claim_selects_shutdown_and_crash_once_and_respects_disabled(tmp_path: P
             completion_reason="shutdown",
         )
         _admit_and_finish(sessions, crash_addr, run_id="run_crash", status="running")
+        # A manual /compact uses user admission but has no User entry of
+        # its own. Even a previous conversation must not supply that input.
+        compact = SessionAddress(None, "main", "ses_compact")
+        _admit_and_finish(
+            sessions,
+            compact,
+            run_id="previous",
+            status="completed",
+            completion_reason=None,
+            assistant_content="Done.",
+        )
+        sessions._store.execution.admit_run(
+            compact, SessionRunAdmission(run_id="compact", run_kind="user", started_at=_ts(-5))
+        )
         sessions.recover_interrupted_runs()
 
         snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
