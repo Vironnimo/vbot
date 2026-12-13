@@ -159,6 +159,20 @@ def test_claim_selects_shutdown_and_crash_once_and_respects_disabled(tmp_path: P
             completion_reason="shutdown",
         )
         _admit_and_finish(sessions, crash_addr, run_id="run_crash", status="running")
+        # A manual /compact uses user admission but has no User entry of
+        # its own. Even a previous conversation must not supply that input.
+        compact = SessionAddress(None, "main", "ses_compact")
+        _admit_and_finish(
+            sessions,
+            compact,
+            run_id="previous",
+            status="completed",
+            completion_reason=None,
+            assistant_content="Done.",
+        )
+        sessions._store.execution.admit_run(
+            compact, SessionRunAdmission(run_id="compact", run_kind="user", started_at=_ts(-5))
+        )
         sessions.recover_interrupted_runs()
 
         snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
@@ -295,6 +309,7 @@ class _FakeChatLoop:
         self._run_manager = run_manager
         self._result = result
         self.calls: list[dict[str, Any]] = []
+        self.fail_before_input = False
 
     async def start_run(
         self,
@@ -319,6 +334,8 @@ class _FakeChatLoop:
         source = kw.get("continuation_source")
 
         async def executor(_run: Run) -> Any:
+            if self.fail_before_input:
+                raise RuntimeError("input preparation failed")
             if hook := kw.get("input_persisted_hook"):
                 hook()
             if isinstance(self._result, asyncio.Future):
@@ -342,6 +359,55 @@ class _FakeChatLoop:
                 auto_resume_of=kw.get("auto_resume_of"),
             ),
         )
+
+
+@pytest.mark.asyncio
+async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_saved(
+    tmp_path: Path,
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    manager = ChatRunManager(persistence=sessions)
+    started: list[Run] = []
+    manager.add_run_started_callback(started.append)
+    chat = _FakeChatLoop(manager)
+    chat.fail_before_input = True
+    triggers = TriggerService(chat, manager, None, sessions=sessions)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=chat,  # type: ignore[arg-type]
+        trigger_service=triggers,
+        startup_id="restart",
+    )
+    original = SessionAddress(None, "main", "original")
+    moved = SessionAddress(None, "other", "moved")
+    failing = SessionAddress(None, "main", "failing")
+    try:
+        for address in (original, failing):
+            _admit_and_finish(sessions, address, run_id=f"run_{address.session_id}")
+            sessions.open_terminal_put(
+                address,
+                terminal_id=f"term_{address.session_id}",
+                call_name="shell",
+                program="pwsh",
+                computer_id="server",
+                started_at=_ts(-5),
+            )
+        coordinator.prepare(enabled=True)
+        await sessions.move(original, moved)
+        _create_session(sessions, original)
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+        assert [run.session_id for run in started] == [failing.session_id]
+        await started[0].wait_settled()
+        assert not sessions.get(original).load_active()
+        for address, terminal in ((moved, "term_original"), (failing, "term_failing")):
+            notes = [m for m in sessions.get(address).load_active() if m.role == "note"]
+            assert sum(terminal in (m.content or "") for m in notes) == 1
+    finally:
+        await coordinator.aclose()
+        await triggers.aclose()
+        await manager.aclose()
+        sessions.close()
 
 
 @pytest.mark.asyncio
@@ -392,8 +458,16 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
         # Host-stopped Sub-Agent recorded a pending handoff before restart.
         assert len(sessions.pending_subagent_answers()) == 1
 
-        # Record open attached terminals on both a resuming Session and an idle Session.
+        # A selected child can still lose admission after the checkpoint drain.
         _create_session(sessions, idle_with_term)
+        sessions.open_terminal_put(
+            child,
+            terminal_id="term_child",
+            call_name="child",
+            program="pwsh",
+            computer_id="server",
+            started_at=_ts(-20),
+        )
         sessions.open_terminal_put(
             parent,
             terminal_id="term_parent",
@@ -443,6 +517,10 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
         assert (AUTO_RESUME_SUBAGENTS_STOPPED_HEADER in parent_call["content"]) is superseded
         assert "term_parent" in parent_call["content"]
         assert "Anna" in parent_call["content"]
+
+        assert "term_child" in child_call["content"]
+        child_notes = [m for m in sessions.get(child).load_active() if m.role == "note"]
+        assert sum("term_child" in (m.content or "") for m in child_notes) == int(superseded)
 
         # Idle Session got a non-waking Note for its closed Terminal.
         idle_notes = [m for m in sessions.get(idle_with_term).load_active() if m.role == "note"]

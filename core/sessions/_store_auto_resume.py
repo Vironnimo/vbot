@@ -437,6 +437,17 @@ def claim_auto_resume_candidates(
 
         eligible = (
             run_kind in RESUMABLE_RUN_KINDS
+            # Manual Compaction also holds a user Run, but has no User input
+            # of its own. Never continue an earlier turn on its behalf.
+            and (
+                run_kind != "user"
+                or connection.execute(
+                    "SELECT 1 FROM entries WHERE run_key = ? AND role = 'user' "
+                    "AND superseded_at_seq IS NULL LIMIT 1",
+                    (run_key,),
+                ).fetchone()
+                is not None
+            )
             and not (
                 run_kind == "system"
                 and work_id is not None

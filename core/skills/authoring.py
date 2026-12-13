@@ -330,7 +330,7 @@ class SkillAuthoringService:
         )
         if not is_file_strict(target):
             raise SkillFileMissingError(normalized)
-        return target, normalized
+        return target, target.relative_to(skill_dir).as_posix()
 
     def delete(
         self,
@@ -464,12 +464,14 @@ class SkillAuthoringService:
             skill_dir = self._existing_skill_dir(target_root, skill_name)
             _reject_new_reserved_path(skill_dir, relative_path)
             resource_path = self._resource_path(skill_dir, relative_path)
-            normalized = _normalized_support_path(relative_path)
+            # History keys must match the directory entries observed on disk,
+            # even when a case-insensitive lookup accepted another spelling.
+            normalized = resource_path.relative_to(skill_dir).as_posix()
             if create_only and exists_strict(resource_path, follow_symlinks=False):
                 raise SkillFileExistsError(skill_name, normalized)
             history = SkillHistory(skill_dir.parent)
             self._revisions._observe(history, skill_name, skill_dir, writer)
-            existed = resource_path.is_file()
+            existed = is_file_strict(resource_path)
             file_ending = "\n"
             if existed:
                 try:
@@ -522,7 +524,7 @@ class SkillAuthoringService:
             before = _change_text(resource_path)
             resource_path.unlink()
             _remove_empty_resource_parents(resource_path.parent, skill_dir)
-            normalized = _normalized_support_path(relative_path)
+            normalized = resource_path.relative_to(skill_dir).as_posix()
             return SkillWriteResult(
                 name=skill_name,
                 operation="remove_file",

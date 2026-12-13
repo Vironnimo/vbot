@@ -455,14 +455,22 @@ class AutoResumeCoordinator:
         body = format_closed_terminals_section(terminals)
         generation_id = terminals[0].generation_id
         delivery_id = f"restart-terminals:{self._startup_id}"
+
+        def deliver() -> None:
+            try:
+                self._sessions.append_notes_once(
+                    address, delivery_id, [body], generation_id=generation_id
+                )
+            except SessionNotFoundError:
+                # Only the notice follows a moved Session, never the Run.
+                moved = self._sessions.generation_address(generation_id)
+                if moved is not None and moved != address:
+                    self._sessions.append_notes_once(
+                        moved, delivery_id, [body], generation_id=generation_id
+                    )
+
         try:
-            await self._sessions.run_async(
-                self._sessions.append_notes_once,
-                address,
-                delivery_id,
-                [body],
-                generation_id=generation_id,
-            )
+            await self._sessions.run_async(deliver)
         except SessionNotFoundError:
             return
         except Exception:
@@ -498,11 +506,13 @@ class AutoResumeCoordinator:
                         child.parent_generation_id,
                     )
                 )
+        terminals = plan.closed_terminals_by_session.get(address, ())
         message = build_auto_resume_message(
             resuming_children=tuple(resuming),
             skipped_children=tuple(skipped),
-            closed_terminals=plan.closed_terminals_by_session.get(address, ()),
+            closed_terminals=terminals,
         )
+        run = None
         try:
             if candidate.run_kind == RunKind.CRON.value and candidate.schedule_id is not None:
                 run = await self._start_cron_resume(candidate, message)
@@ -530,6 +540,10 @@ class AutoResumeCoordinator:
                 await self._goal_service.pause_after_failed_resume(address)
             return False
         finally:
+            # Selection drained the checkpoints. Until admission, this is
+            # the only path left to deliver the notice.
+            if run is None and terminals:
+                await self._persist_closed_terminals_note(address, terminals)
             if release := self._pending_cron_holds.pop(candidate.run_id, None):
                 release()
             self._trigger_service.release_completion_wakes((address,))
@@ -561,6 +575,12 @@ class AutoResumeCoordinator:
         )
         job = cron.get_job(source.schedule_id) if cron and source.schedule_id else None
         scope = job.approval_scope() if job else None
+        terminals = self._plan.closed_terminals_by_session.get(address, ())
+        persisted = asyncio.Event()
+
+        async def keep_notice_if_unwritten(_status: RunStatus) -> None:
+            if not persisted.is_set():
+                await self._persist_closed_terminals_note(address, terminals)
 
         def check_target() -> None:
             if (
@@ -585,6 +605,7 @@ class AutoResumeCoordinator:
                 contributes_to_agent_activity=False if job else candidate.contributes_to_activity,
                 expected_session_generation_id=candidate.generation_id,
                 auto_resume_of=candidate.run_id,
+                input_persisted_hook=persisted.set if terminals else None,
                 continuation_source=source,
                 schedule_id=source.schedule_id,
                 schedule_scope=scope,
@@ -603,6 +624,13 @@ class AutoResumeCoordinator:
                 **(_ceiling_kwargs(job) if job else {}),
             )
             await run.wait_admitted()
+            # Admission records the Run, not its input. Chat can stop during
+            # preparation, even before wait_admitted returns to us.
+            if terminals and not persisted.is_set():
+                if run.status == RunStatus.RUNNING:
+                    run.add_completion_observer(keep_notice_if_unwritten)
+                else:
+                    await keep_notice_if_unwritten(run.status)
             return run
 
     async def _start_session_resume(self, candidate: AutoResumeCandidate, message: str) -> Run:

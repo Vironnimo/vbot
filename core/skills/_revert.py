@@ -11,6 +11,7 @@ reverts of the same change) never block. Each reverted revision records one
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import stat
 from collections.abc import Collection, Sequence
@@ -42,7 +43,7 @@ from core.skills._revert_journal import (
 )
 from core.skills.skills import SkillRegistry
 from core.utils.atomic import atomic_write_bytes, sync_directory
-from core.utils.file_status import exists_strict, is_link_status, stat_or_none
+from core.utils.file_status import exists_strict, is_dir_strict, is_link_status, stat_or_none
 from core.utils.ids import is_reserved_name, new_id
 from core.utils.timestamps import utc_now_timestamp
 
@@ -111,6 +112,48 @@ class _PackageSnapshot:
     source: Path
     identity: PackageIdentity
     writes: dict[str, FileState | None] = field(default_factory=dict)
+    # Only open directories touched by the plan. Include untracked entries:
+    # even a link or an empty subdirectory prevents rmdir from pruning a parent.
+    children: dict[Path, dict[Path, str]] = field(default_factory=dict)
+
+    def _entries(self, directory: Path) -> dict[Path, str]:
+        if directory not in self.children:
+            if self.writes.get(directory.relative_to(self.source).as_posix()) is not None:
+                raise RevertError(f"A file occupies the Skill directory path: {directory}")
+            self.children[directory] = {child: child.name for child in directory.iterdir()}
+        return self.children[directory]
+
+    def replace_file(self, relative: str, new: FileState | None, revision: int) -> FileState | None:
+        """Simulate mkdir and empty-parent cleanup as well as file contents."""
+        target = _package_path(self.source, relative, revision)
+        parent = self.source
+        for part in target.parent.relative_to(self.source).parts:
+            entries = self._entries(parent)
+            child = parent / part
+            if child not in entries:
+                if new is None:
+                    return None
+                entries[child] = part
+                self.children[child] = {}
+            elif entries[child] != part:
+                raise RevertError(f"Revision {revision} names an ambiguous path: {relative}")
+            parent = child
+        entries = self._entries(parent)
+        old = None
+        if target in entries:
+            if entries[target] != target.name or target in self.children:
+                raise RevertError(f"A different entry occupies the Skill file path: {relative}")
+            old = self.writes[relative] if relative in self.writes else file_state(target)
+        self.writes[relative] = new
+        if new is not None:
+            entries[target] = target.name
+        elif old is not None:
+            del entries[target]
+            while parent != self.source and not self.children[parent]:
+                del self.children[parent]
+                del self.children[parent.parent][parent]
+                parent = parent.parent
+        return old
 
     def files(self) -> dict[str, FileState]:
         files = package_state(self.source)
@@ -139,7 +182,8 @@ def check_revert(
     if journal is not None:
         _check_retry(journal, revision_ids, allow_pin_changes)
     else:
-        _plan(history, root, revision_ids, related, allow_pin_changes=allow_pin_changes)
+        steps = _plan(history, root, revision_ids, related, allow_pin_changes=allow_pin_changes)
+        _prepare(root, history.archive_root, steps, RevertActor("human"))
 
 
 def revert_revisions(
@@ -463,13 +507,12 @@ def _prepare_content(
 ) -> tuple[dict[str, FileState], dict[str, FileState]]:
     before: dict[str, FileState] = {}
     after: dict[str, FileState] = {}
-    for relative, text in step.writes.items():
-        target = _package_path(snapshot.source, relative, step.target.id)
-        old = snapshot.writes[relative] if relative in snapshot.writes else file_state(target)
+    # One outside revision can replace a directory by a file or vice versa.
+    for relative, text in sorted(step.writes.items(), key=lambda item: item[1] is not None):
+        new = None if text is None else FileState(hashlib.sha256(text.encode()).hexdigest(), text)
+        old = snapshot.replace_file(relative, new, step.target.id)
         if old is not None:
             before[relative] = old
-        new = None if text is None else FileState(hashlib.sha256(text.encode()).hexdigest(), text)
-        snapshot.writes[relative] = new
         if new is not None:
             after[relative] = new
     return before, after
@@ -571,9 +614,19 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
         return
     if source_identity != step.identity:
         raise OSError(f"The Skill package changed or is missing: {source}")
-    for record in step.revision.files:
+    for record in sorted(step.revision.files, key=lambda item: item.after is not None):
         target = _package_path(source, record.path, step.revision.id)
-        state = file_state(target)
+        if record.after is None:
+            # On replay a replacement directory (or an ancestor file) may
+            # already occupy the old path. Never unlink a different spelling.
+            status = stat_or_none(target, follow_symlinks=False)
+            if status is not None and (
+                stat.S_ISDIR(status.st_mode) or target.resolve().parts != target.parts
+            ):
+                continue
+            state = file_state(target) if status is not None else None
+        else:
+            state = file_state(target)
         digest = state.digest if state is not None else None
         if digest != record.after:
             if digest != record.before:
@@ -589,7 +642,7 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
         if record.after is None:
             _remove_empty_parents(target.parent, source)
         for directory in target.parents:
-            if exists_strict(directory, follow_symlinks=False):
+            if is_dir_strict(directory):
                 sync_directory(directory)
             if directory == source:
                 break
@@ -597,12 +650,20 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
 
 def _remove_empty_parents(directory: Path, package: Path) -> None:
     while directory != package and package in directory.parents:
-        try:
-            directory.rmdir()
-        except OSError:
-            return
+        # A retry can start between two rmdir calls. Walk past missing
+        # parents, but stop at a file already restored by this same step.
+        status = stat_or_none(directory, follow_symlinks=False)
+        if status is not None:
+            if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+                return
+            try:
+                directory.rmdir()
+            except OSError as error:
+                if error.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                    return
+                raise
+            sync_directory(directory.parent)
         directory = directory.parent
-        sync_directory(directory)
 
 
 def _digests(states: dict[str, FileState]) -> dict[str, str]:
@@ -639,7 +700,7 @@ def _package_path(package: Path, path: str, revision: int) -> Path:
         candidate /= part
         try:
             redirect = is_redirect(candidate)
-        except FileNotFoundError:
+        except FileNotFoundError, NotADirectoryError:
             redirect = False
         if redirect:
             raise RevertError(f"Revision {revision} names a file behind a link: {path!r}")

@@ -1,5 +1,7 @@
 import { onDestroy, untrack } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { listSessions } from '$lib/api.js';
+import { sessionActivityKey } from '$lib/sessionActivity.js';
 import {
   overlayLiveSessionActivity,
   recentSessions,
@@ -9,6 +11,8 @@ import {
   sessionInvalidationListsTarget,
   takeSessionInvalidations,
 } from '$lib/sessionInvalidation.js';
+
+const MAX_PAGE_SIZE = 100; // session.list RPC limit, not a display limit
 
 // The Main menu's Recent Sessions: the conversations of the Session list's
 // All agents roster, newest activity first. It lives while the menu shows
@@ -23,6 +27,7 @@ export function createRecentSessions(context) {
   let loadVersion = 0;
   // The `limit` the current rows were read for; a larger one reads again.
   let readLimit = $state(untrack(() => context.limit));
+  let nextCursor = $state.raw(null);
 
   const addresses = $derived(
     (context.roster ?? []).map((entry) => entry.address),
@@ -44,41 +49,63 @@ export function createRecentSessions(context) {
     }));
   });
 
-  const load = async () => {
+  const load = async (reasons) => {
     const listed = untrack(() => addresses);
-    const limit = untrack(() => context.limit);
+    let limit = untrack(() => context.limit);
     const version = ++loadVersion;
     if (listed.length === 0) {
       rows = [];
+      nextCursor = null;
       readLimit = limit;
       error = null;
       return;
     }
     try {
-      const result = await listSessions(listed, {
-        // The server selects personal chats before paging. One extra row reveals More.
-        limit: limit + 1,
-        splitPinned: false,
-        includeSubagents: false,
-        includeMemoryReflections: false,
-        includeSkillReflections: false,
-        includeCron: false,
-        includeChannels: false,
-      });
-      if (version !== loadVersion) return;
+      // Show more continues the last page. A refresh rebuilds the visible
+      // prefix from the top, publishing only after all of its pages succeed.
+      let cursor =
+        !reasons.includes('refresh') && limit > readLimit ? nextCursor : null;
+      const collected = new SvelteMap();
+      const add = (page) => {
+        for (const row of page) {
+          collected.set(sessionActivityKey(row.agent_address, row.id), row);
+        }
+      };
+      if (cursor) add(rows);
+      do {
+        const result = await listSessions(listed, {
+          limit: Math.min(MAX_PAGE_SIZE, limit - collected.size),
+          cursor,
+          splitPinned: false,
+          includeSubagents: false,
+          includeMemoryReflections: false,
+          includeSkillReflections: false,
+          includeCron: false,
+          includeChannels: false,
+        });
+        if (version !== loadVersion) return;
+        add(result?.pinned ?? []);
+        add(result?.sessions ?? []);
+        cursor = result?.next_cursor ?? null;
+        // Less can leave cached pages available. If Show more reveals them
+        // during a smaller refresh, finish that prefix before replacing it.
+        limit = Math.max(
+          limit,
+          untrack(() => context.limit),
+        );
+      } while (cursor && collected.size < limit);
       readLimit = limit;
-      rows = recentSessions(
-        [...(result?.pinned ?? []), ...(result?.sessions ?? [])],
-        limit + 1,
-      );
+      rows = recentSessions([...collected.values()], limit);
+      nextCursor = cursor;
       error = null;
     } catch (cause) {
       if (version !== loadVersion) return;
+      if (reasons.includes('refresh')) nextCursor = null;
       error = cause?.message || String(cause);
     }
   };
 
-  const reloads = createCoalescedRefresh(() => load());
+  const reloads = createCoalescedRefresh(load);
   onDestroy(() => {
     loadVersion += 1;
     reloads.destroy();
@@ -90,8 +117,9 @@ export function createRecentSessions(context) {
       // A page is reusable only within the same roster, including on failure.
       loadVersion += 1;
       rows = [];
+      nextCursor = null;
       error = null;
-      void reloads.run();
+      void reloads.run(['refresh']);
     });
   });
 
@@ -104,7 +132,7 @@ export function createRecentSessions(context) {
     const token = context.reloadToken;
     if (token === lastReloadToken) return;
     lastReloadToken = token;
-    untrack(() => void reloads.run());
+    untrack(() => void reloads.run(['refresh']));
   });
 
   // Read acknowledgements change only unread state, which the live overlay
@@ -126,7 +154,7 @@ export function createRecentSessions(context) {
             sessionInvalidationListsTarget(target, addresses),
         )
       ) {
-        reloads.schedule();
+        reloads.schedule(['refresh']);
       }
     });
   });
@@ -137,7 +165,10 @@ export function createRecentSessions(context) {
       return sessions;
     },
     get hasMore() {
-      return rows.length > context.limit;
+      return (
+        rows.length > context.limit ||
+        (readLimit >= context.limit && nextCursor !== null)
+      );
     },
     get error() {
       return error;
