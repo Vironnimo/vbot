@@ -210,6 +210,11 @@ class RouteHealth:
             return None
         return reset
 
+    def exhausted_accounts(self) -> frozenset[str]:
+        """Snapshot accounts still waiting for a reported usage reset."""
+        now = self._clock()
+        return frozenset(scope for scope, reset in self._account_resets.items() if reset > now)
+
     def credential_revisions(self) -> dict[str, int]:
         return self._credential_revisions.copy()
 

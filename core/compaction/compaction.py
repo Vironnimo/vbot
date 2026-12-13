@@ -31,6 +31,7 @@ from core.chat.wire_shaping import (
     history_request_messages,
     model_facing_request,
     notes_missing_from_request,
+    project_foreign_reasoning,
     route_effort,
 )
 from core.compaction._estimates import (
@@ -59,6 +60,7 @@ from core.compaction.errors import (
 from core.models.pricing import TokenPricing, price_usage
 from core.providers.adapter import request_input_budget, session_request_context
 from core.providers.providers import RequestInput
+from core.providers.reasoning import REASONING_REPLAY_NONE, ReasoningReplayPolicy
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.sessions import (
     SessionAddress,
@@ -227,6 +229,7 @@ class CompactionContext:
     estimate_request_tokens: RequestTokenEstimator
     trigger: str = COMPACTION_TRIGGER_AUTO
     server_files: bool = True
+    required_head_tokens: int = 0
 
     def history_tokens(self, messages: Sequence[ChatMessage]) -> int:
         """Count *messages* as the active request sends them, in the Context unit.
@@ -283,6 +286,7 @@ class SummarizationStrategy:
             request_messages=context.request_messages,
             estimate_tail_tokens=context.estimate_request_tokens,
             server_files=context.server_files,
+            required_head_tokens=context.required_head_tokens,
         )
         head = messages[: tail_plan.boundary_index]
         request_prefix = _request_prefix_before_tail(
@@ -406,6 +410,7 @@ class CompactionService:
         active_adapter: Any | None = None,
         active_model_id: str | None = None,
         minimum_reclaim_tokens: int = 0,
+        required_head_tokens: int = 0,
         estimate_factor: float = 1.0,
         server_files: bool = True,
     ) -> bool:
@@ -437,6 +442,7 @@ class CompactionService:
                     request_messages=request,
                     estimate_tail_tokens=estimate,
                     server_files=server_files,
+                    required_head_tokens=required_head_tokens,
                 )
             except CompactionError:
                 return False
@@ -492,6 +498,7 @@ class CompactionService:
         model_shell_name: str | None = None,
         server_files: bool = True,
         minimum_reclaim_tokens: int = 0,
+        required_head_tokens: int = 0,
         estimate_factor: float = 1.0,
         active_context: RequestInput | None = None,
         summary_model_reference: str | None = None,
@@ -522,6 +529,7 @@ class CompactionService:
                 instruction=instruction,
                 trigger=trigger,
                 server_files=server_files,
+                required_head_tokens=required_head_tokens,
                 request_messages=request_messages,
                 estimate_request_tokens=_request_estimator(
                     active_adapter, active_model_id, estimate_factor
@@ -559,10 +567,17 @@ class CompactionService:
                 def project(
                     masker: SecretMasker,
                 ) -> tuple[list[JsonObject], list[JsonObject], JsonObject]:
+                    foreign_policy = None
+                    if not same_target:
+                        foreign_policy = (
+                            adapter.reasoning_replay_policy(model_id)
+                            if adapter.supports_readable_reasoning_replay(model_id)
+                            else REASONING_REPLAY_NONE
+                        )
                     shaped, tools = _prepare_compaction_model_request(
                         plan,
                         active_tools,
-                        strip_reasoning=not same_target,
+                        foreign_policy=foreign_policy,
                         masker=masker,
                         shell_name=model_shell_name,
                     )
@@ -677,6 +692,7 @@ class CompactionService:
         estimate_request_tokens: RequestTokenEstimator,
         trigger: str = COMPACTION_TRIGGER_AUTO,
         server_files: bool = True,
+        required_head_tokens: int = 0,
     ) -> _PreparedCompaction:
         """Build and validate the sync Strategy plan inside the Compaction pool."""
         strategy = self._strategies.get(settings.strategy)
@@ -693,6 +709,7 @@ class CompactionService:
             estimate_request_tokens=estimate_request_tokens,
             trigger=trigger,
             server_files=server_files,
+            required_head_tokens=required_head_tokens,
         )
         plan = strategy.plan(context, settings)
         _validate_plan(plan)
@@ -709,16 +726,23 @@ def _prepare_compaction_model_request(
     plan: CompactionPlan,
     tools: Sequence[JsonObject] | None,
     *,
-    strip_reasoning: bool,
+    foreign_policy: ReasoningReplayPolicy | None,
     masker: SecretMasker,
     shell_name: str | None = None,
 ) -> tuple[list[JsonObject], list[JsonObject]]:
     """Return the Model-facing messages and Tools of one Compaction request."""
     if plan.model_messages is None:
         raise CompactionError("Compaction plan has no Model request")
-    model_messages = [dict(message) for message in plan.model_messages]
-    if strip_reasoning:
-        _strip_assistant_reasoning_fields(model_messages)
+    model_messages = []
+    for original in plan.model_messages:
+        message = dict(original)
+        if foreign_policy is not None and message.get("role") == "assistant":
+            project_foreign_reasoning(message, replay_policy=foreign_policy)
+            if not (
+                message.get("content") or message.get("tool_calls") or message.get("reasoning")
+            ):
+                continue
+        model_messages.append(message)
     return model_facing_request(model_messages, list(tools or []), masker, shell_name=shell_name)
 
 
@@ -997,17 +1021,6 @@ def _strip_outer_system_reminder_tags(summary: str) -> str:
     while lines and lines[-1].strip() == SYSTEM_REMINDER_CLOSE_TAG:
         lines.pop()
     return "\n".join(lines).strip()
-
-
-def _strip_assistant_reasoning_fields(messages: list[JsonObject]) -> None:
-    """Remove Provider-owned reasoning state before a different Model target."""
-
-    for message in messages:
-        if message.get("role") != "assistant":
-            continue
-        message.pop("reasoning", None)
-        message.pop("reasoning_meta", None)
-        message.pop("reasoning_scope", None)
 
 
 def is_compacted_tool_result_content(content: Any) -> bool:

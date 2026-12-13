@@ -146,6 +146,7 @@ async def test_summary_prefix_keeps_provider_reasoning_only_for_the_active_targe
 
     sent = summary_adapter.requests[0]["messages"]
     stripped = {key: value for key, value in request[2].items() if not key.startswith("reason")}
+    stripped["content"] = f"provider-readable\n\n{request[2]['content']}"
     assert sent[:-1] == (request[:3] if same_target else [*request[:2], stripped])
     assert "recent request" not in str(sent)
     assert "recent response" not in str(sent)

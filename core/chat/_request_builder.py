@@ -697,6 +697,7 @@ class RequestBuilder:
             session_messages=session_messages,
             replay_policy=inputs.replay_policy,
             reasoning_scope_model=inputs.reasoning_scope_model or agent.model,
+            readable_replay=inputs.readable_replay,
             server_files=inputs.ssh_directory is None,
         )
         effective_messages = prepared_messages.effective_messages

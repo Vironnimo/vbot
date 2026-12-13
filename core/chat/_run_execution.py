@@ -66,7 +66,7 @@ from core.chat.messages import (
     ModelFallback,
 )
 from core.chat.model_resolution import parse_bare_model
-from core.chat.recovery import RouteHealth, RoutePatience
+from core.chat.recovery import RoutePatience
 from core.chat.streaming import model_fallback_scope
 from core.chat.usage import latest_session_context_usage
 from core.chat.wire_shaping import extend_request_with_notes
@@ -132,8 +132,6 @@ class RunExecution:
     ) -> None:
         self._dependencies = dependencies
         self._scratch_failures = LoggedConditions()
-        # Routes that recently gave up, shared by every Run of this Chat Loop.
-        self._route_health = RouteHealth()
         self._requests = requests
         self._progression = progression
         self._compaction_service = compaction_service
@@ -941,7 +939,7 @@ class RunExecution:
         """
         agent = context.agent
         primary = context.primary_target
-        health = self._route_health
+        health = self._requests.targets.health
         primary_route = _ChainRoute(
             binding=primary.public_model,
             provider_id=primary.provider_id,
@@ -953,6 +951,7 @@ class RunExecution:
         chain = context.fallback_routes
         served: set[str] = set()
         excluded_scopes: set[str] = set()
+        context.excluded_accounts = lambda: health.exhausted_accounts() | excluded_scopes
         acquired: dict[str, _ModelTarget] = {}
 
         def remaining() -> list[_ChainRoute]:
@@ -1097,9 +1096,10 @@ class RunExecution:
         from_model = from_route.binding if from_route else context.agent.model
         retry_at = None
         if from_route is not None:
-            retry_at = self._route_health.account_reset(
-                from_route.connection_scope
-            ) or self._route_health.retry_at(from_route.reference)
+            health = self._requests.targets.health
+            retry_at = health.account_reset(from_route.connection_scope) or health.retry_at(
+                from_route.reference
+            )
         retry_at_text = (
             format_canonical_timestamp(datetime.fromtimestamp(retry_at, UTC))
             if retry_at is not None
@@ -1132,6 +1132,16 @@ class RunExecution:
         )
         direct_inputs = target.direct_inputs
         suffix = direct_inputs if direct_inputs != previous_inputs else ""
+        # A Provider failure (e.g. an account limit) can end a stream with
+        # a saved partial without raising RunInterruptedError. Check the tail
+        # before adding the switch note: a prior retry or switch already
+        # left its reminder after any earlier partial.
+        needs_continuation = isinstance(failure, RunInterruptedError) and failure.result is not None
+        if isinstance(failure, ProviderError) and context.interruption_chain:
+            history = context.session_snapshot.active_messages
+            needs_continuation = (
+                bool(history) and history[-1].id == context.interruption_chain[-1].id
+            )
         await session.add_note_async(
             f"Model {from_model} unavailable. Switched to {to_route.binding} for this run{suffix}.",
             model_fallback=ModelFallback(
@@ -1140,7 +1150,7 @@ class RunExecution:
                 retry_at=retry_at_text,
             ),
         )
-        if isinstance(failure, RunInterruptedError) and failure.result is not None:
+        if needs_continuation:
             await session.add_note_async(OUTPUT_INTEGRITY_RECOVERY_NOTE)
         await context.session_snapshot.refresh(session)
         context.request_state = await self._requests.rebuild_live_request_state(

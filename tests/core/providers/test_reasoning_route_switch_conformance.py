@@ -271,8 +271,9 @@ async def test_cross_route_history_is_safe_and_tool_correlated_on_every_wire(
 
     payload = await renderer(request_messages)
 
-    serialized = json.dumps(payload, sort_keys=True)
-    assert READABLE_REASONING in serialized
+    serialized = json.dumps(payload)
+    assert serialized.count(READABLE_REASONING) == 1
+    assert serialized.index(READABLE_REASONING) < serialized.index("alpha")
     for opaque_sentinel in OPAQUE_SENTINELS:
         assert opaque_sentinel not in serialized
     call_ids, result_ids = _wire_tool_ids(profile, payload)
@@ -369,7 +370,7 @@ async def test_same_route_full_history_keeps_exact_provider_owned_reasoning(prof
     serialized = json.dumps(payload, sort_keys=True)
     expected_opaque = "native-signature" if profile == "messages" else "native-encrypted"
     assert expected_opaque in serialized
-    assert "provider-neutral context" not in serialized
+    assert "<system-reminder>" not in serialized
 
 
 NATIVE_RESPONSES_OUTPUT: list[dict[str, Any]] = [
@@ -497,10 +498,10 @@ def _persist_and_restore(data_dir: Path, messages: list[ChatMessage]) -> list[Ch
         pytest.param("opencode-go", "iceman-contributor-free", "api-key", id="go-iceman-opaque"),
     ],
 )
-async def test_bundled_models_replay_persisted_tool_history_only_on_its_original_route(
+async def test_bundled_models_replay_only_readable_reasoning_after_an_account_switch(
     tmp_path: Path, provider_id: str, model_id: str, connection: str
 ) -> None:
-    """Native Reasoning follows the Model policy and never crosses a route change.
+    """Opaque Reasoning follows the Model policy and never crosses a route change.
 
     Chat owns which route changes count (Provider, Model, Connection, account);
     one changed account stands for all of them here.
@@ -542,6 +543,7 @@ async def test_bundled_models_replay_persisted_tool_history_only_on_its_original
                 restored,
                 replay_policy=adapter.reasoning_replay_policy(model_id),
                 agent_model=target_scope,
+                readable_replay=adapter.supports_readable_reasoning_replay(model_id),
             )
             payloads[same_route] = await _sent_payload(
                 adapter, messages, model_id=model_id, response=response
@@ -556,8 +558,7 @@ async def test_bundled_models_replay_persisted_tool_history_only_on_its_original
         if same_route and (provider_id == "opencode-zen" or model_id == "iceman-contributor-free"):
             assert READABLE_REASONING not in serialized
         else:
-            # A route change preserves portable Tool context as a quoted note.
-            assert READABLE_REASONING in serialized
+            assert serialized.count(READABLE_REASONING) == 1
         assert "foreign-encrypted" not in serialized
         if profile == "responses":
             if same_route and provider_id == "openai":
@@ -577,9 +578,8 @@ async def test_bundled_models_replay_persisted_tool_history_only_on_its_original
             assert "reasoning" not in prior
             continue
         assert "native-encrypted" not in serialized
-        # OpenCode Go keeps an empty carrier on a Tool Call whose Reasoning it drops.
-        dropped = "" if provider_id == "opencode-go" else None
-        assert prior.get(readable_field) == (READABLE_REASONING if same_route else dropped)
+        assert prior.get(readable_field) == READABLE_REASONING
+        assert READABLE_REASONING not in (prior.get("content") or "")
         other_field = "reasoning_content" if readable_field == "reasoning" else "reasoning"
         assert other_field not in prior
         assert "reasoning_details" not in prior

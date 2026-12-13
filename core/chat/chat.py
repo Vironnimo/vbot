@@ -1361,7 +1361,7 @@ class ChatLoop:
         scope = f"{provider_id}::{local_connection_id}"
         if account_id != DEFAULT_ACCOUNT_ID:
             scope = f"{scope}:{account_id}"
-        self._execution._route_health.credentials_changed(scope)
+        self._requests.targets.health.credentials_changed(scope)
 
     async def context_capacity(self, agent: Any) -> int | None:
         """Return the Context capacity *agent*'s Runs budget against on its Model's route."""

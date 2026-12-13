@@ -16,6 +16,7 @@ from core.chat.local_date import local_date_reminder
 from core.compaction import TOOL_RESULT_COMPACTED_FIELD, CompactionService
 from core.extensions import ExtensionRegistry
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
+from core.providers.errors import ProviderUsageLimitError
 from core.sessions import SessionAddress
 from core.utils.tokens import estimate_request_input_tokens
 from tests.core.chat.chat_loop_compaction_test_support import (
@@ -196,6 +197,81 @@ async def test_compaction_routes_session_context_through_selected_adapter(
             active.requests[0]["kwargs"]["_test_context"]["prompt_cache_affinity_id"]
             == f"repo:{affinity}"
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spare_account", [False, True], ids=["exhausted", "other-account"])
+async def test_smaller_fallback_compacts_with_an_available_account_and_keeps_the_tool_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spare_account: bool
+) -> None:
+    # Keep both the prefix and the rebuilt request below 8k, while their
+    # combined history exceeds the new window but fits the configured Tail.
+    monkeypatch.setattr("core.utils.tokens._load_estimation_encoding", lambda: None)
+    primary = StubAdapter(
+        [
+            {
+                "content": None,
+                "tool_calls": [{"id": "count", "name": "word_count", "arguments": {"text": "a b"}}],
+            },
+            ProviderUsageLimitError("quota"),
+        ]
+    )
+    fallback = RecordingCompactionAdapter(
+        [{"content": "Finished", "tool_calls": None}], summaries=["Earlier work"]
+    )
+    spare = RecordingCompactionAdapter([], summaries=["Earlier work"])
+    summary_model = "openai/summary::api-key" + (":spare" if spare_account else "")
+    trigger = (
+        {"type": "context_ratio", "threshold": 0.8}
+        if spare_account
+        else {"type": "input_tokens", "tokens": 100_000}
+    )
+    runtime = real_compaction_runtime(
+        tmp_path,
+        primary,
+        {
+            "enabled": True,
+            "trigger": trigger,
+            "strategy": {
+                "type": "summary_tail",
+                "tail_tokens": 15_000,
+                "summary_model": summary_model,
+            },
+        },
+        agent=StubAgent(
+            id="coder",
+            model="openai/gpt-5.2",
+            fallback_models=["other/small::api-key"],
+            allowed_tools=["word_count"],
+        ),
+        tools=word_count_tools(),
+        provider_ids={"openai", "other"},
+        models=StubModels({("openai", "gpt-5.2"): 1_000_000, ("other", "small"): 8_000}),
+        adapters_by_connection={"openai:api-key:spare": spare, "other:api-key": fallback},
+    )
+    session = runtime.chat_sessions.create("coder", session_id="session-one")
+    for index in range(4):
+        session.append(ChatMessage.user(f"Old task {index} " + "x" * 4_400))
+        session.append(ChatMessage.assistant(model="openai/gpt-5.2", content="y" * 4_400))
+    loop = build_chat_loop(runtime, compaction_service=CompactionService())
+    await loop.send("coder", "Continue", session_id=session.id)
+
+    assert len(primary.requests) == 2
+    [summary] = (spare if spare_account else fallback).stream_requests
+    [continued] = fallback.requests
+    for request in (summary, continued):
+        assert (
+            estimate_request_input_tokens(request["messages"], request["kwargs"]["tools"])[0]
+            < 8_000
+        )
+    assert "Old task 0" in str(summary["messages"])
+    assert "Old task 0" not in str(continued["messages"])
+    assert "Old task 3" in str(continued["messages"])
+    assert "Earlier work" in str(continued["messages"])
+    assert [m for m in continued["messages"] if m.get("tool_calls") or m["role"] == "tool"] == [
+        m for m in primary.requests[-1]["messages"] if m.get("tool_calls") or m["role"] == "tool"
+    ]
+    assert sum(m.role == "compaction_checkpoint" for m in session.load()) == 1
 
 
 @pytest.mark.asyncio

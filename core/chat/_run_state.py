@@ -10,7 +10,7 @@ from pathlib import Path
 from sys import getsizeof
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from core.chat._effort_epoch import EffortState
+from core.chat._effort_epoch import EffortState, thinking_effort
 from core.chat._message_history import effective_compaction_messages
 from core.chat._prompt_block_epoch import PromptBlockPin
 from core.chat._run_permissions import (
@@ -525,6 +525,8 @@ class _RunExecutionContext:
     permission_sources: RunPermissions
     ssh_directory: SshDirectory | None = None
     fallback_routes: list[_ChainRoute] = field(default_factory=list)
+    # Snapshot on the event loop before a worker resolves a Summary Model.
+    excluded_accounts: Callable[[], frozenset[str]] = frozenset
     # Admission owner only; descendants do not inherit private Session grants.
     owner_binding: TemporarySessionBinding | None = None
     execution: JsonObject = field(default_factory=lambda: normalize_execution(None))
@@ -928,6 +930,7 @@ class RequestBuildInputs:
     # Derived from the resolved model target serving this request.
     replay_policy: ReasoningReplayPolicy = DEFAULT_REASONING_REPLAY_POLICY
     reasoning_scope_model: str | None = None
+    readable_replay: bool = False
     input_modalities: frozenset[str] | None = None
     wire_media_types: frozenset[str] = frozenset()
     max_image_bytes: int | None = None
@@ -996,6 +999,9 @@ class RequestBuildInputs:
         return cls(
             replay_policy=target.replay_policy,
             reasoning_scope_model=target.model_reference,
+            readable_replay=target.adapter.supports_readable_reasoning_replay(
+                target.model_id, thinking_effort=thinking_effort(context.agent) or None
+            ),
             input_modalities=target.input_modalities,
             wire_media_types=target.wire_media_types,
             max_image_bytes=target.max_image_bytes,

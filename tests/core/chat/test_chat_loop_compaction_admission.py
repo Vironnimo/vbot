@@ -446,9 +446,13 @@ class _OverflowingSkillAdapter(RecordingCompactionAdapter):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reject_again", [False, True])
+@pytest.mark.parametrize(
+    ("reject_again", "tail_tokens"),
+    [(False, 1), (True, 1), (False, 15_000)],
+    ids=["recovered", "rejected-again", "tail-larger-than-history"],
+)
 async def test_remote_overflow_compacts_once_and_continues_same_run(
-    tmp_path: Path, reject_again: bool
+    tmp_path: Path, reject_again: bool, tail_tokens: int
 ) -> None:
     error = ProviderContextOverflowError("request exceeds the context window")
     answer = {"content": "Recovered", "tool_calls": None}
@@ -461,7 +465,7 @@ async def test_remote_overflow_compacts_once_and_continues_same_run(
         {
             "enabled": True,
             "trigger": {"type": "input_tokens", "tokens": 500_000},
-            "strategy": {"type": "summary_tail", "tail_tokens": 1},
+            "strategy": {"type": "summary_tail", "tail_tokens": tail_tokens},
         },
     )
     session = runtime.chat_sessions.create("coder", session_id="session-one")
