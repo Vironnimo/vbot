@@ -219,6 +219,14 @@ async def test_a_missing_file_suggests_ranked_similar_paths(tmp_path: Path) -> N
     # Nor does a shared beginning: only a name a few typos away is similar.
     assert prefixed == "File not found: checks/test_expr.py (similar: checks/test_exrp.py)."
 
+    # A late entry in a large folder can be the closest match.
+    for index in range(210):
+        many.joinpath(f"report-{index:03d}.md").touch()
+    last = list(many.iterdir())[-1]
+    missing = f"many/{last.stem}x{last.suffix}"
+    late = failure(await read(tmp_path, {"path": missing}), "file_not_found")
+    assert f"many/{last.name}" in late
+
 
 @pytest.mark.asyncio
 async def test_a_missing_file_without_similar_names_names_the_listing_call(tmp_path: Path) -> None:

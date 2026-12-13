@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 from difflib import SequenceMatcher
+from heapq import nlargest
 from itertools import islice
 from pathlib import Path
 from typing import Literal
@@ -22,14 +23,14 @@ from core.tools.model_names import model_tool_name
 from core.utils.edit_distance import edit_distance
 from core.utils.paths import display_path
 
-_SCAN_LIMIT = 200
+# Bound directory scans separately from the more expensive sibling spelling checks.
+_SCAN_LIMIT = 5000
+_MATCH_LIMIT = 200
 _RESULT_LIMIT = 5
 # A similar name may differ by one typo per this many characters of the missing
 # name's stem, and always by one.
 _CHARACTERS_PER_TYPO = 4
-# The same name elsewhere is searched below the working directory, shallow levels
-# first, within this many directory entries and levels.
-_TREE_SCAN_LIMIT = 5000
+# The search for the same name elsewhere visits shallow levels first.
 _TREE_DEPTH = 6
 _SKIPPED = frozenset({"node_modules", "__pycache__"})
 
@@ -79,6 +80,20 @@ def _readable(permissions: PermissionBoundary, path: Path) -> bool:
     return permissions.check_path(path, "read") is None
 
 
+def _nearby_entries(missing: Path) -> list[os.DirEntry[str]]:
+    """Shortlist by shared characters before the expensive spelling comparison."""
+    stem = missing.stem.casefold()
+    matcher = SequenceMatcher(None, "", stem)
+
+    def overlap(entry: os.DirEntry[str]) -> tuple[bool, float]:
+        candidate = Path(entry.name).stem.casefold()
+        matcher.set_seq1(candidate)
+        return candidate == stem, matcher.quick_ratio()
+
+    with os.scandir(missing.parent) as listing:
+        return nlargest(_MATCH_LIMIT, islice(listing, _SCAN_LIMIT), key=overlap)
+
+
 def similar_entries(
     missing: Path,
     *,
@@ -91,7 +106,8 @@ def similar_entries(
     if not _readable(permissions, missing.parent):
         return []
     try:
-        for entry in islice(missing.parent.iterdir(), _SCAN_LIMIT):
+        for item in _nearby_entries(missing):
+            entry = Path(item.path)
             score = _score(missing, entry)
             if score is None or not _readable(permissions, entry):
                 continue
@@ -125,8 +141,7 @@ def refused_similar(missing: Path, permissions: PermissionBoundary) -> list[Path
     if folder == first or not _readable(permissions, folder):
         return []
     try:
-        with os.scandir(folder) as listing:
-            scan = list(islice(listing, _SCAN_LIMIT))
+        scan = _nearby_entries(first)
     except OSError:
         return []
     kept = {entry.path for entry in permissions.readable_entries(folder, scan)}
@@ -197,11 +212,11 @@ def _same_name_below(
     for _ in range(_TREE_DEPTH):
         below: list[Path] = []
         for directory in level:
-            if scanned >= _TREE_SCAN_LIMIT:
+            if scanned >= _SCAN_LIMIT:
                 return found
             try:
                 with os.scandir(directory) as listing:
-                    scan = list(islice(listing, _TREE_SCAN_LIMIT - scanned))
+                    scan = list(islice(listing, _SCAN_LIMIT - scanned))
             except OSError:
                 continue
             scanned += len(scan)
