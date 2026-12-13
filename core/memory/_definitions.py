@@ -135,9 +135,8 @@ _PROMPT_CUT_LIST_HINT = (
 # states the same routing rule as the Skill guidance and the review briefs
 # (``learning-routing.md``): durable facts and short standing preferences belong
 # in Memory unless an existing Skill already covers that task, while multi-step
-# procedures belong in Skills. The one non-obvious writing rule (declarative
-# facts round-trip safely, imperative self-instructions do not) gets a user and
-# a project example.
+# procedures belong in Skills. The user preference example shows how to record
+# a fact without turning it into an instruction for later Sessions.
 _MEMORY_GUIDANCE = (
     "Memory holds durable facts and short standing preferences that save future Sessions from "
     "asking again or getting the user's setup or preferences wrong. When you can change Memory, "
@@ -151,10 +150,9 @@ _MEMORY_GUIDANCE = (
     "fact that belongs in Memory never goes into a Skill, even when you cannot change Memory. "
     "Leave out task progress, completed-work logs, facts that are easy to look up again, "
     "transient failures, guesses and secrets. Write concise declarative facts, not instructions "
-    'to yourself: "User prefers concise answers", not "Always answer concisely"; "Project uses '
-    'pytest with xdist", not "Run tests with pytest -n 4". Leave an equivalent entry alone, '
-    "replace a superseded one and merge overlapping ones; the entries below can be older than "
-    "the stored ones."
+    'to yourself: "User prefers concise answers", not "Always answer concisely". '
+    "Leave an equivalent entry alone, replace a superseded one and merge overlapping ones; "
+    "the entries below can be older than the stored ones."
 )
 
 
