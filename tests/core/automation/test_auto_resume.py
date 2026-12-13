@@ -309,6 +309,7 @@ class _FakeChatLoop:
         self._run_manager = run_manager
         self._result = result
         self.calls: list[dict[str, Any]] = []
+        self.fail_before_input = False
 
     async def start_run(
         self,
@@ -333,6 +334,8 @@ class _FakeChatLoop:
         source = kw.get("continuation_source")
 
         async def executor(_run: Run) -> Any:
+            if self.fail_before_input:
+                raise RuntimeError("input preparation failed")
             if hook := kw.get("input_persisted_hook"):
                 hook()
             if isinstance(self._result, asyncio.Future):
@@ -356,6 +359,55 @@ class _FakeChatLoop:
                 auto_resume_of=kw.get("auto_resume_of"),
             ),
         )
+
+
+@pytest.mark.asyncio
+async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_saved(
+    tmp_path: Path,
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    manager = ChatRunManager(persistence=sessions)
+    started: list[Run] = []
+    manager.add_run_started_callback(started.append)
+    chat = _FakeChatLoop(manager)
+    chat.fail_before_input = True
+    triggers = TriggerService(chat, manager, None, sessions=sessions)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=chat,  # type: ignore[arg-type]
+        trigger_service=triggers,
+        startup_id="restart",
+    )
+    original = SessionAddress(None, "main", "original")
+    moved = SessionAddress(None, "other", "moved")
+    failing = SessionAddress(None, "main", "failing")
+    try:
+        for address in (original, failing):
+            _admit_and_finish(sessions, address, run_id=f"run_{address.session_id}")
+            sessions.open_terminal_put(
+                address,
+                terminal_id=f"term_{address.session_id}",
+                call_name="shell",
+                program="pwsh",
+                computer_id="server",
+                started_at=_ts(-5),
+            )
+        coordinator.prepare(enabled=True)
+        await sessions.move(original, moved)
+        _create_session(sessions, original)
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+        assert [run.session_id for run in started] == [failing.session_id]
+        await started[0].wait_settled()
+        assert not sessions.get(original).load_active()
+        for address, terminal in ((moved, "term_original"), (failing, "term_failing")):
+            notes = [m for m in sessions.get(address).load_active() if m.role == "note"]
+            assert sum(terminal in (m.content or "") for m in notes) == 1
+    finally:
+        await coordinator.aclose()
+        await triggers.aclose()
+        await manager.aclose()
+        sessions.close()
 
 
 @pytest.mark.asyncio
