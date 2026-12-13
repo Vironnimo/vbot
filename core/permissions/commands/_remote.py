@@ -83,6 +83,8 @@ def _ssh_option(
     if option in _SSH_READS:
         analysis.access(context, raw, "read", value, glob=False, tier="a")
     elif option == "-J":
+        if (text or "").lower() == "none":
+            return
         for hop in (text or "").split(","):
             add_network_target(analysis, hop, value.source, bare=True)
     elif name in ("scp", "sftp") and option in ("-S", "-D"):

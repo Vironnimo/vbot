@@ -431,11 +431,18 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             hosts=("server",),
         ),
         case(
-            "ssh -S none -o ProxyCommand=none server; scp a b remote:t",
+            "ssh -S none -o ProxyCommand=none server; ssh -J none direct; "
+            "ssh -o ProxyJump=NONE other; scp a b remote:t",
             id="disabled SSH options and remote destination",
             paths=("read w/p/a", "read w/p/b"),
-            hosts=("server", "remote"),
+            hosts=("server", "direct", "other", "remote"),
         ),
+        case(
+            "ssh -J none,bastion server; ssh -o ProxyJump=user@none:22 other",
+            id="none is still a host inside a jump list",
+            hosts=("none", "bastion", "server", "other"),
+        ),
+        case("ssh none", id="none can be the SSH destination", hosts=("none",)),
         case(
             "scp -qS../helper -o 'proxycommand cat ../route' server:file ../out",
             id="scp local executable proxy and download",
