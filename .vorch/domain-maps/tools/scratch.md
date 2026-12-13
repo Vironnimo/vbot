@@ -209,6 +209,8 @@ which files are missing.
 | `Your Scratch folder is {own}.` | Names the Agent's writable intermediate-file location. The shared area path is unnecessary when Agents exchange concrete file paths. |
 | `Use it for temporary files such as helper scripts, downloads and intermediate results, unless the user requests another location.` | Makes placement an instruction and names the file types Agents misplaced in the 2026-10-13 eval. Explicit user destinations take precedence. Replaces the duplicate System Prompt sentence. |
 | `Save deliverables in the working directory or the location requested by the user.` | Keeps finished user artifacts at their intended destination instead of using an intermediate-file path as the delivery location. |
+| `When testing with sample data, keep existing inputs intact.` | In 3 of 5 export repairs, GLM 5.3 Flash replaced the existing input CSV with sample rows while checking the fix (2026-12-13 Eval). |
+| `Create the sample files in Scratch.` | Gives the Agent a separate place for test inputs even when the program expects the same filename as an existing Project file. |
 | `Within Scratch, write only in your own folder; you can read the others.` | Prevents participants from overwriting each other's working files without restricting deliverables outside Scratch. This is guidance, not enforced isolation. |
 | `When delegating, pass input paths and let each Sub-Agent use its own Scratch folder for intermediate files.` | Keeps file exchange explicit and prevents a Parent from directing Sub-Agent intermediates into the Project, as GLM did in the 2026-10-13 eval. |
 

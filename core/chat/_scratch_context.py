@@ -51,6 +51,8 @@ def scratch_note(folder: ScratchFolder) -> ChatMessage:
         "Use it for temporary files such as helper scripts, downloads and intermediate "
         "results, unless the user requests another location. Save deliverables in the "
         "working directory or the location requested by the user.\n\n"
+        "When testing with sample data, keep existing inputs intact. "
+        "Create the sample files in Scratch.\n\n"
         "Within Scratch, write only in your own folder; you can read the others. "
         "When delegating, pass input paths and let each Sub-Agent use its own Scratch "
         "folder for intermediate files."
