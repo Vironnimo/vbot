@@ -47,7 +47,7 @@ The codes with which Agent-facing text tables name the kind of Agent failure a s
 ## Conventions
 
 - **Tool families** hand data to each other and change together with their guidance blocks and notifications: `read` -> `apply_patch` or `edit`/`write`; shell `rg` -> `read`; `bash` -> `background_tasks` (commands that outlive their call) and `terminal` (programs that need input or a terminal); `subagent` -> `background_tasks` (Sub-Agent list, status and stop); `subagent` with its block and completion delivery, and `status`; `web_search` -> `web_fetch`; `memory`, `skill`/`skill_manage` with the Skills prompt section, and `session_search`.
-- Renaming a Tool or one of its parameters reaches beyond the definition: inventory every place first and keep older call shapes interpreted (`tools/registry-dispatch.md` -> Renaming a Tool).
+- For `context.programmatic`, return the requested data before Model-only shortening. Keep explicit limits, source bounds and permissions (`tools/execute_code.md`).
 
 ## Constraints & Gotchas
 
@@ -64,7 +64,7 @@ Read these only when your task matches - not by default.
 - Changing how a call is read: called-name resolution, unknown-Tool errors, argument and JSON quote repair, unknown fields, validation messages, `argument_normalizer`/`call_syntax.py`, `tool_lab` replay -> `tools/call-repair.md`
 - Recording or rendering Tool display: detail blocks, media, file diffs, the rich-media artifact -> `tools/display.md`
 - Changing policy resolution, followers, New Tools, `fixed`/`live_call`, readiness filtering, visibility flags or listing -> `tools/access-policy.md`
-- Changing ToolRegistry, ToolExecutor or ToolContext internals: registration, dispatch steps, failure wording, batches, removed Tools, catalog publication, prompt blocks, Tool-change comparison -> `tools/registry-dispatch.md`
+- Changing ToolRegistry, ToolExecutor or ToolContext internals: registration, dispatch steps, failure wording, batches, renamed Tools or parameters, removed Tools, catalog publication, prompt blocks, Tool-change comparison -> `tools/registry-dispatch.md`
 - Scratch working files of a Sub-Agent tree: retention, environment, announcement -> `tools/scratch.md`
 - Restoring the retired `history` or `search_files` Tool -> `tools/history.md`, `tools/search_files.md`
 - V4A patches, the shared change pipeline and edit engine, tolerant patch parsing, patch results -> `tools/apply_patch.md`

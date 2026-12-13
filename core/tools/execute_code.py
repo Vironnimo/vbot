@@ -61,13 +61,11 @@ CODE_MODE_PARAMETERS: JsonObject = {
                 "as `tools.<name>(<param>=<value>)`; `tools` is thread-safe, so "
                 "`concurrent.futures.ThreadPoolExecutor` runs calls in parallel. Each call "
                 "returns a dictionary (text under `content` or `output`); failures raise "
-                "`vbot_tools.ToolError`. Only the standard library and local modules are "
-                "available. Inside a script that also reads text files or runs commands, use "
-                "`open()` and `subprocess` instead of `tools.read` or shell calls, and use "
-                "`tools.read` for documents such as PDFs. For shell results with `truncated=True`, "
-                "read `log_file` if present for the full raw output. "
-                "MCP results keep `content` blocks and "
-                "`structuredContent`. Each call starts fresh in the working directory and stops "
+                "`vbot_tools.ToolError`. You receive the requested data before it is shortened "
+                "for the conversation. `tools.read` returns text without line numbers. Results "
+                "over 32 MiB raise `ToolError` after the Tool ran. MCP results keep `content` "
+                "blocks and `structuredContent`. Only the standard library and local modules "
+                "are available. Each call starts fresh in the working directory and stops "
                 "after 300 seconds."
             ),
         },
@@ -420,6 +418,7 @@ def register_execute_code_tool(
             scratch_areas=scratch_areas,
         ),
         summary=CODE_MODE_SUMMARY,
+        announce_changes=("parameters.code",),
         constraints=("local_working_directory",),
         family="execution",
         parallel_safe=False,
