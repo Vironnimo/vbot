@@ -263,6 +263,8 @@ def powershell_command(analysis: Analysis, context: Context, raw: RawCommand) ->
     analysis.program(context, raw, _paths.program_name(name), raw.words[1:])
     if raw.invocation != "." and analysis.native_text_output(name):
         analysis.text_output(context, raw)
+        if not raw.has_redirections:
+            context.captured_text.add(raw.offset)
 
 
 def cmdlet(
@@ -408,6 +410,30 @@ def file_text_output(
     return True
 
 
+def _select_string_hint(binding: Binding) -> str | None:
+    """Explain a failed binding without guessing a pattern or search root."""
+    for error in binding.errors:
+        if error.lower() == "recurse":
+            return (
+                "Select-String has no -Recurse. "
+                "For recursive search, pipe Get-ChildItem -File -Recurse into Select-String."
+            )
+        if re.fullmatch(r"context[0-9]+", error, re.I):
+            return "Separate -Context from the line counts, for example -Context 2,2."
+    pattern = binding.bound.get("Pattern")
+    if (
+        pattern
+        and pattern.source.startswith('"')
+        and pattern.source.endswith('\\"')
+        and any('\\"' in error for error in binding.errors)
+    ):
+        return (
+            "In PowerShell, a backslash does not escape a double quote. "
+            "Put the pattern in single quotes or escape inner double quotes with a backtick."
+        )
+    return None
+
+
 def _path_parameters(
     analysis: Analysis,
     context: Context,
@@ -436,6 +462,7 @@ def _path_parameters(
                 "parameters",
                 raw.source,
                 "its parameters cannot be bound before it runs",
+                hint=_select_string_hint(binding) if lowered == "select-string" else None,
             )
     recursive = _recursive(lowered, binding)
     for parameter, spec in parameters.items():

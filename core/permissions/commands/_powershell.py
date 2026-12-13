@@ -373,12 +373,18 @@ def lower(result: dict[str, Any]) -> Script:
         reason = f"PowerShell found {issue}"
         if first.get("line") and first.get("column"):
             reason += f" at line {first['line']}, column {first['column']}"
-        hint = (
-            "Check the quotes. In PowerShell, a double quote inside single-quoted text is literal. "
-            "Inside double-quoted text, escape it with a backtick."
-            if first.get("backslash_quote")
-            else "Check the reported position and its surrounding PowerShell syntax."
-        )
+        if first.get("brace_paths"):
+            hint = (
+                "PowerShell does not expand path lists like src/{a,b}. "
+                "Pass each path separately, such as src/a src/b."
+            )
+        elif first.get("backslash_quote"):
+            hint = (
+                "Check the quotes. In PowerShell, a double quote inside single-quoted text is "
+                "literal. Inside double-quoted text, escape it with a backtick."
+            )
+        else:
+            hint = "Check the reported position and its surrounding PowerShell syntax."
         return Script(error=reason, error_hint=hint)
     script = Script(
         literal_cli_syntax=result.get("literal_cli_syntax") is True,
