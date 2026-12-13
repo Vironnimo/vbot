@@ -32,6 +32,7 @@
   import {
     buildModelSelectOptions,
     filterModelSelectOptions,
+    modelEffortMap,
     modelFilterFooterLabel,
     modelIdParts,
     modelSupportsFastMode,
@@ -465,6 +466,7 @@
 
   let effectiveModel = $derived(view.model || view.defaultModel);
   let reasoning = $derived(reasoningForModelValue(effectiveModel, models));
+  let efforts = $derived(modelEffortMap(effectiveModel, models));
   // Shown once the catalog says whether the effective Model reasons (or
   // could not say); a Model without reasoning has no effort to steer.
   let effortVisible = $derived(
@@ -472,26 +474,33 @@
       (Boolean(view.catalog) || view.catalogFailed) &&
       reasoning?.supported !== false,
   );
-  // Show the closest offered level without overwriting the saved preference.
+  // The selected Connection can remap an effort, including "none".
+  // Display the result without overwriting the saved preference.
+  function displayedEffort(preference) {
+    return (
+      efforts[preference] ?? inheritedEffortForReasoning(preference, reasoning)
+    );
+  }
   let selectedEffort = $derived(
-    inheritedEffortForReasoning(
-      view.thinkingEffort || view.defaultThinkingEffort,
-      reasoning,
-    ),
+    displayedEffort(view.thinkingEffort || view.defaultThinkingEffort),
   );
   let effortOptions = $derived.by(() => {
-    const levels = effortOptionsForReasoning(reasoning);
+    const levels = new Set([
+      ...effortOptionsForReasoning(reasoning).filter(
+        (level) => !Object.hasOwn(efforts, level),
+      ),
+      ...Object.values(efforts),
+    ]);
     // The Agent's own effort is marked like its default Project.
     const agentDefault = t('chat.sessionSettings.agentDefault');
-    const defaultEffort = inheritedEffortForReasoning(
-      view.defaultThinkingEffort,
-      reasoning,
+    const defaultEffort = displayedEffort(view.defaultThinkingEffort);
+    return THINKING_EFFORT_OPTIONS.filter((level) => levels.has(level)).map(
+      (level) => ({
+        value: level,
+        label: effortLabel(level),
+        secondaryLabel: level === defaultEffort ? agentDefault : '',
+      }),
     );
-    return levels.map((level) => ({
-      value: level,
-      label: effortLabel(level),
-      secondaryLabel: level === defaultEffort ? agentDefault : '',
-    }));
   });
   let effortTooltip = $derived({
     title: t('chat.sessionSettings.thinkingEffort'),

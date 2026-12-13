@@ -216,6 +216,7 @@ async def test_model_list_returns_all_models_across_providers_with_full_ids(
                     "vision": True,
                     "tools": True,
                     "json_mode": False,
+                    "effort_map": {"minimal": "low", "xhigh": "high", "max": "high"},
                     "reasoning": {
                         "supported": True,
                         "control": None,
@@ -308,6 +309,7 @@ async def test_model_list_returns_all_models_across_providers_with_full_ids(
                     "vision": True,
                     "tools": True,
                     "json_mode": True,
+                    "effort_map": {"minimal": "low", "xhigh": "high", "max": "high"},
                     "reasoning": {
                         "supported": True,
                         "control": None,
@@ -457,6 +459,7 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
         "openai",
         {
             "format_version": 1,
+            "connections": {"api-key": {"reasoning": {"snap": "up", "off": "lowest"}}},
             "family_defaults": [
                 {
                     "when": {"connections": [fast_connection], "prefix": ["gpt-5.2"]},
@@ -469,7 +472,7 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
                     "set": {
                         "reasoning": {
                             "dialect": "reasoning_effort",
-                            "levels": ["low", "high"],
+                            "levels": ["low", "high", "max"],
                         },
                         "replay": {"fidelity": "readable_only"},
                     },
@@ -512,6 +515,11 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
     ]
     assert model["capabilities"]["supported_parameters"] == ["temperature", "tools"]
     assert pinned["capabilities"]["supported_parameters"] == ["temperature", "tools", "top_p"]
+    bare_efforts = {"minimal": "low", "medium": "low", "xhigh": "high"}
+    pinned_efforts = {"none": "low", "minimal": "low", "medium": "high", "xhigh": "max"}
+    assert model["capabilities"]["effort_map"] == bare_efforts
+    assert compact["openai/gpt-5.2"]["capabilities"]["effort_map"] == bare_efforts
+    assert pinned["capabilities"]["effort_map"] == pinned_efforts
     assert listed["openai/gpt-5.2"]["wire_profiles"] == {
         "oauth": {
             "wire_status": "configured",
@@ -522,6 +530,7 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
             "wire_status": "verified",
             "verified_at": "2026-09-30",
             "supported_parameters": ["temperature", "tools", "top_p"],
+            "effort_map": pinned_efforts,
             **({"fast_mode": True} if fast_connection == "api-key" else {}),
         },
     }
@@ -555,7 +564,7 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
             "protocol": "chat_completions",
             **({"fast_mode": True} if fast_connection == "oauth" else {}),
             "reasoning_dialect": "reasoning_effort",
-            "reasoning_ladder": ["low", "high"],
+            "reasoning_ladder": ["low", "high", "max"],
             "replay_fidelity": "readable_only",
             "learned": {
                 "reasoning_field": "reasoning_content",
@@ -572,9 +581,10 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
             "verified_at": "2026-09-30",
             "protocol": "chat_completions",
             "supported_parameters": ["temperature", "tools", "top_p"],
+            "effort_map": pinned_efforts,
             **({"fast_mode": True} if fast_connection == "api-key" else {}),
             "reasoning_dialect": "reasoning_effort",
-            "reasoning_ladder": ["low", "high"],
+            "reasoning_ladder": ["low", "high", "max"],
             "replay_fidelity": "readable_only",
             "learned": {
                 "reasoning_field": None,

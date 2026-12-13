@@ -1324,32 +1324,58 @@ describe('ChatView Session settings', () => {
       },
     );
 
-    it('shows only offered effort levels after /model and leaves the saved preference alone', async () => {
-      let model = SONNET;
-      getSessionMock.mockImplementation(async () => ({
-        session: {
-          id: 'session-1',
-          agent_overrides: { model, thinking_effort: 'none' },
-        },
-      }));
-      rpcMock.mockImplementation(
-        settingsRpcMock({
-          streamHandler: () => {
-            model = R1;
-            return handledCommand('Changed', {
-              data: { command: 'model', model },
-            });
+    it.each([
+      ['none', R1, 'high', ['high', 'max']],
+      ['medium', R1, 'high', ['low', 'high', 'max']],
+      ['xhigh', R1, 'max', ['low', 'high', 'max']],
+      ['none', R1 + '::api-key:spare', 'low', ['low', 'high', 'max']],
+    ])(
+      'shows the routed effort for %s after /model %s without rewriting it',
+      async (saved, target, sent, levels) => {
+        let model = SONNET;
+        const routed = saved !== 'none' || target !== R1;
+        const routeModel = {
+          ...catalogModel(R1, {
+            supported: true,
+            levels: ['low', 'high', 'max'],
+          }),
+          wire_profiles: {
+            'api-key': {
+              effort_map: { none: 'low', medium: 'high', xhigh: 'max' },
+            },
           },
-        }),
-      );
-      await chat.mountChat();
-      await waitForCondition(() => pickerText('Thinking effort') === 'none');
-      sendComposerMessage(`/model ${R1}`);
-      await waitForCondition(() => pickerText('Model') === R1);
-      expect(pickerText('Thinking effort')).toBe('high');
-      expect(await pickerOptions('Thinking effort')).toEqual(['high', 'max']);
-      expect(rpcCalls('session.set_agent_overrides')).toHaveLength(0);
-    });
+        };
+        routeModel.capabilities.effort_map = {
+          none: 'high',
+          medium: 'high',
+          xhigh: 'max',
+        };
+        getSessionMock.mockImplementation(async () => ({
+          session: {
+            id: 'session-1',
+            agent_overrides: { model, thinking_effort: saved },
+          },
+        }));
+        rpcMock.mockImplementation(
+          settingsRpcMock({
+            models: routed ? [MODELS[0], routeModel] : MODELS,
+            streamHandler: () => {
+              model = target;
+              return handledCommand('Changed', {
+                data: { command: 'model', model },
+              });
+            },
+          }),
+        );
+        await chat.mountChat();
+        await waitForCondition(() => pickerText('Model') === SONNET_NAME);
+        sendComposerMessage(`/model ${target}`);
+        await waitForCondition(() => pickerText('Model').includes(R1));
+        expect(pickerText('Thinking effort')).toBe(sent);
+        expect(await pickerOptions('Thinking effort')).toEqual(levels);
+        expect(rpcCalls('session.set_agent_overrides')).toHaveLength(0);
+      },
+    );
 
     it('keeps the chosen effort and the earlier Runs’ readable Reasoning across Model changes', async () => {
       let stored = { model: SONNET };
