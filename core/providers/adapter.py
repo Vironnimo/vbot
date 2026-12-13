@@ -638,6 +638,18 @@ class ProviderAdapter(ABC):
         """
         return self.wire_profile(model_id).replay.fidelity
 
+    def supports_readable_reasoning_replay(
+        self, model_id: str, *, thinking_effort: str | None = None
+    ) -> bool:
+        """Can this route send plain Assistant ``reasoning`` without native metadata?
+
+        Chat decides which turns qualify for replay. Only a codec that carries
+        their text at the requested effort can opt in. This makes no claim
+        about how the remote Model uses the field.
+        """
+        del model_id, thinking_effort
+        return False
+
     def effort_updates(self, model_id: str) -> bool:
         """Return whether a thinking effort change can reach ``model_id`` as an effort update.
 

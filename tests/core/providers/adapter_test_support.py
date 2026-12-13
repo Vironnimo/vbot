@@ -54,6 +54,12 @@ class AdapterHookDefaults:
             return ReasoningIntent("off")
         return ReasoningIntent("effort", selected) if selected else ReasoningIntent("default")
 
+    def supports_readable_reasoning_replay(
+        self, model_id: str, *, thinking_effort: str | None = None
+    ) -> bool:
+        del model_id, thinking_effort
+        return False
+
     def effort_updates(self, model_id: str) -> bool:
         del model_id
         return False

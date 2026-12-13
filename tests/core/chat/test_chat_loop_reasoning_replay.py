@@ -56,6 +56,7 @@ async def test_current_run_policy_sends_earlier_runs_without_their_reasoning(
         model="anthropic/claude-sonnet-4",
         content="Previous answer",
         reasoning="Old readable reasoning",
+        reasoning_scope="anthropic/claude-sonnet-4::api-key",
         reasoning_meta={
             "content_blocks": [{"type": "thinking", "thinking": "Old readable reasoning"}]
         },
@@ -155,18 +156,27 @@ async def test_full_history_policy_replays_same_model_reasoning_exactly_across_r
     # Context estimates count replayed reasoning by its reported tokens.
     assert same_model_entry[REPORTED_REASONING_TOKENS_FIELD] == 30
     mismatched_entry = request[4]
+    assert mismatched_entry["content"] == "Foreign model thinking\n\nA2"
     assert "reasoning" not in mismatched_entry
     assert "reasoning_meta" not in mismatched_entry
 
 
 @pytest.mark.asyncio
-async def test_session_model_switch_projects_completed_tool_reasoning_as_context(
-    tmp_path: Path,
+@pytest.mark.parametrize("native", [True, False], ids=["readable-field", "assistant-text"])
+async def test_session_model_switch_preserves_readable_tool_reasoning_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
 ) -> None:
-    agent = StubAgent(id="coder", model="anthropic/claude-sonnet-4", allowed_tools=["*"])
+    agent = StubAgent(id="coder", model="target/chat", thinking_effort="high", allowed_tools=["*"])
     adapter = PolicyStubAdapter(
         [{"content": "Fresh answer", "tool_calls": None}],
-        policy=REASONING_REPLAY_FULL_HISTORY,
+        policy=REASONING_REPLAY_TOOL_TURNS,
+    )
+    monkeypatch.setattr(
+        adapter,
+        "supports_readable_reasoning_replay",
+        lambda model_id, *, thinking_effort: (
+            native and model_id == "chat" and thinking_effort == "high"
+        ),
     )
     runtime: Any = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter)
     session = runtime.chat_sessions.create("coder", session_id="session-one")
@@ -206,15 +216,14 @@ async def test_session_model_switch_projects_completed_tool_reasoning_as_context
         "assistant",
         "tool",
         "user",
-        "user",
     ]
-    assert "reasoning" not in request[2]
+    assert request[2].get("reasoning") == ("The Tool output needs validation." if native else None)
     assert "reasoning_meta" not in request[2]
     assert request[3]["tool_call_id"] == "call_one"
-    assert "The Tool output needs validation." in request[4]["content"]
+    assert request[2].get("content") == (None if native else "The Tool output needs validation.")
     assert "rs_foreign" not in str(request)
     assert "foreign-encrypted" not in str(request)
-    assert request[5]["content"] == "Continue."
+    assert request[4]["content"] == "Continue."
 
 
 @pytest.mark.asyncio

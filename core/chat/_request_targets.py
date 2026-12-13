@@ -24,6 +24,7 @@ from core.chat.model_resolution import (
     resolve_model_target,
     resolve_route_context_window,
 )
+from core.chat.recovery import RouteHealth
 from core.chat.streaming import stream_stall_timeout
 from core.chat.usage import latest_session_context_usage
 from core.providers.account_catalogs import WORKSPACE_CATALOG_PROVIDERS, account_model_routes
@@ -134,6 +135,8 @@ class RequestTargets:
     def __init__(self, dependencies: ChatLoopDependencies, *, max_image_bytes: int | None) -> None:
         self._dependencies = dependencies
         self._max_image_bytes = max_image_bytes
+        # Both Runs and manual Compaction consult this Chat Loop's known limits.
+        self.health = RouteHealth()
 
     async def for_agent(self, agent: Any) -> _ModelTarget:
         """Resolve the Agent's Connection and acquire its exact request target offloop."""
@@ -383,6 +386,7 @@ class RequestTargets:
         *,
         active_provider_id: str,
         active_connection_id: str,
+        excluded_accounts: frozenset[str] = frozenset(),
     ) -> tuple[Any, str, str]:
         """Resolve compaction summary adapter/model/provider, defaulting to active.
 
@@ -410,6 +414,15 @@ class RequestTargets:
             ):
                 return adapter, model_id, active_provider_id
             _, _, connection_id = resolve_model_target(self._dependencies, summary_model)
+            if excluded_accounts:
+                reference = _resolved_model_reference(
+                    self._dependencies, provider_id, connection_id, summary_model_id
+                )
+                route = _ChainRoute(
+                    summary_model, provider_id, connection_id, summary_model_id, reference
+                )
+                if route.connection_scope in excluded_accounts:
+                    return adapter, model_id, active_provider_id
             summary_adapter = self._dependencies.get_adapter(
                 ConnectionRef(provider_id, connection_id)
             )

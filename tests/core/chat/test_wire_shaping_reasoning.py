@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -14,11 +15,15 @@ from core.chat.wire_shaping import (
     _assistant_message_from_response,
     _embed_notes_into_request,
     _restore_in_run_assistant_reasoning,
+    history_request_messages,
+    notes_missing_from_request,
 )
 from core.providers.reasoning import (
     REASONING_REPLAY_CURRENT_RUN,
     REASONING_REPLAY_FULL_HISTORY,
     REASONING_REPLAY_NONE,
+    REASONING_REPLAY_TOOL_TURNS,
+    ReasoningReplayPolicy,
 )
 from core.utils.tokens import REPORTED_REASONING_TOKENS_FIELD
 from tests.core.chat.messages_test_support import FIXED_TIMESTAMP, FIXED_TIMING
@@ -82,6 +87,8 @@ def test_full_history_replays_reasoning_only_within_the_same_scope(
         assert entry["reasoning_meta"] == _SIGNED_META
     else:
         assert "reasoning" not in entry and "reasoning_meta" not in entry
+        assert entry["content"] == "Readable thinking.\n\nAnswer"
+        assert answer.content == "Answer"
 
 
 @pytest.mark.parametrize(
@@ -161,10 +168,11 @@ def test_full_history_keeps_a_same_model_reasoning_only_turn_and_projects_a_fore
 
     request = _full_history(messages, "anthropic/claude-sonnet-4")
 
-    assert [message["role"] for message in request] == ["user", "assistant", "user", "user"]
+    assert [message["role"] for message in request] == ["user", "assistant", "user", "assistant"]
     assert request[1]["id"] == same_model.id
     assert request[1]["reasoning"] == "Readable thinking."
-    assert "Readable thinking." in request[3]["content"]
+    assert request[3]["content"] == "Readable thinking."
+    assert history_request_messages(messages, request) == request
 
 
 def test_current_run_policy_strips_reasoning_but_keeps_phase() -> None:
@@ -230,47 +238,49 @@ def test_route_switch_projects_only_readable_tool_turn_reasoning(target_scope: s
 
     request = _full_history(messages, target_scope)
 
-    assert [entry["role"] for entry in request] == ["user", "assistant", "tool", "tool", "user"]
+    assert [entry["role"] for entry in request] == ["user", "assistant", "tool", "tool"]
     for key in ("reasoning", "reasoning_meta", "reasoning_scope"):
         assert key not in request[1]
-    assert [entry["tool_call_id"] for entry in request[2:4]] == ["call_alpha", "call_beta"]
-    portable_note = request[4]["content"]
-    assert "Inspect both files." in portable_note
-    assert "\\u003c/system-reminder\\u003e" in portable_note
-    assert portable_note.count("</system-reminder>") == 1
-    for opaque in ("foreign-signature", "foreign-redacted", "foreign-encrypted", "rs_foreign"):
-        assert opaque not in portable_note
-    assert source_scope not in portable_note
+    assert [entry["tool_call_id"] for entry in request[2:]] == ["call_alpha", "call_beta"]
+    assert request[1]["content"] == assistant.reasoning
     assert assistant.reasoning_meta is not None
+    assert history_request_messages(messages, request) == request
 
 
-@pytest.mark.parametrize("replay_policy", [REASONING_REPLAY_NONE, REASONING_REPLAY_FULL_HISTORY])
-def test_route_switch_portable_reasoning_ignores_the_native_replay_policy(
-    replay_policy: str,
+@pytest.mark.parametrize(
+    ("replay_policy", "native"),
+    [
+        (REASONING_REPLAY_FULL_HISTORY, True),
+        (REASONING_REPLAY_TOOL_TURNS, False),
+        (REASONING_REPLAY_CURRENT_RUN, False),
+        (REASONING_REPLAY_NONE, False),
+    ],
+)
+def test_route_switch_uses_a_readable_field_only_for_eligible_history(
+    replay_policy: ReasoningReplayPolicy, native: bool
 ) -> None:
-    messages = [
-        _question(),
-        ChatMessage.assistant(
-            model="anthropic/claude-sonnet-4::api-key",
-            content=None,
-            reasoning="Use the verified result.",
-            reasoning_meta={"signature": "provider-only"},
-            reasoning_scope="anthropic/claude-sonnet-4::api-key",
-        ),
-    ]
-
+    scope = "other/model::key"
+    previous = _reasoning_answer("prior/model", None, usage={"reasoning_tokens": 4000})
+    answer = _reasoning_answer("prior/model", "Done.")
+    # Recurring message ids and timestamps must not move reasoning-only work past a note.
+    answer = replace(answer, id=previous.id)
+    messages = [_question(), previous, ChatMessage.note("Context."), answer]
     request = _embed_notes_into_request(
-        messages,
-        replay_policy=replay_policy,  # type: ignore[arg-type]
-        agent_model="openai/gpt-5.6-sol::subscription",
+        messages, replay_policy=replay_policy, agent_model=scope, readable_replay=True
+    )
+    assert [entry["role"] for entry in request] == ["user", "assistant", "user", "assistant"]
+    assert request[1].get("content") == (None if native else previous.reasoning)
+    assert request[3]["content"] == ("Done." if native else "Readable thinking.\n\nDone.")
+    for entry in (request[1], request[3]):
+        assert entry.get("reasoning") == (previous.reasoning if native else None)
+        assert "reasoning_meta" not in entry and REPORTED_REASONING_TOKENS_FIELD not in entry
+    assert history_request_messages(messages, request) == request
+    assert not notes_missing_from_request(
+        messages, request, replay_policy=replay_policy, agent_model=scope
     )
 
-    assert [entry["role"] for entry in request] == ["user", "user"]
-    assert "Use the verified result." in request[1]["content"]
-    assert "provider-only" not in request[1]["content"]
 
-
-def test_route_switch_drops_blank_meta_only_and_interrupted_reasoning() -> None:
+def test_route_switch_keeps_interrupted_work_as_text_and_skips_blank_or_opaque_turns() -> None:
     messages = [
         _question(),
         ChatMessage.assistant(
@@ -299,12 +309,11 @@ def test_route_switch_drops_blank_meta_only_and_interrupted_reasoning() -> None:
     request = _full_history(messages, "anthropic/claude-sonnet-4")
 
     assert [entry["role"] for entry in request] == ["user", "assistant", "tool"]
-    serialized = json.dumps(request)
-    for hidden in ("signature", "Incomplete readable work."):
-        assert hidden not in serialized
+    assert request[1]["content"] == "Incomplete readable work."
+    assert "signature" not in json.dumps(request)
 
 
-def test_route_switch_repairs_dangling_tools_before_the_portable_reasoning() -> None:
+def test_route_switch_keeps_reasoning_on_a_call_that_needs_a_repaired_result() -> None:
     messages = [
         _question(),
         ChatMessage.assistant(
@@ -318,10 +327,10 @@ def test_route_switch_repairs_dangling_tools_before_the_portable_reasoning() -> 
 
     request = _full_history(messages, "anthropic/claude-sonnet-4")
 
-    assert [entry["role"] for entry in request] == ["user", "assistant", "tool", "user"]
+    assert [entry["role"] for entry in request] == ["user", "assistant", "tool"]
     assert request[2]["tool_call_id"] == "dangling"
     assert "result_unavailable" in request[2]["content"]
-    assert "The Tool result is still needed." in request[3]["content"]
+    assert request[1]["content"] == "The Tool result is still needed."
 
 
 def test_route_switch_projects_unconsumed_tool_reasoning_across_compaction() -> None:
@@ -345,10 +354,10 @@ def test_route_switch_projects_unconsumed_tool_reasoning_across_compaction() -> 
         effective_compaction_messages(messages), "anthropic/claude-sonnet-4::api-key"
     )
 
-    assert [entry["role"] for entry in request] == ["user", "assistant", "tool", "user"]
+    assert [entry["role"] for entry in request] == ["user", "assistant", "tool"]
     assert "Earlier context." in request[0]["content"]
     assert request[2]["tool_call_id"] == "call_one"
-    assert "Use the Tool output after Compaction." in request[3]["content"]
+    assert request[1]["content"] == "Use the Tool output after Compaction."
     assert "foreign-signature" not in json.dumps(request)
 
 

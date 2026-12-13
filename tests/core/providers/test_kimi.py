@@ -279,6 +279,10 @@ async def test_reasoning_controls_and_replay_follow_the_model_and_connection(
 ) -> None:
     body = await _sent_body(connection, HISTORY, model_id, **request_kwargs)
 
+    readable = _adapter(connection).supports_readable_reasoning_replay(
+        model_id, thinking_effort=request_kwargs["thinking_effort"]
+    )
+    assert readable is replays_reasoning
     for key, value in expected.items():
         if value is ABSENT:
             assert key not in body, key

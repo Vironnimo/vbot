@@ -625,6 +625,7 @@ async def test_cloud_models_replay_persisted_reasoning_on_fresh_adapter(
     policy = adapter.reasoning_replay_policy(model_id)
     assert policy == "full_history"
     assert adapter.reasoning_replay_fidelity(model_id) == "readable_only"
+    assert adapter.supports_readable_reasoning_replay(model_id, thinking_effort=effort)
     question = ChatMessage.user("Check Berlin weather.")
     result = ChatMessage.tool(tool_call_id="call_weather", name="get_weather", content="20 C")
     if current_run:

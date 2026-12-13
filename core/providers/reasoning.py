@@ -59,9 +59,9 @@ Every policy except ``current_run`` decides per message alone, so what a request
 sends for a message never changes in a later request and the Provider prompt
 cache keeps its prefix.
 
-This policy does not govern Chat's bounded request-only projection of readable
-Reasoning across a mismatched route; that projection is provider-neutral context
-and never carries native reasoning fields or opaque metadata.
+Across routes this policy and the Adapter's readable replay support decide
+whether completed readable work can use the target's reasoning field. Other
+readable work travels as Assistant text. Opaque metadata never crosses routes.
 """
 
 REASONING_REPLAY_NONE: ReasoningReplayPolicy = "none"

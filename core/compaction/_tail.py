@@ -15,7 +15,7 @@ from core.chat.messages import (
 )
 from core.chat.wire_shaping import history_request_messages, history_request_positions
 from core.compaction._cycles import ToolCycleSuffix
-from core.compaction._estimates import _request_estimator, _RequestEstimate
+from core.compaction._estimates import _history_tokens, _request_estimator, _RequestEstimate
 from core.compaction._tail_types import (
     TAIL_FLOOR_PERCENT,
     TAIL_SOFT_LIMIT_PERCENT,
@@ -57,6 +57,7 @@ def _plan_working_tail(
     request_messages: tuple[JsonObject, ...] | None = None,
     estimate_tail_tokens: RequestTokenEstimator | None = None,
     server_files: bool = True,
+    required_head_tokens: int = 0,
 ) -> _TailPlan:
     """Choose a chronological suffix of whole steps that reaches ``tail_tokens``.
 
@@ -91,6 +92,16 @@ def _plan_working_tail(
         if estimate_tail_tokens is not None
         else _request_estimator(None, None, 1.0)
     )
+    tail_limit = None
+    if required_head_tokens > 0:
+        history_tokens = _history_tokens(
+            messages, request_messages or (), estimate, server_files=server_files
+        )
+        # If even the entire history cannot free that much room (for
+        # example, the Tool definitions alone fill the window), reducing the
+        # configured Tail would only provoke an unusable summary request.
+        if history_tokens > required_head_tokens:
+            tail_limit = history_tokens - required_head_tokens
     stepwise = (
         estimate if isinstance(estimate, _RequestEstimate) and estimation_encoding_ready() else None
     )
@@ -124,6 +135,10 @@ def _plan_working_tail(
         else:
             tokens = estimate(candidate)
         previous_start = start
+        # A hard limit overrides the preferred Tail size, including the
+        # oversized-step fallback. Always retain the newest complete step.
+        if tail_limit is not None and tokens > tail_limit and candidates:
+            break
         candidates.append(
             _TailCandidate(start_index=start_index, request_start=request_start, tokens=tokens)
         )

@@ -2,7 +2,7 @@
 
 Task-gated reference for canonical per-step and whole-Session token Usage. Read this when changing Provider Usage normalization, estimation, persistence, Run events, Session aggregation, output speed, or the WebUI token projection.
 
-History replay reads only the bounded reasoning counter of the last physical request. A missing attempt snapshot uses the legacy top-level counter; an explicitly empty or malformed snapshot has no measured counter. The count stays available when Compaction restores a live turn's native Reasoning.
+Original-route history replay reads only the bounded reasoning counter of the last physical request. After a route change the new request counts the readable text it actually carries, without the prior Model's hidden tokens. A missing attempt snapshot uses the legacy top-level counter; an explicitly empty or malformed snapshot has no measured counter. The count stays available when Compaction restores a live turn's native Reasoning.
 
 ## Canonical shape
 

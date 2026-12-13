@@ -185,12 +185,14 @@ async def test_switching_between_readable_and_encrypted_reasoning_keeps_each_rou
             )
             await runtime.chat_loop.send("coder", "Continue.", session_id=address.session_id)
 
-        # Cross-route requests retain Tool context, without duplicating answer
-        # reasoning or exposing the original Provider's private state.
+        # Each foreign turn carries its readable work once, in the same position.
         for index in (2, 5):
             incoming = str(adapter.requests[index].messages)
             assert incoming.count(readable) == 1
-            assert "Already answered." not in incoming
+            assert incoming.count("Already answered.") == 1
+            answers = [m for m in adapter.requests[index].messages if m["role"] == "assistant"]
+            assert answers[0]["content"] == readable
+            assert answers[1]["content"] == "Already answered.\n\nFirst answer."
             assert "route-one-signature" not in incoming
         for index, own in ((4, signed), (5, encrypted)):
             messages = adapter.requests[index].messages

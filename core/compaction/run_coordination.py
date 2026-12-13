@@ -22,6 +22,7 @@ from core.compaction.compaction import (
     COMPACTION_POLICY_META_KEY,
     COMPACTION_TRIGGER_MANUAL,
     MIN_AUTO_COMPACTION_RECLAIM_TOKENS,
+    TRIGGER_INPUT_TOKENS,
     CompactionError,
     CompactionInsufficientReclaimError,
     CompactionSettings,
@@ -30,7 +31,7 @@ from core.compaction.compaction import (
 )
 from core.compaction.errors import CompactionPromptChangedError
 from core.performance import record_span, session_track
-from core.providers.providers import context_capacity
+from core.providers.providers import RequestInput, context_capacity
 from core.runs import (
     COMPACTION_ABORTED_EVENT,
     COMPACTION_COMPLETED_EVENT,
@@ -193,6 +194,7 @@ class CompactionRunHost(Protocol):
         *,
         active_provider_id: str,
         active_connection_id: str,
+        excluded_accounts: frozenset[str],
     ) -> tuple[Any, str, str]: ...
 
     def resolve_context_window(self, agent: Any, target: Any) -> int | None: ...
@@ -509,6 +511,7 @@ class CompactionRunCoordinator:
                 target.model_id, effort.current if effort is not None else agent.thinking_effort
             )
             limit_reason: str | None = None
+            window_full = context_window is not None and input_tokens >= context_window
             if provider_overflow:
                 limit_reason = "provider_context_overflow"
             elif input_limit is not None and request_input.upper_bound > input_limit:
@@ -519,6 +522,9 @@ class CompactionRunCoordinator:
                 and request_input.upper_bound > context_window - reservation
             ):
                 limit_reason = "output_reservation"
+            elif window_full and settings.trigger == TRIGGER_INPUT_TOKENS:
+                # A fixed token trigger can exceed a newly selected Model's window.
+                limit_reason = "context_window"
             if limit_reason is not None:
                 should_compact = True
                 if not forced:
@@ -542,6 +548,19 @@ class CompactionRunCoordinator:
             ):
                 return current_state
             minimum_reclaim = 1 if provider_overflow else MIN_AUTO_COMPACTION_RECLAIM_TOKENS
+            required_head_tokens = 0
+            if (limit_reason or window_full) and settings.strategy == "summary_tail":
+                # The rebuilt request is estimated afresh. Leave room for its
+                # margin, counting the prompt and Tool definitions against the
+                # same budget as history. An unknown remote limit still needs
+                # a nonempty Head even when the configured Tail covers it all.
+                room = capacity or input_tokens
+                if context_window is not None:
+                    room = min(room, context_window - reservation)
+                required_head_tokens = max(
+                    minimum_reclaim,
+                    input_tokens - room + RequestInput.estimate(room).margin,
+                )
             has_new_context = await self._host.run_transform(
                 self._host.compaction_service.has_new_compactable_context,
                 session_messages,
@@ -551,6 +570,7 @@ class CompactionRunCoordinator:
                 active_adapter=target.adapter,
                 active_model_id=target.model_id,
                 minimum_reclaim_tokens=minimum_reclaim,
+                required_head_tokens=required_head_tokens,
                 estimate_factor=accounting.factor(target),
             )
             if not has_new_context:
@@ -582,6 +602,7 @@ class CompactionRunCoordinator:
             token_limit,
         )
         summary_adapter = target.adapter
+        excluded_accounts = context.excluded_accounts() if settings.summary_model else frozenset()
 
         def acquire_summary() -> tuple[str, str]:
             nonlocal summary_adapter
@@ -592,6 +613,7 @@ class CompactionRunCoordinator:
                 settings,
                 active_provider_id=target.provider_id,
                 active_connection_id=target.connection_id,
+                excluded_accounts=excluded_accounts,
             )
             return model_id, provider_id
 
@@ -650,6 +672,7 @@ class CompactionRunCoordinator:
                     model_shell_name=current_state.model_shell_name,
                     server_files=current_state.model_shell_name is None,
                     minimum_reclaim_tokens=minimum_reclaim,
+                    required_head_tokens=required_head_tokens,
                     estimate_factor=accounting.factor(target),
                     active_context=request_input,
                 )

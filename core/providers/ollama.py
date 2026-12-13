@@ -108,7 +108,7 @@ from core.providers.reasoning import (
 from core.providers.reasoning_dialects import render_reasoning
 from core.providers.token_getter import StaticTokenGetter, TokenGetter
 from core.providers.tool_schema import render_tool_definitions
-from core.providers.wire_profile import Protocol
+from core.providers.wire_profile import Protocol, WireProfile
 from core.utils.ipv4 import parse_ipv4
 
 if TYPE_CHECKING:
@@ -370,6 +370,20 @@ class OllamaAdapter(ProviderAdapter):
             headers.update(self._config.extra_headers)
         return headers
 
+    @staticmethod
+    def _history_field(profile: WireProfile) -> str | None:
+        if profile.replay.fidelity == REASONING_REPLAY_FIDELITY_META_ONLY:
+            return None
+        return profile.replay.history_field
+
+    @override
+    def supports_readable_reasoning_replay(
+        self, model_id: str, *, thinking_effort: str | None = None
+    ) -> bool:
+        # Native Ollama's think setting affects generation only.
+        profile = self.wire_profile(model_id)
+        return profile.reasoning.supported is not False and self._history_field(profile) is not None
+
     def _build_payload(
         self,
         messages: list[dict[str, Any]],
@@ -389,14 +403,9 @@ class OllamaAdapter(ProviderAdapter):
         request_kwargs = {key: value for key, value in kwargs.items() if value is not None}
         profile = self.wire_profile(model_id)
         rules = profile.request
-        history_field = (
-            None
-            if profile.replay.fidelity == REASONING_REPLAY_FIDELITY_META_ONLY
-            else profile.replay.history_field
-        )
         payload: dict[str, Any] = {
             "model": model_id,
-            "messages": _to_ollama_messages(messages, history_field=history_field),
+            "messages": _to_ollama_messages(messages, history_field=self._history_field(profile)),
         }
 
         tools = request_kwargs.pop("tools", None)

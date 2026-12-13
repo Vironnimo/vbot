@@ -91,9 +91,11 @@ async def test_native_request_uses_ollama_message_tool_and_option_shapes() -> No
         {"role": "assistant", "content": "Sunny.", "reasoning": "The user wants the weather."},
     ]
 
-    await local_adapter().send(
+    adapter = local_adapter()
+    await adapter.send(
         messages,
-        model_id="ministral-3:8b",
+        model_id="thinking-model",
+        thinking_effort="none",
         tools=[WEATHER_TOOL],
         temperature=0.2,
         top_p=0.95,
@@ -126,6 +128,9 @@ async def test_native_request_uses_ollama_message_tool_and_option_shapes() -> No
         "tool_name": "get_weather",
     }
     # Readable reasoning replays via ``thinking``.
+    assert payload["think"] is False
+    assert adapter.supports_readable_reasoning_replay("thinking-model", thinking_effort="none")
+    assert not adapter.supports_readable_reasoning_replay("plain-model")
     assert answer == {
         "role": "assistant",
         "content": "Sunny.",

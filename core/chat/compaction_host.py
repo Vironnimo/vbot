@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from core.agents import skill_subject_id
 from core.chat._boundaries import _finish_visible_boundary
+from core.chat._effort_epoch import thinking_effort
 from core.chat._request_builder import (
     RequestBuilder,
 )
@@ -171,6 +172,7 @@ class ChatCompactionHost:
         *,
         active_provider_id: str,
         active_connection_id: str,
+        excluded_accounts: frozenset[str] = frozenset(),
     ) -> tuple[Any, str, str]:
         return self._requests.targets.resolve_summary_adapter(
             agent,
@@ -179,6 +181,7 @@ class ChatCompactionHost:
             settings,
             active_provider_id=active_provider_id,
             active_connection_id=active_connection_id,
+            excluded_accounts=excluded_accounts,
         )
 
     def resolve_context_window(self, agent: Any, target: Any) -> int | None:
@@ -208,6 +211,7 @@ class ChatCompactionHost:
         adapter: Any | None = None
         summary_adapter: Any | None = None
         _model_provider_id, model_id = _split_agent_model(agent.model)
+        excluded_accounts = self._requests.targets.health.exhausted_accounts()
 
         def acquire_adapters() -> tuple[str, str]:
             # Retain ownership before a worker result can be lost to cancellation.
@@ -220,6 +224,7 @@ class ChatCompactionHost:
                 settings,
                 active_provider_id=provider_id,
                 active_connection_id=connection_id,
+                excluded_accounts=excluded_accounts,
             )
             return summary_model, summary_provider
 
@@ -377,6 +382,9 @@ class ChatCompactionHost:
                 ssh_directory=ssh_directory,
                 replay_policy=adapter.reasoning_replay_policy(model_id),
                 reasoning_scope_model=model_reference,
+                readable_replay=adapter.supports_readable_reasoning_replay(
+                    model_id, thinking_effort=thinking_effort(agent) or None
+                ),
                 input_modalities=modalities,
                 wire_media_types=wire_media,
                 model_direct_inputs=direct_inputs_suffix(modalities, wire_media),

@@ -20,6 +20,7 @@ from core.providers.reasoning import (
 from .opencode_go_test_support import (
     CHAT_MODEL,
     CHAT_URL,
+    GEMINI_MODEL,
     MESSAGES_MODEL,
     MESSAGES_URL,
     RESPONSES_MODEL,
@@ -247,6 +248,7 @@ async def test_inferred_minimum_effort_follows_the_new_models_reported_ladder(
         pytest.param("iceman-contributor-free", REASONING_REPLAY_FIDELITY_META_ONLY, id="iceman"),
         pytest.param(MESSAGES_MODEL, REASONING_REPLAY_FIDELITY_META_ONLY, id="messages"),
         pytest.param(RESPONSES_MODEL, REASONING_REPLAY_FIDELITY_META_ONLY, id="responses"),
+        pytest.param(GEMINI_MODEL, REASONING_REPLAY_FIDELITY_META_ONLY, id="gemini"),
     ],
 )
 def test_every_wire_replays_full_history_with_its_own_fidelity(
@@ -256,6 +258,9 @@ def test_every_wire_replays_full_history_with_its_own_fidelity(
 
     assert adapter.reasoning_replay_policy(model_id) == REASONING_REPLAY_FULL_HISTORY
     assert adapter.reasoning_replay_fidelity(model_id) == fidelity
+    assert adapter.supports_readable_reasoning_replay(model_id) is (
+        fidelity == REASONING_REPLAY_FIDELITY_READABLE_ONLY
+    )
 
 
 @pytest.mark.parametrize("model_id", ["deepseek-v4.1-flash", "iceman-contributor-free"])

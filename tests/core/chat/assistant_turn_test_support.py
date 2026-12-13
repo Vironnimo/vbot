@@ -38,20 +38,24 @@ def request_history(
     *,
     replay_policy: ReasoningReplayPolicy = DEFAULT_REASONING_REPLAY_POLICY,
     agent_model: str | None = None,
+    readable_replay: bool = False,
     current_turn: ChatMessage | None = None,
 ) -> list[JsonObject]:
     """The conversation messages Chat hands the Adapter for the next request.
 
     ``history`` is the persisted Session history. Notes become System Reminders,
-    persisted Reasoning replays only as ``replay_policy`` allows and only on the
-    exact ``agent_model`` route, and a Tool Call without a Result receives an
+    opaque Reasoning replays only as ``replay_policy`` allows on the exact
+    ``agent_model`` route, and a Tool Call without a Result receives an
     interrupted Result. ``current_turn`` is an Assistant turn of the Run in
     progress: Chat carries it after the history in its continuation form, which
     keeps its Reasoning unless the policy is ``none``; its Tool Results follow.
     """
 
     messages = _embed_notes_into_request(
-        list(history), replay_policy=replay_policy, agent_model=agent_model
+        list(history),
+        replay_policy=replay_policy,
+        agent_model=agent_model,
+        readable_replay=readable_replay,
     )
     if current_turn is not None:
         messages.append(_assistant_continuation_dict(current_turn, replay_policy=replay_policy))

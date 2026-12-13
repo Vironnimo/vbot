@@ -864,7 +864,7 @@ To switch Models mid-conversation, choose a Model below the message box or send 
 
 Your preferred thinking effort stays saved. The picker shows a level the current Model supports and disappears for Models without Reasoning. Switching back restores your preferred level unless you chose a new one.
 
-Readable Reasoning stays with the original reply in the conversation. The new Model gets the answers and Tool results. It can also receive quoted excerpts of completed Reasoning that explains a Tool call or was the only readable output. Encrypted Reasoning and signatures stay with the original Model, Connection and Account. Returning to that combination allows reuse where the Provider supports it.
+Switching Models keeps the conversation, Tool results and all readable Reasoning still in Context, including visible summaries. vBot sends the readable text in the new Model's Reasoning field when supported. Otherwise it goes at the start of the same Assistant message, before the answer and Tool Calls. A Provider limit that interrupts a response can leave a partial thought. The next Model receives that text with the unfinished answer. Encrypted Reasoning and signatures stay with the original Model, Connection and Account for reuse where supported.
 
 The WebUI picker and `/model` also set the default for new Sessions with this Agent. Other existing Sessions keep their Models. To change only the current Session, use F4 in the TUI or `vbot chat --agent AGENT --session SESSION_ID --model PROVIDER/MODEL "Continue"`.
 

@@ -463,11 +463,21 @@ class _RecordingAdapter(StubAdapter):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [None, "Partial answer"], ids=["reasoning", "with-answer"])
 async def test_fallback_chain_skips_unresolvable_candidates_and_cascades_in_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str | None
 ) -> None:
-    primary = StubAdapter([ProviderRateLimitError("primary rate limited")])
-    # Both resolvable candidates share anthropic:api-key, so one adapter serves them in order.
+    reminder = "test-owned output-integrity reminder"
+    monkeypatch.setattr("core.chat._run_execution.OUTPUT_INTEGRITY_RECOVERY_NOTE", reminder)
+    summary = "Checked the first approach."
+    output = [
+        {"type": "reasoning_meta", "reasoning_meta": {"signature": "primary-opaque"}},
+        {"type": "reasoning_delta", "text": summary, "summary_index": 0, "summary_text": summary},
+    ]
+    if answer is not None:
+        output.append({"type": "content_delta", "text": answer})
+    primary = StubAdapter([], stream_responses=[[*output, ProviderUsageLimitError("quota")]])
+    # Both eligible candidates share anthropic:api-key, so one adapter serves them in order.
     candidates = _RecordingAdapter(
         [
             ProviderRateLimitError("first resort limited"),
@@ -475,6 +485,7 @@ async def test_fallback_chain_skips_unresolvable_candidates_and_cascades_in_orde
         ]
     )
     chain = [
+        "openai/gpt-5.2-mini::api-key",
         "ghost-provider/no-such-model",
         "anthropic/missing-account::api-key:removed",
         "anthropic/first-resort::api-key",
@@ -504,10 +515,26 @@ async def test_fallback_chain_skips_unresolvable_candidates_and_cascades_in_orde
         (PRIMARY, "anthropic/first-resort::api-key"),
         ("anthropic/first-resort::api-key", "anthropic/last-resort::api-key"),
     ]
-    assert persisted_roles(messages) == ["user", "note", "note", "assistant"]
-    assert "Switched to anthropic/first-resort::api-key" in str(messages[1].content)
-    assert "Switched to anthropic/last-resort::api-key" in str(messages[2].content)
+    assert [r["model_id"] for r in primary.stream_requests] == ["gpt-5.2"]
+    assert persisted_roles(messages) == ["user", "assistant", "note", "note", "note", "assistant"]
+    assert messages[1].interrupted and messages[1].reasoning == summary
+    assert messages[1].reasoning_summary == [summary]
+    assert messages[1].content == answer
+    assert "Switched to anthropic/first-resort::api-key" in str(messages[2].content)
+    assert messages[3].content == reminder
+    assert "Switched to anthropic/last-resort::api-key" in str(messages[4].content)
     assert candidates.served_model_ids == ["first-resort", "last-resort"]
+    # The second failure had no output. Both candidates see the same partial
+    # and one reminder, with no copy of the primary's native state.
+    for request in candidates.requests:
+        wire = request["messages"]
+        partial = next(m for m in wire if m["role"] == "assistant")
+        assert partial["content"] == (summary if answer is None else f"{summary}\n\n{answer}")
+        assert "reasoning" not in partial and "reasoning_meta" not in partial
+        assert str(wire).count(summary) == str(wire).count(reminder) == 1
+        if answer is not None:
+            assert str(wire).count(answer) == 1
+        assert "primary-opaque" not in str(wire)
 
 
 @pytest.mark.asyncio
@@ -572,7 +599,7 @@ async def test_fallback_request_strips_primary_provider_reasoning_meta(tmp_path:
     primary = StubAdapter(
         [
             {
-                "content": None,
+                "content": "Running the probe.",
                 "reasoning": "Primary readable reasoning",
                 "reasoning_meta": {"reasoning_details": [{"type": "primary-opaque"}]},
                 "tool_calls": [{"id": "call_1", "name": "probe", "arguments": {"value": "x"}}],
@@ -640,24 +667,12 @@ async def test_fallback_request_strips_primary_provider_reasoning_meta(tmp_path:
         assert assistants[0]["reasoning_meta"] == prior
         assert assistants[1]["reasoning_meta"] == prior_tool
         assert assistants[2]["tool_calls"][0]["id"] == "call_1"
+        assert assistants[2]["content"] == "Primary readable reasoning\n\nRunning the probe."
+        assert str(messages).count("Primary readable reasoning") == 1
         assert "reasoning" not in assistants[2] and "reasoning_meta" not in assistants[2]
         assert "primary-opaque" not in str(messages)
         if index == 1:
             assert assistants[3]["reasoning_meta"] == live_tool
-    fallback_messages = fallback.requests[0]["messages"]
-    # The completed Tool turn's readable work survives the route change only as
-    # explicitly provider-neutral context, after its Tool Result.
-    portable_notes = [
-        index
-        for index, message in enumerate(fallback_messages)
-        if message.get("role") == "user"
-        and "Primary readable reasoning" in message.get("content", "")
-    ]
-    tool_result_index = next(
-        i for i, m in enumerate(fallback_messages) if m.get("tool_call_id") == "call_1"
-    )
-    assert len(portable_notes) == 1
-    assert portable_notes[0] > tool_result_index
 
 
 @pytest.mark.asyncio
