@@ -498,11 +498,13 @@ class AutoResumeCoordinator:
                         child.parent_generation_id,
                     )
                 )
+        terminals = plan.closed_terminals_by_session.get(address, ())
         message = build_auto_resume_message(
             resuming_children=tuple(resuming),
             skipped_children=tuple(skipped),
-            closed_terminals=plan.closed_terminals_by_session.get(address, ()),
+            closed_terminals=terminals,
         )
+        run = None
         try:
             if candidate.run_kind == RunKind.CRON.value and candidate.schedule_id is not None:
                 run = await self._start_cron_resume(candidate, message)
@@ -530,6 +532,10 @@ class AutoResumeCoordinator:
                 await self._goal_service.pause_after_failed_resume(address)
             return False
         finally:
+            # Selection drained the Terminal checkpoints. Only an admitted
+            # continuation carries them; otherwise keep a non-waking Note.
+            if run is None and terminals:
+                await self._persist_closed_terminals_note(address, terminals)
             if release := self._pending_cron_holds.pop(candidate.run_id, None):
                 release()
             self._trigger_service.release_completion_wakes((address,))

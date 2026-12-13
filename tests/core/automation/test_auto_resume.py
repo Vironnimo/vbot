@@ -406,8 +406,16 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
         # Host-stopped Sub-Agent recorded a pending handoff before restart.
         assert len(sessions.pending_subagent_answers()) == 1
 
-        # Record open attached terminals on both a resuming Session and an idle Session.
+        # A selected child can still lose admission after the checkpoint drain.
         _create_session(sessions, idle_with_term)
+        sessions.open_terminal_put(
+            child,
+            terminal_id="term_child",
+            call_name="child",
+            program="pwsh",
+            computer_id="server",
+            started_at=_ts(-20),
+        )
         sessions.open_terminal_put(
             parent,
             terminal_id="term_parent",
@@ -457,6 +465,10 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
         assert (AUTO_RESUME_SUBAGENTS_STOPPED_HEADER in parent_call["content"]) is superseded
         assert "term_parent" in parent_call["content"]
         assert "Anna" in parent_call["content"]
+
+        assert "term_child" in child_call["content"]
+        child_notes = [m for m in sessions.get(child).load_active() if m.role == "note"]
+        assert sum("term_child" in (m.content or "") for m in child_notes) == int(superseded)
 
         # Idle Session got a non-waking Note for its closed Terminal.
         idle_notes = [m for m in sessions.get(idle_with_term).load_active() if m.role == "note"]
