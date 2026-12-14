@@ -59,20 +59,21 @@ def test_the_file_names_the_loopback_addresses_the_server_holds(
 @pytest.mark.parametrize(
     ("url", "admitted"),
     [
-        pytest.param("http://127.0.0.1:8420", True, id="bound-literal"),
-        pytest.param("http://127.0.0.1:8420/api/rpc", True, id="bound-literal-path"),
+        pytest.param("http://127.0.0.1:80", True, id="bound-literal"),
+        pytest.param("http://127.0.0.1/api/rpc", True, id="bound-literal-path"),
         # A name may resolve to an address another program holds (::1 first).
-        pytest.param("http://localhost:8420", False, id="name"),
-        pytest.param("http://[::1]:8420", False, id="unbound-ipv6-loopback"),
-        pytest.param("http://127.0.0.2:8420", False, id="unbound-ipv4-loopback"),
-        pytest.param("http://[::ffff:127.0.0.1]:8420", False, id="mapped-spelling"),
+        pytest.param("http://localhost:80", False, id="name"),
+        pytest.param("http://[::1]:80", False, id="unbound-ipv6-loopback"),
+        pytest.param("http://127.0.0.2:80", False, id="unbound-ipv4-loopback"),
+        pytest.param("http://[::ffff:127.0.0.1]:80", False, id="mapped-spelling"),
         pytest.param("http://127.0.0.1:8421", False, id="other-port"),
-        pytest.param("https://127.0.0.1:8420", False, id="https"),
-        pytest.param("http://192.168.1.5:8420", False, id="lan"),
+        pytest.param("http://127.0.0.1:0", False, id="explicit-zero-port"),
+        pytest.param("https://127.0.0.1:80", False, id="https"),
+        pytest.param("http://192.168.1.5:80", False, id="lan"),
     ],
 )
 def test_the_token_goes_only_to_a_bound_loopback_literal(url: str, admitted: bool) -> None:
-    assert LocalAccess("vbl_" + "A" * 43, 8420, ("127.0.0.1",)).admits(url) is admitted
+    assert LocalAccess("vbl_" + "A" * 43, 80, ("127.0.0.1",)).admits(url) is admitted
 
 
 def test_a_malformed_or_legacy_token_file_holds_no_token(tmp_path: Path) -> None:

@@ -66,7 +66,7 @@ class LocalAccess:
             port = parts.port
         except ValueError:
             return False
-        if parts.scheme != "http" or (port or 80) != self.port:
+        if parts.scheme != "http" or (80 if port is None else port) != self.port:
             return False
         address = loopback_literal(parts.hostname or "")
         return address is not None and address in self.loopback
