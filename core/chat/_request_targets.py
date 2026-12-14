@@ -95,6 +95,14 @@ class _ChainRoute:
         """The Provider, Connection and account the route's credentials belong to."""
         return f"{self.provider_id}::{self.reference.partition('::')[2]}"
 
+    @property
+    def resolved_connection(self) -> ConnectionRef:
+        """Pin the selected Account, including the default omitted from its reference."""
+        suffix = self.reference.partition("::")[2]
+        if ":" not in suffix:
+            suffix = f"{suffix}:{DEFAULT_ACCOUNT_ID}"
+        return ConnectionRef(self.provider_id, f"{self.provider_id}:{suffix}")
+
 
 def _resolve_chain_routes(dependencies: ChatLoopDependencies, agent: Any) -> list[_ChainRoute]:
     """Resolve and deduplicate the Agent's exact fallback routes. Blocking."""
@@ -379,59 +387,48 @@ class RequestTargets:
 
     def resolve_summary_adapter(
         self,
-        agent: Any,
-        adapter: Any,
-        model_id: str,
-        settings: Any,
+        active: _ModelTarget,
+        summary_model: str,
         *,
-        active_provider_id: str,
-        active_connection_id: str,
-        excluded_accounts: frozenset[str] = frozenset(),
-    ) -> tuple[Any, str, str]:
-        """Resolve compaction summary adapter/model/provider, defaulting to active.
+        excluded_accounts: frozenset[str],
+    ) -> tuple[Any, _ChainRoute | None]:
+        """Acquire the exact Summary route, or reuse the active Adapter without a new route.
 
         A configured summary Model that names the active Model, without another
         Connection, is the active target: it reuses the active adapter so the
         summary request keeps the Run's Provider prompt cache.
         """
-        del agent
-
-        summary_model = settings.summary_model
-        if not isinstance(summary_model, str) or not summary_model:
-            return adapter, model_id, active_provider_id
-
         try:
             provider_id, summary_model_id, connection_suffix = parse_model_with_connection(
                 summary_model
             )
             if (
-                provider_id == active_provider_id
-                and summary_model_id == model_id
+                provider_id == active.provider_id
+                and summary_model_id == active.model_id
                 and (
                     not connection_suffix
-                    or f"{provider_id}:{connection_suffix}" == active_connection_id
+                    or f"{provider_id}:{connection_suffix}" == active.connection_id
                 )
             ):
-                return adapter, model_id, active_provider_id
+                return active.adapter, None
             _, _, connection_id = resolve_model_target(self._dependencies, summary_model)
-            if excluded_accounts:
-                reference = _resolved_model_reference(
-                    self._dependencies, provider_id, connection_id, summary_model_id
-                )
-                route = _ChainRoute(
-                    summary_model, provider_id, connection_id, summary_model_id, reference
-                )
-                if route.connection_scope in excluded_accounts:
-                    return adapter, model_id, active_provider_id
-            summary_adapter = self._dependencies.get_adapter(
-                ConnectionRef(provider_id, connection_id)
+            reference = _resolved_model_reference(
+                self._dependencies, provider_id, connection_id, summary_model_id
             )
+            route = _ChainRoute(
+                summary_model, provider_id, connection_id, summary_model_id, reference
+            )
+            if route.connection_scope in excluded_accounts:
+                return active.adapter, None
+            # A concurrent credential edit must not change the Account between
+            # checking its quota and acquiring its Adapter.
+            summary_adapter = self._dependencies.get_adapter(route.resolved_connection)
         except ChatError, ConfigError, VBotError, KeyError:
             _LOGGER.warning(
                 "Invalid compaction summary model %r; using active run model instead.",
                 summary_model,
                 exc_info=True,
             )
-            return adapter, model_id, active_provider_id
+            return active.adapter, None
 
-        return summary_adapter, summary_model_id, provider_id
+        return summary_adapter, route

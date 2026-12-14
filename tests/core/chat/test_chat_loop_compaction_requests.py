@@ -148,7 +148,7 @@ async def test_compaction_routes_session_context_through_selected_adapter(
         },
         provider_ids={"openai", "other"},
         projects=StubProjects({"repo": StubProject("repo", str(tmp_path), [])}),
-        adapters_by_connection={"other:api-key": summary},
+        adapters_by_connection={"other:api-key:default": summary},
         models=StubModels({("openai", "gpt-5.2"): 1_000_000, ("other", "summary"): 1_000_000}),
     )
     session = runtime.chat_sessions.create(
@@ -199,6 +199,65 @@ async def test_compaction_routes_session_context_through_selected_adapter(
             active.requests[0]["kwargs"]["_test_context"]["prompt_cache_affinity_id"]
             == f"repo:{affinity}"
         )
+
+
+@pytest.mark.asyncio
+async def test_manual_and_automatic_compaction_share_the_summary_accounts_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1000
+    monkeypatch.setattr("core.utils.tokens._load_estimation_encoding", lambda: None)
+    monkeypatch.setattr("core.chat.recovery._wall_clock", lambda: now)
+    active = RecordingCompactionAdapter(
+        [{"content": "Finished"}] * 2, summaries=["Earlier work"] * 4
+    )
+    spare = StubAdapter(
+        [
+            ProviderUsageLimitError("quota", resets_at=datetime.fromtimestamp(t, UTC))
+            for t in (1300, 1600)
+        ]
+    )
+    runtime = real_compaction_runtime(
+        tmp_path,
+        active,
+        {
+            "enabled": True,
+            "trigger": {"type": "input_tokens", "tokens": 10_000},
+            "strategy": {
+                "type": "summary_tail",
+                "tail_tokens": 1,
+                "summary_model": "openai/summary::api-key:spare",
+            },
+        },
+        adapters_by_connection={"openai:api-key:spare": spare},
+    )
+    loop = build_chat_loop(runtime, compaction_service=CompactionService())
+    # Each path observes a limit that the other path must honor, while the
+    # default Account on the same Connection remains available for Chat.
+    for now, manual, attempts in (
+        (1000, True, 1),
+        (1299, False, 1),
+        (1300, False, 2),
+        (1301, True, 2),
+    ):
+        session = runtime.chat_sessions.create("coder", session_id=f"session-{now}")
+        session.append_many(
+            [
+                ChatMessage.user("old task"),
+                ChatMessage.assistant(model="openai/gpt-5.2", content="x" * 48_000),
+                ChatMessage.user("recent request"),
+                ChatMessage.assistant(model="openai/gpt-5.2", content="recent answer"),
+            ]
+        )
+        if manual:
+            await (await loop.start_compaction_run("coder", session.id)).wait()
+        else:
+            await loop.send("coder", "Continue", session_id=session.id)
+        assert len(spare.requests) == attempts
+        [checkpoint] = [
+            message for message in session.load() if message.role == "compaction_checkpoint"
+        ]
+        assert checkpoint.usage and checkpoint.usage["model_call"]["model"] == "openai/gpt-5.2"
 
 
 @pytest.mark.asyncio

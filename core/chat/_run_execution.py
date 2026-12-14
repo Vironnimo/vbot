@@ -1048,10 +1048,12 @@ class RunExecution:
                             if (
                                 isinstance(failure, ProviderUsageLimitError)
                                 and failure.resets_at is not None
-                                and credential_revisions.get(route.connection_scope)
-                                == health.credential_revisions().get(route.connection_scope)
                             ):
-                                health.account_exhausted(route.connection_scope, failure.resets_at)
+                                health.account_exhausted(
+                                    route.connection_scope,
+                                    failure.resets_at,
+                                    credential_revisions=credential_revisions,
+                                )
                         elif fallback_follows and (
                             isinstance(failure, RunInterruptedError) or failure.retryable
                         ):

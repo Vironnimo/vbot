@@ -278,7 +278,7 @@ async def test_compact_session_keeps_configured_summary_model(
     runtime = compaction_runtime(
         tmp_path,
         adapter=active_adapter,
-        adapters_by_connection={"anthropic:api-key": summary_adapter},
+        adapters_by_connection={"anthropic:api-key:default": summary_adapter},
         provider_ids={"openai", "anthropic"},
         settings={"summary_model": "anthropic/claude-summary"},
         models=StubModels({("openai", "gpt-5.2"): 100, ("anthropic", "claude-summary"): 100}),

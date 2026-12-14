@@ -66,7 +66,7 @@ def _lifecycle(events: list[Any]) -> list[str]:
     ("summary_model", "failing_connection"),
     [
         ("malformed-summary-model", None),
-        ("missing-provider/gpt-5.2::api-key", "missing-provider:api-key"),
+        ("missing-provider/gpt-5.2::api-key", "missing-provider:api-key:default"),
     ],
     ids=["malformed-reference", "unresolvable-connection"],
 )
