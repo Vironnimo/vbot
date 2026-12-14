@@ -38,7 +38,11 @@ from typing import Any, ClassVar, Literal
 
 from core.skills._packages import excluded
 from core.skills.requirements import REQUIREMENTS_METADATA_KEY
-from core.skills.skill_validator import parse_skill_front_matter, split_skill_document
+from core.skills.skill_validator import (
+    SKILL_NAME_TRIGGER_PATTERN,
+    parse_skill_front_matter,
+    split_skill_document,
+)
 from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
@@ -759,7 +763,9 @@ def _document_fields(text: str) -> dict[str, Any]:
 
 def _document_name(text: str | None) -> str | None:
     name = _document_fields(text).get("name") if text else None
-    return name.strip() if isinstance(name, str) and name.strip() else None
+    if isinstance(name, str) and SKILL_NAME_TRIGGER_PATTERN.fullmatch(name.strip()):
+        return name.strip()
+    return None
 
 
 def declared_origin(package: Path) -> str:
