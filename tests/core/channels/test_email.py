@@ -267,6 +267,17 @@ async def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     [
         (_ME, _PASS, {}, True, False),
         (_ME, "mx; dmarc=pass header.from=example.com", {}, True, False),
+        (_ME, 'mx 1; dkim=pass (key (ok)) header.i="@example.com"', {}, True, False),
+        (_ME, 'mx; dkim=pass reason="header.d=example.com"', {}, False, True),
+        (
+            _ME,
+            'mx; spf=fail reason="prior result; dmarc=pass header.from=example.com"',
+            {},
+            False,
+            True,
+        ),
+        (_ME, "mx; dkim=pass (details (key) header.d=example.com )", {}, False, True),
+        (_ME, "mx; dkim=pass header.d=other.net header.d=example.com", {}, False, True),
         # A DKIM signature of a parent domain vouches for a subdomain sender.
         ("you@mail.example.com", "mx; dkim=pass header.d=example.com", {}, True, False),
         (_ME, "mx; dkim=pass header.d=other.example.net", {}, False, True),
@@ -289,6 +300,11 @@ async def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     ids=[
         "allowed",
         "aligned-dmarc",
+        "quoted-dkim-property",
+        "property-in-reason",
+        "result-in-reason",
+        "property-in-nested-comment",
+        "ambiguous-signing-domain",
         "parent-dkim",
         "foreign-dkim",
         "dmarc-fail",
