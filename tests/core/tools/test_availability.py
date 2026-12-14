@@ -155,6 +155,8 @@ def test_followed_tool_requires_one_of_its_sources_and_can_be_denied_independent
     tools = _catalog(
         ("session_search", {}),
         ("session_read", {"activation": "follows", "activation_source": "session_search"}),
+        ("preview", {"activation": "follows", "activation_source": ("session_read", "details")}),
+        ("details", {"activation": "follows", "activation_source": "preview"}),
         ("bash", {}),
         ("subagent", {}),
         ("background_tasks", {"activation": "follows", "activation_source": ("bash", "subagent")}),
@@ -164,7 +166,8 @@ def test_followed_tool_requires_one_of_its_sources_and_can_be_denied_independent
         policy = ToolAccess(mode="selected", allowed=allowed, denied=denied, fixed=fixed)
         return resolve_tool_access(policy, tools, "off").allowed_tools
 
-    assert resolve("session_search") == ("session_read", "session_search")
+    # A cycle in an Extension catalog has no independent authority.
+    assert resolve("session_search") == ("details", "preview", "session_read", "session_search")
     assert resolve("session_search", denied=("session_read",)) == ("session_search",)
     assert resolve("session_search", denied=("session_search",)) == ()
     # A Tool following several sources is active while any of them is.
