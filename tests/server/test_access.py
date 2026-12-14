@@ -746,10 +746,12 @@ def test_browsers_signed_in_by_ticket_go_with_the_device_that_issued_it(served: 
     assert current["id"] == second_window_id
 
 
-@pytest.mark.parametrize("cancel_revocation", [False, True])
-def test_ticket_redemption_in_progress_is_included_in_issuer_revocation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_revocation: bool
+@pytest.mark.parametrize("action", ["revoke_issuer", "cancel_revoke_issuer", "revoke_others"])
+def test_ticket_redemption_in_progress_is_included_in_revocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
+    cancel_revocation = action == "cancel_revoke_issuer"
+
     async def scenario() -> None:
         service = AccessService(_authenticated(), local_token=None)
         await service.start(tmp_path)
@@ -777,6 +779,8 @@ def test_ticket_redemption_in_progress_is_included_in_issuer_revocation(
 
         async def revoke() -> list[Any]:
             revoking.set()
+            if action == "revoke_others":
+                return await service.revoke_devices("others", principal)
             return await service.revoke_devices([issuer_id], Principal("host"))
 
         revocation = None
@@ -792,10 +796,16 @@ def test_ticket_redemption_in_progress_is_included_in_issuer_revocation(
             if cancel_revocation:
                 with pytest.raises(asyncio.CancelledError):
                     await revocation
+            elif action == "revoke_others":
+                removed = await revocation
+                assert len(removed) == 1 and removed[0].via == "ticket"
             else:
                 removed = await revocation
                 assert len(removed) == 2 and removed[0].id == issuer_id
-            assert service.list_devices(Principal("host"))["devices"] == []
+            remaining = service.list_devices(Principal("host"))["devices"]
+            assert [d["id"] for d in remaining] == (
+                [issuer_id] if action == "revoke_others" else []
+            )
             assert (
                 service.authenticate(
                     [(b"authorization", f"Bearer {redeemed.token}".encode())], facts

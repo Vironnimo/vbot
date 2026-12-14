@@ -194,7 +194,7 @@ def test_redeeming_a_fresh_ticket_repairs_an_old_browser_delegation(
     async def scenario() -> None:
         service = _service()
         await service.start(tmp_path)
-        first_id, first_token = await _pair(service)
+        _first_id, first_token = await _pair(service)
         ticket = service.issue_ticket(_principal(service, first_token), "Window")["ticket"]
         browser = await service.redeem_ticket(ticket, _facts(service))
         assert browser is not None and browser.token is not None
@@ -202,9 +202,7 @@ def test_redeeming_a_fresh_ticket_repairs_an_old_browser_delegation(
         assert browser_principal.device is not None
         # Existing orphaned browsers, including explicitly spared ones, remain
         # usable. A fresh grant must establish the new logout relationship.
-        await service.revoke_devices(
-            [first_id], _HOST, spare=frozenset({browser_principal.device.id})
-        )
+        await service.revoke_devices("others", browser_principal)
         second_id, second_token = await _pair(service)
         ticket = service.issue_ticket(_principal(service, second_token), "Window")["ticket"]
         reused = await service.redeem_ticket(ticket, _facts(service), browser_principal)

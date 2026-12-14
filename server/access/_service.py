@@ -11,7 +11,7 @@ from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypeIs
+from typing import Any, Literal, TypeIs
 
 from core.access.config import AccessConfig
 from core.access.devices import (
@@ -626,34 +626,44 @@ class AccessService:
 
     async def revoke_devices(
         self,
-        device_ids: list[str],
+        device_ids: list[str] | Literal["others"],
         principal: Principal,
         *,
         missing_ok: bool = False,
-        spare: frozenset[str] = frozenset(),
     ) -> list[Device]:
         """Revoke devices and the browsers they signed in with login tickets.
 
         A browser device created by redeeming a login ticket goes with the
         device that issued the ticket, transitively; a device that claimed an
-        approved pairing never does. ``spare`` keeps devices out of that
-        cascade (``devices.revoke_others`` keeps the calling device).
+        approved pairing never does. ``"others"`` signs out every device except
+        the caller, even when another device issued the caller's ticket.
         """
         store = self._require_store()
-        if not missing_ok and any(
-            store.get(device_id) is None and not store.removal_pending(device_id)
-            for device_id in device_ids
+        if (
+            device_ids != "others"
+            and not missing_ok
+            and any(
+                store.get(device_id) is None and not store.removal_pending(device_id)
+                for device_id in device_ids
+            )
         ):
             raise AccessError(DEVICE_NOT_FOUND, "No device has this id", status=404)
-        targets = with_ticket_browsers(store.devices(), device_ids, spare=spare)
+
+        def select_targets() -> list[str]:
+            devices = store.devices()
+            if device_ids == "others":
+                return [device.id for device in devices if device.id != principal.actor]
+            return with_ticket_browsers(devices, device_ids)
+
+        targets = select_targets()
         # What these devices approved but nobody claimed yet goes with them, before
         # the store write lets anything else run.
         self._withdraw_approvals(set(targets))
 
         def remove() -> list[Device]:
-            # Earlier admitted creations may still be writing. Expand the cascade
-            # on the same ordered worker as removal, after those creations settle.
-            targets[:] = with_ticket_browsers(store.devices(), device_ids, spare=spare)
+            # Include earlier admitted pairings and ticket grants that were
+            # still being written when the operator requested revocation.
+            targets[:] = select_targets()
             return store.remove(targets)
 
         try:
@@ -666,7 +676,7 @@ class AccessService:
             self._changed()
             raise _store_failure(exc) from None
         finally:
-            # Include newly discovered ticket browsers, also when persistence
+            # Include newly discovered devices, also when persistence
             # failed or cancellation arrived while the worker was settling.
             self._withdraw_approvals(set(targets))
             closed = self.connections.revoke(set(targets))
@@ -677,11 +687,6 @@ class AccessService:
         if removed:
             self._changed()
         return removed
-
-    def other_device_ids(self, principal: Principal) -> list[str]:
-        store = self._require_store()
-        current = principal.device.id if principal.device else None
-        return [device.id for device in store.devices() if device.id != current]
 
     # Internals ---------------------------------------------------------------
 
@@ -765,7 +770,7 @@ class AccessService:
                 if (device := store.get(device_id)) is not None
                 and self._utc_now() - device.last_used_at > DEVICE_IDLE_EXPIRY
             ]
-            targets[:] = with_ticket_browsers(store.devices(), expired, spare=frozenset())
+            targets[:] = with_ticket_browsers(store.devices(), expired)
             return store.remove(targets)
 
         try:
