@@ -340,14 +340,14 @@ class _Lowering:
         if kind == "simple_expansion":
             name = node.named_children[0] if node.named_children else None
             if name is not None and name.type == "variable_name":
-                parts.append(Part("variable", self.text(name)))
+                parts.append(Part("variable", self.text(name), field_split=not quoted))
             else:
                 parts.append(Part("dynamic", text))
             return not quoted
         if kind == "expansion":
             named = node.named_children
             if len(named) == 1 and named[0].type == "variable_name" and len(node.children) == 3:
-                parts.append(Part("variable", self.text(named[0])))
+                parts.append(Part("variable", self.text(named[0]), field_split=not quoted))
             else:
                 self.expansions(node, scope)
                 parts.append(Part("dynamic", text))

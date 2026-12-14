@@ -27,6 +27,7 @@ _ENV = {
     "MULTI_OPT": "--bare --no-pager",
     "ONE_OPT": "--no-pager",
     "IPV6": "::1",
+    "DOCS": "./my docs",
 }
 _POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX absolute paths")
 _WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows paths")
@@ -41,6 +42,11 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
     ("line", "expected"),
     [
         case("ls -la", id="listing reads the cwd", commands=("ls -la",), paths=("read w/p",)),
+        case(
+            'cat "$DOCS"/*.txt',
+            id="quoted folder with spaces before a wildcard",
+            paths=("read w/p/my docs/*.txt",),
+        ),
         case(
             "cd src && rm -rf build > out.txt",
             id="cd keeps the old folder as candidate",
@@ -697,6 +703,7 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             for line in (
                 "git $OPTS init out",
                 "git $MULTI_OPT clone src out",
+                "git ${EMPTY_OPT}${EMPTY_OPT} init out",
                 "docker $EMPTY_OPT run -v ./out:/app image",
                 "git --no-pager $OPTS clone src out",
                 "docker $OPT run --mount type=bind,src=./out,target=/app image",
