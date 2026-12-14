@@ -19,6 +19,7 @@
     cancelled = false,
     ariaLabel = t('audio.label'),
     autoplay = false,
+    onDownload = null,
     speechKey = '',
     resource = null,
     class: className = '',
@@ -113,6 +114,9 @@
   const seek = (event) => media?.seek(event.currentTarget.value);
   const changeVolume = (event) => media?.setVolume(event.currentTarget.value);
   const toggleMute = () => media?.toggleMute();
+  export function pause() {
+    media?.pause();
+  }
   function download() {
     const link = document.createElement('a');
     link.href = source;
@@ -231,7 +235,7 @@
         icon
         ariaLabel={t('audio.download')}
         tooltip={t('audio.download')}
-        onClick={download}
+        onClick={onDownload ?? download}
         disabled={!source}
       >
         <svg

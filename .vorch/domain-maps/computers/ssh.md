@@ -64,9 +64,19 @@ on the SSH host. vBot installs nothing there.
   own command policy, process lifetime, events and output.
 
 - A Run binds file and process Tools to the operator's SSH directory from its Working Project or directly from its Session. Chat passes this through normal and programmatic Tool dispatch and rechecks the binding before remote work. A changed target interrupts the Run. Server-only path consumers refuse remote paths; Assistant file markers in SSH Sessions never resolve against the server.
+- For Assistant file markers, `core/chat/_ssh_output.py` checks Full Access and
+  the admitted directory before sharing one SFTP connection across a reply.
+  `attach:` saves a size-checked copy immediately. `file:` retains the SSH
+  directory and canonical remote filename. Each signed HTTP request reopens
+  that file on the original host and checks its location and regular-file
+  attributes around OPEN. SFTP lacks a portable atomic no-follow open.
+  `server/_ssh_delivery.py` limits concurrent transports per host and keeps
+  the handle open through the response, including ranges and image previews.
+  HTML is a single sandboxed file without access to neighboring files.
 - The Extension temporary-execution catalog offers Projects with a server working directory. Its execution API accepts a server path and refuses a Project on SSH during preparation. Recovered Tool receipts use the Session's current SSH selection and permissions.
 
 An SSH working directory requires Full Access with no restricted inherited ceiling. File and process Tools check `PermissionBoundary.require_ssh_access()` before connecting. The server's path, protected-folder and command checks cannot enforce rules against the remote filesystem. An OpenSSH alias also hides the resolved account and may point back to this server.
 
-Evidence: `tests/core/computers/test_ssh.py`, the SSH file/Project/Session contracts,
+Evidence: `tests/core/computers/test_ssh.py`, `tests/server/test_file_delivery_ssh.py`,
+the SSH file/Project/Session contracts,
 and real loopback validation with a separate known-hosts file and sshd.

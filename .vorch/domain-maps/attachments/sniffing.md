@@ -9,9 +9,10 @@ MIME sniffing in `core/attachments/` (`AttachmentStore.store`, the public `sniff
 - Accepted raster originals are JPEG, PNG, GIF, WebP, BMP, TIFF, AVIF, and HEIC/HEIF. ISO-BMFF checks the declared `ftyp` box size and reads brands after the standard or extended header. AVIF takes precedence over HEIC/HEIF and the video fallback.
 - PDF needs a version digit after `%PDF-`. RIFF text with no NUL in its first 64 bytes and valid UTF-8 throughout stays text even with a matching form type.
 - Tagless MP3 uses the four-byte Layer III header for MPEG-1, MPEG-2 or MPEG-2.5, with or without CRC protection. Its bitrate, sample rate and emphasis must use non-reserved values. An ID3 tag requires the complete ten-byte header with valid flags for its version.
-- Signature matches: images, PDF, OOXML, Ogg/MP3/WAVE/FLAC/M4A, MP4/QuickTime/WebM/AVI; UTF-8-decodable input becomes `text/plain`; everything else `application/octet-stream` then allowlist-rejected. Known simplifications: Ogg always classifies audio, EBML always webm.
+- Signatures identify images, PDF, OOXML, Ogg/MP3/WAVE/FLAC/M4A and MP4/QuickTime/WebM/AVI. Remaining UTF-8-decodable input becomes `text/plain`. Uploads reject the `application/octet-stream` fallback. Ogg always classifies as audio and EBML as WebM.
 - UTF-8 classification validates all bytes in bounded chunks and carries partial characters across chunk boundaries. It retains the upload bytes without building a full text copy.
-- Blobs always carry their type's canonical storage extension. Display names drop trailing dots and spaces before checking for an existing suffix.
+- Blobs always carry their type's canonical storage extension. Upload display names drop trailing dots and spaces before checking for an existing suffix.
+- `store_output` keeps the supplied basename even without a suffix. It accepts `application/octet-stream` (`.bin`) for download and classifies otherwise plain text with NUL bytes, including an empty ZIP, as binary.
 - The allowlist covers images, any `text/*`, any `audio/*`/`video/*`, PDF, and Office formats; because sniffing only ever produces `text/plain`, the wildcard allowances are wider than reachable.
 
 ## OOXML

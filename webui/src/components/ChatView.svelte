@@ -79,6 +79,8 @@
     getUIContext = null,
     presentation,
     workspaceActions,
+    onToast = () => {},
+    onPreviewFile = null,
     // Open in split view: `{ label, open(target) }` shows a Session or Agent
     // (`{ agentAddress, sessionId?, subAgent? }`) in the workspace's other
     // area; null offers no such action.
@@ -1256,6 +1258,9 @@
       >
         <div class="chat-view__timeline-shell">
           <ChatTimeline
+            {active}
+            {onToast}
+            {onPreviewFile}
             bind:this={timeline}
             searchTarget={searchOpen ? search.target : null}
             uiContext={contributionContext}

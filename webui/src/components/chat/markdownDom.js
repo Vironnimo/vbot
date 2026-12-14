@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
-import { t } from '$lib/i18n.js';
-import { imagePreviewUrl, isSignedFileUrl } from '$lib/mediaUrls.js';
+import DeliveredFile from './DeliveredFile.svelte';
+import { prepareMarkdownLinks, installMarkdownLinks } from './markdownLinks.js';
 import { tooltip } from '$lib/tooltip.js';
 import CopyButton from '../ui/CopyButton.svelte';
 
@@ -14,26 +14,36 @@ function createMarkdownDom(target) {
   let prefix = null;
   let previousDocument;
   let previousReferences;
-  let previousPreviewImages;
+  let previousFileLinks;
+  let files;
   const sourceByNode = new WeakMap();
 
-  function parse(html, references, previewImages) {
+  function parse(html, references, fileLinks) {
     if (!html) return [];
     const template = document.createElement('template');
     template.innerHTML = html;
     references?.decorate(template.content);
-    // Rewrite signed image sources before nodes leave the inert template.
-    // Assigning the original to a live image first can start a full transfer.
-    if (previewImages && html.includes('/api/files/')) {
-      for (const image of template.content.querySelectorAll('img[src]')) {
-        const src = image.getAttribute('src');
-        if (!isSignedFileUrl(src)) continue;
-        image.dataset.originalSrc = src;
-        image.setAttribute('src', imagePreviewUrl(src, 640));
+    files = prepareMarkdownLinks(template.content, fileLinks ?? []);
+    // Only the inert template sees Markdown href/src values. DeliveredFile
+    // owns the preview transfer, playback, focus and controls as one unit.
+    if (files.size) {
+      for (const node of template.content.querySelectorAll(
+        'a[href], img[src]',
+      )) {
+        const image = node.localName === 'img';
+        const url = node.getAttribute(image ? 'src' : 'href');
+        const file = files.get(url);
+        if (!file || !template.content.contains(node)) continue;
+        const slot = template.ownerDocument.createElement('span');
+        slot.dataset.delivery = url;
+        slot.dataset.label = image ? node.alt : node.textContent.trim();
+        const target = node.closest('a') ?? node;
+        if (image || target.parentElement?.childNodes.length === 1)
+          slot.dataset.card = '';
+        target.replaceWith(slot);
       }
     }
-    const sources = [...template.content.childNodes];
-    return sources;
+    return [...template.content.childNodes];
   }
 
   // Equal children can still belong to a changed block. Let every retained
@@ -103,11 +113,11 @@ function createMarkdownDom(target) {
   }
 
   return {
+    fileFor: (slot) => files.get(slot.dataset.delivery),
     sourceAttribute: (node, name) => sourceByNode.get(node)?.getAttribute(name),
-    update(rendered, references, previewImages) {
+    update(rendered, references, fileLinks) {
       const sameProjection =
-        references === previousReferences &&
-        previewImages === previousPreviewImages;
+        references === previousReferences && fileLinks === previousFileLinks;
       if (rendered === previousDocument && sameProjection) return [];
       const nextPrefix = rendered.prefix ?? null;
       const reuse =
@@ -123,12 +133,12 @@ function createMarkdownDom(target) {
             ? rendered.addedHtml
             : nextPrefix?.html,
         references,
-        previewImages,
+        fileLinks,
       );
       const tail = parse(
         rendered.tailHtml ?? rendered.html,
         references,
-        previewImages,
+        fileLinks,
       );
       const next = reconcile(target, previous, [...added, ...tail]);
       for (let index = 0; index < added.length; index++)
@@ -137,17 +147,10 @@ function createMarkdownDom(target) {
       prefix = nextPrefix;
       previousDocument = rendered;
       previousReferences = references;
-      previousPreviewImages = previewImages;
+      previousFileLinks = fileLinks;
       return [...new Set([...previous, ...next].map((record) => record.node))];
     },
   };
-}
-
-function isDeliveredFile(link) {
-  return (
-    link.origin === window.location.origin &&
-    /^\/api\/files\/[A-Za-z0-9_.-]+$/.test(link.pathname)
-  );
 }
 
 // Where a link leads, read at hover so a growing link costs nothing while it
@@ -179,48 +182,11 @@ function addressHint(link, dom) {
   };
 }
 
-function signedImageFallback(image) {
-  const original = image.dataset.originalSrc;
-  const filename = image.alt || t('chat.image.alt');
-  return {
-    signature: JSON.stringify(['image', original, filename]),
-    mount() {
-      let fallback;
-      const link = image.closest('a');
-      const replaced =
-        link?.firstChild === image && link.childNodes.length === 1
-          ? link
-          : image;
-      function showFallback() {
-        if (fallback) return;
-        fallback = document.createElement('a');
-        fallback.href = original;
-        fallback.target = '_blank';
-        fallback.rel = 'noopener noreferrer';
-        fallback.dataset.imageFallback = filename;
-        fallback.setAttribute('aria-haspopup', 'dialog');
-        fallback.textContent = t('chat.image.openOriginal', { filename });
-        (link ?? image).after(fallback);
-        replaced.hidden = true;
-      }
-
-      image.addEventListener('error', showFallback);
-      if (image.complete && !image.naturalWidth) showFallback();
-      return () => {
-        image.removeEventListener('error', showFallback);
-        if (fallback) {
-          fallback.remove();
-          replaced.hidden = false;
-        }
-      };
-    },
-  };
-}
-
 // Svelte action: rendering and decoration share one lifetime, so a streaming
 // update only mounts/destroys controls whose own content actually changed.
 export function renderMarkdownDom(target, options) {
   const dom = createMarkdownDom(target);
+  const removeLinks = installMarkdownLinks(target);
   const decorationsByRoot = new Map();
   let previousOptions;
   let caret;
@@ -242,19 +208,14 @@ export function renderMarkdownDom(target, options) {
     const changed = dom.update(
       options.document,
       currentReferences,
-      options.previewImages,
+      options.fileLinks,
     );
     // A locale or file-link mode change also refreshes the stable controls.
     const roots =
       previousOptions &&
-      [
-        'copyLabel',
-        'copiedLabel',
-        'fileLinks',
-        'previewHint',
-        'actionsHint',
-        'externalLabel',
-      ].every((key) => previousOptions[key] === options[key])
+      ['copyLabel', 'copiedLabel', 'fileLinks'].every(
+        (key) => previousOptions[key] === options[key],
+      )
         ? changed
         : new Set([...changed, ...target.children]);
     previousOptions = options;
@@ -282,18 +243,24 @@ export function renderMarkdownDom(target, options) {
   }
 
   function decorateRoot(root, decorations, options) {
-    const {
-      document: rendered,
-      fileLinks,
-      copyLabel,
-      copiedLabel,
-      previewImages,
-    } = options;
+    const { document: rendered, copyLabel, copiedLabel } = options;
     const wanted = new Map();
-    if (previewImages) {
-      for (const image of root.querySelectorAll('img[data-original-src]')) {
-        wanted.set(image, signedImageFallback(image));
-      }
+    for (const slot of root.querySelectorAll('[data-delivery]')) {
+      const file = dom.fileFor(slot);
+      if (!file) continue;
+      const label = slot.dataset.label;
+      const card = slot.hasAttribute('data-card');
+      wanted.set(slot, {
+        signature: JSON.stringify([file, label, card]),
+        mount() {
+          const widget = mount(DeliveredFile, {
+            target: slot,
+            context: options.context,
+            props: { file, label, card },
+          });
+          return () => void unmount(widget);
+        },
+      });
     }
     for (const slot of root.querySelectorAll('[data-markdown-code-index]')) {
       const block = rendered.codeBlocks[Number(slot.dataset.markdownCodeIndex)];
@@ -316,9 +283,8 @@ export function renderMarkdownDom(target, options) {
         },
       });
     }
-    for (const link of root.querySelectorAll(
-      'a:not([data-file-external], [data-image-fallback])',
-    )) {
+    for (const link of root.querySelectorAll('a[href]')) {
+      if (link.closest('[data-delivery]')) continue;
       const href = link.getAttribute('href') || '';
       // A link within the page leads nowhere to show; its host owns its hint
       // (Swarm's post, Wiki page and participant references).
@@ -334,72 +300,7 @@ export function renderMarkdownDom(target, options) {
           });
         continue;
       }
-      if (!fileLinks || !isDeliveredFile(link)) {
-        wanted.set(link, addressHint(link, dom));
-        continue;
-      }
-      const filename = link.textContent.trim();
-      const path = dom.sourceAttribute(link, 'title') ?? '';
-      const previewable = /\.html?$/i.test(filename);
-      const actionHint = previewable
-        ? options.previewHint
-        : options.actionsHint;
-      const externalLabel = options.externalLabel(filename);
-      wanted.set(link, {
-        signature: JSON.stringify([
-          'file',
-          href,
-          filename,
-          path,
-          actionHint,
-          externalLabel,
-        ]),
-        mount() {
-          link.dataset.deliveredFile = href;
-          link.dataset.fileName = filename;
-          link.dataset.filePath = path;
-          link.setAttribute('aria-haspopup', 'menu');
-          link.removeAttribute('title');
-          const pathHint = tooltip(link, {
-            text: path,
-            mono: true,
-            selectable: true,
-            rows: [{ value: actionHint, tone: 'muted' }],
-          });
-          let external;
-          let externalHint;
-          if (previewable) {
-            link.dataset.previewFile = href;
-            external = document.createElement('a');
-            external.href = href;
-            external.target = '_blank';
-            external.rel = 'noopener noreferrer';
-            external.dataset.fileExternal = '';
-            external.dataset.previewFile = href;
-            external.dataset.deliveredFile = href;
-            external.dataset.fileName = filename;
-            external.dataset.filePath = path;
-            external.setAttribute('aria-label', externalLabel);
-            external.textContent = '↗';
-            link.after(external);
-            externalHint = tooltip(external, externalLabel);
-          }
-          return () => {
-            pathHint.destroy();
-            externalHint?.destroy();
-            external?.remove();
-            delete link.dataset.deliveredFile;
-            delete link.dataset.fileName;
-            delete link.dataset.previewFile;
-            delete link.dataset.filePath;
-            link.removeAttribute('aria-haspopup');
-            link.removeAttribute('aria-expanded');
-            const title = dom.sourceAttribute(link, 'title');
-            if (title !== null && title !== undefined)
-              link.setAttribute('title', title);
-          };
-        },
-      });
+      wanted.set(link, addressHint(link, dom));
     }
     for (const [node, decoration] of decorations) {
       const next = wanted.get(node);
@@ -428,6 +329,7 @@ export function renderMarkdownDom(target, options) {
   return {
     update,
     destroy() {
+      removeLinks();
       target.removeEventListener('click', activateReference);
       for (const decorations of decorationsByRoot.values()) {
         for (const decoration of decorations.values()) decoration.destroy();

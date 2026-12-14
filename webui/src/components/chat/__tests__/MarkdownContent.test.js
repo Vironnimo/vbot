@@ -47,6 +47,59 @@ describe('MarkdownContent', () => {
     flushSync();
   }
 
+  it('loads one external image on request separately from its enclosing link, including in Reasoning', () => {
+    mountMarkdown({
+      source:
+        '[![Diagram](https://img.example.org/image.png)](https://docs.example.org/) ' +
+        '![](https://other.example.org/b.png) ![local](/api/files/raw.signature) ' +
+        '[unknown](/api/files/raw.signature) ![not a file](/api/auth/status) ' +
+        '[login](https://user@example.com/) ![bad](https://user:pass@example.com/)',
+      reasoning: true,
+    });
+    const buttons = document.querySelectorAll('button[data-external-image]');
+    expect(buttons).toHaveLength(2);
+    const load = buttons[0];
+    load.focus();
+    load.dispatchEvent(new Event('pointerenter'));
+    expect(load.textContent).toContain('img.example.org');
+    expect(load.closest('a')).toBeNull();
+    expect(document.querySelectorAll('a')).toHaveLength(1);
+    expect(document.querySelector('a').href).toBe('https://docs.example.org/');
+    expect(document.querySelector('img')).toBeNull();
+    load.click();
+    expect(document.querySelectorAll('img')).toHaveLength(1);
+    const image = document.querySelector('img');
+    expect(image.src).toBe('https://img.example.org/image.png');
+    expect(image.referrerPolicy).toBe('no-referrer');
+    image.dispatchEvent(new Event('error'));
+    expect(document.querySelector('img')).toBeNull();
+    expect(load.textContent).toContain('img.example.org');
+    load.click();
+    expect(document.querySelector('img').src).toBe(image.src);
+  });
+
+  it('never applies an image load decision to a different streaming target', () => {
+    const props = reactiveProps({
+      source: '![one](https://img.example.org/a)',
+      class: 'msg-markdown',
+      streaming: true,
+    });
+    mountedComponent = mount(MarkdownContent, { target: document.body, props });
+    flushSync();
+    document.querySelector('[data-external-image]').click();
+    const image = document.querySelector('img');
+    expect(image.src).toBe('https://img.example.org/a');
+    props.source += ' and more text';
+    flushSync();
+    expect(document.querySelector('img')).toBe(image);
+    props.source = '![one](https://img.example.org/b)';
+    props.streaming = false;
+    flushSync();
+    expect(document.querySelector('img')).toBeNull();
+    document.querySelector('[data-external-image]').click();
+    expect(document.querySelector('img').src).toBe('https://img.example.org/b');
+  });
+
   it('links only registered Session references in message prose and keeps them current during streaming', () => {
     const open = vi.fn();
     const numeric = {
@@ -140,9 +193,17 @@ describe('MarkdownContent', () => {
 
   it('preserves streaming paragraphs, code controls and focused file links while reconciling Markdown changes', async () => {
     const prefix =
-      'Stable paragraph.\n\n```js\nconst answer = 42;\n```\n\n[site.html](/api/files/site "original.html")\n\n';
+      'Stable paragraph.\n\n```js\nconst answer = 42;\n```\n\n[site.html](/api/files/site.sig "original.html")\n\n';
     const props = reactiveProps({
       source: prefix + 'Growing',
+      fileLinks: [
+        {
+          url: '/api/files/site.sig',
+          filename: 'site.html',
+          kind: 'html',
+          path: 'real.html',
+        },
+      ],
       streaming: true,
       class: 'msg-markdown',
       caret: true,
@@ -158,7 +219,7 @@ describe('MarkdownContent', () => {
     const paragraph = document.querySelector('p');
     const copy = document.querySelector('.msg-code__copy');
     const link = document.querySelector('[data-delivered-file]');
-    const external = document.querySelector('[data-file-external]');
+    const menu = document.querySelector('.file-menu');
     const tail =
       document.querySelector('.msg-markdown').lastElementChild
         .previousElementSibling;
@@ -169,7 +230,7 @@ describe('MarkdownContent', () => {
     flushSync();
     expect(document.querySelector('p')).toBe(paragraph);
     expect(document.querySelector('.msg-code__copy')).toBe(copy);
-    expect(document.querySelector('[data-file-external]')).toBe(external);
+    expect(document.querySelector('.file-menu')).toBe(menu);
     expect(document.activeElement).toBe(link);
     expect(decorated.join('')).toContain('Growing answer');
     expect(decorated.join('')).not.toContain('Stable paragraph');
@@ -183,10 +244,8 @@ describe('MarkdownContent', () => {
     props.source = props.source.replace('original.html', 'renamed.html');
     flushSync();
     expect(document.querySelector('[data-delivered-file]')).toBe(link);
-    expect(link.dataset.filePath).toBe('renamed.html');
-    props.source = props.source.replace(' "renamed.html"', '');
-    flushSync();
-    expect(link.dataset.filePath).toBe('');
+    expect(document.querySelector('.file-menu')).toBe(menu);
+    expect(document.activeElement).toBe(link);
     expect(link.hasAttribute('title')).toBe(false);
 
     // A reconnect can replace just the text that confirmed the preceding
@@ -217,7 +276,7 @@ describe('MarkdownContent', () => {
     expect(document.querySelector('.msg-markdown').textContent).toContain(
       '<script>alert(1)</script>',
     );
-    expect(document.querySelector('[data-file-external]')).toBeNull();
+    expect(document.querySelector('.file-menu')).toBeNull();
     expect(document.querySelector('.msg-code__copy')).toBeNull();
     expect(document.querySelector('.streaming-caret')).toBeNull();
   });
@@ -231,56 +290,99 @@ describe('MarkdownContent', () => {
     expect(document.querySelector('.msg-code__copy')).toBeNull();
   });
 
-  it('keeps delivered HTML as a link with one external hint and no menu button', async () => {
+  it('only decorates matching files and trusts their metadata over link text or titles', async () => {
     mountMarkdown({
       source:
-        '[site.HTML](/api/files/signed-token) [report.pdf](/api/files/pdf-token) [remote.html](https://example.com/site.html)',
+        '[Website](/api/files/site.sig)\n\n[report.html](/api/files/pdf.sig "wrong.md")\n\n[forged.html](/api/files/forged.sig) [remote.html](https://example.com/site.html) [another name](/api/files/site.sig)',
+      fileLinks: [
+        {
+          url: '/api/files/site.sig',
+          filename: 'site.html',
+          kind: 'html',
+          remote: true,
+        },
+        {
+          url: '/api/files/pdf.sig',
+          filename: 'actual.pdf',
+          kind: 'pdf',
+          attachment: true,
+        },
+        {
+          url: '/api/files/site.sig',
+          filename: 'site.html',
+          kind: 'html',
+          remote: true,
+          label: 'another name',
+        },
+      ],
     });
-    expect(document.querySelectorAll('[data-file-external]')).toHaveLength(1);
-    expect(document.querySelector('button')).toBeNull();
-    const external = document.querySelector('[data-file-external]');
-    expect(external.getAttribute('href')).toBe('/api/files/signed-token');
-    expect(external.target).toBe('_blank');
-    expect(external.rel).toContain('noopener');
-    expect(external.getAttribute('aria-label')).toContain('site.HTML');
-    const menu = document.querySelector(
-      'a[data-preview-file]:not([data-file-external])',
+    const cards = document.querySelectorAll('.file-link.card');
+    expect(cards).toHaveLength(2);
+    expect(cards[0].textContent).toContain('site.html');
+    expect(
+      [...document.querySelectorAll('a[href="/api/files/site.sig"]')].map(
+        (link) => link.textContent,
+      ),
+    ).toEqual(['Website', 'another name']);
+    expect(cards[0].textContent).toContain(t('chat.fileLink.remote'));
+    expect(cards[1].textContent).toContain(
+      'actual.pdf · ' + t('chat.fileLink.attachment'),
     );
-    expect(menu.dataset.previewFile).toBe('/api/files/signed-token');
-    expect(menu.dataset.fileName).toBe('site.HTML');
-    expect(menu.getAttribute('aria-haspopup')).toBe('menu');
+    expect(document.querySelector('a[href*="forged"]')).toBeNull();
+    expect(document.querySelector('a[href^="https:"]')).not.toBeNull();
+    cards[1].querySelector('.file-menu').click();
+    flushSync();
+    expect(document.querySelector('[role="menu"]').textContent).not.toContain(
+      t('files.copyPath'),
+    );
+    expect(document.querySelector('[role="menu"]').textContent).not.toContain(
+      t('split.showPreview'),
+    );
     await unmount(mountedComponent);
     mountedComponent = null;
-    expect(document.querySelector('[data-file-external]')).toBeNull();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('mounts a player and original download control for each delivered recording', () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    mountMarkdown({
+      source: '[song](/api/files/audio.sig)\n\n![film](/api/files/video.sig)',
+      fileLinks: [
+        { url: '/api/files/audio.sig', filename: 'song.ogg', kind: 'audio' },
+        { url: '/api/files/video.sig', filename: 'film.mp4', kind: 'video' },
+      ],
+    });
+    expect(document.querySelector('.audio-player')).not.toBeNull();
+    expect(document.querySelector('video').getAttribute('src')).toBe(
+      '/api/files/video.sig',
+    );
+    expect(
+      document.querySelectorAll('button[aria-label^="Download "]'),
+    ).toHaveLength(2);
+    expect(document.querySelector('img')).toBeNull();
   });
 
   it.each([
     [
-      '/api/files/report-token',
+      '/api/files/report.sig',
       String.raw`C:\Users\Viro\Überblick &quot; [final] (1).md`,
     ],
-    [
-      `${window.location.origin}/api/files/report-token?download=true`,
-      '/home/user/Reports/quote " & < >.pdf',
-    ],
+    ['/api/files/report2.sig', '/home/user/Reports/quote " & < >.pdf'],
   ])(
     'shows the original path on hover and focus for %s',
     async (href, path) => {
       vi.useFakeTimers();
-      const title = path
-        .replaceAll('\\', '\\\\')
-        .replaceAll('&', '&amp;')
-        .replaceAll('"', '&quot;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;');
-      mountMarkdown({ source: `[report](${href} "${title}")` });
+      mountMarkdown({
+        source: `[report](${href} "wrong.html")`,
+        fileLinks: [{ url: href, filename: 'actual.pdf', kind: 'pdf', path }],
+      });
       const link = document.querySelector('a');
       expect(link.getAttribute('href')).toBe(href);
-      expect(link.dataset.filePath).toBe(path);
       expect(link.hasAttribute('title')).toBe(false);
-      expect(link.getAttribute('aria-haspopup')).toBe('menu');
-      expect(link.dataset.previewFile).toBeUndefined();
-      expect(document.querySelector('[data-file-external]')).toBeNull();
+      expect(
+        document.querySelector('.file-menu').getAttribute('aria-haspopup'),
+      ).toBe('menu');
       link.dispatchEvent(new Event('pointerenter'));
       vi.advanceTimersByTime(TOOLTIP_SHOW_DELAY_MS);
       const hint = document.querySelector('[role="tooltip"]');

@@ -73,6 +73,11 @@ function jumpButton() {
 const READING_PARAGRAPH =
   'This paragraph contains the passage being read. ' +
   'A long answer keeps its words visible while the layout changes. '.repeat(30);
+const READING_IMAGE = {
+  file_links: [
+    { url: '/api/files/reading.png', filename: 'reading.png', kind: 'image' },
+  ],
+};
 const READING_MARKDOWN = `![Earlier image](/api/files/reading.png)\n\n${READING_PARAGRAPH}`;
 
 // jsdom supplies the actual Markdown DOM but no text layout or caret hit
@@ -396,7 +401,7 @@ describe('ChatTimeline scrolling', () => {
           content: 'Give a long answer.',
         }),
         assistantRun('run-reading', [
-          outputItem(READING_MARKDOWN, { streaming: true }),
+          outputItem(READING_MARKDOWN, { ...READING_IMAGE, streaming: true }),
         ]),
       ];
       const view = await mountSessions({}, sessions);
@@ -431,6 +436,7 @@ describe('ChatTimeline scrolling', () => {
                       'This paragraph',
                       '**This paragraph**',
                     ),
+                    READING_IMAGE,
                   ),
                 ]),
               ],

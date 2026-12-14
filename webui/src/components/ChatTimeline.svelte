@@ -1,6 +1,6 @@
 <script>
   import ContributionSurface from './extensions/ContributionSurface.svelte';
-  import { tick, untrack } from 'svelte';
+  import { setContext, tick, untrack } from 'svelte';
 
   import {
     conversationTimelineRows,
@@ -30,6 +30,7 @@
     createTimelineViewState,
     provideTimelineViewState,
   } from './chat/timelineViewState.svelte.js';
+  import { selectedFileText } from './chat/deliveredFiles.js';
   import MediaLightbox from './MediaLightbox.svelte';
   import Banner from './ui/Banner.svelte';
   import Button from './ui/Button.svelte';
@@ -40,6 +41,9 @@
 
   let {
     uiContext = {},
+    active = true,
+    onToast = () => {},
+    onPreviewFile = null,
     // The displayed Session's rendered rows, projected once by the owner
     // through `visibleTimelineItemsForRender()`.
     timelineItems: sourceTimelineItems = [],
@@ -170,6 +174,18 @@
   let scrollContainer = $state();
   let timelineContent = $state();
   let lightboxImage = $state(null);
+  setContext('chatFiles', {
+    get active() {
+      return active;
+    },
+    get onPreviewFile() {
+      return onPreviewFile;
+    },
+    onToast: (toast) => onToast(toast),
+    showMedia: ({ kind, url, filename }, onDownload) => {
+      lightboxImage = { kind, src: url, filename, onDownload };
+    },
+  });
   // Disclosure and pending-action state of the rows, per displayed Session;
   // rows read it through context so it outlives their components.
   const viewState = provideTimelineViewState(
@@ -465,6 +481,20 @@
         upward: movesTimelineUp(event, isUpwardScrollKey(event.key)),
       });
     };
+    // A native selection normally also puts HTML (including signed href and
+    // src attributes) on the clipboard. Keep just the reader's selected text
+    // if it touches a delivered file, even when it starts outside that link.
+    const copySelection = (event) => {
+      if (event.defaultPrevented || !event.clipboardData) return;
+      for (const file of container.querySelectorAll('[data-delivery]')) {
+        const text = selectedFileText(file);
+        if (text === null) continue;
+        event.preventDefault();
+        event.clipboardData.setData('text/plain', text);
+        break;
+      }
+    };
+    document.addEventListener('copy', copySelection);
     container.addEventListener('click', handleTimelineClick);
     container.addEventListener('wheel', handleWheel, {
       passive: true,
@@ -478,6 +508,7 @@
     container.addEventListener('pointerdown', handlePointerDown);
     container.addEventListener('keydown', handleKeyDown);
     return () => {
+      document.removeEventListener('copy', copySelection);
       container.removeEventListener('click', handleTimelineClick);
       container.removeEventListener('wheel', handleWheel);
       container.removeEventListener('touchstart', handleTouchStart);
@@ -535,24 +566,20 @@
       return;
     }
     const image = target instanceof HTMLImageElement ? target : null;
-    const fallback = target.closest?.('a[data-image-fallback]');
+    if (target.closest?.('[data-delivery]')) return;
     const attachment = image?.closest('a.inline-attachment');
-    if (!fallback && !attachment && !image?.closest('.msg-markdown')) {
+    if (!attachment && !image?.closest('[data-external-image]')) {
       return;
     }
-    // Let modifier clicks follow the original attachment or fallback link.
+    // Let modifier clicks follow the original attachment link.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
       return;
     }
     event.preventDefault();
     lightboxImage = {
       kind: 'image',
-      src:
-        fallback?.getAttribute('href') ??
-        attachment?.href ??
-        image.dataset.originalSrc ??
-        (image.currentSrc || image.src),
-      filename: fallback?.dataset.imageFallback ?? image.alt,
+      src: attachment?.href ?? (image.currentSrc || image.src),
+      filename: image.alt,
     };
   }
 

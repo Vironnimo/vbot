@@ -22,11 +22,13 @@ from fastapi.testclient import TestClient  # type: ignore[import-not-found]
 
 from core.access.config import access_config
 from core.access.devices import DeviceStore, new_device
+from core.attachments import AttachmentStore
 from core.chat import ChatMessage
+from core.chat.block_resolver import ContentBlockResolver
 from core.chat.output_files import AssistantFileReference
 from core.extensions import ExtensionRegistrationIdentity
 from core.sessions import SessionAddress
-from server._capability_file import VerifiedFile, open_canonical_file
+from core.utils.canonical_file import VerifiedFile, open_canonical_file
 from server._file_routes import register_file_routes
 from server.app import create_app
 from server.events import RUN_OUTPUT_SERVER_EVENT
@@ -38,6 +40,7 @@ from server.file_delivery import (
     FileDelivery,
 )
 from server.rpc.payloads import _visible_message
+from tests.core.chat.chat_loop_support import build_chat_loop
 from tests.directory_links import link_directory
 from tests.server.rpc_test_support import StubAdapter, StubRuntime, rpc_result
 
@@ -61,6 +64,7 @@ def test_capability_binding_is_recipient_specific_and_cannot_transfer_or_extend(
     )
     payload: dict[str, Any] = {
         "file": file_url,
+        "after_link": f"https://example.org\n[Download]({file_url}#L2)",
         "markdown": f'[a \\[label\\]]({file_url} "title &quot;")',
         "html": f'<img src="{file_url}?download=true&amp;other=1">',
         "preview": preview,
@@ -93,6 +97,7 @@ def test_capability_binding_is_recipient_specific_and_cannot_transfer_or_extend(
     assert ordinary_claims is not None and ordinary_claims["expires_at"] is None
     assert run_claims is not None and run_claims["expires_at"] is None
     assert first["file"] != second["file"]
+    assert first["after_link"] == payload["after_link"].replace(file_url, first["file"])
     assert payload["file"] == file_url
     assert delivery.bind_payload(first, "device-two", expires_at=2000) == first
     assert first["markdown"] == payload["markdown"].replace(file_url, first["file"])
@@ -621,7 +626,8 @@ def _file_link_title(content: str) -> str:
     ("filename", "link_text"),
     [
         ("report [final].txt", r"[report \[final\].txt]"),
-        ("Übersicht [final] &quot; (1).md", r"[Übersicht \[final\] &quot; (1).md]"),
+        ("Übersicht [final] &quot; (1).md", r"[Übersicht \[final\] \&quot; (1).md]"),
+        ("__init__.py", r"[\_\_init\_\_.py]"),
     ],
 )
 def test_file_links_escape_the_name_and_carry_the_native_path_title(
@@ -752,13 +758,23 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     image = workspace / "chart.png"
-    report = workspace / "report.txt"
+    report = workspace / "report(.txt"
     image.write_bytes(b"\x89PNG\r\n\x1a\nchart-one")
     report.write_text("report-one", encoding="utf-8")
-    content = f"Files: **file:{image}** and _file:{report}_"
+    archive = workspace / "saved files.zip"
+    archive.write_bytes(b"PK\x03\x04\0\xff")
+    content = (
+        f"Files: **file:{image}** and _file:{report}_\n"
+        '[Download:ZIP](attach:"saved files.zip") [Line](file:"report(.txt"#L2)'
+    )
     runtime = StubRuntime(
         tmp_path / "data",
         StubAdapter([{"content": content, "tool_calls": None}]),
+    )
+    attachments = AttachmentStore(tmp_path / "data")
+    cast(Any, runtime).attachment_store = attachments
+    runtime.chat_loop = build_chat_loop(
+        runtime, attachment_resolver=ContentBlockResolver(attachments)
     )
     runtime.agents.update(
         "coder",
@@ -802,6 +818,7 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
                 },
             },
         )
+        archive.unlink()
         history = client.post(
             "/api/rpc",
             json={
@@ -817,11 +834,46 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
             if message["role"] == "assistant"
         )
         urls = _file_urls(sent_content)
+        public = sent.json()["result"]["message"]
+        links = public["file_links"]
+        assert links[2] == {
+            "url": urls[2],
+            "filename": archive.name,
+            "kind": "file",
+            "attachment": True,
+            "label": "Download:ZIP",
+        }
+        assert links[3]["url"] == urls[3] == urls[1] + "#L2"
+        assert links[3]["line"] == 2 and links[3]["kind"] == "text"
+        assert public["copy_content"] == "Files: chart.png and report(.txt\nDownload:ZIP Line"
+        saved = client.get(urls[2] + "?download=true")
+        assert saved.content == b"PK\x03\x04\0\xff"
+        assert "saved%20files.zip" in saved.headers["content-disposition"]
+        assert client.get(urls[2], headers={"Range": "bytes=1-3"}).content == saved.content[1:4]
         image_response = client.get(urls[0])
         report_response = client.get(urls[1])
         timeline = client.get(sent.json()["result"]["timeline_url"])
         assert timeline.status_code == 200
         assert urls[0] in timeline.text and urls[1] in timeline.text
+        assert '"file_links"' in timeline.text and '"copy_content"' in timeline.text
+        page = client.post(
+            "/api/rpc",
+            json={
+                "method": "chat.timeline",
+                "params": {
+                    "agent_id": "coder",
+                    "session_id": "session-one",
+                    "child_limit": 3 if authenticated else 0,
+                },
+            },
+        ).json()["result"]
+        output = next(
+            child
+            for item in page["items"]
+            for child in item.get("items", [])
+            if child["type"] == "assistant_output"
+        )
+        assert output["file_links"] == links and output["copy_content"] == public["copy_content"]
         if authenticated:
             delivery = cast(Any, app).state.file_delivery
             assert all(delivery.access_claims(url)["actor"] == actor for url in urls)
@@ -832,7 +884,7 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
     assert str(image) not in sent_content
     assert sent_content == history_content
     assert sent_content.startswith("Files: ![chart.png]")
-    assert " and [report.txt]" in sent_content
+    assert " and [report(.txt]" in sent_content
     assert image_response.content == b"\x89PNG\r\n\x1a\nchart-one"
     assert report_response.text == "report-one"
     canonical = runtime.chat_sessions.get(
@@ -843,7 +895,58 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
     assert [reference.path for reference in canonical.output_files] == [
         str(image.resolve()),
         str(report.resolve()),
+        str(archive.resolve()),
+        str(report.resolve()),
     ]
+
+
+def test_saved_html_grants_only_its_own_document_and_never_reopens_source(tmp_path: Path) -> None:
+    runtime = StubRuntime(tmp_path / "data", StubAdapter())
+    (tmp_path / "data").mkdir(exist_ok=True)
+    link_directory(tmp_path / "alias", tmp_path / "data")
+    store = AttachmentStore(tmp_path / "alias")
+    cast(Any, runtime).attachment_store = store
+    app = create_app(runtime=cast(Any, runtime))
+    source = tmp_path / "private" / "report.html"
+    source.parent.mkdir()
+    source.write_text("changed")
+    record = store.store_output(source.name, b"<h1>Original</h1>")
+    message = _assistant_payload(source)
+    message["output_files"][0]["attachment_id"] = record.id
+    with TestClient(app) as client:
+        delivery = cast(Any, app).state.file_delivery
+        projected = delivery.project_message(message)
+        url = _only_file_url(projected["content"])
+        assert projected["file_links"][0]["kind"] == "html"
+        assert "private" not in json.dumps(projected)
+        response = client.get(url, follow_redirects=False)
+        assert response.content == b"<h1>Original</h1>"
+        assert response.headers["content-type"].startswith("text/html")
+        assert "sandbox" in response.headers["content-security-policy"]
+        assert "https:" not in response.headers["content-security-policy"]
+        with pytest.raises(ValueError):
+            delivery.open_preview(url)
+        Path(record.file_path).unlink()
+        assert client.get(url).status_code == 404
+        unavailable = delivery.project_message(message)
+        assert unavailable["content"] == "report.html (file unavailable)"
+        assert "file_links" not in unavailable
+
+
+def test_nested_tool_data_is_redacted_without_granting_files(tmp_path: Path) -> None:
+    from server.rpc.payloads import remove_opaque_provider_metadata
+
+    report = tmp_path / "report.txt"
+    report.write_text("test")
+    fields = {
+        "message": _assistant_payload(report),
+        "display": {"media_files": [{"kind": "image", "path": str(report)}]},
+    }
+    data = {"message": {"tool_calls": [{"arguments": fields}], "usage": fields}}
+    public = remove_opaque_provider_metadata(data, file_delivery=FileDelivery())
+    encoded = json.dumps(public)
+    assert "output_files" not in encoded and "media_files" not in encoded
+    assert FILE_URL_PREFIX not in encoded
 
 
 def _assistant_payload(path: Path) -> dict[str, Any]:

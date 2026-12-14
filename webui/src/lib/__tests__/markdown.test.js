@@ -74,9 +74,15 @@ describe('renderMarkdown()', () => {
     ],
     [
       'unsupported schemes, bare domains, and code without links',
-      'example.com ftp://example.com file:///tmp/x `https://example.com/code`',
+      'example.com ftp://example.com file:///tmp/x `https://example.com/code` [x](vbot://settings) [y](attach:x) [z](mailto:a@example.com)',
       ['<code>https://example.com/code</code>'],
       ['<a'],
+    ],
+    [
+      'an image with no loadable source before message-specific checks',
+      '![diagram](https://images.example.com/diagram.png)',
+      ['alt="diagram"'],
+      [' src='],
     ],
     [
       'a javascript link as inert text',

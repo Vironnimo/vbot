@@ -55,10 +55,10 @@ function imageBlock(attachmentId, filename, extra = {}) {
   };
 }
 
-function sessionWithOutput(content) {
+function sessionWithOutput(content, options) {
   const sessionState = timelineSession();
   sessionState.timelineItems = [
-    assistantRun('run-output', [outputItem(content)]),
+    assistantRun('run-output', [outputItem(content, options)]),
   ];
   return sessionState;
 }
@@ -466,16 +466,26 @@ describe('ChatTimeline messages', () => {
       timeline.render(
         sessionWithOutput('![diagram](https://example.com/diagram.png)'),
       );
+      expect(
+        document.querySelector('.assistant-run .msg-markdown img'),
+      ).toBeNull();
+      const load = document.querySelector(
+        '.assistant-run [data-external-image]',
+      );
+      expect(load.textContent).toContain('example.com');
+      load.click();
       expect(document.querySelector('.image-lightbox')).toBeNull();
 
       const trigger = document.createElement('button');
       document.body.appendChild(trigger);
       trigger.focus();
-      document.querySelector('.assistant-run .msg-markdown img').click();
+      load.click();
       flushSync();
-      expect(
-        document.querySelector('.image-lightbox__image').getAttribute('src'),
-      ).toBe('https://example.com/diagram.png');
+      const enlarged = document.querySelector('.image-lightbox__image');
+      expect(enlarged.getAttribute('src')).toBe(
+        'https://example.com/diagram.png',
+      );
+      expect(enlarged.getAttribute('referrerpolicy')).toBe('no-referrer');
 
       const dialog = document.querySelector('.image-lightbox');
       const close = dialog.querySelector('.image-lightbox__close');
@@ -507,25 +517,44 @@ describe('ChatTimeline messages', () => {
       (triggerKind) => {
         timeline.render(
           sessionWithOutput(
-            '![chart.png](/api/files/image.signature)\n\n[report.txt](/api/files/file-token)',
+            '![chart.png](/api/files/image.signature)\n\n[report.txt](/api/files/file.sig)',
+            {
+              file_links: [
+                {
+                  url: '/api/files/image.signature',
+                  filename: 'chart.png',
+                  kind: 'image',
+                },
+                {
+                  url: '/api/files/file.sig',
+                  filename: 'report.txt',
+                  kind: 'text',
+                },
+              ],
+            },
           ),
         );
 
         const image = document.querySelector(
           '.assistant-run .msg-markdown img',
         );
-        const link = document.querySelector('.assistant-run .msg-markdown a');
+        const link = document.querySelector(
+          '.assistant-run .msg-markdown a[href="/api/files/file.sig"]',
+        );
         expect(image.getAttribute('src')).toBe(
           '/api/files/image.signature?w=640',
         );
         expect(link.textContent).toBe('report.txt');
-        expect(link.getAttribute('href')).toBe('/api/files/file-token');
+        expect(link.getAttribute('href')).toBe('/api/files/file.sig');
         expect(document.querySelector('[data-image-fallback]')).toBeNull();
 
         let trigger = image;
         if (triggerKind === 'fallback link') {
           image.dispatchEvent(new Event('error'));
-          const fallback = document.querySelector('a[data-image-fallback]');
+          flushSync();
+          const fallback = document
+            .querySelector('[data-image-fallback]')
+            .closest('a');
           expect(image.hidden).toBe(true);
           expect(fallback.getAttribute('href')).toBe(
             '/api/files/image.signature',
@@ -557,6 +586,7 @@ describe('ChatTimeline messages', () => {
         timeline.render(
           sessionWithOutput('![diagram](https://example.com/diagram.png)'),
         );
+        document.querySelector('.assistant-run [data-external-image]').click();
         document.querySelector('.assistant-run .msg-markdown img').click();
         flushSync();
         const overlay = document.querySelector('.image-lightbox');
@@ -971,6 +1001,45 @@ describe('ChatTimeline messages', () => {
 
       expect(writeText).toHaveBeenCalledWith(copied);
     });
+
+    it.each(['full', 'conversation'])(
+      'keeps signed file URLs out of copied answers in %s view',
+      async (presentation) => {
+        const writeText = stubClipboard();
+        timeline.render(
+          sessionWithOutput('See [chart](/api/files/chart.sig) here.', {
+            finalAnswer: true,
+            copy_content: 'See chart here.',
+            file_links: [
+              {
+                url: '/api/files/chart.sig',
+                filename: 'chart.png',
+                kind: 'image',
+              },
+            ],
+          }),
+          { presentation },
+        );
+        const link = document.querySelector('[data-delivered-file]');
+        expect(link.textContent).toBe('chart');
+        document.querySelector('.msg.assistant .message-copy').click();
+        await flushAsync();
+        expect(writeText).toHaveBeenCalledWith('See chart here.');
+
+        const range = document.createRange();
+        range.selectNodeContents(link);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const copy = new Event('copy', { cancelable: true, bubbles: true });
+        const setData = vi.fn();
+        Object.defineProperty(copy, 'clipboardData', { value: { setData } });
+        link.dispatchEvent(copy);
+        selection.removeAllRanges();
+        expect(copy.defaultPrevented).toBe(true);
+        expect(setData.mock.calls).toEqual([['text/plain', 'chart']]);
+      },
+    );
 
     it('copies transient command output independently', async () => {
       const writeText = stubClipboard();

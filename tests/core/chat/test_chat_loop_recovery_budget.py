@@ -10,6 +10,8 @@ import httpx
 import pytest
 import respx
 
+from core.attachments import AttachmentStore
+from core.chat.block_resolver import ContentBlockResolver
 from core.chat.streaming import StreamingProgressTimeoutError
 from core.providers.errors import (
     NetworkError,
@@ -614,10 +616,16 @@ async def test_interrupted_result_includes_fragments_from_all_fallback_routes(tm
     def fragments(text):
         return [[{"type": "content_delta", "text": part}, NetworkError("dropped")] for part in text]
 
-    primary = StubAdapter([], stream_responses=fragments("abcdefg"))
-    secondary = StubAdapter([], stream_responses=fragments("hijklmnop"))
+    (tmp_path / "report.txt").write_text("first version")
+    first = [*"abcdef", "\nReport: "]
+    second = ["attach:report.txt", " i", *"jklmnop"]
+    primary = StubAdapter([], stream_responses=fragments(first))
+    secondary = StubAdapter([], stream_responses=fragments(second))
     agent = StubAgent(
-        id="coder", model="openai/test", fallback_models=["anthropic/backup::api-key"]
+        id="coder",
+        model="openai/test",
+        fallback_models=["anthropic/backup::api-key"],
+        workspace=tmp_path,
     )
     runtime: Any = StubRuntime(
         data_dir=tmp_path,
@@ -626,11 +634,18 @@ async def test_interrupted_result_includes_fragments_from_all_fallback_routes(tm
         adapters_by_connection={"anthropic:api-key": secondary},
         provider_ids={"openai", "anthropic"},
     )
+    resolver = ContentBlockResolver(AttachmentStore(tmp_path / "data"))
     with pytest.raises(RunInterruptedError) as raised:
-        await build_chat_loop(runtime).send("coder", "Work", session_id="test")
-    assert raised.value.result.content == "abcdefghijklmnop"
+        await build_chat_loop(runtime, attachment_resolver=resolver).send(
+            "coder", "Work", session_id="test"
+        )
+    assert raised.value.result.content == "".join(first + second)
     history = runtime.chat_sessions.get(session_address("coder", "test")).load()
-    assert [m.content for m in history if m.role == "assistant"] == list("abcdefghijklmnop")
+    assert [m.content for m in history if m.role == "assistant"] == first + second
+    [original] = [ref for m in history for ref in m.output_files or []]
+    [combined] = raised.value.result.output_files
+    assert combined.attachment_id == original.attachment_id and combined.attachment_id
+    assert (combined.line_index, combined.start_index) == (1, len("Report: "))
 
 
 @pytest.mark.asyncio

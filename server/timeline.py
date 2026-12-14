@@ -655,20 +655,28 @@ def _synchronize_public_text(
         elif item.get("type") == "assistant_output":
             target = item.get("set", item)
             messages = target.get("messages") or []
-            text = (
-                messages[-1].get("content", target.get("content") if not compact else None)
-                if messages
-                else None
-            )
+            latest = messages[-1] if messages else {}
+            text = latest.get("content")
+            # The non-windowed History fold already moved public Markdown to
+            # the row. Its file metadata must follow it even in compact mode.
+            if "content" not in latest and latest and (not compact or "file_links" in latest):
+                text = target.get("content")
             if isinstance(text, str):
+                fields = {
+                    key: latest[key] for key in ("file_links", "copy_content") if key in latest
+                }
                 if compact:
                     messages = [
-                        {key: value for key, value in message.items() if key != "content"}
+                        {
+                            key: value
+                            for key, value in message.items()
+                            if key not in {"content", "file_links", "copy_content"}
+                        }
                         for message in messages
                     ]
                 elif "content" not in messages[-1]:
                     messages = [*messages[:-1], {**messages[-1], "content": text}]
-                target = {**target, "content": text, "messages": messages}
+                target = {**target, "content": text, "messages": messages, **fields}
                 if partial:
                     updated = {**item, "set": target}
                     if appendix := {

@@ -154,6 +154,7 @@ class ChatLoop:
             self._compaction_runs,
             compaction_service,
             max_tool_iterations=max_tool_iterations,
+            attachment_store=attachment_resolver.attachment_store if attachment_resolver else None,
         )
         self._execution = RunExecution(
             dependencies,

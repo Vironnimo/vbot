@@ -1,9 +1,11 @@
 """Assistant explicit file-marker recognition tests."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from core.attachments import AttachmentStore
 from core.chat.output_files import (
     AssistantFileReference,
     resolve_assistant_file_references,
@@ -23,14 +25,19 @@ def test_resolves_absolute_relative_and_repeated_markers_anywhere_in_a_line(
     relative.write_text("file", encoding="utf-8")
     report.write_bytes(b"%PDF")
     first_line = f"Files: file:{absolute} file:{report}"
-    second_line = "Download file:relative.txt when ready"
+    second_line = "Inspect [the source](file:relative.txt#L42) or file:relative.txt#L3."
 
     assert resolve_assistant_file_references(
         f"{first_line}\n{second_line}", cwd=tmp_path, permissions=FULL_ACCESS
     ) == [
         _reference(first_line, 0, f"file:{absolute}", absolute),
         _reference(first_line, 0, f"file:{report}", report),
-        _reference(second_line, 1, "file:relative.txt", relative),
+        replace(
+            _reference(second_line, 1, "[the source](file:relative.txt#L42)", relative),
+            label="the source",
+            line=42,
+        ),
+        replace(_reference(second_line, 1, "file:relative.txt#L3", relative), line=3),
     ]
 
 
@@ -73,9 +80,31 @@ def test_ignores_unmarked_paths_and_markers_in_code(
 
 
 def test_ignores_missing_files_directories_urls_and_embedded_prefix(tmp_path: Path) -> None:
-    content = "file:missing.png\nfile:.\nfile:https://example.test/image.png\nprofile:notes.txt"
+    (tmp_path / "notes.txt").write_bytes(b"private")
+    content = (
+        "file:missing.png\nfile:.\nfile:https://example.test/image.png\nprofile:notes.txt\n"
+        "https://example.test/a(attach:notes.txt)\n"
+        "[Read attach:notes.txt](https://example.test)\n"
+        "[link](https://example.test/ attach:notes.txt)\n"
+        "`attach:notes.txt` ``[Download](attach:notes.txt)``\n"
+        "Example `text\nattach:notes.txt`\n"
+        "> ```\n> attach:notes.txt\n> ```\n"
+        "    attach:notes.txt\n"
+        ">     attach:notes.txt\n"
+        " \tattach:notes.txt\n"
+        'attach:"notes.txt"suffix\n'
+        r"\[Example](attach:notes.txt)"
+    )
 
-    assert resolve_assistant_file_references(content, cwd=tmp_path, permissions=FULL_ACCESS) is None
+    assert (
+        resolve_assistant_file_references(
+            content,
+            cwd=tmp_path,
+            permissions=FULL_ACCESS,
+            attachment_store=AttachmentStore(tmp_path / "data"),
+        )
+        is None
+    )
 
 
 def test_without_workspace_resolves_only_absolute_markers(tmp_path: Path) -> None:
@@ -99,6 +128,68 @@ def test_paths_with_whitespace_are_not_implicitly_guessed(tmp_path: Path) -> Non
         )
         is None
     )
+    marker = f'file:"{file_path}"#L10'
+    assert resolve_assistant_file_references(marker, cwd=None, permissions=FULL_ACCESS) == [
+        replace(_reference(marker, 0, marker, file_path), line=10)
+    ]
+
+
+def test_attach_preserves_the_named_bytes_and_spans_after_the_source_changes(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "report (final).zip"
+    source.write_bytes(b"binary\x00")
+    store = AttachmentStore(tmp_path / "data", max_size_bytes=7)
+    link = f"[My report](attach:{source.name})"
+    quoted = f'attach:"{source}"'
+    content = f"Here {link} or {quoted}."
+    references = resolve_assistant_file_references(
+        content, cwd=tmp_path, permissions=FULL_ACCESS, attachment_store=store
+    )
+    source.write_bytes(b"changed")
+
+    assert references and len(references) == 2
+    assert references[0].attachment_id == references[1].attachment_id
+    for ref, marker, label in zip(references, [link, quoted], ["My report", None], strict=True):
+        assert ref.attachment_id
+        assert ref == replace(
+            _reference(content, 0, marker, source), label=label, attachment_id=ref.attachment_id
+        )
+        assert AssistantFileReference.from_dict(ref.to_dict()) == ref
+        saved = store.get(ref.attachment_id)
+        assert saved.filename == source.name
+        assert Path(saved.file_path).read_bytes() == b"binary\x00"
+
+
+def test_attach_checks_file_read_permission_and_size_without_granting_a_site(
+    tmp_path: Path,
+) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_bytes(b"html")
+    (site / "private.txt").write_bytes(b"hide")
+    (site / "report(2)").write_bytes(b"large")
+    store = AttachmentStore(tmp_path / "data", max_size_bytes=4)
+    permissions = PermissionBoundary.build(
+        normalize_permission_rules({"deny": ["Read({workdir}/private.txt)"]}),
+        BoundaryContext(workdir=site, home=tmp_path / "home", data_dir=tmp_path / "data"),
+    )
+    references = resolve_assistant_file_references(
+        "file:index.html attach:index.html attach:private.txt "
+        "attach:report(2), [Missing](attach:none)",
+        cwd=site,
+        permissions=permissions,
+        attachment_store=store,
+    )
+    assert references
+    saved, *failed = references
+    assert saved.attachment_id and saved.path == str((site / "index.html").resolve())
+    assert [(ref.path, ref.error, ref.label) for ref in failed] == [
+        ("private.txt", "unavailable", None),
+        ("report(2)", "too_large", None),
+        ("none", "unavailable", "Missing"),
+    ]
+    assert all(ref.attachment_id is None for ref in failed)
 
 
 @pytest.mark.parametrize(

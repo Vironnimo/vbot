@@ -23,6 +23,7 @@ from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogat
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
+    from core.chat.output_files import AssistantFileReference
 
 # ruff: noqa: E501
 
@@ -355,6 +356,21 @@ def _insert_user(connection: sqlite3.Connection, entry_key: int, message: ChatMe
         )
 
 
+def _output_file_fields(reference: AssistantFileReference) -> tuple[str, str | None]:
+    details = {
+        key: value
+        for key, value in reference.to_dict().items()
+        if key not in {"path", "line_index", "start_index", "end_index"}
+    }
+    path = reference.path
+    if details.keys() & {"attachment_id", "ssh_directory", "error"}:
+        # Older readers treat every path as a live server file. Only give them
+        # a directory, never a remote path or the source of a saved copy.
+        details["path"] = path
+        path = "/"
+    return path, _store_values._optional_json(details or None, "output file details")
+
+
 def _insert_assistant(connection: sqlite3.Connection, entry_key: int, message: ChatMessage) -> None:
     stored_usage = (
         None
@@ -438,13 +454,13 @@ def _insert_assistant(connection: sqlite3.Connection, entry_key: int, message: C
             ),
         )
     connection.executemany(
-        "INSERT INTO assistant_output_files (entry_key, ordinal, path, line_index, start_index, "
-        "end_index) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO assistant_output_files (entry_key, ordinal, path, details_json, line_index, "
+        "start_index, end_index) VALUES (?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 entry_key,
                 ordinal,
-                reference.path,
+                *_output_file_fields(reference),
                 reference.line_index,
                 reference.start_index,
                 reference.end_index,
@@ -790,6 +806,7 @@ class EntryBatch:
             data["output_files"] = [
                 {
                     "path": file["path"],
+                    **_json_extras(file["details_json"]),
                     "line_index": file["line_index"],
                     "start_index": file["start_index"],
                     "end_index": file["end_index"],
@@ -985,7 +1002,7 @@ def select_batch(connection: sqlite3.Connection, rows: Sequence[sqlite3.Row]) ->
     )
     batch.output_files = _grouped_rows(
         connection,
-        "SELECT entry_key, path, line_index, start_index, end_index FROM assistant_output_files "
+        "SELECT entry_key, path, details_json, line_index, start_index, end_index FROM assistant_output_files "
         f"WHERE entry_key {_KEYS} ORDER BY entry_key, ordinal",
         assistants,
     )

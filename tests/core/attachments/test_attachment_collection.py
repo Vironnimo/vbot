@@ -20,6 +20,7 @@ from core.attachments import AttachmentRecord, AttachmentStore
 from core.chat import ChatMessage
 from core.chat.content_blocks import FileBlock
 from core.chat.messages import ToolCall
+from core.chat.output_files import AssistantFileReference
 from core.database import create_data_snapshot
 from core.database._update_finalization import finalize_update_snapshot
 from core.database.snapshots import list_data_snapshots
@@ -176,7 +177,10 @@ async def test_retained_history_roots_keep_their_attachments(
 ) -> None:
     store = AttachmentStore(tmp_path)
     record = _stored_at(
-        store.store("file.txt", b"content"), (clock - timedelta(days=20)).isoformat()
+        store.store_output("report.bin", b"\xff")
+        if root == "fork"
+        else store.store("file.txt", b"content"),
+        (clock - timedelta(days=20)).isoformat(),
     )
     source = sessions.create("coder")
     if root.endswith("takeover"):
@@ -235,6 +239,22 @@ async def test_retained_history_roots_keep_their_attachments(
             assert record.id not in sessions.referenced_attachment_ids()
             assert store.collect_session_orphans(sessions) == 1
         return
+    if root == "fork":
+        marker = "attach:report.bin"
+        reference = AssistantFileReference(
+            0, "/work/report.bin", 0, len(marker), attachment_id=record.id
+        )
+        source.append(ChatMessage.assistant(model="test", content=marker, output_files=[reference]))
+        fork = await sessions.fork(source.address)
+        sessions.delete(source.address)
+        _forget_prior_ownership(tmp_path, record.id)
+        assert fork.load_active()[0].output_files == [reference]
+        assert record.id in sessions.referenced_attachment_ids()
+        assert store.collect_session_orphans(sessions) == 0
+        assert store.get(record.id) == record
+        sessions.delete(fork.address)
+        assert store.collect_session_orphans(sessions) == 1
+        return
     source.append(
         ChatMessage.user(
             f"Path: {record.file_path}"
@@ -242,15 +262,7 @@ async def test_retained_history_roots_keep_their_attachments(
             else [FileBlock("file", record.id, record.filename, record.media_type)]
         )
     )
-    if root == "fork":
-        fork = await sessions.fork(source.address)
-        sessions.delete(source.address)
-        _forget_prior_ownership(tmp_path, record.id)
-        assert record.id in sessions.referenced_attachment_ids()
-        assert store.collect_session_orphans(sessions) == 0
-        sessions.delete(fork.address)
-        assert store.collect_session_orphans(sessions) == 1
-    elif root == "archive":
+    if root == "archive":
         await sessions.archive(source.address)
         _forget_prior_ownership(tmp_path, record.id)
         assert store.collect_session_orphans(sessions) == 0

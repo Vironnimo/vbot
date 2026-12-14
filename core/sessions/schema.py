@@ -467,6 +467,7 @@ CREATE TABLE assistant_output_files (
   line_index INTEGER NOT NULL CHECK (line_index >= 0),
   start_index INTEGER NOT NULL CHECK (start_index >= 0),
   end_index INTEGER NOT NULL CHECK (end_index > start_index),
+  details_json TEXT,
   PRIMARY KEY (entry_key, ordinal)
 ) STRICT, WITHOUT ROWID;
 

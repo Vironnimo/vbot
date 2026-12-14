@@ -249,7 +249,7 @@ def create_app(
         local_token=local_access_token,
         bind_host=resolved_server_bind["listen_host"],
     )
-    file_delivery = FileDelivery()
+    file_delivery = FileDelivery(attachments=lambda: app_runtime.attachment_store)
 
     @asynccontextmanager
     async def lifespan(app: FastAPIType) -> AsyncIterator[None]:

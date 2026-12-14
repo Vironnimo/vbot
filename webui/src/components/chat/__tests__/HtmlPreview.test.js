@@ -119,6 +119,29 @@ async function liveTooltip() {
 }
 
 describe('HtmlPreview', () => {
+  it('opens a standalone signed HTML file without granting access to a folder', async () => {
+    const { request } = await mountPreview();
+    open.mockClear();
+    const source = '/api/files/standalone.signature';
+    request.current = { source, filename: 'report.html', standalone: true };
+    await settle();
+    expect(frame().getAttribute('sandbox')).toBe(
+      'allow-scripts allow-downloads',
+    );
+    expect(frame().getAttribute('src')).toBe(source);
+    expect(document.querySelector('[role="switch"]')).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(revision).not.toHaveBeenCalled();
+    request.current = {
+      source: 'https://example.com/report.html',
+      standalone: true,
+    };
+    await settle();
+    expect(alertBanner()).not.toBeNull();
+    expect(frame().getAttribute('src')).toBe(source);
+  });
+
   it('refreshes only on changes, pauses polling and cleans up on unmount', async () => {
     const { frame: first } = await mountPreview();
     expect(first.getAttribute('sandbox')).toBe('allow-scripts allow-downloads');

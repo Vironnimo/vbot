@@ -48,7 +48,7 @@ class _RecordingAttachmentStore(AttachmentStore):
 
     @override
     def _get_record(
-        self, attachment_id: str, *, require_blob: bool
+        self, attachment_id: str, *, require_blob: bool, canonical_path: bool = False
     ) -> tuple[AttachmentRecord, stat_result | None]:
         try:
             asyncio.get_running_loop()
@@ -56,7 +56,9 @@ class _RecordingAttachmentStore(AttachmentStore):
             self.reads_on_event_loop.append(False)
         else:
             self.reads_on_event_loop.append(True)
-        return super()._get_record(attachment_id, require_blob=require_blob)
+        return super()._get_record(
+            attachment_id, require_blob=require_blob, canonical_path=canonical_path
+        )
 
 
 def test_upload_returns_metadata_serves_the_original_and_blocks_executables(

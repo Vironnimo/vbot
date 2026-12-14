@@ -52,7 +52,7 @@ def _stored_values(connection: sqlite3.Connection) -> Iterator[tuple[int, Any]]:
     sources = (
         ("entry_text", "entry_key", ("content", "blocks_json"), ""),
         ("assistant_reasoning", "entry_key", ("reasoning", "summary_json", "meta_json"), ""),
-        ("assistant_output_files", "entry_key", ("path",), ""),
+        ("assistant_output_files", "entry_key", ("path", "details_json"), ""),
         ("checkpoint_projections", "entry_key", ("projection_json",), ""),
         (
             "tool_call_payloads AS p",

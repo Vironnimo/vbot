@@ -686,6 +686,9 @@ async def test_live_and_reconnected_artifacts_use_same_public_content(tmp_path: 
     reconnected = await timeline_snapshot(state, active)
     [row] = reconnected["items"]
     assert "/api/files/" in row["items"][0]["content"]
+    assert row["items"][0]["file_links"] == final["set"]["file_links"]
+    assert row["items"][0]["copy_content"] == final["set"]["copy_content"] == "report.txt"
+    assert "file_links" not in row["items"][0]["messages"][0]
     assert "content" not in row["items"][0]["messages"][0]
     assert "output_files" not in json.dumps(reconnected)
     assert reconnected["terminal"] is True

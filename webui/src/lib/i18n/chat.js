@@ -1,4 +1,7 @@
 export default Object.freeze({
+  'chat.image.loadExternal': 'Load image from {host}',
+  'chat.image.retryExternal': 'Image unavailable. Retry loading from {host}',
+  'chat.image.openLink': 'Open link',
   'chat.telegramSetup.notice': 'Telegram setup',
   'chat.telegramSetup.open': 'Continue',
   'chat.telegramSetup.cancelError': 'Could not cancel Telegram setup.',
@@ -1023,6 +1026,12 @@ export default Object.freeze({
     'Automatic reload is off. Changes appear after Reload preview.',
   'preview.refreshCount': 'Automatic reloads',
   'preview.reload': 'Reload preview',
+  'preview.textUnavailable': 'Could not open this file as text.',
+  'preview.textMissingLine':
+    'Line {line} is outside this preview. Download the file to check the original.',
+  'preview.textPartial':
+    'Showing part of this file. Download it to read the full text.',
+  'preview.textEmpty': 'This file is empty.',
   'preview.home': 'Back to entry page',
   'preview.failed': 'Preview could not be updated.',
   'preview.loading': 'Opening preview…',
@@ -1030,10 +1039,17 @@ export default Object.freeze({
   'preview.emptyTitle': 'Your website, beside the conversation',
   'preview.emptyDescription':
     'Choose an HTML file shared by the agent in the conversation to preview it here.',
-  'preview.openExternal': 'Open {filename} in browser',
   'chat.fileLink.previewHint':
     'Click to preview. Right-click or Shift+F10 for file actions.',
   'chat.fileLink.actionsHint': 'Right-click or Shift+F10 for file actions.',
+  'chat.fileLink.attachment': 'Attachment',
+  'chat.fileLink.live': 'Current file',
+  'chat.fileLink.remote': 'Remote file (SSH)',
+  'chat.fileLink.copyName': 'Copy file name',
+  'chat.fileLink.copyLine': 'Copy file path with line',
+  'chat.fileLink.copySelection': 'Copy selected text',
+  'chat.fileLink.copyFailed': 'Could not copy to the clipboard',
+  'chat.fileLink.download': 'Download {filename}',
   'files.pathCopied': 'File path copied',
   'files.pathCopyFailed': 'Could not copy the file path',
   'files.copyPath': 'Copy file path',

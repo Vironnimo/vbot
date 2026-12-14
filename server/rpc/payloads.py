@@ -58,12 +58,15 @@ def file_url_candidates(value: Any) -> list[str]:
 
 
 def verified_file_urls(urls: list[str], delivery: Any) -> list[str]:
-    """Keep the URLs whose capability resolves to a current original file.
+    """Keep verified local files and signed remote grants without opening SSH here.
 
     Verification reads the filesystem, so async callers run it on a worker pool.
     """
     return [
-        url for url in urls if delivery.resolve_token(url.removeprefix("/api/files/")) is not None
+        url
+        for url in urls
+        if delivery.resolve_token(token := url.removeprefix("/api/files/")) is not None
+        or delivery.ssh_claims(token) is not None
     ]
 
 
@@ -690,6 +693,29 @@ def _public_fields(record: JsonObject, file_delivery: Any | None) -> JsonObject:
     return source
 
 
+# Only server-owned envelopes can carry Messages and Tool displays. Arbitrary
+# JSON (in particular Tool arguments, results and usage) still needs recursive
+# redaction, but must never grant file access, even if it imitates a Message.
+_PROJECTION_CONTAINERS = frozenset(
+    {
+        "events",
+        "payload",
+        "message",
+        "messages",
+        "items",
+        "children",
+        "child_updates",
+        "set",
+        "tool_display",
+        "display",
+    }
+)
+
+
+def _redact(record: JsonObject) -> JsonObject:
+    return _public_fields(record, None)
+
+
 def _project_tree(value: Any, project: Callable[[JsonObject], JsonObject]) -> Any:
     """Share unmodified containers with the source. Treat projections as read-only."""
     if isinstance(value, dict):
@@ -697,7 +723,7 @@ def _project_tree(value: Any, project: Callable[[JsonObject], JsonObject]) -> An
         mapping = source
         for key, item in source.items():
             if isinstance(item, (list, dict)):
-                child = _project_tree(item, project)
+                child = _project_tree(item, project if key in _PROJECTION_CONTAINERS else _redact)
                 if child is not item:
                     if mapping is source:
                         mapping = source.copy()
