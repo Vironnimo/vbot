@@ -285,6 +285,49 @@ async def test_rejection_settles_other_pending_calls_for_same_access() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("folder_read", [False, True])
+@pytest.mark.parametrize("save_fails", [False, True])
+async def test_subtree_rejection_respects_a_claimed_grant(
+    tmp_path, folder_read, save_fails
+) -> None:
+    boundary = PermissionBoundary.build(
+        normalize_permission_rules({"read": "work_area"}),
+        BoundaryContext(workdir=tmp_path / "work", home=tmp_path, data_dir=tmp_path / "data"),
+    )
+    subtree = ApprovalRequirement.path(boundary, tmp_path / "outside", "read", subtree=True)
+    child = ApprovalRequirement.path(boundary, tmp_path / "outside" / "file", "read")
+    manager = ChatRunManager()
+    run = Run(run_id="r", agent_id="a", session_id="s")
+    tasks = [
+        asyncio.create_task(
+            manager.request_approval(run, {}, item.suppression_keys(), [item.suppression_key])
+        )
+        for item in (subtree, child, child)
+    ]
+    await asyncio.sleep(0)
+    broad, claimed, _ = manager.approvals_snapshot()["requests"]
+
+    async def save(request: dict[str, Any]) -> None:
+        assert manager.resolve_approval(broad["id"], "reject")
+        assert manager.approvals_snapshot()["requests"] == [claimed]
+        if save_fails:
+            raise OSError
+
+    decision = manager.remember_approval(claimed["id"], save, folder_read=folder_read)
+    if save_fails:
+        with pytest.raises(OSError):
+            await decision
+    else:
+        assert await decision
+    expected = "permitted" if folder_read else True
+    assert await asyncio.gather(*tasks) == [False, False if save_fails else expected, False]
+    assert not manager.approvals_snapshot()["requests"]
+    assert not await manager.request_approval(
+        run, {}, child.suppression_keys(), [child.suppression_key]
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_folder_decision_rechecks_only_the_requesting_sessions_waiters() -> None:
     manager = ChatRunManager()
     child = Run(run_id="child", agent_id="a", session_id="same", project_id="child-project")

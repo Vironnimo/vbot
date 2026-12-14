@@ -108,6 +108,7 @@ class _Pending:
     rejected: tuple[str, ...]
     recheck: Callable[[], Awaitable[bool]] | None
     deciding: bool = False
+    remembered: bool = False
 
     @property
     def session(self) -> tuple[str | None, str, str]:
@@ -220,7 +221,7 @@ class RunApprovals:
             noted = await self._note_wait(run, request_id, _wait_summary(request))
             answer = await future
             if (
-                _is_rejected(rejected, keys)
+                (not pending.remembered and _is_rejected(rejected, keys))
                 or run.cancel_requested
                 or run.status != RunStatus.RUNNING
             ):
@@ -293,8 +294,19 @@ class RunApprovals:
         pending.deciding = True
         try:
             await save(pending.request)
+            pending.remembered = True
         finally:
             pending.deciding = False
+            # A failed save releases the claim. Apply any sibling rejection
+            # deferred during the write, otherwise leave the request open.
+            if (
+                not pending.remembered
+                and not pending.future.done()
+                and _is_rejected(
+                    self._rejected.get(pending.request["run_id"], set()), pending.checks
+                )
+            ):
+                pending.future.set_result(False)
         self._grant_revision += 1
         self.resolve(request_id, "allow", folder_read=folder_read)
         await asyncio.gather(
@@ -323,8 +335,10 @@ class RunApprovals:
             # They are independent invocations but cannot ask for declined access.
             for other_id, other in tuple(self._pending.items()):
                 other_future = other.future
-                if other.request["run_id"] == request["run_id"] and _is_rejected(
-                    rejected, other.checks
+                if (
+                    not other.deciding
+                    and other.request["run_id"] == request["run_id"]
+                    and _is_rejected(rejected, other.checks)
                 ):
                     self._pending.pop(other_id)
                     if not other_future.done():
