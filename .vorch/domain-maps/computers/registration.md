@@ -14,7 +14,7 @@ Only a signed-in operator can call `computers.phone_agents {id}` or `computers.s
 
 The map binds each Agent id to its persisted creation timestamp. The roster excludes built-ins and uses `AgentStore.identify` to establish missing legacy stamps. The setter checks the displayed incarnation under the Agent lifecycle lock. Renaming the id or archiving the Agent stops matching. Only the same identity restored under the same id matches again. A new Agent reusing the id never inherits the grant.
 
-`call_phone` checks the current Identity Agent from ToolContext independently of Session execution. Project Agents cannot borrow the grant. Selection accepts the exact registered id or a case-insensitive full name. Omission requires exactly one granted phone, even when some are offline. The registry checks live sharing before dispatch and rechecks the grant before returning a result. Withdrawing a grant or capability interrupts affected pending calls and suppresses queued sends. Work already delivered can have taken effect.
+`call_phone` checks the current Identity Agent from ToolContext independently of Session execution. Project Agents cannot borrow the grant. Selection accepts the exact registered id or a case-insensitive full name. Omission requires exactly one granted phone, even when some are offline. The registry checks the Agent grant and the phone's shared capability before dispatch and again before returning a result. Withdrawing a grant or capability interrupts affected pending calls and suppresses queued sends. Work already delivered can have taken effect.
 
 ## Cancellation
 

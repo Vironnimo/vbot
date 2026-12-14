@@ -139,12 +139,21 @@ async def test_phone_selection_never_falls_back_to_another_phone(store: AgentSto
         await registry.call_phone(caller, "Tablet", _FILES, "read", {})
     assert offline.value.code == "computer_offline"
     assert first.outgoing.empty()
-    pending = asyncio.create_task(registry.call_phone(caller, first.info.id, _FILES, "read", {}))
-    assert await asyncio.wait_for(first.outgoing.get(), 2)
-    registry.receive(first, {"type": "capabilities", "capabilities": []})
-    with pytest.raises(ComputerError) as revoked:
-        await pending
-    assert revoked.value.code == "phone_access_revoked"
+    for answered in (False, True):
+        registry.receive(first, {"type": "capabilities", "capabilities": [_FILES]})
+        pending = asyncio.create_task(
+            registry.call_phone(caller, first.info.id, _FILES, "read", {})
+        )
+        request = await asyncio.wait_for(first.outgoing.get(), 2)
+        assert request is not None
+        if answered:
+            registry.receive(
+                first, {"type": "result", "id": request[0], "ok": True, "result": {"text": "Hi"}}
+            )
+        registry.receive(first, {"type": "capabilities", "capabilities": []})
+        with pytest.raises(ComputerError) as revoked:
+            await pending
+        assert revoked.value.code == "phone_access_revoked"
     registry.close()
 
 

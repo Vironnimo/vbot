@@ -399,8 +399,11 @@ class ComputerRegistry:
         result = await self._call(
             info.id, capability, operation, params, timeout=timeout, phone_agent=agent_id
         )
+        # A reply can have settled its Future just before the phone withdraws
+        # the capability, while the result is still waiting for this check.
         if await _STORE_WORKER.run(self._agent_stamp, agent_id) != stamp or not any(
-            item.id == info.id for item in self._phones(agent_id, stamp)
+            item.id == info.id and capability in item.capabilities
+            for item in self._phones(agent_id, stamp)
         ):
             raise _phone_access_revoked()
         return result
