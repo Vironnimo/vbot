@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from core.chat._tool_context import _dispatch_allowed_tools
@@ -24,15 +25,22 @@ _LOGGER = get_logger("chat")
 def _active_skill_env_keys(
     session: ChatSession,
     skill_registry: SkillRegistry | None,
+    allowed_skills: Sequence[str] | None,
 ) -> tuple[str, ...]:
-    """Return Env grants declared by Skills active in the current Session state."""
+    """Grant environment keys only for active packages still in this Run's selection."""
     if skill_registry is None:
         return ()
     names: list[str] = []
-    for skill_name in session.activated_skill_contents():
+    for skill_name, package in session.activated_skill_packages().items():
+        if not skill_registry.is_allowed(skill_name, allowed_skills):
+            continue
         try:
             skill = skill_registry.get(skill_name)
         except KeyError:
+            continue
+        # Older activations carry only the name. A recorded package never
+        # authorizes a same-named replacement in a different Skill scope.
+        if package is not None and skill.package_ref != package:
             continue
         names.extend(environment_requirement_names(skill.requirements))
     return tuple(dict.fromkeys(names))

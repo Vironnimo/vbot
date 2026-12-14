@@ -206,7 +206,9 @@ class ProgrammaticTools(_EmittingToolRegistry):
         context = replace(
             context,
             skill_project_id=project_id,
-            skill_env_keys=_active_skill_env_keys(self._context.session, registry),
+            skill_env_keys=_active_skill_env_keys(
+                self._context.session, registry, context.allowed_skills
+            ),
         )
         result = await super().dispatch(context, arguments, allowed_tools)
         return await settle_before_cancelling(self._complete(context, declaration, result))

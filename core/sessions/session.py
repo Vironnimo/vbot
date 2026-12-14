@@ -411,22 +411,26 @@ class ChatSession:
             self._buffers.pending_notes.clear()
             return notes
 
-    def _load_activated_skill_contents(self) -> dict[str, str]:
+    def _ensure_skill_cache_locked(self) -> None:
+        if not self._buffers.activated_skill_cache_loaded:
+            messages = self._store.current_skill_activation_messages(self.address)
+            self._buffers.activated_skill_contents = skill_activation_contents(messages)
+            self._buffers.activated_skill_packages = skill_activation_packages(messages)
+            self._buffers.activated_skill_cache_loaded = True
+
+    def activated_skill_packages(self) -> dict[str, SkillPackageRef | None]:
+        """Return the active Skill names and the package recorded at each activation."""
         with self._buffers.lock:
-            if not self._buffers.activated_skill_cache_loaded:
-                messages = self._store.current_skill_activation_messages(self.address)
-                self._buffers.activated_skill_contents = skill_activation_contents(messages)
-                self._buffers.activated_skill_packages = skill_activation_packages(messages)
-                self._buffers.activated_skill_cache_loaded = True
-            return dict(self._buffers.activated_skill_contents)
+            self._ensure_skill_cache_locked()
+            return dict(self._buffers.activated_skill_packages)
 
     def register_skill_activation(
         self, name: str, content: str, package: SkillPackageRef | None = None
     ) -> bool:
-        active = self._load_activated_skill_contents()
         with self._buffers.lock:
+            self._ensure_skill_cache_locked()
             if (
-                active.get(name) == content
+                self._buffers.activated_skill_contents.get(name) == content
                 and self._buffers.activated_skill_packages.get(name) == package
             ):
                 return False
@@ -454,7 +458,9 @@ class ChatSession:
 
     def activated_skill_contents(self, messages: list[ChatMessage] | None = None) -> dict[str, str]:
         if messages is None:
-            return self._load_activated_skill_contents()
+            with self._buffers.lock:
+                self._ensure_skill_cache_locked()
+                return dict(self._buffers.activated_skill_contents)
         current = current_skill_activation_contents(messages)
         with self._buffers.lock:
             self._buffers.activated_skill_contents = dict(current)
