@@ -41,7 +41,11 @@ class PhoneActionsTest {
         val folder = MemoryFolder()
         val files = SharedFiles(folder) {}
         val args = JSONObject().put("content", "ok")
-        for (path in listOf("", ".", "../x", "Notes/..", "Notes/./x", "/x", "x\\y", "file:x", "a\u0000b", "x?", "é".repeat(128))) {
+        val invalid = listOf(
+            "", ".", "../x", "Notes/..", "Notes/./x", "/x", "x\\y", "file:x", "a\u0000b",
+            "x?", "Notes/note.", "note.txt ", "é".repeat(128),
+        )
+        for (path in invalid) {
             assertThrows(PhoneRefusal::class.java) { files.execute("create", args.put("path", path)) }
         }
         args.put("path", "a.txt")
@@ -55,6 +59,15 @@ class PhoneActionsTest {
             revoked.execute("edit", args.put("old_string", "ok").put("new_string", "changed"))
         }
         assertEquals("ok", files.execute("read", args).getString("content"))
+    }
+
+    @Test
+    fun anUnexpectedProviderRenameNeverReceivesTheRequestedContents() {
+        val folder = MemoryFolder { "note (1).txt" }
+        val files = SharedFiles(folder) {}
+        val args = JSONObject().put("path", "note.txt").put("content", "private")
+        assertThrows(PhoneRefusal::class.java) { files.execute("create", args) }
+        assertTrue(folder.contents.values.single().isEmpty())
     }
 
     @Test
@@ -89,7 +102,7 @@ class PhoneActionsTest {
         assertThrows(PhoneRefusal::class.java) { CalendarWindow(args.put("end", Long.MAX_VALUE)) }
     }
 
-    private class MemoryFolder : Folder {
+    private class MemoryFolder(private val storedName: (String) -> String = { it }) : Folder {
         override val root = "root"
         val contents = mutableMapOf<String, ByteArray>()
         private val entries = mutableListOf(root to Entry("notes", "Notes", true))
@@ -98,7 +111,7 @@ class PhoneActionsTest {
 
         override fun create(parent: String, name: String): String {
             val id = "opaque-" + entries.size
-            entries += parent to Entry(id, name, false)
+            entries += parent to Entry(id, storedName(name), false)
             contents[id] = ByteArray(0)
             return id
         }

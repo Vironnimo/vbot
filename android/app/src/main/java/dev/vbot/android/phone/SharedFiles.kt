@@ -52,15 +52,22 @@ internal class SharedFiles(private val folder: Folder, private val beforeWrite: 
             if (name.any { it in "\"*<>?|" } || encode(name).size > 255) {
                 refuse("Choose a shorter file name without reserved characters.")
             }
+            // Providers can strip trailing spaces or drop an empty extension's separator.
+            if (name.endsWith('.') || name.endsWith(' ')) {
+                refuse("Choose a file name without a trailing dot or space so the provider keeps the exact name.")
+            }
             if (siblings.any { it.name.equals(name, ignoreCase = true) }) {
                 refuse("That name is already in use. Choose another name or edit the existing file.")
             }
             val updated = encode(params.text("content"))
             beforeWrite()
             val id = folder.create(parent, name)
-            // Providers can rename on collision. Never write to an unexpected document.
-            if (siblings.any { it.id == id } || folder.children(parent).named(name) != Entry(id, name, false)) {
-                refuse("The provider returned an unexpected file. List the folder.")
+            // Providers can rename on collision. Never write to or delete an unexpected
+            // document: another app could have written to it since creation.
+            if (siblings.any { it.id == id } ||
+                folder.children(parent).singleOrNull { it.id == id || it.name == name } != Entry(id, name, false)
+            ) {
+                refuse("The provider did not confirm the requested file. List the folder and check for an unexpected empty file.")
             }
             folder.writeIfUnchanged(id, ByteArray(0), updated, beforeWrite)
             return JSONObject().put("created", true)

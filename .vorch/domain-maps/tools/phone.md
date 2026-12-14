@@ -32,6 +32,9 @@
 | All or part of a contact's name. | Support a partial name without requiring a second lookup to find the full one. |
 | Ask the user to connect the Android app ... | A stale call can need connectivity, local sharing or Agent authorization, all controlled by the user. |
 | Nothing was changed. | Disambiguate argument refusal from an interrupted write. |
+| Choose a file name without a trailing dot or space ... | A provider can strip these characters during creation. Refuse before an empty file appears under the wrong name. |
+| The provider did not confirm the requested file. | A document provider can change the name or return a conflicting document. Never write to or delete an unconfirmed target. |
+| List the folder and check for an unexpected empty file. | A read at the requested path can miss a newly created document with a different name. Avoid a duplicate on retry. |
 | ... needs a path relative to the shared folder ... | Supply a permitted form without inventing a write target. |
 | Pass all or part of a contact's name ... | A blank query would request the entire address book. |
 | Pass content for create ... | Separate missing content from an intentional empty file. |
