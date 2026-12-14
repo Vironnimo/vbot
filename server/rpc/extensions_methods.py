@@ -540,7 +540,7 @@ async def _resolve_page_session(state: Any, params: JsonObject, *, draft: bool) 
         if binding is None:
             raise ValueError("This participant has no Session in this Extension.")
         if "generation_id" in target and target["generation_id"] != binding.generation_id:
-            raise ValueError("This Session has been replaced. Refresh the page.")
+            raise RpcError("session_replaced", "This Session has been replaced. Refresh the page.")
         address = binding.address
         result = {
             "agent_id": address.agent_id,

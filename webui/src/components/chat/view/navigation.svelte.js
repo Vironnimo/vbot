@@ -556,6 +556,18 @@ export function createChatViewNavigation(context) {
     viewingSubAgentSession = false;
   };
 
+  // The user explicitly accepted the replacement. Correct this history
+  // entry while retaining a pin against any subsequent replacement.
+  function openReplacement() {
+    const session = context.target.activeSessionState;
+    if (
+      viewingGenerationId &&
+      session?.historyLoaded &&
+      session.historyGeneration
+    )
+      viewingGenerationId = session.historyGeneration;
+  }
+
   // The active Agent's own current Session: a Project Agent's locally held
   // one, else the selected identity Agent's current Session.
   const ownCurrentSession = () =>
@@ -944,6 +956,7 @@ export function createChatViewNavigation(context) {
   return {
     beginSessionDeletion,
     shownSession,
+    openReplacement,
     get viewingGenerationId() {
       return viewingGenerationId;
     },

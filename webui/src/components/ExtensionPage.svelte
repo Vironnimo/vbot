@@ -4,7 +4,7 @@
 
 <script>
   import '$lib/i18n/installViews.js';
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { getContext, onDestroy, onMount, tick } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { t } from '$lib/i18n.js';
   import { formatAgentAddress } from '$lib/agentAddress.js';
@@ -135,6 +135,7 @@
   // the page's frame forwards the Back/Forward input it handles.
   const shell = useNavigation();
   const appChats = getAppChats();
+  const sessionViewEvents = getContext('sessionViewEvents');
   let frame = $state.raw(null);
   let frameContext = $state.raw(null);
   let disposed = false;
@@ -1292,9 +1293,19 @@
           {#if view.error}
             <Banner variant="error" role="alert">
               {view.error}
-              <Button variant="tertiary" onClick={() => view.refresh()}
-                >{t('common.retry')}</Button
-              >
+              {#if view.replaced && sessionViewEvents?.()?.onNavigateToSession}
+                <Button
+                  variant="tertiary"
+                  onClick={() =>
+                    view.refresh({
+                      openReplacement: sessionViewEvents().onNavigateToSession,
+                    })}>{t('chat.openReplacementInChat')}</Button
+                >
+              {:else if !view.replaced}
+                <Button variant="tertiary" onClick={() => view.refresh()}
+                  >{t('common.retry')}</Button
+                >
+              {/if}
             </Banner>
           {:else}
             <LazyContent load={loadSessionView}>

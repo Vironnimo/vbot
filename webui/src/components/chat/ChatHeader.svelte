@@ -71,6 +71,7 @@
     searchDisabled = true,
     onSearch = () => {},
     infoPanelOpen = false,
+    infoPanelDisabled = false,
     infoPanelId = undefined,
     infoToggleId = undefined,
     infoRunningCount = 0,
@@ -579,6 +580,7 @@
     tooltip={infoToggleLabel}
     aria-expanded={infoPanelOpen}
     aria-controls={infoPanelOpen ? infoPanelId : undefined}
+    disabled={infoPanelDisabled}
     onClick={() => onToggleInfoPanel()}
   >
     <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -681,7 +683,7 @@
         'session.new': () => (!newSessionDisabled ? onNewSession() : undefined),
         'sessions.toggle': () =>
           !sessionListDisabled ? onToggleSessionList() : undefined,
-        'session.info': () => onToggleInfoPanel(),
+        'session.info': () => !infoPanelDisabled && onToggleInfoPanel(),
       }}
       builtins={[
         {
