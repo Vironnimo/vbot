@@ -240,7 +240,9 @@ class AssignmentTools:
             member_id = _text(args.get("member_id", ""), "member_id", 200, required=True)
             model = _text(args.get("model", ""), "model", 500)
             effort = _text(args.get("thinking_effort", ""), "thinking_effort", 100)
-            await manager.validate_model(identifier, member_id, model, effort)
+            (problem,) = await manager.validate_models(identifier, member_id, [(model, effort)])
+            if problem:
+                raise problem
             worker = await store.commission(
                 identifier,
                 member_id,

@@ -227,11 +227,14 @@ class FactoryIdentities:
                 "Choose a Model allowed by the Factory's configuration boundary.",
             )
 
-    async def _preview_identity(self, info: Json, project_id: str) -> Json:
+    async def _preview_identity(
+        self, info: Json, project_id: str, *, catalog: Json | None = None
+    ) -> Json:
         host = self.service.host
         assert host is not None
         if host.inspect_prompt is not None and host.catalog is not None:
-            catalog = await host.catalog()
+            if catalog is None:
+                catalog = await host.catalog()
             project = next(
                 (project for project in catalog["projects"] if project["id"] == project_id), None
             )

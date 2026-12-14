@@ -229,21 +229,20 @@ async def _candidates(service: FactoryExtension, assignment_id: str, args: Json)
             )
         model = _selector(candidate, "model")
         effort = _selector(candidate, "thinking_effort")
-        problem = ""
-        try:
-            await service.assignments.validate_model(assignment_id, member_id, model, effort)
-        except FactoryError as error:
-            if error.code not in {"model_unavailable", "reasoning_unavailable"}:
-                raise
-            problem = str(error)
         options.append(
             {
                 "model": model,
                 "thinking_effort": effort,
                 "instructions": _text(candidate, "instructions"),
-                "problem": problem,
             }
         )
+    problems = await service.assignments.validate_models(
+        assignment_id,
+        member_id,
+        [(option["model"], option["thinking_effort"]) for option in options],
+    )
+    for option, problem in zip(options, problems, strict=True):
+        option["problem"] = str(problem) if problem else ""
     return options
 
 
