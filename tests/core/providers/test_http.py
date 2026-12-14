@@ -126,8 +126,13 @@ EXHAUSTED_REQUESTS = {
         (httpx.ReadTimeout("read timed out"), ProviderTimeoutError, "read timed out"),
         (httpx.ConnectTimeout(""), ProviderTimeoutError, "ConnectTimeout"),
         (httpx.ConnectError("connection refused"), NetworkError, "connection refused"),
+        (
+            httpx.LocalProtocolError("Illegal header value b'Bearer private-credential '"),
+            NetworkError,
+            "LocalProtocolError",
+        ),
     ],
-    ids=["timeout", "empty-timeout-names-its-type", "transport-failure"],
+    ids=["timeout", "empty-timeout-names-its-type", "transport-failure", "header-rejected"],
 )
 def test_network_failures_stay_retryable_and_only_timeouts_are_provider_errors(
     error: httpx.TransportError, expected_type: type[Exception], detail: str
@@ -139,6 +144,7 @@ def test_network_failures_stay_retryable_and_only_timeouts_are_provider_errors(
     # A NetworkError is not a Provider failure and never advances a Model fallback.
     assert isinstance(wrapped, ProviderError) is (expected_type is ProviderTimeoutError)
     assert detail in str(wrapped)
+    assert "private-credential" not in str(wrapped)
 
 
 def _json_response(body: bytes) -> httpx.Response:

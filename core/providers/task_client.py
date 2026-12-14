@@ -37,6 +37,7 @@ from core.providers.http import (
     build_async_client,
     classify_http_status,
     json_body_headers,
+    transport_error_detail,
     wrap_network_error,
 )
 from core.providers.token_getter import OAuthRequestRecovery, StaticTokenGetter, TokenGetter
@@ -667,11 +668,12 @@ def classify_task_transport_error(
         return wrap_network_error(error)
     if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
         return wrap_network_error(error)
+    detail = transport_error_detail(error)
     if isinstance(error, (httpx.LocalProtocolError, httpx.UnsupportedProtocol)):
-        return ProviderError(f"Provider request could not be sent: {error}", retryable=False)
+        return ProviderError(f"Provider request could not be sent: {detail}", retryable=False)
     return _outcome_unknown(
         operation_key,
-        f"the provider connection failed after the request may have been sent: {error}",
+        f"the provider connection failed after the request may have been sent: {detail}",
     )
 
 

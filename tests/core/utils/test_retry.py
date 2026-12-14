@@ -129,7 +129,7 @@ async def test_retry_reraises_a_non_retryable_error_at_once(error: ProviderError
 async def test_retry_retries_a_retryable_error_and_logs_the_retry(
     error: ProviderError, sleeps: list[float], caplog: pytest.LogCaptureFixture
 ):
-    caplog.set_level(logging.WARNING, logger="vbot.utils.retry")
+    caplog.set_level(logging.DEBUG, logger="vbot.utils.retry")
     operation = AsyncMock(side_effect=[error, "ok"])
 
     assert await retry_async(operation) == "ok"
@@ -138,7 +138,7 @@ async def test_retry_retries_a_retryable_error_and_logs_the_retry(
     assert len(sleeps) == 1
     [message] = _retry_log(caplog, "Retryable error")
     assert type(error).__name__ in message
-    assert str(error) in message
+    assert str(error) not in message
 
 
 @pytest.mark.asyncio
@@ -155,8 +155,10 @@ async def test_retry_gives_up_after_its_attempts_with_exponential_backoff(
     attempts: int,
 ):
     monkeypatch.setattr(retry_module.random, "uniform", lambda *_args: 0.0)
-    caplog.set_level(logging.WARNING, logger="vbot.utils.retry")
-    operation = AsyncMock(side_effect=ProviderRateLimitError("Rate limited"))
+    caplog.set_level(logging.DEBUG, logger="vbot.utils.retry")
+    error = ProviderRateLimitError("Rate limited for confidential-user")
+    error.status_code = 429
+    operation = AsyncMock(side_effect=error)
 
     with (
         caller_owns_retries() if caller_owned else nullcontext(),
@@ -166,6 +168,8 @@ async def test_retry_gives_up_after_its_attempts_with_exponential_backoff(
 
     assert operation.call_count == attempts
     assert raised.value.attempts_made == attempts
+    assert raised.value is error
+    assert "confidential-user" not in caplog.text
     assert sleeps == [
         INITIAL_DELAY_SECONDS * BACKOFF_FACTOR**attempt for attempt in range(attempts - 1)
     ]
@@ -182,6 +186,7 @@ async def test_retry_gives_up_after_its_attempts_with_exponential_backoff(
         [message] = exhausted
         assert f"after {attempts} attempts" in message
         assert "ProviderRateLimitError" in message
+        assert "429" in message
 
 
 @pytest.mark.asyncio
@@ -189,7 +194,7 @@ async def test_retry_honors_a_server_retry_after_hint_and_logs_it(
     sleeps: list[float], caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setattr(retry_module.random, "uniform", lambda *_args: 0.0)
-    caplog.set_level(logging.WARNING, logger="vbot.utils.retry")
+    caplog.set_level(logging.DEBUG, logger="vbot.utils.retry")
     error = ProviderRateLimitError("Rate limited")
     error.retry_after = 10.0
 

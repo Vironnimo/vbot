@@ -501,6 +501,14 @@ _VERIFIED_503_POLICY = TaskRequestRetryPolicy(
             id="non-idempotent-retries-verified-status",
         ),
         pytest.param(
+            httpx.LocalProtocolError("Illegal header value b'Bearer private-credential '"),
+            NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
+            ProviderError,
+            1,
+            "LocalProtocolError",
+            id="non-idempotent-header-rejected",
+        ),
+        pytest.param(
             httpx.ReadTimeout("ambiguous transport failure"),
             NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
             ProviderOutcomeUnknownError,
@@ -558,6 +566,7 @@ async def test_post_retries_only_what_its_policy_proves_safe(
         assert isinstance(error, NetworkError | ProviderError)
         assert error.retryable is (expected is NetworkError)
         assert detail is not None and detail in str(error)
+        assert "private-credential" not in str(error)
         assert isinstance(error, ProviderContentRefusedError) is (
             expected is ProviderContentRefusedError
         )
