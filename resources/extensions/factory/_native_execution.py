@@ -219,6 +219,8 @@ class NativeFactoryExecution:
             self.service.request_schedule()
             return
         factory_id = record["id"] if resource == "factories" else record["factory_id"]
+        if resource == "factories" and record["state"] == "archived":
+            self.service.management.factory_archived(factory_id)
         if resource == "members" and record["state"] == "retired":
             self.sessions.invalidate_jobs(factory_id)
         executions = await self._all(
