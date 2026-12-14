@@ -507,6 +507,8 @@ def test_size_limit_applies_to_stored_bytes_and_reported_sizes(tmp_path: Path) -
     with pytest.raises(AttachmentTooLargeError):
         store.store("too-large.txt", b"12345")
     with pytest.raises(AttachmentTooLargeError):
+        store.store_output("too-large.bin", b"12345")
+    with pytest.raises(AttachmentTooLargeError):
         store.ensure_within_limit(5)
     # At the limit and an unknown (None) size both pass.
     store.ensure_within_limit(4)
@@ -514,13 +516,35 @@ def test_size_limit_applies_to_stored_bytes_and_reported_sizes(tmp_path: Path) -
     assert not DataDirectoryLayout(tmp_path).attachments.exists()
 
 
-def test_store_rejects_blocked_mime_type(tmp_path: Path) -> None:
-    # Arrange
+def test_saved_output_preserves_names_and_bytes_without_expanding_uploads(tmp_path: Path) -> None:
     store = AttachmentStore(tmp_path)
 
-    # Act / Assert
+    data = b"MZ\x90\x00\x03\x00\x00\x00"
     with pytest.raises(AttachmentTypeNotAllowedError):
-        store.store("payload.exe", b"MZ\x90\x00\x03\x00\x00\x00")
+        store.store("payload.exe", data)
+    binary = store.store_output("payload.exe", data)
+    assert binary.media_type == "application/octet-stream"
+    assert Path(binary.file_path).read_bytes() == data
+
+    empty_zip = b"PK\x05\x06" + bytes(18)
+    archive = store.store_output("project files.zip", empty_zip)
+    assert archive.media_type == "application/octet-stream"
+    assert archive.filename == "project files.zip"
+    assert Path(archive.file_path).name == f"{archive.id}.bin"
+    assert Path(archive.file_path).read_bytes() == empty_zip
+    assert AttachmentStore(tmp_path).get(archive.id) == archive
+
+    text = store.store_output("README", b"original")
+    store.store_output("README", b"revised")
+    assert store.get(text.id).filename == "README"
+    assert Path(text.file_path).read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("filename", ["../outside", r"C:\report", "bad\r\nname", ".."])
+def test_saved_output_requires_a_display_basename(tmp_path: Path, filename: str) -> None:
+    with pytest.raises(AttachmentError, match="basename"):
+        AttachmentStore(tmp_path).store_output(filename, b"content")
+    assert not DataDirectoryLayout(tmp_path).attachments.exists()
 
 
 @pytest.mark.parametrize(

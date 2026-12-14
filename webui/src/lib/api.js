@@ -28,6 +28,7 @@ export {
 export { invalidateCatalogReads } from './api/management.js';
 export {
   openFilePreview,
+  readTextPreview,
   getFilePreviewRevision,
   uploadAttachment,
   installSkillArchive,

@@ -150,7 +150,11 @@
   {/if}
   {#key item.src}
     {#if item.kind === 'audio'}
-      <AudioPlayer src={item.src} ariaLabel={item.filename} />
+      <AudioPlayer
+        src={item.src}
+        ariaLabel={item.filename}
+        onDownload={item.onDownload}
+      />
     {:else if item.kind === 'video'}
       {#if failedSrc === item.src}
         <span class="image-unavailable" role="status"
@@ -194,6 +198,7 @@
         class="image-lightbox__image"
         class:zoomable={canZoom}
         class:zoomed
+        referrerpolicy="no-referrer"
         src={item.src}
         alt={item.filename || t('chat.image.alt')}
         use:tooltip={zoomed

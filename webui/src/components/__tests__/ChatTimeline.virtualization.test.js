@@ -253,7 +253,17 @@ describe('ChatTimeline virtualization', () => {
       const items = historyTurns(30);
       items[35] = assistantRun(
         'run-17',
-        [outputItem('![Screenshot](/api/files/scroll-image)')],
+        [
+          outputItem('![Screenshot](/api/files/scroll-image.sig)', {
+            file_links: [
+              {
+                url: '/api/files/scroll-image.sig',
+                filename: 'scroll.png',
+                kind: 'image',
+              },
+            ],
+          }),
+        ],
         { id: 'history-run-answer-17', source: 'history', status: 'completed' },
       );
       layout = installFakeLayout({

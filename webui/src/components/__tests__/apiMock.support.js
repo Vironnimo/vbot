@@ -1,4 +1,4 @@
-import { getAttachmentUrl } from '../../lib/api/media.js';
+import { getAttachmentUrl, readTextPreview } from '../../lib/api/media.js';
 import {
   isTerminalRunEvent,
   isRunServerEvent,
@@ -24,6 +24,7 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
 
   return {
     getAttachmentUrl,
+    readTextPreview,
     TERMINAL_RUN_EVENTS,
     isTerminalRunEvent,
     isRunServerEvent,

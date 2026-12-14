@@ -333,3 +333,43 @@
   cursor: zoom-in;
   overflow-wrap: anywhere;
 }
+
+.md-external-image {
+  display: inline-flex;
+  max-width: 100%;
+  margin: 0.25em 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2em 0.6em;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  text-align: start;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.md-external-image:not(:has(img)) {
+  padding: 0.3em 0.7em;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+
+.md-external-image:not(:has(img)):hover {
+  background: var(--surface-3);
+}
+
+.md-external-image bdi {
+  color: var(--text-hi);
+}
+
+.md-external-image img {
+  max-width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  cursor: zoom-in;
+}

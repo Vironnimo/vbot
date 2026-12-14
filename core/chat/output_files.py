@@ -1,33 +1,32 @@
-"""Recognition of server-local files intentionally named in Assistant replies.
+"""Resolve the current original or save a copy of files named in Assistant replies.
 
-A restricted Run's references follow its Permission Rules: a file the rules
-refuse to read is never checked and stays plain text. An HTML reference opens
-as a website preview that serves the file's whole folder, so an HTML file stays
-plain text too unless the rules permit reading everything the preview can serve
-there (``_previewable``).
+A restricted Run's references follow its Permission Rules. A live HTML
+reference opens as a website preview that serves the file's whole folder.
+A saved copy grants access to the named file alone.
 """
 
 from __future__ import annotations
 
-import re
 import sys
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager, closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from core.chat._file_markers import FileMarker, file_markers
 from core.chat.errors import ChatMessageValidationError
-from core.permissions import PermissionBoundary
+from core.permissions import PermissionBoundary, PermissionDenied
+from core.utils.canonical_file import open_canonical_file
+from core.utils.ids import is_safe_id
+
+if TYPE_CHECKING:
+    from core.attachments import AttachmentStore
+    from core.chat._ssh_output import SshOutputFile, SshOutputFiles
+    from core.computers.ssh import SshDirectory
 
 JsonObject = dict[str, Any]
 
-_FENCE_PATTERN = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
-_MARKDOWN_WRAPPERS = ("***", "___", "**", "__", "*", "_", "`")
-_MARKDOWN_WRAPPER_PATTERN = "|".join(re.escape(wrapper) for wrapper in _MARKDOWN_WRAPPERS)
-_FILE_MARKER_PATTERN = re.compile(
-    rf"(?<![A-Za-z0-9_-])(?P<wrapper>{_MARKDOWN_WRAPPER_PATTERN})?"
-    r"(?P<marker>file:(?P<path>\S+))"
-)
-_TRAILING_PROSE_DELIMITERS = frozenset('.,;!?)]}"`')
 _PREVIEWED_SUFFIXES = frozenset({".html", ".htm"})
 
 
@@ -37,12 +36,14 @@ class OutputFileScope:
 
     cwd: Path | None
     permissions: PermissionBoundary
-    server_files: bool = True
+    attachment_store: AttachmentStore | None = None
+    ssh_directory: SshDirectory | None = None
+    refresh_permissions: Callable[[], Awaitable[PermissionBoundary]] | None = None
 
 
 @dataclass(frozen=True)
 class AssistantFileReference:
-    """One resolved regular file marked inside an Assistant-content line.
+    """A live file, saved copy, or failed delivery in an Assistant-content line.
 
     ``start_index``/``end_index`` delimit the marker within that line; the server
     projection replaces exactly this span.
@@ -52,14 +53,23 @@ class AssistantFileReference:
     path: str
     start_index: int
     end_index: int
+    attachment_id: str | None = None
+    label: str | None = None
+    line: int | None = None
+    ssh_directory: JsonObject | None = None
+    error: str | None = None
 
     def to_dict(self) -> JsonObject:
-        return {
+        data: JsonObject = {
             "line_index": self.line_index,
             "path": self.path,
             "start_index": self.start_index,
             "end_index": self.end_index,
         }
+        for field in ("attachment_id", "label", "line", "ssh_directory", "error"):
+            if (value := getattr(self, field)) is not None:
+                data[field] = value
+        return data
 
     @classmethod
     def from_dict(cls, data: Any) -> AssistantFileReference:
@@ -86,11 +96,42 @@ class AssistantFileReference:
             raise ChatMessageValidationError(
                 "output_files start_index and end_index must be increasing non-negative integers"
             )
+        attachment_id = data.get("attachment_id")
+        label = data.get("label")
+        line = data.get("line")
+        ssh_directory = data.get("ssh_directory")
+        error = data.get("error")
+        if attachment_id is not None and not is_safe_id(attachment_id):
+            raise ChatMessageValidationError("Invalid output_files attachment_id")
+        if label is not None and (not isinstance(label, str) or not label):
+            raise ChatMessageValidationError("Invalid output_files label")
+        if line is not None and (isinstance(line, bool) or not isinstance(line, int) or line < 1):
+            raise ChatMessageValidationError("Invalid output_files line")
+        if ssh_directory is not None:
+            from core.computers.ssh import SshDirectory
+
+            try:
+                SshDirectory.from_dict(ssh_directory)
+            except ValueError as exc:
+                raise ChatMessageValidationError("Invalid output_files ssh_directory") from exc
+        if error is not None and error not in ("unavailable", "too_large"):
+            raise ChatMessageValidationError("Invalid output_files error")
+        if (
+            sum(v is not None for v in (error, attachment_id, ssh_directory)) > 1
+            or line is not None
+            and attachment_id is not None
+        ):
+            raise ChatMessageValidationError("Conflicting output_files sources")
         return cls(
             line_index=line_index,
             path=path,
             start_index=start_index,
             end_index=end_index,
+            attachment_id=attachment_id,
+            label=label,
+            line=line,
+            ssh_directory=ssh_directory,
+            error=error,
         )
 
 
@@ -99,110 +140,115 @@ def resolve_assistant_file_references(
     *,
     cwd: Path | None,
     permissions: PermissionBoundary,
+    attachment_store: AttachmentStore | None = None,
+    ssh_directory: SshDirectory | None = None,
 ) -> list[AssistantFileReference] | None:
-    """Resolve explicit ``file:<path>`` tokens without reading or copying file bytes.
+    """Resolve references in the Run's own filesystem on an output worker.
 
-    Only files ``permissions`` permit to read are recognized.
+    Parse first so examples and ordinary links never open an SSH connection.
+    A failed remote read cannot fall back to a file of the same name here.
     """
-    if not content:
+    if not content or not (markers := list(file_markers(content))):
         return None
 
+    scope = OutputFileScope(cwd, permissions, attachment_store, ssh_directory)
     references: list[AssistantFileReference] = []
-    open_fence: tuple[str, int] | None = None
-    for line_index, line in enumerate(content.splitlines()):
-        fence_match = _FENCE_PATTERN.match(line)
-        if fence_match is not None:
-            marker = fence_match.group(1)
-            if open_fence is None:
-                open_fence = (marker[0], len(marker))
-            elif (
-                marker[0] == open_fence[0]
-                and len(marker) >= open_fence[1]
-                and not fence_match.group(2).strip()
-            ):
-                open_fence = None
-            continue
-        if open_fence is not None:
-            continue
-        if line.startswith(("\t", "    ")):
-            continue
-        for match in _FILE_MARKER_PATTERN.finditer(line):
-            wrapper = match.group("wrapper")
-            resolved_marker = _resolve_marked_path(
-                match.group("path"),
-                wrapper=wrapper,
-                cwd=cwd,
-                permissions=permissions,
-            )
-            if resolved_marker is None:
-                continue
-            resolved, path_length, closing_wrapper_length = resolved_marker
-            if not _previewable(resolved, permissions):
-                continue
-            start_index = match.start() if closing_wrapper_length else match.start("marker")
-            end_index = match.start("path") + path_length + closing_wrapper_length
-            references.append(
-                AssistantFileReference(
-                    line_index=line_index,
-                    path=str(resolved),
-                    start_index=start_index,
-                    end_index=end_index,
-                )
-            )
+    copies: dict[str, str] = {}
+    connection: AbstractContextManager[SshOutputFiles | None]
+    if ssh_directory is not None:
+        from core.chat._ssh_output import ssh_output_files
+
+        connection = ssh_output_files(ssh_directory, permissions)
+    else:
+        connection = nullcontext(None)
+    try:
+        with connection as remote:
+            for marker in markers:
+                reference = _resolve_marker(marker, scope, remote, copies)
+                if reference is not None:
+                    references.append(reference)
+    except OSError, PermissionDenied:
+        # A connection or handle close can fail as well as an individual read.
+        if ssh_directory is None:
+            raise
+        if not references:
+            return [_failure(marker, "unavailable") for marker in markers]
     return references or None
 
 
-def _resolve_marked_path(
-    candidate: str,
-    *,
-    wrapper: str | None,
-    cwd: Path | None,
-    permissions: PermissionBoundary,
-) -> tuple[Path, int, int] | None:
-    """Resolve one whitespace-bounded token while preserving adjacent prose punctuation."""
-    if wrapper is not None:
-        wrapped = _resolve_wrapped_marked_path(
-            candidate, wrapper=wrapper, cwd=cwd, permissions=permissions
-        )
-        if wrapped is not None:
-            resolved, path_length = wrapped
-            return resolved, path_length, len(wrapper)
-
-    end_index = len(candidate)
-    while end_index:
-        unwrapped_path = _resolve_regular_file(
-            candidate[:end_index], cwd=cwd, permissions=permissions
-        )
-        if unwrapped_path is not None:
-            return unwrapped_path, end_index, 0
-        if candidate[end_index - 1] not in _TRAILING_PROSE_DELIMITERS:
-            return None
-        end_index -= 1
-    return None
+def _failure(marker: FileMarker, error: str) -> AssistantFileReference:
+    path, end = marker.without_prose()
+    return AssistantFileReference(
+        marker.row, path, marker.start, end, label=marker.label, error=error
+    )
 
 
-def _resolve_wrapped_marked_path(
-    candidate: str,
-    *,
-    wrapper: str,
-    cwd: Path | None,
-    permissions: PermissionBoundary,
-) -> tuple[Path, int] | None:
-    """Resolve a marker whose matching Markdown wrapper may precede prose punctuation."""
-    end_index = len(candidate)
-    while end_index:
-        wrapped_candidate = candidate[:end_index]
-        if wrapped_candidate.endswith(wrapper):
-            path_length = end_index - len(wrapper)
-            resolved = _resolve_regular_file(
-                candidate[:path_length], cwd=cwd, permissions=permissions
+def _resolve_marker(
+    marker: FileMarker,
+    scope: OutputFileScope,
+    remote: SshOutputFiles | None,
+    copies: dict[str, str],
+) -> AssistantFileReference | None:
+    for candidate, end, line in marker.candidates():
+        try:
+            file = (
+                remote.resolve(candidate)
+                if remote is not None
+                else _resolve_regular_file(candidate, cwd=scope.cwd, permissions=scope.permissions)
             )
-            if resolved is not None:
-                return resolved, path_length
-        if candidate[end_index - 1] not in _TRAILING_PROSE_DELIMITERS:
+        except OSError, ValueError:
+            return _failure(marker, "unavailable")
+        if file is None:
+            continue
+        if (
+            not marker.attach
+            and isinstance(file, Path)
+            and not _previewable(file, scope.permissions)
+        ):
             return None
-        end_index -= 1
-    return None
+        source = str(file) if isinstance(file, Path) else file.path
+        attachment_id = None
+        if marker.attach:
+            from core.attachments import AttachmentError, AttachmentTooLargeError
+
+            if scope.attachment_store is None:
+                return _failure(marker, "unavailable")
+            try:
+                if source not in copies:
+                    copies[source] = _save_copy(file, scope.attachment_store)
+                attachment_id = copies[source]
+            except OverflowError, AttachmentTooLargeError:
+                return _failure(marker, "too_large")
+            except OSError, ValueError, AttachmentError:
+                return _failure(marker, "unavailable")
+        return AssistantFileReference(
+            marker.row,
+            source,
+            marker.start,
+            end,
+            label=marker.label,
+            line=line,
+            attachment_id=attachment_id,
+            ssh_directory=(
+                scope.ssh_directory.to_dict()
+                if scope.ssh_directory is not None and not marker.attach
+                else None
+            ),
+        )
+    return _failure(marker, "unavailable") if marker.attach else None
+
+
+def _save_copy(file: Path | SshOutputFile, store: AttachmentStore) -> str:
+    if isinstance(file, Path):
+        with closing(open_canonical_file(file)) as handle:
+            size = handle.status.st_size
+            store.ensure_within_limit(size)
+            data = handle.read(0, size + 1)
+            if len(data) != size:
+                raise OSError("File changed while saving a copy")
+    else:
+        data = file.read_bytes(store.max_size_bytes)
+    return store.store_output(file.name, data).id
 
 
 def _resolve_regular_file(
@@ -217,7 +263,9 @@ def _resolve_regular_file(
             path = cwd / path
         if permissions.check_path(path, "read") is not None:
             return None
-        resolved = path.resolve()
+        resolved = path.resolve(strict=True)
+        if permissions.check_path(resolved, "read") is not None:
+            return None
         if sys.platform == "win32" and path.name.endswith(".") and not resolved.name.endswith("."):
             # Win32 strips trailing dots, so this is a path alias, not an exact
             # filename. Let marker parsing preserve the dot as prose instead.

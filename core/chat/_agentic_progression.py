@@ -10,6 +10,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from core.attachments import AttachmentStore
 from core.chat._boundaries import _finish_visible_boundary
 from core.chat._effort_epoch import thinking_effort
 from core.chat._model_step import ModelStepBoundary
@@ -66,6 +67,7 @@ from core.chat.wire_shaping import (
 from core.debug import DebugContext
 from core.extensions import SessionRequestContext
 from core.performance import count, measure, record_span, session_track
+from core.permissions import PermissionBoundary
 from core.providers.adapter import (
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
     TERMINAL_OUTCOME_TOOL_CALLS,
@@ -149,6 +151,7 @@ class AgenticProgression:
         compaction_service: CompactionService | None,
         *,
         max_tool_iterations: int | None,
+        attachment_store: AttachmentStore | None,
     ) -> None:
         self._dependencies = dependencies
         self._requests = requests
@@ -156,6 +159,7 @@ class AgenticProgression:
         self._compaction_runs = compaction_runs
         self._compaction_service = compaction_service
         self._max_tool_iterations = max_tool_iterations
+        self._attachment_store = attachment_store
         self._tool_results = ToolResultPersistence(dependencies, requests)
         self._model_step = ModelStepBoundary(dependencies, requests)
 
@@ -208,6 +212,11 @@ class AgenticProgression:
         overflow_recovery_iteration: int | None = None
         track = session_track(run.agent_id, run.session_id, project_id)
         run_args = {"run_id": run.id}
+
+        async def output_permissions() -> PermissionBoundary:
+            # A Project or its grants can change while the Model streams.
+            await refresh_run_permissions(self._dependencies, context)
+            return context.permissions
 
         async def admit_model_request() -> None:
             registry = self._dependencies.get_extension_registry()
@@ -564,7 +573,9 @@ class AgenticProgression:
                 if workspace
                 else None,
                 context.permissions,
-                server_files=context.ssh_directory is None,
+                attachment_store=self._attachment_store,
+                ssh_directory=context.ssh_directory,
+                refresh_permissions=output_permissions,
             )
             tool_dispatch_context = self._model_step.tool_context(
                 context, target, state, removed_tool_names
@@ -780,9 +791,7 @@ class AgenticProgression:
                     continue
                 except RunInterruptedError as exc:
                     if exc.result is None and interruption_chain:
-                        exc.result = await _combined_interrupted_result(
-                            interruption_chain, run=run, output_scope=output_scope
-                        )
+                        exc.result = _combined_interrupted_result(interruption_chain)
                     raise
                 if (
                     recovered_body_limit
@@ -931,21 +940,13 @@ class AgenticProgression:
                     if recovery == "interrupt":
                         raise RunInterruptedError(
                             assistant_message.interruption_cause or "internal",
-                            result=await _combined_interrupted_result(
-                                interruption_chain,
-                                run=run,
-                                output_scope=output_scope,
-                            ),
+                            result=_combined_interrupted_result(interruption_chain),
                         )
                     if recovery == "continue":
                         if not context.recovery.available(target.model_reference):
                             # The last failure rides along for the terminal log line.
                             raise context.recovery.exhausted(
-                                result=await _combined_interrupted_result(
-                                    interruption_chain,
-                                    run=run,
-                                    output_scope=output_scope,
-                                ),
+                                result=_combined_interrupted_result(interruption_chain),
                             ) from context.recovery.last_error
                         await session.add_note_async(recovery_note or STREAM_RECOVERY_NOTE)
                         await context.session_snapshot.refresh(session)

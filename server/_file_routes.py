@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+from asyncio import Semaphore
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping
+from contextlib import nullcontext
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, override
 
+from core.utils.canonical_file import VerifiedFile
 from core.utils.file_status import is_file_strict
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
-from server._capability_file import VerifiedFile
 from server._http_dependencies import (
     FastAPIType,
     FileResponse,
@@ -27,13 +29,16 @@ from server._response_encoding import (
     encoding_refused,
     negotiate_encoding,
 )
+from server._ssh_delivery import open_ssh_file, ssh_capacity
 from server.access import scope_principal
 from server.file_delivery import (
+    ACTIVE_DOCUMENT_TYPES,
     EXTENSION_ASSET_URL_PREFIX,
     FILE_URL_PREFIX,
     PREVIEW_URL_PREFIX,
     FileDelivery,
     OpenedFile,
+    document_csp,
 )
 
 type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
@@ -50,10 +55,13 @@ class _CapabilityResponse(Response):  # type: ignore[misc]
         self,
         workers: BoundedWorkerPool,
         prepare: Callable[[_CapabilityResponse], Awaitable[Response]],
+        *,
+        capacity: Semaphore | None = None,
     ) -> None:
         super().__init__()
         self.workers = workers
         self._prepare = prepare
+        self._capacity = capacity
         self._opened: OpenedFile | None = None
 
     async def open_file[Opened: OpenedFile | None](
@@ -70,12 +78,13 @@ class _CapabilityResponse(Response):  # type: ignore[misc]
 
     @override
     async def __call__(self, scope: Any, receive: Any, send: Send) -> None:
-        try:
-            response = await self._prepare(self)
-            await response(scope, receive, send)
-        finally:
-            if self._opened is not None:
-                await settle_before_cancelling(self.workers.run(self._opened.close))
+        async with self._capacity or nullcontext():
+            try:
+                response = await self._prepare(self)
+                await response(scope, receive, send)
+            finally:
+                if self._opened is not None:
+                    await settle_before_cancelling(self.workers.run(self._opened.close))
 
 
 class _UnavailablePath:
@@ -257,15 +266,22 @@ def register_file_routes(app: FastAPIType) -> None:
     async def get_assistant_file(request: Request, token: str, download: bool = False) -> Response:
         delivery: FileDelivery = request.app.state.file_delivery
         width = preview_width(request)
+        ssh = delivery.ssh_claims(token) is not None
+        workers = delivery.workers_for(FILE_URL_PREFIX + token)
 
         async def prepare(resource: _CapabilityResponse) -> Response:
-            opened = await resource.open_file(delivery.open_original, token)
+            opened = (
+                await resource.open_file(open_ssh_file, delivery, token)
+                if ssh
+                else await resource.open_file(delivery.open_original, token)
+            )
             if opened is None:
                 raise HTTPException(status_code=404, headers={"Cache-Control": "no-store"})
             if width is not None and not download:
                 return await _image_preview_response(request, opened, resource.workers, width)
             delivered = opened.presentation
-            if delivered.media_type == "text/html" and not download:
+            single_file = ssh or opened.download_name is not None
+            if delivered.media_type == "text/html" and not download and not single_file:
                 try:
                     preview = await resource.workers.run(delivery.preview_for_html, delivered.path)
                     principal = scope_principal(request.scope)
@@ -280,16 +296,21 @@ def register_file_routes(app: FastAPIType) -> None:
                     preview["url"],
                     headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
                 )
+            headers = delivered.response_headers
+            if single_file and delivered.media_type in ACTIVE_DOCUMENT_TYPES:
+                headers["Content-Security-Policy"] = document_csp(external_resources=False)
             return _negotiated_file_response(
                 request,
                 opened,
                 resource.workers,
-                filename=delivered.path.name,
+                filename=opened.download_name or delivered.path.name,
                 disposition="inline" if delivered.inline and not download else "attachment",
-                headers=delivered.response_headers,
+                headers=headers,
             )
 
-        return _CapabilityResponse(delivery.workers_for(FILE_URL_PREFIX + token), prepare)
+        return _CapabilityResponse(
+            workers, prepare, capacity=ssh_capacity(workers) if ssh else None
+        )
 
     @app.get("/api/preview-assets/{token}/.revision")
     async def get_preview_revision(request: Request, token: str) -> Response:

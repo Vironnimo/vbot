@@ -218,7 +218,9 @@
     return answerItems
       .filter((child) => child.type === 'assistant_output')
       .map((child) =>
-        typeof child.content === 'string' ? child.content.trim() : '',
+        typeof child.content === 'string'
+          ? (child.copy_content ?? child.content).trim()
+          : '',
       )
       .filter(Boolean)
       .join('\n\n');
@@ -933,7 +935,7 @@
               source={child.content ?? ''}
               streaming={working}
               caret={working}
-              previewImages
+              fileLinks={child.file_links}
               class={`msg-markdown${working ? ' streaming-text' : ''}`}
             />
           </div>

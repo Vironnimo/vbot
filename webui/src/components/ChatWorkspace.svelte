@@ -1,4 +1,5 @@
 <script module>
+  const loadTextPreview = () => import('./chat/TextPreview.svelte');
   const loadHtmlPreview = () => import('./chat/HtmlPreview.svelte');
 </script>
 
@@ -15,14 +16,8 @@
     saveSessionListFilters,
     saveSessionListOpen,
   } from '$lib/sessionListView.js';
-  import { computePanelPosition, portal } from '$lib/dropdownPanel.js';
-  import { useNavigation } from '$lib/navigation.svelte.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
-  import { writeClipboardText } from '$lib/clipboard.js';
-  import {
-    isDesktopAccessor,
-    openDesktopExternalUrl,
-  } from '$lib/desktopBridge.js';
+  import { openFile } from './chat/deliveredFiles.js';
 
   let {
     active = true,
@@ -232,92 +227,13 @@
     Math.max(minimum, Math.min(100 - minimum, ratio)),
   );
   let lastNavigation = null;
-  let menuPane = $state(null);
-  let menuFile = $state(null);
-  let menuTrigger = null;
-  let menu = $state(null);
-  let menuStyle = $state('visibility: hidden');
-
-  function closeMenu(restoreFocus = false) {
-    menuPane = null;
-    menuFile = null;
-    menuTrigger?.setAttribute('aria-expanded', 'false');
-    if (restoreFocus) menuTrigger?.focus();
-  }
-
-  // Back and Forward close the open file menu before navigating.
-  const shell = useNavigation();
-  $effect(() => {
-    if (!menuFile) return;
-    return shell?.registerLayer({ close: () => closeMenu(true) });
-  });
-
-  async function toggleMenu(index, trigger, file = null, point = null) {
-    if (!point && menuPane === index && menuTrigger === trigger) {
-      closeMenu(true);
-      return;
-    }
-    closeMenu();
-    menuTrigger = trigger;
-    menuTrigger.setAttribute('aria-expanded', 'true');
-    menuPane = index;
-    menuFile = file;
-    menuStyle = 'visibility: hidden';
-    await tick();
-    if (menuPane !== index || menuTrigger !== trigger || !menu) return;
-    const anchor = point
-      ? {
-          getBoundingClientRect: () => ({
-            left: point.x,
-            right: point.x,
-            top: point.y,
-            bottom: point.y,
-            width: 0,
-          }),
-        }
-      : trigger;
-    const position = computePanelPosition(anchor, {
-      panelWidth: 200,
-      contentHeight: menu.scrollHeight,
-    });
-    menuStyle = `left: ${position.left}px; ${position.verticalRule}; width: ${position.width}px; max-height: ${position.optionsMaxHeight}px`;
-    menu.querySelector('[role="menuitem"]')?.focus();
-  }
-
-  function menuKeydown(event) {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeMenu(true);
-      return;
-    }
-    if (event.key === 'Tab') {
-      closeMenu(true);
-      return;
-    }
-    const items = [...menu.querySelectorAll('[role="menuitem"]')];
-    const current = items.indexOf(document.activeElement);
-    let next;
-    if (event.key === 'ArrowDown') next = (current + 1) % items.length;
-    else if (event.key === 'ArrowUp')
-      next = (current - 1 + items.length) % items.length;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = items.length - 1;
-    else return;
-    event.preventDefault();
-    items[next]?.focus();
-  }
 
   function changeContent(index, kind) {
-    closeMenu();
     kinds[index] = kind;
     if (kind === 'preview') previewCreated[index] = true;
     if (index === 1 && kind === 'chat') secondChatCreated = true;
     focusArea(index);
   }
-
-  $effect(() => {
-    if (!active) closeMenu();
-  });
 
   onMount(() => {
     try {
@@ -364,7 +280,6 @@
   // its own Session list or Agent bar.
   function openInOtherArea(fromIndex, target) {
     if (!target?.agentAddress) return;
-    closeMenu();
     const index = 1 - fromIndex;
     if (index === 1) {
       const owner = target.subAgent ? '' : target.agentAddress;
@@ -389,7 +304,6 @@
   });
 
   function openSplit() {
-    closeMenu();
     createSecond();
     if (kinds[1] === 'chat') secondChatCreated = true;
     showBoth();
@@ -398,7 +312,6 @@
   }
 
   function closePane(index) {
-    closeMenu();
     split = false;
     dragging = false;
     singlePane = 1 - index;
@@ -436,109 +349,13 @@
     });
   }
 
-  function openPreview(index, source) {
-    closeMenu();
+  function openPreview(index, file) {
     const target = 1 - index;
     createSecond();
     showBoth();
     previewCreated[target] = true;
     kinds[target] = 'preview';
-    previews[target] = { source };
-  }
-
-  function interceptFiles(node, index) {
-    const handleClick = (event) => {
-      const external = event.target.closest?.('a[data-file-external]');
-      if (external) {
-        openExternal(event, external.href);
-        return;
-      }
-      if (
-        event.defaultPrevented ||
-        event.button !== 0 ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey
-      )
-        return;
-      const anchor = event.target.closest?.('a[data-preview-file]');
-      if (!anchor) return;
-      event.preventDefault();
-      openPreview(index, anchor.dataset.previewFile);
-    };
-    const handleContext = (event) => {
-      const link = event.target.closest?.('a[data-delivered-file]');
-      if (!link) return;
-      event.preventDefault();
-      event.stopPropagation();
-      void toggleMenu(
-        index,
-        link,
-        {
-          source: link.dataset.deliveredFile,
-          filename: link.dataset.fileName,
-          path: link.dataset.filePath,
-          preview: Boolean(link.dataset.previewFile),
-        },
-        event.type === 'contextmenu' && (event.clientX || event.clientY)
-          ? { x: event.clientX, y: event.clientY }
-          : null,
-      );
-    };
-    const handleKey = (event) => {
-      if (
-        event.key === 'ContextMenu' ||
-        (event.shiftKey && event.key === 'F10')
-      )
-        handleContext(event);
-    };
-    node.addEventListener('click', handleClick);
-    node.addEventListener('contextmenu', handleContext);
-    node.addEventListener('keydown', handleKey);
-    return {
-      destroy: () => {
-        node.removeEventListener('click', handleClick);
-        node.removeEventListener('contextmenu', handleContext);
-        node.removeEventListener('keydown', handleKey);
-      },
-    };
-  }
-
-  function openExternal(event, url) {
-    if (!isDesktopAccessor()) return;
-    event.preventDefault();
-    void openDesktopExternalUrl(new URL(url, window.location.href).href).catch(
-      () => {
-        onToast({
-          title: t('preview.externalFailed'),
-          variant: 'error',
-        });
-      },
-    );
-  }
-
-  async function copyFilePath() {
-    const path = menuFile.path;
-    closeMenu(true);
-    try {
-      await writeClipboardText(path);
-      onToast({
-        title: t('files.pathCopied'),
-        variant: 'success',
-      });
-    } catch {
-      onToast({
-        title: t('files.pathCopyFailed'),
-        variant: 'error',
-      });
-    }
-  }
-
-  function downloadUrl(source) {
-    const url = new URL(source, window.location.href);
-    url.searchParams.set('download', 'true');
-    return `${url.pathname}${url.search}${url.hash}`;
+    previews[target] = { ...file };
   }
 
   function moveDivider(event) {
@@ -646,18 +463,6 @@
   });
 </script>
 
-<svelte:window onresize={() => closeMenu()} />
-<svelte:document
-  onpointerdown={(event) => {
-    if (
-      menuPane !== null &&
-      !menu?.contains(event.target) &&
-      !menuTrigger?.contains(event.target)
-    )
-      closeMenu();
-  }}
-/>
-
 {#snippet areaActions(index, inChat = true)}
   <Button
     variant={inChat ? 'secondary' : 'tertiary'}
@@ -743,56 +548,6 @@
   {/if}
 {/snippet}
 
-{#if menuFile}
-  <div
-    bind:this={menu}
-    use:portal
-    class="chat-workspace__menu"
-    id={`${id}-actions`}
-    role="menu"
-    tabindex="-1"
-    aria-label={t('preview.fileActions', {
-      filename: menuFile.filename,
-    })}
-    style={menuStyle}
-    onkeydown={menuKeydown}
-  >
-    {#if menuFile.preview}
-      <Button
-        variant="tertiary"
-        role="menuitem"
-        onClick={() => openPreview(menuPane, menuFile.source)}
-        >{t('split.showPreview')}</Button
-      >{/if}
-    {#if menuFile.path}
-      <Button variant="tertiary" role="menuitem" onClick={copyFilePath}>
-        {t('files.copyPath')}
-      </Button>
-    {/if}
-    <a
-      role="menuitem"
-      href={menuFile.source}
-      target="_blank"
-      rel="noopener noreferrer"
-      onclick={(event) => {
-        openExternal(event, menuFile.source);
-        closeMenu(true);
-      }}>{t('preview.openBrowser')}</a
-    >
-    <a
-      role="menuitem"
-      href={downloadUrl(menuFile.source)}
-      target="_blank"
-      rel="noopener noreferrer"
-      download={menuFile.filename}
-      onclick={(event) => {
-        openExternal(event, downloadUrl(menuFile.source));
-        closeMenu(true);
-      }}>{t('preview.download')}</a
-    >
-  </div>
-{/if}
-
 <div
   bind:this={root}
   class="chat-workspace"
@@ -841,7 +596,6 @@
         aria-label={index === 0 ? t('split.firstArea') : t('split.secondArea')}
         onfocusin={() => (focusedPane = index)}
         onpointerdowncapture={() => (focusedPane = index)}
-        use:interceptFiles={index}
       >
         <div class="chat-workspace__body" hidden={kinds[index] !== 'chat'}>
           {#if index === 0 || secondChatCreated}
@@ -855,6 +609,8 @@
               onNavigationIndicator={indicators.receive[index]}
               onUnattendedResults={unread.receive[index]}
               workspaceActions={chatActions}
+              {onToast}
+              onPreviewFile={(file) => openPreview(index, file)}
               active={active && chatAreaShown(index)}
               interactive={focusedPane === index}
               composerAvailable={!sameSession || editorPane === index}
@@ -884,17 +640,36 @@
         </div>
         <div class="chat-workspace__body" hidden={kinds[index] !== 'preview'}>
           {#if previewCreated[index]}
-            <LazyContent load={loadHtmlPreview}>
-              {#snippet children(HtmlPreview)}
-                <HtmlPreview
-                  active={active &&
-                    kinds[index] === 'preview' &&
-                    (split || singlePane === index)}
-                  workspaceActions={previewActions}
-                  request={previews[index]}
-                />
-              {/snippet}
-            </LazyContent>
+            {@const file = previews[index]}
+            {@const text = file?.kind === 'text' || Boolean(file?.line)}
+            {@const shown =
+              active &&
+              kinds[index] === 'preview' &&
+              (split || singlePane === index)}
+            {#key text}
+              <LazyContent load={text ? loadTextPreview : loadHtmlPreview}>
+                {#snippet children(Preview)}
+                  {#if text}
+                    <Preview
+                      active={shown}
+                      workspaceActions={previewActions}
+                      {file}
+                      onDownload={(file) => openFile(file, onToast, true)}
+                    />
+                  {:else}
+                    <Preview
+                      active={shown}
+                      workspaceActions={previewActions}
+                      request={{
+                        source: file.url,
+                        filename: file.filename,
+                        standalone: Boolean(file.attachment || file.remote),
+                      }}
+                    />
+                  {/if}
+                {/snippet}
+              </LazyContent>
+            {/key}
           {/if}
         </div>
       </section>
@@ -928,37 +703,6 @@
   }
   .split .chat-workspace__pane:first-child {
     flex: 0 0 calc(var(--pane-ratio) - 0.5px);
-  }
-  .chat-workspace__menu {
-    position: fixed;
-    z-index: var(--z-floating);
-    display: flex;
-    flex-direction: column;
-    padding: 4px;
-    overflow-y: auto;
-    border: 1px solid var(--border-2);
-    border-radius: var(--r-md);
-    background: var(--surface-2);
-    box-shadow: var(--dropdown-elevation);
-  }
-  .chat-workspace__menu :global(button),
-  .chat-workspace__menu a {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    min-height: 36px;
-    padding: 8px 12px;
-    font-family: var(--font-ui);
-    text-transform: none;
-    text-decoration: none;
-    color: var(--text-med);
-    font-size: var(--fs-body-sm);
-    border-radius: var(--r-sm);
-  }
-  .chat-workspace__menu a:hover,
-  .chat-workspace__menu a:focus-visible {
-    color: var(--text-hi);
-    background: var(--surface-3);
   }
   .chat-workspace__body {
     display: flex;

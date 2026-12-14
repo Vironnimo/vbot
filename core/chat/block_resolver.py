@@ -136,6 +136,11 @@ class ContentBlockResolver:
         self._server_files = True
 
     @property
+    def attachment_store(self) -> AttachmentStore:
+        """The Session's original-file store for both input and output attachments."""
+        return self._attachment_store
+
+    @property
     def max_image_bytes(self) -> int:
         """Keep prepared copies within the configured attachment byte ceiling."""
         return self._attachment_store.max_size_bytes

@@ -9,15 +9,28 @@ const md = markdownit({
   typographer: false,
 });
 
-// Literal links in Chat are deliberately narrower than Markdown's explicit
-// link syntax: only complete HTTP(S) URLs become interactive. This keeps email,
-// protocol-relative, FTP, and path-like text inert unless the author explicitly
-// writes a Markdown link.
+// In prose, link only complete HTTP(S) URLs. Explicit Markdown can also
+// name a page or a local reference, but cannot launch a protocol handler.
 md.linkify
   .set({ fuzzyLink: false, fuzzyEmail: false, fuzzyIP: false })
   .add('ftp:', null)
   .add('//', null)
   .add('mailto:', null);
+
+const defaultValidate = md.validateLink;
+md.validateLink = (href) =>
+  defaultValidate(href) &&
+  !/^[/\\]{2}/.test(href) &&
+  (!/^[a-z][a-z\d.+-]*:/i.test(href) || /^https?:\/\//i.test(href));
+
+// Cached and streaming Markdown never carry a loadable image source. The
+// mounted view has the message's verified files and the user's load gesture.
+const renderImage = md.renderer.rules.image;
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx];
+  token.attrs[token.attrIndex('src')][0] = 'data-markdown-image';
+  return renderImage(tokens, idx, options, env, self);
+};
 
 md.renderer.rules.fence = (tokens, idx, _options, env) => {
   const token = tokens[idx];
@@ -252,6 +265,7 @@ export function linkifiedTextSegments(src) {
   const codeRanges = plainTextCodeRanges(src);
   const matches = (md.linkify.match(src) ?? []).filter(
     (match) =>
+      md.validateLink(match.url) &&
       !codeRanges.some(
         (range) => match.index >= range.start && match.index < range.end,
       ),

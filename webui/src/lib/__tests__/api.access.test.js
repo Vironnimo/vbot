@@ -64,7 +64,7 @@ describe('access loss', () => {
     if (response.status === 503 && expected.length) expect(waits).toEqual([45]);
   });
 
-  it('reports refused uploads and speech playback', async () => {
+  it('reports refused uploads, speech playback and text previews', async () => {
     await expect(
       api.uploadAttachment(new File(['hello'], 'notes.txt'), {
         fetch: vi
@@ -84,8 +84,17 @@ describe('access loss', () => {
         .next(),
     ).rejects.toMatchObject({ status: 403 });
 
-    expect(losses).toEqual(['devices_unavailable', 'access_denied']);
-    expect(waits).toEqual([90, null]);
+    await expect(
+      api.readTextPreview('/api/files/test.signature', {
+        fetch: vi.fn().mockResolvedValue(refusal(401, 'auth_required')),
+      }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(losses).toEqual([
+      'devices_unavailable',
+      'access_denied',
+      'auth_required',
+    ]);
+    expect(waits).toEqual([90, null, null]);
   });
 
   it.each([

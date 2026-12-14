@@ -381,7 +381,7 @@ def test_role_specific_relational_message_storage_round_trips(
     assistant = ChatMessage.assistant(
         model="provider/model",
         thinking_effort=thinking_effort,
-        content="file:C:\\tmp\\result.txt",
+        content="file:C:\\tmp\\result.txt\nfile:source.py\nattach:missing.zip\nattach:report.zip",
         reasoning="reasoning text",
         reasoning_summary=["**First**\n\nReasoning", "**Second**\n\nMore reasoning"],
         reasoning_meta={"provider_state": {"opaque": True}},
@@ -428,7 +428,22 @@ def test_role_specific_relational_message_storage_round_trips(
                 path="C:\\tmp\\result.txt",
                 start_index=0,
                 end_index=len("file:C:\\tmp\\result.txt"),
-            )
+            ),
+            AssistantFileReference(
+                1,
+                "/work/source.py",
+                0,
+                len("file:source.py"),
+                label="Source",
+                line=4,
+                ssh_directory={"host": "build", "path": "/work"},
+            ),
+            AssistantFileReference(
+                2, "missing.zip", 0, len("attach:missing.zip"), error="unavailable"
+            ),
+            AssistantFileReference(
+                3, "/work/report.zip", 0, len("attach:report.zip"), attachment_id="att_report"
+            ),
         ],
     )
     tool = ChatMessage.tool(
@@ -482,6 +497,10 @@ def test_role_specific_relational_message_storage_round_trips(
         stored_summary,
     ]
     with sqlite3.connect(tmp_path / "sessions.db") as connection:
+        # Older readers must never expose a remote, failed or saved link as a live local file.
+        assert connection.execute(
+            "SELECT path FROM assistant_output_files ORDER BY ordinal"
+        ).fetchall() == [("C:\\tmp\\result.txt",), ("/",), ("/",), ("/",)]
         # The Tool result's text lives once, in its own entry; the call keeps
         # the outcome Chat reported.
         assert connection.execute(

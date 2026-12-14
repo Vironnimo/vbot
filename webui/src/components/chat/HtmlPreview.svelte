@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount, untrack } from 'svelte';
   import { openFilePreview, getFilePreviewRevision } from '$lib/api.js';
+  import { isSignedFileUrl } from '$lib/mediaUrls.js';
   import { t } from '$lib/i18n.js';
   import { tooltip } from '$lib/tooltip.js';
   import Button from '../ui/Button.svelte';
@@ -9,7 +10,6 @@
   import Toggle from '../ui/Toggle.svelte';
 
   let { active = true, request = null, workspaceActions } = $props();
-  let source = $state('');
   let preview = $state(null);
   let loading = $state(false);
   let openError = $state('');
@@ -40,9 +40,8 @@
   let openGeneration = 0;
   let handledRequest = null;
 
-  async function open(nextSource = source) {
-    if (!nextSource.trim()) return;
-    source = nextSource;
+  async function open({ source, standalone, filename } = handledRequest) {
+    if (!source.trim()) return;
     const generation = ++openGeneration;
     abortController?.abort();
     abortController = new AbortController();
@@ -50,9 +49,17 @@
     openError = '';
     refreshError = '';
     try {
-      const next = await openFilePreview(nextSource.trim(), {
-        signal: abortController.signal,
-      });
+      // An attachment or SSH file grants only its own bytes. Never request
+      // a folder capability, follow navigation messages or poll siblings.
+      if (standalone && !isSignedFileUrl(source)) {
+        openError = t('preview.unavailable');
+        return;
+      }
+      const next = standalone
+        ? { url: source, filename }
+        : await openFilePreview(source.trim(), {
+            signal: abortController.signal,
+          });
       if (generation !== openGeneration) return;
       preview = next;
       currentUrl = next.url;
@@ -71,7 +78,7 @@
     const next = request;
     if (next?.source && next !== handledRequest) {
       handledRequest = next;
-      untrack(() => void open(next.source));
+      untrack(() => void open(next));
     }
   });
 
@@ -86,6 +93,7 @@
   onMount(() => {
     const onNavigation = (event) => {
       if (
+        !preview?.token ||
         event.source !== frame?.contentWindow ||
         event.origin !== 'null' ||
         !['vbot-preview-ready', 'vbot-preview-unavailable'].includes(
@@ -164,7 +172,7 @@
       use:tooltip={{ text: pagePath, mono: true, whenTruncated: true }}
       >{pagePath || t('split.preview')}</span
     >
-    {#if preview}
+    {#if preview?.token}
       <span class="html-preview__live-control" use:tooltip={liveDetails}>
         <span class="html-preview__live" aria-live="polite">
           <span class:paused={!autoRefresh} class="html-preview__dot"></span>
@@ -180,6 +188,8 @@
           ariaLabel={t('preview.autoRefresh')}
         />
       </span>
+    {/if}
+    {#if preview}
       <Button
         variant="tertiary"
         icon
@@ -197,6 +207,8 @@
           aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7" /></svg
         >
       </Button>
+    {/if}
+    {#if preview?.token}
       <Button
         variant="tertiary"
         icon

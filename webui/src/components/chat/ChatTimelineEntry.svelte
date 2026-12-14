@@ -167,7 +167,7 @@
 
   function copyableMessageText(message) {
     if (typeof message?.content === 'string') {
-      return message.content;
+      return message.copy_content ?? message.content;
     }
     if (message?.role !== 'user') {
       return '';
@@ -506,7 +506,7 @@
               {:else}
                 <MarkdownContent
                   source={textFromMessage(item.message)}
-                  previewImages
+                  fileLinks={item.message.file_links}
                   class="msg-markdown"
                 />
               {/if}

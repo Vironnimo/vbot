@@ -257,10 +257,10 @@ def test_reply_surface_notes_round_trip_and_render_reminders() -> None:
         and "CLI" in ssh_reminders[2]["content"]
         and "server path" not in ssh_reminders[2]["content"]
     )
-    assert all(
-        "file:" not in item["content"] and "/vbot/local" not in item["content"]
-        for item in ssh_reminders
-    )
+    assert webui.reminder_text() in ssh_reminders[0]["content"]
+    assert "attach:<filesystem-path>" in webui.reminder_text()
+    assert all("/vbot/local" not in item["content"] for item in ssh_reminders)
+    assert all("file:" not in item["content"] for item in ssh_reminders[1:])
     channel_text = _embed_notes_into_request([notes[telegram]])[0]["content"]
     assert channel_text.startswith("<system-reminder>\n")
     assert channel_text.endswith("\n</system-reminder>")
@@ -1194,6 +1194,7 @@ def test_rebuilt_request_gives_each_tool_result_only_its_own_media(tmp_path: Pat
         """Resolve each media block to a text block naming its attachment."""
 
         max_image_bytes = 1024
+        attachment_store = AttachmentStore(tmp_path)
 
         async def resolve_messages(
             self, messages: list[dict[str, Any]], **_kwargs: Any

@@ -72,8 +72,11 @@ describe('ChatWorkspace', () => {
 
   async function start(
     split = true,
-    content = 'Hello! Your website: [index.html](/api/files/file-token)',
+    content = 'Hello! Your website: [index.html](/api/files/file.sig)',
     onToast = () => {},
+    fileLinks = [
+      { url: '/api/files/file.sig', filename: 'index.html', kind: 'html' },
+    ],
   ) {
     rpcMock.mockImplementation(
       createChatRpcMock({
@@ -83,6 +86,7 @@ describe('ChatWorkspace', () => {
               id: 'website-answer',
               role: 'assistant',
               content,
+              file_links: fileLinks,
             },
           ],
           'session-2': [
@@ -1388,7 +1392,7 @@ describe('ChatWorkspace', () => {
     pane(0).querySelector('.msg-markdown a').click();
     await waitForCondition(() => pane(1).querySelector('iframe'));
     expect(rpcMock).toHaveBeenCalledWith('file.preview_open', {
-      source: '/api/files/file-token',
+      source: '/api/files/file.sig',
     });
     expect(pane(1).querySelector('iframe').getAttribute('sandbox')).toBe(
       'allow-scripts allow-downloads',
@@ -1424,7 +1428,7 @@ describe('ChatWorkspace', () => {
     ).toBeNull();
     expect(testChatStateRefs).toHaveLength(1);
     expect(rpcMock).toHaveBeenCalledWith('file.preview_open', {
-      source: '/api/files/file-token',
+      source: '/api/files/file.sig',
     });
     action(1, 'Close area');
     pane(0).querySelector('.msg-markdown a').click();
@@ -1437,13 +1441,20 @@ describe('ChatWorkspace', () => {
     window.history.replaceState({}, '', '/?accessor=desktop');
     const openExternalUrl = vi.fn().mockResolvedValue(undefined);
     window.pywebview = { api: { openExternalUrl } };
-    pane(0).querySelector('[data-file-external]').click();
+    const menuButton = pane(0).querySelector('.file-menu');
+    menuButton.click();
+    await waitForCondition(() => document.querySelector('[role="menu"]'));
+    expect(menuButton.getAttribute('aria-expanded')).toBe('true');
+    const item = (label) =>
+      [...document.querySelectorAll('[role="menuitem"]')].find(
+        (item) => item.textContent.trim() === label,
+      );
+    item('Open in browser').click();
+    flushSync();
     expect(openExternalUrl).toHaveBeenLastCalledWith(
-      new URL('/api/files/file-token', window.location.href).href,
+      new URL('/api/files/file.sig', window.location.href).href,
     );
-    const trigger = pane(0).querySelector(
-      'a[data-preview-file]:not([data-file-external])',
-    );
+    const trigger = pane(0).querySelector('a[data-delivered-file]');
     trigger.dispatchEvent(
       new MouseEvent('contextmenu', {
         bubbles: true,
@@ -1453,18 +1464,11 @@ describe('ChatWorkspace', () => {
       }),
     );
     await waitForCondition(() => document.querySelector('[role="menu"]'));
-    const items = [...document.querySelectorAll('[role="menuitem"]')];
-    expect(items).toHaveLength(3);
-    expect(trigger.getAttribute('aria-expanded')).toBe('true');
-    const download = items.find((item) => item.hasAttribute('download'));
-    expect(download.getAttribute('href')).toBe(
-      '/api/files/file-token?download=true',
-    );
-    expect(download.getAttribute('download')).toBe('index.html');
+    const download = item('Download');
     download.click();
     flushSync();
     expect(openExternalUrl).toHaveBeenLastCalledWith(
-      new URL('/api/files/file-token?download=true', window.location.href).href,
+      new URL('/api/files/file.sig?download=true', window.location.href).href,
     );
     expect(document.querySelector('[role="menu"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
@@ -1482,8 +1486,16 @@ describe('ChatWorkspace', () => {
       const onToast = vi.fn();
       await start(
         false,
-        `Hello! [report.md](/api/files/report-token "${title}")`,
+        `Hello! [report.md](/api/files/report.sig "${title}")`,
         onToast,
+        [
+          {
+            url: '/api/files/report.sig',
+            filename: 'report.md',
+            kind: 'text',
+            path,
+          },
+        ],
       );
       const writeText = vi.fn().mockResolvedValue(undefined);
       Object.defineProperty(navigator, 'clipboard', {
@@ -1519,11 +1531,13 @@ describe('ChatWorkspace', () => {
       expect(event.defaultPrevented).toBe(true);
       const items = [...document.querySelectorAll('[role="menuitem"]')];
       expect(items.map((item) => item.textContent.trim())).toEqual([
-        'Copy file path',
+        'Show preview',
         'Open in browser',
         'Download',
+        'Copy file name',
+        'Copy file path',
       ]);
-      items[0].click();
+      items.at(-1).click();
       await waitForCondition(() => onToast.mock.calls.length > 0);
       expect(
         accessor === 'desktop' ? setClipboardText : writeText,
@@ -1543,12 +1557,58 @@ describe('ChatWorkspace', () => {
     },
   );
 
-  it('supports file menu keyboard navigation across buttons and links, and its preview action', async () => {
+  it('opens the actual source line and downloads the entire file without a line fragment', async () => {
+    const url = '/api/files/source.sig#L2';
+    const file = {
+      url,
+      line: 2,
+      kind: 'text',
+      filename: 'actual.js',
+      path: '/src/actual.js',
+    };
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('one\ntwo\nthree'));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    await start(false, `Hello! [Website.html](${url} "fake.html")`, () => {}, [
+      file,
+    ]);
+    const link = pane(0).querySelector('a[data-delivered-file]');
+    link.click();
+    await waitForCondition(() =>
+      pane(1)?.querySelector('.text-preview [aria-current]'),
+    );
+    expect(pane(1).querySelector('[aria-current]').textContent).toContain(
+      'two',
+    );
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/files/source.sig?download=true'),
+      expect.anything(),
+    );
+    pane(0).querySelector('.file-menu').click();
+    flushSync();
+    Array.from(document.querySelectorAll('[role="menuitem"]'))
+      .find((el) => el.textContent.trim() === 'Copy file path with line')
+      .click();
+    await waitForCondition(() => writeText.mock.calls.length > 0);
+    expect(writeText).toHaveBeenCalledWith('/src/actual.js#L2');
+    const download = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    action(1, 'Download');
+    const original = download.mock.instances.at(-1);
+    expect(original.download).toBe('actual.js');
+    expect(original.href).toMatch(/\/api\/files\/source\.sig\?download=true$/);
+  });
+
+  it('supports file menu keyboard navigation and its preview action', async () => {
     await start(false);
     mockPreviewOpening();
-    const trigger = pane(0).querySelector(
-      'a[data-preview-file]:not([data-file-external])',
-    );
+    const trigger = pane(0).querySelector('a[data-delivered-file]');
     trigger.dispatchEvent(
       new KeyboardEvent('keydown', {
         key: 'F10',
@@ -1564,10 +1624,12 @@ describe('ChatWorkspace', () => {
     items[0].dispatchEvent(
       new KeyboardEvent('keydown', { key: 'End', bubbles: true }),
     );
-    expect(document.activeElement).toBe(items[2]);
-    items[2].dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-    );
+    expect(document.activeElement).toBe(items.at(-1));
+    items
+      .at(-1)
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
     flushSync();
     expect(document.activeElement).toBe(trigger);
     trigger.dispatchEvent(
@@ -1595,7 +1657,7 @@ describe('ChatWorkspace', () => {
     await waitForCondition(() => pane(1)?.querySelector('iframe'));
     expect(document.querySelector('[role="menu"]')).toBeNull();
     expect(rpcMock).toHaveBeenCalledWith('file.preview_open', {
-      source: '/api/files/file-token',
+      source: '/api/files/file.sig',
     });
   });
 });

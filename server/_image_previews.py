@@ -19,10 +19,10 @@ if TYPE_CHECKING:
     from typing import BinaryIO
 
 from core.attachments.attachments import AttachmentError, AttachmentRecord
+from core.utils.canonical_file import open_canonical_file
 from core.utils.file_status import file_revision
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
-from server._capability_file import open_canonical_file
 from server._http_dependencies import HTTPException, Request
 from server.file_delivery import CHAT_IMAGE_MEDIA_TYPES, OpenedFile
 

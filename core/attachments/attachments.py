@@ -111,6 +111,7 @@ _CANONICAL_EXTENSION_BY_MEDIA_TYPE = {
     "video/webm": ".webm",
     "video/x-msvideo": ".avi",
     "text/plain": ".txt",
+    "application/octet-stream": ".bin",
     "application/pdf": ".pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
@@ -257,14 +258,9 @@ class AttachmentStore:
             )
 
     def store(self, filename: str, data: bytes) -> AttachmentRecord:
-        """Persist one blob and sidecar metadata, then return the record."""
+        """Store an incoming attachment subject to the upload allowlist."""
 
-        size_bytes = len(data)
-        if size_bytes > self._max_size_bytes:
-            raise AttachmentTooLargeError(
-                f"Attachment size {size_bytes} exceeds limit {self._max_size_bytes}"
-            )
-
+        self.ensure_within_limit(len(data))
         media_type = _sniff_mime(data, filename)
         if not _is_allowed_mime(media_type):
             raise AttachmentTypeNotAllowedError(f"Attachment type not allowed: {media_type}")
@@ -272,7 +268,26 @@ class AttachmentStore:
         stored_filename = _filename_with_extension(
             replace_lone_surrogates(filename), canonical_extension
         )
+        return self._publish(stored_filename, data, media_type)
 
+    def store_output(self, filename: str, data: bytes) -> AttachmentRecord:
+        """Save an Assistant output verbatim, including download-only binary formats."""
+
+        self.ensure_within_limit(len(data))
+        if (
+            not filename.strip()
+            or filename in {".", ".."}
+            or any(ch in "/\\:" or ord(ch) < 32 or ord(ch) == 127 for ch in filename)
+        ):
+            raise AttachmentError("Output filename must be a basename")
+        media_type = _sniff_mime(data, filename)
+        # A binary file (including an empty ZIP) can consist entirely of UTF-8 bytes.
+        if media_type == "text/plain" and b"\x00" in data:
+            media_type = "application/octet-stream"
+        return self._publish(replace_lone_surrogates(filename), data, media_type)
+
+    def _publish(self, stored_filename: str, data: bytes, media_type: str) -> AttachmentRecord:
+        size_bytes = len(data)
         stored_at = datetime.now(UTC).isoformat()
         self._require_canonical_directory()
         try:
@@ -333,9 +348,11 @@ class AttachmentStore:
         # Each store exclusively allocates a fresh blob and sidecar.
         return await _STORE_WORKERS.for_owner(object()).run(self.store, filename, data)
 
-    def get(self, attachment_id: str) -> AttachmentRecord:
+    def get(self, attachment_id: str, *, canonical_path: bool = False) -> AttachmentRecord:
         """Load the canonical attachment record and verify its blob."""
-        record, _ = self._get_record(attachment_id, require_blob=True)
+        record, _ = self._get_record(
+            attachment_id, require_blob=True, canonical_path=canonical_path
+        )
         return record
 
     def get_for_session(self, attachment_id: str, generation_id: str) -> AttachmentRecord:
@@ -359,11 +376,11 @@ class AttachmentStore:
         return record, status
 
     def _get_record(
-        self, attachment_id: str, *, require_blob: bool
+        self, attachment_id: str, *, require_blob: bool, canonical_path: bool = False
     ) -> tuple[AttachmentRecord, stat_result | None]:
 
         normalized_id = _normalize_attachment_id(attachment_id)
-        self._require_canonical_directory()
+        directory = self._require_canonical_directory()
         sidecar_path = self._sidecar_path(normalized_id)
         if self._regular_file_status(sidecar_path) is None:
             raise AttachmentNotFoundError(f"Attachment not found: {normalized_id}")
@@ -386,6 +403,10 @@ class AttachmentStore:
             )
 
         blob_path = self._blob_path(normalized_id, metadata["media_type"])
+        if canonical_path:
+            # Only the configured data directory may be an alias. Preserve the
+            # verified relative name for a no-follow open, including its leaf.
+            blob_path = directory / blob_path.name
         status = None
         if require_blob:
             status = self._regular_file_status(blob_path)
@@ -465,7 +486,7 @@ class AttachmentStore:
         sidecar.unlink()
         return True
 
-    def _require_canonical_directory(self) -> None:
+    def _require_canonical_directory(self) -> Path:
         """A missing directory is fine; redirecting managed storage is not."""
         try:
             status = stat_or_none(self._attachments_dir, follow_symlinks=False)
@@ -474,6 +495,7 @@ class AttachmentStore:
                 status is not None and (is_link_status(status) or not stat.S_ISDIR(status.st_mode))
             ):
                 raise AttachmentError("Attachment storage is redirected or is not a directory")
+            return canonical
         except OSError as exc:
             raise AttachmentError("Cannot check the attachment folder") from exc
 

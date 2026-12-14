@@ -784,6 +784,28 @@ def test_assistant_output_files_require_a_marker_span(span: dict[str, Any]) -> N
         ChatMessage.from_dict(data)
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"attachment_id": "../outside"},
+        {"attachment_id": "att_123", "error": "unavailable"},
+        {"ssh_directory": {"path": "/folder"}},
+        {"line": True},
+        {"label": []},
+    ],
+)
+def test_assistant_output_files_reject_malformed_or_conflicting_sources(
+    fields: dict[str, Any],
+) -> None:
+    data = ChatMessage.assistant(model="openai/gpt-5.2", content="attach:file.zip").to_dict()
+    data["output_files"] = [
+        {"line_index": 0, "path": "file.zip", "start_index": 0, "end_index": 15, **fields}
+    ]
+
+    with pytest.raises(ChatMessageValidationError, match="output_files"):
+        ChatMessage.from_dict(data)
+
+
 _BAD_TIMING = {"started_at": "no-offset", "completed_at": "x", "duration_ms": 1}
 
 

@@ -1,4 +1,4 @@
-"""Signed, stateless delivery of original server-local Assistant output files."""
+"""Signed delivery of live files, saved Assistant attachments and previews."""
 
 from __future__ import annotations
 
@@ -7,24 +7,27 @@ import hashlib
 import hmac
 import html
 import json
+import mimetypes
 import os
 import re
 import secrets
 import stat
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
-from core.attachments import sniff_media_type
+from core.attachments import AttachmentError, AttachmentRecord, AttachmentStore, sniff_media_type
+from core.utils.canonical_file import VerifiedFile, open_canonical_file
 from core.utils.file_status import file_revision, is_link_status, stat_or_none
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
-from server._capability_file import VerifiedFile, open_canonical_file
 
 JsonObject = dict[str, Any]
 _FILE_PREVIEW_WORKERS = OwnerWorkerPools[Path | None](name="file-preview", max_workers=2)
+_SSH_FILE_WORKERS = OwnerWorkerPools[str](name="ssh-file", max_workers=2)
 
 FILE_URL_PREFIX = "/api/files/"
 # How the WebUI presents the files of a Tool display.
@@ -56,7 +59,6 @@ _SIGNATURE_IN_JSON = re.compile(rb"\.[A-Za-z0-9_-]{43}")
 _SIGNATURE_IN_JSON_TEXT = re.compile(r"\.[A-Za-z0-9_-]{43}")
 _HASHED_EXTENSION_ASSET = re.compile(r"assets/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)")
 _APP_ROOT = Path(__file__).resolve().parents[1]
-_ABSOLUTE_URL = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|//)")
 _FORMATTED_REFERENCE = re.compile(
     # Match complete destinations/attributes, so an absolute URL's path or
     # query can never be mistaken for a local URL and receive a fresh grant.
@@ -120,9 +122,9 @@ _WIDGET_FONT_CSS = "https://fonts.googleapis.com"
 _WIDGET_FONT_FILES = "https://fonts.gstatic.com"
 
 
-def document_csp(assets: str = "") -> str:
+def document_csp(assets: str = "", *, external_resources: bool = True) -> str:
     """One active-document policy for browser and embedded website views."""
-    resources = f"https: {assets}".strip()
+    resources = f"https: {assets}".strip() if external_resources else ""
     local_sources = assets or "'none'"
     return "; ".join(
         [
@@ -170,6 +172,7 @@ class OpenedFile:
     presentation: DeliveredFile
     handle: VerifiedFile
     precompressed: bool = False
+    download_name: str | None = None
 
     def close(self) -> None:
         self.handle.close()
@@ -185,7 +188,13 @@ def may_contain_encoded_capability(encoded: bytes | str) -> bool:
 class FileDelivery:
     """Mint and verify filesystem capability URLs without storing file bytes or IDs."""
 
-    def __init__(self, *, secret: bytes | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        secret: bytes | None = None,
+        attachments: Callable[[], AttachmentStore] | None = None,
+    ) -> None:
+        self._attachments = attachments
         self._secret = secret if secret is not None else secrets.token_bytes(32)
         if not self._secret:
             raise ValueError("file delivery secret must not be empty")
@@ -252,7 +261,7 @@ class FileDelivery:
                     and _SIGNED_TOKEN.fullmatch(item)
                 ):
                     return bind(item)
-                if "/api/" not in item or _ABSOLUTE_URL.match(item):
+                if "/api/" not in item:
                     return item
                 reference = _CAPABILITY_URL.search(item)
                 if reference is None:
@@ -370,7 +379,10 @@ class FileDelivery:
         root = None
         try:
             if source.startswith(FILE_URL_PREFIX):
-                path = self._original_path(source[len(FILE_URL_PREFIX) :])
+                token = source[len(FILE_URL_PREFIX) :]
+                if remote := self.ssh_claims(token):
+                    return _SSH_FILE_WORKERS.for_owner(remote[0]["host"])
+                path = self._original_path(token)
                 root = path.parent if path else None
             elif source.startswith(PREVIEW_URL_PREFIX):
                 root = self._preview_root(
@@ -390,7 +402,11 @@ class FileDelivery:
     def open_preview(self, source: str) -> JsonObject:
         """Grant read-only access to a website rooted beside its entry HTML file."""
         if source.startswith(FILE_URL_PREFIX):
-            delivered = self.resolve_token(source[len(FILE_URL_PREFIX) :])
+            token = source[len(FILE_URL_PREFIX) :]
+            # A single-file grant must never confer access to the blob store's siblings.
+            if self._original_path(token) is None:
+                raise ValueError("File is no longer available")
+            delivered = self.resolve_token(token)
             if delivered is None or delivered.media_type != "text/html":
                 raise ValueError("File is no longer available")
             entry = delivered.path
@@ -1003,7 +1019,10 @@ class FileDelivery:
             return projected
 
         lines = content.splitlines(keepends=True)
+        copy_lines = lines.copy()
+        links: list[JsonObject] = []
         replacements_by_line: dict[int, list[tuple[int, int, str]]] = {}
+        copies_by_line: dict[int, list[tuple[int, int, str]]] = {}
         for reference in references:
             if not isinstance(reference, dict):
                 continue
@@ -1021,31 +1040,89 @@ class FileDelivery:
                 or not isinstance(start_index, int)
                 or isinstance(end_index, bool)
                 or not isinstance(end_index, int)
+                or not 0 <= start_index < end_index <= len(lines[line_index].rstrip("\r\n"))
             ):
                 continue
-            opened = self._open_original_file(Path(path_value))
-            if opened is None:
-                continue
-            try:
-                presentation = opened.presentation
-                token = self._mint_token(presentation.path, opened.handle.status)
-            finally:
-                opened.close()
-            label = _escape_markdown_label(presentation.path.name)
-            title = html.escape(str(presentation.path).replace("\\", "\\\\"), quote=True)
-            title = title.replace("\r", "&#13;").replace("\n", "&#10;")
-            markdown = (
-                f"![{label}]({FILE_URL_PREFIX}{token})"
-                if presentation.media_type in CHAT_IMAGE_MEDIA_TYPES
-                else f'[{label}]({FILE_URL_PREFIX}{token} "{title}")'
-            )
+            link = self._output_link(reference, path_value)
+            if link is None:
+                if not (reference.get("error") or reference.get("attachment_id")):
+                    continue
+                name = PurePosixPath(path_value.replace("\\", "/")).name
+                reason = (
+                    "file too large"
+                    if reference.get("error") == "too_large"
+                    else "file unavailable"
+                )
+                plain = f"{name} ({reason})"
+                markdown = _escape_markdown_label(plain)
+            else:
+                links.append(link)
+                plain = link.get("label") or link["filename"]
+                if "line" in link and not link.get("label"):
+                    plain += f"#L{link['line']}"
+                markdown = _file_markdown(link, plain)
             replacements_by_line.setdefault(line_index, []).append(
                 (start_index, end_index, markdown)
             )
+            copies_by_line.setdefault(line_index, []).append((start_index, end_index, plain))
         for line_index, replacements in replacements_by_line.items():
             lines[line_index] = _apply_line_replacements(lines[line_index], replacements)
+            copy_lines[line_index] = _apply_line_replacements(
+                copy_lines[line_index], copies_by_line[line_index]
+            )
         projected["content"] = "".join(lines)
+        if links:
+            projected["file_links"] = links
+            projected["copy_content"] = "".join(copy_lines)
         return projected
+
+    def _output_link(self, reference: JsonObject, path: str) -> JsonObject | None:
+        """Only live local links inspect an original while projecting History."""
+        if "error" in reference:
+            return None
+        link: JsonObject
+        if "attachment_id" in reference:
+            record = self._attachment(reference["attachment_id"])
+            if record is None:
+                return None
+            filename = record.filename
+            media_type = _document_type(filename, record.media_type)
+            token = self._sign_file({"attachment_id": record.id, "filename": filename})
+            link = {"url": FILE_URL_PREFIX + token, "attachment": True}
+        elif "ssh_directory" in reference:
+            directory = reference["ssh_directory"]
+            filename = PurePosixPath(path).name
+            # Presentation hint only. The SSH route checks the opened bytes on access.
+            media_type = _remote_type(filename, line=reference.get("line"))
+            link = {
+                "url": self.ssh_url(directory, path),
+                "attachment": False,
+                "path": path,
+                "remote": True,
+            }
+        else:
+            opened = self._open_original_file(Path(path))
+            if opened is None:
+                return None
+            try:
+                presentation = opened.presentation
+                filename = presentation.path.name
+                media_type = presentation.media_type
+                token = self._mint_token(presentation.path, opened.handle.status)
+                link = {
+                    "url": FILE_URL_PREFIX + token,
+                    "attachment": False,
+                    "path": str(presentation.path),
+                }
+            finally:
+                opened.close()
+        link.update(filename=filename, kind=_link_kind(media_type))
+        if label := reference.get("label"):
+            link["label"] = label
+        if link["kind"] == "text" and (line := reference.get("line")):
+            link["line"] = line
+            link["url"] += f"#L{line}"
+        return link
 
     def _project_media_files(
         self, references: Any, *, legacy_kind: str | None = None
@@ -1105,24 +1182,60 @@ class FileDelivery:
 
     def open_original(self, token: str) -> OpenedFile | None:
         """Verify one capability and prepare its current opened file for transfer."""
-        path = self._original_path(token)
+        claims = self._file_claims(token)
+        if "attachment_id" in claims:
+            record = self._attachment(claims["attachment_id"])
+            if record is None or record.filename != claims.get("filename"):
+                return None
+            return self._open_original_file(Path(record.file_path), filename=record.filename)
+        path = self._local_path(claims)
         return self._open_original_file(path) if path is not None else None
 
+    def _attachment(self, attachment_id: str) -> AttachmentRecord | None:
+        try:
+            return (
+                self._attachments().get(attachment_id, canonical_path=True)
+                if self._attachments
+                else None
+            )
+        except AttachmentError, OSError, ValueError:
+            return None
+
+    def ssh_url(self, directory: JsonObject, path: str) -> str:
+        token = self._sign_file({"ssh_directory": directory, "remote_path": path})
+        return FILE_URL_PREFIX + token
+
+    def ssh_claims(self, token: str) -> tuple[JsonObject, str] | None:
+        claims = self._file_claims(token)
+        directory, path = claims.get("ssh_directory"), claims.get("remote_path")
+        if (
+            isinstance(directory, dict)
+            and isinstance(directory.get("host"), str)
+            and isinstance(path, str)
+        ):
+            return directory, path
+        return None
+
     def _original_path(self, token: str) -> Path | None:
+        return self._local_path(self._file_claims(token))
+
+    @staticmethod
+    def _local_path(claims: JsonObject) -> Path | None:
+        if not isinstance(claims.get("path"), str):
+            return None
+        path = Path(claims["path"])
+        return path if path.is_absolute() else None
+
+    def _file_claims(self, token: str) -> JsonObject:
         token = self._inner_token(token)
         if not self._valid_signature(token, b""):
-            return None
+            return {}
         payload = token.split(".")[0]
         try:
             claims = json.loads(_urlsafe_decode(payload).decode("utf-8"))
-            if not isinstance(claims, dict) or not isinstance(claims.get("path"), str):
-                return None
-            path = Path(claims["path"])
-            if not path.is_absolute():
-                return None
+            return claims if isinstance(claims, dict) else {}
         except OSError, RuntimeError, UnicodeDecodeError, ValueError:
-            return None
-        return path
+            return {}
 
     def _mint_token(self, path: Path, status: os.stat_result | None) -> str:
         # Browsers may reuse an already-decoded image at the same URL even with
@@ -1130,22 +1243,25 @@ class FileDelivery:
         # The revision changes cache identity only: old links still serve the
         # current original, and missing files retain an address for UI recovery.
         revision = file_revision(status) if status is not None else None
-        payload = _urlsafe_encode(
-            json.dumps({"path": str(path), "revision": revision}, separators=(",", ":")).encode(
-                "utf-8"
-            )
-        )
+        return self._sign_file({"path": str(path), "revision": revision})
+
+    def _sign_file(self, claims: JsonObject) -> str:
+        payload = _urlsafe_encode(json.dumps(claims, separators=(",", ":")).encode("utf-8"))
         signature = _urlsafe_encode(
             hmac.digest(self._secret, payload.encode("ascii"), hashlib.sha256)
         )
         return f"{payload}.{signature}"
 
     @staticmethod
-    def _open_original_file(path: Path) -> OpenedFile | None:
+    def _open_original_file(path: Path, *, filename: str | None = None) -> OpenedFile | None:
         try:
             handle = open_canonical_file(path)
             try:
-                return OpenedFile(_original_presentation(handle), handle)
+                return OpenedFile(
+                    _original_presentation(handle, filename=filename),
+                    handle,
+                    download_name=filename,
+                )
             except BaseException:
                 handle.close()
                 raise
@@ -1153,7 +1269,7 @@ class FileDelivery:
             return None
 
 
-def _original_presentation(handle: VerifiedFile) -> DeliveredFile:
+def _original_presentation(handle: VerifiedFile, *, filename: str | None = None) -> DeliveredFile:
     probe = handle.read(0, FILE_SNIFF_BYTES)
     resolved = handle.path
     # A bounded probe may split the final UTF-8 character of a large report.
@@ -1163,22 +1279,87 @@ def _original_presentation(handle: VerifiedFile) -> DeliveredFile:
         except UnicodeDecodeError as exc:
             if exc.reason == "unexpected end of data":
                 probe = probe[: exc.start]
-    media_type = sniff_media_type(probe, resolved.name)
+    name = filename or resolved.name
+    media_type = sniff_media_type(probe, name)
     if media_type == "text/plain" and b"\0" in probe:
         media_type = "application/octet-stream"
     # The storage sniffer intentionally labels all UTF-8 source as plain text.
     # Refine only verified text here; never let a suffix override binary magic.
-    if media_type == "text/plain":
-        media_type = {
-            ".html": "text/html",
-            ".htm": "text/html",
-            ".svg": "image/svg+xml",
-        }.get(resolved.suffix.lower(), media_type)
+    media_type = _document_type(name, media_type)
     return DeliveredFile(
         path=resolved,
         media_type=media_type,
         inline=(media_type in BROWSER_MEDIA_TYPES or media_type.startswith(("audio/", "video/"))),
     )
+
+
+def _remote_type(filename: str, *, line: int | None) -> str:
+    # OS MIME databases disagree on common source extensions (e.g. .ts).
+    # An explicit line location always requests a bounded, inert text preview.
+    if line or PurePosixPath(filename).suffix.lower() in {
+        ".c",
+        ".cpp",
+        ".cs",
+        ".css",
+        ".go",
+        ".h",
+        ".hpp",
+        ".ini",
+        ".java",
+        ".js",
+        ".json",
+        ".jsx",
+        ".kt",
+        ".log",
+        ".lua",
+        ".md",
+        ".php",
+        ".ps1",
+        ".py",
+        ".rb",
+        ".rs",
+        ".sh",
+        ".sql",
+        ".svelte",
+        ".swift",
+        ".toml",
+        ".ts",
+        ".tsx",
+        ".vue",
+        ".yaml",
+        ".yml",
+    }:
+        return "text/plain"
+    return mimetypes.guess_file_type(filename)[0] or "application/octet-stream"
+
+
+def _document_type(filename: str, media_type: str) -> str:
+    if media_type == "text/plain":
+        return {
+            ".html": "text/html",
+            ".htm": "text/html",
+            ".svg": "image/svg+xml",
+        }.get(PurePosixPath(filename).suffix.lower(), media_type)
+    return media_type
+
+
+def _link_kind(media_type: str) -> str:
+    if media_type in CHAT_IMAGE_MEDIA_TYPES:
+        return "image"
+    if media_type.startswith(("audio/", "video/")):
+        return media_type.partition("/")[0]
+    if media_type == "application/pdf":
+        return "pdf"
+    if media_type == "text/html":
+        return "html"
+    if media_type.startswith("text/") or media_type in {
+        "application/json",
+        "application/xml",
+        "application/javascript",
+        "image/svg+xml",
+    }:
+        return "text"
+    return "file"
 
 
 def _markdown_destination_end(content: str, start: int) -> int:
@@ -1220,8 +1401,22 @@ def _urlsafe_decode(value: str) -> bytes:
     return base64.b64decode(value + padding, altchars=b"-_", validate=True)
 
 
+def _file_markdown(link: JsonObject, plain: str) -> str:
+    label = _escape_markdown_label(plain)
+    if link["kind"] == "image":
+        return f"![{label}]({link['url']})"
+    title = ""
+    if path := link.get("path"):
+        escaped = html.escape(path.replace("\\", "\\\\"), quote=True)
+        escaped = escaped.replace("(", "&#40;").replace(")", "&#41;")
+        escaped = escaped.replace("\r", "&#13;").replace("\n", "&#10;")
+        title = f' "{escaped}"'
+    return f"[{label}]({link['url']}{title})"
+
+
 def _escape_markdown_label(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+    # Keep URI-like labels from absorbing the next destination during binding.
+    return re.sub(r"([\\\[\]_*~\x60<>&|])", r"\\\1", value).replace(":", "&#58;")
 
 
 def _line_ending(value: str) -> str:

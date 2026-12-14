@@ -10,22 +10,36 @@ import pytest
 from core.chat import ChatMessage
 from core.chat.content_blocks import FileBlock
 from core.chat.messages import ToolCall
+from core.chat.output_files import AssistantFileReference
 from core.runs import Run
 from core.sessions import ChatSessionManager
 from core.sessions._store_attachments import snapshot_references
 
 
-@pytest.mark.parametrize("reference", ["file", "tool", "path"])
+@pytest.mark.parametrize("reference", ["file", "output", "tool", "path"])
 def test_old_history_backfill_and_old_snapshot_reads_preserve_attachment_handles(
     tmp_path: Path, reference: str
 ) -> None:
-    attachment_id = "legacy_file" if reference == "file" else "att_sample123"
+    attachment_id = "legacy_file" if reference in {"file", "output"} else "att_sample123"
     manager = ChatSessionManager(tmp_path)
     try:
         session = manager.create("coder")
         if reference == "file":
             session.append(
                 ChatMessage.user([FileBlock("file", attachment_id, "file.txt", "text/plain")])
+            )
+        elif reference == "output":
+            marker = "attach:file.zip"
+            session.append(
+                ChatMessage.assistant(
+                    model="test",
+                    content=marker,
+                    output_files=[
+                        AssistantFileReference(
+                            0, "/work/file.zip", 0, len(marker), attachment_id=attachment_id
+                        )
+                    ],
+                )
             )
         elif reference == "tool":
             session.append(

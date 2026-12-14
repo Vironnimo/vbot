@@ -45,10 +45,10 @@ export function conversationTimelineRows(items) {
     const rows = [];
     // A recovery continues an interrupted text at its exact last character.
     // Show that prefix only once its continuation proves to be an answer.
-    let answerPrefix = '';
+    const answerPrefix = [];
     for (const child of item.items) {
       if (child.type === 'user_message' || child.type === 'tool_call')
-        answerPrefix = '';
+        answerPrefix.length = 0;
       if (child.type === 'user_message' && isConversationInput(child.message)) {
         rows.push({
           id: child.id,
@@ -58,13 +58,14 @@ export function conversationTimelineRows(items) {
         });
       } else if (child.type === 'assistant_output') {
         if (child.interrupted && child.messages?.[0]?.phase !== 'commentary') {
-          answerPrefix += child.content;
+          answerPrefix.push(child);
           continue;
         }
         if (!child.finalAnswer) {
-          if (!child.streaming) answerPrefix = '';
+          if (!child.streaming) answerPrefix.length = 0;
           continue;
         }
+        const parts = [...answerPrefix, child];
         rows.push({
           id: child.id,
           type: 'message',
@@ -73,11 +74,15 @@ export function conversationTimelineRows(items) {
             id: child.messageId ?? child.id,
             timestamp: child.timestamp,
             role: 'assistant',
-            content: answerPrefix + child.content,
+            content: parts.map((part) => part.content).join(''),
+            copy_content: parts
+              .map((part) => part.copy_content ?? part.content)
+              .join(''),
+            file_links: parts.flatMap((part) => part.file_links ?? []),
             run_id: item.runId,
           },
         });
-        answerPrefix = '';
+        answerPrefix.length = 0;
       } else if (child.type === 'history_gap') {
         // Earlier pages can still hold user messages or answers.
         rows.push(child);

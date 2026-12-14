@@ -1,4 +1,8 @@
-import { attachmentUrl, isSpeechPlaybackUrl } from '../mediaUrls.js';
+import {
+  attachmentUrl,
+  isSignedFileUrl,
+  isSpeechPlaybackUrl,
+} from '../mediaUrls.js';
 export { isSpeechPlaybackUrl } from '../mediaUrls.js';
 import {
   rpc,
@@ -24,6 +28,59 @@ export const openFilePreview = (source, options = {}) =>
 
 export const getFilePreviewRevision = (token, options = {}) =>
   rpc('file.preview_revision', { token }, options);
+
+// Request one extra byte to detect truncation. Enforce the bound while
+// reading too, in case an intermediary ignored the Range header.
+const TEXT_PREVIEW_BYTES = 512 * 1024;
+export async function readTextPreview(source, options = {}) {
+  const url = typeof source === 'string' && source.replace(/#L[1-9]\d*$/, '');
+  if (!isSignedFileUrl(url))
+    throw new ApiClientError(
+      RPC_ERROR_INVALID_CLIENT_REQUEST,
+      'Invalid file URL',
+    );
+  const response = await (options.fetch ?? globalThis.fetch)(
+    buildHttpUrl(url + '?download=true', options.baseUrl),
+    {
+      headers: { Range: 'bytes=0-' + TEXT_PREVIEW_BYTES },
+      redirect: 'error',
+      signal: options.signal,
+    },
+  );
+  // A range beginning at 0 is unsatisfiable for an empty original.
+  if (
+    response.status === 416 &&
+    /^(?:bytes )?\*\/0$/.test(response.headers.get('content-range'))
+  ) {
+    await response.body?.cancel().catch(() => {});
+    return { text: '', truncated: false };
+  }
+  if (!response.ok || !response.body) {
+    if (!response.ok) await reportRefusedHttpResponse(response);
+    throw new ApiClientError(RPC_ERROR_HTTP, 'Text preview unavailable', {
+      status: response.status,
+    });
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let text = '';
+  let remaining = TEXT_PREVIEW_BYTES;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return { text: text + decoder.decode(), truncated: false };
+      const bytes = value.subarray(0, remaining);
+      if (bytes.includes(0))
+        throw new ApiClientError(RPC_ERROR_RESPONSE, 'Binary file');
+      text += decoder.decode(bytes, { stream: true });
+      if (value.length > remaining) return { text, truncated: true };
+      remaining -= bytes.length;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 
 const ATTACHMENT_UPLOAD_ENDPOINT = '/api/upload';
 

@@ -16,7 +16,11 @@ from core.chat.messages import (
     ToolCall,
     ToolCallRejection,
 )
-from core.chat.output_files import OutputFileScope, resolve_assistant_file_references
+from core.chat.output_files import (
+    AssistantFileReference,
+    OutputFileScope,
+    resolve_assistant_file_references,
+)
 from core.chat.usage import ContextTarget, RequestContextEstimate, RequestContextUsage
 from core.chat.wire_shaping import (
     _assistant_continuation_dict,
@@ -463,12 +467,7 @@ def _terminal_outcome_error(
     )
 
 
-async def _combined_interrupted_result(
-    messages: list[ChatMessage],
-    *,
-    run: Run,
-    output_scope: OutputFileScope,
-) -> ChatMessage:
+def _combined_interrupted_result(messages: list[ChatMessage]) -> ChatMessage:
     """Return one consumer-facing view of every visible recovery fragment."""
     if not messages:
         raise AssertionError("interrupted result requires at least one Assistant message")
@@ -480,18 +479,41 @@ async def _combined_interrupted_result(
         raise AssertionError("interrupted Assistant result requires a model")
     content = "".join(message.content for message in messages if isinstance(message.content, str))
     reasoning = "".join(message.reasoning for message in messages if message.reasoning)
-    message = ChatMessage.assistant(
+    # Each stored fragment already owns its authorized links and saved bytes.
+    # Combining fragments must neither read a second copy nor create a marker
+    # out of text that crossed a recovery boundary.
+    references = []
+    row = column = 0
+    ends_cr = False
+    for fragment in messages:
+        if not isinstance(fragment.content, str) or not fragment.content:
+            continue
+        if ends_cr and fragment.content.startswith("\n"):
+            row -= 1
+        for ref in fragment.output_files or ():
+            shift = column if ref.line_index == 0 else 0
+            references.append(
+                replace(
+                    ref,
+                    line_index=ref.line_index + row,
+                    start_index=ref.start_index + shift,
+                    end_index=ref.end_index + shift,
+                )
+            )
+        lines = (fragment.content + " ").splitlines()
+        row += len(lines) - 1
+        column = (column if len(lines) == 1 else 0) + len(lines[-1]) - 1
+        ends_cr = fragment.content.endswith("\r")
+    return ChatMessage.assistant(
         model=latest.model,
         content=content or None,
+        output_files=references or None,
         reasoning=reasoning or None,
         reasoning_scope=latest.reasoning_scope,
         phase=latest.phase,
         usage=latest.usage,
         interrupted=True,
         interruption_cause=latest.interruption_cause,
-    )
-    return await _with_assistant_output_files(
-        message, run=run, scope=output_scope, preserve_after_cancel=True
     )
 
 
@@ -522,19 +544,29 @@ async def _with_assistant_output_files(
 ) -> ChatMessage:
     """Attach resolved output files once at the canonical Assistant boundary."""
     if (
-        not scope.server_files
-        or message.output_files is not None
+        message.output_files is not None
         or not isinstance(message.content, str)
-        or "file:" not in message.content
+        or ("file:" not in message.content and "attach:" not in message.content)
     ):
         return message
-    output_files = await _finish_visible_boundary(
-        _OUTPUT_FILE_WORKERS.for_owner(run.id).run(
+
+    content = message.content
+
+    async def resolve_files() -> list[AssistantFileReference] | None:
+        permissions = (
+            await scope.refresh_permissions() if scope.refresh_permissions else scope.permissions
+        )
+        return await _OUTPUT_FILE_WORKERS.for_owner(run.id).run(
             resolve_assistant_file_references,
-            message.content,
+            content,
             cwd=scope.cwd,
-            permissions=scope.permissions,
-        ),
+            permissions=permissions,
+            attachment_store=scope.attachment_store,
+            ssh_directory=scope.ssh_directory,
+        )
+
+    output_files = await _finish_visible_boundary(
+        resolve_files(),
         run,
         preserve_after_cancel,
     )

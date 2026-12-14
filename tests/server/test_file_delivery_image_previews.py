@@ -22,9 +22,9 @@ from PIL import Image
 from core.access.config import access_config
 from core.access.devices import DeviceStore, new_device
 from core.attachments import AttachmentStore
+from core.utils.canonical_file import VerifiedFile
 from core.utils.workers import BoundedWorkerPool
 from server import _file_routes, _image_previews
-from server._capability_file import VerifiedFile
 from server._file_routes import register_file_routes
 from server._upload_routes import register_upload_routes
 from server.app import create_app

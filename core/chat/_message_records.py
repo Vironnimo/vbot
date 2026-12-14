@@ -54,8 +54,10 @@ COMPACTION_CHECKPOINT_GUIDANCE = (
 )
 REPLY_SURFACE_NOTE_PREFIX = "[reply-surface] "
 WEBUI_REPLY_SURFACE_REMINDER = (
-    "Reply surface: WebUI/Desktop. To show an image or provide a file download, include "
-    "file:<filesystem-path> in your reply; vBot renders it automatically."
+    "Reply surface: WebUI/Desktop. To link the current file, use file:<filesystem-path> "
+    "in your reply. To give the user a downloadable copy, use attach:<filesystem-path>. "
+    'Quote paths with spaces, e.g. attach:"Sales report.pdf". '
+    "For a line, use file:src/main.py#L42. For a custom label, use [Report](attach:report.pdf)."
 )
 TUI_REPLY_SURFACE_REMINDER = (
     "Reply surface: terminal TUI. Markdown and code render in the terminal; images, "
@@ -561,7 +563,7 @@ class ReplySurface:
     def reminder_text(self, *, server_files: bool = True) -> str:
         """Render the Model-facing reminder for this destination and working directory."""
         if self.kind == "webui":
-            return WEBUI_REPLY_SURFACE_REMINDER if server_files else "Reply surface: WebUI/Desktop."
+            return WEBUI_REPLY_SURFACE_REMINDER
         if self.kind == "tui":
             return (
                 TUI_REPLY_SURFACE_REMINDER
