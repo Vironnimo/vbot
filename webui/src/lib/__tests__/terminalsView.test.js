@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { t } from '../i18n.js';
 import {
   clampTerminalGrid,
   layoutForCount,
@@ -299,7 +300,10 @@ describe('terminal catalog', () => {
     });
     controller.queueInput('x'.repeat(70000));
     controller.selectGroup('g2');
-    expect(onInputInterrupted).toHaveBeenCalledWith('term-1');
+    expect(onInputInterrupted).toHaveBeenCalledWith(
+      'term-1',
+      t('terminals.inputUnconfirmed'),
+    );
     expect(state.selectedGroupId).toBe('g2');
     expect(state.selectedTerminalId).toBe('term-2');
     expect(Object.keys(state.streams)).toEqual(['term-2']);
@@ -308,7 +312,12 @@ describe('terminal catalog', () => {
       'terminals-view-close',
     );
 
+    controller.queueInput('not yet connected');
     controller.selectGroup('g1');
+    expect(onInputInterrupted).toHaveBeenLastCalledWith(
+      'term-2',
+      t('terminals.inputDiscarded'),
+    );
     expect(Object.keys(state.streams)).toEqual(['term-1']);
 
     // A pin from another window moves the selection off the canvas.

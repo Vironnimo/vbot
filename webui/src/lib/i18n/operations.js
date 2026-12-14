@@ -322,7 +322,7 @@ export default Object.freeze({
     'Terminal output continuity was lost; rebuilding the live screen.',
   'terminals.unknownError': 'Unknown terminal error',
   'terminals.inputDiscarded':
-    'The computer went offline before this terminal received your last buffered input. Check the screen before entering it again.',
+    'Your last buffered input was discarded before it was sent. Enter it again when the terminal is ready.',
   'terminals.inputUnconfirmed':
     'Only part of your last input may have reached the terminal. Check the screen before typing again.',
   'terminals.inputBacklogFull':

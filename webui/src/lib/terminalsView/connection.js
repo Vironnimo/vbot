@@ -444,16 +444,17 @@ export function createTerminalConnection({
 
   // -- lifecycle ----------------------------------------------------------
 
+  function interruptedInputWarning() {
+    if (inputsInFlight.size || inputs[0]?.started)
+      return t('terminals.inputUnconfirmed');
+    return bufferedChars ? t('terminals.inputDiscarded') : '';
+  }
+
   // An offline Computer can return on the same socket. Do not send stale
   // input or sizes when it does.
   function discardRequests() {
-    if (!ended && (inputsInFlight.size || bufferedChars)) {
-      onInputWarning(
-        inputsInFlight.size
-          ? t('terminals.inputUnconfirmed')
-          : t('terminals.inputDiscarded'),
-      );
-    }
+    const warning = !ended && interruptedInputWarning();
+    if (warning) onInputWarning(warning);
     discardInput();
     clearPendingResize();
     resizeInFlight = null;
@@ -468,14 +469,14 @@ export function createTerminalConnection({
   }
 
   function close() {
-    const interrupted = inputsInFlight.size > 0 || bufferedChars > 0;
+    const warning = interruptedInputWarning();
     closed = true;
     finish();
     const current = connection;
     connection = null;
     ready = false;
     current?.close(1000, 'terminals-view-close');
-    return interrupted;
+    return warning;
   }
 
   function clearPendingResize() {
