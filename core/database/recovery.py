@@ -416,7 +416,7 @@ def _install_member(
         shutil.copy2(source, temporary)
         verify_member(snapshot_dir, member, spec=spec, path=temporary)
         fsync_file(temporary)
-        for directory in directory_sync_order(data_dir, (target.parent.parent,)):
+        for directory in directory_sync_order(data_dir, (temporary.parent,)):
             fsync_dir(directory)
         quarantine_path = _new_quarantine_path(data_dir, name) if _bundle(target) else None
         before_replace(quarantine_path)

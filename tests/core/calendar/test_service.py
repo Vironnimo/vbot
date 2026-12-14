@@ -880,6 +880,10 @@ class TestPersistence:
         path = _events_path(tmp_path)
         document = json.loads(path.read_text(encoding="utf-8"))
         document["events"][0]["overrides"] = {
+            "2026-11-02T09:00:00.500": {
+                "start": "2026-11-08T15:00:00",
+                "end": "2026-11-08T16:00:00",
+            },
             "2026-11-05T09:00:00": {
                 "start": "2026-11-08T20:00:00",
                 "end": "2026-11-08T21:00:00",
@@ -889,7 +893,14 @@ class TestPersistence:
                 "end": "2026-11-09T01:00:00",
             },
         }
+        document["events"][0]["exdates"] = ["2026-11-09T09:00:00.000"]
         path.write_text(json.dumps(document), encoding="utf-8")
+        report = validate_calendar_events_file(path)
+        assert report.ok
+        assert {diagnostic.path for diagnostic in report.diagnostics} == {
+            "$.events[0].overrides",
+            "$.events[0].exdates",
+        }
 
         restarted = CalendarService(tmp_path, tz="UTC")
         (moved,) = _window(restarted, "2026-11-08", "2026-11-09")

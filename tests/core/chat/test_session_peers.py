@@ -14,10 +14,12 @@ import pytest
 from core.activity import SessionActivityState
 from core.chat import ChatMessage
 from core.chat.messages import MessageSender
+from core.chat.session_peers import PeerReplyForwarding
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.runs import (
     ASSISTANT_OUTPUT_EVENT,
     MODEL_STEP_USAGE_EVENT,
+    Run,
     RunAdmission,
     RunCancelledError,
     RunKind,
@@ -28,6 +30,37 @@ from tests.core.chat.session_peers_support import PeerHarness
 from tests.core.chat.session_peers_support import peer_harness as peer_harness
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_unfinished_peer_reply_returns_only_visible_progress(peer_harness: PeerHarness):
+    h = peer_harness
+    peer = h.create("reviewer", "review")
+    run = Run(run_id="review-run", agent_id="reviewer", session_id=peer.id)
+    peer.start_run(run.id).append_many(
+        [
+            ChatMessage.assistant(model="test", content="Earlier progress", phase="commentary"),
+            ChatMessage.assistant(model="test", content=" [SILENT] ", interrupted=True),
+        ]
+    )
+    delivered: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+
+    def submit(address, *, body, **kwargs):
+        delivered.set_result(body)
+        done = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        return done
+
+    replies = PeerReplyForwarding(h.sessions, submit, h.peers.address_of, h.peers.reference)
+    try:
+        replies.peer_message_committed(
+            run, MessageSender(h.reference(h.caller), "coder", kind="session")
+        )
+        run.mark_cancelled()
+        body = await asyncio.wait_for(delivered, 2)
+        assert "[SILENT]" not in body
+        assert "Earlier progress" in body
+    finally:
+        await replies.close()
 
 
 @pytest.mark.parametrize("action", ["read", "wait"])

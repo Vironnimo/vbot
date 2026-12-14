@@ -267,6 +267,13 @@ def _decode_override(value: dict[str, Any], timezone: str | None) -> dict[str, A
     return result
 
 
+def occurrence_key(moment: datetime, *, all_day: bool) -> str:
+    """The stored form of a naive local start: a date, or a time to the second."""
+    if all_day:
+        return moment.date().isoformat()
+    return moment.replace(microsecond=0).isoformat()
+
+
 def occurrence_id(event_id: str, key: str) -> str:
     """The id of the occurrence of ``event_id`` that originally starts at ``key``."""
     digits = key.replace("-", "").replace(":", "")
@@ -307,9 +314,26 @@ def validate_calendar_events_data(data: Any) -> list[JsonDiagnostic]:
         records.append(("$.pending_event", data["pending_event"]))
     for path, item in records:
         try:
-            _read_event(diagnostics, path, item)
+            event = _read_event(diagnostics, path, item)
         except CalendarStorageError as error:
             add_error(diagnostics, path, str(error))
+            continue
+        if event is None:
+            continue
+        # A parseable but noncanonical key never matches the recurrence. Report
+        # it without hiding the rest of the series or guessing which slot it meant.
+        for field_name, keys in (("exdates", event.exdates), ("overrides", event.overrides)):
+            for key in keys:
+                if occurrence_key(datetime.fromisoformat(key), all_day=event.all_day) != key:
+                    form = "YYYY-MM-DD" if event.all_day else "YYYY-MM-DDTHH:MM:SS"
+                    diagnostics.append(
+                        JsonDiagnostic(
+                            "warning",
+                            f"{path}.{field_name}",
+                            f"Occurrence key {key!r} is ignored. "
+                            f"Use the original local start in {form} format.",
+                        )
+                    )
     return diagnostics
 
 

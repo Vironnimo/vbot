@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
@@ -44,6 +45,24 @@ _SSH_READS = frozenset({"-F", "-i"})
 _SSH_SETTING = re.compile(r"^\s*([a-zA-Z]+)(?:\s*=\s*|\s+)(.+)$", re.S)
 
 
+def _ssh_host(analysis: Analysis, text: str | None, source: str) -> None:
+    if text is None:
+        analysis.unresolve("url", source, "the address is computed when it runs")
+        return
+    # A bare IPv6 literal is not an scp-style host:path pair.
+    host = text.rsplit("@", 1)[-1]
+    if host.count(":") >= 2 and not host.startswith("["):
+        try:
+            address = ipaddress.IPv6Address(host)
+        except ValueError:
+            pass
+        else:
+            analysis.add_host(str(address), source)
+            return
+    if not add_network_target(analysis, text, source, bare=True):
+        analysis.unresolve("url", source, "the address cannot be resolved before it runs")
+
+
 def _ssh_option(
     analysis: Analysis, context: Context, raw: RawCommand, name: str, option: str, value: Word
 ) -> None:
@@ -83,10 +102,10 @@ def _ssh_option(
     if option in _SSH_READS:
         analysis.access(context, raw, "read", value, glob=False, tier="a")
     elif option == "-J":
-        if (text or "").lower() == "none":
+        if text is not None and text.lower() == "none":
             return
-        for hop in (text or "").split(","):
-            add_network_target(analysis, hop, value.source, bare=True)
+        for hop in text.split(",") if text is not None else (None,):
+            _ssh_host(analysis, hop, value.source)
     elif name in ("scp", "sftp") and option in ("-S", "-D"):
         # A single executable name, not shell text or ssh's control socket.
         nested_program(analysis, context, raw, [value])
@@ -126,9 +145,7 @@ def handle_remote_shell(
         if text == "--":
             if not host_seen and index < len(arguments):
                 host = arguments[index]
-                add_network_target(
-                    analysis, analysis.literal_of(context, raw, host) or "", host.source, bare=True
-                )
+                _ssh_host(analysis, analysis.literal_of(context, raw, host), host.source)
                 consumed.add(id(host))
             break
         if text.startswith("-") and len(text) >= 2:
@@ -149,7 +166,7 @@ def handle_remote_shell(
             continue
         if host_seen:
             break
-        add_network_target(analysis, text, word.source, bare=True)
+        _ssh_host(analysis, text, word.source)
         consumed.add(id(word))
         if name != "ssh":
             break

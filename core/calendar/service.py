@@ -37,12 +37,12 @@ from core.calendar._events import (
     _read_event,
     _required_text,
     is_legacy_events_document,
+    occurrence_key,
     validate_calendar_events_data,
     validate_calendar_events_file,
 )
 from core.calendar._expansion import (
     local_time,
-    occurrence_key,
     occurrence_keys,
 )
 from core.calendar._projection import CalendarProjection

@@ -980,7 +980,8 @@ class ConversationApp(App[int]):
             return
         choices: list[tuple[str, Any]] = []
         seen: set[str] = set()
-        for item in flatten(view.items):
+        # A fork shares the transcript, but its source still owns that work.
+        for item in flatten([row for row in view.items if not row.get("inherited")]):
             if item.get("type") != "tool_call":
                 continue
             result = item.get("result") or {}

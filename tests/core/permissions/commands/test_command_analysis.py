@@ -20,7 +20,15 @@ from core.permissions.commands.commands import (
 )
 from tests.core.permissions.commands.support import CWD, HOME, ROOT, Expected, case, check
 
-_ENV = {"HOME": str(HOME), "V": str(ROOT / "v")}
+_ENV = {
+    "HOME": str(HOME),
+    "V": str(ROOT / "v"),
+    "EMPTY_OPT": "",
+    "MULTI_OPT": "--bare --no-pager",
+    "ONE_OPT": "--no-pager",
+    "IPV6": "::1",
+    "DOCS": "./my docs",
+}
 _POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX absolute paths")
 _WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows paths")
 
@@ -34,6 +42,11 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
     ("line", "expected"),
     [
         case("ls -la", id="listing reads the cwd", commands=("ls -la",), paths=("read w/p",)),
+        case(
+            'cat "$DOCS"/*.txt',
+            id="quoted folder with spaces before a wildcard",
+            paths=("read w/p/my docs/*.txt",),
+        ),
         case(
             "cd src && rm -rf build > out.txt",
             id="cd keeps the old folder as candidate",
@@ -444,6 +457,28 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
         ),
         case("ssh none", id="none can be the SSH destination", hosts=("none",)),
         case(
+            'ssh -- "$IPV6"; ssh user@2001:db8::1',
+            id="bare IPv6 SSH destinations",
+            hosts=("::1", "2001:db8::1"),
+        ),
+        case('ssh -- "invalid host"', id="unrecognized SSH target", unresolved=("url",)),
+        case(
+            'ssh -- "$HOST"',
+            id="computed destination after SSH option terminator",
+            unresolved=("url",),
+        ),
+        case(
+            'ssh -J "$JUMP" host',
+            id="computed jump host keeps the SSH destination",
+            hosts=("host",),
+            unresolved=("url",),
+        ),
+        case(
+            "ssh -J gateway -- user@host",
+            id="literal SSH jump and destination",
+            hosts=("gateway", "host"),
+        ),
+        case(
             "scp -qS../helper -o 'proxycommand cat ../route' server:file ../out",
             id="scp local executable proxy and download",
             commands=(
@@ -662,6 +697,28 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             'docker run -v "$mount" image; docker run --mount "$mount" image',
             id="computed Docker mount sources stay unresolved",
             unresolved=("path_write",),
+        ),
+        *[
+            case(line, id=f"unknown subcommand in {line}", unresolved=("command",))
+            for line in (
+                "git $OPTS init out",
+                "git $MULTI_OPT clone src out",
+                "git ${EMPTY_OPT}${EMPTY_OPT} init out",
+                "docker $EMPTY_OPT run -v ./out:/app image",
+                "git --no-pager $OPTS clone src out",
+                "docker $OPT run --mount type=bind,src=./out,target=/app image",
+                "docker container $ACTION -v ./out:/app image",
+            )
+        ],
+        case(
+            "docker run $OPT -v ./out:/app image",
+            id="dynamic Docker options before a bind",
+            unresolved=("path_write",),
+        ),
+        case(
+            "git $ONE_OPT init out",
+            id="resolved single Git flag keeps the target",
+            paths=("write w/p/out",),
         ),
         case("rm (", id="parse error is unresolved", unresolved=("command",)),
         case(

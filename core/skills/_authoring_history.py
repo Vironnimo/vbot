@@ -31,6 +31,7 @@ from core.skills._revert import (
     RevertConflictError,
     RevertError,
     RevertIncompleteError,
+    _is_entry_name,
     check_revert,
     revert_revisions,
 )
@@ -192,8 +193,7 @@ class SkillRevisions:
                     if package is not None:
                         folder = package.name
                     else:
-                        known = history.revisions(skill_name)
-                        folder = known[-1].package_name if known else skill_name
+                        folder = history.last_package(skill_name) or skill_name
                 if revert_pending(root):
                     revisions = _settled_revisions(history, package=folder)
                     return page(revisions)
@@ -403,13 +403,11 @@ def _check_writer(writer: SkillWriter) -> None:
         raise SkillAuthoringError(f"Unknown Skill writer: {writer!r}")
 
 
-def _live_package(root: Path, skill_name: str) -> Path | None:
-    """Return the package of *skill_name* in *root* when it is a loadable Skill directory."""
-    try:
-        _validate_skill_name(skill_name)
-    except SkillAuthoringError:
+def _live_package(root: Path, folder: str) -> Path | None:
+    """A package folder from disk or history need not be a valid Skill trigger."""
+    if not _is_entry_name(folder):
         return None
-    return existing_package(root / skill_name)
+    return existing_package(root / folder)
 
 
 def _named_package(root: Path, name: str) -> Path | None:

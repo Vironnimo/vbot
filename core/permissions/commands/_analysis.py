@@ -672,7 +672,14 @@ class Analysis:
         while rest:
             word = rest[0]
             text = self.value(context, word, location).text
-            if text is None or not text.startswith("-") or text == "-":
+            if text is None:
+                # This word could be another option or the subcommand itself.
+                if name.lower() in ("git", "docker"):
+                    self.unresolve(
+                        "command", word.source, "the command name is computed when it runs"
+                    )
+                break
+            if not text.startswith("-") or text == "-":
                 break
             option, equals, attached = (
                 text.partition("=") if text.startswith("--") else (text, "", "")
@@ -1127,8 +1134,14 @@ class Analysis:
             resolved = self.variable(context, part.value, location)
             if resolved is None:
                 return Value(None, word.source)
+            # A quoted variable can share its word with an unquoted wildcard.
+            if part.field_split and re.search(r"[ \t\n]", resolved):
+                return Value(None, word.source)
             pieces.append(resolved)
-        return Value("".join(pieces), word.source)
+        text = "".join(pieces)
+        if not text and word.parts and all(part.field_split for part in word.parts):
+            return Value(None, word.source)  # Bash drops the entire argument.
+        return Value(text, word.source)
 
     def variable(self, context: Context, name: str, location: Location) -> str | None:
         if context.shell == "bash":

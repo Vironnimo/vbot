@@ -56,7 +56,7 @@ _TARGET_CHARS: Final = 300
 _PYTHONS: Final = re.compile(r"^(?:python[\d.]*w?|py|pythonw|uv)$", re.IGNORECASE)
 _VBOT_MODULE: Final = re.compile(r"^(?:cli|server)(?:\.|$)", re.IGNORECASE)
 # ``host:port`` inside a word, as in ``localhost:8765/api`` or ``ws://[::1]:8765``.
-_HOST_PORT: Final = re.compile(r"(\[[0-9A-Za-z:.%]+\]|[A-Za-z0-9._-]+):(\d{1,5})(?!\d)")
+_HOST_PORT: Final = re.compile(r"(\[[0-9A-Za-z:.%]+\]|[A-Za-z0-9._-]+):0*(\d{1,5})(?!\d)")
 _UNRESOLVED: Final[dict[str, tuple[str, str]]] = {
     "count": ("so PowerShell cannot bind the command", "Supply the missing count and retry."),
     "parameters": (
@@ -751,7 +751,7 @@ class CommandChecker:
                         return _server_refusal(boundary, command)
                 value = text.rpartition("=")[2]
                 hosts = hosts or boundary.is_server_host(value)
-                ports = ports or value.rpartition(":")[2] == wanted
+                ports = ports or value.rpartition(":")[2].lstrip("0") == wanted
             if hosts and ports:
                 return _server_refusal(boundary, command)
         return None

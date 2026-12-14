@@ -404,6 +404,28 @@ async def test_activity_inspects_and_stops_the_selected_child_not_its_parent(
         if source == "history"
         else []
     )
+    server.items.insert(
+        0,
+        {
+            "id": "source-run",
+            "type": "assistant_run",
+            "inherited": True,
+            "items": [
+                {
+                    "id": "source-spawn",
+                    "type": "tool_call",
+                    "name": "subagent",
+                    "result": {"data": {**child, "id": "old-task", "session_id": "old-session"}},
+                },
+                {
+                    "id": "source-build",
+                    "type": "tool_call",
+                    "name": "bash",
+                    "result": {"data": {"command_id": "cmd_old"}},
+                },
+            ],
+        },
+    )
     original_rpc = server.rpc
 
     async def respond(method: str, params: JsonObject | None = None) -> JsonObject:
@@ -420,8 +442,11 @@ async def test_activity_inspects_and_stops_the_selected_child_not_its_parent(
         await pilot.pause()
         await pilot.press("f5")
         await pilot.pause()
+        assert isinstance(app.screen, Picker)
+        assert [kind for _, (kind, _) in app.screen.choices] == (
+            ["subagent", "command", "work"] if source == "history" else ["subagent", "work"]
+        )
         if source == "history":
-            assert isinstance(app.screen, Picker)
             assert any(label == "Command · Build the package" for label, _ in app.screen.choices)
         await pilot.press("enter")
         await pilot.pause()

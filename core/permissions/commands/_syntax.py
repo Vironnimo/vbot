@@ -34,6 +34,7 @@ class Part:
 
     kind: PartKind
     value: str
+    field_split: bool = False  # Bash can split an unquoted expansion within a word.
 
 
 @dataclass(frozen=True, slots=True)
