@@ -72,18 +72,17 @@ def dispatch_wakeword(args: argparse.Namespace, instance: ServerInstance) -> Com
 def _computers(computers: list[dict[str, Any]]) -> str:
     lines = [f"Registered Desktops: {len(computers)}"]
     for item in computers:
-        access = "allowed" if item["allowed"] else "not allowed in this Session"
-        shared = "shared" if item["shared"] else "not shared"
         state = "online" if item["online"] else "offline"
+        routing = "supported" if item["shared"] else "unavailable"
         lines.append(
-            f"{inline_text(item['id'])}  {inline_text(item['name'])}  {state}, {shared}, {access}"
+            f"{inline_text(item['id'])}  {inline_text(item['name'])}  {state}, routing {routing}"
         )
-    if not any(item["shared"] for item in computers):
+    if not any(item["online"] for item in computers):
         lines.append(
-            "On the Desktop, enable Wakeword routing under Settings > Share this computer."
+            "No Desktop is connected to this server. Open vBot Desktop and connect to this server."
         )
-    elif not any(item["allowed"] and item["shared"] for item in computers):
-        lines.append("After the Run, allow the Desktop in More Session settings > Computer.")
+    elif not any(item["shared"] for item in computers):
+        lines.append("No connected Desktop supports Wakeword routing. Check the Desktop version.")
     return "\n".join(lines)
 
 

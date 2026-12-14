@@ -294,7 +294,7 @@ class VoiceController:
         return self.status()
 
     def shared_routing(self, origin: str, update: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Check the granting server under the same lock as a server switch and save."""
+        """Check the connected server under the same lock as a server switch and save."""
         with self._mutation_lock:
             if self._closed or not origin or self._destination.origin != origin:
                 raise VoiceConfigError("Desktop Voice is no longer connected to this server.")

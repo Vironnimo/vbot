@@ -24,7 +24,11 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any, Protocol, override
 
 from core.utils.ids import new_id
-from core.utils.native_capabilities import MAX_FRAME_BYTES, encode_native_frame
+from core.utils.native_capabilities import (
+    MAX_FRAME_BYTES,
+    encode_native_frame,
+    qualified_capability_id,
+)
 from core.utils.workers import settle_before_cancelling
 from desktop._http import retry_after_seconds, shared_ssl_context
 from desktop.credentials import DeviceTokenStore, StoredComputerIdentity
@@ -244,19 +248,20 @@ class ComputerSharing:
     def status(self) -> dict[str, Any]:
         with self._lock:
             settings = self._settings
+            choices = self._sharing_choices()
             identity = self._identities.computer_identity(self._origin) if self._origin else None
             return {
                 "computer_id": identity.computer_id if identity else None,
                 "name": _computer_name(settings.get("name")),
                 "server_url": self._server_url,
                 "connected": self._connected,
-                "capabilities": _grants(settings, self._origin, self._capabilities),
-                "capability_catalog": [item.describe() for item in self._capabilities.values()],
+                "capabilities": _enabled(settings, self._origin, choices),
+                "capability_catalog": [item.describe() for item in choices.values()],
                 "extensions": [dict(record) for record in self._extension_records]
                 + [
                     {"name": name, "status": "failed", "error": reason, "capability_errors": []}
                     for name, reason in self._capability_errors.items()
-                    if name not in self._capabilities
+                    if name not in choices
                 ],
                 "reload_supported": self._reload_extensions is not None
                 and (
@@ -270,10 +275,16 @@ class ComputerSharing:
                 "available": {
                     name: allowed and name not in self._capability_errors
                     for name, allowed in self._available.items()
+                    if name in choices
                 },
                 "active_terminals": self.active_terminals,
                 "error_code": self._error_code,
             }
+
+    def _sharing_choices(self) -> dict[str, NativeCapability]:
+        return {
+            name: item for name, item in self._capabilities.items() if not _automatic_routing(item)
+        }
 
     @property
     def active_terminals(self) -> int:
@@ -396,10 +407,11 @@ class ComputerSharing:
         authorize: Callable[[str, list[str], str | None], None] | None,
         confirm: Callable[[str, str], bool] | None,
     ) -> dict[str, Any]:
-        if not isinstance(changes, dict) or set(changes) - {"name", *self._capabilities}:
+        choices = self._sharing_choices()
+        if not isinstance(changes, dict) or set(changes) - {"name", *choices}:
             raise SharingError("computer_sharing_invalid", "Invalid computer sharing settings")
         normalized: dict[str, Any] = {}
-        for name in self._capabilities:
+        for name in choices:
             if name in changes:
                 if not isinstance(changes[name], bool):
                     raise SharingError(
@@ -431,10 +443,10 @@ class ComputerSharing:
                     "The selected server changed; open the settings again",
                 )
             origin = self._origin
-            grants = _grants(self._settings, origin, self._capabilities)
+            grants = _enabled(self._settings, origin, choices)
             enabling = [
                 item
-                for name, item in self._capabilities.items()
+                for name, item in choices.items()
                 if normalized.get(name) is True and not grants[name]
             ]
             renamed_to = normalized.get("name")
@@ -632,8 +644,8 @@ class ComputerSharing:
                             "computer_reload_unavailable",
                             "This server does not support live native Extension reload",
                         )
-                    previous_grants = _grants(self._settings, self._origin, self._capabilities)
-                    next_grants = _grants(self._settings, self._origin, catalog.capabilities)
+                    previous_grants = _enabled(self._settings, self._origin, self._capabilities)
+                    next_grants = _enabled(self._settings, self._origin, catalog.capabilities)
                     previous_active = {
                         name: item.identity
                         for name, item in self._capabilities.items()
@@ -700,7 +712,7 @@ class ComputerSharing:
                 with self._lock:
                     origin, server_url = self._origin, self._server_url
                     settings = self._settings
-                    grants = _grants(settings, origin, self._capabilities)
+                    grants = _enabled(settings, origin, self._capabilities)
                     enabled = {
                         name
                         for name, allowed in grants.items()
@@ -841,7 +853,7 @@ class ComputerSharing:
             revision = self._catalog_revision
             enabled = {
                 name
-                for name, allowed in _grants(self._settings, self._origin, declarations).items()
+                for name, allowed in _enabled(self._settings, self._origin, declarations).items()
                 if allowed and self._available[name]
             }
         retired = {
@@ -1115,7 +1127,7 @@ class ComputerSharing:
                 handler, "read_only_operations", ()
             )
             with self._lock:
-                grants = _grants(self._settings, self._origin, self._capabilities)
+                grants = _enabled(self._settings, self._origin, self._capabilities)
                 if (
                     self._origin != scope.origin
                     or not isinstance(capability, str)
@@ -1320,23 +1332,33 @@ def _refusal(message: dict[str, Any]) -> SharingError:
     )
 
 
-def _grants(
+def _automatic_routing(item: NativeCapability) -> bool:
+    # A same-name local Extension must still require an explicit grant.
+    return (
+        item.source == "builtin:wakeword"
+        and item.id == qualified_capability_id("wakeword", "routing")
+        and item.factory is WakewordRouting
+    )
+
+
+def _enabled(
     settings: dict[str, Any], origin: str, capabilities: Mapping[str, NativeCapability]
 ) -> dict[str, bool]:
     servers = settings.get("servers")
     grants = servers.get(origin) if isinstance(servers, dict) else None
     sources = settings.get("capability_sources")
     server_sources = sources.get(origin) if isinstance(sources, dict) else None
-    return {
-        name: isinstance(grants, dict)
-        and grants.get(name) is True
-        and (
-            (isinstance(server_sources, dict) and server_sources.get(name) == item.source)
-            or (not item.source or item.source.startswith("builtin:"))
-            and (not isinstance(server_sources, dict) or name not in server_sources)
-        )
-        for name, item in capabilities.items()
-    }
+
+    def enabled(name: str, item: NativeCapability) -> bool:
+        if _automatic_routing(item):
+            return True
+        if not isinstance(grants, dict) or grants.get(name) is not True:
+            return False
+        if isinstance(server_sources, dict) and name in server_sources:
+            return bool(server_sources[name] == item.source)
+        return not item.source or item.source.startswith("builtin:")
+
+    return {name: enabled(name, item) for name, item in capabilities.items()}
 
 
 def _computer_name(value: Any) -> str:

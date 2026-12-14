@@ -1,8 +1,6 @@
 # Wakeword routing
 
-The local or remote Desktop must be connected to this server and share “Wakeword routing” under Settings > Share this computer. Your Session also needs that Computer in More Session settings > Computer. The user can add it there after the Run ends.
-
-Use `vbot wakeword list` for Desktop ids, connection and access. With multiple eligible Desktops, add `--computer <id>` to `show` and `set` for the one the user means.
+The Desktop must be connected to this server. Use `vbot wakeword list` for Desktop ids and connection status. If several Desktops support routing, including offline ones, add `--computer <id>` to `show` and `set` for the one the user means.
 
 Use `vbot wakeword show` for the default and each wake phrase's model id, overrides and effective destination. To change one command phrase, add `--phrase <model-id>` to `set`. Without it, you change the default and keep overrides.
 

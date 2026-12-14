@@ -25,11 +25,11 @@
   } = $props();
   const catalog = useComputers();
   const policy = $derived(value ? normalizeExecution(value) : null);
+  const selection = $derived(
+    policy ? [policy.computer_id, ...policy.allowed_computer_ids] : [],
+  );
   const computers = $derived(
-    computersWithSelection(
-      catalog?.computers ?? [],
-      policy ? [policy.computer_id, ...policy.allowed_computer_ids] : [],
-    ),
+    computersWithSelection(catalog?.computers ?? [], selection),
   );
   const selected = $derived(
     computers.find((computer) => computer.id === policy?.computer_id),
@@ -39,7 +39,9 @@
       policy && !policy.allowed_computer_ids.includes(policy.computer_id),
     ),
   );
-  const options = $derived(computerOptions(computers));
+  const options = $derived(
+    computerOptions(catalog?.computers ?? [], selection),
+  );
 
   function changeDefault(computerId) {
     onChange(

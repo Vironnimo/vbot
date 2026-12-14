@@ -59,7 +59,7 @@ def _add_wakeword_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
     _add_command_parser(
         commands,
         "list",
-        "List Desktops, their Wakeword routing grants and availability",
+        "List Desktop ids, connection status and Wakeword routing availability",
         example="wakeword list",
     )
     show = _add_command_parser(
@@ -78,7 +78,7 @@ def _add_wakeword_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         parser.add_argument(
             "--computer",
             metavar="<id>",
-            help="Desktop id from wakeword list. Omit for a single shared, allowed Desktop.",
+            help="Desktop id from wakeword list. Omit when only one Desktop supports routing.",
         )
     change.add_argument(
         "--phrase",

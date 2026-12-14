@@ -703,7 +703,7 @@ def test_a_failing_command_keeps_listening(voice_rig: Callable[..., Rig]) -> Non
 
 
 @pytest.mark.asyncio
-async def test_shared_routing_is_scoped_to_command_phrases_and_the_granting_origin(
+async def test_shared_routing_is_scoped_to_command_phrases_and_the_connected_origin(
     voice_rig: Callable[..., Rig],
 ) -> None:
     rig = voice_rig(settings={"enabled": False})
