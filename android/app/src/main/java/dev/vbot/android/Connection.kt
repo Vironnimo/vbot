@@ -44,14 +44,22 @@ internal class Connection(private val ui: MainActivity, private val app: VBotApp
         next?.invoke()
     }
 
+    private fun superseded(stamp: Long) = stamp != epoch || ui.isDestroyed || ui.isFinishing
+
     private fun current(stamp: Long, task: () -> Unit) {
-        if (stamp != epoch || ui.isDestroyed || ui.isFinishing) return
+        if (superseded(stamp)) return
         if (ui.visible) task() else pending = { current(stamp, task) }
     }
 
     private fun later(millis: Long, task: () -> Unit) {
         val stamp = epoch
         main.postDelayed({ current(stamp, task) }, millis)
+    }
+
+    fun afterVpn(retry: () -> Unit) = later(2800, retry)
+
+    private fun storageFailure() {
+        ui.problem("Cannot use the saved connection. Check your device storage or remove the server and pair again.")
     }
 
     private fun <T> async(task: () -> T, done: (T) -> Unit) {
@@ -63,28 +71,39 @@ internal class Connection(private val ui: MainActivity, private val app: VBotApp
             } catch (error: TransportError) {
                 main.post { current(stamp) { failure(error) } }
             } catch (_: Exception) {
-                main.post {
-                    current(stamp) {
-                        ui.problem("Cannot use the saved connection. Check your device storage or remove the server and pair again.")
-                    }
-                }
+                main.post { current(stamp, ::storageFailure) }
             }
         }
     }
 
-    fun restore(origin: String, notice: Notice? = null, automatic: Boolean = true) {
+    fun restore(origin: String, notice: Notice? = null, automatic: Boolean = true, setupPin: String = "") {
         cancel()
         action = notice
         allowVpn = automatic
         busy("Connecting", origin)
-        val active = app.server
-        if (active != null && active.origin == origin) {
-            open(active)
-            return
+        fun resumeSaved(server: Server) {
+            if (!server.api.acceptsSetupPin(setupPin)) {
+                ui.showServers()
+                ui.feedback("Setup fingerprint differs. Verify it, forget this server and pair again.")
+            } else if (server === app.server) {
+                open(server)
+            } else {
+                connect(server)
+            }
         }
-        async({ app.servers.read(origin) }) {
-            temporary = it.api
-            connect(it)
+        val active = app.server
+        if (active != null && active.origin == origin) return resumeSaved(active)
+        val stamp = epoch
+        app.servers.read(origin) { saved ->
+            if (superseded(stamp)) {
+                saved?.api?.close()
+                return@read
+            }
+            // Hold the transport even while hidden so cancel() closes a deferred restore.
+            temporary = saved?.api
+            current(stamp) {
+                if (saved == null) storageFailure() else resumeSaved(saved)
+            }
         }
     }
 
@@ -100,7 +119,7 @@ internal class Connection(private val ui: MainActivity, private val app: VBotApp
         ui.switch(origin)
         if (origin in app.servers.origins) {
             api.close()
-            restore(origin)
+            restore(origin, setupPin = api.certificateSha256)
             return
         }
         action = null
@@ -160,15 +179,9 @@ internal class Connection(private val ui: MainActivity, private val app: VBotApp
                 if (approved == null) {
                     poll(api, request, deadline, interval)
                 } else {
-                    try {
-                        app.servers.remember(approved)
-                    } catch (_: Exception) {
-                        ui.problem("The phone could not save the sign-in securely. Remove this Device in vBot and try again.")
-                        return@async
-                    }
+                    // The Device was approved. The application now owns both the save and the API.
                     temporary = null
-                    app.use(approved)
-                    open(approved)
+                    app.saveSignIn(approved)
                 }
             }
         }
@@ -222,7 +235,7 @@ internal class Connection(private val ui: MainActivity, private val app: VBotApp
             }
             panel.button("Try again", primary = true, first = true) { retry(true) }
             panel.button("VPN connections") {
-                VpnController(ui, ui.options(endpoint)).showSettings(ui) { later(2800) { retry(false) } }
+                VpnController(ui, ui.options(endpoint)).showSettings(ui) { afterVpn { retry(false) } }
             }
             panel.button("Manage servers") { ui.showServers() }
             ui.display(panel)

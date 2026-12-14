@@ -61,11 +61,16 @@ class VBotTransportTest {
         VBotTransport.fromQr(setup.toString()).use {
             assertEquals(address, it.origin)
             assertEquals("", it.certificateSha256)
+            assertTrue(it.acceptsSetupPin(""))
+            assertFalse(it.acceptsSetupPin(pin.lowercase()))
         }
         setup.put("certificate_sha256", pin)
         VBotTransport.fromQr(setup.toString()).use {
             assertEquals(address, it.origin)
             assertEquals(pin.lowercase(), it.certificateSha256)
+            assertTrue(it.acceptsSetupPin(""))
+            assertTrue(it.acceptsSetupPin(pin.lowercase()))
+            assertFalse(it.acceptsSetupPin("1".repeat(64)))
         }
         for (invalid in listOf(
             "{}", "[]", setup.toString() + "{}", setup.put("certificate_sha256", "").toString(),

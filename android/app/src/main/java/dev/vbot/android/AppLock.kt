@@ -36,37 +36,58 @@ internal class AppLock(
         panel.button("Unlock", primary = true, first = true) { unlock() }
         cover = panel.view
         frame.addView(panel.view)
-        frame.getChildAt(0).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        frame.getChildAt(0).apply {
+            visibility = View.INVISIBLE
+            clearFocus()
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
     }
 
     fun hide() {
-        if (!servers.lock || finish != null) return
+        if (!servers.lock) return
         locked = true
         cover()
     }
 
-    fun unlock() {
-        if (!locked) return
-        authenticate { ok ->
-            if (ok) {
-                locked = false
-                cover?.let(frame::removeView)
-                cover = null
-                frame.getChildAt(0).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                resume()
-            }
+    private fun uncover() {
+        locked = false
+        cover?.let(frame::removeView)
+        cover = null
+        frame.getChildAt(0).apply {
+            visibility = View.VISIBLE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         }
+        resume()
+    }
+
+    fun unlock() {
+        if (!locked || servers.savingLock) return
+        // A previous Activity may have finished disabling the lock after this cover appeared.
+        if (!servers.lock) {
+            owner.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            uncover()
+            return
+        }
+        authenticate { ok -> if (ok) uncover() }
     }
 
     fun change(value: Boolean, done: () -> Unit) {
-        if (locked) return
+        if (locked || servers.savingLock) return
         authenticate { ok ->
-            if (ok) {
-                servers.lock = value
-                if (value) owner.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                else owner.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (!ok) {
+                done()
+                return@authenticate
             }
-            done()
+            owner.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            servers.changeLock(value) { saved ->
+                if (owner.isDestroyed || owner.isFinishing) return@changeLock
+                if (saved && !value) {
+                    owner.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    // Confirming the device credential can itself stop this Activity.
+                    if (locked) uncover()
+                }
+                done()
+            }
         }
     }
 

@@ -121,6 +121,9 @@ class VBotTransport internal constructor(
         }
     }
 
+    // A setup code cannot transfer an existing Device token to a new trust anchor.
+    internal fun acceptsSetupPin(pin: String): Boolean = pin.isEmpty() || pin == certificateSha256
+
     fun signedIn(token: String = ""): Boolean {
         val status = request("/api/auth/status", token)
         if (status.opt("mode") != "authenticated") throw TransportError("unsupported")

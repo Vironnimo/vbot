@@ -18,6 +18,9 @@ class VBotApplication : Application() {
     internal val servers by lazy { Servers(this) }
     internal var server: Server? = null
         private set
+    internal var savingSignIn: String? = null
+        private set
+    internal var saveFailed = false
     internal var activity: MainActivity? = null
         private set
     internal var service: LinkService? = null
@@ -60,9 +63,25 @@ class VBotApplication : Application() {
         if (service == null) main.postDelayed(pauseLink, 1000)
     }
 
+    internal fun saveSignIn(approved: Server) {
+        savingSignIn = approved.origin
+        activity?.showSaving(approved.origin)
+        servers.remember(approved) { saved ->
+            savingSignIn = null
+            if (saved) {
+                servers.select(approved.origin)
+                use(approved)
+            } else {
+                approved.api.close()
+                saveFailed = true
+            }
+            activity?.resumeApp()
+        }
+    }
+
     internal fun use(next: Server?) {
         if (next === server) return
-        server?.active = false
+        server?.deactivate()
         detach()
         server?.api?.close()
         Alerts.clear(this)

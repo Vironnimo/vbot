@@ -29,6 +29,7 @@ class MainActivity : Activity() {
     private lateinit var lock: AppLock
     private var browser: BrowserHost? = null
     private var panel: View? = null
+    private var saving = false
     private var showingSettings = false
     private var choosing = false
     private var permissionAction: (() -> Unit)? = null
@@ -69,9 +70,25 @@ class MainActivity : Activity() {
         if (lock.locked) lock.unlock() else resumeApp()
     }
 
-    private fun resumeApp() {
+    internal fun showSaving(origin: String) {
+        val page = Panel(this, centered = true)
+        page.brand()
+        page.title("Saving sign-in…")
+        page.paragraph(origin)
+        display(page)
+        saving = true
+    }
+
+    internal fun resumeApp() {
         if (!visible) return
         app.show(this)
+        app.savingSignIn?.let { return showSaving(it) }
+        if (saving) reveal()
+        if (app.saveFailed) {
+            app.saveFailed = false
+            problem("The phone could not save the sign-in securely. Remove this Device in vBot and try again.")
+            return
+        }
         if (app.server == null && (browser != null || showingSettings)) {
             signedOut()
         }
@@ -92,9 +109,12 @@ class MainActivity : Activity() {
         val origin = app.servers.current
         val target = Alerts.destination(message?.action, origin)
         if (message?.action == "vpn" && origin != null) {
+            // A cold start needs a page behind the dialog, even if the operator dismisses it.
+            if (browser == null && panel == null) showServers()
             VpnController(this, options(origin)).showSettings(this) {
-                screen.postDelayed({ if (visible) openSaved(origin, automatic = false) }, 2600)
+                connection.afterVpn { if (app.servers.current == origin) openSaved(origin, automatic = false) }
             }
+            return
         }
         if (target != null && origin != null) openSaved(origin, target)
         else if (browser == null && panel == null) {
@@ -138,6 +158,7 @@ class MainActivity : Activity() {
         }
         showingSettings = false
         choosing = false
+        saving = false
         panel?.let(screen::removeView)
         panel = view
         browser?.view?.visibility = if (view == null) View.VISIBLE else View.INVISIBLE
@@ -347,6 +368,7 @@ class MainActivity : Activity() {
     private fun back() {
         if (!visible) return
         when {
+            saving -> moveTaskToBack(true)
             showingSettings -> leaveSettings()
             panel != null && browser != null -> {
                 connection.cancel()
