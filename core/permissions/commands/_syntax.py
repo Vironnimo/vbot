@@ -181,6 +181,7 @@ class RawCommand:
     output_from: int | None = None
     has_redirections: bool = False
     projected: CallTarget | None = None
+    # Here-document, here-string or inherited input from a group or parent shell.
     inline_input: bool = False
 
     @property

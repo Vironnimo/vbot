@@ -111,6 +111,7 @@ class _Lowering:
         self.script = Script()
         self._scopes = itertools.count(1)
         self._pipelines = itertools.count(1)
+        self._inherited_input = False
 
     def text(self, node: Node) -> str:
         return self.source[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
@@ -130,8 +131,23 @@ class _Lowering:
             self.statement(child, self.new_scope(scope) if background else scope)
 
     def statement(
-        self, node: Node, scope: tuple[int, ...], pipeline: Pipeline | None = None
+        self,
+        node: Node,
+        scope: tuple[int, ...],
+        pipeline: Pipeline | None = None,
+        *,
+        redirected_input: bool = False,
     ) -> None:
+        # A group passes stdin to its commands, which may have their own pipelines.
+        # Keep the outer input separate from the inner pipeline's listing provenance.
+        previous = self._inherited_input
+        self._inherited_input |= redirected_input or (pipeline is not None and pipeline.index > 0)
+        try:
+            self._statement(node, scope, pipeline)
+        finally:
+            self._inherited_input = previous
+
+    def _statement(self, node: Node, scope: tuple[int, ...], pipeline: Pipeline | None) -> None:
         kind = node.type
         if kind == "command":
             self.command(node, scope, pipeline, [])
@@ -200,7 +216,12 @@ class _Lowering:
             self.command(body, scope, pipeline, redirects, inline_input=inline_input)
             return
         if body is not None:
-            self.statement(body, scope, pipeline)
+            self.statement(
+                body,
+                scope,
+                pipeline,
+                redirected_input=inline_input or any(redir.kind == "read" for redir in redirects),
+            )
         if redirects:
             self.script.commands.append(RawCommand([], self.text(node), redirects, pipeline, scope))
 
@@ -275,6 +296,7 @@ class _Lowering:
         inline_input: bool = False,
     ) -> None:
         words: list[Word] = []
+        inline_input |= self._inherited_input
         redirects = list(redirects)
         for index, child in enumerate(node.children):
             field = node.field_name_for_child(index)

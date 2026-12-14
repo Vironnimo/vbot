@@ -236,7 +236,14 @@ def nested(
             "command", raw.source, "PowerShell is not available to analyze the command it runs"
         )
         return
-    analysis.run(text, shell, cwds, depth=context.depth + 1, delayed_expansion=delayed_expansion)
+    analysis.run(
+        text,
+        shell,
+        cwds,
+        depth=context.depth + 1,
+        delayed_expansion=delayed_expansion,
+        inherited_input=raw.reads_input,
+    )
 
 
 def _nested_posix(
