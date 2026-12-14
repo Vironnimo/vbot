@@ -1,5 +1,6 @@
 <script>
   import { t } from '@vbot/extension-sdk/lib/i18n.js';
+  import { rebaseDraft } from '@vbot/extension-sdk/lib/settingsSave.js';
   import Banner from '@vbot/extension-sdk/ui/Banner.svelte';
   import Button from '@vbot/extension-sdk/ui/Button.svelte';
   import ConfirmDialog from '@vbot/extension-sdk/ui/ConfirmDialog.svelte';
@@ -11,7 +12,6 @@
   import TriggerEditor from './TriggerEditor.svelte';
   import {
     newRequestId,
-    copy,
     hasEnabledTrigger,
     memberLabel,
     timestamp,
@@ -21,19 +21,17 @@
 
   let editorOpen = $state(false);
   let editingJob = $state(null);
-  let form = $state({
-    name: '',
-    prompt: '',
-    description: '',
-    agent_member_id: '',
-    enabled: true,
-    activate_leader: false,
-    triggers: [],
-  });
+  let form = $state(jobFields());
   let formError = $state('');
+  let conflict = $state(false);
+  let saving = $state(false);
   let deleteTarget = $state(null);
   let notice = $state('');
 
+  const currentJob = $derived(
+    editingJob && model.jobs.find((job) => job.id === editingJob.id),
+  );
+  const deleted = $derived(Boolean(editingJob && !currentJob));
   const archived = $derived(model.factory?.state === 'archived');
   const activeMembers = $derived(
     (model.members || []).filter(
@@ -48,35 +46,50 @@
     })),
   ]);
 
-  function openCreate() {
-    editingJob = null;
-    formError = '';
-    form = {
-      name: '',
-      prompt: '',
-      description: '',
-      agent_member_id: '',
-      enabled: true,
-      activate_leader: false,
-      triggers: [],
-    };
-    editorOpen = true;
-  }
-
-  function openEdit(job) {
-    editingJob = job;
-    formError = '';
-    form = {
+  // Compare only editable fields. Live trigger status changes independently.
+  function jobFields(job = {}) {
+    return {
       name: job.name ?? '',
       prompt: job.prompt ?? '',
       description: job.description ?? '',
       agent_member_id: job.agent_member_id ?? '',
       enabled: job.enabled !== false,
       activate_leader: Boolean(job.activate_leader),
-      triggers: copy(job.triggers ?? []),
+      triggers: (job.triggers ?? []).map((item) => ({
+        id: item.id,
+        type: item.type,
+        title: item.title ?? '',
+        schedule: item.type === 'schedule' ? (item.schedule ?? '') : '',
+        enabled: Boolean(item.enabled),
+      })),
     };
+  }
+
+  function openEditor(job) {
+    editingJob = job ?? null;
+    formError = '';
+    conflict = false;
+    form = jobFields(job);
     editorOpen = true;
   }
+
+  $effect(() => {
+    if (
+      !editorOpen ||
+      saving ||
+      !currentJob ||
+      currentJob.revision <= editingJob.revision
+    )
+      return;
+    const merged = rebaseDraft(
+      jobFields(form),
+      jobFields(editingJob),
+      jobFields(currentJob),
+    );
+    editingJob = currentJob;
+    form = merged.value;
+    if (merged.conflicts.length) conflict = true;
+  });
 
   function addTrigger(type) {
     form.triggers = [
@@ -101,34 +114,47 @@
       formError = t('factory.jobs.required');
       return;
     }
-    const triggers = form.triggers.map((item) => ({
-      id: item.id,
-      type: item.type,
-      title: item.title ?? '',
-      schedule: item.type === 'schedule' ? (item.schedule ?? '') : '',
-      enabled: Boolean(item.enabled),
-    }));
+    const submitted = jobFields(form);
     const payload = {
+      ...submitted,
       name: form.name.trim(),
       prompt: form.prompt.trim(),
-      description: form.description ?? '',
-      agent_member_id: form.agent_member_id ?? '',
-      enabled: Boolean(form.enabled),
-      activate_leader: form.activate_leader,
-      triggers,
     };
-    const result = editingJob
-      ? await model.mutate('job.update', {
-          job_id: editingJob.id,
-          expected_revision: editingJob.revision,
-          ...payload,
-        })
-      : await model.mutate('job.create', {
-          factory_id: model.factory.id,
-          ...payload,
-        });
-    if (result) {
-      editorOpen = false;
+    if (editingJob) {
+      const baseline = jobFields(editingJob);
+      for (const key of Object.keys(payload)) {
+        if (JSON.stringify(payload[key]) === JSON.stringify(baseline[key]))
+          delete payload[key];
+      }
+      if (!Object.keys(payload).length) {
+        editorOpen = false;
+        return;
+      }
+    }
+    saving = true;
+    try {
+      const result = editingJob
+        ? await model.mutate('job.update', {
+            job_id: editingJob.id,
+            expected_revision: editingJob.revision,
+            ...payload,
+          })
+        : await model.mutate('job.create', {
+            factory_id: model.factory.id,
+            ...payload,
+          });
+      if (!result) return;
+      if (JSON.stringify(jobFields(form)) === JSON.stringify(submitted)) {
+        editorOpen = false;
+        return;
+      }
+      // Input received while this save was in flight belongs to the next edit.
+      editingJob = result.job;
+      form = rebaseDraft(form, submitted, jobFields(result.job), {
+        draftWins: true,
+      }).value;
+    } finally {
+      saving = false;
     }
   }
 
@@ -168,7 +194,7 @@
 
 <section class="factory-jobs" aria-label={t('factory.tabs.jobs')}>
   <div class="factory-toolbar">
-    <Button variant="primary" disabled={archived} onClick={openCreate}
+    <Button variant="primary" disabled={archived} onClick={() => openEditor()}
       >{t('factory.jobs.new')}</Button
     >
   </div>
@@ -236,7 +262,7 @@
             <Button
               variant="secondary"
               disabled={archived}
-              onClick={() => openEdit(job)}>{t('factory.jobs.edit')}</Button
+              onClick={() => openEditor(job)}>{t('factory.jobs.edit')}</Button
             >
             <Button
               variant="tertiary"
@@ -360,9 +386,18 @@
           {/each}
         </section>
 
-        {#if formError || model.error}
+        {#if deleted}
+          <Banner variant="error" role="alert"
+            >{t('factory.error.recordDeleted')}</Banner
+          >
+        {:else if formError || model.error}
           <Banner variant="error" role="alert"
             >{formError || model.error}</Banner
+          >
+        {/if}
+        {#if conflict && !deleted}
+          <Banner variant="warn" role="status"
+            >{t('factory.error.saveConflict')}</Banner
           >
         {/if}
       </div>
@@ -375,6 +410,7 @@
       >
       <Button
         variant="primary"
+        disabled={deleted || archived}
         loading={Boolean(model.pending)}
         onClick={saveJob}>{t('factory.jobs.save')}</Button
       >

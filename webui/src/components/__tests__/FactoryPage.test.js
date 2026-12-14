@@ -426,8 +426,10 @@ describe('FactoryPage', () => {
 
   it('manages Jobs, triggers one-click runs, creates Jobs with triggers, and reveals webhook secrets', async () => {
     const { bridge, operation } = createFactoryBridge();
+    document.documentElement.lang = '';
     await render(bridge, '/factory/fac-one/jobs');
 
+    expect(document.documentElement.lang).toBe(bridge.context.locale);
     expect(document.body.textContent).toContain('Nightly Check');
     expect(document.body.textContent).toContain(t('factory.jobs.automatic'));
     expect(document.body.textContent).toContain('Release Notes');
@@ -491,6 +493,83 @@ describe('FactoryPage', () => {
     button(t('factory.jobs.save')).click();
     await settle();
     expect(calls(operation, 'job.update')[0][1].activate_leader).toBe(false);
+  });
+
+  it('rebases open Job edits after invalidation and a racing save without reverting other changes', async () => {
+    const { bridge, state, operation } = createFactoryBridge();
+    const job = state.jobs[0];
+    await render(bridge, '/factory/fac-one/jobs');
+    button(
+      t('factory.jobs.edit'),
+      document.querySelector('[data-job-id="fjob-auto"]'),
+    ).click();
+    await settle();
+    const prompt = fill('job-prompt', 'Local instructions');
+    const name = fill('job-name', 'Local name');
+    const schedule = fill('factory-trigger-trg-cron-schedule', '0 10 * * 1-5');
+    Object.assign(job, { revision: 2, name: 'Remote name' });
+    job.triggers[0].next_fire = '2026-11-27T09:00:00Z';
+    bridge.invalidate({ resource: 'jobs' });
+    await settle();
+    expect(name.value).toBe('Remote name');
+    expect(
+      document.querySelector('[role="dialog"] [role="status"]'),
+    ).not.toBeNull();
+    expect(prompt.value).toBe('Local instructions');
+    expect(schedule.value).toBe('0 10 * * 1-5');
+
+    // A second writer wins between reading revision 2 and saving it.
+    Object.assign(job, { revision: 3, enabled: false });
+    button(t('factory.jobs.save')).click();
+    await settle();
+    expect(calls(operation, 'job.update')[0][1].expected_revision).toBe(2);
+    expect(document.getElementById('job-prompt')).toBe(prompt);
+    expect(prompt.value).toBe('Local instructions');
+    button(t('factory.jobs.save')).click();
+    await settle();
+    expect(calls(operation, 'job.update')[1][1]).toEqual({
+      job_id: job.id,
+      expected_revision: 3,
+      prompt: 'Local instructions',
+      triggers: [
+        {
+          id: 'trg-cron',
+          type: 'schedule',
+          title: 'Weekday morning',
+          schedule: '0 10 * * 1-5',
+          enabled: true,
+        },
+      ],
+    });
+    expect(job).toMatchObject({
+      name: 'Remote name',
+      enabled: false,
+      prompt: 'Local instructions',
+    });
+    expect(document.getElementById('job-prompt')).toBeNull();
+  });
+
+  it('keeps later input during a Job save and never turns a deleted Job into a create', async () => {
+    const { bridge, state, operation } = createFactoryBridge();
+    await render(bridge, '/factory/fac-one/jobs');
+    button(
+      t('factory.jobs.edit'),
+      document.querySelector('[data-job-id="fjob-auto"]'),
+    ).click();
+    await settle();
+    fill('job-prompt', 'Submitted');
+    button(t('factory.jobs.save')).click();
+    const prompt = fill('job-prompt', 'Later input');
+    await settle();
+    expect(state.jobs[0].prompt).toBe('Submitted');
+    expect(document.getElementById('job-prompt')).toBe(prompt);
+    expect(prompt.value).toBe('Later input');
+    state.jobs.shift();
+    bridge.invalidate({ resource: 'jobs' });
+    await settle();
+    expect(button(t('factory.jobs.save')).disabled).toBe(true);
+    expect(calls(operation, 'job.update')).toHaveLength(1);
+    expect(calls(operation, 'job.create')).toHaveLength(0);
   });
 
   it('renders Job Run detail with SessionEmbed, Open in Chat, reply, and cancel', async () => {

@@ -425,7 +425,7 @@ export function createFactoryPageModel(bridgeClient) {
     const offContext = client.onContext((context) => {
       applyExtensionTheme(context.theme);
       setApplicationTimeZone(context.timezone ?? null);
-      void init({ locale: context.locale });
+      document.documentElement.lang = init(context.locale);
       const initialLoad = !connected;
       connected = true;
       void applyRoute(context.route ?? '', { initial: initialLoad });
