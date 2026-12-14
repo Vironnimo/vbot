@@ -509,8 +509,11 @@ def test_a_rejected_restore_preserves_the_existing_incident(data_dir: Path, reje
     assert incident_path(data_dir, "notes").read_bytes() == evidence
 
 
-def test_a_copy_failure_stops_the_candidate_fallback(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "failure", ["copy", pytest.param("directory-sync", marks=pytest.mark.durable)]
+)
+def test_a_staging_failure_stops_the_candidate_fallback(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     snapshot_with_notes(data_dir, "one")
     newest = snapshot_with_notes(data_dir, "two")
@@ -519,13 +522,20 @@ def test_a_copy_failure_stops_the_candidate_fallback(
     attempted: list[Path] = []
     real_copy = shutil.copy2
 
-    def fail_first_copy(source: Any, destination: Any, *args: Any, **kwargs: Any) -> Any:
+    def stage_copy(source: Any, destination: Any, *args: Any, **kwargs: Any) -> Any:
         attempted.append(Path(source))
-        if len(attempted) == 1:
+        if failure == "copy" and len(attempted) == 1:
             raise OSError("injected temporary write failure")
         return real_copy(source, destination, *args, **kwargs)
 
-    monkeypatch.setattr(shutil, "copy2", fail_first_copy)
+    def fail_staging_sync(directory: Path) -> None:
+        assert directory == path.parent
+        assert list(directory.glob(f".{path.name}.restore.*.tmp"))
+        raise OSError("injected staging directory sync failure")
+
+    monkeypatch.setattr(shutil, "copy2", stage_copy)
+    if failure == "directory-sync":
+        monkeypatch.setattr(recovery_module, "fsync_dir", fail_staging_sync)
 
     with pytest.raises(DatabaseCorruptError):
         open_database(notes_spec(data_dir))
