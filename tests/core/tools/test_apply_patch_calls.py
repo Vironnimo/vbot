@@ -291,11 +291,12 @@ async def test_multiple_edit_targets_require_unambiguous_paths(tmp_path):
     conflict = await call(tmp_path, {"path": "a.txt", "edits": edits})
     assert conflict["error"]["code"] == "invalid_arguments"
     assert all(name in text(conflict) for name in ("a.txt", "b.txt"))
-    malformed = {"path": "a.txt", "edits": [edits[0], {"path": None, "old": "1", "new": "2"}]}
-    with pytest.raises(_PatchError) as rejected:
-        patch_targets(malformed)
-    assert rejected.value.code == "invalid_arguments"
-    assert (await call(tmp_path, malformed))["error"]["code"] == "invalid_arguments"
+    for item in (None, {"path": None, "old": "1", "new": "2"}, {"old": "", "new": {}}):
+        malformed = {"path": "a.txt", "edits": [edits[0], item]}
+        with pytest.raises(_PatchError) as rejected:
+            patch_targets(malformed)
+        assert rejected.value.code == "invalid_arguments"
+        assert (await call(tmp_path, malformed))["error"]["code"] == "invalid_arguments"
     assert (a.read_bytes(), b.read_bytes()) == (b"one\n", b"two\n")
 
     explicit = await call(tmp_path, {"edits": edits})

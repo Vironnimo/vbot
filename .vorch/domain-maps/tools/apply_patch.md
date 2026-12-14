@@ -957,6 +957,7 @@ replacements still went through Delete File plus Add File (agent-eval
 | `patch`: `Patch text from *** Begin Patch to *** End Patch.` | Pins `patch` to V4A by its frame, so a Model does not send a unified diff (F2). |
 | `edits item 2 names other.txt, but path is source.txt.` | Identifies both targets before any item runs. Choosing the item over the explicit root could change the wrong file. |
 | `edits item 2 needs a file name.` / `Send path as a nonempty string.` | Target inspection can precede schema validation. An explicit invalid target cannot inherit the root path. |
+| `edits item 2 needs old_string and new_string as text.` | Identifies an incomplete edit before any earlier edit can run, even during target inspection. |
 | `Use the same path or omit the root path and give every edit its own path.` | Keeps both single-file and multi-file calls possible without guessing which target was intended. |
 | `The call gives content, old_string/new_string, patch.` | Names every competing change, even when there are more than two. The Agent can remove all conflicting fields in one retry. |
 | Syntax warning excerpt (shared with `edit` and `write`): `Warning: Syntax check failed after this edit: SyntaxError: '(' was never closed (line 2, column 12)` followed by `1| ...`, `2| ...`, a caret line and `3| ...` | Real Sessions (2026-10) read 30-45 lines after a warning to find the line the error names; the excerpt shows it in the result. Only the error's own lines are shown, not more, so a result stays short. |
