@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
-from core.calendar._events import CalendarEvent, EventOccurrence, occurrence_id
+from core.calendar._events import CalendarEvent, EventOccurrence, occurrence_id, occurrence_key
 from core.calendar._time import _resolve_zone, span_length
 from core.calendar.recurrence import iter_rule_keys, resolve_local_span
 
@@ -49,13 +49,6 @@ def event_series(event: CalendarEvent, system_tz: tzinfo) -> _Series:
 def local_time(text: str) -> datetime:
     """A stored start, end or key as a naive datetime: midnight for a date."""
     return datetime.fromisoformat(text)
-
-
-def occurrence_key(moment: datetime, *, all_day: bool) -> str:
-    """The stored form of a naive local start: a date, or a time to the second."""
-    if all_day:
-        return moment.date().isoformat()
-    return moment.replace(microsecond=0).isoformat()
 
 
 def iter_occurrences(
