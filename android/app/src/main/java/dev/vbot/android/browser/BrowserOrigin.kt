@@ -26,6 +26,19 @@ internal class BrowserOrigin(raw: String, pin: String?) {
 
     fun isWebUi(url: String?): Boolean = sameServer(url)?.encodedPath == "/"
 
+    /** A failed link stays in WebView so Back can return to the Chat. */
+    fun connectionFailure(url: String?, mainFrame: Boolean, status: Int): String? {
+        val path = sameServer(url)?.encodedPath ?: return null
+        return when {
+            status < 400 -> null
+            mainFrame && path.startsWith("/auth/ticket/") -> "Sign-in link unavailable. Reconnect to vBot."
+            status == 401 && (path == "/api/rpc" || path == "/api/auth/status") ->
+                "Server sign-in expired. Reconnect to vBot."
+            mainFrame && path == "/" -> "The server could not open vBot. Check the connection and try again."
+            else -> null
+        }
+    }
+
     fun sameServer(url: String?): HttpUrl? = parse(url)?.takeIf {
         it.isHttps && it.host == address.host && it.port == address.port
     }

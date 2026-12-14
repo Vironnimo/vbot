@@ -30,7 +30,6 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 
 private const val MEDIA_REQUEST = 8700
-private const val TICKET_PREFIX = "/auth/ticket/"
 
 /** The native owner has the credential. Only the single-use browser navigation enters WebView. */
 class BrowserHost(
@@ -164,15 +163,7 @@ class BrowserHost(
         }
 
         override fun onReceivedHttpError(web: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-            val path = server.sameServer(request.url.toString())?.encodedPath ?: return
-            when {
-                request.isForMainFrame && path.startsWith(TICKET_PREFIX) ->
-                    fail("Sign-in link unavailable. Reconnect to vBot.")
-                response.statusCode == 401 && (path == "/api/rpc" || path == "/api/auth/status") ->
-                    fail("Server sign-in expired. Reconnect to vBot.")
-                request.isForMainFrame && response.statusCode >= 400 ->
-                    fail("The server could not open vBot. Check the connection and try again.")
-            }
+            server.connectionFailure(request.url.toString(), request.isForMainFrame, response.statusCode)?.let(::fail)
         }
 
         override fun onReceivedError(web: WebView, request: WebResourceRequest, error: WebResourceError) {
