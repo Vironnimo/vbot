@@ -121,7 +121,13 @@ export function createExtensionSessionEmbeds(onReference, onResolved) {
       const view = current();
       if (view?.visible && view.address) onReference(context, slot, href);
     };
-    function install(address, group, participant, generationId) {
+    function install(
+      address,
+      group,
+      participant,
+      generationId,
+      openReplacement,
+    ) {
       const view = current();
       if (!view) return;
       if (
@@ -134,11 +140,16 @@ export function createExtensionSessionEmbeds(onReference, onResolved) {
             address.participant_id !== participant))
       )
         throw new Error(t('chat.sessionUnavailable'));
+      if (openReplacement) {
+        if (view.visible) openReplacement(address);
+        return;
+      }
       slots.set(slot, {
         ...view,
         address,
         draft: null,
         error: '',
+        replaced: false,
         writable: interaction && address.writable === true,
         monitor: {
           cancelToolCall: ({ runId, toolCallId }) =>
@@ -153,12 +164,16 @@ export function createExtensionSessionEmbeds(onReference, onResolved) {
       });
     }
     let version = 0;
-    async function refresh(initial = false) {
+    async function refresh({ initial = false, openReplacement } = {}) {
       const request = ++version;
       const previous = current()?.address;
       const group = previous?.group_id ?? group_id;
       const participant = previous?.participant_id ?? participant_id;
-      const generationId = previous?.generation_id ?? generation_id;
+      // Only a deliberate Open in Chat may look up the current participant
+      // without the original pin. Never rebind the embed or its draft.
+      const generationId = openReplacement
+        ? undefined
+        : (previous?.generation_id ?? generation_id);
       if (!group || !participant) return;
       try {
         const address = await resolveExtensionPageSession(
@@ -171,7 +186,7 @@ export function createExtensionSessionEmbeds(onReference, onResolved) {
             : []),
         );
         if (request === version)
-          install(address, group, participant, generationId);
+          install(address, group, participant, generationId, openReplacement);
       } catch (error) {
         const view = current();
         if (!view || request !== version) return;
@@ -179,10 +194,14 @@ export function createExtensionSessionEmbeds(onReference, onResolved) {
           slots.delete(slot);
           throw error;
         }
+        const replaced = error.code === 'session_replaced';
         slots.set(slot, {
           ...view,
           writable: false,
-          error: error.message || t('chat.sessionUnavailable'),
+          replaced: replaced || Boolean(openReplacement),
+          error: replaced
+            ? t('chat.sessionReplaced')
+            : error.message || t('chat.sessionUnavailable'),
         });
       }
     }
@@ -198,7 +217,7 @@ export function createExtensionSessionEmbeds(onReference, onResolved) {
     };
     if (!draft) {
       slots.set(slot, view);
-      return refresh(true);
+      return refresh({ initial: true });
     }
 
     const launch = pendingDraft(
@@ -274,7 +293,7 @@ export function createExtensionSessionEmbeds(onReference, onResolved) {
 
   function refresh() {
     for (const view of slots.values()) {
-      if (view.address) void view.refresh?.();
+      if (view.address && !view.replaced) void view.refresh?.();
     }
   }
 

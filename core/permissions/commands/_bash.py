@@ -111,6 +111,7 @@ class _Lowering:
         self.script = Script()
         self._scopes = itertools.count(1)
         self._pipelines = itertools.count(1)
+        self._inherited_input = False
 
     def text(self, node: Node) -> str:
         return self.source[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
@@ -130,8 +131,23 @@ class _Lowering:
             self.statement(child, self.new_scope(scope) if background else scope)
 
     def statement(
-        self, node: Node, scope: tuple[int, ...], pipeline: Pipeline | None = None
+        self,
+        node: Node,
+        scope: tuple[int, ...],
+        pipeline: Pipeline | None = None,
+        *,
+        redirected_input: bool = False,
     ) -> None:
+        # A group passes stdin to its commands, which may have their own pipelines.
+        # Keep the outer input separate from the inner pipeline's listing provenance.
+        previous = self._inherited_input
+        self._inherited_input |= redirected_input or (pipeline is not None and pipeline.index > 0)
+        try:
+            self._statement(node, scope, pipeline)
+        finally:
+            self._inherited_input = previous
+
+    def _statement(self, node: Node, scope: tuple[int, ...], pipeline: Pipeline | None) -> None:
         kind = node.type
         if kind == "command":
             self.command(node, scope, pipeline, [])
@@ -193,22 +209,29 @@ class _Lowering:
     def redirected(self, node: Node, scope: tuple[int, ...], pipeline: Pipeline | None) -> None:
         body = node.child_by_field_name("body")
         redirects: list[Redirect] = []
+        inline_input = False
         for child in node.children_by_field_name("redirect"):
-            self.redirect(child, scope, redirects)
+            inline_input |= self.redirect(child, scope, redirects)
         if body is not None and body.type == "command":
-            self.command(body, scope, pipeline, redirects)
+            self.command(body, scope, pipeline, redirects, inline_input=inline_input)
             return
         if body is not None:
-            self.statement(body, scope, pipeline)
+            self.statement(
+                body,
+                scope,
+                pipeline,
+                redirected_input=inline_input or any(redir.kind == "read" for redir in redirects),
+            )
         if redirects:
             self.script.commands.append(RawCommand([], self.text(node), redirects, pipeline, scope))
 
-    def redirect(self, node: Node, scope: tuple[int, ...], redirects: list[Redirect]) -> None:
+    def redirect(self, node: Node, scope: tuple[int, ...], redirects: list[Redirect]) -> bool:
+        """Collect file redirects and expansions, reporting input without a file."""
         if node.type == "file_redirect":
             operator = next((child.type for child in node.children if not child.is_named), "")
             destination = node.child_by_field_name("destination")
             if destination is None:
-                return
+                return False
             kind = _FILE_REDIRECTS.get(operator)
             if operator in (">&", "<&", ">&-", "<&-") and destination.type in ("number", "word"):
                 # Duplicating a descriptor (2>&1) opens no file; ">&file" does.
@@ -217,7 +240,7 @@ class _Lowering:
                     or self.text(destination).isdigit()
                     or self.text(destination) == "-"
                 ):
-                    return
+                    return False
                 kind = "write" if operator.startswith(">") else "read"
             if kind is not None:
                 redirects.append(
@@ -229,8 +252,11 @@ class _Lowering:
                     self.redirect(child, scope, redirects)
                 elif child.type == "heredoc_body":
                     self.expansions(child, scope)
+            return True
         elif node.type == "herestring_redirect":
             self.expansions(node, scope)
+            return True
+        return False
 
     def expansions(self, node: Node, scope: tuple[int, ...]) -> None:
         for child in node.named_children:
@@ -266,8 +292,11 @@ class _Lowering:
         scope: tuple[int, ...],
         pipeline: Pipeline | None,
         redirects: list[Redirect],
+        *,
+        inline_input: bool = False,
     ) -> None:
         words: list[Word] = []
+        inline_input |= self._inherited_input
         redirects = list(redirects)
         for index, child in enumerate(node.children):
             field = node.field_name_for_child(index)
@@ -275,7 +304,7 @@ class _Lowering:
                 # A prefix assignment (X=1 cmd) changes the command's environment.
                 self.assignment(child, scope)
             elif child.type in ("file_redirect", "heredoc_redirect", "herestring_redirect"):
-                self.redirect(child, scope, redirects)
+                inline_input |= self.redirect(child, scope, redirects)
             elif field == "name":
                 words.append(
                     self.word(child.named_children[0] if child.named_children else child, scope)
@@ -301,7 +330,11 @@ class _Lowering:
                     and not word.source.startswith("-")
                 ):
                     self.script.assigned.add(word.parts[0].value)
-        self.script.commands.append(RawCommand(words, self.text(node), redirects, pipeline, scope))
+        self.script.commands.append(
+            RawCommand(
+                words, self.text(node), redirects, pipeline, scope, inline_input=inline_input
+            )
+        )
 
     # Words ------------------------------------------------------------------
 

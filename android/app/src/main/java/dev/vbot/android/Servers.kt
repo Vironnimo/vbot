@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -13,6 +15,7 @@ import dev.vbot.android.transport.VBotTransport
 import org.json.JSONObject
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -34,6 +37,23 @@ internal class Server(
 ) {
     val origin get() = api.origin
     @Volatile var active = true
+        private set
+    private var folderRevision = 0L
+
+    @Synchronized fun deactivate() {
+        active = false
+    }
+
+    @Synchronized fun nextFolderChange() = ++folderRevision
+
+    /** Return the folder that no longer needs a grant, including a superseded pick. */
+    @Synchronized fun changeFolder(revision: Long, folder: String?): String? {
+        if (!active || revision != folderRevision) return folder
+        val old = prefs.getString(PhoneActions.FILES, null)
+        prefs.edit().putString(PhoneActions.FILES, folder).apply()
+        return old
+    }
+
     val inBackground get() = prefs.getBoolean("background", false)
     val alerts get() = prefs.getBoolean("alerts", false)
     fun grants(): Map<String, String> {
@@ -47,13 +67,37 @@ internal class Server(
 }
 
 /** No credential, phone key or private TLS trust decision in plain text or WebView storage. */
-internal class Servers(private val context: Context) {
+internal class Servers(private val context: VBotApplication) {
     private val saved = context.getSharedPreferences("connections", Context.MODE_PRIVATE)
-    val origins get() = saved.all.keys.filter { it.startsWith("https://") }.sorted()
+    // The application outlives Activities. In particular, a forget must settle after any
+    // already submitted name write, even if the operator immediately switches servers.
+    private val storage = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val forgetting = mutableSetOf<String>()
+    val origins get() = saved.all.keys.filter { it.startsWith("https://") && it !in forgetting }.sorted()
     val current get() = saved.getString("active", null)
-    var lock: Boolean
-        get() = saved.getBoolean("lock", false)
-        set(value) { check(saved.edit().putBoolean("lock", value).commit()) }
+    var lock = saved.getBoolean("lock", false)
+        private set
+    var savingLock = false
+        private set
+
+    fun changeLock(value: Boolean, done: (Boolean) -> Unit) {
+        if (savingLock) return
+        savingLock = true
+        lock = true
+        storage.execute {
+            val ok = saved.edit().putBoolean("lock", value).commit()
+            main.post {
+                savingLock = false
+                lock = value || !ok
+                if (!ok) {
+                    saved.edit().putBoolean("lock", true).apply()
+                    context.activity?.feedback("Could not save App Lock. Check your device storage before leaving vBot.")
+                }
+                done(ok)
+            }
+        }
+    }
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -79,52 +123,106 @@ internal class Servers(private val context: Context) {
         return PhoneIdentity.derive(installation, origin)
     }
 
-    @Synchronized fun remember(server: Server) {
-        val value = JSONObject().put("name", server.name).put("token", server.token)
+    fun remember(server: Server, name: String = server.name, done: (Boolean) -> Unit) {
+        storage.execute {
+            val ok = try {
+                store(server, name)
+            } catch (_: Exception) {
+                false
+            }
+            main.post { done(ok) }
+        }
+    }
+
+    private fun store(server: Server, name: String): Boolean {
+        val value = JSONObject().put("name", name).put("token", server.token)
             .put("pin", server.api.certificateSha256)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD(server.origin.toByteArray())
         val bytes = cipher.iv + cipher.doFinal(value.toString().toByteArray())
-        check(saved.edit().putString(server.origin, Base64.encodeToString(bytes, Base64.NO_WRAP))
-            .putString("active", server.origin).commit())
+        return saved.edit().putString(server.origin, Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()
     }
 
-    @Synchronized fun read(origin: String): Server {
+    fun read(origin: String, done: (Server?) -> Unit) {
+        // A quick switch away and back must observe any name change already submitted.
+        storage.execute {
+            val server = try {
+                load(origin)
+            } catch (_: Exception) {
+                null
+            }
+            main.post { done(server) }
+        }
+    }
+
+    private fun load(origin: String): Server {
         val bytes = Base64.decode(requireNotNull(saved.getString(origin, null)), Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, 12))
         cipher.updateAAD(origin.toByteArray())
         val value = JSONObject(String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8))
-        return Server(
-            VBotTransport(origin, value.getString("pin")), value.getString("name"),
-            identity(origin),
-            value.getString("token"), context.options(origin)
-        )
+        val name = value.getString("name")
+        val token = value.getString("token")
+        val identity = identity(origin)
+        val prefs = context.options(origin)
+        return Server(VBotTransport(origin, value.getString("pin")), name, identity, token, prefs)
     }
 
     fun select(origin: String?) {
-        check(saved.edit().putString("active", origin).commit())
+        // Selection changes in UI order. No background credential write can select a server.
+        saved.edit().putString("active", origin).apply()
     }
 
     fun forget(origin: String) {
-        val prefs = context.options(origin)
-        val folder = prefs.getString(PhoneActions.FILES, null)
-        check(prefs.edit().clear().commit())
-        val edit = saved.edit().remove(origin)
-        if (origin == current) edit.remove("active")
-        check(edit.commit())
-        releaseIfUnused(folder)
+        if (!forgetting.add(origin)) return
+        if (origin == current) select(null)
+        storage.execute {
+            val prefs = context.options(origin)
+            val folder = prefs.getString(PhoneActions.FILES, null)
+            val cleared = prefs.edit().clear().commit()
+            val removed = saved.edit().remove(origin).commit()
+            releaseIfUnused(folder)
+            main.post {
+                forgetting.remove(origin)
+                if (!cleared || !removed) {
+                    context.activity?.feedback("Could not confirm removal. Check your device storage and revoke the Device in vBot.")
+                }
+            }
+        }
     }
 
-    fun releaseIfUnused(folder: String?) {
-        if (folder == null || origins.any { context.options(it).getString(PhoneActions.FILES, null) == folder }) return
+    fun unshareFolder(server: Server) {
+        val old = server.changeFolder(server.nextFolderChange(), null)
+        storage.execute { releaseIfUnused(old) }
+    }
+
+    fun shareFolder(server: Server, folder: Uri, done: (Boolean) -> Unit) {
+        val revision = server.nextFolderChange()
+        storage.execute {
+            val ok = try {
+                context.contentResolver.takePersistableUriPermission(folder, FILE_FLAGS)
+                releaseIfUnused(server.changeFolder(revision, folder.toString()))
+                true
+            } catch (_: SecurityException) {
+                false
+            }
+            main.post { if (server.active) done(ok) }
+        }
+    }
+
+    private fun releaseIfUnused(folder: String?) {
+        if (folder == null || saved.all.keys.any {
+            it.startsWith("https://") && context.options(it).getString(PhoneActions.FILES, null) == folder
+        }) return
         try {
-            context.contentResolver.releasePersistableUriPermission(
-                Uri.parse(folder), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
+            context.contentResolver.releasePersistableUriPermission(Uri.parse(folder), FILE_FLAGS)
         } catch (_: SecurityException) {
             // The grant may already have been withdrawn from Android settings.
         }
+    }
+
+    companion object {
+        const val FILE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     }
 }

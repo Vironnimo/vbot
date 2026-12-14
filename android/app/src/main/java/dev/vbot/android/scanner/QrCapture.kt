@@ -8,7 +8,6 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
-import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
@@ -23,6 +22,7 @@ import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.io.Closeable
+import java.nio.ByteBuffer
 import kotlin.math.min
 
 internal class ScanLens(val id: String, val size: Size, val sensorDegrees: Int, val autofocus: Boolean) {
@@ -86,9 +86,16 @@ internal class QrCapture(private val complete: (String?) -> Unit) : Closeable {
         val reader = ImageReader.newInstance(lens.size.width, lens.size.height, ImageFormat.YUV_420_888, 2)
         images = reader
         val decoder = FrameDecoder()
+        var lastScan = -100L
         reader.setOnImageAvailableListener({ source ->
             try {
-                val result = source.acquireLatestImage()?.use(decoder::read)
+                val result = source.acquireLatestImage()?.use { image ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastScan < 100) return@use null
+                    lastScan = now
+                    val plane = image.planes[0] // YUV_420_888 has one byte per luminance sample.
+                    decoder.read(plane.buffer, image.width, image.height, plane.rowStride)
+                }
                 if (result != null) main.post { if (!closed) complete(result) }
             } catch (_: RuntimeException) {
                 main.post { if (!closed) complete(null) }
@@ -135,29 +142,34 @@ internal class QrCapture(private val complete: (String?) -> Unit) : Closeable {
 }
 
 /** ZXing detects QR orientation directly. Only the centered, square luminance plane is needed. */
-private class FrameDecoder {
+internal class FrameDecoder {
     private val qr = QRCodeReader()
-    private var lastScan = -100L
     private var pixels = ByteArray(0)
+    private var invalidFrames = 0
 
-    fun read(image: Image): String? {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastScan < 100) return null
-        lastScan = now
-        val side = min(image.width, image.height)
+    fun read(source: ByteBuffer, width: Int, height: Int, rowStride: Int): String? {
+        val result = try {
+            decode(source, width, height, rowStride)
+        } catch (_: ReaderException) {
+            null // A readable frame without a QR code also ends a streak of bad buffers.
+        } catch (error: RuntimeException) {
+            // Drop isolated malformed frames. A consistently unusable stream needs manual setup.
+            if (++invalidFrames >= 3) throw error
+            return null
+        }
+        invalidFrames = 0
+        return result
+    }
+
+    private fun decode(source: ByteBuffer, width: Int, height: Int, rowStride: Int): String {
+        val side = min(width, height)
         if (pixels.size != side * side) pixels = ByteArray(side * side)
-        val plane = image.planes[0] // YUV_420_888 always has one byte per luminance sample.
-        val source = plane.buffer
-        val offset = source.position() + (image.height - side) / 2 * plane.rowStride + (image.width - side) / 2
+        val offset = source.position() + (height - side) / 2 * rowStride + (width - side) / 2
         for (row in 0 until side) {
-            source.position(offset + row * plane.rowStride)
+            source.position(offset + row * rowStride)
             source.get(pixels, row * side, side)
         }
         val luma = PlanarYUVLuminanceSource(pixels, side, side, 0, 0, side, side, false)
-        return try {
-            qr.decode(BinaryBitmap(HybridBinarizer(luma))).text
-        } catch (_: ReaderException) {
-            null // No code in this frame.
-        }
+        return qr.decode(BinaryBitmap(HybridBinarizer(luma))).text
     }
 }

@@ -689,6 +689,9 @@ export default Object.freeze({
   'chat.subagentSessionNotice': 'Viewing a Sub-Agent Session',
   'chat.reflectionSessionNotice': 'Viewing a reflection session',
   'chat.sessionUnavailable': 'This Session is no longer available.',
+  'chat.sessionReplaced': 'This Session has been replaced.',
+  'chat.openReplacementInChat': 'Open the new Session in Chat',
+  'chat.openReplacement': 'Open the new Session',
   'chat.editUnavailableOwned': 'Messages in this Session cannot be edited.',
   'chat.inputUndeliverable':
     'The queued message could not be delivered. You can resend it.',

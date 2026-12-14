@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from core.permissions.commands import _paths
@@ -99,6 +100,9 @@ def _ssh_option(
         text = text.strip('"')
         value = value.part(text)
         name = "ssh"  # These settings belong to ssh even when passed by scp.
+    # OpenSSH expands these paths itself, even in quoted values or rsync's argv.
+    if option == "-i" or (name == "ssh" and option == "-S"):
+        value = replace(value, tilde=True)
     if option in _SSH_READS:
         analysis.access(context, raw, "read", value, glob=False, tier="a")
     elif option == "-J":
@@ -223,8 +227,7 @@ def transfer_options(
             remote.add(index)
     for option, value, _ in values:
         if name == "scp":
-            if option not in _SSH_READS:
-                _ssh_option(analysis, context, raw, name, option, value)
+            _ssh_option(analysis, context, raw, name, option, value)
             continue
         text = analysis.literal_of(context, raw, value)
         if option in ("-e", "--rsh"):

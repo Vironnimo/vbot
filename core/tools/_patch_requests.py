@@ -238,10 +238,25 @@ def patch_operations(arguments: JsonObject, *, windows: bool = os.name == "nt") 
     return [content_operation(path, arguments["content"])]
 
 
-def _edit_operations(path: str, edits: list[JsonObject], *, windows: bool) -> list[_Operation]:
+def _edit_operations(path: str, edits: list[Any], *, windows: bool) -> list[_Operation]:
     operations: list[_Operation] = []
     for number, edit in enumerate(edits, 1):
+        # Target inspection can run before the Tool contract validates nested fields.
+        if (
+            not isinstance(edit, dict)
+            or not isinstance(edit.get("old_string"), str)
+            or not isinstance(edit.get("new_string"), str)
+        ):
+            raise _PatchError(
+                "invalid_arguments",
+                message=f"edits item {number} needs old_string and new_string as text.",
+            )
         target = edit.get("path", path)
+        if not isinstance(target, str) or not target:
+            raise _PatchError(
+                "invalid_arguments",
+                message=f"edits item {number} needs a file name. Send path as a nonempty string.",
+            )
         if path and not _same_path(target, path, windows=windows):
             raise _PatchError(
                 "invalid_arguments",

@@ -194,7 +194,12 @@ class RouteHealth:
         self._account_resets: dict[str, float] = {}
         self._credential_revisions: dict[str, int] = {}
 
-    def account_exhausted(self, scope: str, resets_at: datetime) -> None:
+    def account_exhausted(
+        self, scope: str, resets_at: datetime, *, credential_revisions: dict[str, int]
+    ) -> None:
+        # A late response from a replaced credential cannot limit its successor.
+        if credential_revisions.get(scope) != self._credential_revisions.get(scope):
+            return
         now = self._clock()
         self._account_resets = {
             key: reset for key, reset in self._account_resets.items() if reset > now

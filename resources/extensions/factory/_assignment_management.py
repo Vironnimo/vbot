@@ -200,10 +200,10 @@ class AssignmentManagement:
                 item["id"], await self._source(pinned, first=True, historical=True)
             )
 
-    async def validate_model(
-        self, assignment_id: str, member_id: str, model: str, thinking_effort: str
-    ) -> None:
-        """Check the selected Identity and exact Model against the live usable catalog."""
+    async def validate_models(
+        self, assignment_id: str, member_id: str, choices: list[tuple[str, str]]
+    ) -> list[FactoryError | None]:
+        """Check one commission against one live Specialist profile and catalog."""
         records = self.service.records()
         item = await self.store.assignment(assignment_id)
         factory = await records.native.get_factory(item["factory_id"])
@@ -223,8 +223,12 @@ class AssignmentManagement:
             )
         host = self.service.host
         assert host and host.catalog
-        selected = model
-        if not selected:
+        catalog = await host.catalog()
+        allowed = factory.get("config", {}).get("allowed_models")
+        models = {entry["id"]: entry for entry in catalog["models"]}
+        default = ""
+        default_error: FactoryError | None = None
+        if any(not model for model, _ in choices):
             # profiles() confirms ownership and incarnation but does not include Model settings.
             assert host.identity_agents is not None
             try:
@@ -235,29 +239,42 @@ class AssignmentManagement:
                 ) from error
             if identity.get("incarnation") != member["agent_proof"]:
                 raise FactoryError("member_unavailable", "The Specialist's Identity changed.")
-            selected = identity.get("model") or ""
-            if not selected:
-                preview = await self.service.native_management.identities._preview_identity(
-                    identity, factory["project_id"]
-                )
-                selected = preview["model"]
-        catalog = await host.catalog()
+            default = identity.get("model") or ""
+            if not default:
+                try:
+                    preview = await self.service.native_management.identities._preview_identity(
+                        identity, factory["project_id"], catalog=catalog
+                    )
+                except FactoryError as error:
+                    if error.code != "model_unavailable":
+                        raise
+                    default_error = error
+                else:
+                    default = preview["model"]
+        return [
+            default_error
+            if not model and default_error
+            else self._model_problem(models, allowed, model or default, effort)
+            for model, effort in choices
+        ]
+
+    @staticmethod
+    def _model_problem(
+        models: dict[str, Json], allowed: list[str] | None, selected: str, thinking_effort: str
+    ) -> FactoryError | None:
         bare = parse_bare_model(selected)
-        allowed = factory.get("config", {}).get("allowed_models")
-        available = {
-            entry["id"]: entry
-            for entry in catalog["models"]
-            if allowed is None
-            or entry["id"] in allowed
-            or (entry["id"] == bare and selected in allowed)
-        }
-        entry = available.get(bare)
+
+        def permitted(name: str) -> bool:
+            return allowed is None or name in allowed or (name == bare and selected in allowed)
+
+        entry = models.get(bare) if permitted(bare) else None
         # A connection-qualified Model can pin an account after the Connection id.
         _, separator, suffix = selected.rpartition("::")
         connection = suffix.partition(":")[0]
         if not entry or (separator and connection not in entry.get("connections", [])):
+            available = [name for name in models if permitted(name)]
             choices = ", ".join(sorted(available)[:20]) or "none"
-            raise FactoryError(
+            return FactoryError(
                 "model_unavailable",
                 f"Model {selected!r} is unavailable. Available Models include {choices}.",
             )
@@ -269,11 +286,12 @@ class AssignmentManagement:
                 or thinking_effort not in levels
                 or (reasoning.get("supported") is False and thinking_effort != "none")
             ):
-                raise FactoryError(
+                return FactoryError(
                     "reasoning_unavailable",
                     f"Model {selected!r} cannot use {thinking_effort!r}. Omit thinking_effort "
                     "or choose a supported Reasoning level.",
                 )
+        return None
 
     async def operation(self, name: str, arguments: Json) -> Json:
         if name == "assignment.get":

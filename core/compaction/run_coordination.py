@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from core.chat import RequestState, checkpoint_ordinal, has_unconsumed_skill_activation
@@ -42,6 +43,9 @@ from core.utils.errors import VBotError
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from datetime import datetime
+
     from core.chat.messages import ChatMessage
     from core.compaction import CompactionService
     from core.runs import Run
@@ -100,6 +104,16 @@ def _compaction_pressure(
     )
 
 
+@dataclass(frozen=True)
+class SummaryTarget:
+    """A Summary request's public Model identity and its Chat-owned quota observer."""
+
+    adapter: Any
+    model_id: str
+    model_reference: str
+    on_usage_limit: Callable[[datetime], None] | None = None
+
+
 class ManualCompactionRequest(Protocol):
     """Materialized Chat operation retained for one manual Compaction."""
 
@@ -116,13 +130,7 @@ class ManualCompactionRequest(Protocol):
     def active_target(self) -> ContextTarget: ...
 
     @property
-    def summary_adapter(self) -> Any: ...
-
-    @property
-    def summary_model_id(self) -> str: ...
-
-    @property
-    def summary_provider_id(self) -> str: ...
+    def summary(self) -> SummaryTarget: ...
 
 
 class CompactionRunHost(Protocol):
@@ -224,17 +232,13 @@ class CompactionRunHost(Protocol):
         live_request_messages: list[JsonObject],
     ) -> RequestState: ...
 
-    def resolve_summary_adapter(
+    async def resolve_summary_adapter(
         self,
-        agent: Any,
-        adapter: Any,
-        model_id: str,
-        settings: Any,
+        target: Any,
+        settings: CompactionSettings,
         *,
-        active_provider_id: str,
-        active_connection_id: str,
         excluded_accounts: frozenset[str],
-    ) -> tuple[Any, str, str]: ...
+    ) -> SummaryTarget: ...
 
     def resolve_context_window(self, agent: Any, target: Any) -> int | None: ...
 
@@ -359,8 +363,10 @@ class CompactionRunCoordinator:
                     ),
                     working_project_id=run.working_project_id,
                     prompt_cache_affinity_id=prompt_cache_affinity_id,
-                    summary_adapter=request.summary_adapter,
-                    summary_model_id=request.summary_model_id,
+                    summary_adapter=request.summary.adapter,
+                    summary_model_id=request.summary.model_id,
+                    summary_model_reference=request.summary.model_reference,
+                    on_summary_usage_limit=request.summary.on_usage_limit,
                     storage=self._host.storage,
                     settings=settings,
                     instruction=instruction,
@@ -376,7 +382,6 @@ class CompactionRunCoordinator:
                     estimate_factor=accounting.factor(request.active_target),
                     active_context=request_input,
                     required_head_tokens=required_head_tokens,
-                    summary_model_reference=f"{request.summary_provider_id}/{request.summary_model_id}",
                     active_model_reference=f"{request.active_provider_id}/{target.model_id}",
                 )
             finally:
@@ -633,21 +638,8 @@ class CompactionRunCoordinator:
             settings.threshold,
             token_limit,
         )
-        summary_adapter = target.adapter
+        summary: SummaryTarget | None = None
         excluded_accounts = context.excluded_accounts() if settings.summary_model else frozenset()
-
-        def acquire_summary() -> tuple[str, str]:
-            nonlocal summary_adapter
-            summary_adapter, model_id, provider_id = self._host.resolve_summary_adapter(
-                agent,
-                target.adapter,
-                target.model_id,
-                settings,
-                active_provider_id=target.provider_id,
-                active_connection_id=target.connection_id,
-                excluded_accounts=excluded_accounts,
-            )
-            return model_id, provider_id
 
         compaction_started_perf = time.perf_counter()
         compaction_track = session_track(run.agent_id, run.session_id, run.project_id)
@@ -656,11 +648,9 @@ class CompactionRunCoordinator:
         announced = False
         committed_checkpoint: ChatMessage | None = None
         try:
-            # Keep the acquired Adapter owned here even if cancellation wins the
-            # worker await after construction has already completed.
             try:
-                summary_model_id, summary_provider_id = await self._host.run_transform(
-                    acquire_summary
+                summary = await self._host.resolve_summary_adapter(
+                    target, settings, excluded_accounts=excluded_accounts
                 )
             except Exception as exc:
                 self._report_auto_preparation_failure(run, exc)
@@ -689,9 +679,10 @@ class CompactionRunCoordinator:
                     ),
                     working_project_id=run.working_project_id,
                     prompt_cache_affinity_id=context.prompt_cache_affinity_id,
-                    summary_adapter=summary_adapter,
-                    summary_model_id=summary_model_id,
-                    summary_model_reference=f"{summary_provider_id}/{summary_model_id}",
+                    summary_adapter=summary.adapter,
+                    summary_model_id=summary.model_id,
+                    summary_model_reference=summary.model_reference,
+                    on_summary_usage_limit=summary.on_usage_limit,
                     active_model_reference=f"{target.provider_id}/{target.model_id}",
                     storage=self._host.storage,
                     settings=settings,
@@ -886,8 +877,8 @@ class CompactionRunCoordinator:
             raise
         finally:
             try:
-                if summary_adapter is not target.adapter:
-                    await self._host.close_adapter(summary_adapter)
+                if summary is not None and summary.adapter is not target.adapter:
+                    await self._host.close_adapter(summary.adapter)
             finally:
                 record_span(
                     "chat.compaction",

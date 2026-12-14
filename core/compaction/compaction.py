@@ -78,6 +78,8 @@ from core.sessions import (
 from core.settings.normalizers import normalize_compaction_policy
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from core.chat import EffortState
     from core.usage import UsageRecorder
 
@@ -507,6 +509,7 @@ class CompactionService:
         estimate_factor: float = 1.0,
         active_context: RequestInput | None = None,
         summary_model_reference: str | None = None,
+        on_summary_usage_limit: Callable[[datetime], None] | None = None,
         active_model_reference: str | None = None,
         run_id: str | None = None,
         owner_name: str | None = None,
@@ -662,9 +665,14 @@ class CompactionService:
                 try:
                     try:
                         response = await request_from(adapter, model_id, reference)
-                    except ProviderUsageLimitError:
-                        # Some Providers report no reset. A separate Summary Model
-                        # can still be on the exhausted Account after a switch.
+                    except ProviderUsageLimitError as failure:
+                        if (
+                            plan.model_target == "summary"
+                            and failure.resets_at is not None
+                            and on_summary_usage_limit is not None
+                        ):
+                            on_summary_usage_limit(failure.resets_at)
+                        # Rebuild once on the active Adapter even without a known reset.
                         if (
                             adapter is active_adapter
                             or active_adapter is None

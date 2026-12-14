@@ -341,7 +341,14 @@ def _config(
         explicit = analysis.environment_value(context, "GIT_CONFIG_SYSTEM")
         if explicit is None:
             analysis.unresolve(
-                UNRESOLVED_KIND[access], raw.source, "the system Git configuration path is unknown"
+                UNRESOLVED_KIND[access],
+                raw.source,
+                "the system Git configuration path is unknown",
+                hint=(
+                    None
+                    if writing
+                    else "Replace --system with --file PATH if you know the system file."
+                ),
             )
         else:
             analysis.access(context, raw, access, explicit, glob=False, tier="a")
@@ -373,8 +380,9 @@ def _config(
                 analysis.unresolve(
                     "path_read",
                     raw.source,
-                    "the system Git configuration path is unknown; "
-                    "select --local or --file to read a known configuration",
+                    "the system Git configuration path is unknown",
+                    hint="Use --local for the repository configuration or --file PATH "
+                    "for a specific file.",
                 )
             else:
                 analysis.access(context, raw, "read", system_config, glob=False, tier="a")

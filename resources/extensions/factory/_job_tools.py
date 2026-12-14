@@ -144,7 +144,7 @@ class FactoryJobTools:
                 if run["factory_id"] != actor["factory"]["id"] or not scoped:
                     raise FactoryError(
                         "not_found",
-                        f"Job Run {run['id']!r} is unavailable. Use runs to list accessible Jobs.",
+                        f"Job Run {run['id']!r} is unavailable. Use runs to list recent Job Runs.",
                     )
                 for key, field in (("job_id", "job_id"), ("name", "job_name")):
                     selector = optional_string(arguments.get(key), field_name=key)

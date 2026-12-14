@@ -115,10 +115,10 @@
     onOutput: renderer.onOutput,
     onGeometry: renderer.onGeometry,
     onClear: renderer.onClear,
-    onInputInterrupted: (id) =>
+    onInputInterrupted: (id, message) =>
       onToast({
         title: terminalTitle(findTerminal(id)),
-        message: t('terminals.inputUnconfirmed'),
+        message,
         variant: 'warn',
       }),
     onTranscript: renderer.onTranscript,

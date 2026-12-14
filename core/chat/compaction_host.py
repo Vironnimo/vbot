@@ -46,6 +46,7 @@ from core.chat.messages import ChatMessage, JsonObject
 from core.chat.usage import RequestContextUsage
 from core.chat.wire_shaping import PINNED_IMAGE_RETIREMENT_SLOT, RequestImageBudget
 from core.compaction.errors import CompactionPromptChangedError
+from core.compaction.run_coordination import SummaryTarget
 from core.memory import DEFAULT_MEMORY_PROMPT_MODE
 from core.projects import resolve_prompt_project, resolve_skill_scope, runtime_agent_body
 from core.prompts.pinned_context import (
@@ -75,6 +76,7 @@ from core.utils.workers import settle_before_cancelling
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from core.chat._request_targets import _ChainRoute
     from core.chat._run_state import _RunExecutionContext
     from core.compaction.compaction import CompactionService, CompactionSettings
     from core.computers.ssh import SshDirectory
@@ -97,9 +99,7 @@ class ManualCompactionRequest:
     refresh_permissions: Callable[[], Awaitable[RunPermissions]]
     active_provider_id: str
     active_target: _ModelTarget
-    summary_adapter: Any
-    summary_provider_id: str
-    summary_model_id: str
+    summary: SummaryTarget
 
 
 class ChatCompactionHost:
@@ -148,26 +148,48 @@ class ChatCompactionHost:
 
         return await _CHAT_TRANSFORM_WORKERS.run(function, *args, **kwargs)
 
-    def resolve_summary_adapter(
+    async def resolve_summary_adapter(
         self,
-        agent: Any,
-        adapter: Any,
-        model_id: str,
-        settings: Any,
+        target: _ModelTarget,
+        settings: CompactionSettings,
         *,
-        active_provider_id: str,
-        active_connection_id: str,
-        excluded_accounts: frozenset[str] = frozenset(),
-    ) -> tuple[Any, str, str]:
-        return self._requests.targets.resolve_summary_adapter(
-            agent,
-            adapter,
-            model_id,
-            settings,
-            active_provider_id=active_provider_id,
-            active_connection_id=active_connection_id,
-            excluded_accounts=excluded_accounts,
+        excluded_accounts: frozenset[str],
+    ) -> SummaryTarget:
+        """Bind quota reports to the credential in use when the Adapter was acquired."""
+        active = SummaryTarget(
+            target.adapter, target.model_id, f"{target.provider_id}/{target.model_id}"
         )
+        model = settings.summary_model
+        if not model:
+            return active
+        health = self._requests.targets.health
+        revisions = health.credential_revisions()
+        adapter = target.adapter
+
+        def acquire() -> _ChainRoute | None:
+            # Retain ownership before a worker result can be lost to cancellation.
+            nonlocal adapter
+            adapter, route = self._requests.targets.resolve_summary_adapter(
+                target, model, excluded_accounts=excluded_accounts
+            )
+            return route
+
+        try:
+            route = await self.run_transform(acquire)
+            if route is None:
+                return active
+            return SummaryTarget(
+                adapter,
+                route.model_id,
+                f"{route.provider_id}/{route.model_id}",
+                partial(
+                    health.account_exhausted, route.connection_scope, credential_revisions=revisions
+                ),
+            )
+        except BaseException:
+            if adapter is not target.adapter:
+                await settle_before_cancelling(self.close_adapter(adapter))
+            raise
 
     def resolve_context_window(self, agent: Any, target: Any) -> int | None:
         return self._requests.targets.resolve_context_window(agent, target)
@@ -191,26 +213,13 @@ class ChatCompactionHost:
 
         await require_session_working_directory(self._dependencies, session.address)
         target = await self._requests.targets.for_agent(agent)
-        adapter = target.adapter
-        summary_adapter: Any | None = None
-        excluded_accounts = self._requests.targets.health.exhausted_accounts()
-
-        def acquire_summary() -> tuple[str, str]:
-            # Retain ownership before a worker result can be lost to cancellation.
-            nonlocal summary_adapter
-            summary_adapter, summary_model, summary_provider = self.resolve_summary_adapter(
-                agent,
-                adapter,
-                target.model_id,
-                settings,
-                active_provider_id=target.provider_id,
-                active_connection_id=target.connection_id,
-                excluded_accounts=excluded_accounts,
-            )
-            return summary_model, summary_provider
-
+        summary: SummaryTarget | None = None
         try:
-            summary_model_id, summary_provider_id = await self.run_transform(acquire_summary)
+            summary = await self.resolve_summary_adapter(
+                target,
+                settings,
+                excluded_accounts=self._requests.targets.health.exhausted_accounts(),
+            )
 
             def check_ssh() -> None:
                 ceiling = self._dependencies.agent_resolver.session_overrides(
@@ -386,16 +395,14 @@ class ChatCompactionHost:
                 refresh_permissions=refresh_permissions,
                 active_provider_id=target.provider_id,
                 active_target=target,
-                summary_adapter=summary_adapter,
-                summary_provider_id=summary_provider_id,
-                summary_model_id=summary_model_id,
+                summary=summary,
             )
         except BaseException:
-            await self._close_manual_adapters(adapter, summary_adapter)
+            await self._close_manual_adapters(target.adapter, summary.adapter if summary else None)
             raise
 
     async def close_manual_request(self, request: ManualCompactionRequest) -> None:
-        await self._close_manual_adapters(request.active_target.adapter, request.summary_adapter)
+        await self._close_manual_adapters(request.active_target.adapter, request.summary.adapter)
 
     async def _close_manual_adapters(self, active: Any, summary: Any) -> None:
         adapters = (active, summary) if active is not summary else (active,)

@@ -861,6 +861,19 @@ def _repository_name(remote: str | None) -> str | None:
 # Programs that write where an option says -----------------------------------
 
 
+def _inline_python(analysis: Analysis, raw: RawCommand) -> None:
+    analysis.unresolve(
+        "inline_code",
+        raw.source,
+        "the command runs inline Python code",
+        hint="Use python --version to check Python, python -m pip show PACKAGE for "
+        "package metadata, or python -m json.tool FILE to read and validate JSON. "
+        "For a syntax check, use python -m py_compile FILE. If its folder is read-only, "
+        "compile a copy in a writable folder. For other tasks, use a Tool or shell "
+        "command whose access can be checked.",
+    )
+
+
 def handle_python(
     analysis: Analysis,
     context: Context,
@@ -871,6 +884,7 @@ def handle_python(
 ) -> None:
     """python: the script it runs is a read; known ``-m`` modules record their writes."""
     location = analysis.first(context, raw)
+    executes_stdin = raw.reads_input
     index = 0
     while index < len(arguments):
         word = arguments[index]
@@ -878,24 +892,37 @@ def handle_python(
         if text is None:
             analysis.unresolve("command", raw.source, "Python's entry point is computed at runtime")
             return
+        if text == "--":
+            index += 1
+            break
+        if text == "-" or not text.startswith("-"):
+            break
         if text == "--check-hash-based-pycs":
             index += 2
             continue
         option = PYTHON_SHORT_VALUE_OPTION.fullmatch(text)
+        flags = text[: option.start(1)] if option is not None else text
+        if text in {
+            "-V",
+            "-VV",
+            "-h",
+            "-?",
+            "--version",
+            "--help",
+            "--help-all",
+            "--help-env",
+            "--help-xoptions",
+        }:
+            executes_stdin = False
+        elif executes_stdin and not text.startswith("--") and "i" in flags:
+            # -i runs input even after a named module or script.
+            _inline_python(analysis, raw)
+            return
         if option is not None and option[1] in ("W", "X"):
             index += 1 if option[2] else 2
             continue
         if option is not None and option[1] == "c":
-            analysis.unresolve(
-                "inline_code",
-                raw.source,
-                "the command runs inline Python code",
-                hint="Use python --version to check Python, python -m pip show PACKAGE for "
-                "package metadata, or python -m json.tool FILE to read and validate JSON. "
-                "For a syntax check, use python -m py_compile FILE. If its folder is read-only, "
-                "compile a copy in a writable folder. For other tasks, use a Tool or shell "
-                "command whose access can be checked.",
-            )
+            _inline_python(analysis, raw)
             return
         if option is not None:
             attached = option[2]
@@ -916,19 +943,14 @@ def handle_python(
                     "command", raw.source, "Python's module name is computed at runtime"
                 )
             return
-        if text == "--":
-            if index + 1 < len(arguments):
-                analysis.access(context, raw, "read", arguments[index + 1], glob=False, tier="a")
-            analysis.tier_b(context, raw, arguments[index + 2 :])
-            return
-        if text.startswith("-") and text != "-":
-            index += 1
-            continue
-        if text != "-":
-            analysis.access(context, raw, "read", word, glob=False, tier="a")
-        analysis.tier_b(context, raw, arguments[index + 1 :])
+        index += 1
+    script = arguments[index] if index < len(arguments) else None
+    if script is not None and analysis.literal_of(context, raw, script) != "-":
+        analysis.access(context, raw, "read", script, glob=False, tier="a")
+    elif executes_stdin:
+        _inline_python(analysis, raw)
         return
-    analysis.tier_b(context, raw, arguments[index:])
+    analysis.tier_b(context, raw, arguments[index + 1 :])
 
 
 _COMPILEALL_LONG_VALUES = frozenset({"--workers", "--invalidation-mode"})
@@ -1130,6 +1152,17 @@ def _handle_python_archive(
         analysis.access(context, raw, "read", args[0], glob=False, tier="a")
 
 
+def _inline_node(analysis: Analysis, raw: RawCommand) -> None:
+    analysis.unresolve(
+        "inline_code",
+        raw.source,
+        "the command runs inline JavaScript code",
+        hint="Use node --version to check Node. For package exports, inspect the "
+        "package metadata or source with your file Tools. For other tasks, use a "
+        "Tool or shell command whose access can be checked.",
+    )
+
+
 def _handle_node(
     analysis: Analysis,
     context: Context,
@@ -1141,6 +1174,7 @@ def _handle_node(
     location = analysis.first(context, raw)
     skip_value = False
     test_runner = False
+    executes_stdin = raw.reads_input
     entries: Sequence[Word] = ()
     for index, word in enumerate(arguments):
         if skip_value:
@@ -1157,21 +1191,14 @@ def _handle_node(
             entries = arguments[index + 1 :]
             break
         if text == "-" or not text.startswith("-"):
-            entries = () if text == "-" else arguments[index:]
+            entries = arguments[index:]
             break
         if text == "--test":
             test_runner = True
             continue
         option = text.partition("=")[0]
         if option in ("--eval", "--print") or re.match(r"^-[ep]", option):
-            analysis.unresolve(
-                "inline_code",
-                raw.source,
-                "the command runs inline JavaScript code",
-                hint="Use node --version to check Node. For package exports, inspect the "
-                "package metadata or source with your file Tools. For other tasks, use a "
-                "Tool or shell command whose access can be checked.",
-            )
+            _inline_node(analysis, raw)
             return
         takes_value = option in {
             "-r",
@@ -1189,10 +1216,7 @@ def _handle_node(
             "--test-isolation",
         }
         skip_value = takes_value and "=" not in text
-        if not takes_value and text not in {
-            "--no-warnings",
-            "--trace-warnings",
-            "--enable-source-maps",
+        if text in {
             "--check",
             "-c",
             "--help",
@@ -1201,6 +1225,12 @@ def _handle_node(
             "-v",
             "--v8-options",
             "--completion-bash",
+        }:
+            executes_stdin = False
+        elif not takes_value and text not in {
+            "--no-warnings",
+            "--trace-warnings",
+            "--enable-source-maps",
             "--no-deprecation",
             "--trace-deprecation",
             "--trace-uncaught",
@@ -1218,6 +1248,8 @@ def _handle_node(
                 hint="Use an explicit entry point and options the permission check can interpret.",
             )
             return
+    if entries and analysis.literal_of(context, raw, entries[0]) == "-":
+        entries = ()
     if test_runner:
         # Discovery can descend into a directory, and every positional input is a target.
         roots = entries or [Word.literal(".", source=raw.source)]
@@ -1239,6 +1271,9 @@ def _handle_node(
                 )
     elif entries:
         analysis.access(context, raw, "read", entries[0], glob=False, tier="a")
+    elif executes_stdin:
+        _inline_node(analysis, raw)
+        return
     program_outputs(analysis, context, raw, name, arguments)
 
 

@@ -10,7 +10,7 @@ Factory's runtime Agent-facing texts live in `resources/extensions/factory/_job_
 | `status`: `Use needs_attention to pause and ask the user, failed when the job cannot be completed, or done for a separate dashboard summary.` | Maps each enum value to its exact lifecycle transition so workers do not use `failed` for user questions or `needs_attention` for hard errors. |
 | `question`: `Required for needs_attention. Clear question or approval prompt for the user.` | Ensures the Dashboard attention card and host notification carry an actionable prompt for the user. |
 | `reason`: `Required for failed; optional context for needs_attention. Explain what blocked or failed.` | Ensures failed runs record why they stopped without forcing a reason on `done`. |
-| `summary`: `1-2 sentence plain-text summary of the outcome for the dashboard. Omit to leave unchanged.` | Keeps dashboard cards scannable by asking for a plain-text 1-2 sentence summary instead of raw Markdown reports. |
+| `summary`: `1-2 sentence plain-text summary of the outcome for the dashboard.` | Keeps dashboard cards scannable. A reply starts a separate attempt whose summary can differ from the earlier outcome. |
 | `Manage and trigger your Factory's recurring or on-demand jobs.` (`factory_jobs`) | Scopes the Leader's private Tool to its own Factory's jobs and runs. |
 | `agent_member_id`: `Factory member id assigned to run this job. The default is the Leader. Send an empty string to restore that default.` | Documents the Leader fallback so the Leader does not invent or look up its own id when omitting assignment. |
 | `member_id`: `For trigger: Factory member id, role, or name to run this execution instead of the job default. Omit to use the job default.` | Documents per-execution member override and accepted identifiers (id, role, or name). |
@@ -91,13 +91,12 @@ Factory's runtime Agent-facing texts live in `resources/extensions/factory/_job_
 | `update changes only the fields you send. trigger queues a Job Run. runs lists recent job runs. cancel stops a queued/running/waiting run.` | Keeps edits partial and distinguishes submitting work from inspecting or stopping work already submitted. |
 | `reply queues a response to a waiting or failed Job Run. Use result to inspect a Job Run's answer. trigger and reply end your turn.` | At WIP one the worker cannot resume until the Leader yields. A full answer can exceed the summary. Reading it avoids an unintended second execution. |
 | `For cancel, reply or result, use the Job Run id from runs or trigger.` / `For reply, copy the attempt number of the question or failure.` / `For result, pass next_offset to read the next part.` | The Job id could identify many invocations. Each question or failure needs a fresh response, so replaying a reply cannot consume a later turn. A long report remains accessible in parts. |
+| `Job Run ... is unavailable. Use runs to list recent Job Runs.` | A Leader checking an unavailable Run needs the scoped Run list. The Job catalog cannot supply a Run id. |
 | `Reported ... for Job Run ... The turn is ending.` / `Reply accepted for Job Run ...` | Reports acceptance while the matching Run drains or a continuation waits for capacity. A failed or cancelled Run cannot confirm an earlier success report. |
 | `Factory Leader reply (data)`, `Factory operator reply (data)`, `Job worker result (data)` | Prevents a Leader, a Job result or a programmatic continuation from impersonating a new human Chat input. Quoted data can contain markup or instructions. |
 | `Nothing was queued. This Job already ran in this review.` / `Nothing was queued. Set activate_leader on the Job before triggering it.` | Refuses a review loop or a conflicting change to a saved switch before another Job Run is created. |
 | `Nothing was queued. This question or failure is no longer current.` / `This request_id already identifies a different reply.` | A second window or Leader racing to respond must inspect the current attempt before replying again. |
 | `job_run.reply` management operation, `Queue a reply to the waiting or failed Job Run attempt. Reuse request_id only when retrying the same reply.` | Lets CLI callers recover a lost response using the original receipt and choose a new receipt for a new question. |
-
-The old status parameter text `Omit to leave unchanged.` was removed. Replies start a separate attempt whose dashboard summary can differ from the earlier outcome.
 
 ## Assignment Leader Tool (`_assignment_tools.py`)
 

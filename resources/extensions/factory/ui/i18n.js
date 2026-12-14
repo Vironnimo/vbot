@@ -300,16 +300,16 @@ export default {
   'factory.settings.archiveTitle': 'Archive Factory',
   'factory.settings.archiveConfirm':
     'Archive "{name}"? All active Job Runs will be cancelled and scheduled/webhook triggers will stop.',
-  'factory.settings.saveConflict':
-    'Updated from the server while editing; conflicting fields kept your changes.',
-  'factory.settings.recordDeleted': 'This record was deleted.',
 
+  'factory.error.saveConflict':
+    'Fields changed in both places now show the saved values. Your other edits are still here.',
+  'factory.error.recordDeleted': 'This record was deleted.',
   'factory.error.unavailable': 'Software Factory is unavailable.',
   'factory.error.projectMissing': 'Project not found.',
   'factory.error.invalidJob': 'Check the Job fields and try again.',
   'factory.error.invalidSchedule': 'Invalid cron schedule.',
   'factory.error.conflict':
-    'This record changed elsewhere. Reload and try again.',
+    'This record changed elsewhere. Review the current values and try again.',
   'factory.error.factoryArchived': 'This Factory is archived.',
   'factory.error.factoryPaused': 'This Factory is paused.',
   'factory.error.memberUnavailable': 'Selected team member is unavailable.',

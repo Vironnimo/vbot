@@ -106,8 +106,10 @@ def register(api):
             assert session["writable"] and session["generation_id"] == first.generation_id
             peer = await _extension_page_session(state, {**view, "participant_id": "two"})
             assert not peer["writable"]
-            with pytest.raises(RpcError):
+            with pytest.raises(RpcError) as replaced:
                 await _extension_page_session(state, {**view, "generation_id": "replacement"})
+            assert replaced.value.code == "session_replaced"
+            assert replaced.value.data is None
             with pytest.raises(RpcError):
                 await _extension_page_session_draft(state, {**draft, "content": "injected"})
             assert not calls

@@ -71,11 +71,7 @@ class FactoryJobExecution:
             for group_id, run_id in list(self._active_run_ids.items()):
                 if not run_id:
                     continue
-                try:
-                    result = await pending_approvals(group_id, [run_id])
-                except Exception:
-                    continue
-                count += len(result.get("requests", ()))
+                count += len(await self.service.management.run_approvals(group_id, run_id))
         return count
 
     async def schedule(self) -> None:

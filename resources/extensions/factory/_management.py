@@ -3,23 +3,37 @@
 from __future__ import annotations
 
 import hashlib
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
+from core.database import DatabaseUnavailableError
+from core.utils.log_conditions import LoggedConditions
+from core.utils.logging import get_logger
+
 from . import _returns
-from ._assignments import decisions
+from ._assignments import assignment, decisions, fingerprint
 from ._native_identities import personal_agents
+from ._native_records import _get
 from .store import FactoryError
 
 if TYPE_CHECKING:
+    import asyncio
+    import sqlite3
+
     from .extension import FactoryExtension
 
 type Json = dict[str, Any]
+type AssignmentKey = tuple[str, str]
+_LOGGER = get_logger("extensions.factory")
+_RECENT_NOTIFICATIONS = 256
 
 
 class FactoryManagement:
     def __init__(self, service: FactoryExtension) -> None:
         self.service = service
-        self._notified: dict[str, str] = {}
+        self._approval_failures = LoggedConditions()
+        self._notifying: dict[AssignmentKey, tuple[str, asyncio.Task[Any]]] = {}
+        self._notified: OrderedDict[AssignmentKey, str] = OrderedDict()
 
     @staticmethod
     def _service_key(args: Json) -> str:
@@ -83,6 +97,21 @@ class FactoryManagement:
             "unknown_operation", "Unknown Factory action. Refresh the operation catalog."
         )
 
+    async def run_approvals(self, group_id: str, run_id: str) -> list[Json]:
+        host = self.service.host
+        if not host or not host.pending_approvals:
+            return []
+        try:
+            pending = await host.pending_approvals(group_id, [run_id])
+        except (DatabaseUnavailableError, OSError, RuntimeError, ValueError) as error:
+            cause = type(error).__name__
+            if self._approval_failures.started(run_id, cause):
+                _LOGGER.warning("Factory approval check failed (run=%s cause=%s)", run_id, cause)
+            return []
+        if self._approval_failures.ended(run_id):
+            _LOGGER.info("Factory approval check recovered (run=%s)", run_id)
+        return list(pending.get("requests", ()))
+
     async def _approvals(
         self, factory_id: str | None = None, *, include_jobs: bool = False
     ) -> list[Json]:
@@ -117,11 +146,8 @@ class FactoryManagement:
             )
         requests: list[Json] = []
         for group_id, run_id, extra in targets:
-            try:
-                pending = await host.pending_approvals(group_id, [run_id])
-            except RuntimeError, ValueError:
-                continue
-            requests.extend({**request, **extra} for request in pending.get("requests", ()))
+            pending = await self.run_approvals(group_id, run_id)
+            requests.extend({**request, **extra} for request in pending)
         return requests
 
     async def attention_count(self) -> int:
@@ -181,23 +207,42 @@ class FactoryManagement:
             lambda c: _returns.reviews(c, factory_id)
         )
 
+    def _forget_notification(self, scope: AssignmentKey) -> None:
+        self._notified.pop(scope, None)
+        pending = self._notifying.pop(scope, None)
+        if pending:
+            pending[1].cancel()
+
+    def factory_archived(self, factory_id: str) -> None:
+        for scope in self._notified.keys() | self._notifying.keys():
+            if scope[0] == factory_id:
+                self._forget_notification(scope)
+
     async def assignment_changed(self, assignment_id: str) -> None:
-        store = self.service.records()
-        item = await store.assignments.assignment(assignment_id)
+        def snapshot(db: sqlite3.Connection) -> tuple[Json, bool, Json | None]:
+            item = assignment(db, assignment_id)
+            archived = _get(db, "factory", item["factory_id"])["state"] == "archived"
+            questions = decisions(db, assignment_id, opened=True)
+            return item, archived, next((q for q in questions if q["required"]), None)
+
+        item, archived, required = await self.service.records().database.read_async(snapshot)
         await self.service.native._publish("assignments", item)
         host = self.service.host
         if item["origin"] == "service" and host and host.services:
             host.services.publish("assignments")
-        if not host or not host.notify or item["state"] in {"draft", "paused", "stopped"}:
+        scope = (item["factory_id"], assignment_id)
+        if (
+            not host
+            or not host.notify
+            or archived
+            or item["state"] in {"draft", "paused", "stopped"}
+        ):
+            self._forget_notification(scope)
             return
-        questions = await store.database.read_async(
-            lambda db: decisions(db, assignment_id, opened=True)
-        )
         route = f"/assignment/{assignment_id}"
-        required = next((q for q in questions if q["required"]), None)
         if item["state"] == "blocked":
             message = item["waiting_reason"]
-            key = "blocked:" + message
+            key = "blocked:" + fingerprint(message)
         elif required:
             key = required["id"]
             route += f"/decision/{key}"
@@ -206,18 +251,50 @@ class FactoryManagement:
             key = f"result:{item['result_revision']}"
             message = item["outcome"] or "A result is ready to inspect."
         else:
+            self._forget_notification(scope)
             return
-        if self._notified.get(assignment_id) != key:
-            self._notified[assignment_id] = key
-            self.service.spawn(
-                host.notify(
-                    item["title"][:200] or "Software Factory",
+        if self._notified.get(scope) == key:
+            self._notified.move_to_end(scope)
+            return
+        pending = self._notifying.get(scope)
+        if pending and pending[0] == key:
+            return
+        self._forget_notification(scope)
+        notify = host.notify
+        title = item["title"][:200] or "Software Factory"
+
+        async def deliver() -> bool:
+            try:
+                await notify(
+                    title,
                     message[:2000],
                     page_id="board",
                     route=route,
                     key=f"assignment:{assignment_id}",
                 )
-            )
+            except (RuntimeError, ValueError) as error:
+                _LOGGER.warning(
+                    "Factory notification failed (assignment=%s cause=%s)",
+                    assignment_id,
+                    type(error).__name__,
+                )
+                return False
+            return True
+
+        task = self.service.spawn(deliver())
+        self._notifying[scope] = key, task
+
+        def delivered(completed: asyncio.Task[Any]) -> None:
+            # A pause or a different notice may already have superseded this attempt.
+            if self._notifying.get(scope) != (key, completed):
+                return
+            del self._notifying[scope]
+            if not completed.cancelled() and completed.exception() is None and completed.result():
+                self._notified[scope] = key
+                if len(self._notified) > _RECENT_NOTIFICATIONS:
+                    self._notified.popitem(last=False)
+
+        task.add_done_callback(delivered)
 
     async def _catalog(self) -> Json:
         service = self.service

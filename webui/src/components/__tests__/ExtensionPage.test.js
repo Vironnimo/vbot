@@ -73,9 +73,10 @@ afterEach(async () => {
 });
 
 // Mounts the host and loads its frame; returns the frame bridge.
-function mountPage(props = {}) {
+function mountPage({ sessionViewEvents, ...props } = {}) {
   component = mount(ExtensionPageHost, {
     target: document.body,
+    context: new Map([['sessionViewEvents', () => sessionViewEvents]]),
     props: { initialDescriptor: descriptor, ...props },
   });
   flushSync();
@@ -245,7 +246,8 @@ describe('ExtensionPage frame bridge', () => {
     }
   });
   it('requests interaction only for the selected participant and never returns its Chat address', async () => {
-    const page = openPage();
+    const onNavigateToSession = vi.fn();
+    const page = openPage({ sessionViewEvents: { onNavigateToSession } });
     const binding = {
       group_id: 'g',
       participant_id: 'p',
@@ -271,6 +273,46 @@ describe('ExtensionPage frame bridge', () => {
       { interaction: true, generationId: 'one' },
     );
     expect(page.reply('participant').result).toEqual({});
+    const replacement = {
+      ...binding,
+      generation_id: 'two',
+      agent_id: 'new-agent',
+      session_id: 'new-session',
+      writable: true,
+    };
+    api.resolveExtensionPageSession
+      .mockRejectedValueOnce(new ApiClientError('session_replaced', 'changed'))
+      .mockResolvedValueOnce(replacement);
+    component.invalidate({ owner: null, change: null, revision: 1 });
+    await flushReplies();
+    expect(api.resolveExtensionPageSession).toHaveBeenLastCalledWith(
+      'alpha',
+      pageRef,
+      'g',
+      'p',
+      { interaction: true, generationId: 'one' },
+    );
+    page.message({
+      ...page.init,
+      type: 'vbot.extension.session.bounds',
+      slot: '1',
+      bounds: { x: 0, y: 0, width: 400, height: 320, clip: [0, 0, 0, 0] },
+    });
+    flushSync();
+    expect(onNavigateToSession).not.toHaveBeenCalled();
+    component.invalidate({ owner: null, change: null, revision: 2 });
+    expect(api.resolveExtensionPageSession).toHaveBeenCalledTimes(2);
+    document.querySelector('.session-embed [role="alert"] button').click();
+    await flushReplies();
+    expect(api.resolveExtensionPageSession).toHaveBeenLastCalledWith(
+      'alpha',
+      pageRef,
+      'g',
+      'p',
+      { interaction: true, generationId: undefined },
+    );
+    expect(onNavigateToSession).toHaveBeenCalledExactlyOnceWith(replacement);
+    expect(JSON.stringify(page.posted())).not.toContain(replacement.session_id);
     page.call('mixed', 'session.embed', {
       ...binding,
       slot: '2',

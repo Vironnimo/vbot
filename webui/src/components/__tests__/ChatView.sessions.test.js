@@ -1457,10 +1457,12 @@ describe('ChatView Sessions', () => {
           }
         : result;
     });
+    const onSessionNavigation = vi.fn();
     const props = reactiveProps({
       sharedAgents: [createAgent()],
       sharedSelectedAgentId: 'alpha',
       pendingSessionNavigation: { ...target, generationId: generation },
+      onSessionNavigation,
     });
     await chat.mountChat(props, { ready: 'Participant reply' });
     setInputValue(composerInput(), 'Only in first Session');
@@ -1471,11 +1473,19 @@ describe('ChatView Sessions', () => {
       generationId: 'first',
       requestId: 2,
     };
-    await waitForText(t('chat.sessionUnavailable'));
+    await waitForText(t('chat.sessionReplaced'));
     expect(composerInput()).toBeNull();
     expect(document.body.textContent).not.toContain('Participant reply');
-    props.pendingSessionNavigation = { ...target, generationId: generation };
+    expect(document.querySelector('.chat-header__info-toggle').disabled).toBe(
+      true,
+    );
+    await openSessionList();
+    findButtonByText(t('chat.openReplacement')).click();
     await waitForText('Participant reply');
+    expect(onSessionNavigation).toHaveBeenLastCalledWith(
+      { ...target, generationId: generation },
+      { replace: true },
+    );
     expect(composerInput().value).toBe('');
     sendComposerMessage('For this Session');
     await waitForCondition(() => rpcCalls('chat.stream').length > 0);

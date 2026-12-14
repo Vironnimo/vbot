@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -146,13 +147,27 @@ async def board(
 
 async def test_proposals_stay_private_until_exact_reveal_and_report_missing_models(
     board: Board,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     h = board.harness
     leader = await board.session(board.leader)
     unavailable = await board.commission(leader, "test/offline")
     assert not unavailable["queued"] and not leader._turn_end_requested
     assert not await board.notices(board.leader)
-    period = await board.commission(leader, "test/worker", "test/reviewer", "test/offline")
+    catalog = AsyncMock(wraps=h.host.catalog)
+    monkeypatch.setattr(h.host, "catalog", catalog)
+    assert h.service.host and h.service.host.identity_agents
+    monkeypatch.setattr(
+        h.service.host.identity_agents,
+        "get",
+        AsyncMock(return_value={"agent_id": "worker", "incarnation": "proof"}),
+        raising=False,
+    )
+    preview = AsyncMock(side_effect=ValueError("No default Model"))
+    monkeypatch.setattr(h.host, "inspect_prompt", preview)
+    period = await board.commission(leader, "test/worker", "test/reviewer", "")
+    catalog.assert_awaited_once()
+    preview.assert_awaited_once()
     assert leader._turn_end_requested
     first, second, absent = [c["participant_id"] for c in period["candidates"]]
     assert period["candidates"][2]["status"] == "unavailable" and not await board.notices(absent)

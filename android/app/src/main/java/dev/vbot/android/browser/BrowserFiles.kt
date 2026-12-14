@@ -98,12 +98,13 @@ internal class BrowserFiles(
 
     fun onRequestPermissionsResult(code: Int): Boolean {
         if (code != REQUEST_CAMERA) return false
-        if (fileInput != null && active() &&
-            activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        ) {
-            takePhoto()
-        } else {
-            cancelPicker()
+        when {
+            fileInput == null || !active() -> cancelPicker()
+            activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> takePhoto()
+            else -> {
+                message("To take a photo, allow camera access for vBot in Android settings.")
+                cancelPicker()
+            }
         }
         return true
     }

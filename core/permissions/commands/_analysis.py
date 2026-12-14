@@ -161,6 +161,7 @@ class Analysis:
         *,
         depth: int,
         delayed_expansion: bool = False,
+        inherited_input: bool = False,
     ) -> None:
         if len(text) > MAX_COMMAND_LINE_CHARS:
             self.unresolve("command", text, "the command line is too long to analyze")
@@ -189,6 +190,7 @@ class Analysis:
             self._literal_cli_syntax = script.literal_cli_syntax
         self._prepare(context, script)
         for command in script.commands:
+            command.inline_input |= inherited_input
             self._command(context, command)
 
     def run_argv(self, argv: Sequence[str], cwd: Path) -> None:

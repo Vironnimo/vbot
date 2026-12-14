@@ -940,7 +940,10 @@
   const search = chatController.search;
   const searchOpen = $derived(
     Boolean(
-      search.key && active && search.key === target.activeSessionState?.key,
+      search.key &&
+      active &&
+      !staleGeneration &&
+      search.key === target.activeSessionState?.key,
     ),
   );
   const latestSearchId = $derived(
@@ -980,6 +983,7 @@
       active &&
       interactive &&
       !boundSession &&
+      !staleGeneration &&
       !event.defaultPrevented &&
       !isImeComposing(event) &&
       !document.querySelector('[aria-modal="true"]')
@@ -1054,6 +1058,41 @@
 
 <svelte:window onkeydown={handleChatShortcut} />
 
+{#snippet sessionDrawer()}
+  {#if showSessionDrawer}
+    <LazyContent load={loadSessionListDrawer}>
+      {#snippet children(Component)}
+        <Component
+          agentId={target.activeAgentAddress}
+          currentSessionId={navigation.viewingSessionId ||
+            target.activeAgent.current_session_id}
+          reloadToken={`${sessionsRefreshToken}:${createdSessions}:${sessionEdits}`}
+          invalidations={sessionInvalidations}
+          agents={target.sessionDrawerAgents}
+          liveActivity={activity.sessionDrawerActivity}
+          {sessionActivity}
+          initialFilters={sessionFilters}
+          onFiltersChange={(next) => {
+            sessionFilters = next;
+            onSessionFiltersChange(next);
+          }}
+          onSessionSelected={navigation.handleSessionSelected}
+          {otherArea}
+          onSessionDeleted={navigation.handleSessionDeleted}
+          onSessionDeleteStarted={navigation.beginSessionDeletion}
+          onCompactionPolicyChange={chatController.applySessionCompactionPolicy}
+          {projects}
+          {onReorderProjects}
+          projectTeams={target.projectGroups}
+          onNewSessionInProject={startSessionInProject}
+          {newSessionDisabled}
+          onNewSession={navigation.handleNewSession}
+        />
+      {/snippet}
+    </LazyContent>
+  {/if}
+{/snippet}
+
 {#snippet returnIcon()}
   <svg
     class="tray-icon"
@@ -1125,12 +1164,13 @@
         : null}
       actions={workspaceActions}
       {searchOpen}
-      searchDisabled={!target.activeSessionState?.sessionId}
+      searchDisabled={staleGeneration || !target.activeSessionState?.sessionId}
       onSearch={() => (searchOpen ? closeSearch() : openSearch())}
-      infoPanelOpen={activityPanelOpen}
+      infoPanelDisabled={staleGeneration}
+      infoPanelOpen={!staleGeneration && activityPanelOpen}
       infoPanelId={`${componentId}-info`}
       infoToggleId={`${componentId}-info-toggle`}
-      infoRunningCount={activityRunningCount}
+      infoRunningCount={staleGeneration ? 0 : activityRunningCount}
       onToggleInfoPanel={() => {
         search.close();
         setInfoPanelOpen(!activityPanelOpen);
@@ -1185,44 +1225,29 @@
     </Banner>
   {:else if !boundSession && !target.activeAgent && chatState.agents.length === 0 && target.projectGroups.length === 0}
     <EmptyState fill title={t('chat.noAgents')} />
-  {:else if staleGeneration}
-    <Banner variant="error" role="alert">{t('chat.sessionUnavailable')}</Banner>
   {:else if !target.activeAgent}
     <EmptyState fill title={t('chat.noAgentSelected')} />
+  {:else if staleGeneration}
+    <div class="chat-view__content-shell">
+      {@render sessionDrawer()}
+      <div class="chat-view__surface">
+        <Banner variant="error" role="alert" class="chat-view__state-banner">
+          {t('chat.sessionReplaced')}
+          {#if !boundSession}
+            <Button
+              variant="tertiary"
+              disabled={chatState.loadingHistory ||
+                !target.activeSessionState?.historyLoaded}
+              onClick={navigation.openReplacement}
+              >{t('chat.openReplacement')}</Button
+            >
+          {/if}
+        </Banner>
+      </div>
+    </div>
   {:else}
     <div class="chat-view__content-shell">
-      {#if showSessionDrawer}
-        <LazyContent load={loadSessionListDrawer}>
-          {#snippet children(Component)}
-            <Component
-              agentId={target.activeAgentAddress}
-              currentSessionId={navigation.viewingSessionId ||
-                target.activeAgent.current_session_id}
-              reloadToken={`${sessionsRefreshToken}:${createdSessions}:${sessionEdits}`}
-              invalidations={sessionInvalidations}
-              agents={target.sessionDrawerAgents}
-              liveActivity={activity.sessionDrawerActivity}
-              {sessionActivity}
-              initialFilters={sessionFilters}
-              onFiltersChange={(next) => {
-                sessionFilters = next;
-                onSessionFiltersChange(next);
-              }}
-              onSessionSelected={navigation.handleSessionSelected}
-              {otherArea}
-              onSessionDeleted={navigation.handleSessionDeleted}
-              onSessionDeleteStarted={navigation.beginSessionDeletion}
-              onCompactionPolicyChange={chatController.applySessionCompactionPolicy}
-              {projects}
-              {onReorderProjects}
-              projectTeams={target.projectGroups}
-              onNewSessionInProject={startSessionInProject}
-              {newSessionDisabled}
-              onNewSession={navigation.handleNewSession}
-            />
-          {/snippet}
-        </LazyContent>
-      {/if}
+      {@render sessionDrawer()}
       <div
         class="chat-view__surface"
         class:chat-view__surface--info-open={activityPanelOpen || searchOpen}

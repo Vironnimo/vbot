@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -112,6 +113,59 @@ async def _receive(h: FactoryHarness, execution: Json) -> None:
     pending = await db.write_async(lambda c: _returns.bind(c, first, execution))
     assert pending
     await h.service.native_acknowledged(execution, pending)
+
+
+async def test_assignment_notifications_coalesce_until_failure_or_resolution(
+    team: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, factory = team
+    item = (
+        await _operator(
+            h, "assignment.create", factory_id=factory["id"], request_id="new", brief="Research"
+        )
+    )["assignment"]
+    aid = item["id"]
+    execution, _ = await _leader(h, factory, item)
+    notify = h.host.notify
+    started, release = asyncio.Event(), asyncio.Event()
+    attempts = 0
+
+    async def flaky(title: str, body: str, **destination: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            started.set()
+            await release.wait()
+            raise RuntimeError("Unavailable")
+        await notify(title, body, **destination)
+
+    monkeypatch.setattr(h.host, "notify", flaky)
+    await h.service.native_settled(execution, "cancelled")
+    await started.wait()
+    try:
+        await h.service.assignment_changed(aid)
+    finally:
+        release.set()
+    await h.settle()
+    assert attempts == 1 and not h.host.notifications
+    await h.service.assignment_changed(aid)
+    await h.settle()
+    await h.service.assignment_changed(aid)
+    await h.settle()
+    assert attempts == 2 and len(h.host.notifications) == 1
+
+    blocked = await h.store.assignments.assignment(aid)
+    await _operator(h, "assignment.resume", assignment_id=aid, revision=blocked["revision"])
+    execution["runtime"]["run_id"] = "another-run"
+    await h.service.native_settled(execution, "cancelled")
+    await h.settle()
+    assert len(h.host.notifications) == 2
+    assert h.host.notifications[1] == h.host.notifications[0]
+    h.host.temporary_agents = SimpleNamespace(close_group=AsyncMock(), archive_group=AsyncMock())
+    await _operator(h, "factory.archive", id=factory["id"], expected_revision=factory["revision"])
+    await h.service.assignment_changed(aid)
+    await h.settle()
+    assert len(h.host.notifications) == 2
 
 
 async def test_chat_source_and_draft_have_one_start_and_separate_assignment_scopes(

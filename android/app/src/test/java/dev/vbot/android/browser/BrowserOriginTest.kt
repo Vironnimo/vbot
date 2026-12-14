@@ -2,6 +2,8 @@ package dev.vbot.android.browser
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -24,6 +26,18 @@ class BrowserOriginTest {
             "https://evil.test\\@vbot.home.arpa/", "https://%76bot.home.arpa/", "$origin:/",
             "file:///data/", "javascript:alert(1)", "vbot://settings",
         ).forEach { assertFalse(it, server.trusted(it)) }
+    }
+
+    @Test
+    fun onlyWebUiAndSignInErrorsEndTheConnection() {
+        assertNull(server.connectionFailure("$origin/api/files/missing", true, 404))
+        assertNull(server.connectionFailure("$origin/api/rpc", true, 405))
+        assertNull(server.connectionFailure("$origin/", false, 503))
+        assertNull(server.connectionFailure("https://elsewhere.test/api/rpc", false, 401))
+        assertNotNull(server.connectionFailure("$origin/?accessor=android", true, 503))
+        assertNotNull(server.connectionFailure("$origin/auth/ticket/expired", true, 400))
+        assertNotNull(server.connectionFailure("$origin/api/rpc", false, 401))
+        assertNotNull(server.connectionFailure("$origin/api/auth/status", false, 401))
     }
 
     @Test

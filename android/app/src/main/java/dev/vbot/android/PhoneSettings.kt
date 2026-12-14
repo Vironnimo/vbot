@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.Settings
 import android.view.View
 import android.widget.TextView
+import dev.vbot.android.Servers.Companion.FILE_FLAGS
 import dev.vbot.android.phone.PhoneActions
 import dev.vbot.android.vpn.VpnController
 
@@ -43,17 +44,16 @@ internal class PhoneSettings(private val owner: MainActivity, private val app: V
                     owner.feedback("Choose a phone name between 1 and 80 characters.")
                     return@button
                 }
-                val prev = s.name
-                s.name = value
-                try {
-                    app.servers.remember(s)
-                } catch (_: Exception) {
-                    s.name = prev
-                    owner.feedback("Could not save this name.")
-                    return@button
+                app.servers.remember(s, value) { ok ->
+                    if (app.server !== s) return@remember
+                    if (!ok) {
+                        app.activity?.feedback("Could not save this name.")
+                        return@remember
+                    }
+                    s.name = value
+                    app.retryConnection()
+                    app.activity?.updateSettings()
                 }
-                app.retryConnection()
-                owner.updateSettings()
             }
         } else if (app.refusal != null) {
             button("Retry phone connection", first = true) {
@@ -74,7 +74,7 @@ internal class PhoneSettings(private val owner: MainActivity, private val app: V
                 app.refresh()
             }
         }
-        toggle("Session notifications", "Get alerts for replies, approvals and failures while connected in the background.",
+        toggle("Session notifications", "Get alerts for replies, approvals, failures and cancellations while connected in the background.",
             s.alerts) { value ->
             withNotifications(s, value) { enabled ->
                 prefs.edit().putBoolean("alerts", enabled).apply()
@@ -114,8 +114,7 @@ internal class PhoneSettings(private val owner: MainActivity, private val app: V
                     }.setNegativeButton("Cancel") { _, _ -> redraw(s) }
                     .setOnCancelListener { redraw(s) }.show()
             } else {
-                prefs.edit().remove(PhoneActions.FILES).apply()
-                app.servers.releaseIfUnused(tree)
+                app.servers.unshareFolder(s)
                 redraw(s)
             }
         }
@@ -176,28 +175,22 @@ internal class PhoneSettings(private val owner: MainActivity, private val app: V
         if (s == null || app.server !== s) return true
         val folder = intent?.data
         if (result == Activity.RESULT_OK && folder != null && folder.scheme == "content") {
-            try {
-                owner.contentResolver.takePersistableUriPermission(folder, FILE_FLAGS)
-                val old = s.prefs.getString(PhoneActions.FILES, null)
-                s.prefs.edit().putString(PhoneActions.FILES, folder.toString()).apply()
-                app.servers.releaseIfUnused(old)
-            } catch (_: SecurityException) {
-                owner.feedback("Choose a folder with read and write access.")
+            app.servers.shareFolder(s, folder) { ok ->
+                if (!ok) app.activity?.feedback("Choose a folder with read and write access.")
+                redraw(s)
             }
-        }
-        redraw(s)
+        } else redraw(s)
         return true
     }
 
     private fun redraw(server: Server) {
         if (server !== app.server) return
         app.refresh()
-        owner.updateSettings()
+        app.activity?.updateSettings()
     }
 
     companion object {
         private const val FOLDER = 8510
         private const val ASK = 8511
-        private const val FILE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     }
 }

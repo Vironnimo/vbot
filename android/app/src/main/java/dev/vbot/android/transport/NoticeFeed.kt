@@ -34,6 +34,7 @@ internal class NoticeFeed {
     private var pending = emptySet<String>()
     private val runs = linkedMapOf<String, Unit>()
     private val finished = linkedMapOf<Work, Unit>()
+    private val latest = linkedMapOf<Work, Long>()
     private val waiting = linkedMapOf<Work, Reply>()
     private var reportsActivity = false
 
@@ -73,7 +74,8 @@ internal class NoticeFeed {
                     return listOfNotNull(waiting.remove(work)?.notice)
                 }
             }
-            "run_completed", "run_failed", "run_interrupted" -> return listOfNotNull(outcome(row, type))
+            "run_completed", "run_failed", "run_interrupted", "run_cancelled" ->
+                return listOfNotNull(outcome(row, type))
         }
         return emptyList()
     }
@@ -86,6 +88,7 @@ internal class NoticeFeed {
         if (epoch != current) {
             runs.clear()
             finished.clear()
+            latest.clear()
             waiting.clear()
             pending = emptySet()
         }
@@ -130,20 +133,31 @@ internal class NoticeFeed {
 
     private fun outcome(row: JSONObject, type: String): Notice? {
         val id = row.text("run_id")
-        if (id.isEmpty() || id in runs || row.opt("completion_read") == true ||
-            row.opt("notification_allowed") == false
-        ) return null
-        val failed = type != "run_completed"
+        if (id.isEmpty() || id in runs) return null
+        val cancelled = type == "run_cancelled"
+        val suppressed = row.opt("completion_read") == true || row.opt("notification_allowed") == false
+        if (suppressed && !cancelled) return null
+        val failed = type == "run_failed" || type == "run_interrupted"
         val kind = row.text("run_kind")
         val scheduled = kind == "cron" || row.text("schedule_id").isNotEmpty()
         if (!scheduled && kind != "user" && kind != "system") return null
         if (row.opt("contributes_to_agent_activity") == false && !(scheduled && failed)) return null
-        val target = row.notice(if (failed) "failure" else "reply") ?: return null
+        val target = row.notice(when {
+            cancelled -> "cancelled"
+            failed -> "failure"
+            else -> "reply"
+        }) ?: return null
         runs.remember(id, Unit)
         val start = row.optJSONObject("timing")?.text("work_started_at").orEmpty()
         if (reportsActivity && start.isNotEmpty()) {
             val work = Work(target.agent, target.session, start)
-            if (failed) {
+            // The server bridges Runs independently. A late stop must not erase a newer reply.
+            val terminal = row.optLong("terminal_sequence", -1)
+            if (terminal >= 0) {
+                if (terminal < (latest[work] ?: -1L)) return target.takeIf { failed }
+                latest.remember(work, terminal)
+            }
+            if (failed || cancelled) {
                 waiting.remove(work)
             } else if (work !in finished) {
                 // A Session can consume several queued Runs before returning to idle.
@@ -151,6 +165,6 @@ internal class NoticeFeed {
                 return null
             }
         }
-        return target
+        return target.takeUnless { suppressed }
     }
 }

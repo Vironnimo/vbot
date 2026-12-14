@@ -233,7 +233,7 @@ Direct TLS listens on all interfaces by default. Allow access only from the netw
 
 1. In a signed-in vBot window, open **Settings > System > Access & devices > Add device > Show Android setup QR code**. The setup code carries the address and, for direct TLS, a certificate fingerprint. Only scan codes you opened yourself.
 2. On the phone tap **Scan QR code**, check the address and choose a unique name. You can paste the setup code instead, or enter the HTTPS address if Android already trusts the certificate. Allow local network access if Android asks.
-3. Compare the code shown by the phone and approve it in **Add device** on that same server, or run `vbot devices approve <code>` there. This signs you in as an operator. To revoke access, remove the phone in **Access & devices**. If the pinned certificate changes, verify the replacement on the server, forget the old connection and pair again.
+3. Compare the code shown by the phone and approve it in **Add device** on that same server, or run `vbot devices approve <code>` there. This signs you in as an operator. To revoke access, remove the phone in **Access & devices**. If the pinned certificate changes or you want to add a fingerprint to a saved connection, verify the certificate on the server, forget the old connection and pair again.
 
 **Using the app**
 
@@ -241,7 +241,7 @@ The server supplies the WebUI, including your Chats, Sessions, Projects and Sett
 
 - **VPN connections** is optional. Configure your VPN in its own app. Any working route to the server is enough. vBot tries a direct connection first. You can add several WireGuard tunnels and Tailscale, choose one for automatic start if the network is unreachable, or leave them all manual. For WireGuard, connect the tunnel once, enable **Allow remote control apps**, enter its exact name and allow control on Android. Include vBot if you use per-app routing. Tailscale needs its own signed-in client. Your phone and other computers can use different routes to the same server address.
 - vBot leaves an active VPN alone. Android or the VPN client may require a tap to finish connecting. Background VPN start is a separate choice. A changed certificate or a refused sign-in requires attention even if a VPN is available.
-- **Background connection** keeps a direct connection open with a visible Stop action. Enable **Session notifications** for replies, approvals and failures. Tap a notification to open its Session. Android may interrupt the connection. There is no push relay to wake a stopped app. **Lock vBot** protects the interface while background access follows its own switch.
+- **Background connection** keeps a direct connection open with a visible Stop action. Enable **Session notifications** for replies, approvals, failures and cancellations the server announces. Stopping a Run yourself stays silent. Tap a recent notification to open its Session while vBot is running on that server. If Android has stopped the app, tapping an old notification opens vBot without selecting that Session. Android may interrupt the connection. There is no push relay to wake a stopped app. **Lock vBot** protects the interface while background access follows its own switch.
 
 **Let an Agent use this phone**
 

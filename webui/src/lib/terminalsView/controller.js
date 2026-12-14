@@ -556,8 +556,9 @@ export function createTerminalsController({
     removeStreamView(connection.terminalId);
     // A tile being removed cannot show its own warning. Leaving a view
     // can interrupt a paste while its PTY continues running elsewhere.
-    if (connection.close() && !closingIds.has(connection.terminalId)) {
-      onInputInterrupted(connection.terminalId);
+    const warning = connection.close();
+    if (warning && !closingIds.has(connection.terminalId)) {
+      onInputInterrupted(connection.terminalId, warning);
     }
     onClear(connection.terminalId);
   }

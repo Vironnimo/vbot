@@ -139,7 +139,9 @@ def annotate_failure(
     try:
         quote = (
             _hint_typographic_quote(command)
-            or _hint_escaped_quote(command, exit_code, output, failed_programs)
+            or _hint_escaped_quote(
+                command, exit_code, output, failed_programs, restricted=permissions.restricted
+            )
             or _hint_nested_powershell(command)
         )
     except Exception:
