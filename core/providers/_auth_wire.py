@@ -29,6 +29,7 @@ from core.providers.token_getter import (
     COPILOT_INTEGRATION_ID,
     OAUTH_SCOPE_EXTRA_KEY,
     copilot_token_extra,
+    oauth_failure_details,
     oauth_scope_value,
     validate_nous_oauth_scope,
 )
@@ -135,6 +136,21 @@ class DeviceFlowTerminalError(ProviderError):
         super().__init__(f"Device flow failed with error '{error_code}'", retryable=False)
 
 
+def _checked_device_response(
+    response: httpx.Response, *, idempotent: bool = False
+) -> httpx.Response:
+    """Keep echoed credentials out of device authorization and exchange errors."""
+    if response.status_code >= 400:
+        _, detail = oauth_failure_details(response.status_code, response.text)
+        classify_http_status(
+            response.status_code,
+            idempotent=idempotent,
+            detail=detail,
+            response_headers=response.headers,
+        )
+    return response
+
+
 async def _post_device_authorization(
     client: httpx.AsyncClient,
     oauth_config: OAuthConfig,
@@ -154,13 +170,7 @@ async def _post_device_authorization(
     except httpx.HTTPError as error:
         raise wrap_network_error(error) from error
 
-    classify_http_status(
-        response.status_code,
-        idempotent=False,
-        detail=response.text,
-        response_headers=response.headers,
-    )
-    return response
+    return _checked_device_response(response)
 
 
 async def _post_json_device_authorization(
@@ -176,13 +186,7 @@ async def _post_json_device_authorization(
     except httpx.HTTPError as error:
         raise wrap_network_error(error) from error
 
-    classify_http_status(
-        response.status_code,
-        idempotent=False,
-        detail=response.text,
-        response_headers=response.headers,
-    )
-    return response
+    return _checked_device_response(response)
 
 
 async def _post_minimax_device_authorization(
@@ -211,13 +215,7 @@ async def _post_minimax_device_authorization(
     except httpx.HTTPError as error:
         raise wrap_network_error(error) from error
 
-    classify_http_status(
-        response.status_code,
-        idempotent=False,
-        detail=response.text,
-        response_headers=response.headers,
-    )
-    return response
+    return _checked_device_response(response)
 
 
 def _device_session_from_response(
@@ -371,13 +369,7 @@ async def _post_device_token(
         _is_xai_flow(oauth_config) or _is_nous_flow(oauth_config)
     ) and _is_standard_device_flow_error(response):
         return response
-    classify_http_status(
-        response.status_code,
-        idempotent=False,
-        detail=response.text,
-        response_headers=response.headers,
-    )
-    return response
+    return _checked_device_response(response)
 
 
 async def _post_opencode_device_token(
@@ -400,13 +392,7 @@ async def _post_opencode_device_token(
 
     if _is_standard_device_flow_error(response):
         return response
-    classify_http_status(
-        response.status_code,
-        idempotent=False,
-        detail=response.text,
-        response_headers=response.headers,
-    )
-    return response
+    return _checked_device_response(response)
 
 
 async def _post_minimax_device_token(
@@ -432,13 +418,7 @@ async def _post_minimax_device_token(
     except httpx.HTTPError as error:
         raise wrap_network_error(error) from error
 
-    classify_http_status(
-        response.status_code,
-        idempotent=False,
-        detail=response.text,
-        response_headers=response.headers,
-    )
-    return response
+    return _checked_device_response(response)
 
 
 async def _post_openai_device_token(
@@ -461,13 +441,7 @@ async def _post_openai_device_token(
 
     if response.status_code in OPENAI_DEVICE_PENDING_STATUS_CODES:
         return response
-    classify_http_status(
-        response.status_code,
-        idempotent=False,
-        detail=response.text,
-        response_headers=response.headers,
-    )
-    return response
+    return _checked_device_response(response)
 
 
 async def _build_token(
@@ -557,13 +531,7 @@ async def _post_authorization_code_token(
     except httpx.HTTPError as error:
         raise wrap_network_error(error) from error
 
-    classify_http_status(
-        response.status_code,
-        idempotent=False,
-        detail=response.text,
-        response_headers=response.headers,
-    )
-    return response
+    return _checked_device_response(response)
 
 
 async def _exchange_copilot_token(
@@ -610,13 +578,7 @@ async def _get_token_exchange(
     except httpx.HTTPError as error:
         raise wrap_network_error(error) from error
 
-    classify_http_status(
-        response.status_code,
-        idempotent=True,
-        detail=response.text,
-        response_headers=response.headers,
-    )
-    return response
+    return _checked_device_response(response, idempotent=True)
 
 
 def _oauth_token_from_response(

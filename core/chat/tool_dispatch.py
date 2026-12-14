@@ -234,6 +234,7 @@ class ToolRound:
                 recheck=recheck_folder_reads if can_recheck else None,
             )
 
+        allowed_skills = getattr(agent, "allowed_skills", ["*"])
         config = ToolExecutionConfig(
             agent_id=run.agent_id,
             session_id=run.session_id,
@@ -286,9 +287,9 @@ class ToolRound:
                 session_tool_grants=context.session_tool_grants,
             ),
             session_tool_grants=context.session_tool_grants,
-            allowed_skills=getattr(agent, "allowed_skills", ["*"]),
+            allowed_skills=allowed_skills,
             skill_ceiling=getattr(context.skill_registry, "selection_ceiling", None),
-            skill_env_keys=_active_skill_env_keys(session, context.skill_registry),
+            skill_env_keys=_active_skill_env_keys(session, context.skill_registry, allowed_skills),
             tool_settings=agent_tool_settings(getattr(agent, "tools", {})),
             delegation_bindings=dict(getattr(agent, "delegation_bindings", {})),
             scoped_delegation_bindings=getattr(agent, "scoped_delegation_bindings", None),

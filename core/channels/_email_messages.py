@@ -26,9 +26,11 @@ _DEFAULT_SUBJECT = "Message"
 _AUTOMATIC_PRECEDENCE = frozenset(("bulk", "junk", "list"))
 _BOUNCE_LOCAL_PARTS = frozenset(("mailer-daemon", "postmaster"))
 _REPLY_PREFIX = re.compile(r"^\s*(re|aw|sv|antw)\s*:\s*", re.IGNORECASE)
-_COMMENT = re.compile(r"\([^()]*\)")
-_PROPERTY = re.compile(r"\b(header\.[a-z]+)\s*=\s*\"?([^\s;\"]+)\"?", re.IGNORECASE)
-_RESULT = re.compile(r"^\s*([a-z0-9-]+)\s*=\s*([a-z]+)", re.IGNORECASE)
+_RESULT = re.compile(r"(dkim|dmarc)\s*=\s*pass(?=\s|$)", re.IGNORECASE | re.ASCII)
+_PROPERTY = re.compile(
+    r'\s+([a-z0-9._-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^\s"]+)(?=\s|$)',
+    re.IGNORECASE | re.ASCII,
+)
 _MARKDOWN_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _MARKDOWN_LEAD = re.compile(r"^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
 _MARKDOWN_MARKS = re.compile(r"[*_`~]+")
@@ -158,6 +160,54 @@ def parse_mail(
     )
 
 
+def _auth_clauses(value: str) -> list[str]:
+    """Split RFC 8601 results outside quoted strings and nested RFC 5322 comments."""
+    clauses: list[str] = []
+    current: list[str] = []
+    depth = 0
+    quoted = escaped = False
+    for char in value:
+        if escaped:
+            escaped = False
+        elif (quoted or depth) and char == "\\":
+            escaped = True
+        elif not depth and char == '"':
+            quoted = not quoted
+        elif not quoted and char == "(":
+            depth += 1
+        elif not quoted and char == ")":
+            if not depth:
+                return []
+            depth -= 1
+            char = " "
+        elif not quoted and not depth and char == ";":
+            clauses.append("".join(current).strip())
+            current.clear()
+            continue
+        if not depth:
+            current.append(char)
+    if quoted or depth:
+        return []
+    clauses.append("".join(current).strip())
+    return clauses
+
+
+def _auth_properties(clause: str, start: int) -> dict[str, str]:
+    """Consume whole assignments so a quoted reason cannot supply a property."""
+    properties: dict[str, str] = {}
+    while start < len(clause):
+        match = _PROPERTY.match(clause, start)
+        if match is None:
+            return {}
+        key, value = match.groups()
+        key = key.lower()
+        if key in properties:
+            return {}
+        properties[key] = value.strip('"').lower()
+        start = match.end()
+    return properties
+
+
 def _sender_authserv_id(
     message: Message, sender: str, trusted_authserv_ids: tuple[str, ...] = ()
 ) -> str | None:
@@ -167,27 +217,29 @@ def _sender_authserv_id(
     a signing domain that equals the From domain or is a parent of it.
     """
     domain = sender.rpartition("@")[2]
-    headers = message.get_all("Authentication-Results") or []
-    if not domain or not headers:
+    if not domain or not trusted_authserv_ids:
         return None
-    # The authserv-id leads; result clauses follow, separated by semicolons.
-    parts = _COMMENT.sub(" ", str(headers[0])).split(";")
-    authserv = parts[0].strip().lower().split()
-    if not authserv or authserv[0] not in trusted_authserv_ids:
+    # Read the first field before display decoding can turn encoded words into syntax.
+    header = next(
+        (value for name, value in message.raw_items() if name.lower() == "authentication-results"),
+        "",
+    )
+    parts = _auth_clauses(header)
+    if not parts:
         return None
-    clauses = parts[1:]
-    for clause in clauses:
+    authserv = parts[0].lower().split()
+    if not authserv or authserv[0] not in trusted_authserv_ids or authserv[1:] not in ([], ["1"]):
+        return None
+    for clause in parts[1:]:
         result = _RESULT.match(clause)
-        if result is None or result.group(2).lower() != "pass":
+        if result is None:
             continue
-        method = result.group(1).lower()
-        properties = {key.lower(): value.lower() for key, value in _PROPERTY.findall(clause)}
-        if method == "dmarc":
+        properties = _auth_properties(clause, result.end())
+        if result.group(1).lower() == "dmarc":
             if properties.get("header.from") == domain:
                 return authserv[0]
-        elif method == "dkim":
-            signer = properties.get("header.d") or properties.get("header.i", "")
-            signer = signer.rpartition("@")[2]
+        else:
+            signer = properties.get("header.d", properties.get("header.i", "").rpartition("@")[2])
             if signer and (domain == signer or domain.endswith(f".{signer}")):
                 return authserv[0]
     return None

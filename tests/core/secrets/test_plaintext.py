@@ -503,11 +503,12 @@ def test_on_windows_an_imported_name_takes_the_spelling_of_the_environment(
 def test_an_update_imports_while_it_verifies_and_deletes_once_it_is_committed(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level(logging.INFO, logger="vbot")
     data_dir = _data_dir(tmp_path)
     settle_plaintext_credentials(open_store(tmp_path), mode="verification")
     assert not (data_dir / "secrets.json").exists()
     env = _write(data_dir, ".env", "OPENAI_API_KEY=sk-openai\n")
-    token = _write(data_dir, TOKEN, TOKEN_TEXT)
+    token = _write(data_dir, "oauth/github-copilot-oauth--private_account.json", TOKEN_TEXT)
     files = _contents(env, token)
 
     # The new version's verification start, then a rollback and a second attempt.
@@ -519,6 +520,7 @@ def test_an_update_imports_while_it_verifies_and_deletes_once_it_is_committed(
 
     assert _contents(env, token) == {env: None, token: None}
     assert not (data_dir / "oauth").exists()
+    assert "private_account" not in caplog.text
     store = open_store(tmp_path)
     assert store.entries(CREDENTIALS) == {"OPENAI_API_KEY": "sk-openai"}
     assert store.import_record() is None

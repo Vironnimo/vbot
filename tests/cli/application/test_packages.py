@@ -885,6 +885,22 @@ def test_download_fetches_the_platform_package_only_for_a_version_not_yet_active
         assert result.with_suffix(".zip.sig").read_bytes() == b"sig"
 
 
+def test_release_download_stops_before_contacting_an_insecure_redirect(tmp_path: Path) -> None:
+    respx = pytest.importorskip("respx")
+    install = _active_install(tmp_path, "release", {"version": "0.9.0", "channel": "release"})
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{install.download_base}/{RELEASE_IDENTITY_ASSET}").respond(
+            302, headers={"Location": "https://release-assets.example/identity"}
+        )
+        router.get("https://release-assets.example/identity").respond(
+            302, headers={"Location": "http://release-assets.example/identity"}
+        )
+        insecure = router.get("http://release-assets.example/identity").respond(200)
+        with pytest.raises(ApplicationError):
+            download_release(install, "upd_test")
+        assert not insecure.called
+
+
 _MAIN_REVISION = "a" * 40
 _EARLIER = "2026-11-07T17:00:00.000000Z"
 _LATER = "2026-11-07T18:00:00.000000Z"

@@ -149,20 +149,32 @@ async def test_dispatch_exposes_active_skill_env_grants_until_compaction(tmp_pat
     harness = ToolDispatchHarness(tmp_path, tools)
     registry = _env_skill_registry(tmp_path)
 
-    async def granted_env_keys() -> tuple[str, ...]:
-        await harness.dispatch([call("probe", f"call-{len(observed)}")], skill_registry=registry)
+    async def granted_env_keys(scope: SkillRegistry = registry) -> tuple[str, ...]:
+        await harness.dispatch([call("probe", f"call-{len(observed)}")], skill_registry=scope)
         return tuple(observed[-1][1].skill_env_keys)
 
+    # Unqualified history still honors the Agent's current selection.
     harness.session.activate_skill_context("provider-probe", {"activation_content": "active"})
     assert await granted_env_keys() == ("OPENAI_API_KEY",)
+    harness.agent = replace(harness.agent, allowed_skills=[])
+    assert await granted_env_keys() == ()
+    harness.agent = replace(harness.agent, allowed_skills=["provider-probe"])
     harness.session.append(
         ChatMessage.compaction_checkpoint(
             summary="Compacted", projection=[ChatMessage.user("Tail")], compacted_token_count=10
         )
     )
     assert await granted_env_keys() == ()
-    harness.session.register_skill_activation("provider-probe", "reloaded content")
+    package = registry.get("provider-probe").package_ref
+    harness.session.register_skill_activation("provider-probe", "reloaded content", package)
     assert await granted_env_keys() == ("OPENAI_API_KEY",)
+    assert await granted_env_keys(registry.restricted_to([])) == ()
+    other = _env_skill_registry(tmp_path / "other")
+    assert await granted_env_keys(other) == ()
+    harness.session.register_skill_activation(
+        "provider-probe", "reloaded content", other.get("provider-probe").package_ref
+    )
+    assert await granted_env_keys(other) == ("OPENAI_API_KEY",)
 
 
 @pytest.mark.asyncio

@@ -386,6 +386,13 @@ def classify_http_status(
 # ---------------------------------------------------------------------------
 
 
+def transport_error_detail(error: Exception) -> str:
+    """HTTP protocol errors may quote a whole credential-bearing header."""
+    if isinstance(error, httpx.ProtocolError):
+        return type(error).__name__
+    return str(error).strip() or type(error).__name__
+
+
 def wrap_network_error(error: Exception) -> NetworkError | ProviderTimeoutError:
     """Wrap an httpx network exception with the appropriate error type.
 
@@ -401,11 +408,7 @@ def wrap_network_error(error: Exception) -> NetworkError | ProviderTimeoutError:
     if isinstance(error, httpx.TimeoutException):
         detail = str(error).strip() or "No response received within the request timeout."
         return ProviderTimeoutError(f"Request timed out ({type(error).__name__}): {detail}")
-    if isinstance(error, httpx.TransportError):
-        return NetworkError(f"Connection failed: {str(error).strip() or type(error).__name__}")
-    # Anything else (shouldn't happen at request-submission sites): surface as
-    # a transport failure so retry semantics match.
-    return NetworkError(f"Connection failed: {str(error).strip() or type(error).__name__}")
+    return NetworkError(f"Connection failed: {transport_error_detail(error)}")
 
 
 # ---------------------------------------------------------------------------

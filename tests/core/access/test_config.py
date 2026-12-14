@@ -87,6 +87,11 @@ def test_access_config_refuses_combinations_the_mode_does_not_allow(
             ("https", "vbot.example.org.", 443),
         ),
         (
+            "https://vbot.example.org:0/",
+            "https://vbot.example.org:0",
+            ("https", "vbot.example.org", 0),
+        ),
+        (
             "https://[2001:0db8:0:0:0:0:0:1]:8443/",
             "https://[2001:db8::1]:8443",
             ("https", "2001:db8::1", 8443),

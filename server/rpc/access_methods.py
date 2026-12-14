@@ -66,10 +66,7 @@ async def _revoke_device(state: Any, params: JsonObject) -> JsonObject:
 async def _revoke_other_devices(state: Any, params: JsonObject) -> JsonObject:
     _accept(params, "devices.revoke_others", set())
     service, principal = _context(state)
-    others = _answer(lambda: service.other_device_ids(principal))
-    # The calling device stays, also when one of the others signed it in.
-    current = frozenset({principal.device.id}) if principal.device else frozenset()
-    return await _revoked(service.revoke_devices(others, principal, missing_ok=True, spare=current))
+    return await _revoked(service.revoke_devices("others", principal))
 
 
 async def _log_out(state: Any, params: JsonObject) -> JsonObject:

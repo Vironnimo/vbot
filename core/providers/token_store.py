@@ -307,10 +307,20 @@ class TokenStore:
             token = self.load(account)
         except OAuthTokenFileError as error:
             if self._unusable.started(token_id, str(error)):
-                _LOGGER.warning("Stored OAuth token is unusable: %s", error)
+                # The entry name in a store error includes the Account id.
+                _LOGGER.warning(
+                    "Stored OAuth token is unusable (provider=%s connection=%s reason=%s)",
+                    account.provider_id,
+                    account.local_connection_id,
+                    type(error.__cause__ or error).__name__,
+                )
             return False
         if self._unusable.ended(token_id):
-            _LOGGER.info("Stored OAuth token loads again (token=%s)", token_id)
+            _LOGGER.info(
+                "Stored OAuth token loads again (provider=%s connection=%s)",
+                account.provider_id,
+                account.local_connection_id,
+            )
         if token is None:
             return False
         if token.expires_at is None:

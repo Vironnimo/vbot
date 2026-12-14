@@ -164,16 +164,11 @@ async def _request_json_payload(
                     response.text if response.status_code >= 400 else "",
                 )
             if response.status_code >= 400:
-                error_body = response.text
-                detail = (
-                    f"{response.status_code} {error_body}".strip()
-                    if error_body
-                    else str(response.status_code)
-                )
+                # Discovery errors reach the logs. Only OAuth recovery above
+                # needs a body that could repeat a credential or Account id.
                 classify_http_status(
                     response.status_code,
                     idempotent=idempotent,
-                    detail=detail,
                     response_headers=response.headers,
                 )
             return response.json()

@@ -1,8 +1,8 @@
 """Tests for debug-trace redaction utilities.
 
 Header names and URL query-parameter names share one rule:
-a name is sensitive when it is ``Authorization``/``x-api-key`` or contains a
-sensitive whole word, split on hyphens, underscores and dots, in any case.
+a name is sensitive when it contains a sensitive whole word, split on
+hyphens, underscores and dots, in any case.
 Values are never scanned for secrets.
 """
 
@@ -21,6 +21,8 @@ _REDACTED = "[REDACTED]"
     "name",
     [
         "Authorization",
+        "Proxy-Authorization",
+        "apiKey",
         "X-API-KEY",
         "x-access-token",
         "client-secret",

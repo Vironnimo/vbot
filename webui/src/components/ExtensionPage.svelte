@@ -7,6 +7,7 @@
   import { getContext, onDestroy, onMount, tick } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { t } from '$lib/i18n.js';
+  import { isSignedFileUrl } from '$lib/mediaUrls.js';
   import { formatAgentAddress } from '$lib/agentAddress.js';
   import {
     createExtensionRunStream,
@@ -285,36 +286,28 @@
     context.window.postMessage(JSON.parse(json), '*');
   }
 
-  function projectedFileUrls(result) {
-    if (!Array.isArray(result?.file_urls)) return [];
-    return result.file_urls.filter(
-      (url) =>
-        typeof url === 'string' &&
-        /^\/api\/files\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(url),
-    );
-  }
-
-  function openProjectedUrl(context, value) {
+  function pageUrl(context, value, external) {
     if (typeof value !== 'string' || !value)
       throw new Error(t('extensions.page.invalidLink'));
     let url;
     try {
-      url = new URL(value, window.location.origin);
+      url = new URL(value, external ? undefined : window.location.origin);
     } catch {
       throw new Error(t('extensions.page.invalidLink'));
     }
-    if (url.protocol === 'mailto:') {
-      window.open(url.href, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:')
+    if (!external && url.protocol === 'mailto:') return url;
+    if (
+      !['https:', 'http:'].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
       throw new Error(t('extensions.page.invalidLink'));
     if (url.origin === window.location.origin) {
       const localUrl = `${url.pathname}${url.search}`;
-      if (!context.allowedUrls.includes(localUrl))
+      if (!context.allowedUrls.has(localUrl))
         throw new Error(t('extensions.page.fileUnavailable'));
     }
-    window.open(url.href, '_blank', 'noopener,noreferrer');
+    return url;
   }
 
   // The owning page projects the editor's related identities in bounded reads.
@@ -434,7 +427,8 @@
         ? [...descriptor.services]
         : [],
       ready: false,
-      allowedUrls: [],
+      allowedUrls: new Set(),
+      historyScope: { key: null },
       autosaveFlushes: new Map(),
       runReads: new Set(),
       // What changed while the browser tab was hidden (`{revision, change}`),
@@ -543,22 +537,24 @@
     ].every((key) => typeof params[key] === 'string' && params[key].length > 0);
   }
 
-  // Server-verified file links of a History reply join the grants of the
-  // participant it was read for; a reply for another participant clears them.
+  // Each selection has its own identity, even on a return to the same
+  // participant. A late read or stream from an earlier visit grants nothing.
   function grantHistoryFiles(context, scope, result) {
-    if (context.historyScope === scope)
-      context.allowedUrls = [
-        ...new Set([...context.allowedUrls, ...projectedFileUrls(result)]),
-      ];
+    if (context.historyScope !== scope || !Array.isArray(result?.file_urls))
+      return;
+    for (const url of result.file_urls)
+      if (isSignedFileUrl(url)) context.allowedUrls.add(url);
   }
 
   function enterHistoryScope(context, groupId, participantId) {
-    const scope = JSON.stringify([groupId, participantId]);
-    if (context.historyScope !== scope) {
-      context.historyScope = scope;
-      context.allowedUrls = [];
+    const key = JSON.stringify([groupId, participantId]);
+    if (context.historyScope.key !== key) {
+      // Streams may be opened before the page reads its first History.
+      if (context.historyScope.key === null) context.historyScope.key = key;
+      else context.historyScope = { key };
+      context.allowedUrls.clear();
     }
-    return scope;
+    return context.historyScope;
   }
 
   function runOptions(params) {
@@ -724,15 +720,13 @@
         )
           throw new Error(t('extensions.page.requestInvalid'));
         result = await onUiCommand(data.params.name, data.params.params);
-      } else if (data.method === 'external.open') {
-        const url = new URL(data.params.url);
-        if (
-          !['https:', 'http:'].includes(url.protocol) ||
-          url.username ||
-          url.password
-        )
-          throw new Error(t('extensions.page.invalidLink'));
-        if (isDesktopAccessor()) await openDesktopExternalUrl(url.href);
+      } else if (
+        ['external.open', 'link.open', 'media.open'].includes(data.method)
+      ) {
+        const external = data.method === 'external.open';
+        const url = pageUrl(context, data.params.url, external);
+        if (external && isDesktopAccessor())
+          await openDesktopExternalUrl(url.href);
         else window.open(url.href, '_blank', 'noopener,noreferrer');
         result = {};
       } else if (
@@ -817,15 +811,10 @@
         if (frameContext !== context) return;
         grantHistoryFiles(context, historyScope, result);
       } else if (
-        (data.method === 'link.open' || data.method === 'media.open') &&
-        typeof data.params.url === 'string'
-      ) {
-        openProjectedUrl(context, data.params.url);
-        result = {};
-      } else if (
         data.method === 'run.subscribe' &&
         validRunSubscription(data.params)
       ) {
+        const historyScope = context.historyScope;
         const afterSequence = data.params.after_sequence ?? 0;
         const openRun = (sequence, options) =>
           openExtensionPageRun(
@@ -878,15 +867,9 @@
               ) {
                 if (
                   runScope !== null &&
-                  (context.historyScope == null ||
-                    context.historyScope === runScope)
+                  (historyScope.key === null || historyScope.key === runScope)
                 )
-                  context.allowedUrls = [
-                    ...new Set([
-                      ...context.allowedUrls,
-                      ...projectedFileUrls(event),
-                    ]),
-                  ];
+                  grantHistoryFiles(context, historyScope, event);
                 post(context, {
                   type: 'vbot.extension.stream',
                   version: BRIDGE_VERSION,

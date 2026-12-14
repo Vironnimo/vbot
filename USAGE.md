@@ -52,7 +52,7 @@ vBot installs as a self-contained package for your user account. The package bri
 Open a normal, non-elevated PowerShell and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1 | iex
+irm -MaximumRedirection 0 https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1 | iex
 ```
 
 The Installer reads the release identity `vbot-release.json` of the latest release, downloads the installer `vBot-<version>-windows-x86_64-<shape>.exe` of the version it names from that release's HTTPS `github.com` downloads, checks that it matches the SHA-256 digest the identity records and carries no invalid Authenticode signature, and runs it silently. vBot is installed for your user account into `%LOCALAPPDATA%\Programs\vBot`; no Windows service is installed. The Installer registers the logon Autostart task, starts vBot and waits until the server answers its health check. It refuses to run from an elevated PowerShell. Update a completed installation with `vbot update` (or `vBot.exe update` in its directory).
@@ -64,7 +64,7 @@ The application has its own `vBot.exe` tray. Click the tray icon to open vBot (D
 vBot runs on 64-bit Linux for ARM64 (aarch64) and x86-64, for example on a Raspberry Pi 5 with the 64-bit Raspberry Pi OS. Run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash
 ```
 
 The Installer needs only `curl` and `python3`; the package brings its own CPython 3.14. It downloads the server package `vbot-linux-<arch>-server.zip` of the latest release, checks it against the SHA-256 digest its release identity `vbot-release.json` records, installs it into `~/.local/share/vbot` and links the `vbot` command to `~/.local/bin/vbot`. It then registers the systemd user unit `vbot.service`, enables login lingering with `sudo loginctl enable-linger` so that the server starts at boot without anyone logging in, and starts the server. When lingering cannot be enabled, the Installer warns and prints the command; until then the server starts only once you log in. If vBot is already installed in the selected directory, the Installer says so and points to `vbot update`.
@@ -74,6 +74,8 @@ Linux packages contain the server only. Use the WebUI in a browser, or connect a
 If a first installation is interrupted, repeat the same command with the original package, application directory and server settings. If the latest release moved on, select the original release explicitly. If the exact package is unavailable, choose another application directory. The installer preserves the pending directory when it cannot verify a match.
 
 Both Installers offer unfinished shared setup when run in an interactive terminal. Use `-Setup browser` on Windows or `--setup browser` on Linux to open it in the browser, or `-Setup later` / `--setup later` to leave it for your next WebUI or TUI visit. Deferring setup does not mark it as skipped. Automatic setup, including the Windows graphical Installer's browser action, stays closed when retained data already records completion or a skip; explicitly choosing terminal or browser setup reopens the guide. The first-run setup is described in [First-run setup](#first-run-setup).
+
+The first installation trusts the downloaded script and release metadata. The digest checks that the package matches that metadata. Subsequent official updates also verify the package signature against the installed release key.
 
 As with any `curl | bash` or `irm | iex` command, inspect [install.sh](scripts/install.sh) or [install.ps1](scripts/install.ps1) and run the downloaded file locally if you do not want to execute network content directly.
 
@@ -98,7 +100,7 @@ Every installation follows one update channel, which `vbot update` installs from
 
 Install the newest main build with `-Main` on Windows or `--main` on Linux; that installation then updates from main. An existing installation can switch channels (see [Updating](#updating)).
 
-The Installers and `vbot update` fetch only release files from `github.com` and never use the GitHub API, so its limit for anonymous requests does not affect computers behind a shared IP address. When a download does not match its recorded digest, run the Installer again: a newer main build replaces its files in place and may have done so meanwhile.
+The Installers and `vbot update` require HTTPS on every redirect. They fetch release files from `github.com` and never use the GitHub API, so its limit for anonymous requests does not affect computers behind a shared IP address. When a download does not match its recorded digest, run the Installer again: a newer main build replaces its files in place and may have done so meanwhile.
 
 ### Installer options
 
@@ -123,10 +125,10 @@ Windows options are passed through the ScriptBlock form:
 <summary>Windows examples</summary>
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1))) -Main
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1))) -Desktop
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1))) -DesktopClient
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1))) -NoAutostart -Port 9000
+& ([scriptblock]::Create((irm -MaximumRedirection 0 https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1))) -Main
+& ([scriptblock]::Create((irm -MaximumRedirection 0 https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1))) -Desktop
+& ([scriptblock]::Create((irm -MaximumRedirection 0 https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1))) -DesktopClient
+& ([scriptblock]::Create((irm -MaximumRedirection 0 https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1))) -NoAutostart -Port 9000
 ```
 
 </details>
@@ -150,9 +152,9 @@ Linux options are passed after `bash -s --`:
 <summary>Linux examples</summary>
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash -s -- --main
-curl -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash -s -- --version v0.2.0
-curl -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash -s -- --no-autostart --port 9000
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash -s -- --main
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash -s -- --version v0.2.0
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash -s -- --no-autostart --port 9000
 ```
 
 </details>

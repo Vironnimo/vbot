@@ -68,13 +68,13 @@
 Windows (normal, non-elevated PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1 | iex
+irm -MaximumRedirection 0 https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1 | iex
 ```
 
 Linux on ARM64 or x86-64, including a Raspberry Pi with the 64-bit Raspberry Pi OS:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash
+curl --proto '=https' -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash
 ```
 
 The Installer can take you through the shared setup in your terminal. You can also open [http://127.0.0.1:22332/](http://127.0.0.1:22332/) or `vbot tui`: unfinished setup appears there with the same saved progress. Connect a Provider and choose a Model to start chatting, or continue to select bundled Skills, Extensions and optional services. You can finish or skip at any step, keep your choices and use defaults for the rest. The same Agents are also a command away in any terminal:
@@ -84,7 +84,7 @@ vbot tui                                    # full-screen chat with your Agents
 vbot chat "What is on my calendar today?"   # one message, answer on stdout
 ```
 
-The Installer downloads the signed package of the latest release, which brings its own Python runtime and WebUI, adds the `vbot` command, starts the server and sets it to start automatically: at sign-in on Windows, at boot through a systemd user service on Linux. `vbot update` installs new versions and keeps the previous one if a new version fails its startup check; `vbot uninstall` removes vBot. To follow the newest build of `main` instead of releases, install with `-Main` or `--main`. Prefer to read scripts before running them? Inspect [install.ps1](scripts/install.ps1) or [install.sh](scripts/install.sh) first. Desktop, remote-client and custom-port installations are covered in the [Installation guide](USAGE.md#installation).
+The Installer downloads the package of the latest release and checks its SHA-256 digest. The package brings its own Python runtime and WebUI, adds the `vbot` command, starts the server and sets it to start automatically: at sign-in on Windows, at boot through a systemd user service on Linux. `vbot update` installs new versions and keeps the previous one if a new version fails its startup check; `vbot uninstall` removes vBot. To follow the newest build of `main` instead of releases, install with `-Main` or `--main`. Prefer to read scripts before running them? Inspect [install.ps1](scripts/install.ps1) or [install.sh](scripts/install.sh) first. Desktop, remote-client and custom-port installations are covered in the [Installation guide](USAGE.md#installation).
 
 ## A closer look
 

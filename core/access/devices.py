@@ -215,9 +215,7 @@ def is_device_id(value: Any) -> bool:
     return isinstance(value, str) and _DEVICE_ID_PATTERN.fullmatch(value) is not None
 
 
-def with_ticket_browsers(
-    devices: list[Device], device_ids: list[str], *, spare: frozenset[str]
-) -> list[str]:
+def with_ticket_browsers(devices: list[Device], device_ids: list[str]) -> list[str]:
     """``device_ids`` plus every ticket-created device they issued, transitively."""
     targets = list(dict.fromkeys(device_ids))
     issuers = set(targets)
@@ -225,10 +223,7 @@ def with_ticket_browsers(
         issued = [
             device.id
             for device in devices
-            if device.via == "ticket"
-            and device.approved_by in issuers
-            and device.id not in targets
-            and device.id not in spare
+            if device.via == "ticket" and device.approved_by in issuers and device.id not in targets
         ]
         targets.extend(issued)
         issuers = set(issued)
@@ -294,7 +289,6 @@ class DeviceStore:
                             for device in current
                             if now - device.last_used_at > DEVICE_IDLE_EXPIRY
                         ],
-                        spare=frozenset(),
                     )
                 )
                 self._pending_removals = {key: devices.pop(key) for key in expired}

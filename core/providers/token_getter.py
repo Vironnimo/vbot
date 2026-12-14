@@ -567,8 +567,7 @@ def _classify_token_exchange_status(status_code: int, response_body: str) -> Non
         return
     # Token endpoints may echo credentials or account details in their error
     # bodies, so messages and logs carry only the status and the error code.
-    error_code = _oauth_error_code(response_body)
-    detail = _token_endpoint_failure_detail(status_code, error_code)
+    error_code, detail = oauth_failure_details(status_code, response_body)
     if status_code == 429:
         raise ProviderRateLimitError(f"OAuth token refresh rate limited ({detail})")
     # OAuth token exchange is a non-idempotent POST: authorization codes are
@@ -586,14 +585,15 @@ def _classify_token_exchange_status(status_code: int, response_body: str) -> Non
     raise _InconclusiveRejectionError(message)
 
 
-def _token_endpoint_failure_detail(status_code: int, error_code: str | None) -> str:
-    """Return ``HTTP <status>`` plus the validated OAuth error code when present."""
+def oauth_failure_details(status_code: int, response_body: str) -> tuple[str | None, str]:
+    """Return the validated OAuth error code and a safe diagnostic for login and refresh."""
 
-    return f"HTTP {status_code}, {error_code}" if error_code else f"HTTP {status_code}"
+    code = _oauth_error_code(response_body)
+    return code, f"HTTP {status_code}, {code}" if code else f"HTTP {status_code}"
 
 
 def _oauth_error_code(response_body: str) -> str | None:
-    """Return the token endpoint's OAuth ``error`` code, or ``None``.
+    """Return the OAuth endpoint's ``error`` code, or ``None``.
 
     Reads the RFC 6749 string ``error`` member, or ``error.code`` when a
     Provider nests its error object. Only a short lowercase code matching

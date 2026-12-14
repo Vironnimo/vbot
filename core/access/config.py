@@ -114,7 +114,8 @@ class AccessConfig:
             return None
         parsed = urlsplit(self.public_url)
         assert parsed.hostname is not None
-        return "https", parsed.hostname, parsed.port or 443
+        port = parsed.port
+        return "https", parsed.hostname, 443 if port is None else port
 
     def to_record(self) -> dict[str, Any]:
         """The installation record form; :func:`access_config_from_record` reads it."""

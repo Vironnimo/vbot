@@ -173,6 +173,7 @@ _NATIVE_MODES = (
     "wrong-version",
     "wrong-channel",
     "no-channel",
+    "insecure-redirect",
     "digest",
     "signature",
 )
@@ -211,10 +212,14 @@ function Invoke-RestMethod {
     return [pscustomobject]@{status="ok"}
 }
 # Serves the release downloads: the identity and the installer it names.
-function Invoke-WebRequest {
-    param($Uri, $OutFile, [switch]$UseBasicParsing)
-    $script:downloads += $Uri
-    if ($Uri -like "*/vbot-release.json") {
+function Get-ReleaseResponse {
+    param($Client, [uri]$Uri)
+    $script:downloads += $Uri.AbsoluteUri
+    $response = [System.Net.Http.HttpResponseMessage]::new()
+    if ($Mode -eq "insecure-redirect" -and $Uri.Host -eq "github.com") {
+        $response.StatusCode = 302
+        $response.Headers.Location = [uri]"http://storage.example/vbot-release.json"
+    } elseif ($Uri.AbsolutePath -like "*/vbot-release.json") {
         if ($Mode -eq "missing") { throw "404 Not Found" }
         $assets = @{"vbot-windows-x86_64-$Shape.zip" = $sha}
         if ($Mode -ne "no-digest") { $assets["vBot-1.2.3-windows-x86_64-$Shape.exe"] = $sha }
@@ -222,10 +227,15 @@ function Invoke-WebRequest {
         $channel = if ($Mode -in @("main", "wrong-channel")) { "main" } else { "release" }
         $identity = @{schema_version=1; version=$version; channel=$channel; assets=$assets}
         if ($Mode -eq "no-channel") { $identity.Remove("channel") }
-        [IO.File]::WriteAllText($OutFile, (ConvertTo-Json -InputObject $identity -Depth 3))
-        return
+        $json = ConvertTo-Json -InputObject $identity -Depth 3
+        $response.Content = [System.Net.Http.StringContent]::new($json)
+    } elseif ($Uri.Host -eq "github.com") {
+        $response.StatusCode = 302
+        $response.Headers.Location = [uri]"https://storage.example/installer"
+    } else {
+        $response.Content = [System.Net.Http.ByteArrayContent]::new($bytes)
     }
-    [IO.File]::WriteAllBytes($OutFile, $bytes)
+    return $response
 }
 function Get-AuthenticodeSignature {
     param($LiteralPath)
@@ -298,6 +308,7 @@ $results | ConvertTo-Json -Compress -Depth 5
         assert payload["downloads"] == [
             f"{identity_base}/vbot-release.json",
             f"{installer_base}/vBot-1.2.3-windows-x86_64-{shape}.exe",
+            "https://storage.example/installer",
         ], mode
         starts = mode in {"release", "main", "version"}
         server_options = (
@@ -335,6 +346,7 @@ $results | ConvertTo-Json -Compress -Depth 5
     assert payloads["wrong-version"]["error"] is not None
     assert payloads["wrong-channel"]["error"] is not None
     assert payloads["no-channel"]["error"] is not None
+    assert payloads["insecure-redirect"]["error"] is not None
     # Without a verified digest the installer is never downloaded or run.
     for mode in (
         "missing",
@@ -343,6 +355,7 @@ $results | ConvertTo-Json -Compress -Depth 5
         "wrong-version",
         "wrong-channel",
         "no-channel",
+        "insecure-redirect",
     ):
         assert len(payloads[mode]["downloads"]) == 1, mode
     for mode in (
@@ -352,6 +365,7 @@ $results | ConvertTo-Json -Compress -Depth 5
         "wrong-version",
         "wrong-channel",
         "no-channel",
+        "insecure-redirect",
         "digest",
         "signature",
     ):

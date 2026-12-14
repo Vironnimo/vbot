@@ -180,10 +180,15 @@ def resolve_tool_access(
         return ToolAccessResolution(allowed_tools=(), session_tool_grants=())
 
     selected = frozenset(tool_access.allowed) if tool_access.exact else None
+    # Only allowed sources can activate a follower. Removing denied Tools
+    # afterwards would leave a cycle of followers supporting one another.
+    denied = frozenset(tool_access.denied)
     catalog = {
         tool.name: tool
         for tool in tools
-        if not getattr(tool, "internal", False) and (selected is None or tool.name in selected)
+        if not getattr(tool, "internal", False)
+        and tool.name not in denied
+        and (selected is None or tool.name in selected)
     }
     if tool_access.mode == TOOL_ACCESS_MODE_ALL:
         active = {
@@ -216,8 +221,6 @@ def resolve_tool_access(
             active.add(name)
 
     _add_followed_tools(active, catalog, tool_access, workspace=workspace)
-    active.difference_update(tool_access.denied)
-    _remove_orphaned_followers(active, catalog)
 
     ordered_active = tuple(tool.name for tool in tools if tool.name in active)
     effective_grants = tuple(
@@ -271,19 +274,6 @@ def _add_followed_tools(
                 tool, tool_access, workspace=workspace
             ):
                 active.add(name)
-                changed = True
-
-
-def _remove_orphaned_followers(active: set[str], catalog: Mapping[str, Any]) -> None:
-    changed = True
-    while changed:
-        changed = False
-        for name in tuple(active):
-            tool = catalog[name]
-            if _activation_kind(tool) != TOOL_ACTIVATION_FOLLOWS:
-                continue
-            if active.isdisjoint(activation_sources(tool)):
-                active.remove(name)
                 changed = True
 
 

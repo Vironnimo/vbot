@@ -224,30 +224,35 @@ def test_delayed_refresh_preserves_changes_from_another_store(
     ],
 )
 def test_token_that_fails_to_load_is_guarded_but_can_be_deleted(
-    tmp_path: Path, stored: str | None
+    tmp_path: Path, stored: str | None, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level(logging.INFO, logger="vbot")
     secrets = SecretStore(tmp_path)
     store = TokenStore(secrets)
+    account = Account("github-copilot", "oauth", "private_account")
+    entry = "github-copilot-oauth--private_account"
     if stored is None:
-        store.save(Account("github-copilot", "oauth"), OAuthToken(access_token="old"))
-        _tamper(secrets.path, "github-copilot-oauth")
+        store.save(account, OAuthToken(access_token="old"))
+        _tamper(secrets.path, entry)
     else:
-        secrets.set_entry(OAUTH_TOKENS, "github-copilot-oauth", stored)
+        secrets.set_entry(OAUTH_TOKENS, entry, stored)
     before = secrets.path.read_bytes()
 
     with pytest.raises(OAuthTokenFileError, match="Disconnecting the Provider account"):
-        store.load(Account("github-copilot", "oauth"))
-    assert store.has_valid_token(Account("github-copilot", "oauth")) is False
+        store.load(account)
+    assert store.has_valid_token(account) is False
     with pytest.raises(OAuthTokenFileError, match="Refusing to overwrite OAuth token"):
-        store.save(Account("github-copilot", "oauth"), OAuthToken(access_token="fresh"))
+        store.save(account, OAuthToken(access_token="fresh"))
     assert secrets.path.read_bytes() == before
-    assert store.exists(Account("github-copilot", "oauth")) is True
+    assert store.exists(account) is True
 
-    store.delete(Account("github-copilot", "oauth"))
+    store.delete(account)
 
-    assert store.exists(Account("github-copilot", "oauth")) is False
-    store.save(Account("github-copilot", "oauth"), OAuthToken(access_token="fresh"))
-    assert store.load(Account("github-copilot", "oauth")) == OAuthToken(access_token="fresh")
+    assert store.exists(account) is False
+    store.save(account, OAuthToken(access_token="fresh"))
+    assert store.has_valid_token(account)
+    assert store.load(account) == OAuthToken(access_token="fresh")
+    assert account.account_id not in caplog.text
 
 
 _PAST = timedelta(minutes=-5)

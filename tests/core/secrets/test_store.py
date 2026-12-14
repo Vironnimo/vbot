@@ -151,41 +151,41 @@ def test_an_entry_that_does_not_authenticate_reads_as_missing_until_replaced(
 ) -> None:
     data_directory(tmp_path)
     store = open_store(tmp_path)
-    store.set_entry(CREDENTIALS, "OPENAI_API_KEY", "sk-openai")
+    key = "OPENAI_API_KEY__PRIVATE_ACCOUNT"
+    store.set_entry(CREDENTIALS, key, "sk-openai")
     store.set_entry(CREDENTIALS, "ANTHROPIC_API_KEY", "sk-anthropic")
     document = _document(store.path)
     entries = document[CREDENTIALS]
     if tamper == "flipped byte":
-        sealed = bytearray(base64.b64decode(entries["OPENAI_API_KEY"]))
+        sealed = bytearray(base64.b64decode(entries[key]))
         sealed[-1] ^= 0x01
-        entries["OPENAI_API_KEY"] = base64.b64encode(bytes(sealed)).decode("ascii")
+        entries[key] = base64.b64encode(bytes(sealed)).decode("ascii")
     elif tamper == "wrong type":
-        entries["OPENAI_API_KEY"] = None
+        entries[key] = None
     else:
         # A valid ciphertext of this store, bound to another name.
-        entries["OPENAI_API_KEY"] = entries["ANTHROPIC_API_KEY"]
+        entries[key] = entries["ANTHROPIC_API_KEY"]
     store.path.write_text(json.dumps(document), encoding="utf-8")
-    damaged = entries["OPENAI_API_KEY"]
+    damaged = entries[key]
 
     restarted = open_store(tmp_path)
 
     assert restarted.status().state == "available"
-    assert restarted.status().damaged == ("credentials/OPENAI_API_KEY",)
+    assert restarted.status().damaged == (f"credentials/{key}",)
     assert restarted.entries(CREDENTIALS) == {"ANTHROPIC_API_KEY": "sk-anthropic"}
-    assert restarted.entry_names(CREDENTIALS) == ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
+    assert restarted.entry_names(CREDENTIALS) == ("ANTHROPIC_API_KEY", key)
     with pytest.raises(SecretEntryUnavailableError):
-        restarted.entry(CREDENTIALS, "OPENAI_API_KEY")
+        restarted.entry(CREDENTIALS, key)
     restarted.set_entry(CREDENTIALS, "OTHER_KEY", "other")
-    assert _document(store.path)[CREDENTIALS]["OPENAI_API_KEY"] == damaged
-    assert _warnings(caplog) == [
-        "Secret Store entries do not decrypt and are treated as missing until replaced "
-        f"(store={store.path} entries=credentials/OPENAI_API_KEY)"
-    ]
+    assert _document(store.path)[CREDENTIALS][key] == damaged
+    [warning] = _warnings(caplog)
+    assert "credentials/OPENAI_API_KEY" in warning
+    assert "PRIVATE_ACCOUNT" not in caplog.text
 
-    restarted.set_entry(CREDENTIALS, "OPENAI_API_KEY", "sk-replaced")
+    restarted.set_entry(CREDENTIALS, key, "sk-replaced")
 
     assert restarted.status().damaged == ()
-    assert open_store(tmp_path).entry(CREDENTIALS, "OPENAI_API_KEY") == "sk-replaced"
+    assert open_store(tmp_path).entry(CREDENTIALS, key) == "sk-replaced"
 
 
 @pytest.mark.parametrize(

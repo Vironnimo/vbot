@@ -716,11 +716,7 @@ def _stage_runtime(
             if release_version is not None
             else install.asset_base(manifest.get("version"))
         )
-        import httpx
-
-        with httpx.Client(
-            timeout=60, follow_redirects=True, trust_env=False, verify=ssl_context_for(base)
-        ) as client:
+        with release_client(base) as client:
             _download_archive(client, base, archive)
     elif not archive.is_file():
         raise ApplicationError(f"The selected app package needs its runtime package ({name})")
@@ -756,6 +752,24 @@ def _verify_installed_version(
     return version_id
 
 
+def release_client(base: str, *, timeout: float = 60) -> httpx.Client:
+    """Keep every request to release storage on HTTPS, including intermediate redirects."""
+    # CLI help loads this module and must not import httpx.
+    import httpx
+
+    def require_https(request: httpx.Request) -> None:
+        if request.url.scheme != "https":
+            raise ApplicationError("Release download redirected to an insecure URL")
+
+    return httpx.Client(
+        timeout=timeout,
+        follow_redirects=True,
+        trust_env=False,
+        verify=ssl_context_for(base),
+        event_hooks={"request": [require_https]},
+    )
+
+
 def download_release(
     install: Installation,
     operation_id: str,
@@ -779,18 +793,9 @@ def download_release(
         release_version = normalize_release_version(release_version)
     if not install.release_public_key:
         raise ApplicationError("Official updates require a configured release signing key")
-    # Imported here: the CLI parser loads this module through `install`, and help
-    # must not load httpx.
-    import httpx
-
     directory = contained(install.root, f"downloads/{safe_id(operation_id)}")
     expected = package_name(install.install_shape)
-    with httpx.Client(
-        timeout=60,
-        follow_redirects=True,
-        trust_env=False,
-        verify=ssl_context_for(install.download_base),
-    ) as client:
+    with release_client(install.download_base) as client:
         if release_version is not None:
             base, identity = selected_published_release(client, release_version)
         else:

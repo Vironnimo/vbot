@@ -39,7 +39,7 @@ line that cannot be imported, which may be a pasted secret.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -160,6 +160,16 @@ class _Purge:
     incomplete_sources: tuple[_PurgeSource, ...] = ()
 
 
+def _log_sources(sources: Collection[str]) -> str:
+    """OAuth file names contain Account ids. The status report has the exact paths."""
+    groups = []
+    if ENV_FILE_PATH in sources:
+        groups.append(ENV_FILE_PATH)
+    if oauth_count := len(sources) - len(groups):
+        groups.append(f"{OAUTH_TOKEN_PATTERN}({oauth_count})")
+    return ",".join(groups) or "none"
+
+
 def import_plaintext_credentials(
     store: SecretStore, *, remove_missing: bool = True
 ) -> PlaintextImport | None:
@@ -256,18 +266,18 @@ def import_plaintext_credentials(
         len(result.credentials),
         len(result.oauth_tokens),
         len(result.removed),
-        ",".join(result.sources) or "none",
+        _log_sources(result.sources),
     )
     if result.conflicts:
         _LOGGER.warning(
             "Plaintext credentials that differ from the Secret Store were not imported; the "
-            "Secret Store keeps its values (entries=%s)",
-            ",".join(result.conflicts),
+            "Secret Store keeps its values (entries=%d)",
+            len(result.conflicts),
         )
     if skipped:
         _LOGGER.warning(
-            "Plaintext credentials left out of the import stay in their files (entries=%s)",
-            ",".join(f"{item} ({reason})" for item, reason in sorted(skipped.items())),
+            "Plaintext credentials left out of the import stay in their files (entries=%d)",
+            len(skipped),
         )
     if "LOG_LEVEL" in result.credentials:
         _LOGGER.warning(
@@ -369,7 +379,7 @@ def retire_plaintext_credentials(store: SecretStore) -> PlaintextRetirement | No
         _LOGGER.info(
             "Plaintext credential files removed after their import into the Secret Store "
             "(files=%s backup_entries=%d snapshot_copies=%d quarantine_copies=%d)",
-            ",".join(deleted) or "none",
+            _log_sources(deleted),
             purge.backup_entries,
             purge.snapshot_copies,
             purge.quarantine_copies,
@@ -379,7 +389,7 @@ def retire_plaintext_credentials(store: SecretStore) -> PlaintextRetirement | No
             "Plaintext credential files kept: one that cannot be read or deleted now is tried "
             "again at the next start, and `vbot data-store secrets status` says what to do "
             "with the others (files=%s)",
-            ",".join(f"{path} ({reason})" for path, reason in sorted(kept.items())),
+            _log_sources(kept),
         )
     return result
 
@@ -416,13 +426,14 @@ def settle_plaintext_credentials(
             _LOGGER.warning(
                 "The plaintext credential files of the last import were not removed; "
                 "the next start tries again: %s",
-                exc,
+                type(exc).__name__,
             )
     try:
         ignored = ignored_plaintext_files(store)
     except OSError as exc:
         _LOGGER.warning(
-            "The data directory could not be checked for plaintext credentials: %s", exc
+            "The data directory could not be checked for plaintext credentials: %s",
+            type(exc).__name__,
         )
         return
     if ignored:
@@ -430,7 +441,7 @@ def settle_plaintext_credentials(
             "Plaintext credential files are ignored: vBot reads credentials only from the "
             "Secret Store. `vbot data-store secrets status` says what to do with each "
             "(files=%s)",
-            ",".join(ignored),
+            _log_sources(ignored),
         )
 
 
@@ -571,7 +582,7 @@ def _purge_copies(store: SecretStore) -> _Purge:
                 "Could not finish purging plaintext credential copies from %s; "
                 "the next start tries again: %s",
                 source.replace("_", " "),
-                exc,
+                type(exc).__name__,
             )
 
     data_dir = store.data_dir

@@ -28,7 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from core.utils.errors import VBotError
+from core.utils.errors import ProviderError, VBotError
 from core.utils.logging import get_logger
 
 _LOGGER = get_logger("utils.retry")
@@ -182,6 +182,14 @@ async def sleep_for_retry(attempt: int, retry_after: float | None = None) -> Non
     await _sleep(delay)
 
 
+def _failure_label(error: Exception) -> str:
+    """Keep useful transport facts without logging a service's response text."""
+    kind = type(error).__name__
+    if isinstance(error, ProviderError) and isinstance(error.status_code, int):
+        return f"{kind} HTTP {error.status_code}"
+    return kind
+
+
 async def retry_async[T](
     async_fn: Callable[..., Awaitable[T]],
     *args: Any,
@@ -226,12 +234,11 @@ async def retry_async[T](
                 delay, honored_retry_after = compute_retry_delay(
                     attempt, initial_delay=initial_delay, retry_after=retry_after
                 )
-                _LOGGER.warning(
-                    "Retryable error on attempt %d/%d (%s: %s); retrying in %.2fs%s",
+                _LOGGER.debug(
+                    "Retryable error on attempt %d/%d (%s) retrying in %.2fs%s",
                     attempt + 1,
                     max_retries + 1,
-                    type(error).__name__,
-                    error,
+                    _failure_label(error),
                     delay,
                     " (honoring the server's requested wait)" if honored_retry_after else "",
                 )
@@ -242,9 +249,8 @@ async def retry_async[T](
     if max_retries > 0:
         # A single attempt retried nothing; its caller logs what it catches.
         _LOGGER.warning(
-            "Retries exhausted after %d attempts (%s: %s); raising last error",
+            "Retries exhausted after %d attempts (%s)",
             max_retries + 1,
-            type(last_error).__name__,
-            last_error,
+            _failure_label(last_error),
         )
     raise last_error
