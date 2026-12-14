@@ -103,13 +103,6 @@ _BASH_SYNTAX_HINT = (
 )
 
 
-_ESCAPED_QUOTE_FIX = (
-    "Put the argument in single quotes (double quotes inside stay literal). For longer "
-    "Python code, put `@'` on its own line, the code on the following lines, then "
-    "`'@ | python -` at the start of the final line."
-)
-
-
 # Windows has no /dev/null: PowerShell resolves it as \dev\null on the current
 # drive, so a redirection or a cmdlet reports the missing C:\dev\null, quoted in
 # its path error, and a program reports /dev/null as it was given, as a missing

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from core.tools import _shell_hint_common as shell_hint_common
+from tests.core.permissions.command_check_support import restricted
 from tests.core.tools.shell_hint_test_support import (
     NOT_RECOGNIZED,
     NOT_RECOGNIZED_DE,
@@ -411,6 +414,27 @@ def test_bash_syntax_and_quoting_that_break_powershell_are_named(
 
 
 _ESCAPED_QUOTE = 'In PowerShell, \\" does not escape a quote'
+
+
+@pytest.mark.parametrize(
+    ("command", "output"),
+    [
+        ("import json", NOT_RECOGNIZED.format(name="import")),
+        ("python - <<'PY'\n1\nPY", "ParserError: Missing file specification."),
+        ('git grep "key=\\"value\\""', "fatal: unable to resolve revision: value\\"),
+    ],
+)
+def test_powershell_hints_offer_inline_python_only_with_full_access(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, output: str
+) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+    failed = ("git.exe exited with code 128",) if command.startswith("git ") else ()
+    full = annotate_failure(command, 1, output, failed_programs=failed)
+    limited = annotate_failure(
+        command, 1, output, failed_programs=failed, permissions=restricted(tmp_path)
+    )
+    assert full and "| python -" in full
+    assert limited and "| python -" not in limited
 
 
 @pytest.mark.parametrize(

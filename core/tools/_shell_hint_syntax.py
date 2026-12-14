@@ -30,13 +30,12 @@ from ._shell_hint_common import (
     _DEV_NULL_HINT,
     _DEV_NULL_MISSING,
     _DEV_NULL_RESOLVED,
-    _ESCAPED_QUOTE_FIX,
     _exit_codes,
     _Failure,
     _scan_window,
 )
 
-_ESCAPED_QUOTE_HINT = f'In PowerShell, \\" does not escape a quote. {_ESCAPED_QUOTE_FIX}'
+_ESCAPED_QUOTE_CAUSE = 'In PowerShell, \\" does not escape a quote.'
 # Bash's ways to put a single quote into a single-quoted string; PowerShell
 # doubles it instead.
 _BASH_QUOTE_IDIOMS = ("'\\''", "'\"'\"'")
@@ -110,8 +109,14 @@ def _hint_python_source(failure: _Failure) -> str | None:
     """
     if not _common._POWERSHELL or not _PYTHON_SOURCE.match(failure.command):
         return None
+    cause = "The command is Python code, which PowerShell cannot run."
+    if failure.permissions.restricted:
+        return (
+            f"{cause} Your permission rules refuse inline Python. "
+            "Use a Tool or a PowerShell command for the operation."
+        )
     return (
-        "The command is Python code, which PowerShell cannot run. Pipe it into Python as a "
+        f"{cause} Pipe it into Python as a "
         "here-string: @' on its own line, the code, then '@ at the start of a line, followed "
         "by `| python -`."
     )
@@ -143,6 +148,16 @@ def _here_strings(command: str) -> tuple[list[tuple[str, str]], str]:
     return found, "".join(outside)
 
 
+def _escaped_quote_fix(restricted: bool) -> str:
+    fix = "Put the argument in single quotes (double quotes inside stay literal)."
+    if restricted:
+        return fix
+    return (
+        f"{fix} For longer Python code, put `@'` on its own line, the code on the following "
+        "lines, then `'@ | python -` at the start of the final line."
+    )
+
+
 def _hint_powershell_syntax(failure: _Failure) -> str | None:
     """Explain bash syntax and quote escapes that break PowerShell or the code it passes on.
 
@@ -153,8 +168,16 @@ def _hint_powershell_syntax(failure: _Failure) -> str | None:
     """
     command, output = failure.command, failure.output
     here_strings, outside = _here_strings(command)
+    quote_hint = None
+    if '\\"' in outside:
+        quote_hint = f"{_ESCAPED_QUOTE_CAUSE} {_escaped_quote_fix(failure.permissions.restricted)}"
     if "ParserError" in output:
         if re.search(r"<<-?\s*['\"]?[A-Za-z_]\w*['\"]?", command):
+            if failure.permissions.restricted:
+                return (
+                    "PowerShell has no heredoc (<<). For data, use a here-string with @' on "
+                    "its own line, then the text, then '@ at the start of a line."
+                )
             return (
                 "PowerShell has no heredoc (<<). Pipe a here-string instead: @' on its own "
                 "line, the text, then '@ at the start of a line, followed by `| python -` or "
@@ -178,10 +201,10 @@ def _hint_powershell_syntax(failure: _Failure) -> str | None:
             return _BASH_SYNTAX_HINT
         if _has_bash_quote_idiom(outside):
             return _BASH_QUOTE_HINT
-        return _ESCAPED_QUOTE_HINT if '\\"' in outside else None
+        return quote_hint
     if _SCRIPT_BLOCK_ARGUMENT in output:
         # \" ended the string early, and a { } block of the code became an argument.
-        return _ESCAPED_QUOTE_HINT if '\\"' in outside else None
+        return quote_hint
     if not _common._POWERSHELL or "SyntaxError" not in output:
         return None
     if any(quote == '"' and '\\"' in text for quote, text in here_strings):
@@ -198,7 +221,7 @@ def _hint_powershell_syntax(failure: _Failure) -> str | None:
         return "Inside a @'...'@ here-string, '' stays two quotes. Write each quote once there."
     if _has_bash_quote_idiom(outside):
         return _BASH_QUOTE_HINT
-    return _ESCAPED_QUOTE_HINT if '\\"' in outside else None
+    return quote_hint
 
 
 def _has_bash_quote_idiom(text: str) -> bool:
@@ -300,7 +323,12 @@ def _hint_typographic_quote(command: str) -> str | None:
 
 
 def _hint_escaped_quote(
-    command: str, exit_code: int | None, output: str, failed_programs: Sequence[str]
+    command: str,
+    exit_code: int | None,
+    output: str,
+    failed_programs: Sequence[str],
+    *,
+    restricted: bool,
 ) -> str | None:
     """Name a \\" that ended a double-quoted argument early, whatever the exit code.
 
@@ -333,6 +361,8 @@ def _hint_escaped_quote(
                 )
     if code.escaped_end is None:
         return None
+    fix = _escaped_quote_fix(restricted)
+    quote_hint = f"{_ESCAPED_QUOTE_CAUSE} {fix}"
     if exit_code == 2 and window.strip().replace("\r\n", "\n") == _RG_BACKSLASH_ERROR:
         opening = code.escaped_end - 2
         start = max(code.flat.rfind(mark, 0, opening) for mark in "|;\n") + 1
@@ -348,16 +378,16 @@ def _hint_escaped_quote(
         # redirection, contains < before the next quote or statement boundary.
         exposed = re.split(r'[";\r\n]', code.text[code.escaped_end + 1 :], maxsplit=1)[0]
         if "<" in exposed:
-            return _ESCAPED_QUOTE_HINT
+            return quote_hint
     if _SCRIPT_BLOCK_ARGUMENT in window:
-        return _ESCAPED_QUOTE_HINT
+        return quote_hint
     missing = _POWERSHELL_NOT_RECOGNIZED.search(window)
     if missing is not None and re.search(
         rf"(?<![\w$.-]){re.escape(missing[1])}(?![\w-])", code.text[code.escaped_end :]
     ):
         return (
             f'In PowerShell, \\" does not escape a quote: it ended the string, so `{missing[1]}` '
-            f"from inside it ran as a command. {_ESCAPED_QUOTE_FIX}"
+            f"from inside it ran as a command. {fix}"
         )
     extra = _EXTRA_ARGUMENT.search(window)
     if extra is not None:
@@ -369,7 +399,7 @@ def _hint_escaped_quote(
                 argument = argument[: _STRING_SHOWN_CHARS - 3] + "..."
             return (
                 'In PowerShell, \\" does not escape a quote: it ended the string, so the rest '
-                f"became the extra argument `{argument}`. {_ESCAPED_QUOTE_FIX}"
+                f"became the extra argument `{argument}`. {fix}"
             )
     regex = _REGEX_TRAILING_BACKSLASH.search(window)
     if regex is not None:
@@ -385,10 +415,10 @@ def _hint_escaped_quote(
             and "$(" not in pattern
             and _SELECT_STRING_PATTERN.fullmatch(code.flat[boundary + 1 : opening])
         ):
-            return _ESCAPED_QUOTE_HINT
+            return quote_hint
     if "SyntaxError" in window and (exit_code or failed_programs):
-        return _ESCAPED_QUOTE_HINT
-    return _hint_split_argument(command, code, window, failed_programs)
+        return quote_hint
+    return _hint_split_argument(command, code, window, failed_programs, fix)
 
 
 # A \" can split the argument of each double-quoted string; at most this many are
@@ -398,7 +428,7 @@ _SPLIT_PIECE_CHARS = 1000
 
 
 def _hint_split_argument(
-    command: str, code: _PowerShellCode, window: str, failed_programs: Sequence[str]
+    command: str, code: _PowerShellCode, window: str, failed_programs: Sequence[str], fix: str
 ) -> str | None:
     """Name a \\" that split a failed program's argument, as the program reported it.
 
@@ -435,7 +465,7 @@ def _hint_split_argument(
         starting = f", starting with `{first}`" if first else ""
         return (
             f'In PowerShell, \\" does not escape a quote: it ended the string `"{shown}"`, so '
-            f"the rest reached {program} as separate arguments{starting}. {_ESCAPED_QUOTE_FIX}"
+            f"the rest reached {program} as separate arguments{starting}. {fix}"
         )
     return None
 
