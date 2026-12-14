@@ -167,10 +167,15 @@ class PeerReplyForwarding:
         }
         if outcome == "completed" and last is not None and _is_answer(last):
             return PEER_REPLY_TEMPLATE.format(answer=_text(last), **fields)
-        latest = next((m for m in reversed(messages) if m.role == "assistant" and _text(m)), None)
-        partial = (
-            PEER_REPLY_PARTIAL_TEMPLATE.format(text=_text(latest)) if latest is not None else ""
-        )
+        partial = ""
+        for message in reversed(messages):
+            if (
+                message.role == "assistant"
+                and (text := _text(message))
+                and not is_silent_answer(text)
+            ):
+                partial = PEER_REPLY_PARTIAL_TEMPLATE.format(text=text)
+                break
         if outcome == "completed":
             outcome = "ended"
         return PEER_REPLY_UNFINISHED_TEMPLATE.format(outcome=outcome, partial=partial, **fields)
