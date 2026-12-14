@@ -672,7 +672,14 @@ class Analysis:
         while rest:
             word = rest[0]
             text = self.value(context, word, location).text
-            if text is None or not text.startswith("-") or text == "-":
+            if text is None:
+                # This word could be another option or the subcommand itself.
+                if name.lower() in ("git", "docker"):
+                    self.unresolve(
+                        "command", word.source, "the command name is computed when it runs"
+                    )
+                break
+            if not text.startswith("-") or text == "-":
                 break
             option, equals, attached = (
                 text.partition("=") if text.startswith("--") else (text, "", "")

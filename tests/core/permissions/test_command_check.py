@@ -105,6 +105,21 @@ def boundary(
             id="lan-address-port-word",
         ),
         pytest.param(RESTRICTED, None, (f"curl localhost:{PORT + 1}",), None, id="other-port"),
+        pytest.param(
+            RESTRICTED,
+            None,
+            (f"nc localhost 0{PORT}",),
+            "protected_location",
+            id="padded-separate-port",
+        ),
+        pytest.param(
+            RESTRICTED,
+            None,
+            (f"client 127.0.0.1:00{PORT}",),
+            "protected_location",
+            id="padded-port",
+        ),
+        pytest.param(RESTRICTED, None, (f"client localhost:0{PORT}1",), None, id="longer-port"),
     ],
 )
 @pytest.mark.asyncio
@@ -507,6 +522,11 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     f"curl --connect-to ok.example:{PORT}:127.0.0.1: http://ok.example:{PORT}/api",
                     "protected_location",
                     "curl-connect-override-inherits-server-port",
+                ),
+                (
+                    f"curl --connect-to ok.example:0{PORT}:127.0.0.1: http://ok.example:{PORT}/api",
+                    "protected_location",
+                    "curl-connect-override-matches-padded-port",
                 ),
                 (
                     f"curl --connect-to ::127.0.0.1: http://ok.example:{PORT}/api",

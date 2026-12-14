@@ -556,7 +556,7 @@ def _download_connection(
             for host, port in endpoints:
                 if fields[0] and fields[0].strip("[]").lower() != host.lower():
                     continue
-                if fields[1] and fields[1] != str(port):
+                if fields[1] and fields[1].lstrip("0") != str(port):
                     continue
                 if fields[3] and not fields[3].isdigit():
                     analysis.unresolve(

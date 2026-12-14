@@ -83,9 +83,12 @@ def _ssh_option(
     if option in _SSH_READS:
         analysis.access(context, raw, "read", value, glob=False, tier="a")
     elif option == "-J":
-        if (text or "").lower() == "none":
+        if text is None:
+            analysis.unresolve("url", value.source, "the address is computed when it runs")
             return
-        for hop in (text or "").split(","):
+        if text.lower() == "none":
+            return
+        for hop in text.split(","):
             add_network_target(analysis, hop, value.source, bare=True)
     elif name in ("scp", "sftp") and option in ("-S", "-D"):
         # A single executable name, not shell text or ssh's control socket.
@@ -126,9 +129,11 @@ def handle_remote_shell(
         if text == "--":
             if not host_seen and index < len(arguments):
                 host = arguments[index]
-                add_network_target(
-                    analysis, analysis.literal_of(context, raw, host) or "", host.source, bare=True
-                )
+                target = analysis.literal_of(context, raw, host)
+                if target is None:
+                    analysis.unresolve("url", host.source, "the address is computed when it runs")
+                else:
+                    add_network_target(analysis, target, host.source, bare=True)
                 consumed.add(id(host))
             break
         if text.startswith("-") and len(text) >= 2:

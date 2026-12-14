@@ -52,11 +52,20 @@ def handle_docker(
     start = 1 if texts[:1] in (["run"], ["create"]) else 0
     if texts[:2] in (["container", "run"], ["container", "create"]):
         start = 2
+    elif texts[:2] == ["container", None]:
+        analysis.unresolve(
+            "command", arguments[1].source, "the command name is computed when it runs"
+        )
     consumed: set[int] = set()
     index = start
     while start and index < len(arguments):
         text = texts[index]
-        if text is None or not text.startswith("-") or text == "--":
+        if text is None:
+            analysis.unresolve(
+                "path_write", arguments[index].source, "the mount source is computed when it runs"
+            )
+            break
+        if not text.startswith("-") or text == "--":
             break  # The image and its argv are outside Docker's option parser.
         word = arguments[index]
         index += 1

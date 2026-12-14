@@ -444,6 +444,22 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
         ),
         case("ssh none", id="none can be the SSH destination", hosts=("none",)),
         case(
+            'ssh -- "$HOST"',
+            id="computed destination after SSH option terminator",
+            unresolved=("url",),
+        ),
+        case(
+            'ssh -J "$JUMP" host',
+            id="computed jump host keeps the SSH destination",
+            hosts=("host",),
+            unresolved=("url",),
+        ),
+        case(
+            "ssh -J gateway -- user@host",
+            id="literal SSH jump and destination",
+            hosts=("gateway", "host"),
+        ),
+        case(
             "scp -qS../helper -o 'proxycommand cat ../route' server:file ../out",
             id="scp local executable proxy and download",
             commands=(
@@ -661,6 +677,20 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
         case(
             'docker run -v "$mount" image; docker run --mount "$mount" image',
             id="computed Docker mount sources stay unresolved",
+            unresolved=("path_write",),
+        ),
+        *[
+            case(line, id=f"unknown subcommand in {line}", unresolved=("command",))
+            for line in (
+                "git $OPTS init out",
+                "git --no-pager $OPTS clone src out",
+                "docker $OPT run --mount type=bind,src=./out,target=/app image",
+                "docker container $ACTION -v ./out:/app image",
+            )
+        ],
+        case(
+            "docker run $OPT -v ./out:/app image",
+            id="dynamic Docker options before a bind",
             unresolved=("path_write",),
         ),
         case("rm (", id="parse error is unresolved", unresolved=("command",)),
