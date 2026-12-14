@@ -5,7 +5,7 @@
 # per-user application, links the `vbot` command into ~/.local/bin and runs the
 # server as the systemd user unit vbot.service. The package brings its own
 # Python; the machine needs only curl and python3.
-#   curl -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash
+#   curl --proto '=https' -fsSL https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.sh | bash
 # Safer: download it, read it, then run it.
 set -euo pipefail
 
@@ -168,7 +168,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 status_line WORK "Looking up $RELEASE"
-curl -fsSL "$BASE/$IDENTITY" -o "$WORK/$IDENTITY" \
+curl --proto '=https' -fsSL "$BASE/$IDENTITY" -o "$WORK/$IDENTITY" \
     || fail "Could not read $IDENTITY of $RELEASE from $BASE: the release does not exist, publishes no $IDENTITY, or GitHub cannot be reached"
 # The release identity names the version and records the SHA256 digest of each
 # asset; both the version and the package's digest are required.
@@ -206,7 +206,7 @@ if [ "$CHANNEL" = "release" ] && [ -z "$VERSION" ]; then
 fi
 
 status_line WORK "Downloading $ASSET of vBot $RELEASE_VERSION"
-curl -fL --progress-bar "$ASSET_BASE/$ASSET" -o "$WORK/$ASSET" \
+curl --proto '=https' -fL --progress-bar "$ASSET_BASE/$ASSET" -o "$WORK/$ASSET" \
     || fail "Could not download $ASSET_BASE/$ASSET: the release publishes no package for $PLATFORM, or GitHub cannot be reached"
 ACTUAL="$(python3 -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' "$WORK/$ASSET" 2>/dev/null \
     || sha256sum "$WORK/$ASSET" | cut -d " " -f 1)"

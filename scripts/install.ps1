@@ -1,12 +1,12 @@
 # vBot installer for Windows.
 #
-# Downloads the signed vBot installer of the latest release, of a chosen release
+# Downloads the vBot installer of the latest release, of a chosen release
 # (-Version) or of the newest main build (-Main), verifies it against the digest
 # its release identity records and installs it per user. Installations update
 # from the same channel.
-#   irm https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1 | iex
+#   irm -MaximumRedirection 0 https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1 | iex
 # To pass options, download and run as a file, or:
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1))) -Main
+#   & ([scriptblock]::Create((irm -MaximumRedirection 0 https://raw.githubusercontent.com/Vironnimo/vbot/main/scripts/install.ps1))) -Main
 [CmdletBinding()]
 param(
     [string]$InstallDir = "",
@@ -151,6 +151,12 @@ function Get-ReleaseDownloadBase {
     return "$ReleaseDownloads/download/$Tag"
 }
 
+function Get-ReleaseResponse {
+    param($Client, [uri]$Uri)
+    $stream = [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead
+    return $Client.GetAsync($Uri, $stream).GetAwaiter().GetResult()
+}
+
 function Save-ReleaseDownload {
     param([string]$Uri, [string]$OutFile)
     $parsed = $null
@@ -161,14 +167,35 @@ function Save-ReleaseDownload {
     ) {
         throw "$Uri is not an official HTTPS GitHub download URL."
     }
-    $previousProgressPreference = $ProgressPreference
-    $ProgressPreference = "SilentlyContinue"
+    # Windows PowerShell runs on .NET Framework, which can follow an HTTPS
+    # redirect to HTTP. Check each hop before requesting the next URL.
+    Add-Type -AssemblyName System.Net.Http
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [System.Net.Http.HttpClient]::new($handler)
     try {
-        Invoke-WebRequest -UseBasicParsing -Uri $parsed.AbsoluteUri -OutFile $OutFile
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd("vBot-Installer/1.0")
+        for ($hop = 0; $hop -le 5; $hop++) {
+            $response = Get-ReleaseResponse -Client $client -Uri $parsed
+            try {
+                if ([int]$response.StatusCode -in 301, 302, 303, 307, 308) {
+                    $location = $response.Headers.Location
+                    if ($null -eq $location) { throw "Release redirect has no destination." }
+                    $parsed = [uri]::new($parsed, $location)
+                    if ($parsed.Scheme -cne "https") { throw "Release downloads require HTTPS." }
+                    continue
+                }
+                $null = $response.EnsureSuccessStatusCode()
+                $output = [IO.File]::Create($OutFile)
+                try { $null = $response.Content.CopyToAsync($output).GetAwaiter().GetResult() }
+                finally { $output.Dispose() }
+                return
+            }
+            finally { $response.Dispose() }
+        }
+        throw "Too many redirects for the release download."
     }
-    finally {
-        $ProgressPreference = $previousProgressPreference
-    }
+    finally { $client.Dispose() }
 }
 
 function Get-ReleaseIdentity {

@@ -28,15 +28,17 @@ pytestmark = pytest.mark.skipif(
 # Each fake records its call in $FAKE_LOG. curl serves URLs from $FAKE_WEB.
 _FAKES = {
     "curl": r"""
-out=""; url=""
+out=""; url=""; protocols=""
 while [ $# -gt 0 ]; do
     case "$1" in
+        --proto) protocols="$2"; shift 2 ;;
         -o) out="$2"; shift 2 ;;
         -H) shift 2 ;;
         -*) shift ;;
         *) url="$1"; shift ;;
     esac
 done
+[ "$protocols" = "=https" ] || exit 1
 echo "curl $url" >> "$FAKE_LOG"
 file="$FAKE_WEB/$(printf %s "$url" | sed 's#^https://##; s#[/:]#_#g')"
 [ -f "$file" ] || exit 22

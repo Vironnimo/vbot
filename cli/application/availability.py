@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from cli.application.packages import (
     newer_published_release,
     read_bound_manifest,
+    release_client,
     selected_published_release,
     version_label,
 )
@@ -38,7 +39,6 @@ from cli.application.state import (
 )
 from core.utils import changelog
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
-from core.utils.tls import ssl_context_for
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -423,14 +423,7 @@ def _check_channel(
     install: Installation, client: httpx.Client | None, *, version: str | None = None
 ) -> tuple[dict[str, Any] | None, list[changelog.Release] | None]:
     if client is None:
-        import httpx
-
-        with httpx.Client(
-            timeout=_TIMEOUT_SECONDS,
-            follow_redirects=True,
-            trust_env=False,
-            verify=ssl_context_for(install.download_base),
-        ) as owned:
+        with release_client(install.download_base, timeout=_TIMEOUT_SECONDS) as owned:
             return _check_channel(install, owned, version=version)
     base: str | None = None
     if version is None:
