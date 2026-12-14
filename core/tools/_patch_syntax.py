@@ -56,6 +56,10 @@ _MESSAGES = {
         "Patch line {line} has *** End of File before the changes it ends. "
         "Put it after the lines that change the end of the file or omit it."
     ),
+    "add_before_eof": (
+        "Patch line {line} starts the new file with the marker *** End of File. "
+        "To add it as text, write +{text}. Otherwise omit the marker."
+    ),
     "after_eof": (
         "Patch line {line} follows {marker}: {text}\n"
         "Put the marker after the last line of the file."
@@ -568,6 +572,10 @@ def _parse_v4a(lines: list[str], default_path: str | None) -> list[_Operation]:
             continue
         if _END_OF_FILE.fullmatch(line):
             if hunk is None:
+                if current is not None and current.action == "add":
+                    raise _PatchError(
+                        "invalid_patch", template="add_before_eof", line=number, text=line
+                    )
                 raise _PatchError("invalid_patch", template="before_eof", line=number)
             hunk.eof = True
             hunk.closing_eof = index - 1 == closing

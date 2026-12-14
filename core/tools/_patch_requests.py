@@ -242,6 +242,12 @@ def _edit_operations(path: str, edits: list[JsonObject], *, windows: bool) -> li
     operations: list[_Operation] = []
     for number, edit in enumerate(edits, 1):
         target = edit.get("path", path)
+        # Target inspection can run before the Tool contract validates nested fields.
+        if not isinstance(target, str) or not target:
+            raise _PatchError(
+                "invalid_arguments",
+                message=f"edits item {number} needs a file name. Send path as a nonempty string.",
+            )
         if path and not _same_path(target, path, windows=windows):
             raise _PatchError(
                 "invalid_arguments",
