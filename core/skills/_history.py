@@ -323,6 +323,27 @@ class SkillHistory:
         with self._lock():
             return self._load().by_id.get(revision_id)
 
+    def last_package(self, skill: str) -> str | None:
+        """Resolve a missing package, including histories recorded by folder alone."""
+        with self._lock():
+            log = self._load()
+            checked: set[str] = set()
+            for revision in reversed(log.revisions):
+                folder = revision.package_name
+                if revision.skill == skill or folder == skill:
+                    return folder
+                if folder in checked:
+                    continue
+                for file in revision.files:
+                    if file.path == SKILL_DOCUMENT and file.after is not None:
+                        checked.add(folder)
+                        if revision.package is None and file.stored:
+                            text = self._stored_text(log, revision.id, SKILL_DOCUMENT)
+                            if _document_name(text) == skill:
+                                return folder
+                        break
+            return None
+
     def record(self, skill: str) -> SkillRecord | None:
         """Return the record of *skill* while the history knows it as live."""
         with self._lock():
@@ -397,9 +418,12 @@ class SkillHistory:
             if package is None:
                 if lineage is not None and lineage.live:
                     removed, _ = diff_states(lineage.files, {})
+                    digest = lineage.files.get(SKILL_DOCUMENT)
+                    text = self.text(package_name, SKILL_DOCUMENT, digest) if digest else None
                     self._append(
                         log,
-                        skill=skill,
+                        skill=_document_name(text) or skill,
+                        package=package_name,
                         kind="external",
                         actor=EXTERNAL_ACTOR,
                         files=removed,
@@ -722,11 +746,20 @@ def document_fields(skill_file: Path) -> dict[str, Any]:
         data = skill_file.read_bytes()
         if len(data) > MAX_STORED_TEXT_BYTES:
             return {}
-        front_matter, _, _ = split_skill_document(data.decode("utf-8"))
-        fields, _ = parse_skill_front_matter(front_matter)
+        return _document_fields(data.decode("utf-8"))
     except OSError, UnicodeDecodeError:
         return {}
+
+
+def _document_fields(text: str) -> dict[str, Any]:
+    front_matter, _, _ = split_skill_document(text)
+    fields, _ = parse_skill_front_matter(front_matter)
     return fields if isinstance(fields, dict) else {}
+
+
+def _document_name(text: str | None) -> str | None:
+    name = _document_fields(text).get("name") if text else None
+    return name.strip() if isinstance(name, str) and name.strip() else None
 
 
 def declared_origin(package: Path) -> str:

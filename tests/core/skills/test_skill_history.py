@@ -146,6 +146,25 @@ def test_a_skill_found_without_history_gets_a_baseline(
     assert service.records(root)["found"].origin == origin
 
 
+@pytest.mark.parametrize("observe_home_first", [False, True])
+def test_history_finds_a_removed_skill_by_its_last_declaration(
+    service: SkillAuthoringService, root: Path, observe_home_first: bool
+) -> None:
+    package = root / "folder"
+    package.mkdir(parents=True)
+    (package / "SKILL.md").write_text(skill_document("declared"), encoding="utf-8")
+    assert "folder" in service.records(root)
+    package.rename(root.parent / "removed")
+    if observe_home_first:
+        service.history(root)
+    removed, baseline = service.history(root, "declared")
+    assert (removed.kind, removed.skill, removed.live) == ("external", "declared", False)
+    assert removed.package_name == baseline.package_name == "folder"
+    assert service.history(root, "folder") == [removed, baseline]
+    assert service.history(root, "declared", before=removed.id) == [baseline]
+    assert service.records(root) == {}
+
+
 def test_changes_outside_vbot_are_recorded_before_the_next_write(
     service: SkillAuthoringService, root: Path
 ) -> None:

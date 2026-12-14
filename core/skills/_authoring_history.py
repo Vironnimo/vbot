@@ -192,8 +192,7 @@ class SkillRevisions:
                     if package is not None:
                         folder = package.name
                     else:
-                        known = history.revisions(skill_name)
-                        folder = known[-1].package_name if known else skill_name
+                        folder = history.last_package(skill_name) or skill_name
                 if revert_pending(root):
                     revisions = _settled_revisions(history, package=folder)
                     return page(revisions)
