@@ -54,6 +54,16 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
     [
         case("Get-ChildItem", id="listing reads the cwd", paths=("read w/p",)),
         case(
+            "@'\n1\n'@ | python -",
+            id="Python reads a program from a PowerShell here-string",
+            unresolved=("inline_code",),
+        ),
+        case(
+            "'1' | node --input-type=module",
+            id="Node reads a module from the PowerShell pipeline",
+            unresolved=("inline_code",),
+        ),
+        case(
             "$env:GIT_DIR = '../../outside/.git'; git reset --hard; "
             "git config --global user.name x",
             id="git powershell environment redirects and global config writes are checked",

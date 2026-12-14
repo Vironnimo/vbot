@@ -444,6 +444,22 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             hosts=("server",),
         ),
         case(
+            "ssh -o IdentityFile=~/key -o'ControlPath=\"~/socket\"' server; "
+            "scp -i'~/second' file server:out; rsync -e 'ssh -i ~/third' src server:dst; "
+            "cat '~/literal'",
+            id="ssh expands home paths even when the shell does not",
+            paths=(
+                "read h/key",
+                "write h/socket",
+                "read h/second",
+                "read w/p/file",
+                "read h/third",
+                "read w/p/src/**",
+                "read w/p/~/literal",
+            ),
+            hosts=("server",),
+        ),
+        case(
             "ssh -S none -o ProxyCommand=none server; ssh -J none direct; "
             "ssh -o ProxyJump=NONE other; scp a b remote:t",
             id="disabled SSH options and remote destination",

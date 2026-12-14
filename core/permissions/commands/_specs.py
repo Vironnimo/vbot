@@ -301,10 +301,9 @@ PROGRAMS: Mapping[str, ProgramSpec] = {
         operands="read",
         last="write",
         subtree_flags=frozenset({"-r"}),
-        subtree_values=frozenset(),
         values={
-            "-i": "read",
-            "-F": "read",
+            "-i": None,  # OpenSSH path options are checked by transfer_options.
+            "-F": None,
             "-P": None,
             "-o": None,
             "-J": None,

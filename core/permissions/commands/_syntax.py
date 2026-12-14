@@ -181,6 +181,16 @@ class RawCommand:
     output_from: int | None = None
     has_redirections: bool = False
     projected: CallTarget | None = None
+    inline_input: bool = False
+
+    @property
+    def reads_input(self) -> bool:
+        """A pipeline, file redirection, here-document or here-string supplies input."""
+        return (
+            self.inline_input
+            or (self.pipeline is not None and self.pipeline.index > 0)
+            or any(redirect.kind == "read" for redirect in self.redirects)
+        )
 
 
 @dataclass(frozen=True, slots=True)

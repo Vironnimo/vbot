@@ -214,7 +214,8 @@ def nested_program(
         analysis.unresolve("command", raw.source, "it nests shells too deeply to analyze")
         return
     child = replace(context, depth=context.depth + 1, states=context.states.copy())
-    analysis.words_command(child, replace(raw, pipeline=None, redirects=[]), words, fed=False)
+    command = replace(raw, pipeline=None, redirects=[], inline_input=False)
+    analysis.words_command(child, command, words, fed=False)
 
 
 def nested(
@@ -236,12 +237,6 @@ def nested(
         )
         return
     analysis.run(text, shell, cwds, depth=context.depth + 1, delayed_expansion=delayed_expansion)
-
-
-def _reads_input(raw: RawCommand) -> bool:
-    return (raw.pipeline is not None and raw.pipeline.index > 0) or any(
-        redirect.kind == "read" for redirect in raw.redirects
-    )
 
 
 def _nested_posix(
@@ -280,7 +275,7 @@ def _nested_posix(
     if index < len(values) and values[index].text not in (None, "-", "--"):
         analysis.access(context, raw, "read", arguments[index], glob=False, tier="a")
         return
-    if _reads_input(raw):
+    if raw.reads_input:
         analysis.unresolve("command", raw.source, f"{name} runs commands it reads from its input")
 
 
@@ -305,7 +300,7 @@ def _nested_cmd(analysis: Analysis, context: Context, raw: RawCommand, values: l
             line = " ".join([*rest, *(item.text or "" for item in tail)])
             nested(analysis, context, raw, "cmd", line, delayed_expansion=delayed)
             return
-    if _reads_input(raw):
+    if raw.reads_input:
         analysis.unresolve("command", raw.source, "cmd runs commands it reads from its input")
 
 
