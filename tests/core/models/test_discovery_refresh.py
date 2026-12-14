@@ -310,7 +310,10 @@ async def test_normalized_models_round_trip_through_the_written_catalog(
         pytest.param("openai_compatible", httpx.Response(200, json={"items": []}), 1, id="no-list"),
         pytest.param("openai_compatible", httpx.Response(404), 1, id="fatal-status"),
         pytest.param(
-            "openai_compatible", httpx.Response(500), MAX_RETRIES + 1, id="retries-exhausted"
+            "openai_compatible",
+            httpx.Response(500, text="echoed-credential"),
+            MAX_RETRIES + 1,
+            id="retries-exhausted",
         ),
         pytest.param("unknown_adapter", httpx.Response(200), 0, id="unknown-adapter"),
         pytest.param(
@@ -335,11 +338,15 @@ async def test_failed_refresh_raises_and_writes_no_projection(
 
     with (
         caplog.at_level(logging.WARNING, logger="vbot.models.discovery"),
-        pytest.raises(ModelDiscoveryError, match="provider 'simple'"),
+        pytest.raises(ModelDiscoveryError, match="provider 'simple'") as caught,
     ):
         await refresh_models(simple_compatible_config(adapter=adapter), API_KEY, resources_dir)
 
     # The error names the Provider; callers log what they catch, discovery does not.
+    if response.is_error:
+        assert str(response.status_code) in str(caught.value)
+        assert "echoed-credential" not in str(caught.value)
+        assert "echoed-credential" not in caplog.text
     assert [record for record in caplog.records if record.name == "vbot.models.discovery"] == []
     assert route.call_count == expected_calls
     assert not (resources_dir / "models" / "simple.json").exists()

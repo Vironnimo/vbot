@@ -30,6 +30,7 @@ from core.providers.auth_flow import (
     DeviceFlowSession,
     DeviceFlowTerminalError,
 )
+from core.providers.errors import ProviderAuthError
 from core.providers.providers import OAuthConfig
 from core.providers.token_store import TokenStore
 from core.secrets import SecretStore
@@ -255,6 +256,30 @@ async def test_device_flow_rejects_non_web_verification_uris_before_polling(
 
     assert not token_request.called
     assert not engine.is_flow_active(account)
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_device_authorization_error_keeps_only_status_and_oauth_code(
+    engine: DeviceFlowEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    respx.post(GITHUB_DEVICE_AUTH_URL).mock(
+        side_effect=[
+            httpx.Response(503, text="echoed-user-code"),
+            httpx.Response(
+                401, json={"error": "invalid_client", "error_description": "echoed-user-code"}
+            ),
+        ]
+    )
+    with caplog.at_level(logging.DEBUG, logger="vbot"), pytest.raises(ProviderAuthError) as raised:
+        await engine.connect(
+            Account("github-copilot", "oauth"), github_oauth_config(), Completion()
+        )
+
+    assert raised.value.status_code == 401
+    assert "invalid_client" in str(raised.value)
+    assert "echoed-user-code" not in str(raised.value)
+    assert "echoed-user-code" not in caplog.text
 
 
 @respx.mock
