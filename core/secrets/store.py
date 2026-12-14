@@ -923,7 +923,7 @@ class SecretStore:
         if self._conditions.ended("state"):
             _LOGGER.info("Secret Store available again (store=%s)", self.path)
         damaged = tuple(
-            f"{section}/{name}" for section in SECTIONS for name in view.damaged.get(section, ())
+            (section, name) for section in SECTIONS for name in view.damaged.get(section, ())
         )
         if damaged:
             if self._conditions.started("damaged", damaged):
@@ -931,10 +931,19 @@ class SecretStore:
                     "Secret Store entries do not decrypt and are treated as missing until "
                     "replaced (store=%s entries=%s)",
                     self.path,
-                    ",".join(damaged),
+                    ",".join(_entry_for_log(section, name) for section, name in damaged),
                 )
         elif self._conditions.ended("damaged"):
             _LOGGER.info("Secret Store entries decrypt again (store=%s)", self.path)
+
+
+def _entry_for_log(section: Section, name: str) -> str:
+    """Keep the exact damaged entry in status, omit Provider Account ids from logs."""
+    if section in (CREDENTIALS, OAUTH_TOKENS):
+        base, separator, _ = name.partition("__" if section == CREDENTIALS else "--")
+        if separator:
+            name = f"{base}{separator}[redacted]"
+    return f"{section}/{name}"
 
 
 def validate_secret_store_file(path: str | Path) -> JsonValidationReport:

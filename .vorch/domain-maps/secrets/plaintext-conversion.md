@@ -30,7 +30,7 @@ A live file without importable values is not an import source and is never delet
 - `normal` (the first start after activation commits the update): retires a recorded import; a failure only warns and retries at the next start.
 - Every mode then warns once about plaintext credential files outside a pending import: they are ignored, never imported automatically, and reported by `doctor` (warning) and the data-store status with a concrete remedy (import with `convert`; fix or remove the named lines first; delete the file when the store keeps other values; delete the link).
 
-Installs that do not update through the application updater (a checkout, a dev data directory) convert with `vbot data-store secrets convert --yes`.
+Installs that do not update through the application updater (a checkout, a dev data directory) convert with `vbot data-store secrets convert --yes`. Logs give counts for OAuth files and skipped or conflicting entries because names may encode Provider Account ids. Operator reports retain the exact paths and entry diagnostics.
 
 ## Doctor and status reports
 
