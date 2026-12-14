@@ -404,13 +404,18 @@ def _forwarded_client(values: list[str], proxies: tuple[IpNetwork, ...]) -> IpAd
 
 
 def _forwarded_address(entry: str) -> IpAddress | None:
-    address = parse_ip(entry)
-    if address is not None:
-        return address
-    # Some proxies append the client port: "203.0.113.7:51234" or "[2001:db8::7]:51234".
-    if entry.startswith("[") and "]:" in entry:
-        return parse_ip(entry[1 : entry.index("]")])
-    host, separator, port = entry.rpartition(":")
-    if separator and port.isdigit() and "." in host:
-        return parse_ip(host)
-    return None
+    # A port requires brackets around IPv6. Validate the whole entry before
+    # discarding the port or unwrapping brackets for address normalization.
+    if "[" in entry or "]" in entry:
+        endpoint = re.fullmatch(r"\[([^\[\]\s]+)\](?::([0-9]{1,5}))?", entry)
+    else:
+        address = parse_ip(entry)
+        if address is not None:
+            return address
+        endpoint = re.fullmatch(r"([0-9.]+):([0-9]{1,5})", entry)
+    if endpoint is None:
+        return None
+    host, port = endpoint.groups()
+    if port is not None and int(port) > 65535:
+        return None
+    return parse_ip(host)

@@ -193,6 +193,15 @@ def _paired_token(client: TestClient, kind: str = "cli") -> tuple[str, str]:
         (_authenticated(), {**_INTERNET, "X-Forwarded-Proto": "http"}, "/health", 403),
         (_authenticated(), {**_INTERNET, "X-Forwarded-Proto": "https, http"}, "/health", 403),
         (_authenticated(), {**_INTERNET, "X-Forwarded-For": "not-an-address"}, "/health", 403),
+        (_authenticated(), {**_INTERNET, "X-Forwarded-For": "203.0.113.7:65536"}, "/health", 403),
+        (_authenticated(), {**_INTERNET, "X-Forwarded-For": "[2001:db8::7]:bad"}, "/health", 403),
+        (_authenticated(), {**_INTERNET, "X-Forwarded-For": "[2001:db8::7"}, "/health", 403),
+        (
+            _authenticated(),
+            {**_INTERNET, "X-Forwarded-For": "203.0.113.7:51234, [2001:db8::7]:54321"},
+            "/health",
+            200,
+        ),
         (
             _authenticated(),
             {"x-test-peer": _PROXY, "X-Forwarded-Proto": "https"},
