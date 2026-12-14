@@ -209,8 +209,10 @@ Reply-surface reminders are rendered by `ReplySurface.reminder_text` in `core/ch
 | Text | Reason |
 |---|---|
 | `Reply surface: WebUI/Desktop.` | Identifies the destination when a Session switches from a Channel, so earlier Channel delivery guidance does not keep defining the reply. |
-| `To link the current file, use file:<filesystem-path> in your reply.` | Selects the current original in the Run's filesystem, including SSH. |
-| `To give the user a downloadable copy, use attach:<filesystem-path>.` | Distinguishes a saved deliverable that survives later edits or deletion. |
+| `For a download, write attach:<filesystem-path> in your reply.` | Makes saved delivery the default for download requests. |
+| `vBot automatically saves a copy when you reply, so later edits or deletion won't change the download.` | GLM described a working attachment as a live link when the reminder said only "downloadable copy" (2026-12-14 WebUI eval). |
+| `No manual copy or Tool call is needed.` | DeepSeek V4.1 Flash and GLM 5.3 Flash both tried to create a second file. With automatic saving explained, both used only reads and described the saved version correctly (one WebUI download request per Model and variant, 2026-12-14). |
+| `Use file:<filesystem-path> for a live link to the original.` | Selects the current original in the Run's filesystem, including SSH. |
 | `Quote paths with spaces, e.g. attach:"Sales report.pdf".` | Keeps spaced names in one reference. |
 | `For a line, use file:src/main.py#L42.` | Shows how to address a precise code location. |
 | `For a custom label, use [Report](attach:report.pdf).` | Lets the Agent write a readable link in prose. |
