@@ -17,8 +17,9 @@ from core.access.server_record import (
 )
 
 
+@pytest.mark.parametrize("failure", ["invalid-mode", "broken-link"])
 def test_the_record_round_trips_and_refuses_what_the_server_must_not_serve(
-    tmp_path: Path,
+    tmp_path: Path, failure: str
 ) -> None:
     assert read_server_access(tmp_path) is None
     recorded = RecordedServerAccess(access_config("lan", allow_hosts=["vbot.home.arpa"]), "0.0.0.0")
@@ -28,10 +29,19 @@ def test_the_record_round_trips_and_refuses_what_the_server_must_not_serve(
     path = server_access_path(tmp_path)
     assert read_server_access(tmp_path) == recorded
     assert validate_server_access_file(path).ok
-    # A record that names a mode its bind address contradicts never loads.
-    document = json.loads(path.read_text(encoding="utf-8"))
-    document["mode"] = "local"
-    path.write_text(json.dumps(document), encoding="utf-8")
+    if failure == "broken-link":
+        target = path.rename(tmp_path / "configuration.json")
+        try:
+            path.symlink_to(target)
+        except OSError as exc:
+            pytest.skip(f"Cannot create symbolic links: {exc}")
+        assert read_server_access(tmp_path) == recorded
+        target.unlink()
+    else:
+        # A record that names a mode its bind address contradicts never loads.
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["mode"] = "local"
+        path.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(AccessConfigError, match="records cannot be read"):
         read_server_access(tmp_path)
     assert not validate_server_access_file(path).ok

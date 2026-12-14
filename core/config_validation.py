@@ -379,10 +379,10 @@ def _load_and_validate_json_file(
     missing_ok: bool,
     owner_only: bool = False,
 ) -> _ValidatedDocument:
-    # A file that cannot even be checked exists as far as callers are concerned:
-    # reporting it missing would let a writer replace it unread.
+    # Check the entry itself. A dangling link is an unreadable document,
+    # not permission to load defaults or overwrite it as a new file.
     try:
-        present = exists_strict(file_path, follow_symlinks=not owner_only)
+        present = exists_strict(file_path, follow_symlinks=False)
     except OSError as exc:
         return _unreadable_document(file_path, exc)
     if not present:
