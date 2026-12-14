@@ -20,7 +20,14 @@ from core.permissions.commands.commands import (
 )
 from tests.core.permissions.commands.support import CWD, HOME, ROOT, Expected, case, check
 
-_ENV = {"HOME": str(HOME), "V": str(ROOT / "v")}
+_ENV = {
+    "HOME": str(HOME),
+    "V": str(ROOT / "v"),
+    "EMPTY_OPT": "",
+    "MULTI_OPT": "--bare --no-pager",
+    "ONE_OPT": "--no-pager",
+    "IPV6": "::1",
+}
 _POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX absolute paths")
 _WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows paths")
 
@@ -444,6 +451,12 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
         ),
         case("ssh none", id="none can be the SSH destination", hosts=("none",)),
         case(
+            'ssh -- "$IPV6"; ssh user@2001:db8::1',
+            id="bare IPv6 SSH destinations",
+            hosts=("::1", "2001:db8::1"),
+        ),
+        case('ssh -- "invalid host"', id="unrecognized SSH target", unresolved=("url",)),
+        case(
             'ssh -- "$HOST"',
             id="computed destination after SSH option terminator",
             unresolved=("url",),
@@ -683,6 +696,8 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             case(line, id=f"unknown subcommand in {line}", unresolved=("command",))
             for line in (
                 "git $OPTS init out",
+                "git $MULTI_OPT clone src out",
+                "docker $EMPTY_OPT run -v ./out:/app image",
                 "git --no-pager $OPTS clone src out",
                 "docker $OPT run --mount type=bind,src=./out,target=/app image",
                 "docker container $ACTION -v ./out:/app image",
@@ -692,6 +707,11 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             "docker run $OPT -v ./out:/app image",
             id="dynamic Docker options before a bind",
             unresolved=("path_write",),
+        ),
+        case(
+            "git $ONE_OPT init out",
+            id="resolved single Git flag keeps the target",
+            paths=("write w/p/out",),
         ),
         case("rm (", id="parse error is unresolved", unresolved=("command",)),
         case(

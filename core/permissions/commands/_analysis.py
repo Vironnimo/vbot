@@ -1134,6 +1134,14 @@ class Analysis:
             resolved = self.variable(context, part.value, location)
             if resolved is None:
                 return Value(None, word.source)
+            # Bash drops empty unquoted expansions and splits on field separators.
+            # A known environment value need not be a single argument.
+            if (
+                context.shell == "bash"
+                and word.glob
+                and ((not resolved and len(word.parts) == 1) or re.search(r"[ \t\n]", resolved))
+            ):
+                return Value(None, word.source)
             pieces.append(resolved)
         return Value("".join(pieces), word.source)
 
