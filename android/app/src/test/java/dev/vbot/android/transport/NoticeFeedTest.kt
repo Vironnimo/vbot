@@ -53,5 +53,19 @@ class NoticeFeedTest {
         event(6, "resource_changed", JSONObject("""{"kind":"sessions","scope":{"read_run_id":"four"}}"""))
         idle.getJSONObject("finished_work").put("started_at", "2")
         assertTrue(event(7, "session_activity_changed", idle).isEmpty())
+
+        work.put("work_started_at", "3")
+        row.put("terminal_sequence", 10)
+        assertTrue(event(8, "run_completed", row.put("run_id", "five")).isEmpty())
+        val stop = row.put("run_id", "six").put("terminal_sequence", 20)
+            .put("completion_read", true).put("notification_allowed", false)
+        assertTrue(event(9, "run_cancelled", stop).isEmpty())
+        assertTrue(feed.receive(hello(9)).isEmpty())
+        val cancelled = row.put("run_id", "seven").put("terminal_sequence", 30)
+            .put("completion_read", false).put("notification_allowed", true)
+        assertEquals(listOf(Notice("cancelled", "amy@p", "s")), event(10, "run_cancelled", cancelled))
+        assertTrue(event(11, "run_cancelled", cancelled).isEmpty())
+        assertTrue(event(12, "run_completed", row.put("run_id", "eight").put("terminal_sequence", 25)).isEmpty())
+        assertTrue(feed.receive(hello(12)).isEmpty())
     }
 }

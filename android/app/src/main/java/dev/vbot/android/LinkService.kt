@@ -90,6 +90,7 @@ internal object Alerts {
         val text = when (notice.kind) {
             "approval" -> "An Agent needs your approval."
             "failure" -> "A Run failed."
+            "cancelled" -> "A Run was cancelled."
             else -> "A reply is ready."
         }
         val manager = context.getSystemService(NotificationManager::class.java)
