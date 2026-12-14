@@ -20,12 +20,13 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mappin
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Protocol, override
 
 from core.utils.ids import new_id
 from core.utils.native_capabilities import MAX_FRAME_BYTES, encode_native_frame
 from core.utils.workers import settle_before_cancelling
-from desktop._http import shared_ssl_context
+from desktop._http import retry_after_seconds, shared_ssl_context
 from desktop.credentials import DeviceTokenStore, StoredComputerIdentity
 from desktop.extensions import (
     BeforeReload,
@@ -189,6 +190,9 @@ class ComputerSharing:
         self._update_lock = threading.Lock()
         self._origin = ""
         self._server_url = ""
+        self._selection = 0
+        self._refused_selection: int | None = None
+        self._retry_at: dict[str, float] = {}
         self._closed = False
         self._quiescing = False
         self._switching_server = False
@@ -226,8 +230,10 @@ class ComputerSharing:
                     not self._connected
                     or self._authorization.header(self._server_url) != self._serving_header
                 ):
+                    self._selection += 1
                     self._wake()
                 return
+            self._selection += 1
             self._origin = origin
             self._server_url = address.url if address else ""
             self._connected = False
@@ -721,6 +727,18 @@ class ComputerSharing:
                         self._scope = _Scope(origin, identity)
                     scope = self._scope
                     await self._configure(scope)
+                    # A settings change must still retire revoked handlers while
+                    # the server refuses access. It cannot authorize a reconnect.
+                    if self._refused_selection == self._selection:
+                        await self._changed.wait()
+                        continue
+                    if origin in self._retry_at:
+                        delay = self._retry_at[origin] - monotonic()
+                        if delay > 0:
+                            with contextlib.suppress(TimeoutError):
+                                await asyncio.wait_for(self._changed.wait(), timeout=delay)
+                            continue
+                        del self._retry_at[origin]
                     await self._run_connection(
                         scope, server_url, _computer_name(settings.get("name"))
                     )
@@ -932,6 +950,10 @@ class ComputerSharing:
             await asyncio.gather(*pending, return_exceptions=True)
 
     async def _serve(self, scope: _Scope, server_url: str, name: str) -> None:
+        with self._lock:
+            if self._origin != scope.origin or self._closed:
+                return
+            selection = self._selection
         header = self._authorization.header(server_url)
         self._serving_header = header
         try:
@@ -1037,8 +1059,16 @@ class ComputerSharing:
                             lambda completed: scope.capability_calls.pop(completed, None)
                         )
         except Exception as error:
-            if _unauthorized(error):
-                self._authorization.rejected(server_url, header)
+            refusal = _access_refusal(error)
+            if refusal == "auth_required" and self._authorization.rejected(server_url, header):
+                # The refused credential was already replaced.
+                self._wake()
+            elif refusal in {"auth_required", "access_denied"}:
+                self._refused_selection = selection
+            elif refusal == "devices_unavailable":
+                headers = getattr(getattr(error, "response", None), "headers", {})
+                delay = max(30.0, retry_after_seconds(headers) or 0.0)
+                self._retry_at[scope.origin] = monotonic() + delay
             raise
         finally:
             self._socket = None
@@ -1313,15 +1343,22 @@ def _computer_name(value: Any) -> str:
     return value if isinstance(value, str) and value else platform.node() or "This computer"
 
 
-def _unauthorized(error: Exception) -> bool:
+def _access_refusal(error: Exception) -> str | None:
     response = getattr(error, "response", None)
     received = getattr(error, "rcvd", None)
-    return getattr(response, "status_code", None) == 401 or getattr(received, "code", None) == 4401
+    status = getattr(response, "status_code", None) or getattr(received, "code", None)
+    if status in (401, 4401):
+        return "auth_required"
+    if status in (403, 4403):
+        return "access_denied"
+    if status in (503, 4503):
+        return "devices_unavailable"
+    return None
 
 
 def _connection_error(error: Exception) -> str:
-    if _unauthorized(error):
-        return "auth_required"
+    if refusal := _access_refusal(error):
+        return refusal
     code = getattr(error, "error_code", None)
     return (
         code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else "computer_disconnected"

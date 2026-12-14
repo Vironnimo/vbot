@@ -13,7 +13,8 @@ from typing import Any, cast, override
 
 import pytest
 from websockets.asyncio.server import ServerConnection, serve
-from websockets.exceptions import InvalidStatus
+from websockets.exceptions import ConnectionClosedError, InvalidStatus
+from websockets.frames import Close
 from websockets.http11 import Request, Response
 
 from core.utils.native_capabilities import decode_binary_result
@@ -614,6 +615,52 @@ async def test_a_window_reconnect_to_the_same_server_keeps_a_healthy_link(
         assert not first.closed
         assert (await first.call("after", "status"))["ok"] is True
         assert connections.opened.qsize() == 1
+    finally:
+        sharing.close()
+        await asyncio.wait_for(running, timeout=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("close", "code"),
+    [(4401, "auth_required"), (4403, "access_denied"), (4503, "devices_unavailable")],
+)
+async def test_native_reconnect_obeys_access_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, close: int, code: str
+) -> None:
+    now = 100.0
+    monkeypatch.setattr(execution, "monotonic", lambda: now)
+    sharing, connections, _handlers = make_sharing(tmp_path)
+    authorization = Authorization()
+    sharing._authorization = authorization
+    refused = asyncio.Event()
+    sharing._publish = lambda status: refused.set() if status["error_code"] else None
+    url = "https://one.example/"
+    sharing.set_server_url(url)
+    sharing.update({"terminal": True}, expected_server=url)
+    first, second = await connections.add(), await connections.add()
+    running = asyncio.create_task(sharing.run())
+    try:
+        await asyncio.wait_for(first.outgoing.get(), timeout=2)
+        assert (await first.call("initial", "status"))["ok"]
+        await first.incoming.put(ConnectionClosedError(Close(close, "Refused"), None))
+        await asyncio.wait_for(refused.wait(), timeout=2)
+        assert sharing.status()["error_code"] == code
+        assert authorization.refused == ([url] if close == 4401 else [])
+
+        # A settings refresh wakes the ordinary network backoff.
+        now += 29
+        sharing.update({"name": "Renamed"}, expected_server=url)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert second.outgoing.empty()
+        if close == 4503:
+            now += 1
+            sharing.update({"name": "Renamed"}, expected_server=url)
+        else:
+            sharing.set_server_url(url)
+        assert (await asyncio.wait_for(second.outgoing.get(), timeout=2))["name"] == "Renamed"
+        assert (await second.call("resumed", "status"))["ok"]
     finally:
         sharing.close()
         await asyncio.wait_for(running, timeout=2)
