@@ -34,7 +34,7 @@ For finding past conversations by content, use `session_search` first. Read `ref
 | Import Sessions or Memory from another coding agent into vBot | `references/external-import.md` |
 | Provider keys, logins and limits, favorite Models, voices, local and remote Task Models, and image, video or music generation settings such as quality, image count or video length | `references/providers.md` |
 | Settings, System Prompt blocks, Extension settings and enabling or disabling an Extension | `references/configuration.md` |
-| Wakeword routing, Desktop access, Agent and Session defaults or overrides per wake phrase | `references/extensions/wakeword/docs/usage.md` |
+| Wakeword routing, Desktop selection, Agent and Session defaults or overrides per wake phrase | `references/extensions/wakeword/docs/usage.md` |
 | Write or change an Extension's Tools, hooks, Commands or settings | `references/extensions.md`; for its own Sessions, then `references/extension-pages.md` |
 | Add or replace UI controls, build an Extension page, use product services, add a Provider or Channel platform, or add a local Desktop capability | `references/extension-platform.md`; for page lifecycle or owned Sessions, then `references/extension-pages.md` |
 | Use or configure an installed Extension, its CLI operations and setup | `references/extension-index.md`, then the guide for the requested task |

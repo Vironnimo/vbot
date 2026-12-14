@@ -1,4 +1,4 @@
-"""The narrow routing grant on a Desktop's native connection."""
+"""Wakeword command destinations on a Desktop's native connection."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 class WakewordRouting:
-    """Borrow the window's controller, bound to the granting connection's origin."""
+    """Borrow the window's controller, bound to the current connection's origin."""
 
     read_only_operations = frozenset({"show"})
 

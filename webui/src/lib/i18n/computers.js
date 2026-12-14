@@ -49,7 +49,7 @@ export default {
   'computers.remoteWorkdir': 'Working directory on the selected computer',
   'computers.settingsTitle': 'Computers',
   'computers.settingsEmpty':
-    'No computers are registered. Start sharing from the vBot Desktop or Android app to see a computer here.',
+    'No computers are registered. Connect vBot Desktop or start sharing from the Android app to see a computer here.',
   'computers.phone.description': 'Android · {capabilities}',
   'computers.phone.files': 'Files',
   'computers.phone.calendar': 'Calendar',
@@ -76,7 +76,7 @@ export default {
   'computers.remove.aria': 'Remove {name}',
   'computers.remove.title': 'Remove {name}?',
   'computers.remove.body':
-    'Its remaining terminals end, and conversations cannot reach it until its Desktop app shares with this server again.',
+    'Its remaining terminals end. When the Desktop app reconnects, select the computer again in any conversations that need it.',
   'computers.remove.confirm': 'Remove computer',
   'computers.remove.done': '{name} was removed',
   'computers.remove.failed': 'The computer could not be removed.',

@@ -10,8 +10,5 @@ def register(api: DesktopExtensionAPI) -> None:
         "routing",
         "Wakeword routing",
         WakewordRouting,
-        description=(
-            "Let this server read wake phrases and change which Agent and Session receive "
-            "spoken commands on this server. This does not grant microphone or audio access."
-        ),
+        description="Read wake phrases and set their command destinations on the connected server.",
     )

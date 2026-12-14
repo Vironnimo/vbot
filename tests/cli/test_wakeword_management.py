@@ -9,6 +9,39 @@ from tests.cli.cli_test_support import FakeRpc, RunCli
 METHOD = "voice.wakeword_routing"
 
 
+def test_list_reports_desktops_without_session_grant_instructions(
+    run_cli: RunCli, rpc: FakeRpc
+) -> None:
+    rpc.reply(METHOD, {"computers": []})
+    rpc.reply(
+        METHOD,
+        {
+            "computers": [
+                {
+                    "id": "pc_home",
+                    "name": "Office",
+                    "online": True,
+                    "shared": True,
+                    "allowed": True,
+                },
+                {
+                    "id": "pc_away",
+                    "name": "Laptop",
+                    "online": False,
+                    "shared": False,
+                    "allowed": True,
+                },
+            ]
+        },
+    )
+    code, out, _ = run_cli("wakeword", "list")
+    assert code == 0 and "0" in out and "Settings >" not in out
+    code, out, _ = run_cli("wakeword", "list")
+    assert code == 0
+    assert all(value in out for value in ("pc_home", "pc_away", "online", "offline"))
+    assert "Settings >" not in out and "allowed" not in out
+
+
 def test_set_this_uses_the_run_and_prints_the_effective_destinations(
     run_cli: RunCli, rpc: FakeRpc, monkeypatch: pytest.MonkeyPatch
 ) -> None:

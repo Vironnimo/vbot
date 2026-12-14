@@ -28,10 +28,16 @@ const computers = [
     capabilities: ['extension:android:files'],
   },
   {
+    id: 'pc_voice',
+    name: 'Voice only',
+    online: true,
+    capabilities: ['extension:wakeword:routing'],
+  },
+  {
     id: 'pc_laptop',
     name: 'Work laptop',
     online: true,
-    capabilities: ['terminal', 'computer_use'],
+    capabilities: ['terminal', 'computer_use', 'extension:wakeword:routing'],
   },
   {
     id: 'pc_office',
@@ -178,9 +184,10 @@ describe('ChatView computer selection', () => {
     await waitForCondition(() => moreButton());
     openComputers();
     await chooseComputer('Work laptop');
-    expect(document.querySelector('[role="dialog"]').textContent).not.toContain(
-      'Pixel',
-    );
+    const dialog = document.querySelector('[role="dialog"]').textContent;
+    expect(dialog).not.toContain('Pixel');
+    expect(dialog).not.toContain('Voice only');
+    expect(dialog).not.toContain('extension:wakeword:routing');
     const serverGrant = document.querySelector(
       '[role="checkbox"][aria-label="Server"]',
     );

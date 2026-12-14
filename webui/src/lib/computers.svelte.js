@@ -3,6 +3,7 @@ import { listComputers } from './api.js';
 import { t } from './i18n.js';
 
 const COMPUTERS_CONTEXT = Symbol('computers');
+const WAKEWORD_ROUTING = 'extension:wakeword:routing';
 
 // Mirrors the server: only an absent grant list allows just the default. A
 // stored list can omit the default, for example a Sub-Agent whose Parent
@@ -39,7 +40,10 @@ export function computerName(computer) {
 
 export function computerDescription(computer) {
   if (!computer?.known) return t('computers.availabilityUnknown');
-  const capabilities = computer.capabilities ?? [];
+  // Wakeword destinations are independent of Computer sharing.
+  const capabilities = (computer.capabilities ?? []).filter(
+    (name) => name !== WAKEWORD_ROUTING,
+  );
   const customCapabilities = capabilities.filter(
     (name) =>
       typeof name === 'string' && !['terminal', 'computer_use'].includes(name),
@@ -96,8 +100,15 @@ export function computersWithSelection(computers, ids = []) {
       });
     }
   }
-  // Android access belongs to an Agent, never to a Session or terminal.
-  return result.filter((computer) => computer.platform !== 'android');
+  // A Desktop connected only for Wakeword has no Session work to offer.
+  // Keep existing selections visible so the user can change or revoke them.
+  return result.filter(
+    (computer) =>
+      computer.platform !== 'android' &&
+      (ids.includes(computer.id) ||
+        computer.capabilities?.length !== 1 ||
+        computer.capabilities[0] !== WAKEWORD_ROUTING),
+  );
 }
 
 export function computerOptions(computers, selected = [], capability = null) {

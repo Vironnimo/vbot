@@ -7,9 +7,11 @@ import json
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, cast, override
+from unittest.mock import Mock
 
 import pytest
 from websockets.asyncio.server import ServerConnection, serve
@@ -22,7 +24,13 @@ from desktop import execution, servers
 from desktop.connection import ConnectionController
 from desktop.credentials import CredentialStoreError, DeviceTokenStore, StoredComputerIdentity
 from desktop.execution import ComputerSharing, SharingError
-from desktop.extensions import BeforeReload, DesktopExtensionCatalog, EventSink, NativeCapability
+from desktop.extensions import (
+    BeforeReload,
+    DesktopExtensionCatalog,
+    EventSink,
+    NativeCapability,
+    load_desktop_extensions,
+)
 from desktop.probe import (
     PROBE_SERVER_UNREACHABLE,
     PROBE_WEBUI_AVAILABLE,
@@ -202,6 +210,60 @@ def make_sharing(
         connection,
         handlers,
     )
+
+
+@pytest.mark.asyncio
+async def test_only_bundled_wakeword_routing_connects_without_sharing(tmp_path: Path) -> None:
+    routing = "extension:wakeword:routing"
+    url = "https://one.example/"
+    catalog = load_desktop_extensions(
+        [Path(__file__).resolve().parents[2] / "resources" / "extensions"]
+    )
+    connections = Connections()
+    voice = Mock()
+    voice.shared_routing.return_value = {"state": "off"}
+    settings = tmp_path / "settings.json"
+    settings.write_text(
+        json.dumps({"computer_sharing": {"servers": {url.rstrip("/"): {routing: False}}}})
+    )
+
+    def desktop(catalog: DesktopExtensionCatalog) -> ComputerSharing:
+        return ComputerSharing(
+            settings_path=settings,
+            identities=DeviceTokenStore(tmp_path / "device-tokens.json"),
+            authorization=Authorization(),
+            factories=catalog.factories,
+            extension_catalog=catalog,
+            voice=voice,
+            connector=connections,
+        )
+
+    sharing = desktop(catalog)
+    sharing.set_server_url(url)
+    status = sharing.status()
+    assert routing not in {item["id"] for item in status["capability_catalog"]}
+    assert status["capabilities"] == {"terminal": False, "computer_use": False}
+    with pytest.raises(SharingError) as invalid:
+        sharing.update({routing: False}, expected_server=url)
+    assert invalid.value.error_code == "computer_sharing_invalid"
+    socket = await connections.add()
+    running = asyncio.create_task(sharing.run())
+    try:
+        hello = await asyncio.wait_for(socket.outgoing.get(), timeout=2)
+        assert hello["capabilities"] == [routing]
+        assert (await socket.call("destination", "set", routing))["result"] == {"state": "off"}
+        voice.shared_routing.assert_called_once_with(url.rstrip("/"), {"sentinel": "destination"})
+        assert (await socket.call("start", "start"))["error"][
+            "code"
+        ] == "computer_capability_not_shared"
+    finally:
+        sharing.close()
+        await asyncio.wait_for(running, timeout=2)
+
+    local = replace(catalog.capabilities[routing], source="another-package")
+    replacement = desktop(DesktopExtensionCatalog({routing: local}))
+    replacement.set_server_url(url)
+    assert replacement.status()["capabilities"] == {routing: False}
 
 
 def test_grants_and_private_identity_belong_to_one_server(tmp_path: Path) -> None:
