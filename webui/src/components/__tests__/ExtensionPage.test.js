@@ -1216,6 +1216,7 @@ describe('ExtensionPage file links', () => {
       ['allowed', '/api/files/capability.signature'],
       ['forged', '/api/files/forged.signature'],
       ['script', 'javascript:alert(1)'],
+      ['credentials', 'https://user:secret@example.com/report'],
       ['external', 'https://example.com/report'],
     ])
       page.call(id, 'media.open', { url });
@@ -1227,20 +1228,29 @@ describe('ExtensionPage file links', () => {
       ],
       ['https://example.com/report', ...OPEN_OPTIONS],
     ]);
-    expect(page.errors()).toEqual(['forged', 'script']);
+    expect(page.errors()).toEqual(['forged', 'script', 'credentials']);
     expect(page.reply('forged').error).toBe(
       t('extensions.page.fileUnavailable'),
     );
     expect(page.reply('script').error).toBe(t('extensions.page.invalidLink'));
+
+    const url = window.location.origin + '/api/files/capability.signature';
+    desktop.isDesktopAccessor.mockReturnValue(true);
+    page.call('external-file', 'external.open', { url });
+    await page.replied('external-file');
+    expect(desktop.openDesktopExternalUrl).toHaveBeenCalledExactlyOnceWith(url);
 
     const reloaded = loadFrame();
     reloaded.ready();
     reloaded.call('expired-file', 'link.open', {
       url: '/api/files/capability.signature',
     });
+    reloaded.call('expired-external', 'external.open', { url });
     await flushReplies();
     expect(open).toHaveBeenCalledTimes(2);
+    expect(desktop.openDesktopExternalUrl).toHaveBeenCalledOnce();
     expect(reloaded.errors()).toContain('expired-file');
+    expect(reloaded.errors()).toContain('expired-external');
   });
 
   it('keeps file links from every loaded history page and rejects stale participant replies', async () => {
@@ -1310,26 +1320,32 @@ describe('ExtensionPage file links', () => {
       });
     expect(open).toHaveBeenCalledTimes(4);
 
-    let finishStale;
-    history.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishStale = resolve;
-        }),
-    );
+    const stale = Promise.withResolvers();
+    history.mockReturnValueOnce(stale.promise);
     read('stale', 'participant-a');
+    const returning = Promise.withResolvers();
+    history.mockReturnValueOnce(returning.promise);
+    read('returning', 'participant-a');
     history.mockResolvedValueOnce({
       file_urls: ['/api/files/current.signature'],
     });
     read('current', 'participant-b');
     await page.replied('current');
-    finishStale({ file_urls: ['/api/files/stale.signature'] });
+    stale.resolve({ file_urls: ['/api/files/stale.signature'] });
     await page.replied('stale');
     for (const id of ['newest', 'oldest', 'earlier', 'raw', 'stale', 'current'])
       page.call(`after-switch-${id}`, 'link.open', {
         url: `/api/files/${id}.signature`,
       });
     await page.replied('after-switch-current');
+    history.mockResolvedValueOnce({ file_urls: [] });
+    read('visit-again', 'participant-a');
+    await page.replied('visit-again');
+    returning.resolve({ file_urls: ['/api/files/returning.signature'] });
+    await page.replied('returning');
+    page.call('after-return', 'link.open', {
+      url: '/api/files/returning.signature',
+    });
     expect(open).toHaveBeenCalledTimes(5);
     expect(open).toHaveBeenLastCalledWith(
       window.location.origin + '/api/files/current.signature',
@@ -1341,6 +1357,7 @@ describe('ExtensionPage file links', () => {
       'after-switch-earlier',
       'after-switch-raw',
       'after-switch-stale',
+      'after-return',
     ]);
   });
 
@@ -1412,8 +1429,21 @@ describe('ExtensionPage file links', () => {
       await call('open-old', 'link.open', {
         url: '/api/files/fresh.signature',
       });
+      await call('history-return', 'history.read', {
+        group_id: 'group-a',
+        participant_id: 'participant-a',
+      });
+      stream(3, 'retired');
+      await call('open-retired', 'link.open', {
+        url: '/api/files/retired.signature',
+      });
       expect(open).toHaveBeenCalledOnce();
-      expect(page.errors()).toEqual(['open-forged', 'open-late', 'open-old']);
+      expect(page.errors()).toEqual([
+        'open-forged',
+        'open-late',
+        'open-old',
+        'open-retired',
+      ]);
     },
   );
 });
