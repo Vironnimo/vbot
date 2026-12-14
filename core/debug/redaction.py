@@ -2,8 +2,7 @@
 
 Redacts credentials, secrets, and identifying values (Provider Account
 ids, organization ids, cookies) from provider wire captures before they
-are written to disk.  The rules are intentionally conservative: exact
-header-name matches plus whole-word patterns on header names and URL query
+are written to disk. The rules use whole words in header names and URL query
 parameters. URL userinfo is always redacted in full.
 
 Free-text redaction inside string values is intentionally out of scope —
@@ -14,14 +13,13 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
 
-# Header names that are always redacted (case-insensitive).
-_SENSITIVE_HEADERS = {"authorization", "x-api-key"}
-
 # Header/keyword fragments that trigger redaction when they appear as
 # a whole word inside a header name or query-param name:
 # credential-like words plus identifying words (``chatgpt-account-id``,
 # ``openai-organization``, ``cookie``/``set-cookie``, ``account_id``).
 _SENSITIVE_WORDS = {
+    "authorization",
+    "apikey",
     "token",
     "secret",
     "key",
@@ -38,11 +36,8 @@ _REDACTED = "[REDACTED]"
 def redact_headers(headers: dict[str, str]) -> dict[str, str]:
     """Return a copy of *headers* with sensitive values replaced.
 
-    A header is considered sensitive when its name (case-insensitive)
-    is ``Authorization``, ``x-api-key``, or contains any whole word
-    from the sensitive-word list: ``token``, ``secret``, ``key``,
-    ``password``, ``credential``, ``account``, ``organization``,
-    ``cookie``.
+    A header is sensitive when its name contains any of the sensitive
+    words, including ``Authorization`` in ``Proxy-Authorization``.
 
     Whole-word matching splits on hyphens, underscores, and dots so
     that ``x-api-key``, ``x_token_header``, ``auth.token``,
@@ -92,7 +87,5 @@ def redact_url(url: str) -> str:
 def _is_sensitive_key(key: str) -> bool:
     """Return ``True`` when *key* matches a sensitive pattern."""
     lower = key.lower()
-    if lower in _SENSITIVE_HEADERS:
-        return True
     parts = lower.replace("_", "-").replace(".", "-").split("-")
     return any(part in _SENSITIVE_WORDS for part in parts)

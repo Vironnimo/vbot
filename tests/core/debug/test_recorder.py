@@ -15,6 +15,7 @@ from compression import zstd
 from pathlib import Path
 from urllib.parse import unquote
 
+import httpx
 import pytest
 
 from core.debug import recorder as recorder_module
@@ -152,7 +153,7 @@ class TestFullCycle:
 
 class TestRedaction:
     def test_headers_and_url_are_redacted_but_bodies_are_stored_raw(self, recorder, store):
-        recorder.set_context(_make_context())
+        recorder.set_context(_make_context(connection_id="openai:subscription:private_account"))
         capture = recorder.begin_capture(
             method="POST",
             url="https://api.example.com/v1/models?token=secret123&limit=10",
@@ -177,6 +178,7 @@ class TestRedaction:
         capture.finalize()
 
         trace = _latest_trace(store)
+        assert trace["context"]["connection_id"] == "openai:subscription"
         assert trace["request"]["headers"] == {
             "Content-Type": "application/json",
             "Authorization": _REDACTED,
@@ -199,17 +201,25 @@ class TestRedaction:
 
 
 class TestErrorCapture:
-    def test_records_error_type_and_message(self, recorder, store):
+    @pytest.mark.parametrize(
+        ("failure", "message"),
+        [
+            (ValueError("test error message"), "test error message"),
+            (httpx.LocalProtocolError("Illegal header value b'Bearer secret '"), _REDACTED),
+            (httpx.RemoteProtocolError("illegal header line: b'Set-Cookie: secret'"), _REDACTED),
+        ],
+    )
+    def test_records_error_type_and_message(self, recorder, store, failure, message):
         recorder.set_context(_make_context())
         capture = recorder.begin_capture(
             method="POST", url="https://api.example.com/v1/chat", headers={}, body=None
         )
-        capture.record_error(ValueError("test error message"))
+        capture.record_error(failure)
         capture.finalize()
 
         error = _latest_trace(store)["error"]
-        assert error["type"] == "ValueError"
-        assert error["message"] == "test error message"
+        assert error["type"] == type(failure).__name__
+        assert error["message"] == message
 
 
 class TestLifecycle:

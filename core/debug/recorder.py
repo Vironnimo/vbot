@@ -175,7 +175,11 @@ class _TraceCapture:
 
     def record_error(self, error: BaseException) -> None:
         """Record a transport-level failure (connect/timeout/etc.)."""
-        self._error = {"type": type(error).__name__, "message": str(error)}
+        # Protocol diagnostics can quote an entire malformed HTTP header.
+        self._error = {
+            "type": type(error).__name__,
+            "message": "[REDACTED]" if isinstance(error, httpx.ProtocolError) else str(error),
+        }
 
     def finalize(self) -> None:
         """Hand the canonical trace to the store without waiting. Runs at most once.
@@ -286,7 +290,8 @@ class _TraceCapture:
             "run_id": self._context.run_id,
             "agent_id": self._context.agent_id,
             "session_id": self._context.session_id,
-            "connection_id": self._context.connection_id,
+            # A resolved Connection may include its private Account suffix.
+            "connection_id": ":".join(self._context.connection_id.split(":", 2)[:2]),
             "iteration_number": self._context.iteration_number,
             "streaming": self._context.streaming,
         }
