@@ -214,14 +214,15 @@
         /\S/.test(child.content),
     ),
   );
+  function outputCopyText(child) {
+    return typeof child.content === 'string'
+      ? (child.copy_content ?? child.content)
+      : '';
+  }
   function answerCopyText() {
     return answerItems
       .filter((child) => child.type === 'assistant_output')
-      .map((child) =>
-        typeof child.content === 'string'
-          ? (child.copy_content ?? child.content).trim()
-          : '',
-      )
+      .map((child) => outputCopyText(child).trim())
       .filter(Boolean)
       .join('\n\n');
   }
@@ -918,6 +919,7 @@
         />
       {:else if child.type === 'assistant_output'}
         {@const working = isRunChildWorking(item, child)}
+        {@const text = outputCopyText(child)}
         {@const message = {
           id: child.messageId ?? child.id,
           role: 'assistant',
@@ -942,7 +944,7 @@
         {/snippet}
         <MessageContributionSurface
           {message}
-          text={child.content ?? ''}
+          {text}
           {uiContext}
           builtins={[
             {
@@ -956,7 +958,7 @@
         <MessageContributionSurface
           surface="chat.message.actions"
           {message}
-          text={child.content ?? ''}
+          {text}
           {uiContext}
         />
       {:else if child.type === 'model_fallback'}
