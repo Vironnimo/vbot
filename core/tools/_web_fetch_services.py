@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -105,12 +105,12 @@ async def _post(
     payload: dict[str, Any],
     provider: str,
     pools: ProviderHTTPTransports | None,
+    progress: Callable[[], None],
 ) -> dict[str, Any]:
     # A timeout after sending a billable POST is ambiguous. Do not silently
     # retry it (or send it to a second vendor) and risk duplicate charges.
     try:
         async with (
-            asyncio.timeout(65),
             open_vendor_client(
                 pools=pools,
                 service="web-fetch-service",
@@ -137,6 +137,8 @@ async def _post(
                 )
             body = bytearray()
             async for chunk in response.aiter_bytes():
+                if chunk:
+                    progress()
                 if len(body) + len(chunk) > _MAX_BYTES:
                     raise FetchServiceError(f"{provider} response exceeds the 12 MB limit.")
                 body.extend(chunk)
@@ -162,10 +164,11 @@ async def fetch_service(
     url: str,
     output: str,
     *,
+    progress: Callable[[], None],
     pools: ProviderHTTPTransports | None = None,
 ) -> dict[str, Any]:
     endpoint, headers, payload = _request(provider, key, url, output)
-    result = await _post(endpoint, headers, payload, provider, pools)
+    result = await _post(endpoint, headers, payload, provider, pools, progress)
     if provider == "firecrawl":
         row = result.get("data")
         if result.get("success") is False or not isinstance(row, dict):

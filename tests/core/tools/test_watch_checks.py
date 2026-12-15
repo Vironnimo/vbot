@@ -443,14 +443,19 @@ async def test_a_job_with_a_permission_ceiling_runs_only_checks_its_rules_allow(
     async def public_address(_host: str, _port: int) -> list[object]:
         return [ipaddress.ip_address("93.184.216.34")]
 
-    page = StreamingResponse(
-        [b"a" * (URL_MAX_BYTES - 1), b"bc", b"d" * URL_MAX_BYTES],
-        headers={
-            "Content-Type": "text/plain",
-            "Content-Length": str(public_http.MAX_RESPONSE_BYTES + 1),
-        },
-    )
     monkeypatch.setattr(public_http, "_resolve_host_addresses", public_address)
-    monkeypatch.setattr(curl_cffi.requests, "AsyncSession", lambda **_: StreamingSession(page))
-    text = await runner.fetch_url("https://example.com/status", ceiling=ceiling)
-    assert text == "a" * (URL_MAX_BYTES - 1) + "b"
+    # Stop at the cap even if the next byte never comes.
+    for final in (b"b", b"bc"):
+        page = StreamingResponse(
+            [b"a" * (URL_MAX_BYTES - 1), final],
+            headers={
+                "Content-Type": "text/plain",
+                "Content-Length": str(public_http.MAX_RESPONSE_BYTES + 1),
+            },
+        )
+        monkeypatch.setattr(
+            curl_cffi.requests, "AsyncSession", lambda page=page, **_: StreamingSession(page)
+        )
+        text = await runner.fetch_url("https://example.com/status", ceiling=ceiling)
+        assert text == "a" * (URL_MAX_BYTES - 1) + "b"
+        assert page.closed

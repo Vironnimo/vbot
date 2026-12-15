@@ -45,6 +45,7 @@ from core.tools._web_fetch_browser import (
     PageBrowser,
     find_local_browser,
 )
+from core.tools._web_fetch_budget import FetchBudget
 from core.tools._web_fetch_find import MAX_FIND_CHARS, MAX_FIND_TERMS
 from core.tools._web_fetch_pages import (
     DEFAULT_MAX_CHARS,
@@ -459,6 +460,7 @@ async def _direct_fetch(
     output_mode: WebFetchOutput,
     attachment_store: Any,
     hosts: HostSlots,
+    budget: FetchBudget,
     permissions: PermissionBoundary,
     *,
     programmatic: bool,
@@ -466,7 +468,7 @@ async def _direct_fetch(
     """Return the direct result, recovery eligibility, and positive static app-shell evidence."""
     try:
         result = await fetch_public(
-            url, accept=_accept(output_mode), hosts=hosts, permissions=permissions
+            url, accept=_accept(output_mode), hosts=hosts, permissions=permissions, budget=budget
         )
     except PermissionDenied as error:
         return _refused(error.refusal), False, False
@@ -778,6 +780,7 @@ def make_web_fetch_handler(
     # One bound per host across all calls and Agents: the Runtime registers this
     # handler once, so it is the process's bound without a module global.
     hosts = HostSlots()
+    cleanup: set[asyncio.Task[JsonObject]] = set()
     browser_paths: OrderedDict[tuple[str, str, str], float] = OrderedDict()
     service_pauses: OrderedDict[tuple[str, int], tuple[float, str]] = OrderedDict()
 
@@ -798,7 +801,12 @@ def make_web_fetch_handler(
             last_pages.popitem(last=False)
 
     async def render(
-        url: str, output: WebFetchOutput, permissions: PermissionBoundary, *, programmatic: bool
+        url: str,
+        output: WebFetchOutput,
+        permissions: PermissionBoundary,
+        budget: FetchBudget,
+        *,
+        programmatic: bool,
     ) -> JsonObject | str:
         """Read ``url`` in the local browser; a string says why it could not.
 
@@ -807,14 +815,17 @@ def make_web_fetch_handler(
         """
         assert browser is not None
         try:
-            response = await browser.fetch(url, host_paused=hosts.is_paused)
+            budget.begin_attempt()
+            response = await browser.fetch(
+                url, host_paused=hosts.is_paused, progress=budget.progress
+            )
         except BrowserAccessError as error:
             if error.pause is not None:
                 hosts.pause(*error.pause)
             return tool_failure(
-                "rate_limited" if error.rate_limited else "access_denied",
+                error.code,
                 str(error),
-                retryable=error.rate_limited,
+                retryable=error.code in {"rate_limited", "server_error"},
             )
         except BrowserFetchError as error:
             return str(error)
@@ -842,6 +853,7 @@ def make_web_fetch_handler(
         output: WebFetchOutput,
         settings: Mapping[str, Any],
         permissions: PermissionBoundary,
+        budget: FetchBudget,
         *,
         programmatic: bool,
     ) -> tuple[JsonObject, bool]:
@@ -864,7 +876,9 @@ def make_web_fetch_handler(
                 async with hosts.hold(host) as probe:
                     if probe is None:
                         attempted = True
-                        rendered = await render(url, output, permissions, programmatic=programmatic)
+                        rendered = await render(
+                            url, output, permissions, budget, programmatic=programmatic
+                        )
                         if not isinstance(rendered, str) and rendered["ok"]:
                             return rendered, False
                         browser_paths.pop(scope, None)
@@ -873,7 +887,7 @@ def make_web_fetch_handler(
             except PublicFetchError as error:
                 return error.failure(), False
         result, recoverable, shell = await _direct_fetch(
-            url, output, attachment_store, hosts, permissions, programmatic=programmatic
+            url, output, attachment_store, hosts, budget, permissions, programmatic=programmatic
         )
         if (
             result["ok"]
@@ -884,7 +898,7 @@ def make_web_fetch_handler(
             or not browser.available()
         ):
             return result, recoverable
-        rendered = await render(url, output, permissions, programmatic=programmatic)
+        rendered = await render(url, output, permissions, budget, programmatic=programmatic)
         if not isinstance(rendered, str):
             if (
                 shell
@@ -901,7 +915,13 @@ def make_web_fetch_handler(
         return result, recoverable
 
     async def service(
-        url: str, output: str, provider: str, permissions: PermissionBoundary, *, programmatic: bool
+        url: str,
+        output: str,
+        provider: str,
+        permissions: PermissionBoundary,
+        budget: FetchBudget,
+        *,
+        programmatic: bool,
     ) -> JsonObject:
         variable = WEB_FETCH_CREDENTIALS[provider]
         # A blank value counts as missing, as in web_search and the Settings key status.
@@ -921,7 +941,10 @@ def make_web_fetch_handler(
                 "extraction_error", f"Recent service failure: {pause[1]}", retryable=False
             )
         try:
-            data = await fetch_service(provider, key, url, output, pools=http_pools)
+            budget.begin_attempt(billable=True)
+            data = await fetch_service(
+                provider, key, url, output, pools=http_pools, progress=budget.progress
+            )
             final = urlparse(data["url"])
             if final.username or final.password:
                 raise ValueError("Service returned a URL containing credentials.")
@@ -957,7 +980,22 @@ def make_web_fetch_handler(
         *,
         only: bool = True,
     ) -> JsonObject:
-        """Fetch one page; ``only`` is false when the call fetches other pages too."""
+        """Start the clock before DNS, once per URL including a ref miss."""
+        budget = FetchBudget()
+        return await budget.run(
+            url, fetch_page(context, manager, url, output, view, budget, only=only), cleanup
+        )
+
+    async def fetch_page(
+        context: ToolContext,
+        manager: TemporaryFileManager,
+        url: str,
+        output: WebFetchOutput,
+        view: dict[str, Any],
+        budget: FetchBudget,
+        *,
+        only: bool,
+    ) -> JsonObject:
         # Web Tool availability is governed by Tool access, not Agent host rules.
         # Public-address validation remains in check_public_url and fetch_public.
         permissions = PermissionBoundary.UNRESTRICTED
@@ -987,20 +1025,26 @@ def make_web_fetch_handler(
         service_failure = None
         if prefer:
             result = await service(
-                url, output, provider, permissions, programmatic=context.programmatic
+                url, output, provider, permissions, budget, programmatic=context.programmatic
             )
             if not result["ok"]:
                 service_failure = result["error"]["message"]
                 result, _ = await direct(
-                    url, host, output, settings, permissions, programmatic=context.programmatic
+                    url,
+                    host,
+                    output,
+                    settings,
+                    permissions,
+                    budget,
+                    programmatic=context.programmatic,
                 )
         else:
             result, recoverable = await direct(
-                url, host, output, settings, permissions, programmatic=context.programmatic
+                url, host, output, settings, permissions, budget, programmatic=context.programmatic
             )
             if enabled and recoverable and not hosts.is_paused(host):
                 recovered = await service(
-                    url, output, provider, permissions, programmatic=context.programmatic
+                    url, output, provider, permissions, budget, programmatic=context.programmatic
                 )
                 if recovered["ok"]:
                     result = recovered
@@ -1121,7 +1165,8 @@ def make_web_fetch_handler(
                 )
             )
             remember(context, list(results))
-            combined = await run_tool_worker(_multi_page_result, request.urls, list(results))
+            # Joining at most five results must not queue behind expired extractions.
+            combined = _multi_page_result(request.urls, list(results))
             return _with_notes(combined, notes)
         if (
             not context.programmatic
