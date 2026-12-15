@@ -1094,12 +1094,14 @@ async def test_timeline_zero_requests_compact_full_run_on_both_public_entrances(
     legacy_answer, compact_answer = legacy_run["items"][-1], compact_run["items"][-1]
     signed_answer = legacy["messages"][3]["content"]
     assert signed_answer.startswith("An answer\n[answer.txt](/api/files/")
-    assert legacy_answer["content"] == compact_answer["content"] == signed_answer
-    assert legacy_answer["messages"] == [
-        {**compact_answer["messages"][0], "content": signed_answer}
-    ]
+    public_fields = {
+        key: legacy["messages"][3][key] for key in ("content", "file_links", "copy_content")
+    }
+    for key, value in public_fields.items():
+        assert legacy_answer[key] == compact_answer[key] == value
+    assert legacy_answer["messages"] == [{**compact_answer["messages"][0], **public_fields}]
     assert "output_files" not in legacy["messages"][3]
-    assert "content" not in compact_answer["messages"][0]
+    assert public_fields.keys().isdisjoint(compact_answer["messages"][0])
 
 
 @pytest.mark.asyncio
@@ -1164,6 +1166,7 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
         "window_start": 8,
     }
     assert window == [{**child, "position": 8 + index} for index, child in enumerate(children[8:])]
+    assert window[0]["result"]["data"]["widget_reference"] == {"id": "data", "title": "Result JSON"}
     assert window[0]["status"] == "success"
     assert (gap["type"], gap["before"], gap["remaining"]) == ("history_gap", children[8]["id"], 8)
     assert [message["role"] for message in bounded["messages"]] == ["user"]

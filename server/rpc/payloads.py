@@ -677,7 +677,9 @@ def project_window_files(items: list[JsonObject], file_delivery: Any) -> list[Js
         source.update(pending.fields)
         return _public_fields(source, file_delivery)
 
-    return cast(list[JsonObject], _project_tree(items, expand))
+    # The input Messages were already redacted. The fold also decoded Tool
+    # results from JSON. Their keys are user data, never deferred references.
+    return cast(list[JsonObject], _project_tree(items, expand, redact_data=False))
 
 
 def _public_fields(record: JsonObject, file_delivery: Any | None) -> JsonObject:
@@ -716,14 +718,21 @@ def _redact(record: JsonObject) -> JsonObject:
     return _public_fields(record, None)
 
 
-def _project_tree(value: Any, project: Callable[[JsonObject], JsonObject]) -> Any:
+def _project_tree(
+    value: Any, project: Callable[[JsonObject], JsonObject], *, redact_data: bool = True
+) -> Any:
     """Share unmodified containers with the source. Treat projections as read-only."""
     if isinstance(value, dict):
         source = project(value)
         mapping = source
         for key, item in source.items():
             if isinstance(item, (list, dict)):
-                child = _project_tree(item, project if key in _PROJECTION_CONTAINERS else _redact)
+                if key in _PROJECTION_CONTAINERS:
+                    child = _project_tree(item, project, redact_data=redact_data)
+                elif redact_data:
+                    child = _project_tree(item, _redact)
+                else:
+                    continue
                 if child is not item:
                     if mapping is source:
                         mapping = source.copy()
@@ -733,7 +742,7 @@ def _project_tree(value: Any, project: Callable[[JsonObject], JsonObject]) -> An
         sequence = value
         for index, item in enumerate(value):
             if isinstance(item, (list, dict)):
-                child = _project_tree(item, project)
+                child = _project_tree(item, project, redact_data=redact_data)
                 if child is not item:
                     if sequence is value:
                         sequence = value.copy()
