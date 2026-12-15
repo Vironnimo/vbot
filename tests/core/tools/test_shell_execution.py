@@ -283,7 +283,7 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
         "try { Move-Item -LiteralPath (Get-Location).Path -Destination ../moved } "
         "catch { $_.FullyQualifiedErrorId }; "
         "[int]'invalid-number'; "
-        "function Invoke-Native { cmd.exe /c exit 13 }; Invoke-Native",
+        "function Invoke-Native { cmd.exe /d /c 'echo command-finished& exit 13' }; Invoke-Native",
     )
     assert isinstance(start.request, PowerShellRequest)
     # The Windows SSH server's default command interpreter can be cmd.exe.
@@ -302,11 +302,8 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
     }
     assert start.request.ssh_prefix
     ready = start.request.ssh_prefix + b"R\r\n"
+    finished = b"command-finished\r\n"
     output = bytearray()
-
-    async def collect_output() -> None:
-        while chunk := await process.read():
-            output.extend(chunk)
 
     process = await launch_pipe_process(
         [native, *start.argv[-1].split()[1:]],
@@ -317,27 +314,22 @@ async def test_ssh_stock_windows_powershell_runs_pipelines_with_guarded_cmdlets(
     )
     try:
         process.send(start.request.data)  # Keep the raw SSH frames in the output.
-        # Windows PowerShell compiles the guards before accepting the command.
-        # Synchronize on that frame even when it shares a read with the answer.
+        # A descendant can inherit stdout and delay EOF past the selector's
+        # exit. The diagnostic can arrive after the last command's stdout.
         async with asyncio.timeout(20):
-            while len(output) < len(ready):
+            while finished not in output or b"invalid-number" not in output:
                 chunk = await process.read()
                 assert chunk, bytes(output)
                 output.extend(chunk)
-        assert output.startswith(ready), bytes(output)
-        # Drain while waiting for the real exit signal. The suite deadline
-        # bounds the whole test, including startup and pipe cleanup.
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(collect_output())
             exit_code = await process.wait()
-            # An incidental descendant can hold stdout open until its Job closes.
-            process.tree.close()
+    except TimeoutError:
+        pytest.fail(f"SSH PowerShell did not finish, output so far: {bytes(output)!r}")
     finally:
         process.kill()
+    assert output.startswith(ready), bytes(output)
     assert output.count(b"\x1e" + start.request.ssh_prefix + b"E\r\n") == 1
     assert exit_code == 13, output
     assert b"command-shell-5" in output
-    assert b"invalid-number" in output
     assert b"canary" in output and b"VBotProtectedFolder" in output
     assert canary.read_text(encoding="utf-8") == "preserved"
 
