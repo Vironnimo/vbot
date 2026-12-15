@@ -22,6 +22,7 @@ import codecs
 import html
 import importlib
 import ipaddress
+import math
 import re
 import socket
 import time
@@ -39,10 +40,12 @@ from core.permissions import (
     PermissionRefusal,
     normalize_host,
 )
+from core.tools._web_fetch_budget import MAX_INLINE_WAIT, FetchBudget, long_retry, retry_message
 from core.tools.tools import JsonObject, run_tool_worker, tool_failure
 from core.utils.http_status import is_retryable_status, parse_retry_after
 from core.utils.logging import get_logger
 from core.utils.retry import MAX_RETRIES, sleep_for_retry
+from core.utils.workers import cancel_and_wait
 
 if TYPE_CHECKING:
     from curl_cffi.requests import AsyncSession
@@ -105,11 +108,11 @@ class PublicResponse:
     url: str
     content: bytes = b""
     attempts: int = 1
+    retry_after: float | None = None
 
 
 _cooldown_clock = time.monotonic
 _cooldown_sleep = asyncio.sleep
-_MAX_INLINE_COOLDOWN = 15.0
 _FIREWALL_COOLDOWN = 300.0
 
 
@@ -198,11 +201,11 @@ class HostSlots:
             async with semaphore:
                 while (pause := self._paused.get(host)) is not None:
                     remaining = pause.until - _cooldown_clock()
-                    if remaining > _MAX_INLINE_COOLDOWN:
+                    if remaining > MAX_INLINE_WAIT:
                         raise PublicFetchError(
                             "rate_limited",
-                            f"{host} is limiting requests. Try another source or wait before "
-                            "fetching from this host again.",
+                            f"{host} is limiting requests. Try another source or wait at least "
+                            f"{math.ceil(remaining)} seconds before retrying.",
                             retryable=True,
                             retry_after=remaining,
                         )
@@ -355,8 +358,55 @@ def _size_label(max_bytes: int) -> str:
     return f"{megabytes} MB" if megabytes and not remainder else f"{max_bytes:,} bytes"
 
 
+class _ResponseHeaders:
+    """Observe Retry-After even when the server stalls before the first body byte.
+
+    curl_cffi only exposes a streamed response at that byte or at EOF. Installing
+    HEADERFUNCTION replaces its header buffer, so keep the final block for the
+    usual header decoding. The session's cookie jar is still managed by curl.
+    """
+
+    def __init__(self) -> None:
+        self._status = 0
+        self._lines: list[bytes] = []
+        self.headers: dict[str, str] | None = None
+        self.refusal: PublicResponse | None = None
+
+    def receive(self, line: bytes) -> int:
+        if line.startswith(b"HTTP/"):
+            parts = line.split(maxsplit=2)
+            self._status = (
+                int(parts[1]) if len(parts) > 1 and parts[1].isdigit() and len(parts[1]) == 3 else 0
+            )
+            self._lines.clear()
+        elif self._status >= 200 and self.headers is None:
+            if not line.strip():
+                from curl_cffi.curl import CURL_WRITEFUNC_ERROR
+                from curl_cffi.requests.headers import Headers
+
+                self.headers = {
+                    name.lower(): value or "" for name, value in Headers(self._lines).items()
+                }
+                delay = long_retry(self._status, self.headers)
+                if delay is not None:
+                    self.refusal = PublicResponse(
+                        self._status, self.headers, "", "", retry_after=delay
+                    )
+                    return CURL_WRITEFUNC_ERROR
+            elif line.startswith((b" ", b"\t")) and self._lines:
+                self._lines[-1] += line.rstrip()
+            elif b":" in line:
+                self._lines.append(line.rstrip())
+        return len(line)
+
+
 async def _http_get(
-    session: AsyncSession, url: str, max_bytes: int, *, truncate: bool = False
+    session: AsyncSession,
+    url: str,
+    max_bytes: int,
+    *,
+    truncate: bool = False,
+    budget: FetchBudget | None = None,
 ) -> PublicResponse:
     """Perform a bounded GET with redirects disabled — the patchable network seam.
 
@@ -366,38 +416,62 @@ async def _http_get(
     A longer body is refused, or with ``truncate`` cut at ``max_bytes``.
     """
     too_large = f"response exceeds the {_size_label(max_bytes)} download limit"
-    async with session.stream(
-        "GET",
-        url,
-        allow_redirects=False,
-        timeout=_REQUEST_TIMEOUT,
-    ) as response:
-        headers = {name.lower(): value for name, value in response.headers.items()}
-        declared_size = _declared_response_size(headers)
-        if not truncate and declared_size is not None and declared_size > max_bytes:
-            raise _ResponseTooLargeError(too_large)
+    # curl_cffi's stream context waits for the entire transfer on exit, even
+    # after cancellation. Iteration closes a completed response. On early exit
+    # fetch_public closes the owning session, aborting the outstanding transfer.
+    from curl_cffi import CurlOpt
+    from curl_cffi.requests.exceptions import RequestException
 
-        body = bytearray()
-        async for chunk in response.aiter_content():
-            if len(body) + len(chunk) > max_bytes:
-                if not truncate:
-                    raise _ResponseTooLargeError(too_large)
-                body.extend(chunk[: max_bytes - len(body)])
-                break
-            body.extend(chunk)
-
-        content_type = headers.get("content-type", "")
-        if len(body) >= _DECODE_WORKER_MIN_BYTES:
-            content, text = await run_tool_worker(_decode_body, body, content_type)
-        else:
-            content, text = _decode_body(body, content_type)
-        return PublicResponse(
-            status_code=response.status_code,
-            headers=headers,
-            text=text,
-            url=str(response.url),
-            content=content,
+    received = _ResponseHeaders()
+    if budget is not None:
+        session.curl_options[CurlOpt.HEADERFUNCTION] = received.receive  # type: ignore[assignment]
+    try:
+        response = await session.request(
+            "GET", url, stream=True, allow_redirects=False, timeout=_REQUEST_TIMEOUT
         )
+    except RequestException:
+        if received.refusal is not None:
+            return replace(received.refusal, url=url)
+        raise
+    headers = (
+        received.headers
+        if received.headers is not None
+        else {name.lower(): value or "" for name, value in response.headers.items()}
+    )
+    declared_size = _declared_response_size(headers)
+    if not truncate and declared_size is not None and declared_size > max_bytes:
+        raise _ResponseTooLargeError(too_large)
+
+    body = bytearray()
+    async for chunk in response.aiter_content():
+        if chunk and budget is not None and 200 <= response.status_code < 300:
+            budget.progress()
+        size = len(body) + len(chunk)
+        if truncate and size >= max_bytes:
+            body.extend(chunk[: max_bytes - len(body)])
+            # A truncated watch response can still redirect or retry on this
+            # session. Release the transfer before starting the next one.
+            if isinstance(response.astream_task, asyncio.Task):
+                await cancel_and_wait(response.astream_task)
+            else:
+                await response.aclose()
+            break
+        if size > max_bytes:
+            raise _ResponseTooLargeError(too_large)
+        body.extend(chunk)
+
+    content_type = headers.get("content-type", "")
+    if len(body) >= _DECODE_WORKER_MIN_BYTES:
+        content, text = await run_tool_worker(_decode_body, body, content_type)
+    else:
+        content, text = _decode_body(body, content_type)
+    return PublicResponse(
+        status_code=response.status_code,
+        headers=headers,
+        text=text,
+        url=str(response.url),
+        content=content,
+    )
 
 
 _BYTE_ORDER_MARKS = (
@@ -762,6 +836,7 @@ async def _request_with_retry(
     resolve_map: dict[tuple[str, int], str],
     truncate: bool = False,
     hosts: HostSlots | None = None,
+    budget: FetchBudget | None = None,
 ) -> PublicResponse:
     """Fetch a URL and retry transient transport/status failures with backoff."""
     from curl_cffi import CurlECode, CurlOpt
@@ -789,7 +864,20 @@ async def _request_with_retry(
                     f"{name}:{port}:{_curl_resolve_address(ip)}"
                     for (name, port), ip in resolve_map.items()
                 ]
-                result = await _http_get(session, url, max_bytes, truncate=truncate)
+                if budget is not None:
+                    budget.begin_attempt()
+                result = await _http_get(session, url, max_bytes, truncate=truncate, budget=budget)
+                wait = result.retry_after or long_retry(result.status_code, result.headers)
+                if budget is not None and wait is not None:
+                    if hosts is not None and _global_rate_limit(result):
+                        hosts.pause(host, wait)
+                    raise PublicFetchError(
+                        "server_error" if result.status_code >= 500 else "rate_limited",
+                        retry_message(host, result.status_code, wait),
+                        retryable=True,
+                        attempts_made=attempt + 1,
+                        retry_after=wait,
+                    )
                 can_switch = False
                 if hosts is not None and _global_rate_limit(result):
                     hint = parse_retry_after(result.headers)
@@ -797,7 +885,7 @@ async def _request_with_retry(
                         hint if hint is not None else (2**attempt if attempt < MAX_RETRIES else 30)
                     )
                     hosts.pause(host, delay)
-                    if delay > _MAX_INLINE_COOLDOWN or attempt == MAX_RETRIES:
+                    if delay > MAX_INLINE_WAIT or attempt == MAX_RETRIES:
                         return replace(result, attempts=attempt + 1)
                     continue
                 if (
@@ -850,6 +938,7 @@ async def _fetch_with_retry(
     *,
     permissions: PermissionBoundary | PermissionGrant,
     truncate: bool = False,
+    budget: FetchBudget | None = None,
 ) -> PublicResponse:
     """Fetch a URL, validating each redirect hop against SSRF rules and *permissions*.
 
@@ -911,6 +1000,7 @@ async def _fetch_with_retry(
             resolve_map=resolve_map,
             truncate=truncate,
             hosts=hosts,
+            budget=budget,
         )
         if result.status_code not in _REDIRECT_STATUS_CODES:
             return result
@@ -1159,6 +1249,7 @@ async def fetch_public(
     hosts: HostSlots | None = None,
     permissions: PermissionBoundary | PermissionGrant,
     truncate: bool = False,
+    budget: FetchBudget | None = None,
 ) -> PublicResponse:
     """GET a public address and return its successful response.
 
@@ -1178,7 +1269,15 @@ async def fetch_public(
     try:
         async with _make_session(accept) as session:
             result = await _fetch_with_retry(
-                session, url, {}, max_bytes, what, hosts, permissions=permissions, truncate=truncate
+                session,
+                url,
+                {},
+                max_bytes,
+                what,
+                hosts,
+                permissions=permissions,
+                truncate=truncate,
+                budget=budget,
             )
         if result.status_code == 406:
             # The site serves none of the formats asked for; a browser's own
@@ -1193,6 +1292,7 @@ async def fetch_public(
                     hosts,
                     permissions=permissions,
                     truncate=truncate,
+                    budget=budget,
                 )
     except _RedirectTargetBlockedError as error:
         raise PublicFetchError("blocked_url", str(error)) from error

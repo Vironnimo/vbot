@@ -7,7 +7,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import respx
@@ -232,6 +232,40 @@ async def test_rendered_static_app_path_expires_and_honors_access_checks(
     assert (await get("/docs/a"))["error"]["code"] == "rate_limited"
     assert (await get("/news/b"))["error"]["code"] == "rate_limited"
     assert len(requests) == 6
+
+
+@pytest.mark.asyncio
+async def test_browser_counts_only_main_document_downloads_and_stops_at_a_delayed_redirect():
+    events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    main = {"frameId": "main", "type": "Document", "requestId": "page"}
+    events.put_nowait(
+        {
+            "method": "Network.responseReceived",
+            "params": {**main, "response": {"status": 200, "url": URL}},
+        }
+    )
+    for request in ("ad", "page", "analytics"):
+        events.put_nowait(
+            {
+                "method": "Network.dataReceived",
+                "params": {"requestId": request, "dataLength": 100},
+            }
+        )
+    events.put_nowait(
+        {
+            "method": "Network.requestWillBeSent",
+            "params": {
+                **main,
+                "redirectResponse": {"status": 302, "url": URL, "headers": {"Retry-After": "1000"}},
+            },
+        }
+    )
+    events.put_nowait({"method": "Inspector.detached"})
+    progress = Mock()
+    with pytest.raises(browser_module.BrowserAccessError) as limited:
+        await browser_module._settle(AsyncMock(), "session", events, "main", float("inf"), progress)
+    assert limited.value.code == "rate_limited" and "1000" in str(limited.value)
+    progress.assert_called_once_with()
 
 
 @pytest.mark.asyncio

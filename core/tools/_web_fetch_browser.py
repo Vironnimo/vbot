@@ -39,6 +39,7 @@ from core.tools._public_http import (
     PublicResponse,
     resolve_public_address,
 )
+from core.tools._web_fetch_budget import long_retry, retry_message
 from core.utils.http_status import parse_retry_after
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
@@ -94,10 +95,10 @@ class BrowserAccessError(BrowserFetchError):
     """The page refused the browser or presented an access check."""
 
     def __init__(
-        self, message: str, *, rate_limited: bool = False, pause: tuple[str, float] | None = None
+        self, message: str, *, code: str = "access_denied", pause: tuple[str, float] | None = None
     ) -> None:
         super().__init__(message)
-        self.rate_limited = rate_limited
+        self.code = code
         self.pause = pause
 
 
@@ -414,7 +415,11 @@ class PageBrowser:
         return bool(self._find())
 
     async def fetch(
-        self, url: str, *, host_paused: Callable[[str], bool] | None = None
+        self,
+        url: str,
+        *,
+        host_paused: Callable[[str], bool] | None = None,
+        progress: Callable[[], None] | None = None,
     ) -> PublicResponse:
         """Render ``url`` and return its HTML; raise ``BrowserFetchError`` otherwise."""
         self._active += 1
@@ -428,7 +433,7 @@ class PageBrowser:
                     running.proxy.pause_checks.append(host_paused)
                 try:
                     async with asyncio.timeout(_FETCH_SECONDS + 10):
-                        return await _render(running, url)
+                        return await _render(running, url, progress)
                 except TimeoutError as error:
                     raise BrowserFetchError(
                         "the browser did not finish loading the page"
@@ -616,7 +621,9 @@ async def _connect(process: asyncio.subprocess.Process, profile: Path) -> _DevTo
     return _DevTools(socket)
 
 
-async def _render(running: _Running, url: str) -> PublicResponse:
+async def _render(
+    running: _Running, url: str, progress: Callable[[], None] | None
+) -> PublicResponse:
     devtools = running.devtools
     started = time.monotonic()
     context = (await devtools.call("Target.createBrowserContext", {"disposeOnDetach": True}))[
@@ -649,10 +656,12 @@ async def _render(running: _Running, url: str) -> PublicResponse:
             refused = running.proxy.refused_since(started)
             if refused and refused[1] == "rate_limited":
                 raise BrowserAccessError(
-                    f"{refused[0]} is limiting requests. Try another source.", rate_limited=True
+                    f"{refused[0]} is limiting requests. Try another source.", code="rate_limited"
                 )
             raise BrowserFetchError(_navigation_failure(str(error), refused))
-        await _settle(devtools, session, events, navigation["frameId"], started + _FETCH_SECONDS)
+        await _settle(
+            devtools, session, events, navigation["frameId"], started + _FETCH_SECONDS, progress
+        )
         page = await _evaluate(devtools, session, _PAGE_SCRIPT)
     finally:
         if session is not None:
@@ -668,6 +677,7 @@ async def _settle(
     events: asyncio.Queue[dict[str, Any]],
     frame: str,
     deadline: float,
+    progress: Callable[[], None] | None = None,
 ) -> None:
     """Wait until the page stopped loading and changing, or the deadline passed.
 
@@ -678,6 +688,8 @@ async def _settle(
     idle = False
     stable = 0
     length = -1
+    longest = 0
+    document_request = None
     next_check = time.monotonic() + _POLL_SECONDS
     while (now := time.monotonic()) < deadline:
         if now >= next_check:
@@ -686,6 +698,9 @@ async def _settle(
             if str(state.get("title", "")).strip().lower() in SELF_SOLVING_CHECK_TITLES:
                 raise BrowserAccessError("the page showed an access check. Try another source.")
             current = state.get("length", 0)
+            if progress is not None and current > longest:
+                longest = current
+                progress()
             stable = stable + 1 if state.get("ready") == "complete" and current == length else 0
             length = current
             if stable >= (1 if idle else 4):
@@ -701,25 +716,43 @@ async def _settle(
             raise BrowserFetchError("the browser tab closed or crashed while loading the page")
         params = event.get("params", {})
         if (
-            method == "Network.responseReceived"
+            method == "Network.dataReceived"
+            and progress is not None
+            and document_request is not None
+            and params.get("requestId") == document_request
+            and params.get("dataLength", 0) > 0
+        ):
+            progress()
+        if (
+            method in {"Network.responseReceived", "Network.requestWillBeSent"}
             and params.get("frameId") == frame
             and params.get("type") == "Document"
-            and (status := params.get("response", {}).get("status")) in {401, 403, 407, 429}
         ):
-            response = params["response"]
+            response = params.get("response") or params.get("redirectResponse")
+            if not response:
+                continue
+            status = int(response.get("status", 0))
+            document_request = params.get("requestId") if 200 <= status < 300 else None
             headers = {
                 key.lower(): str(value) for key, value in response.get("headers", {}).items()
             }
             host = urlsplit(response.get("url", "")).hostname
+            delay = parse_retry_after(headers)
             pause = None
             if status == 429 and host and headers.get("x-ratelimit-global", "").lower() == "true":
-                delay = parse_retry_after(headers)
                 pause = normalize_host(host) or host, 30.0 if delay is None else delay
-            raise BrowserAccessError(
-                f"the site answered HTTP {status} in the browser. Try another source.",
-                rate_limited=status == 429,
-                pause=pause,
-            )
+            if host and (wait := long_retry(status, headers)) is not None:
+                raise BrowserAccessError(
+                    retry_message(host, status, wait),
+                    code="server_error" if status >= 500 else "rate_limited",
+                    pause=pause,
+                )
+            if status in {401, 403, 407, 429}:
+                raise BrowserAccessError(
+                    f"the site answered HTTP {status} in the browser. Try another source.",
+                    code="rate_limited" if status == 429 else "access_denied",
+                    pause=pause,
+                )
         if method == "Page.lifecycleEvent" and params.get("frameId") == frame:
             if params.get("name") == "init":
                 idle, stable = False, 0
@@ -761,7 +794,7 @@ def _page_response(page: dict[str, Any]) -> PublicResponse:
     if status in {401, 403, 407, 429}:
         raise BrowserAccessError(
             f"the site answered HTTP {status} in the browser. Try another source.",
-            rate_limited=status == 429,
+            code="rate_limited" if status == 429 else "access_denied",
         )
     if not isinstance(status, int) or status >= 400:
         raise BrowserFetchError(f"the site answered HTTP {status} in the browser too")

@@ -85,6 +85,8 @@ class StreamingResponse:
 
     def __init__(self, chunks: list[bytes], *, headers: dict[str, str] | None = None) -> None:
         self._chunks = chunks
+        self.astream_task = None
+        self.closed = False
         self.headers = headers or {}
         self.status_code = 200
         self.url = "https://example.com/stream"
@@ -93,16 +95,8 @@ class StreamingResponse:
         for chunk in self._chunks:
             yield chunk
 
-
-class _StreamingRequest:
-    def __init__(self, response: StreamingResponse) -> None:
-        self._response = response
-
-    async def __aenter__(self) -> StreamingResponse:
-        return self._response
-
-    async def __aexit__(self, *arguments: object) -> None:
-        del arguments
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 class StreamingSession:
@@ -120,11 +114,11 @@ class StreamingSession:
     async def __aexit__(self, *arguments: object) -> None:
         del arguments
 
-    def stream(self, method: str, url: str, **kwargs: object) -> _StreamingRequest:
+    async def request(self, method: str, url: str, **kwargs: object) -> StreamingResponse:
         if self._response is None:
-            raise AssertionError("stream() requires a configured fake response")
+            raise AssertionError("request() requires a configured fake response")
         self.calls.append((method, url, kwargs))
-        return _StreamingRequest(self._response)
+        return self._response
 
 
 @pytest.fixture(autouse=True)
@@ -156,7 +150,7 @@ def install_http_get(
     """
 
     async def _fake_http_get(
-        session: object, url: str, max_bytes: int, *, truncate: bool = False
+        session: object, url: str, max_bytes: int, *, truncate: bool = False, **_options: Any
     ) -> PublicResponse:
         del session, max_bytes, truncate
         return responder(url)

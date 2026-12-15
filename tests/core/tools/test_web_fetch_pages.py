@@ -664,7 +664,7 @@ async def test_refs_are_refused_across_sessions_agents_projects_expiry_and_trave
 @pytest.mark.asyncio
 async def test_an_unusable_ref_beside_url_fetches_the_url_and_says_why(tmp_path, monkeypatch):
     network = AsyncMock(
-        side_effect=lambda session, url, max_bytes, truncate=False: make_result(
+        side_effect=lambda session, url, max_bytes, **options: make_result(
             text="Iron page", url=url
         )
     )

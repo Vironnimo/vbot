@@ -57,7 +57,7 @@ class _Web:
         self.accept: list[str] = []
 
         async def http_get(
-            session: object, url: str, max_bytes: int, *, truncate: bool = False
+            session: object, url: str, max_bytes: int, *, truncate: bool = False, **_options: Any
         ) -> PublicResponse:
             del session, truncate
             self.requested.append((url, max_bytes))

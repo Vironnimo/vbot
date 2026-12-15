@@ -357,6 +357,37 @@ async def test_no_service_for_blocked_targets_missing_pages_or_direct_settings(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("at_limit", [False, True])
+async def test_redirect_retry_and_paid_recovery_share_one_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at_limit: bool
+) -> None:
+    loop = asyncio.get_running_loop()
+    now = [loop.time()]
+    monkeypatch.setattr(loop, "time", lambda: now[0])
+    monkeypatch.setattr(public_http, "sleep_for_retry", AsyncMock())
+    statuses = iter([302, 503, 403])
+
+    def get(url: str) -> public_http.PublicResponse:
+        now[0] += 5 if at_limit else 4
+        return make_result(status_code=next(statuses), headers={"Location": "/other"}, url=url)
+
+    install_http_get(monkeypatch, get)
+
+    def service(request: httpx.Request) -> httpx.Response:
+        now[0] += 4
+        return httpx.Response(200, json={"results": [{"url": URL, "raw_content": "Too late"}]})
+
+    with respx.mock(assert_all_called=False) as routes:
+        route = routes.post(TAVILY).mock(side_effect=service)
+        result = await fetch(tmp_path, {"url": URL}, **_service("tavily", "fallback"))
+        assert route.call_count == (0 if at_limit else 1)
+    error = result["error"]
+    assert error["code"] == "timeout"
+    assert error["retryable"] is at_limit
+    assert error["attempts_made"] == (3 if at_limit else 4)
+
+
+@pytest.mark.asyncio
 async def test_cancellation_propagates_without_direct_replay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -6,21 +6,25 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import math
 import re
 import threading
 from collections import Counter
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlparse
 
 import curl_cffi.requests
 import pytest
 from curl_cffi import CurlECode, CurlOpt
+from curl_cffi.curl import CURL_WRITEFUNC_ERROR
 from curl_cffi.requests.exceptions import (
     CertificateVerifyError,
     ConnectTimeout,
     ReadTimeout,
+    RequestException,
     SSLError,
 )
 from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
@@ -477,7 +481,7 @@ async def test_transport_failures_are_retried_only_as_far_as_useful(
     [
         ([make_result(status_code=503, text="try later")] * 2, [None, None]),
         ([CurlConnectionError("connection reset")], [None]),
-        ([make_result(status_code=429, headers={"Retry-After": "7"})], [7.0]),
+        ([make_result(status_code=429, headers={"Retry-After": "3"})], [3.0]),
     ],
     ids=["server-busy", "connection-reset", "retry-after"],
 )
@@ -570,7 +574,11 @@ async def test_request_is_a_pinned_browser_like_get_with_a_streamed_body(
     # The connection targets exactly the address that cleared validation.
     assert session.curl_options[CurlOpt.RESOLVE] == pins
     assert session.calls == [
-        ("GET", request_url, {"allow_redirects": False, "timeout": public_http._REQUEST_TIMEOUT})
+        (
+            "GET",
+            request_url,
+            {"stream": True, "allow_redirects": False, "timeout": public_http._REQUEST_TIMEOUT},
+        )
     ]
 
 
@@ -841,36 +849,130 @@ async def test_a_paused_host_admits_one_probe_then_releases_other_calls(
 
 
 @pytest.mark.asyncio
-async def test_a_page_rate_limit_leaves_other_paths_readable(tmp_path, monkeypatch):
-    waiting = asyncio.Event()
-    resume = asyncio.Event()
-
-    async def sleep(attempt, retry_after):
-        assert retry_after == 90
-        waiting.set()
-        await resume.wait()
-
-    monkeypatch.setattr(public_http, "sleep_for_retry", sleep)
+@pytest.mark.parametrize(
+    ("status", "code", "delay"),
+    [
+        (429, "rate_limited", "1000"),
+        (406, "rate_limited", "30"),
+        (503, "server_error", "3.01"),
+        (302, "rate_limited", "30"),
+    ],
+)
+async def test_a_long_wait_ends_only_this_url(
+    tmp_path, monkeypatch, retry_sleeps, status, code, delay
+):
     attempts = []
 
-    def get(url):
+    async def request(session, _method, url, **_kwargs):
         attempts.append(url)
-        if len(attempts) == 1:
-            return make_result(status_code=429, headers={"retry-after": "90"}, url=url)
-        return make_result(text="readable", headers={"Content-Type": "text/plain"}, url=url)
+        receive = session.curl_options[CurlOpt.HEADERFUNCTION]
+        response_status = status if len(attempts) == 1 else 200
+        for line in (
+            "HTTP/1.1 103 Early Hints",
+            "Link: </style.css>",
+            "",
+            f"HTTP/2 {response_status}",
+            f"Retry-After: {delay}",
+            "Content-Type: text/plain",
+        ):
+            receive((line + "\r\n").encode())
+        # curl_cffi doesn't return a Response until the body starts. The
+        # server can stall indefinitely after finishing these headers.
+        if receive(b"\r\n") == CURL_WRITEFUNC_ERROR:
+            raise RequestException("stopped by callback", CurlECode.WRITE_ERROR)
+        assert response_status == 200
+        return StreamingResponse([b"readable"])
 
-    install_http_get(monkeypatch, get)
-    tool, context = web_fetch_registry(), make_context(tmp_path)
-    first = asyncio.create_task(tool.dispatch(context, {"url": "https://example.com/limited"}))
+    monkeypatch.setattr(StreamingSession, "request", request)
+    tool = web_fetch_registry(
+        settings_loader=lambda: {"provider": "tavily", "mode": "fallback"},
+        credential_resolver=Mock(side_effect=AssertionError("must not start paid recovery")),
+    )
+    context = make_context(tmp_path)
+    limited, healthy = "https://example.com/limited", "https://example.com/healthy"
+    error = assert_failure_envelope(await tool.dispatch(context, {"url": limited}), code)
+    assert error["attempts_made"] == 1
+    assert str(math.ceil(float(delay))) in error["message"]
+    assert_success_envelope(await tool.dispatch(context, {"url": healthy}))
+    assert attempts == [limited, healthy] and retry_sleeps == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunks", "ok"),
+    [
+        ([10, 20, 30, 44], True),
+        ([10, 20, 30, 45], False),
+        ([5, 21], False),
+    ],
+)
+async def test_only_arriving_data_extends_the_deadline_up_to_45_seconds(
+    tmp_path, monkeypatch, chunks, ok
+):
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    now = [started]
+    monkeypatch.setattr(loop, "time", lambda: now[0])
+
+    class Download(StreamingResponse):
+        @override
+        async def aiter_content(self) -> AsyncIterator[bytes]:
+            for at in chunks:
+                now[0] = started + at
+                yield b"body"
+                await asyncio.sleep(0)
+
+    response = Download([], headers={"Content-Type": "text/plain"})
+    monkeypatch.setattr(curl_cffi.requests, "AsyncSession", lambda **_: StreamingSession(response))
+    result = await fetch(tmp_path, {"url": "https://example.com/page"})
+    if ok:
+        assert assert_success_envelope(result)["content"] == "body" * len(chunks)
+    else:
+        assert assert_failure_envelope(result, "timeout")["attempts_made"] == 1
+
+
+@pytest.mark.asyncio
+async def test_stalled_page_expires_while_its_sibling_keeps_downloading(tmp_path, monkeypatch):
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    now = [started]
+    monkeypatch.setattr(loop, "time", lambda: now[0])
+    stalled = asyncio.Event()
+    cancelled = asyncio.Event()
+    cleanup = asyncio.Event()
+
+    class Download(StreamingResponse):
+        @override
+        async def aiter_content(self) -> AsyncIterator[bytes]:
+            if self.url.endswith("/slow"):
+                stalled.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    cancelled.set()
+                    await cleanup.wait()
+            await stalled.wait()
+            now[0] += 10
+            yield b"first "
+            now[0] += 5
+            await cancelled.wait()
+            yield b"second"
+
+    async def request(_session, _method, url, **_kwargs):
+        response = Download([], headers={"Content-Type": "text/plain"})
+        response.url = url
+        return response
+
+    monkeypatch.setattr(StreamingSession, "request", request)
     try:
-        async with asyncio.timeout(3):
-            await waiting.wait()
-            assert_success_envelope(
-                await tool.dispatch(context, {"url": "https://example.com/healthy"})
-            )
+        result = await fetch(
+            tmp_path, {"urls": ["https://example.com/slow", "https://example.com/fast"]}
+        )
+        content = assert_success_envelope(result)["content"]
+        assert "timeout" in content and "first second" in content
     finally:
-        resume.set()
-        await first
+        cleanup.set()
+        await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
