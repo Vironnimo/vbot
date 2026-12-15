@@ -509,6 +509,21 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
     [
         pytest.param("bash", "cat ../outside.txt", "not_permitted", id="bash-read-outside"),
         pytest.param("bash", "rm -r build && git status", None, id="bash-inside"),
+        pytest.param(
+            "cmd", 'if not exist "secrets/key.txt" echo absent', "deny_rule", id="cmd-exist-denied"
+        ),
+        pytest.param(
+            "cmd",
+            "for /f %i in (../outside.txt) do echo %i",
+            "not_permitted",
+            id="cmd-loop-read-outside",
+        ),
+        pytest.param(
+            "bash",
+            '''cmd /c "for /f %i in ('type secrets/key.txt') do echo %i"''',
+            "unanalyzable",
+            id="nested-cmd-loop-command",
+        ),
         # A program without a spec: each word, and an option's value, is checked
         # against deny rules and protected locations, and passes otherwise.
         pytest.param("bash", "awk 1 --file=secrets/key.txt", "deny_rule", id="mention-denied"),

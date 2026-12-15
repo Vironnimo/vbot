@@ -29,6 +29,14 @@ _VARIABLE = re.compile(
 )
 _REDIRECT = re.compile(r"^([0-9]?)(>>|>|<)(&[0-9])?")
 _IF_UNARY = frozenset({"exist", "defined", "errorlevel", "cmdextversion"})
+# Only accept an unambiguous file or a double-quoted string. A second cmd
+# interprets command sources after the outer cmd has expanded and unescaped
+# them. Rebuilding that command from the outer words would lose quoting.
+_FOR_INPUT = re.compile(
+    r'\s*@?\s*for\s*/f\s+(?:"(?P<options>[^"%!]+)"\s+)?%%?[a-z]\s+in\s*'
+    r'\(\s*(?:"(?P<quoted>[^"%!]+)"|(?P<file>[^\s"\'`()%!^&|<>;,=]+))\s*\)\s+do(?=\s|$)',
+    re.IGNORECASE,
+)
 
 
 def parse_cmd(text: str, *, delayed_expansion: bool = False) -> Script:
@@ -37,6 +45,15 @@ def parse_cmd(text: str, *, delayed_expansion: bool = False) -> Script:
     pipeline_id: int | None = None
     pipeline_index = 0
     for segment, operator in _segments(text):
+        while match := _FOR_INPUT.match(segment):
+            # With usebackq, double quotes delimit a filename. Without it
+            # they delimit literal data, not a file and not a command.
+            path = match["file"]
+            if path is None and "usebackq" in (match["options"] or "").lower():
+                path = match["quoted"]
+            if path is not None:
+                _read_item(script, Word.literal(path))
+            segment = segment[match.end() :]
         tokens = _tokens(segment)
         words: list[Word] = []
         redirects: list[Redirect] = []
@@ -182,15 +199,23 @@ def _word(text: str, delayed_expansion: bool, *, quoted: bool = False) -> Word:
     return Word(tuple(parts), source, glob=not quoted and any(c in text for c in "*?"))
 
 
+def _read_item(script: Script, path: Word) -> None:
+    # This read happens before the body, even if the body is a separate
+    # block. It doesn't feed the body's stdin as a redirection would.
+    script.commands.append(RawCommand([], path.source, item=Redirect("read", path)))
+
+
 def _strip_conditions(words: list[Word], script: Script) -> list[Word]:
     """The command an ``if``, ``for ... do`` or ``else`` runs; ``set`` assigns a variable."""
     while words:
-        first = _static(words[0]).lower()
-        if first == "if":
+        first = _static(words[0]).lower().lstrip("@")
+        if first in ("if", "if/i"):
             rest = words[1:]
             while rest and _static(rest[0]).lower() in ("/i", "not"):
                 rest = rest[1:]
             if rest and _static(rest[0]).lower() in _IF_UNARY:
+                if _static(rest[0]).lower() == "exist" and len(rest) > 1:
+                    _read_item(script, rest[1])
                 rest = rest[2:]
             elif len(rest) >= 3 and _static(rest[1]).lower() in (
                 "equ",
@@ -207,6 +232,12 @@ def _strip_conditions(words: list[Word], script: Script) -> list[Word]:
             elif len(rest) >= 2 and _static(rest[1]) == "==":
                 rest = rest[3:]
             words = rest
+        elif first.startswith("for/f") or (
+            first == "for" and len(words) > 1 and _static(words[1]).lower().startswith("/f")
+        ):
+            script.error = "the input to cmd for /f can run another command"
+            script.error_hint = "Run the command separately or give for /f a literal input file."
+            return []
         elif first == "for":
             positions = [index for index, word in enumerate(words) if _static(word).lower() == "do"]
             words = words[positions[0] + 1 :] if positions else []

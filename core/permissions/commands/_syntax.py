@@ -151,7 +151,8 @@ class RawCommand:
     ``words``: a .NET method ``call``, an ``expression`` string (a string
     an expression names, not a command word) and an ``item``, the content of
     a provider item a variable path names (``${C:/x}``; a write when assigned
-    to). ``offset`` is the PowerShell source position an entry is ordered by.
+    to). cmd also uses ``item`` for files read by control flow rather than
+    redirected into a command. ``offset`` is the PowerShell source position an entry is ordered by.
     ``top_level`` says outer constants can be used here, including conditional
     and loop bodies but excluding deferred functions and traps.
     ``output_text`` and ``output_variable`` describe expression

@@ -383,7 +383,7 @@ class Analysis:
             _dotnet.expression_string(self, context, raw)
             return
         if raw.item is not None:
-            # ${C:/x}: PowerShell expands wildcards in a variable path too.
+            # PowerShell provider variables and cmd input tests expand wildcards.
             self.access(context, raw, raw.item.kind, raw.item.target, glob=True, tier="a")
             return
         if raw.words:

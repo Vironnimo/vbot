@@ -787,7 +787,34 @@ async def test_bash_plan(line: str, expected: Expected) -> None:
             "if exist x (del x) else (echo (no))",
             id="blocks and literal parentheses",
             commands=("del x", "echo (no)"),
-            paths=("write w/p/x",),
+            paths=("read w/p/x", "write w/p/x"),
+        ),
+        case(
+            'if /i not exist "some folder/*.txt" if exist %UNKNOWN% echo yes',
+            id="exist checks quoted globs and dynamic paths before the body",
+            commands=("echo yes",),
+            paths=("read w/p/some folder/*.txt",),
+            unresolved=("path_read",),
+        ),
+        case(
+            "for /f %i in ('type input.txt') do echo %i",
+            id="for f command input is not a literal set",
+            unresolved=("command",),
+        ),
+        case(
+            'FOR /F "tokens=* usebackq" %%i IN (`echo value ^> out.txt`) DO (echo %%i)',
+            id="for f usebackq command is reparsed by cmd",
+            unresolved=("command",),
+        ),
+        case(
+            'for /f "usebackq delims=" %i in ("input file.txt") do (type body.txt)',
+            id="for f quoted filename and block",
+            paths=("read w/p/input file.txt", "read w/p/body.txt"),
+        ),
+        case(
+            'for /f %i in (input.txt) do echo %i & for /f %j in ("literal text") do echo %j',
+            id="for f file and literal text are distinct",
+            paths=("read w/p/input.txt",),
         ),
         case(
             'cmd /c "rd /s /q build"',
