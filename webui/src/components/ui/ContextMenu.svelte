@@ -11,6 +11,7 @@
   //   above?,            top edge of the anchor's element: a menu without
   //                      room below opens above it instead of covering it
   //   returnFocus,       element focused again after Escape or an action
+  //   toggleButton?,     button whose click toggles this menu
   //   label,             accessible name of the menu
   //   wrapLabels?,         wrap long choices such as absolute folder paths
   //   items: [{ id, label, onSelect, danger?, disabled?, group?, hint? }]
@@ -164,6 +165,12 @@
     const outsideMenu = (target) =>
       !(target instanceof Node && element?.contains(target));
     const handlePointerDown = (event) => {
+      // Leave the toggle open until its click, or it would immediately reopen.
+      if (
+        event.target instanceof Node &&
+        menu?.toggleButton?.contains(event.target)
+      )
+        return;
       if (outsideMenu(event.target)) close();
     };
     const handleScroll = (event) => {

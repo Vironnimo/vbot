@@ -88,7 +88,12 @@
 
   function showMenu(event) {
     event.preventDefault();
-    const text = selectedFileText(event.currentTarget.closest('.file-link'));
+    if (event.type === 'click' && menu) {
+      menu = null;
+      return;
+    }
+    const group = event.currentTarget.closest('.file-link');
+    const text = selectedFileText(group);
     const items = [];
     if (preview)
       items.push({
@@ -124,6 +129,7 @@
     }
     menu = {
       ...contextMenuAnchor(event),
+      toggleButton: group.querySelector('.file-menu'),
       returnFocus:
         event.target.closest('a,button,video') ??
         event.currentTarget.querySelector('a'),
