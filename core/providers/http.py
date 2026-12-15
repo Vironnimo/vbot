@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from compression import zstd
 from dataclasses import dataclass
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, Literal, override
+from typing import TYPE_CHECKING, Any, Literal, Never, override
 
 import httpx
 
@@ -386,11 +386,22 @@ def classify_http_status(
 # ---------------------------------------------------------------------------
 
 
+def transport_error_cause(error: Exception) -> Exception | None:
+    """Keep raw protocol diagnostics out of tracebacks as well as messages."""
+    return None if isinstance(error, httpx.ProtocolError) else error
+
+
 def transport_error_detail(error: Exception) -> str:
     """HTTP protocol errors may quote a whole credential-bearing header."""
-    if isinstance(error, httpx.ProtocolError):
+    if transport_error_cause(error) is None:
         return type(error).__name__
     return str(error).strip() or type(error).__name__
+
+
+def raise_stream_read_error(error: httpx.TransportError) -> Never:
+    raise NetworkError(
+        f"Stream read failed: {transport_error_detail(error)}"
+    ) from transport_error_cause(error)
 
 
 def wrap_network_error(error: Exception) -> NetworkError | ProviderTimeoutError:
@@ -900,7 +911,7 @@ async def connect_streaming_with_retry(
         try:
             response = await client.send(request, stream=True)
         except httpx.TransportError as exc:
-            raise wrap_transport_error(exc) from exc
+            raise wrap_transport_error(exc) from transport_error_cause(exc)
 
         if auth_recovery is not None:
             auth_recovery.record_response(response.status_code, headers)
@@ -911,7 +922,7 @@ async def connect_streaming_with_retry(
                 finally:
                     await response.aclose()
             except httpx.TransportError as exc:
-                raise wrap_transport_error(exc) from exc
+                raise wrap_transport_error(exc) from transport_error_cause(exc)
             if auth_recovery is not None:
                 auth_recovery.record_response(response.status_code, headers, error_body)
             _check_encoding_rejection(
@@ -956,7 +967,7 @@ async def post_json_with_retry(
                 endpoint_path, content=body_bytes, headers=headers, extensions=extensions
             )
         except httpx.TransportError as exc:
-            raise wrap_transport_error(exc) from exc
+            raise wrap_transport_error(exc) from transport_error_cause(exc)
 
         if auth_recovery is not None:
             auth_recovery.record_response(

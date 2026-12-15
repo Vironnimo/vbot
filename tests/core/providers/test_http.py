@@ -7,6 +7,7 @@ import asyncio
 import gzip
 import json
 import threading
+import traceback
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
@@ -588,6 +589,7 @@ async def test_adapter_transport_wrapper_relabels_connection_failures(
     ("failure", "expected"),
     [
         (httpx.ReadError, NetworkError),
+        (httpx.RemoteProtocolError, NetworkError),
         (httpx.ReadTimeout, ProviderTimeoutError),
         (asyncio.CancelledError, asyncio.CancelledError),
     ],
@@ -611,7 +613,7 @@ async def test_failed_error_body_read_closes_the_stream(
     body = BrokenBody()
     client = _mock_client(lambda request: httpx.Response(503, stream=body))
     try:
-        with caller_owns_retries(), pytest.raises(expected):
+        with caller_owns_retries(), pytest.raises(expected) as caught:
             await connect_streaming_with_retry(
                 client,
                 "/stream",
@@ -623,6 +625,10 @@ async def test_failed_error_body_read_closes_the_stream(
         await client.aclose()
 
     assert body.closed
+    if failure is httpx.RemoteProtocolError:
+        assert "body interrupted" not in "".join(traceback.format_exception(caught.value))
+    elif failure is httpx.ReadError:
+        assert isinstance(caught.value.__cause__, httpx.ReadError)
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from core.providers.http import classify_http_status, wrap_network_error
+from core.providers.http import classify_http_status, transport_error_cause, wrap_network_error
 from core.providers.openai_subscription_auth import openai_subscription_token_extra
 from core.providers.providers import (
     MINIMAX_OAUTH_DEVICE_FLOW,
@@ -168,7 +168,7 @@ async def _post_device_authorization(
             headers={"Accept": "application/json"},
         )
     except httpx.HTTPError as error:
-        raise wrap_network_error(error) from error
+        raise wrap_network_error(error) from transport_error_cause(error)
 
     return _checked_device_response(response)
 
@@ -184,7 +184,7 @@ async def _post_json_device_authorization(
             headers={"Accept": "application/json"},
         )
     except httpx.HTTPError as error:
-        raise wrap_network_error(error) from error
+        raise wrap_network_error(error) from transport_error_cause(error)
 
     return _checked_device_response(response)
 
@@ -213,7 +213,7 @@ async def _post_minimax_device_authorization(
             },
         )
     except httpx.HTTPError as error:
-        raise wrap_network_error(error) from error
+        raise wrap_network_error(error) from transport_error_cause(error)
 
     return _checked_device_response(response)
 
@@ -363,7 +363,7 @@ async def _post_device_token(
             headers={"Accept": "application/json"},
         )
     except httpx.HTTPError as error:
-        raise wrap_network_error(error) from error
+        raise wrap_network_error(error) from transport_error_cause(error)
 
     if (
         _is_xai_flow(oauth_config) or _is_nous_flow(oauth_config)
@@ -388,7 +388,7 @@ async def _post_opencode_device_token(
             headers={"Accept": "application/json"},
         )
     except httpx.HTTPError as error:
-        raise wrap_network_error(error) from error
+        raise wrap_network_error(error) from transport_error_cause(error)
 
     if _is_standard_device_flow_error(response):
         return response
@@ -416,7 +416,7 @@ async def _post_minimax_device_token(
             },
         )
     except httpx.HTTPError as error:
-        raise wrap_network_error(error) from error
+        raise wrap_network_error(error) from transport_error_cause(error)
 
     return _checked_device_response(response)
 
@@ -437,7 +437,7 @@ async def _post_openai_device_token(
             headers={"Accept": "application/json"},
         )
     except httpx.HTTPError as error:
-        raise wrap_network_error(error) from error
+        raise wrap_network_error(error) from transport_error_cause(error)
 
     if response.status_code in OPENAI_DEVICE_PENDING_STATUS_CODES:
         return response
@@ -529,7 +529,7 @@ async def _post_authorization_code_token(
             headers={"Accept": "application/json"},
         )
     except httpx.HTTPError as error:
-        raise wrap_network_error(error) from error
+        raise wrap_network_error(error) from transport_error_cause(error)
 
     return _checked_device_response(response)
 
@@ -576,7 +576,7 @@ async def _get_token_exchange(
             },
         )
     except httpx.HTTPError as error:
-        raise wrap_network_error(error) from error
+        raise wrap_network_error(error) from transport_error_cause(error)
 
     return _checked_device_response(response, idempotent=True)
 

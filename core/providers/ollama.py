@@ -99,7 +99,7 @@ from core.providers.http import (
     iter_stream_lines,
     parse_sse_json_data,
     post_json_with_retry,
-    transport_error_detail,
+    raise_stream_read_error,
     wrap_network_error,
 )
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
@@ -731,6 +731,6 @@ class OllamaAdapter(ProviderAdapter):
         except httpx.TimeoutException as exc:
             raise wrap_network_error(exc) from exc
         except httpx.TransportError as exc:
-            raise NetworkError(f"Stream read failed: {transport_error_detail(exc)}") from exc
+            raise_stream_read_error(exc)
         finally:
             await response.aclose()

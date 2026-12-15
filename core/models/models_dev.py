@@ -49,7 +49,7 @@ from core.models.models import (
     ModelRegistry,
 )
 from core.models.pricing import TokenPricing
-from core.providers.http import classify_http_status, wrap_network_error
+from core.providers.http import classify_http_status, transport_error_cause, wrap_network_error
 from core.providers.reasoning import THINKING_EFFORT_ORDER
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
@@ -470,7 +470,7 @@ async def fetch_catalog(
             try:
                 response = await active.get(url)
             except httpx.TransportError as exc:
-                raise wrap_network_error(exc) from exc
+                raise wrap_network_error(exc) from transport_error_cause(exc)
             if response.status_code >= 400:
                 body = response.text
                 detail = (

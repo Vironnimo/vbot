@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import traceback
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from typing import Any, override
@@ -898,6 +899,6 @@ async def test_mid_stream_transport_failure_is_wrapped_and_closes_the_response(
             async for delta in make_adapter().stream(SAMPLE_MESSAGES, model_id=MODEL_ID):
                 received.append(delta)
 
-    assert "private-credential" not in str(caught.value)
+    assert "private-credential" not in "".join(traceback.format_exception(caught.value))
     assert received == [{"type": "content_delta", "text": "A"}]
     assert body.closed

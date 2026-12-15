@@ -29,7 +29,7 @@ from core.debug import (
 )
 from core.debug.redaction import redact_headers, redact_url
 from core.models.discovery import build_discovery_request
-from core.providers.http import transport_error_detail
+from core.providers.http import transport_error_cause, transport_error_detail
 from core.utils.tls import shared_ssl_context
 from core.utils.workers import BoundedWorkerPool
 from server.events import RESOURCE_KIND_DEBUG_TRACES
@@ -343,7 +343,7 @@ async def _debug_model_probe(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(
             RPC_ERROR_DOMAIN,
             f"failed to fetch models endpoint for provider '{provider_id}': {detail}",
-        ) from exc
+        ) from transport_error_cause(exc)
 
     await _save_model_probe_trace(
         runtime,

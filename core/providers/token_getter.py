@@ -14,7 +14,7 @@ import httpx
 from core.providers.account_catalogs import OAUTH_CATALOG_GRANT, credential_fingerprint
 from core.providers.accounts import Account
 from core.providers.errors import ProviderAuthError, ProviderError, ProviderRateLimitError
-from core.providers.http import wrap_network_error
+from core.providers.http import transport_error_cause, wrap_network_error
 from core.providers.openai_subscription_auth import openai_subscription_token_extra
 from core.providers.providers import (
     MINIMAX_OAUTH_DEVICE_FLOW,
@@ -371,7 +371,7 @@ class OAuthTokenGetter:
                     },
                 )
             except httpx.TransportError as exc:
-                raise wrap_network_error(exc) from exc
+                raise wrap_network_error(exc) from transport_error_cause(exc)
         finally:
             if close_client:
                 await client.aclose()
@@ -409,7 +409,7 @@ class OAuthTokenGetter:
                         headers=headers,
                     )
             except httpx.TransportError as exc:
-                raise wrap_network_error(exc) from exc
+                raise wrap_network_error(exc) from transport_error_cause(exc)
         finally:
             if close_client:
                 await client.aclose()
