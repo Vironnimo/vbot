@@ -296,15 +296,37 @@ def _nested_cmd(analysis: Analysis, context: Context, raw: RawCommand, values: l
         lowered = text.lower()
         if lowered.startswith("/v:on"):
             delayed = True
-        if lowered[:2] in ("/c", "/k") and (len(lowered) == 2 or lowered[2] in '"'):
-            rest = [text[2:]] if len(text) > 2 else []
+        if lowered[:2] in ("/c", "/k"):
             tail = values[index + 1 :]
             if any(not item.static for item in tail):
                 analysis.unresolve(
                     "command", raw.source, "cmd runs a command computed when it runs"
                 )
                 return
-            line = " ".join([*rest, *(item.text or "" for item in tail)])
+            parts = [item.text or "" for item in tail]
+            # A single argument is the whole script. With separate operands,
+            # retain spaces inside a filename instead of turning its suffix
+            # into the command after an IF EXIST condition.
+            # An attached script or a mix of script fragments and operands
+            # has lost quote boundaries we cannot infer from argument values.
+            if len(text) != 2 or (
+                len(parts) > 1
+                and (
+                    not parts[0] or re.search(r"\s", parts[0]) or any('"' in part for part in parts)
+                )
+            ):
+                analysis.unresolve(
+                    "command",
+                    raw.source,
+                    "cmd command quoting is ambiguous",
+                    hint="Pass the whole command as one script after /c or /k.",
+                )
+                return
+            if len(parts) > 1:
+                parts = [
+                    f'"{part}"' if not part or re.search(r"[ \t]", part) else part for part in parts
+                ]
+            line = " ".join(parts)
             nested(analysis, context, raw, "cmd", line, delayed_expansion=delayed)
             return
     if raw.reads_input:

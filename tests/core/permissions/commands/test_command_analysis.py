@@ -812,6 +812,11 @@ async def test_bash_plan(line: str, expected: Expected) -> None:
             paths=("read w/p/input file.txt", "read w/p/body.txt"),
         ),
         case(
+            "if exist ready.txt for /f %i in (input.txt) do type body.txt",
+            id="condition followed directly by a file loop",
+            paths=("read w/p/ready.txt", "read w/p/input.txt", "read w/p/body.txt"),
+        ),
+        case(
             'for /f %i in (input.txt) do echo %i & for /f %j in ("literal text") do echo %j',
             id="for f file and literal text are distinct",
             paths=("read w/p/input.txt",),
@@ -820,6 +825,16 @@ async def test_bash_plan(line: str, expected: Expected) -> None:
             'cmd /c "rd /s /q build"',
             id="nested cmd unwraps",
             paths=("write w/p/build/**",),
+        ),
+        case(
+            'cmd /c if exist "demo file.txt" type "body file.txt"',
+            id="nested cmd retains operands with spaces",
+            paths=("read w/p/demo file.txt", "read w/p/body file.txt"),
+        ),
+        case(
+            'cmd /c "if exist ready.txt" type body.txt',
+            id="nested cmd with a partial script cannot be reconstructed",
+            unresolved=("command",),
         ),
         case(
             "certutil -v -decode -f -sid 22 -gmt in.b64 ../out.bin & "
@@ -915,6 +930,27 @@ async def test_bash_plan(line: str, expected: Expected) -> None:
 @pytest.mark.asyncio
 async def test_cmd_plan(line: str, expected: Expected) -> None:
     check(await _analyze(line, "cmd"), expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tail",
+    [
+        ["if", "exist", "demo file.txt", "type", "body file.txt"],
+        ['if exist "demo file.txt" type "body file.txt"'],
+    ],
+)
+async def test_cmd_argv_preserves_condition_and_body_operands(tail: list[str]) -> None:
+    analyzer = CommandAnalyzer(powershell_executable=None)
+    plan = await analyzer.analyze_argv(
+        ["cmd", "/c", *tail],
+        cwd=CWD,
+        home=HOME,
+        env=_ENV,
+    )
+    assert not plan.unresolved
+    assert [access.path for access in plan.paths] == [CWD / "demo file.txt", CWD / "body file.txt"]
+    await analyzer.aclose()
 
 
 @pytest.mark.parametrize(

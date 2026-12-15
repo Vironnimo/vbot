@@ -45,21 +45,13 @@ def parse_cmd(text: str, *, delayed_expansion: bool = False) -> Script:
     pipeline_id: int | None = None
     pipeline_index = 0
     for segment, operator in _segments(text):
-        while match := _FOR_INPUT.match(segment):
-            # With usebackq, double quotes delimit a filename. Without it
-            # they delimit literal data, not a file and not a command.
-            path = match["file"]
-            if path is None and "usebackq" in (match["options"] or "").lower():
-                path = match["quoted"]
-            if path is not None:
-                _read_item(script, Word.literal(path))
-            segment = segment[match.end() :]
         tokens = _tokens(segment)
         words: list[Word] = []
+        offsets: list[int] = []
         redirects: list[Redirect] = []
         index = 0
         while index < len(tokens):
-            token, quoted = tokens[index]
+            token, quoted, offset = tokens[index]
             redirect = None if quoted else _REDIRECT.match(token)
             if redirect is not None:
                 rest = token[redirect.end() :]
@@ -74,8 +66,9 @@ def parse_cmd(text: str, *, delayed_expansion: bool = False) -> Script:
                     redirects.append(Redirect(kind, _word(rest, delayed_expansion)))
                 continue
             words.append(_word(token, delayed_expansion, quoted=quoted))
+            offsets.append(offset)
             index += 1
-        words = _strip_conditions(words, script)
+        words = _strip_conditions(words, script, segment, offsets)
         pipeline = None
         if operator == "|" or pipeline_id is not None:
             if pipeline_id is None:
@@ -141,19 +134,22 @@ def _opens_block(before: str) -> bool:
     if not words:
         return True
     first, last = words[0].lower(), words[-1].lower()
+    if last == "in" and len(words) >= 3 and re.fullmatch(r"%%?[A-Za-z]", words[-2]):
+        # An IF can run a FOR directly. Its IN (...) is not the IF body.
+        return False
     return last in ("do", "else") or first in ("if", "else")
 
 
-def _tokens(segment: str) -> list[tuple[str, bool]]:
-    """Whitespace-separated tokens with quotes and escapes removed, and whether one was quoted."""
-    tokens: list[tuple[str, bool]] = []
+def _tokens(segment: str) -> list[tuple[str, bool, int]]:
+    """Unescaped words, quote flags and offsets into the original segment."""
+    tokens: list[tuple[str, bool, int]] = []
     current: list[str] = []
     quoted = in_quotes = False
     started = False
-    index = 0
-    segment = segment.lstrip()
-    if segment.startswith("@"):
-        segment = segment[1:]
+    index = len(segment) - len(segment.lstrip())
+    if segment.startswith("@", index):
+        index += 1
+    start = index
     while index < len(segment):
         character = segment[index]
         if character == '"':
@@ -165,17 +161,19 @@ def _tokens(segment: str) -> list[tuple[str, bool]]:
             started = True
         elif character in " \t" and not in_quotes:
             if started:
-                tokens.append(("".join(current), quoted))
+                tokens.append(("".join(current), quoted, start))
             current, quoted, started = [], False, False
+            start = index + 1
         elif character in "<>" and not in_quotes and started and not "".join(current).isdigit():
-            tokens.append(("".join(current), quoted))
+            tokens.append(("".join(current), quoted, start))
             current, quoted, started = [character], False, True
+            start = index
         else:
             current.append(character)
             started = True
         index += 1
     if started:
-        tokens.append(("".join(current), quoted))
+        tokens.append(("".join(current), quoted, start))
     return tokens
 
 
@@ -205,7 +203,9 @@ def _read_item(script: Script, path: Word) -> None:
     script.commands.append(RawCommand([], path.source, item=Redirect("read", path)))
 
 
-def _strip_conditions(words: list[Word], script: Script) -> list[Word]:
+def _strip_conditions(
+    words: list[Word], script: Script, segment: str, offsets: list[int]
+) -> list[Word]:
     """The command an ``if``, ``for ... do`` or ``else`` runs; ``set`` assigns a variable."""
     while words:
         first = _static(words[0]).lower().lstrip("@")
@@ -235,9 +235,22 @@ def _strip_conditions(words: list[Word], script: Script) -> list[Word]:
         elif first.startswith("for/f") or (
             first == "for" and len(words) > 1 and _static(words[1]).lower().startswith("/f")
         ):
-            script.error = "the input to cmd for /f can run another command"
-            script.error_hint = "Run the command separately or give for /f a literal input file."
-            return []
+            # Match the original text at the current command, including after
+            # another condition. Tokenization loses the source's quote placement.
+            match = _FOR_INPUT.match(segment, offsets[-len(words)])
+            if match is None:
+                script.error = "the input to cmd for /f can run another command"
+                script.error_hint = (
+                    "Run the command separately or give for /f a literal input file."
+                )
+                return []
+            path = match["file"]
+            if path is None and "usebackq" in (match["options"] or "").lower():
+                path = match["quoted"]
+            if path is not None:
+                _read_item(script, Word.literal(path))
+            while words and offsets[-len(words)] < match.end():
+                words = words[1:]
         elif first == "for":
             positions = [index for index, word in enumerate(words) if _static(word).lower() == "do"]
             words = words[positions[0] + 1 :] if positions else []
