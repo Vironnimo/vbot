@@ -878,6 +878,11 @@ class _BrokenStream(httpx.AsyncByteStream):
     ("failure", "error_type"),
     [
         pytest.param(httpx.ReadError("connection reset"), NetworkError, id="read-error"),
+        pytest.param(
+            httpx.RemoteProtocolError("illegal header line: b'Bad header: private-credential'"),
+            NetworkError,
+            id="malformed-trailer",
+        ),
         pytest.param(httpx.ReadTimeout("stream timed out"), ProviderTimeoutError, id="timeout"),
     ],
 )
@@ -889,9 +894,10 @@ async def test_mid_stream_transport_failure_is_wrapped_and_closes_the_response(
     received: list[dict[str, Any]] = []
     with respx.mock:
         respx.post(OPENAI_URL).mock(return_value=httpx.Response(200, stream=body))
-        with pytest.raises(error_type):
+        with pytest.raises(error_type) as caught:
             async for delta in make_adapter().stream(SAMPLE_MESSAGES, model_id=MODEL_ID):
                 received.append(delta)
 
+    assert "private-credential" not in str(caught.value)
     assert received == [{"type": "content_delta", "text": "A"}]
     assert body.closed

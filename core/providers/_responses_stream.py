@@ -52,6 +52,7 @@ from core.providers.http import (
     iter_stream_lines,
     parse_sse_json_data,
     split_stream_lines,
+    transport_error_detail,
     wrap_network_error,
 )
 from core.providers.reasoning import merge_reasoning_meta
@@ -163,7 +164,7 @@ async def stream_responses_sse(
     except httpx.TimeoutException as exc:
         raise wrap_network_error(exc) from exc
     except httpx.TransportError as exc:
-        raise NetworkError(f"Stream read failed: {exc}") from exc
+        raise NetworkError(f"Stream read failed: {transport_error_detail(exc)}") from exc
     finally:
         await response.aclose()
 
