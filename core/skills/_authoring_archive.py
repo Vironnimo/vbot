@@ -82,15 +82,15 @@ class SkillArchives:
             _check_writer(writer)
             skill_dir = self._owner._resolved_skill_dir(target_root, skill_name)
             root = skill_dir.parent
-            reason, absorbed_into = self._archive_reason(root, skill_dir, reason, absorbed_into)
+            reason, target = self._archive_reason(root, skill_dir, reason, absorbed_into)
             if followed and absorbed_into is None:
                 raise SkillAuthoringError("followed is only valid with absorbed_into.")
             history = SkillHistory(root)
             self._owner._revisions._observe(history, skill_name, skill_dir, writer)
-            if absorbed_into is not None:
-                require_idle(root, absorbed_into)
+            if target is not None and absorbed_into is not None:
+                require_idle(root, absorbed_into, target.name)
                 try:
-                    history.observe(absorbed_into, root / absorbed_into)
+                    history.observe(absorbed_into, target)
                 except OSError as error:
                     _LOGGER.warning("Skill merge target history could not be read: %s", error)
             # Path.walk never enters a link, Windows junctions included, so files
@@ -121,6 +121,7 @@ class SkillArchives:
                 live=False,
                 reason=reason,
                 absorbed_into=absorbed_into,
+                absorbed_into_package=target.name if target is not None else None,
                 archive_id=archive_id,
                 followed=tuple(followed),
                 package=skill_dir.name,
@@ -313,7 +314,7 @@ class SkillArchives:
     def _restore_destination(self, history: SkillHistory, package_name: str) -> Path:
         if is_reserved_name(package_name):
             raise SkillAuthoringError(reserved_name_message("Skill folder", package_name))
-        return self._owner._skill_dir(history.home, package_name)
+        return self._owner._package_dir(history.home, package_name)
 
     @staticmethod
     def _check_restore_destination(
@@ -353,7 +354,7 @@ class SkillArchives:
         skill_dir: Path,
         reason: SkillArchiveReason | None,
         absorbed_into: str | None,
-    ) -> tuple[SkillArchiveReason, str | None]:
+    ) -> tuple[SkillArchiveReason, Path | None]:
         if absorbed_into is None:
             if reason == "absorbed":
                 raise SkillAuthoringError("An absorbed Skill needs the Skill that absorbed it.")
@@ -362,10 +363,10 @@ class SkillArchives:
             return reason or "deleted", None
         if reason not in (None, "absorbed"):
             raise SkillAuthoringError("absorbed_into is only valid for the reason 'absorbed'.")
-        target = self._owner._existing_skill_dir(root, absorbed_into)
+        target = self._owner._resolved_skill_dir(root, absorbed_into)
         if target == skill_dir:
             raise SkillAuthoringError(f"Skill '{skill_dir.name}' cannot absorb itself.")
-        return "absorbed", target.name
+        return "absorbed", target
 
     def _archive_root(self, history: SkillHistory) -> Path:
         archive_root = history.archive_root

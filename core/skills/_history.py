@@ -164,6 +164,7 @@ class SkillRevision:
     restore_transaction: str | None = None
     revert_transaction: str | None = None
     package: str | None = None
+    absorbed_into_package: str | None = None
 
     @property
     def package_name(self) -> str:
@@ -483,6 +484,7 @@ class SkillHistory:
         live: bool | None = None,
         reason: str | None = None,
         absorbed_into: str | None = None,
+        absorbed_into_package: str | None = None,
         archive_id: str | None = None,
         reverts: Iterable[int] = (),
         followed: Iterable[SkillReference] = (),
@@ -525,6 +527,7 @@ class SkillHistory:
                 live=live,
                 reason=reason,
                 absorbed_into=absorbed_into,
+                absorbed_into_package=absorbed_into_package,
                 archive_id=archive_id,
                 reverts=reverted,
                 followed=tuple(followed),
@@ -610,6 +613,7 @@ class SkillHistory:
         live: bool | None = None,
         reason: str | None = None,
         absorbed_into: str | None = None,
+        absorbed_into_package: str | None = None,
         archive_id: str | None = None,
         reverts: tuple[int, ...] = (),
         followed: tuple[SkillReference, ...] = (),
@@ -644,6 +648,9 @@ class SkillHistory:
             live=live,
             reason=reason,
             absorbed_into=absorbed_into,
+            absorbed_into_package=(
+                absorbed_into_package if absorbed_into_package != absorbed_into else None
+            ),
             archive_id=archive_id,
             reverts=reverts,
             followed=followed,
@@ -852,7 +859,9 @@ def _advance(log: _Log, revision: SkillRevision, span: tuple[int, int]) -> None:
     if revision.live is False:
         if revision.archive_id is not None:
             previous_archive = log.archives.get(revision.archive_id)
-            holder = log.lineages.get(revision.absorbed_into or "")
+            holder = log.lineages.get(
+                revision.absorbed_into_package or revision.absorbed_into or ""
+            )
             if (
                 previous_archive is not None
                 and previous_archive.absorbed_into == revision.absorbed_into
@@ -915,6 +924,7 @@ def _line(revision: SkillRevision, texts: Mapping[str, str]) -> dict[str, Any]:
         "absorbed_into",
         "archive_id",
         "package",
+        "absorbed_into_package",
     ):
         value = getattr(revision, key)
         if value is not None:
@@ -955,6 +965,7 @@ def _parse_revision(line: bytes) -> SkillRevision | None:
             live=_optional_bool(data.get("live")),
             reason=_optional_member(data.get("reason"), _REASONS),
             absorbed_into=_optional_text(data.get("absorbed_into")),
+            absorbed_into_package=_optional_text(data.get("absorbed_into_package")),
             archive_id=_optional_text(data.get("archive_id")),
             reverts=tuple(_integer(item) for item in _array(data.get("reverts", []))),
             followed=tuple(_parse_reference(item) for item in _array(data.get("followed", []))),

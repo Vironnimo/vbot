@@ -33,6 +33,7 @@ from core.skills._revert import (
     RevertIncompleteError,
     _is_entry_name,
     check_revert,
+    is_revertible_name,
     revert_revisions,
 )
 from core.skills._revert_journal import read_journal, require_revert_idle, revert_pending
@@ -302,9 +303,15 @@ class SkillRevisions:
         change could not be recorded for undo, so it is refused.
         """
         require_revert_idle(history.home)
-        require_idle(
-            history.home, skill_name, skill_dir.name if skill_dir is not None else skill_name
-        )
+        folder = skill_dir.name if skill_dir is not None else skill_name
+        require_idle(history.home, skill_name, folder)
+        if writer.background and not (
+            is_revertible_name(skill_name) and is_revertible_name(folder)
+        ):
+            raise SkillAuthoringError(
+                f"Nothing changed. Undo cannot restore Skill '{skill_name}' in folder '{folder}'. "
+                "Leave this Skill for the user to maintain."
+            )
         try:
             record = history.observe(skill_name, skill_dir)
             pinned = record is not None and record.pinned

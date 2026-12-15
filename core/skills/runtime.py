@@ -1018,16 +1018,21 @@ class SkillRuntime:
             ]
             if not candidates or not self._agents.exists(owner_id):
                 continue
+            owner_root = self.agent_skills_dir(owner_id)
             registry = SkillRegistry.load(
-                self.agent_skills_dir(owner_id),
+                owner_root,
                 environment=environment,
                 excluded_packages=disabled,
             )
             for name in candidates:
                 try:
-                    packages[name] = registry.get(name).path.parent
+                    skill = registry.get(name)
                 except KeyError:
                     continue
+                # The document path has already followed links. Keep the
+                # original entry so authoring checks it in the winning home.
+                assert skill.package_ref is not None
+                packages[name] = owner_root / skill.package_ref.name
                 unresolved.remove(name)
             if not unresolved:
                 break
@@ -1056,7 +1061,7 @@ class SkillRuntime:
         if origin == SKILL_ORIGIN_AGENT:
             return (
                 "own"
-                if skill.path.parent.parent == self.agent_skills_dir(agent_id).resolve()
+                if skill.package_ref is not None and skill.package_ref.location == agent_id
                 else "shared"
             )
         if origin == SKILL_ORIGIN_BUNDLED:
@@ -1143,7 +1148,7 @@ class SkillRuntime:
                     )
                 entry = ("skill", owner_id, name)
                 try:
-                    package_dir = owner_registry.get(name).path.parent
+                    skill = owner_registry.get(name)
                 except KeyError:
                     if self._stale_shared.started(entry) and self._logger is not None:
                         self._logger.warning(
@@ -1153,7 +1158,8 @@ class SkillRuntime:
                         )
                     continue
                 self._stale_shared.ended(entry)
-                directories.append(package_dir)
+                assert skill.package_ref is not None
+                directories.append(owner_root / skill.package_ref.name)
         return directories
 
     def _project_skill_bundle(self, project_id: str) -> _ProjectSkillBundle:

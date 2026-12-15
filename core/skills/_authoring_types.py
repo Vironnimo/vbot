@@ -47,9 +47,10 @@ class SkillFileExistsError(SkillAuthoringError):
 class SkillFileMissingError(SkillAuthoringError):
     """The requested package file is missing."""
 
-    def __init__(self, relative_path: str, *, support: bool = False) -> None:
+    def __init__(self, package: Path, relative_path: str, *, support: bool = False) -> None:
         kind = "Support" if support else "Skill"
         super().__init__(f"{kind} file not found: {relative_path}")
+        self.package = package
         self.relative_path = relative_path
 
 

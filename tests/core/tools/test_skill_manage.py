@@ -962,7 +962,8 @@ def test_non_skill_file_path_is_rejected(tmp_path: Path) -> None:
 
 def test_missing_and_unreadable_support_files_report_the_available_recovery(tmp_path: Path) -> None:
     harness, document = _patch_harness(tmp_path)
-    path = document.parent / "references" / "notes.md"
+    package = document.parent.rename(document.parent.with_name("package"))
+    path = package / "references" / "notes.md"
     path.parent.mkdir()
     path.write_bytes(b"\xff")
     patch = {"action": "patch", "name": "demo", "old_string": "old", "new_string": "new"}
@@ -1274,8 +1275,12 @@ def test_similar_skill_name_is_suggested_and_nothing_is_written(
     assert sorted(path.name for path in harness.home("main").iterdir()) == ["demo"]
 
 
-def test_invocation_marks_and_package_paths_in_the_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize("directory", ["demo", "my.package"])
+def test_invocation_marks_and_package_paths_in_the_name(tmp_path: Path, directory: str) -> None:
     harness, skill_file = _patch_harness(tmp_path)
+    if directory != "demo":
+        package = skill_file.parent.rename(skill_file.parent.with_name(directory))
+        skill_file = package / "SKILL.md"
 
     patched = harness.run(
         {"action": "patch", "name": "/demo", "old_string": "# Demo", "new_string": "# Demo!"}
@@ -1301,6 +1306,11 @@ def test_invocation_marks_and_package_paths_in_the_name(tmp_path: Path) -> None:
         assert harness.run({**change, **address})["ok"] is False
     notes = skill_file.parent / "references" / "notes.md"
     assert notes.read_bytes() == b"Notes.\n"
+    if directory != "demo":
+        wrong = harness.document().parent / "references" / "notes.md"
+        rejected = harness.run({**change, "name": "demo", "file_path": str(wrong)})
+        assert rejected["error"]["code"] == "invalid_arguments"
+        assert notes.read_bytes() == b"Notes.\n"
     assert harness.run({**change, "action": "edit", "name": "demo", "file_path": str(notes)})["ok"]
     assert notes.read_bytes() == b"Updated.\n"
 
@@ -1646,6 +1656,7 @@ def test_receiver_changes_land_in_the_owner_package_and_invalidate_everyone(
 ) -> None:
     harness = _Harness(tmp_path)
     document = harness.share()
+    document = document.parent.rename(document.parent.with_name("package")) / "SKILL.md"
 
     patched = harness.run(
         {"action": "patch", "name": "deploy", "match": "# Shared", "content": "# Patched"}

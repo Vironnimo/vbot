@@ -17,6 +17,7 @@ from core.skills.authoring import (
     PROVENANCE_SOURCE_KEY,
     SkillAuthoringError,
     SkillAuthoringService,
+    SkillProtectedError,
     SkillWriter,
 )
 from core.skills.requirements import REQUIREMENTS_METADATA_KEY
@@ -142,13 +143,27 @@ def test_provenance_is_stamped_into_vbot_metadata_beside_requirements(
     assert (skill.name, skill.description) == ("demo", "Do a demo task.")
 
 
-@pytest.mark.parametrize("utf8", [True, False], ids=["text-document", "non-utf8-document"])
-def test_edit_replaces_the_document(service: SkillAuthoringService, root: Path, utf8: bool) -> None:
+@pytest.mark.parametrize(
+    "damage",
+    [
+        None,
+        b"\xff\xfe---\r\nname: demo\r\n",
+        b"---\nname: demo\nmetadata: {vbot: {requirements: {bogus: true}}}\n---\nBody\n",
+    ],
+    ids=["text-document", "non-utf8-document", "invalid-requirements"],
+)
+def test_edit_replaces_the_document(
+    service: SkillAuthoringService, root: Path, damage: bytes | None
+) -> None:
     service.create(root, "demo", skill_document(), writer=AGENT)
     skill_file = root / "demo" / "SKILL.md"
-    if not utf8:
-        skill_file.write_bytes(b"\xff\xfe---\r\nname: demo\r\n")
-    before = skill_file.read_text(encoding="utf-8") if utf8 else None
+    if damage is not None:
+        skill_file.write_bytes(damage)
+        assert not SkillRegistry.load(root).list_all()
+    try:
+        before = skill_file.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        before = None
 
     result = service.edit(
         root, "demo", skill_document(description="Updated.", body="# New\n"), writer=HUMAN_WRITER
@@ -190,14 +205,10 @@ def _refuse(_text: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("edit", "error", "match"),
+    ("edit", "error"),
     [
-        (_refuse, LookupError, "no match"),
-        (
-            _replace("name: demo", "name: other"),
-            SkillAuthoringError,
-            "must match its directory name",
-        ),
+        (_refuse, LookupError),
+        (_replace("name: demo", "name: other"), SkillAuthoringError),
     ],
     ids=["edit-fails", "result-invalid"],
 )
@@ -206,13 +217,12 @@ def test_failed_or_invalid_rewrite_writes_nothing(
     root: Path,
     edit: Callable[[str], str],
     error: type[Exception],
-    match: str,
 ) -> None:
     service.create(root, "demo", skill_document(), writer=AGENT)
     skill_file = root / "demo" / "SKILL.md"
     before = skill_file.read_bytes()
 
-    with pytest.raises(error, match=match):
+    with pytest.raises(error):
         service.rewrite(root, "demo", "SKILL.md", edit, writer=AGENT)
 
     assert skill_file.read_bytes() == before
@@ -380,6 +390,37 @@ def test_delete_archives_the_skill_directory(
     )
 
 
+def test_authoring_and_protection_follow_the_loaded_package(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    package = root / "my.package"
+    package.mkdir(parents=True)
+    document = package / "SKILL.md"
+    document.write_text(skill_document(), encoding="utf-8")
+    service.set_pinned(root, "demo", True, writer=HUMAN_WRITER)
+    with pytest.raises(SkillProtectedError):
+        service.edit(root, "demo", skill_document(), writer=SkillWriter(actor="reflection"))
+
+    edited = service.edit(root, "demo", skill_document(body="First\n"), writer=AGENT)
+    assert edited.path == document
+    service.rewrite(root, "demo", "SKILL.md", _replace("First", "Second"), writer=AGENT)
+    assert "Second" in service.read_text(root, "demo", "SKILL.md")
+    relative = "references/notes.md"
+    service.write_file(root, "demo", relative, "First", writer=AGENT)
+    service.rewrite(root, "demo", relative, _replace("First", "Second"), writer=AGENT)
+    assert service.read_text(root, "demo", relative) == "Second"
+    service.remove_file(root, "demo", relative, writer=AGENT)
+    assert not (package / relative).exists()
+    assert not (root / "demo").exists()
+    revisions = service.history(root, "demo")
+    assert [r.kind for r in revisions] == ["change"] * 5 + ["pin", "baseline"]
+    assert all((r.skill, r.package_name) == ("demo", package.name) for r in revisions)
+    archived = service.delete(root, "demo", writer=HUMAN_WRITER)
+    restored = service.restore(root, str(archived.archive_id), writer=HUMAN_WRITER)
+    assert restored.path == package and service.records(root)[package.name].pinned
+    assert SkillRegistry.load(root).get("demo").path == document
+
+
 @pytest.mark.parametrize("declared_name", ["demo", "other"])
 def test_mutations_refuse_conflicting_package_identities(
     service: SkillAuthoringService, root: Path, declared_name: str
@@ -390,13 +431,36 @@ def test_mutations_refuse_conflicting_package_identities(
     conflicting.parent.mkdir()
     conflicting.write_text(skill_document(name=declared_name), encoding="utf-8")
     before = conflicting.read_bytes()
+    revisions = service.recorded_revisions(root)
 
+    with pytest.raises(SkillAuthoringError):
+        service.read_text(root, "demo", "SKILL.md")
+    with pytest.raises(SkillAuthoringError):
+        service.edit(root, "demo", skill_document(body="Changed"), writer=AGENT)
+    with pytest.raises(SkillAuthoringError):
+        service.write_file(root, "demo", "references/a.md", "Changed", writer=AGENT)
+    with pytest.raises(SkillAuthoringError):
+        service.edit(root, "package", skill_document(name="package"), writer=AGENT)
     with pytest.raises(SkillAuthoringError):
         service.delete(root, "demo", writer=HUMAN_WRITER)
 
+    assert service.recorded_revisions(root) == revisions
     assert (root / "package" / "SKILL.md").is_file()
     assert conflicting.read_bytes() == before
     assert not (root.parent / "skill-archive").exists()
+
+
+def test_invalid_metadata_does_not_make_a_different_name_a_repair_target(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    document = root / "demo" / "SKILL.md"
+    document.parent.mkdir(parents=True)
+    original = b"---\nname: other\nmetadata: {vbot: {requirements: {bogus: true}}}\n---\nBody\n"
+    document.write_bytes(original)
+    with pytest.raises(SkillAuthoringError):
+        service.edit(root, "demo", skill_document(), writer=HUMAN_WRITER)
+    assert document.read_bytes() == original
+    assert not service.recorded_revisions(root)
 
 
 @pytest.mark.parametrize("action", ["delete", "write_file", "remove_file", "patch"])
@@ -656,3 +720,18 @@ def test_delete_does_not_follow_alias_to_another_package(
         service.delete(root, "demo", writer=HUMAN_WRITER)
 
     assert document.read_bytes() == before
+
+
+def test_a_linked_package_cannot_select_an_unrelated_local_folder(
+    service: SkillAuthoringService, root: Path, tmp_path: Path
+) -> None:
+    service.create(root, "other", skill_document(name="other"), writer=AGENT)
+    external = tmp_path / "outside" / "other"
+    external.mkdir(parents=True)
+    (external / "SKILL.md").write_text(skill_document(), encoding="utf-8")
+    link_directory(root / "package", external)
+    assert SkillRegistry.load(root).get("demo").path == external / "SKILL.md"
+    with pytest.raises(SkillAuthoringError):
+        service.write_file(root, "demo", "scripts/run.py", "changed", writer=AGENT)
+    assert not (root / "other" / "scripts").exists()
+    assert not (external / "scripts").exists()

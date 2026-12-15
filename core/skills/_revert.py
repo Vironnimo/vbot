@@ -671,9 +671,14 @@ def _digests(states: dict[str, FileState]) -> dict[str, str]:
 
 
 def _skill_path(root: Path, skill: str) -> Path:
-    if not _is_entry_name(skill) or skill != skill.strip() or is_reserved_name(skill):
+    if not is_revertible_name(skill):
         raise RevertError(f"The history names an unsafe Skill name: {skill!r}")
     return root / skill
+
+
+def is_revertible_name(name: str) -> bool:
+    """A declared name or package folder that Undo can safely address."""
+    return _is_entry_name(name) and name == name.strip() and not is_reserved_name(name)
 
 
 def _is_entry_name(name: str) -> bool:

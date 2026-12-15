@@ -159,7 +159,6 @@ def _expected_refresh(scope: str, count: int) -> tuple[int, list[str | None]]:
 async def test_authoring_writes_the_scope_and_refreshes_it_live(tmp_path: Path, scope: str) -> None:
     state = _state(tmp_path)
     root = _scope_root(state, scope)
-    support_file = root / "demo" / "scripts" / "run.py"
 
     empty = await rpc_result(state, "skill.read", scope=scope)
     created = await rpc_result(
@@ -170,6 +169,8 @@ async def test_authoring_writes_the_scope_and_refreshes_it_live(tmp_path: Path, 
         content=_skill_md(body="# Demo\nGo."),
         source="wiki",
     )
+    package = (root / "demo").rename(root / "package")
+    support_file = package / "scripts" / "run.py"
     provenance = SkillRegistry.load(root).get("demo").metadata["vbot"]
     listed = await rpc_result(state, "skill.read", scope=scope)
     # A document without a description is accepted with a warning; the body describes it.
@@ -201,6 +202,7 @@ async def test_authoring_writes_the_scope_and_refreshes_it_live(tmp_path: Path, 
     assert written == "x = 1\n"
     assert removed
     assert deleted["operation"] == "delete"
+    assert not package.exists()
     assert not (root / "demo").exists()
     runtime = state.runtime
     assert (runtime.reload_calls, runtime.invalidated) == _expected_refresh(scope, 5)

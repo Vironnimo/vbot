@@ -339,6 +339,19 @@ def test_background_writers_leave_pinned_skills_alone(
     assert document.read_bytes() == before
 
 
+def test_background_writers_refuse_a_package_undo_cannot_address(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    package = root / " package"
+    package.mkdir(parents=True)
+    document = package / "SKILL.md"
+    document.write_text(skill_document(), encoding="utf-8")
+    with pytest.raises(SkillAuthoringError):
+        service.delete(root, "demo", writer=REFLECTION)
+    assert document.read_text(encoding="utf-8") == skill_document()
+    assert not service.archived(root)
+
+
 def test_background_writers_change_unpinned_skills_whoever_created_them(
     service: SkillAuthoringService, root: Path
 ) -> None:
@@ -840,19 +853,21 @@ def test_archived_skill_follows_later_merges_to_the_skill_holding_it(
     ]
 
 
+@pytest.mark.parametrize("folder", ["original", "other.package"])
 def test_archived_holder_follows_the_original_package_when_its_name_is_reused(
-    service: SkillAuthoringService, root: Path
+    service: SkillAuthoringService, root: Path, folder: str
 ) -> None:
     for name in ("notes", "guide"):
         service.create(root, name, skill_document(name), writer=HUMAN_WRITER)
     # A merge target written outside vBot has no history yet.
-    target = root / "original"
+    target = root / folder
     target.mkdir()
     document = target / "SKILL.md"
     document.write_text(skill_document("original"), encoding="utf-8")
     service.delete(root, "notes", writer=HUMAN_WRITER, absorbed_into="original")
 
     document.write_text(skill_document("renamed"), encoding="utf-8")
+    SkillHistory._logs.clear()
     reopened = SkillAuthoringService()
     entry = reopened.archived_skill(root, "notes")
     assert entry is not None and (entry.absorbed_into, entry.holder) == ("original", "renamed")

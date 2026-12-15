@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -174,7 +174,9 @@ class _Call:
     addressed_package: Path | None = None
 
 
-def _read_call(arguments: JsonObject, *, can_read: bool) -> _Call:
+def _read_call(
+    arguments: JsonObject, *, can_read: bool, homes: Callable[[str], Iterable[Path]]
+) -> _Call:
     """Validate the action's fields and resolve what the call asks for."""
     action = arguments.get("action")
     name = arguments.get("name")
@@ -203,10 +205,15 @@ def _read_call(arguments: JsonObject, *, can_read: bool) -> _Call:
         call.file_path = _package_path(call.file_path, call.name)
         supplied = Path(call.file_path)
         if supplied.is_absolute():
-            for parent in supplied.parents:
-                if parent.name == call.name:
-                    call.addressed_package = parent
-                    call.file_path = supplied.relative_to(parent).as_posix()
+            # Split at the home boundary. The owner checks the exact package
+            # after resolving the action's scope, including shared Skills.
+            for home in homes(call.name):
+                if (
+                    supplied.is_relative_to(home)
+                    and len(parts := supplied.relative_to(home).parts) >= 2
+                ):
+                    call.addressed_package = home / parts[0]
+                    call.file_path = "/".join(parts[1:])
                     break
             else:
                 raise _RefusalError("invalid_arguments", _outside_package(call.name))

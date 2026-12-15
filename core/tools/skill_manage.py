@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 
 from core.projects import ProjectNotFoundError
@@ -298,11 +299,21 @@ def make_skill_manage_handler(
         if resolve_subject_created_at is not None:
             writer = replace(writer, subject_created_at=resolve_subject_created_at(owner_id))
         try:
-            call = _read_call(arguments, can_read=context.can_call("skill"))
             own_root = resolve_agent_skills_dir(owner_id)
             global_root = (
                 resolve_global_skills_dir() if resolve_global_skills_dir is not None else None
             )
+
+            def homes(name: str) -> Iterator[Path]:
+                yield own_root
+                if global_root is not None:
+                    yield global_root
+                if resolve_shared_skills_dir is not None:
+                    shared = resolve_shared_skills_dir(owner_id, name)
+                    if shared is not None:
+                        yield shared
+
+            call = _read_call(arguments, can_read=context.can_call("skill"), homes=homes)
             target_root, target = own_root, "own"
             visible_scope = (
                 resolve_external_skill_scope(owner_id, call.name, context.skill_project_id)
@@ -370,11 +381,6 @@ def make_skill_manage_handler(
                             call, own_root, global_root, context, resolve_registry
                         ),
                     )
-            if (
-                call.addressed_package is not None
-                and call.addressed_package != target_root / call.name
-            ):
-                raise _RefusalError("invalid_arguments", _outside_package(call.name))
             if context.permissions.limits_writes and (target != "own" or call.action == "publish"):
                 refusal = (
                     SKILL_MANAGE_PUBLISH_LIMITED_REFUSAL
@@ -386,6 +392,14 @@ def make_skill_manage_handler(
             # lands after a check cannot be overwritten by this write.
             hints: list[str] = []
             with authoring.exclusive():
+                if call.addressed_package is not None:
+                    package = (
+                        target_root / call.name
+                        if call.action == "create"
+                        else find_skill_package_dir(target_root, call.name)
+                    )
+                    if call.addressed_package != package:
+                        raise _RefusalError("invalid_arguments", _outside_package(call.name))
                 if call.action == "create" and resolve_external_skill_scope is not None:
                     scope = resolve_external_skill_scope(
                         owner_id, call.name, context.skill_project_id
@@ -426,7 +440,7 @@ def make_skill_manage_handler(
             return _Outcome(
                 tool_failure(
                     "skill_write_rejected",
-                    _authoring_failure(error, call, target_root),
+                    _authoring_failure(error, call),
                     retryable=False,
                 )
             )
@@ -535,13 +549,13 @@ def _write_failure(arguments: JsonObject, error: OSError) -> str:
     )
 
 
-def _authoring_failure(error: SkillAuthoringError, call: _Call, target_root: Path) -> str:
+def _authoring_failure(error: SkillAuthoringError, call: _Call) -> str:
     detail = "; ".join(error.diagnostics)
     if isinstance(error, SkillFileMissingError):
         try:
             paths = [
                 path
-                for path in scan_skill_resources(target_root / call.name)
+                for path in scan_skill_resources(error.package)
                 if path.split("/", 1)[0] in RESOURCE_DIRECTORIES
             ]
         except OSError:
@@ -611,7 +625,14 @@ def _hints(
     if change.before == change.after:
         return []
     try:
-        files = _package_texts(authoring, target_root, call.name)
+        texts = authoring.iter_text_files(
+            target_root,
+            call.name,
+            directories=_HINT_DIRECTORIES,
+            include_document=True,
+            max_bytes=_HINT_TEXT_BYTES,
+        )
+        files = dict(islice(texts, _HINT_FILE_LIMIT))
         files[change.path] = change.after
         return skill_manage_hints(
             files,
@@ -623,34 +644,6 @@ def _hints(
         # The write succeeded; a defect in the advice must not report it as failed.
         _LOGGER.warning("Skill authoring hints failed (skill=%s)", call.name, exc_info=True)
         return []
-
-
-def _package_texts(
-    authoring: SkillAuthoringService, target_root: Path, name: str
-) -> dict[str, str | None]:
-    """SKILL.md and the files under references/ and scripts/, by package path.
-
-    A file that is large, not UTF-8 or unreadable maps to ``None``.
-    """
-    package = find_skill_package_dir(target_root, name)
-    files: dict[str, str | None] = {}
-    if package is None:
-        return files
-    paths = [package / SKILL_FILENAME]
-    for directory in _HINT_DIRECTORIES:
-        # Path.walk never enters a link, Windows junctions included.
-        walk = (package / directory).walk()
-        paths.extend(sorted(base / entry for base, _, names in walk for entry in names))
-    for path in paths[:_HINT_FILE_LIMIT]:
-        relative = path.relative_to(package).as_posix()
-        try:
-            if not path.is_file() or path.stat().st_size > _HINT_TEXT_BYTES:
-                files[relative] = None
-                continue
-            files[relative] = authoring.read_text(target_root, name, relative)
-        except SkillAuthoringError, OSError:
-            files[relative] = None
-    return files
 
 
 def _record_display_details(context: ToolContext, result: SkillWriteResult) -> None:

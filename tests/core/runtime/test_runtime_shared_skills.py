@@ -42,6 +42,7 @@ from tests.core.runtime.runtime_test_support import (
     write_project_skill,
     write_skill,
 )
+from tests.directory_links import link_directory
 
 
 @pytest.fixture
@@ -356,6 +357,7 @@ def test_background_protection_resolves_each_home_once_and_keeps_owner_precedenc
     "scope",
     [
         "shared",
+        "linked_shared",
         "legacy_shared",
         "legacy_shared_reload",
         "disabled_owner",
@@ -385,7 +387,12 @@ async def test_shared_skill_mutations_target_the_package_that_activation_resolve
             assert "created_at" not in json.loads(agent_file.read_text(encoding="utf-8"))
         for owner_id in ("a-owner", "z-owner"):
             runtime.agents.create(owner_id, owner_id)
-            write_agent_skill(data_dir, owner_id, "deploy", "Shared playbook.")
+            directory = write_agent_skill(data_dir, owner_id, "deploy", "Shared playbook.")
+            if scope == "linked_shared" and owner_id == "a-owner":
+                external = tmp_path / "outside" / "skills" / "my.package"
+                external.parent.mkdir(parents=True)
+                directory.rename(external)
+                link_directory(directory, external)
             if scope != "disabled_own_only":
                 runtime.skill_policy.set_shared(owner_id, "deploy", shared=True, receivers=["main"])
         own = None
@@ -447,9 +454,12 @@ async def test_shared_skill_mutations_target_the_package_that_activation_resolve
         )
 
         changed = {path for path, content in before.items() if path.read_bytes() != content}
-        if scope in {"project", "disabled_own_project"}:
+        if scope in {"project", "disabled_own_project", "linked_shared"}:
             assert result["error"]["code"] == "skill_write_rejected"
             assert changed == set()
+            if scope == "linked_shared":
+                assert visible == tmp_path / "outside" / "skills" / "my.package" / "SKILL.md"
+                assert not (tmp_path / "outside" / "skill-history.jsonl").exists()
         else:
             assert result["ok"] is True
             assert changed == {visible}

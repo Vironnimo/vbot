@@ -75,6 +75,7 @@ from core.skills._history import (
 from core.skills._installation import SkillInstallResult, install_package
 from core.skills._packages import PackageError
 from core.skills._restore_journal import require_idle
+from core.skills._revert import _is_entry_name, is_revertible_name
 from core.skills._revert_journal import require_revert_idle
 from core.skills._sources import SkillSource
 from core.skills.requirements import RequirementParseError, parse_vbot_requirements
@@ -84,9 +85,9 @@ from core.skills.skill_validator import (
     parse_skill_front_matter,
     split_skill_document,
 )
-from core.skills.skills import SKILL_FILENAME, SkillRegistry
+from core.skills.skills import RESOURCE_DIRECTORIES, SKILL_FILENAME, SkillRegistry
 from core.utils.atomic import atomic_write_bytes
-from core.utils.file_status import exists_strict, is_file_strict
+from core.utils.file_status import exists_strict, is_dir_strict, is_file_strict
 from core.utils.ids import is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
@@ -221,8 +222,8 @@ class SkillAuthoringService:
         """
         with self._write_lock:
             _check_writer(writer)
-            skill_file = self._existing_skill_file(target_root, skill_name)
-            skill_dir = skill_file.parent
+            skill_dir = self._resolved_skill_dir(target_root, skill_name, allow_invalid=True)
+            skill_file = skill_dir / SKILL_FILENAME
             history = SkillHistory(skill_dir.parent)
             self._revisions._observe(history, skill_name, skill_dir, writer)
             try:
@@ -258,8 +259,49 @@ class SkillAuthoringService:
 
     def read_text(self, target_root: Path, skill_name: str, relative_path: str) -> str:
         """Return ``SKILL.md`` or one UTF-8 support file with LF line endings."""
-        target, normalized = self._existing_text_file(target_root, skill_name, relative_path)
+        skill_dir = self._resolved_skill_dir(target_root, skill_name, allow_invalid=True)
+        target, normalized = self._existing_text_file(skill_dir, relative_path)
         return _normalize_newlines(_read_text_file(target, normalized))
+
+    def iter_text_files(
+        self,
+        target_root: Path,
+        skill_name: str,
+        *,
+        directories: Sequence[str] = RESOURCE_DIRECTORIES,
+        include_document: bool = False,
+        max_bytes: int | None = None,
+    ) -> Iterator[tuple[str, str | None]]:
+        """Read a package for hints or patch matching without rescanning the home per file.
+
+        The caller holds ``exclusive()``. Unreadable or oversized files yield no text.
+        """
+        package = self._resolved_skill_dir(target_root, skill_name)
+
+        def paths() -> Iterator[Path]:
+            if include_document:
+                yield package / SKILL_FILENAME
+            for directory in directories:
+                if directory not in RESOURCE_DIRECTORIES:
+                    continue
+                base = package / directory
+                try:
+                    _reject_redirect(base)
+                except SkillAuthoringError, OSError:
+                    continue
+                yield from sorted(root / file for root, _, files in base.walk() for file in files)
+
+        for path in paths():
+            relative = path.relative_to(package).as_posix()
+            try:
+                target, normalized = self._existing_text_file(package, relative)
+                if max_bytes is not None and target.stat().st_size > max_bytes:
+                    text = None
+                else:
+                    text = _normalize_newlines(_read_text_file(target, normalized))
+            except SkillAuthoringError, OSError:
+                text = None
+            yield relative, text
 
     def rewrite(
         self,
@@ -280,8 +322,8 @@ class SkillAuthoringService:
         """
         with self._write_lock:
             _check_writer(writer)
-            target, normalized = self._existing_text_file(target_root, skill_name, relative_path)
-            skill_dir = self._existing_skill_dir(target_root, skill_name)
+            skill_dir = self._resolved_skill_dir(target_root, skill_name, allow_invalid=True)
+            target, normalized = self._existing_text_file(skill_dir, relative_path)
             history = SkillHistory(skill_dir.parent)
             self._revisions._observe(history, skill_name, skill_dir, writer)
             current = _read_text_file(target, normalized)
@@ -318,10 +360,7 @@ class SkillAuthoringService:
                 ),
             )
 
-    def _existing_text_file(
-        self, target_root: Path, skill_name: str, relative_path: str
-    ) -> tuple[Path, str]:
-        skill_dir = self._existing_skill_dir(target_root, skill_name)
+    def _existing_text_file(self, skill_dir: Path, relative_path: str) -> tuple[Path, str]:
         normalized = normalize_skill_file_path(relative_path)
         target = (
             skill_dir / SKILL_FILENAME
@@ -329,7 +368,7 @@ class SkillAuthoringService:
             else self._resource_path(skill_dir, normalized)
         )
         if not is_file_strict(target):
-            raise SkillFileMissingError(normalized)
+            raise SkillFileMissingError(skill_dir, normalized)
         return target, target.relative_to(skill_dir).as_posix()
 
     def delete(
@@ -461,7 +500,7 @@ class SkillAuthoringService:
             raise SkillAuthoringError("Support file content must be a string.")
         with self._write_lock:
             _check_writer(writer)
-            skill_dir = self._existing_skill_dir(target_root, skill_name)
+            skill_dir = self._resolved_skill_dir(target_root, skill_name, allow_invalid=True)
             _reject_new_reserved_path(skill_dir, relative_path)
             resource_path = self._resource_path(skill_dir, relative_path)
             # History keys must match the directory entries observed on disk,
@@ -515,10 +554,10 @@ class SkillAuthoringService:
         """Remove one support file."""
         with self._write_lock:
             _check_writer(writer)
-            skill_dir = self._existing_skill_dir(target_root, skill_name)
+            skill_dir = self._resolved_skill_dir(target_root, skill_name, allow_invalid=True)
             resource_path = self._resource_path(skill_dir, relative_path)
             if not is_file_strict(resource_path):
-                raise SkillFileMissingError(relative_path, support=True)
+                raise SkillFileMissingError(skill_dir, relative_path, support=True)
             history = SkillHistory(skill_dir.parent)
             self._revisions._observe(history, skill_name, skill_dir, writer)
             before = _change_text(resource_path)
@@ -663,50 +702,79 @@ class SkillAuthoringService:
 
     def _skill_dir(self, target_root: Path, skill_name: str) -> Path:
         _validate_skill_name(skill_name)
-        root = self._resolve(target_root)
-        self._reject_protected(root)
-        _reject_redirect(root / skill_name)
-        skill_dir = self._resolve(root / skill_name)
+        return self._package_dir(target_root, skill_name)
+
+    def _package_dir(self, target_root: Path, folder: str) -> Path:
+        """A physical package folder from the registry or history is not a trigger."""
+        if not _is_entry_name(folder):
+            raise SkillAuthoringError(f"Illegal Skill folder: {folder!r}")
+        root = self._writable_root(target_root)
+        _reject_redirect(root / folder)
+        skill_dir = self._resolve(root / folder)
         if skill_dir.parent != root:
-            raise SkillAuthoringError(f"Illegal skill name escapes target root: {skill_name!r}")
+            raise SkillAuthoringError(f"Illegal skill name escapes target root: {folder!r}")
         return skill_dir
 
-    def _existing_skill_dir(self, target_root: Path, skill_name: str) -> Path:
-        skill_dir = self._skill_dir(target_root, skill_name)
-        if not skill_dir.is_dir():
-            raise SkillAuthoringError(f"Skill '{skill_name}' not found.")
+    def _existing_skill_dir(self, target_root: Path, folder: str) -> Path:
+        skill_dir = self._package_dir(target_root, folder)
+        if not is_dir_strict(skill_dir):
+            raise SkillAuthoringError(f"Skill '{folder}' not found.")
         _reject_redirect(skill_dir / SKILL_FILENAME)
-        if not (skill_dir / SKILL_FILENAME).is_file():
-            raise SkillAuthoringError(f"Skill '{skill_name}' has no {SKILL_FILENAME}.")
+        if not is_file_strict(skill_dir / SKILL_FILENAME):
+            raise SkillAuthoringError(f"Skill '{folder}' has no {SKILL_FILENAME}.")
         return skill_dir
 
-    def _existing_skill_file(self, target_root: Path, skill_name: str) -> Path:
-        return self._existing_skill_dir(target_root, skill_name) / SKILL_FILENAME
-
-    def _resolved_skill_dir(self, target_root: Path, skill_name: str) -> Path:
-        """Resolve the loaded identity before a deletion or its protection check."""
+    def _resolved_skill_dir(
+        self, target_root: Path, skill_name: str, *, allow_invalid: bool = False
+    ) -> Path:
+        """Resolve the loaded name, not a folder that might hold another Skill."""
         named = self._skill_dir(target_root, skill_name)
+        if is_dir_strict(named):
+            _reject_redirect(named / SKILL_FILENAME)
         registry = SkillRegistry.load(named.parent)
         try:
-            package = registry.get(skill_name).path.parent
+            skill = registry.get(skill_name)
         except KeyError:
+            # A broken document can still be repaired by its exact folder. A
+            # failed scan or an inaccessible file is not proof of that identity.
+            if allow_invalid and any(
+                not item.loadable
+                and item.name == skill_name
+                and item.path == named / SKILL_FILENAME
+                for item in registry.diagnostics()
+            ):
+                package = self._existing_skill_dir(target_root, skill_name)
+                try:
+                    document = _read_raw_text(package / SKILL_FILENAME)
+                except UnicodeDecodeError:
+                    return package
+                front, _, _ = split_skill_document(document)
+                fields, _ = parse_skill_front_matter(front)
+                declared = fields.get("name") if isinstance(fields, dict) else None
+                if declared is None or str(declared).strip() in ("", skill_name):
+                    return package
             raise SkillAuthoringError(
                 f"Nothing changed. Skill '{skill_name}' not found in this home's loaded Skills. "
-                "Check its name in SKILL.md before deleting it."
+                "Check its name in SKILL.md before retrying."
             ) from None
         if sum(diagnostic.name == skill_name for diagnostic in registry.diagnostics()) > 1:
             raise SkillAuthoringError(
                 f"Nothing changed. Several packages declare Skill '{skill_name}'. "
                 "Ask the user to give each package a distinct name, then retry."
             )
-        resolved = self._existing_skill_dir(target_root, package.name)
-        if named != resolved and is_file_strict(named / SKILL_FILENAME):
+        # The registry path is resolved. Check the original entry as well so
+        # a link cannot substitute another folder with the same basename.
+        assert skill.package_ref is not None
+        package = self._existing_skill_dir(target_root, skill.package_ref.name)
+        if skill.path != package / SKILL_FILENAME:
+            raise SkillAuthoringError("Refusing to write through a symlink or junction Skill path.")
+        if named != package and is_file_strict(named / SKILL_FILENAME):
             raise SkillAuthoringError(
                 f"Nothing changed. Skill '{skill_name}' is loaded from folder '{package.name}', "
                 f"but folder '{skill_name}' contains another Skill. "
                 "Ask the user to align the folder names with their SKILL.md names, then retry."
             )
-        return resolved
+        return package
 
     def _resource_path(self, skill_dir: Path, relative_path: str) -> Path:
         normalized = _normalized_support_path(relative_path)
@@ -759,7 +827,8 @@ class SkillAuthoringService:
         declared_name = str(fields.get("name", "")).strip()
         if declared_name != skill_name:
             raise SkillAuthoringError(
-                f"Skill name '{declared_name}' must match its directory name '{skill_name}'."
+                f"The name in SKILL.md is '{declared_name}'. "
+                f"Use the requested Skill name '{skill_name}'."
             )
 
         metadata = fields.get("metadata")
@@ -776,6 +845,7 @@ class SkillAuthoringService:
 
 
 __all__ = [
+    "is_revertible_name",
     "HUMAN_WRITER",
     "MAX_CHANGE_TEXT_BYTES",
     "PROVENANCE_AUTHOR_KEY",

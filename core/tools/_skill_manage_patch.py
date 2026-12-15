@@ -8,7 +8,6 @@ from os.path import commonprefix
 from pathlib import Path
 
 from core.skills.authoring import (
-    SkillAuthoringError,
     SkillAuthoringService,
     SkillFileExistsError,
     SkillReference,
@@ -16,11 +15,7 @@ from core.skills.authoring import (
     SkillWriteResult,
 )
 from core.skills.skill_validator import parse_skill_front_matter, split_skill_document
-from core.skills.skills import (
-    RESOURCE_DIRECTORIES,
-    SKILL_FILENAME,
-    find_skill_package_dir,
-)
+from core.skills.skills import SKILL_FILENAME
 from core.tools._edit_diagnostics import _ambiguity, _not_found
 from core.tools._edit_locations import _GUTTER_WARNING, _new_text_line, _poststate
 from core.tools._edit_replacement import _keep_final_break, _new_text_in_place, _refuse_join
@@ -373,25 +368,14 @@ def _support_files_holding(
     authoring: SkillAuthoringService, target_root: Path, call: _Call
 ) -> list[tuple[str, bool]]:
     """The support files old_string matches in, each with whether it matches once."""
-    package = find_skill_package_dir(target_root, call.name)
-    if package is None:
-        return []
     old = _lf(call.old_string or "")
     holders: list[tuple[str, bool]] = []
-    for directory in RESOURCE_DIRECTORIES:
-        # Path.walk never enters a link, Windows junctions included.
-        walk = (package / directory).walk()
-        for path in sorted(base / name for base, _, names in walk for name in names):
-            if not path.is_file():
-                continue
-            relative = path.relative_to(package).as_posix()
-            try:
-                text = authoring.read_text(target_root, call.name, relative)
-            except SkillAuthoringError, OSError:
-                continue
-            found = _find(text, old, old, False)
-            if found is not None:
-                holders.append((relative, isinstance(found, FuzzyReplacement)))
+    for relative, text in authoring.iter_text_files(target_root, call.name):
+        if text is None:
+            continue
+        found = _find(text, old, old, False)
+        if found is not None:
+            holders.append((relative, isinstance(found, FuzzyReplacement)))
     return holders
 
 
