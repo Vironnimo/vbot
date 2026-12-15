@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlparse
@@ -58,6 +60,29 @@ _COPILOT_API_HOST_SUFFIXES = (
     ".ghe.com",
 )
 _COPILOT_PROXY_ENDPOINT_PATTERN = re.compile(r"(?:^|;)\s*proxy-ep=([^;\s]+)")
+
+
+class RequestCredentialsChangedError(ProviderError):
+    """The request's selected Account changed before its credentials were used."""
+
+
+_CREDENTIALS_CURRENT: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "provider_credentials_current", default=None
+)
+
+
+def _check_credentials() -> None:
+    current = _CREDENTIALS_CURRENT.get()
+    if current is not None and not current():
+        raise RequestCredentialsChangedError("Account credentials changed before dispatch")
+
+
+@contextmanager
+def request_credentials(current: Callable[[], bool] | None) -> Iterator[None]:
+    """Guard one request, including late OAuth reads on retries, without mutating its Adapter."""
+    with _CREDENTIALS_CURRENT.set(current):
+        _check_credentials()
+        yield
 
 
 class TokenGetter(Protocol):
@@ -165,18 +190,25 @@ class OAuthTokenGetter:
     async def __call__(self) -> str:
         """Return a valid OAuth-backed API token, refreshing when needed."""
 
+        return await self._access_token()
+
+    async def _access_token(self, rejected: str | None = None) -> str:
         async with self._lock:
             token = await self._token_store.load_async(self._account)
+            _check_credentials()
             if token is None:
-                _LOGGER.warning(
-                    "No usable OAuth token (provider=%s connection=%s) — reconnect required",
-                    self._account.provider_id,
-                    self._account.local_connection_id,
-                )
+                if rejected is None:
+                    _LOGGER.warning(
+                        "No usable OAuth token (provider=%s connection=%s) — reconnect required",
+                        self._account.provider_id,
+                        self._account.local_connection_id,
+                    )
                 raise ProviderAuthError("No OAuth token — please connect this provider first")
-            if not _is_expiring(token):
+            if token.access_token != rejected and not _is_expiring(token):
                 return token.access_token
-            return await self._refresh_token(token)
+            refreshed = await self._refresh_token(token)
+            _check_credentials()
+            return refreshed
 
     async def refresh_after_rejection(
         self, rejected_access_token: str, *, status_code: int, response_body: str
@@ -200,13 +232,7 @@ class OAuthTokenGetter:
             ):
                 return None
 
-        async with self._lock:
-            token = await self._token_store.load_async(self._account)
-            if token is None:
-                raise ProviderAuthError("No OAuth token — please connect this provider first")
-            if token.access_token != rejected_access_token and not _is_expiring(token):
-                return token.access_token
-            return await self._refresh_token(token)
+        return await self._access_token(rejected_access_token)
 
     async def _refresh_token(self, token: OAuthToken) -> str:
         token_exchange_url = self._oauth_config.token_exchange_url

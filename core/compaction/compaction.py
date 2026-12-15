@@ -66,6 +66,7 @@ from core.providers.adapter import request_input_budget, session_request_context
 from core.providers.errors import ProviderUsageLimitError
 from core.providers.providers import RequestInput
 from core.providers.reasoning import REASONING_REPLAY_NONE, ReasoningReplayPolicy
+from core.providers.token_getter import RequestCredentialsChangedError, request_credentials
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.sessions import (
     SessionAddress,
@@ -510,6 +511,7 @@ class CompactionService:
         active_context: RequestInput | None = None,
         summary_model_reference: str | None = None,
         on_summary_usage_limit: Callable[[datetime], None] | None = None,
+        summary_credentials_current: Callable[[], bool] | None = None,
         active_model_reference: str | None = None,
         run_id: str | None = None,
         owner_name: str | None = None,
@@ -664,10 +666,15 @@ class CompactionService:
 
                 try:
                     try:
-                        response = await request_from(adapter, model_id, reference)
-                    except ProviderUsageLimitError as failure:
+                        guard = (
+                            summary_credentials_current if plan.model_target == "summary" else None
+                        )
+                        with request_credentials(guard):
+                            response = await request_from(adapter, model_id, reference)
+                    except (ProviderUsageLimitError, RequestCredentialsChangedError) as failure:
                         if (
-                            plan.model_target == "summary"
+                            isinstance(failure, ProviderUsageLimitError)
+                            and plan.model_target == "summary"
                             and failure.resets_at is not None
                             and on_summary_usage_limit is not None
                         ):

@@ -112,6 +112,7 @@ class SummaryTarget:
     model_id: str
     model_reference: str
     on_usage_limit: Callable[[datetime], None] | None = None
+    credentials_current: Callable[[], bool] | None = None
 
 
 class ManualCompactionRequest(Protocol):
@@ -367,6 +368,7 @@ class CompactionRunCoordinator:
                     summary_model_id=request.summary.model_id,
                     summary_model_reference=request.summary.model_reference,
                     on_summary_usage_limit=request.summary.on_usage_limit,
+                    summary_credentials_current=request.summary.credentials_current,
                     storage=self._host.storage,
                     settings=settings,
                     instruction=instruction,
@@ -683,6 +685,7 @@ class CompactionRunCoordinator:
                     summary_model_id=summary.model_id,
                     summary_model_reference=summary.model_reference,
                     on_summary_usage_limit=summary.on_usage_limit,
+                    summary_credentials_current=summary.credentials_current,
                     active_model_reference=f"{target.provider_id}/{target.model_id}",
                     storage=self._host.storage,
                     settings=settings,

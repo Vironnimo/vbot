@@ -18,8 +18,12 @@ from core.chat.local_date import local_date_reminder
 from core.compaction import TOOL_RESULT_COMPACTED_FIELD, CompactionService
 from core.extensions import ExtensionRegistry
 from core.prompts.pinned_context import PINNED_THINKING_EFFORT_SLOT
+from core.providers.accounts import Account
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.providers.errors import ProviderUsageLimitError
+from core.providers.token_getter import OAuthTokenGetter
+from core.providers.token_store import OAuthToken, TokenStore
+from core.secrets import SecretStore
 from core.sessions import SessionAddress
 from core.utils.tokens import estimate_request_input_tokens
 from tests.core.chat.chat_loop_compaction_test_support import (
@@ -42,6 +46,7 @@ from tests.core.chat.chat_loop_support import (
     build_request_messages,
     session_address,
 )
+from tests.core.providers.oauth_test_support import openai_oauth_config
 from tests.core.tools.scheduling_tool_support import clock_at
 
 
@@ -211,9 +216,31 @@ async def test_manual_and_automatic_compaction_share_the_summary_accounts_reset(
     monkeypatch.setattr("core.utils.tokens._load_estimation_encoding", lambda: None)
     monkeypatch.setattr("core.chat.recovery._wall_clock", lambda: now)
     active = RecordingCompactionAdapter(
-        [{"content": "Finished"}] * 2, summaries=["Earlier work"] * 4
+        [{"content": "Finished"}] * 2, summaries=["Earlier work"] * 5
     )
-    spare = StubAdapter(
+    account = Account("openai", "subscription", "spare")
+    store = TokenStore(SecretStore(tmp_path))
+    getter = OAuthTokenGetter(store, account, openai_oauth_config())
+    reads = 0
+
+    async def load_token(selected: Account) -> OAuthToken:
+        nonlocal reads
+        assert selected == account
+        reads += 1
+        if reads == 1:
+            # Reconnect after acquisition, while building the first request headers.
+            loop.account_credentials_changed("openai", "subscription", "spare")
+        return OAuthToken("replacement")
+
+    monkeypatch.setattr(store, "load_async", load_token)
+
+    class Subscription(StubAdapter):
+        @override
+        async def send(self, messages, *, model_id, **kwargs):
+            await getter()
+            return await super().send(messages, model_id=model_id, **kwargs)
+
+    spare = Subscription(
         [
             ProviderUsageLimitError("quota", resets_at=datetime.fromtimestamp(t, UTC))
             for t in (1300, 1600)
@@ -228,10 +255,13 @@ async def test_manual_and_automatic_compaction_share_the_summary_accounts_reset(
             "strategy": {
                 "type": "summary_tail",
                 "tail_tokens": 1,
-                "summary_model": "openai/summary::api-key:spare",
+                "summary_model": "openai/summary::subscription:spare",
             },
         },
-        adapters_by_connection={"openai:api-key:spare": spare},
+        adapters_by_connection={
+            "openai:subscription": active,
+            "openai:subscription:spare": spare,
+        },
     )
     loop = build_chat_loop(runtime, compaction_service=CompactionService())
     # Replace the first credential before the worker hands its Adapter back.
@@ -244,15 +274,17 @@ async def test_manual_and_automatic_compaction_share_the_summary_accounts_reset(
         adapter = get_adapter(connection)
         if adapter is spare and not stale.closed:
             event_loop.call_soon_threadsafe(
-                loop.account_credentials_changed, "openai", "api-key", "spare"
+                loop.account_credentials_changed, "openai", "subscription", "spare"
             )
             return stale
         return cast(StubAdapter, adapter)
 
     monkeypatch.setattr(runtime, "get_adapter", rotate_on_first_acquisition)
     # Each path observes a limit that the other path must honor, while the
-    # default Account on the same Connection remains available for Chat.
+    # default Account stays available for Chat. The first request never sends
+    # with a token from a different revision; the next one can use it normally.
     for now, manual, attempts in (
+        (999, True, 0),
         (1000, True, 1),
         (1299, False, 1),
         (1300, False, 2),
@@ -272,6 +304,7 @@ async def test_manual_and_automatic_compaction_share_the_summary_accounts_reset(
         else:
             await loop.send("coder", "Continue", session_id=session.id)
         assert stale.closed and not stale.requests
+        assert reads == attempts + 1
         assert len(spare.requests) == attempts
         [checkpoint] = [
             message for message in session.load() if message.role == "compaction_checkpoint"

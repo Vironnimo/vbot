@@ -192,6 +192,9 @@ class ChatCompactionHost:
                         route.connection_scope,
                         credential_revisions=revisions,
                     ),
+                    credentials_current=partial(
+                        health.credentials_current, route.connection_scope, revisions
+                    ),
                 )
                 adapter = target.adapter  # Ownership passed to the returned SummaryTarget.
                 return summary
