@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from functools import partial
@@ -30,6 +31,7 @@ from tests.core.chat.chat_loop_compaction_test_support import (
     word_count_tools,
 )
 from tests.core.chat.chat_loop_support import (
+    ClosingStubAdapter,
     StubAdapter,
     StubAgent,
     StubCompactionService,
@@ -232,6 +234,22 @@ async def test_manual_and_automatic_compaction_share_the_summary_accounts_reset(
         adapters_by_connection={"openai:api-key:spare": spare},
     )
     loop = build_chat_loop(runtime, compaction_service=CompactionService())
+    # Replace the first credential before the worker hands its Adapter back.
+    # The old Adapter must close unused; the replacement's reset must stick.
+    stale = ClosingStubAdapter([])
+    event_loop = asyncio.get_running_loop()
+    get_adapter = runtime.get_adapter
+
+    def rotate_on_first_acquisition(connection: Any) -> StubAdapter:
+        adapter = get_adapter(connection)
+        if adapter is spare and not stale.closed:
+            event_loop.call_soon_threadsafe(
+                loop.account_credentials_changed, "openai", "api-key", "spare"
+            )
+            return stale
+        return cast(StubAdapter, adapter)
+
+    monkeypatch.setattr(runtime, "get_adapter", rotate_on_first_acquisition)
     # Each path observes a limit that the other path must honor, while the
     # default Account on the same Connection remains available for Chat.
     for now, manual, attempts in (
@@ -253,6 +271,7 @@ async def test_manual_and_automatic_compaction_share_the_summary_accounts_reset(
             await (await loop.start_compaction_run("coder", session.id)).wait()
         else:
             await loop.send("coder", "Continue", session_id=session.id)
+        assert stale.closed and not stale.requests
         assert len(spare.requests) == attempts
         [checkpoint] = [
             message for message in session.load() if message.role == "compaction_checkpoint"

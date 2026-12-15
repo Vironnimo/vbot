@@ -163,7 +163,6 @@ class ChatCompactionHost:
         if not model:
             return active
         health = self._requests.targets.health
-        revisions = health.credential_revisions()
         adapter = target.adapter
 
         def acquire() -> _ChainRoute | None:
@@ -174,22 +173,33 @@ class ChatCompactionHost:
             )
             return route
 
-        try:
-            route = await self.run_transform(acquire)
-            if route is None:
-                return active
-            return SummaryTarget(
-                adapter,
-                route.model_id,
-                f"{route.provider_id}/{route.model_id}",
-                partial(
-                    health.account_exhausted, route.connection_scope, credential_revisions=revisions
-                ),
-            )
-        except BaseException:
-            if adapter is not target.adapter:
-                await settle_before_cancelling(self.close_adapter(adapter))
-            raise
+        # A concurrent edit can land on either side of the worker's credential
+        # read. Neither revision is safe to assume; reacquire once before sending.
+        for _ in range(2):
+            revisions = health.credential_revisions()
+            try:
+                route = await self.run_transform(acquire)
+                if route is None:
+                    return active
+                if not health.credentials_current(route.connection_scope, revisions):
+                    continue
+                summary = SummaryTarget(
+                    adapter,
+                    route.model_id,
+                    f"{route.provider_id}/{route.model_id}",
+                    partial(
+                        health.account_exhausted,
+                        route.connection_scope,
+                        credential_revisions=revisions,
+                    ),
+                )
+                adapter = target.adapter  # Ownership passed to the returned SummaryTarget.
+                return summary
+            finally:
+                if adapter is not target.adapter:
+                    await settle_before_cancelling(self.close_adapter(adapter))
+                    adapter = target.adapter
+        return active
 
     def resolve_context_window(self, agent: Any, target: Any) -> int | None:
         return self._requests.targets.resolve_context_window(agent, target)
