@@ -98,6 +98,7 @@ from core.secrets.store import (
     SecretStoreError,
     SecretTransaction,
     Section,
+    _entry_for_log,
 )
 from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.logging import get_logger
@@ -417,7 +418,14 @@ def settle_plaintext_credentials(
     if mode == "verification" and (
         store.status().state == "absent" or (store.import_record() or {}).get("sources")
     ):
-        import_plaintext_credentials(store)
+        # Runtime logs the full startup traceback. Even a chained filesystem
+        # error can name a Provider Account in the path of an OAuth file.
+        try:
+            import_plaintext_credentials(store)
+        except (SecretStoreError, OSError) as exc:
+            raise type(exc)(
+                "Plaintext credential verification failed; check `vbot data-store secrets status`"
+            ) from None
         return
     if mode == "normal":
         try:
@@ -550,7 +558,8 @@ def _verify(store: SecretStore, imported: Mapping[Section, Mapping[str, str]]) -
         for name, value in expected.items():
             if store.entry(section, name) != value:
                 raise SecretStoreError(
-                    f"the Secret Store does not read back the imported {section} entry {name}"
+                    "the Secret Store does not read back the imported entry "
+                    f"{_entry_for_log(section, name)}"
                 )
 
 

@@ -135,8 +135,9 @@ def test_a_store_is_created_only_by_a_valid_write_into_its_data_directory(
     assert not (tmp_path / "data").exists()
     data_directory(tmp_path)
     assert store.remove_entry(CREDENTIALS, "OPENAI_API_KEY") is False
-    with pytest.raises(SecretStoreError, match="invalid Secret Store entry name"):
-        store.set_entry(CREDENTIALS, "NOT A NAME", "value")
+    with pytest.raises(SecretStoreError, match="invalid Secret Store entry name") as invalid:
+        store.set_entry(CREDENTIALS, "NOT A NAME__PRIVATE_ACCOUNT", "value")
+    assert "PRIVATE_ACCOUNT" not in str(invalid.value)
     with pytest.raises(SecretStoreError, match="valid UTF-8"):
         store.set_entry(CREDENTIALS, "OPENAI_API_KEY", "\ud800")
 
@@ -174,8 +175,12 @@ def test_an_entry_that_does_not_authenticate_reads_as_missing_until_replaced(
     assert restarted.status().damaged == (f"credentials/{key}",)
     assert restarted.entries(CREDENTIALS) == {"ANTHROPIC_API_KEY": "sk-anthropic"}
     assert restarted.entry_names(CREDENTIALS) == ("ANTHROPIC_API_KEY", key)
-    with pytest.raises(SecretEntryUnavailableError):
+    with pytest.raises(SecretEntryUnavailableError) as read_error:
         restarted.entry(CREDENTIALS, key)
+    with pytest.raises(SecretEntryUnavailableError) as transaction_error:
+        restarted.update(lambda transaction: transaction.get(CREDENTIALS, key))
+    assert "PRIVATE_ACCOUNT" not in str(read_error.value)
+    assert "PRIVATE_ACCOUNT" not in str(transaction_error.value)
     restarted.set_entry(CREDENTIALS, "OTHER_KEY", "other")
     assert _document(store.path)[CREDENTIALS][key] == damaged
     [warning] = _warnings(caplog)
@@ -196,6 +201,7 @@ def test_an_entry_that_does_not_authenticate_reads_as_missing_until_replaced(
         ("wrong key", "a different key was found"),
         ("foreign protection", "is not available on this system"),
         ("damaged document", "secrets.json failed to load"),
+        ("invalid entry name", "oauth--private_account?"),
         ("invalid key id", "secrets.json failed to load"),
         ("missing encryption backend", "cryptography library"),
     ],
@@ -239,6 +245,9 @@ def test_a_store_that_cannot_be_opened_is_never_written(
     elif problem == "invalid key id":
         document["key"]["id"] = "\ud800"
         store.path.write_text(json.dumps(document), encoding="utf-8")
+    elif problem == "invalid entry name":
+        document[OAUTH_TOKENS] = {"oauth--private_account?": "invalid"}
+        store.path.write_text(json.dumps(document), encoding="utf-8")
     else:
         store.path.write_text(json.dumps(document)[:-20], encoding="utf-8")
     store_bytes = store.path.read_bytes()
@@ -250,8 +259,9 @@ def test_a_store_that_cannot_be_opened_is_never_written(
     assert status.state == "unavailable"
     assert reason in str(status.reason)
     assert restarted.entries(CREDENTIALS) == {}
-    with pytest.raises(SecretStoreUnavailableError, match="secrets reset --yes"):
+    with pytest.raises(SecretStoreUnavailableError, match="secrets reset --yes") as read_error:
         restarted.entry(CREDENTIALS, "OPENAI_API_KEY")
+    assert "private_account" not in str(read_error.value)
     with pytest.raises(SecretStoreUnavailableError):
         restarted.set_entry(CREDENTIALS, "OPENAI_API_KEY", "sk-new")
     with pytest.raises(SecretStoreUnavailableError):
@@ -262,6 +272,7 @@ def test_a_store_that_cannot_be_opened_is_never_written(
     assert len(warnings) == 1
     assert "vbot data-store secrets reset --yes" in warnings[0]
     assert "sk-openai" not in caplog.text
+    assert "private_account" not in caplog.text
 
     assert store.status().state == "unavailable"
     assert store.entries(CREDENTIALS) == {}

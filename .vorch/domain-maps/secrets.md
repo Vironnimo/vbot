@@ -76,7 +76,7 @@ Transient read failures, caching and `reset()` rules: `secrets/store-internals.m
 
 ## Conventions
 
-- Never log, return or print a value; logs and status name entries, sections, files, line numbers and reasons only.
+- Never log, return or print a value. Operator reports identify the exact entries and files; logs and exceptions omit Provider Account suffixes, including in OAuth paths.
 - One `SecretStore` instance per data directory and process; every write holds the inter-process `secrets.lock` from its re-read to its write, so the server, the CLI and an update's verification start never lose each other's changes (`secrets/store-internals.md` -> Locking).
 - Enter writes through `update` (it holds `document_change` for the snapshot freeze before the store lock).
 - Tests use `KeyFileProtection(directories=...)` or the isolated test home (`tests/conftest.py` clears `XDG_CONFIG_HOME` and `VBOT_SECRET_KEY_FILE`); on Windows the default store uses real DPAPI. Case-folding tests monkeypatch `core.secrets.store.CREDENTIAL_NAMES_IGNORE_CASE`. Tests: `tests/core/secrets/`, `tests/core/storage/test_storage_credentials.py`, `tests/core/providers/test_token_store.py`, `tests/cli/test_data_store.py`, `tests/server/rpc/test_secret_methods.py`.
