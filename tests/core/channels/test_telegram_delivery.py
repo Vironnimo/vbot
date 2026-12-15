@@ -65,6 +65,9 @@ async def delivery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
     )
     monkeypatch.setenv(config.token_env_var, "fake-credential-for-tests")
     try:
+        # A grant change can request a restart while the old adapter is
+        # still stopping. Only the running service supervises that handoff.
+        service.start()
         await service.create_channel(config)
         await asyncio.wait_for(polling.wait(), timeout=5)
         owner = await sessions.create_async(_OWNER, "telegram-owner")
