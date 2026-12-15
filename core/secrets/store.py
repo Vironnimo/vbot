@@ -246,6 +246,8 @@ class _View:
     state: SecretStoreState
     stamp: tuple[int, int, int] | None = None
     reason: str | None = None
+    #: Validation details can name Provider Accounts. Only status may include them.
+    operator_reason: str | None = field(default=None, repr=False)
     document: dict[str, Any] | None = None
     key: bytes | None = field(default=None, repr=False)
     encrypted_document: bytes | None = field(default=None, repr=False)
@@ -296,7 +298,7 @@ class SecretTransaction:
             return None
         value = self._values.get(section, {}).get(name)
         if value is None:
-            raise SecretEntryUnavailableError(f"the stored {section} entry {name} does not decrypt")
+            raise _damaged_entry(section, name)
         return value
 
     def set(self, section: Section, name: str, value: str) -> bool:
@@ -430,7 +432,7 @@ class SecretStore:
                 new_location = self._protections[0].new_key_location()
             return SecretStoreStatus(
                 state=view.state,
-                reason=view.reason,
+                reason=view.operator_reason or view.reason,
                 store_id=store_id if isinstance(store_id, str) else None,
                 protection=protection if isinstance(protection, str) else None,
                 key_location=location,
@@ -469,9 +471,7 @@ class SecretStore:
                 return None
             value = view.values.get(section, {}).get(name)
             if value is None:
-                raise SecretEntryUnavailableError(
-                    f"the stored {section} entry {name} does not decrypt"
-                )
+                raise _damaged_entry(section, name)
             return value
 
     def entry_names(self, section: Section) -> tuple[str, ...]:
@@ -722,7 +722,8 @@ class SecretStore:
                 return _View(
                     "unavailable",
                     stamp=stamp,
-                    reason=f"secrets.json failed to load: {problems}",
+                    reason="secrets.json failed to load; check `vbot doctor config`",
+                    operator_reason=f"secrets.json failed to load: {problems}",
                     document=data if isinstance(data, dict) else None,
                 )
             document = data
@@ -937,8 +938,14 @@ class SecretStore:
             _LOGGER.info("Secret Store entries decrypt again (store=%s)", self.path)
 
 
+def _damaged_entry(section: Section, name: str) -> SecretEntryUnavailableError:
+    return SecretEntryUnavailableError(
+        f"the stored entry {_entry_for_log(section, name)} does not decrypt"
+    )
+
+
 def _entry_for_log(section: Section, name: str) -> str:
-    """Keep the exact damaged entry in status, omit Provider Account ids from logs."""
+    """Keep the exact entry in status, omit Provider Account ids from errors and logs."""
     if section in (CREDENTIALS, OAUTH_TOKENS):
         base, separator, _ = name.partition("__" if section == CREDENTIALS else "--")
         if separator:
@@ -1020,7 +1027,7 @@ def _stamp(status: os.stat_result | None) -> tuple[int, int, int] | None:
 
 def _check_name(name: str) -> None:
     if not isinstance(name, str) or ENTRY_NAME_PATTERN.fullmatch(name) is None:
-        raise SecretStoreError(f"invalid Secret Store entry name: {name!r}")
+        raise SecretStoreError("invalid Secret Store entry name")
 
 
 def _unavailable_message(view: _View) -> str:

@@ -97,6 +97,7 @@ from core.providers.http import (
     decode_response_json,
     format_http_error_detail,
     post_json_with_retry,
+    transport_error_cause,
     wrap_network_error,
 )
 from core.providers.openai_compatible import (
@@ -508,7 +509,7 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
             try:
                 response = await self._client.get(endpoint, headers=await self._build_headers())
             except httpx.TransportError as exc:
-                raise wrap_network_error(exc) from exc
+                raise wrap_network_error(exc) from transport_error_cause(exc)
             detail = f"{response.status_code} {response.text}".strip()
             classify_http_status(
                 response.status_code,

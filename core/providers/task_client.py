@@ -37,6 +37,7 @@ from core.providers.http import (
     build_async_client,
     classify_http_status,
     json_body_headers,
+    transport_error_cause,
     transport_error_detail,
     wrap_network_error,
 )
@@ -565,7 +566,7 @@ class ProviderTaskClient:
                             exc,
                             retry_policy=retry_policy,
                             operation_key=operation_key,
-                        ) from exc
+                        ) from transport_error_cause(exc)
                 except asyncio.CancelledError as exc:
                     status = "cancelled"
                     interrupted = exc
@@ -607,7 +608,7 @@ class ProviderTaskClient:
                 try:
                     response = await client.get(endpoint, headers=request_headers)
                 except httpx.TransportError as exc:
-                    raise wrap_network_error(exc) from exc
+                    raise wrap_network_error(exc) from transport_error_cause(exc)
                 if self._usage_observer is not None:
                     # A status poll may report the Usage of the job its POST created.
                     await self._usage_observer.update_latest(

@@ -24,6 +24,7 @@ from core.providers.http import (
     classify_http_status,
     decode_response_json,
     estimate_local_request_floor,
+    transport_error_cause,
     wrap_network_error,
 )
 from core.providers.openai_compatible import OpenAICompatibleAdapter
@@ -330,7 +331,7 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
                     f"{self._native_base_url}{NATIVE_MODELS_ENDPOINT}"
                 )
             except httpx.TransportError as exc:
-                raise wrap_network_error(exc) from exc
+                raise wrap_network_error(exc) from transport_error_cause(exc)
             _classify_lmstudio_response(response, idempotent=True)
             payload = decode_response_json(response, "LM Studio")
             models = payload.get("models")
@@ -353,7 +354,7 @@ class LMStudioAdapter(OpenAICompatibleAdapter):
                 json=dict(payload),
             )
         except httpx.TransportError as exc:
-            raise wrap_network_error(exc) from exc
+            raise wrap_network_error(exc) from transport_error_cause(exc)
         _classify_lmstudio_response(response, idempotent=False)
         decode_response_json(response, "LM Studio")
 

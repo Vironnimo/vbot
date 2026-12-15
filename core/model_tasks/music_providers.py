@@ -34,6 +34,7 @@ from core.providers.errors import (
 from core.providers.http import (
     iter_sse_data,
     parse_sse_json_data,
+    transport_error_cause,
     wrap_network_error,
 )
 from core.providers.openai_compatible import (
@@ -183,7 +184,7 @@ class ProviderMusicClient(ProviderTaskClient):
                     retry_policy=NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
                     operation_key=operation_key,
                 )
-                raise failure from exc
+                raise failure from transport_error_cause(exc)
             except asyncio.CancelledError:
                 status = "cancelled"
                 raise
@@ -358,7 +359,7 @@ class _MusicStream:
                     usage.update(chunk["usage"])
                 self._collect(chunk)
         except httpx.TransportError as exc:
-            raise wrap_network_error(exc) from exc
+            raise wrap_network_error(exc) from transport_error_cause(exc)
         raise NetworkError("Stream ended without [DONE] marker")
 
     def text(self) -> str:

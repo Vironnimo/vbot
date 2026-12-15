@@ -198,7 +198,7 @@ class RouteHealth:
         self, scope: str, resets_at: datetime, *, credential_revisions: dict[str, int]
     ) -> None:
         # A late response from a replaced credential cannot limit its successor.
-        if credential_revisions.get(scope) != self._credential_revisions.get(scope):
+        if not self.credentials_current(scope, credential_revisions):
             return
         now = self._clock()
         self._account_resets = {
@@ -222,6 +222,9 @@ class RouteHealth:
 
     def credential_revisions(self) -> dict[str, int]:
         return self._credential_revisions.copy()
+
+    def credentials_current(self, scope: str, revisions: dict[str, int]) -> bool:
+        return revisions.get(scope) == self._credential_revisions.get(scope)
 
     def credentials_changed(self, scope: str) -> None:
         self._credential_revisions[scope] = self._credential_revisions.get(scope, 0) + 1

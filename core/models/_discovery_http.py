@@ -13,7 +13,7 @@ import httpx
 from core.providers.adapter import ProviderAdapter
 from core.providers.adapter_types import discovery_adapter_type
 from core.providers.errors import NetworkError
-from core.providers.http import classify_http_status, wrap_network_error
+from core.providers.http import classify_http_status, transport_error_cause, wrap_network_error
 from core.providers.providers import ConnectionConfig, ProviderConfig
 from core.providers.token_getter import OAuthRequestRecovery
 from core.utils.errors import ProviderError
@@ -156,7 +156,7 @@ async def _request_json_payload(
             try:
                 response = await client.request(method, url, headers=request_headers, json=payload)
             except httpx.TransportError as exc:
-                raise wrap_network_error(exc) from exc
+                raise wrap_network_error(exc) from transport_error_cause(exc)
             if auth_recovery is not None:
                 auth_recovery.record_response(
                     response.status_code,

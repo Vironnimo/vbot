@@ -356,6 +356,31 @@ async def test_model_probe_rejects_connections_it_cannot_probe(
     assert all(fragment in error["message"] for fragment in fragments)
 
 
+@respx.mock
+@pytest.mark.asyncio
+async def test_model_probe_protocol_error_does_not_expose_the_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _make_debug_state(tmp_path)
+    _add_probe_provider(
+        monkeypatch,
+        state,
+        _make_probe_provider(),
+        process_env={"OPENROUTER_API_KEY": "private-credential"},
+    )
+    respx.get("https://openrouter.ai/api/v1/models").mock(
+        side_effect=httpx.LocalProtocolError("Illegal header value b'Bearer private-credential '")
+    )
+
+    error = await rpc_error(
+        state, "debug.model_probe", provider_id="openrouter", connection_id="openrouter:api-key"
+    )
+
+    assert error["code"] == RPC_ERROR_DOMAIN
+    assert "LocalProtocolError" in error["message"]
+    assert "private-credential" not in json.dumps(error)
+
+
 _CATALOG = [
     {"id": "gpt-4", "name": "GPT-4"},
     {"id": "gpt-4-mini", "name": "GPT-4 Mini"},

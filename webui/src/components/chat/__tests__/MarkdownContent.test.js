@@ -50,26 +50,32 @@ describe('MarkdownContent', () => {
   it('loads one external image on request separately from its enclosing link, including in Reasoning', () => {
     mountMarkdown({
       source:
-        '[![Diagram](https://img.example.org/image.png)](https://docs.example.org/) ' +
-        '![](https://other.example.org/b.png) ![local](/api/files/raw.signature) ' +
+        '[![Diagram](https://img.example.org/%zz.png)](https://docs.example.org/100%) ' +
+        '![](https://other.example.org/%FF.png) ![local](/api/files/raw.signature) ' +
         '[unknown](/api/files/raw.signature) ![not a file](/api/auth/status) ' +
+        `[encoded](/%61pi/files/bad%) ![encoded](${window.location.origin}/%61pi/status/%FF) ` +
         '[login](https://user@example.com/) ![bad](https://user:pass@example.com/)',
       reasoning: true,
     });
     const buttons = document.querySelectorAll('button[data-external-image]');
-    expect(buttons).toHaveLength(2);
+    expect([...buttons].map((button) => button.dataset.externalImage)).toEqual([
+      'https://img.example.org/%25zz.png',
+      'https://other.example.org/%FF.png',
+    ]);
     const load = buttons[0];
     load.focus();
     load.dispatchEvent(new Event('pointerenter'));
     expect(load.textContent).toContain('img.example.org');
     expect(load.closest('a')).toBeNull();
     expect(document.querySelectorAll('a')).toHaveLength(1);
-    expect(document.querySelector('a').href).toBe('https://docs.example.org/');
+    expect(document.querySelector('a').href).toBe(
+      'https://docs.example.org/100%25',
+    );
     expect(document.querySelector('img')).toBeNull();
     load.click();
     expect(document.querySelectorAll('img')).toHaveLength(1);
     const image = document.querySelector('img');
-    expect(image.src).toBe('https://img.example.org/image.png');
+    expect(image.src).toBe('https://img.example.org/%25zz.png');
     expect(image.referrerPolicy).toBe('no-referrer');
     image.dispatchEvent(new Event('error'));
     expect(document.querySelector('img')).toBeNull();
@@ -330,14 +336,27 @@ describe('MarkdownContent', () => {
     );
     expect(document.querySelector('a[href*="forged"]')).toBeNull();
     expect(document.querySelector('a[href^="https:"]')).not.toBeNull();
-    cards[1].querySelector('.file-menu').click();
+    const toggle = cards[1].querySelector('.file-menu');
+    toggle.click();
     flushSync();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(document.querySelector('[role="menu"]').textContent).not.toContain(
       t('files.copyPath'),
     );
     expect(document.querySelector('[role="menu"]').textContent).not.toContain(
       t('split.showPreview'),
     );
+    toggle
+      .querySelector('svg')
+      .dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    flushSync();
+    toggle.click();
+    flushSync();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    toggle.click();
+    flushSync();
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
     await unmount(mountedComponent);
     mountedComponent = null;
     expect(document.querySelector('[role="menu"]')).toBeNull();

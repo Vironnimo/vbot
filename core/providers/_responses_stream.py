@@ -51,6 +51,7 @@ from core.providers.http import (
     classify_http_status,
     iter_stream_lines,
     parse_sse_json_data,
+    raise_stream_read_error,
     split_stream_lines,
     wrap_network_error,
 )
@@ -163,7 +164,7 @@ async def stream_responses_sse(
     except httpx.TimeoutException as exc:
         raise wrap_network_error(exc) from exc
     except httpx.TransportError as exc:
-        raise NetworkError(f"Stream read failed: {exc}") from exc
+        raise_stream_read_error(exc)
     finally:
         await response.aclose()
 

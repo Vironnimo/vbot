@@ -97,6 +97,7 @@ from core.providers.http import (
     iter_sse_events,
     parse_sse_json_data,
     post_json_with_retry,
+    raise_stream_read_error,
     wrap_network_error,
 )
 from core.providers.providers import (
@@ -1028,7 +1029,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         except httpx.TimeoutException as exc:
             raise self._wrap_transport_error(exc) from exc
         except httpx.TransportError as exc:
-            raise NetworkError(f"Stream read failed: {exc}") from exc
+            raise_stream_read_error(exc)
         finally:
             await response.aclose()
 

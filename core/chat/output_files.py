@@ -19,6 +19,7 @@ from core.chat.errors import ChatMessageValidationError
 from core.permissions import PermissionBoundary, PermissionDenied
 from core.utils.canonical_file import open_canonical_file
 from core.utils.ids import is_safe_id
+from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from core.attachments import AttachmentStore
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 JsonObject = dict[str, Any]
 
 _PREVIEWED_SUFFIXES = frozenset({".html", ".htm"})
+_LOGGER = get_logger("chat.output_files")
 
 
 @dataclass(frozen=True)
@@ -161,18 +163,31 @@ def resolve_assistant_file_references(
         connection = ssh_output_files(ssh_directory, permissions)
     else:
         connection = nullcontext(None)
+    ssh_errors: set[str] = set()
     try:
         with connection as remote:
             for marker in markers:
-                reference = _resolve_marker(marker, scope, remote, copies)
+                try:
+                    reference = _resolve_marker(marker, scope, remote, copies)
+                except OSError as exc:
+                    if remote is not None:
+                        ssh_errors.add(type(exc).__name__)
+                    reference = _failure(marker, "unavailable")
                 if reference is not None:
                     references.append(reference)
-    except OSError, PermissionDenied:
-        # A connection or handle close can fail as well as an individual read.
+    except (OSError, PermissionDenied) as exc:
+        # A failed connection makes every marker unavailable. A failed close
+        # does not invalidate references already collected.
         if ssh_directory is None:
             raise
+        ssh_errors.add(type(exc).__name__)
         if not references:
-            return [_failure(marker, "unavailable") for marker in markers]
+            references = [_failure(marker, "unavailable") for marker in markers]
+    if ssh_errors:
+        _LOGGER.warning(
+            "SSH reply file resolution encountered errors (error_types=%s)",
+            ",".join(sorted(ssh_errors)),
+        )
     return references or None
 
 
@@ -196,7 +211,7 @@ def _resolve_marker(
                 if remote is not None
                 else _resolve_regular_file(candidate, cwd=scope.cwd, permissions=scope.permissions)
             )
-        except OSError, ValueError:
+        except ValueError:
             return _failure(marker, "unavailable")
         if file is None:
             continue
@@ -219,7 +234,7 @@ def _resolve_marker(
                 attachment_id = copies[source]
             except OverflowError, AttachmentTooLargeError:
                 return _failure(marker, "too_large")
-            except OSError, ValueError, AttachmentError:
+            except ValueError, AttachmentError:
                 return _failure(marker, "unavailable")
         return AssistantFileReference(
             marker.row,

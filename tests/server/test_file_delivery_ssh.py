@@ -15,7 +15,7 @@ from PIL import Image
 
 from core.attachments import AttachmentStore
 from core.chat.output_files import resolve_assistant_file_references
-from core.computers.ssh import SftpStat, SshDirectory
+from core.computers.ssh import SftpStat, SshDirectory, SshError
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.utils.ssh_authority import ssh_work_scope
 from core.utils.workers import BoundedWorkerPool
@@ -90,6 +90,41 @@ def test_ssh_markers_require_full_access_and_the_admitted_directory(
         )
         is None
     )
+
+
+@pytest.mark.parametrize("failure", ["connect", "read", "close"])
+def test_ssh_marker_failures_warn_once_without_disclosing_paths(
+    failure: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    remote = _Remote(monkeypatch, _DIRECTORY)
+    remote.files["private.txt"] = b"report"
+
+    def broken_read(path: str) -> str:
+        raise SshError(path)
+
+    @contextmanager
+    def connect(directory: SshDirectory) -> Iterator[_Remote]:
+        if failure == "connect":
+            raise SshError(directory.host)
+        if failure == "read":
+            monkeypatch.setattr(remote, "realpath", broken_read)
+        yield remote
+        if failure == "close":
+            raise SshError(directory.host)
+
+    monkeypatch.setattr(SshDirectory, "sftp", connect)
+    refs = resolve_assistant_file_references(
+        "file:private.txt file:private.txt",
+        cwd=None,
+        permissions=PermissionBoundary.UNRESTRICTED,
+        ssh_directory=_DIRECTORY,
+    )
+    assert (
+        refs and [ref.error for ref in refs] == [None if failure == "close" else "unavailable"] * 2
+    )
+    [warning] = [record for record in caplog.records if record.name == "vbot.chat.output_files"]
+    assert warning.levelname == "WARNING" and "SshError" in warning.getMessage()
+    assert "private.txt" not in caplog.text and _DIRECTORY.host not in caplog.text
 
 
 def test_remote_copy_is_bounded_and_only_live_references_retain_the_ssh_target(

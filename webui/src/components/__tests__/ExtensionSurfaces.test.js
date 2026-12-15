@@ -113,17 +113,11 @@ it.each(['user', 'assistant'])(
       configurable: true,
       value: { writeText },
     });
-    const entry = action(
-      'chat.message.actions',
-      'Copy this message',
-      'message.copy',
-      {},
-      {
-        message_id: 'message-one',
-        message_role: role,
-        session_id: 'session-one',
-      },
-    );
+    const when = {
+      message_id: 'message-one',
+      message_role: role,
+      session_id: 'session-one',
+    };
     const uiContext = { agent_id: 'alpha', session_id: 'session-one' };
     render(
       role === 'user' ? ChatTimelineEntry : ChatAssistantRun,
@@ -139,23 +133,39 @@ it.each(['user', 'assistant'])(
         : {
             uiContext,
             item: assistantRun('run-one', [
-              outputItem('Message text', {
+              outputItem('Message [text](/api/files/report.sig)', {
                 id: 'phase-one',
                 messageId: 'message-one',
+                copy_content: 'Message text',
+                file_links: [
+                  {
+                    url: '/api/files/report.sig',
+                    filename: 'report.md',
+                    kind: 'text',
+                  },
+                ],
               }),
             ]),
           },
-      [entry],
+      [
+        action('chat.message', 'Copy content', 'message.copy', {}, when),
+        action(
+          'chat.message.actions',
+          'Copy this message',
+          'message.copy',
+          {},
+          when,
+        ),
+      ],
       { 'chat.message': { hidden: ['core:chat.message.content'] } },
     );
     expect(document.body.textContent).not.toContain('Message text');
-    const button = document.querySelector(
-      'button[aria-label="Copy this message"]',
-    );
-    expect(button).not.toBeNull();
-    button.click();
-    await settle();
-    expect(writeText).toHaveBeenCalledExactlyOnceWith('Message text');
+    for (const label of ['Copy content', 'Copy this message']) {
+      document.querySelector(`button[aria-label="${label}"]`).click();
+      await settle();
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('Message text');
+      writeText.mockClear();
+    }
     expect(notifyError).not.toHaveBeenCalled();
   },
 );

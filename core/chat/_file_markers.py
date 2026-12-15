@@ -64,7 +64,7 @@ class FileMarker:
 
 
 def file_markers(content: str) -> Iterator[FileMarker]:
-    """Keep local paths only. Web and UNC destinations must not start a connection."""
+    """Keep paths for the Run's local or SSH filesystem, never web or UNC destinations."""
     for marker in _scan_markers(content):
         if not _NON_FILE.search(marker.path):
             yield marker
@@ -167,7 +167,7 @@ def _scan_markers(content: str) -> Iterator[FileMarker]:
 
 def _link_end(text: str, pos: int) -> int | None:
     """Find a Markdown destination's closing parenthesis, including nested pairs."""
-    # In a quoted local path even unmatched parentheses are literal.
+    # In a quoted path even unmatched parentheses are literal.
     if scheme := _QUOTED_LINK.match(text, pos):
         if not (quoted := _QUOTED_PATH.match(text, scheme.end())):
             return None

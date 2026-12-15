@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import traceback
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -566,7 +567,7 @@ async def test_post_retries_only_what_its_policy_proves_safe(
         assert isinstance(error, NetworkError | ProviderError)
         assert error.retryable is (expected is NetworkError)
         assert detail is not None and detail in str(error)
-        assert "private-credential" not in str(error)
+        assert "private-credential" not in "".join(traceback.format_exception(error))
         assert isinstance(error, ProviderContentRefusedError) is (
             expected is ProviderContentRefusedError
         )

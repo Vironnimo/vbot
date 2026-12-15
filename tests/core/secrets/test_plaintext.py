@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import traceback
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
@@ -20,6 +21,8 @@ from core.secrets import (
     CREDENTIALS,
     OAUTH_TOKENS,
     PlaintextImport,
+    SecretEntryUnavailableError,
+    SecretStoreError,
     SecretStoreUnavailableError,
     credential_file_reports,
     ignored_plaintext_files,
@@ -544,6 +547,49 @@ def test_an_update_imports_while_it_verifies_and_deletes_once_it_is_committed(
     assert len(warnings) == 3
     assert all("files=.env" in message for message in warnings)
     assert "sk-later" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("failure", "error_type"),
+    [
+        ("mismatch", SecretStoreError),
+        ("damaged", SecretEntryUnavailableError),
+        ("unreadable", PermissionError),
+    ],
+)
+def test_verification_fails_without_exposing_provider_accounts_in_the_startup_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+    error_type: type[Exception],
+) -> None:
+    data_dir = _data_dir(tmp_path)
+    token = _write(data_dir, "oauth/github-copilot-oauth--private_account.json", TOKEN_TEXT)
+    store = open_store(tmp_path)
+
+    def failed_readback(section: str, name: str) -> None:
+        assert (section, name) == (OAUTH_TOKENS, token.stem)
+        if failure == "damaged":
+            raise SecretEntryUnavailableError(name) from ValueError(str(token))
+
+    if failure == "unreadable":
+        deny_access(token)
+    else:
+        monkeypatch.setattr(store, "entry", failed_readback)
+
+    with pytest.raises(error_type) as caught:
+        settle_plaintext_credentials(store, mode="verification")
+
+    # Runtime logs the traceback, including any unsuppressed exception chain.
+    assert "private_account" not in "".join(traceback.format_exception(caught.value))
+    assert "private_account" not in caplog.text
+    if failure == "unreadable":
+        [report] = credential_file_reports(data_dir)
+        assert report.file_path == token
+    monkeypatch.undo()
+    assert token.read_text(encoding="utf-8") == TOKEN_TEXT
 
 
 def test_an_unopenable_store_keeps_every_plaintext_file(

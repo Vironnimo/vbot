@@ -65,7 +65,7 @@ from core.providers._usage_types import (
 )
 from core.providers.credentials import PROVIDER_ACCESS_WORKERS
 from core.providers.errors import ProviderAuthError
-from core.providers.http import classify_http_status
+from core.providers.http import classify_http_status, transport_error_cause
 from core.providers.openai_subscription_auth import (
     CHATGPT_ACCOUNT_ID_EXTRA_KEY,
     extract_chatgpt_account_id,
@@ -159,7 +159,7 @@ class HttpxUsageTransport:
                     params=dict(params) if params else None,
                 )
             except httpx.TransportError as exc:
-                raise UsageFetchError("Network error") from exc
+                raise UsageFetchError("Network error") from transport_error_cause(exc)
 
 
 _SUPPORTED_CONNECTIONS: tuple[_SupportedConnection, ...] = (
