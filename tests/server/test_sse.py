@@ -503,9 +503,14 @@ async def test_sse_projects_assistant_file_references_to_signed_urls(
     assert all(thread != event_loop_thread for thread in projection_threads)
 
     assert "output_files" not in event
-    assert str(image) not in event
-    assert "![sse.png](/api/files/" in event
     data = _parse_sse(event)[0]["data"]
+    answer = data["payload"]["message"]
+    (link,) = answer["file_links"]
+    assert f"![sse.png]({link['url']})" in answer["content"]
+    assert link["url"].startswith("/api/files/")
+    # Only the current file's copy-path action receives the native path.
+    assert link.pop("path") == str(image.resolve())
+    assert json.dumps(str(image.resolve()))[1:-1] not in json.dumps(data)
     media_url = data["payload"]["display"]["media"][0]["url"]
     media_claims = delivery.access_claims(media_url)
     assert media_claims is not None and media_claims["actor"] == "device-one"
