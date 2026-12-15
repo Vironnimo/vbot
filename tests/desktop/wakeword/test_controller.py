@@ -708,12 +708,13 @@ async def test_shared_routing_is_scoped_to_command_phrases_and_the_connected_ori
 ) -> None:
     rig = voice_rig(settings={"enabled": False})
     rig.voice.update_config({"phrase_actions": {OKAY: {"type": "live_voice", "mode": "toggle"}}})
+    before_routing = set(threading.enumerate())
     routing = WakewordRouting(lambda *_: None)
     routing.bind(rig.voice, SERVER)
-    original = await routing.execute("show", {})
-    assert "active_microphone" not in original and "recording" not in original
     change = {"phrase": HEY, "agent_id": "main", "session_id": "fixed", "session_behavior": "fixed"}
     try:
+        original = await routing.execute("show", {})
+        assert "active_microphone" not in original and "recording" not in original
         for invalid in (
             {"active_model_ids": [HEY]},
             {"enabled": True},
@@ -753,6 +754,10 @@ async def test_shared_routing_is_scoped_to_command_phrases_and_the_connected_ori
         assert result["phrases"][1]["effective"]["session_behavior"] == "active"
     finally:
         await routing.close()
+        # Routing owns a separate worker and signals shutdown without joining.
+        wait_until(
+            lambda: not _voice_threads(before_routing), message="Routing worker did not exit"
+        )
 
 
 def test_a_fixed_session_receives_commands_and_a_missing_one_blocks_them(
