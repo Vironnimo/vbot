@@ -33,7 +33,7 @@ from core.memory import MemoryService
 from core.prompts.briefs import librarian_brief
 from core.runs import ChatRunManager, Run, RunKind, RunStatus
 from core.sessions import SessionAddress
-from core.skills import SkillAuthoringService, SkillWriter
+from core.skills import SkillAuthoringService, SkillRegistry, SkillWriter
 from core.skills.policy import SkillPackageRef
 from core.statistics.skills import SkillActivationUse, SkillUse
 from core.storage import StorageManager
@@ -83,6 +83,7 @@ class _Harness:
         self.scheduled: dict[str, frozenset[str]] = {}
         # The Skills each Agent shares, mapped to the Agents it shares them with.
         self.shared: dict[str, dict[str, frozenset[str]]] = {}
+        self.disabled: set[tuple[Path, str]] = set()
         self.changed: list[str] = []
         self.announced = 0
         self.started: list[dict[str, Any]] = []
@@ -101,6 +102,12 @@ class _Harness:
             return self.agents[agent_id]
 
         runtime = SimpleNamespace(
+            skills_for=lambda project, agent: SkillRegistry.load(
+                self.home(agent),
+                extra_dirs=[self.home("shared")],
+                excluded_packages=self.disabled,
+                package_sources=[("agent", agent), ("agent", "shared")],
+            ),
             storage=SimpleNamespace(
                 data_dir=data_dir,
                 load_librarian_settings=lambda: dict(self.settings),
@@ -275,6 +282,10 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
         ("edited-recently", _REFLECTION),
     ):
         harness.authoring.create(root, name, _document(name), writer=writer)
+    # These are the package folders at the first scan. Usage with package
+    # evidence follows the folder; triggers and legacy use follow the name.
+    for name in ("old-human", "scheduled", "shared-used", "used-recently"):
+        (root / name).rename(root / f"pkg-{name}")
     harness.authoring.set_pinned(root, "old-pinned", True, writer=_HUMAN)
     recent = format_canonical_timestamp(harness.now - timedelta(days=10))
     # Only an attended change keeps a Skill; a background review's does not.
@@ -284,7 +295,6 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
             changed = _document(name, body="# Changed\n")
             harness.authoring.edit(root, name, changed, writer=writer)
     harness.usage = {
-        ("main", "used-recently"): SkillUse(last_activated=recent, count=3),
         # Another Agent's use of the same name does not keep this Agent's Skill...
         ("other", "old-review"): SkillUse(last_activated=recent, count=1),
         # ...unless this Agent shares the Skill with it.
@@ -314,7 +324,7 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
             "former-receiver",
             "alias",
             recent,
-            SkillPackageRef("agent", "used-recently", "main"),
+            SkillPackageRef("agent", "pkg-used-recently", "main"),
         ),
     ]
     harness.settings["consolidate"] = False
@@ -326,10 +336,11 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
     assert sorted(harness.authoring.records(root)) == [
         "edited-recently",
         "old-pinned",
-        "scheduled",
-        "shared-used",
-        "used-recently",
+        "pkg-scheduled",
+        "pkg-shared-used",
+        "pkg-used-recently",
     ]
+    assert status["last_pass"]["candidates"] == 4
     assert [
         (change["skill"], change["actor"], change["reason"], change["run_kind"])
         for change in status["changes"]
@@ -368,10 +379,28 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
     # Aging has no Model Run; its recorded revisions still undo together.
     undone = await harness.service.undo("main", last_pass["started_at"])
     assert len(harness.authoring.records(root)) == 11
+    assert (root / "pkg-old-human" / "SKILL.md").is_file()
     assert undone["changes"] == status["changes"]  # Historical, including after undo.
     history_size = len(harness.authoring.history(root))
     await harness.service.undo("main", last_pass["started_at"])
     assert len(harness.authoring.history(root)) == history_size
+
+
+@pytest.mark.asyncio
+async def test_pass_skips_unsafe_names_and_does_not_offer_a_shadowed_package(
+    harness: _Harness,
+) -> None:
+    root = harness.home("main")
+    for folder, name in ((" pkg", "unsafe"), ("other", "/demo"), ("local", "demo")):
+        package = root / folder
+        package.mkdir(parents=True)
+        (package / "SKILL.md").write_text(_document(name), encoding="utf-8")
+    harness.authoring.create(harness.home("shared"), "demo", _document("demo"), writer=_HUMAN)
+    harness.disabled.add((root, "demo"))
+    harness.scheduled = {"main": frozenset({"demo"})}
+    status = await harness.run_pass()
+    assert status["last_pass"]["candidates"] == status["last_pass"]["archived"] == 0
+    assert set(harness.authoring.records(root)) == {" pkg", "other", "local"}
 
 
 @pytest.mark.asyncio
@@ -383,7 +412,9 @@ async def test_consolidation_runs_the_brief_only_over_changed_candidates(
     harness.agents["librarian"] = SimpleNamespace(builtin="librarian", name="Librarian")
     shared = harness.home("librarian")
     harness.authoring.create(shared, "deploy-web", _document("deploy-web"), writer=_HUMAN)
-    harness.authoring.create(root, "deploy-web", _document("deploy-web"), writer=_AGENT)
+    package = root / "web-package"
+    package.mkdir(parents=True)
+    (package / "SKILL.md").write_text(_document("deploy-web"), encoding="utf-8")
     harness.authoring.create(root, "deploy-api", _document("deploy-api"), writer=_REFLECTION)
     harness.authoring.create(root, "deploy-docs", _document("deploy-docs"), writer=_HUMAN)
     harness.authoring.create(root, "deploy-db", _document("deploy-db"), writer=_AGENT)
@@ -394,7 +425,7 @@ async def test_consolidation_runs_the_brief_only_over_changed_candidates(
     harness.package_usage = [
         SkillActivationUse(100, "main", "deploy-web", stamp),
         SkillActivationUse(
-            100, "main", "deploy-web", stamp, SkillPackageRef("agent", "deploy-web", "main")
+            100, "main", "deploy-web", stamp, SkillPackageRef("agent", "web-package", "main")
         ),
     ]
     # Nothing is old enough to age.
@@ -491,9 +522,8 @@ async def test_consolidation_runs_the_brief_only_over_changed_candidates(
 
     # An outside write during consolidation was not necessarily reviewed. The
     # next pass must see it even if this Run completed successfully.
-    harness.authoring.edit(
-        root, "deploy-cli", _document("deploy-cli", body="# Updated\n"), writer=_HUMAN
-    )
+    # A home-wide history scan records outside changes by package folder.
+    (package / "SKILL.md").write_text(_document("deploy-web", body="# Updated\n"), encoding="utf-8")
 
     def concurrent_change(_started: dict[str, Any], _run_id: str) -> None:
         harness.authoring.edit(

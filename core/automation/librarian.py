@@ -83,11 +83,13 @@ from core.agents import (
 from core.automation._librarian_library import (
     _attended_changes,
     _by_run,
+    _candidates,
     _counts_by_run,
     _fingerprint,
     _inactive,
     _latest_revisions,
     _Library,
+    _library_skills,
     _library_usage,
     librarian_candidates,
 )
@@ -120,7 +122,7 @@ from core.runs import RunKind, RunNotFoundError
 from core.sessions import SESSION_AUTO_TITLE_INITIALIZED_KEY, SESSION_AUTO_TITLE_KEY
 from core.settings import is_valid_agent_id
 from core.skills import SkillAuthoringError, SkillAuthoringService, SkillRegistry, SkillWriter
-from core.statistics.skills import SkillActivationUse, SkillUse
+from core.statistics.skills import SkillActivationUse
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
 from core.utils.workers import BoundedWorkerPool, finish_despite_cancel, settle_before_cancelling
@@ -158,7 +160,7 @@ class _ActivePass:
     task: asyncio.Task[None] | None = field(default=None, repr=False)
     finished: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     base: LibrarianState | None = None
-    # Every Agent's Skill use by ``(agent id, name)``, read for this pass or its check.
+    # Activations across Agents; resolve exact packages against the home under the write lock.
     usage: Sequence[SkillActivationUse] | None = field(default=None, repr=False)
     archived: int = 0
     archived_revisions: tuple[int, ...] = ()
@@ -764,10 +766,9 @@ class LibrarianService:
         receivers = await _LIBRARIAN_WORKERS.run(self._shared_skill_receivers, agent_id)
         if active.usage is None:
             active.usage = await self._skill_usage()
-        usage = _library_usage(active.usage, agent_id, receivers)
         cutoff = self._clock() - timedelta(days=settings["archive_after_days"])
         library = await settle_before_cancelling(
-            self._age_and_record(agent_id, active, usage, scheduled, cutoff)
+            self._age_and_record(agent_id, active, active.usage, receivers, scheduled, cutoff)
         )
         fingerprint = active.base.consolidation_fingerprint
         error = None
@@ -787,7 +788,6 @@ class LibrarianService:
                 fingerprint = await _LIBRARIAN_WORKERS.run(
                     self._fingerprint_now,
                     agent_id,
-                    usage,
                     library.latest_revision,
                     active.run_id,
                     agent_created_at=active.agent_created_at,
@@ -810,7 +810,8 @@ class LibrarianService:
         self,
         agent_id: str,
         active: _ActivePass,
-        usage: Mapping[str, SkillUse],
+        usage: Sequence[SkillActivationUse],
+        receivers: Mapping[str, frozenset[str]],
         scheduled: frozenset[str],
         cutoff: datetime,
     ) -> _Library:
@@ -819,6 +820,7 @@ class LibrarianService:
             self._age_library,
             agent_id,
             usage,
+            receivers,
             scheduled,
             cutoff,
             agent_created_at=active.agent_created_at,
@@ -887,7 +889,8 @@ class LibrarianService:
     def _age_library(
         self,
         agent_id: str,
-        usage: Mapping[str, SkillUse],
+        activations: Sequence[SkillActivationUse],
+        receivers: Mapping[str, frozenset[str]],
         scheduled: frozenset[str],
         cutoff: datetime,
         *,
@@ -902,17 +905,21 @@ class LibrarianService:
             root = self._skills_dir(agent_id)
             if not root.is_dir():
                 return _Library((), (), (), _fingerprint({}))
-            records = self._authoring.records(root)
             history = self._authoring.history(root, limit=_ALL_REVISIONS)
+            records = self._authoring.records(root)
+            skills = _library_skills(root, records, agent_id)
+            usage = _library_usage(activations, agent_id, receivers, skills)
             changed = _attended_changes(history)
-            before = librarian_candidates(self._authoring, root, usage=usage, records=records)
-            before_revisions = _latest_revisions(before, history)
+            visible = self._runtime.skills_for(None, agent_id)
+            before = _candidates(skills, records, usage, visible)
+            before_revisions = _latest_revisions(before, history, skills)
             archived: list[str] = []
             revisions: list[int] = []
-            for name, record in sorted(records.items()):
+            for folder, skill in skills.items():
+                name = skill.name
                 if name in scheduled:
                     continue
-                if not _inactive(record, usage.get(name), changed.get(name), cutoff):
+                if not _inactive(records[folder], usage.get(name), changed.get(folder), cutoff):
                     continue
                 try:
                     result = self._authoring.delete(
@@ -930,11 +937,11 @@ class LibrarianService:
                 archived.append(name)
                 if result.revision is not None:
                     revisions.append(result.revision)
-            if archived:
-                records = self._authoring.records(root)
-            candidates = librarian_candidates(self._authoring, root, usage=usage, records=records)
             history = self._authoring.history(root, limit=_ALL_REVISIONS)
-            latest = _latest_revisions(candidates, history)
+            records = self._authoring.records(root)
+            skills = _library_skills(root, records, agent_id)
+            candidates = _candidates(skills, records, usage, visible)
+            latest = _latest_revisions(candidates, history, skills)
             # Removing already-reviewed candidates creates no new instructions
             # to consolidate. An outside edit to a retained candidate still does.
             only_aged = bool(archived) and latest == {
@@ -952,7 +959,6 @@ class LibrarianService:
     def _fingerprint_now(
         self,
         agent_id: str,
-        usage: Mapping[str, SkillUse],
         latest_revision: int,
         run_id: str | None,
         *,
@@ -968,14 +974,16 @@ class LibrarianService:
             root = self._skills_dir(agent_id)
             if not root.is_dir():
                 return _fingerprint({})
-            candidates = librarian_candidates(self._authoring, root, usage=usage)
             history = self._authoring.history(root, limit=_ALL_REVISIONS)
             if any(
                 revision.id > latest_revision and not _by_run(revision, run_id)
                 for revision in history
             ):
                 return None
-            return _fingerprint(_latest_revisions(candidates, history))
+            records = self._authoring.records(root)
+            skills = _library_skills(root, records, agent_id)
+            candidates = _candidates(skills, records, {}, self._runtime.skills_for(None, agent_id))
+            return _fingerprint(_latest_revisions(candidates, history, skills))
 
     async def _consolidate(
         self, agent_id: str, library: _Library, active: _ActivePass

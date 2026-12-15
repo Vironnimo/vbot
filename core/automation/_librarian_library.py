@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -11,7 +12,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from core.prompts.briefs import LibrarianCandidate
-from core.skills import SkillAuthoringService, SkillRecord, SkillRegistry
+from core.skills import SkillAuthoringService, SkillMetadata, SkillRecord, SkillRegistry
+from core.skills.authoring import is_revertible_name
+from core.skills.skill_validator import SKILL_NAME_TRIGGER_PATTERN
 from core.skills.skills import scan_skill_resources
 from core.statistics.skills import SkillActivationUse, SkillUse
 from core.utils.timestamps import parse_timestamp
@@ -32,6 +35,34 @@ class _Library:
     aging_source_fingerprint: str | None = None
 
 
+def _library_skills(
+    root: Path, records: Mapping[str, SkillRecord], agent_id: str | None = None
+) -> dict[str, SkillMetadata]:
+    """Unambiguous local packages keyed by history folder, in loaded name order."""
+    home = root.resolve()
+    registry = SkillRegistry.load(
+        home, package_sources=[("agent", agent_id)] if agent_id is not None else None
+    )
+    counts = Counter(item.name for item in registry.diagnostics())
+    skills = {}
+    for skill in registry.list_all():
+        package = skill.path.parent
+        folder = package.name
+        if (
+            package.parent == home
+            and skill.package_ref is not None
+            and skill.package_ref.name == folder
+            and folder in records
+            and SKILL_NAME_TRIGGER_PATTERN.fullmatch(skill.name)
+            and is_revertible_name(skill.name)
+            and is_revertible_name(folder)
+            and counts[skill.name] == 1
+            and (skill.name == folder or skill.name not in records)
+        ):
+            skills[folder] = skill
+    return skills
+
+
 def librarian_candidates(
     authoring: SkillAuthoringService,
     root: Path,
@@ -46,21 +77,36 @@ def librarian_candidates(
     """
     if records is None:
         records = authoring.records(root)
-    registry = SkillRegistry.load(root)
+    return _candidates(_library_skills(root, records), records, usage)
+
+
+def _candidates(
+    skills: Mapping[str, SkillMetadata],
+    records: Mapping[str, SkillRecord],
+    usage: Mapping[str, SkillUse],
+    visible: SkillRegistry | None = None,
+) -> tuple[LibrarianCandidate, ...]:
     candidates: list[LibrarianCandidate] = []
-    for name in sorted(records):
-        record = records[name]
+    for folder, skill in skills.items():
+        record = records[folder]
         if record.pinned:
             continue
         try:
-            skill = registry.get(name)
+            if visible is not None:
+                effective = visible.get(skill.name)
+                if (
+                    skill.name in visible.allowlist_exclusions
+                    or effective.package_ref != skill.package_ref
+                    or effective.path != skill.path
+                ):
+                    continue
             text = skill.path.read_text(encoding="utf-8")
         except KeyError, OSError, UnicodeDecodeError:
             continue
-        use = usage.get(name)
+        use = usage.get(skill.name)
         candidates.append(
             LibrarianCandidate(
-                name=name,
+                name=skill.name,
                 description=skill.description,
                 origin=record.origin,
                 created=_date(record.created_at),
@@ -79,7 +125,7 @@ def _attended_changes(history: Sequence[SkillRevision]) -> dict[str, str]:
     changed: dict[str, str] = {}
     for revision in history:
         if revision.files and revision.kind != "baseline" and revision.attended:
-            changed.setdefault(revision.skill, revision.at)
+            changed.setdefault(revision.package_name, revision.at)
     return changed
 
 
@@ -105,6 +151,7 @@ def _library_usage(
     usage: Sequence[SkillActivationUse],
     agent_id: str,
     receivers: Mapping[str, frozenset[str]],
+    skills: Mapping[str, SkillMetadata],
 ) -> dict[str, SkillUse]:
     """Actual private-package use, with conservative matching for legacy records.
 
@@ -118,7 +165,10 @@ def _library_usage(
         if package is not None:
             if package.source != "agent" or package.location != agent_id:
                 continue
-            name = package.name
+            skill = skills.get(package.name)
+            if skill is None:
+                continue
+            name = skill.name
         else:
             name = use.name
             if use.agent_id != agent_id and use.agent_id not in receivers.get(name, frozenset()):
@@ -166,15 +216,17 @@ def _fingerprint(latest_revisions: Mapping[str, int]) -> str:
 
 
 def _latest_revisions(
-    candidates: Sequence[LibrarianCandidate], history: Sequence[SkillRevision]
+    candidates: Sequence[LibrarianCandidate],
+    history: Sequence[SkillRevision],
+    skills: Mapping[str, SkillMetadata],
 ) -> dict[str, int]:
     """Return each candidate's newest revision from a newest-first history."""
-    names = {candidate.name for candidate in candidates}
     latest: dict[str, int] = {}
     for revision in history:
-        if revision.skill in names:
-            latest.setdefault(revision.skill, revision.id)
-    return {name: latest.get(name, 0) for name in names}
+        skill = skills.get(revision.package_name)
+        if skill is not None:
+            latest.setdefault(skill.name, revision.id)
+    return {candidate.name: latest.get(candidate.name, 0) for candidate in candidates}
 
 
 def _date(timestamp: str) -> str:
