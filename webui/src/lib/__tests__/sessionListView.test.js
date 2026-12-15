@@ -370,6 +370,17 @@ describe('sessionListView helpers', () => {
     ]),
     ['an empty subagent_parent', { subagent_parent: {} }, null],
     ['an incomplete fork_source', { fork_source: { agent_id: 'coder' } }, null],
+    [
+      'an archived fork source whose address may have been reused',
+      {
+        fork_source: {
+          agent_id: 'coder',
+          session_id: 'source',
+          archived: true,
+        },
+      },
+      null,
+    ],
   ])('resolves the immediate parent of %s', (_label, session, parent) => {
     expect(sessionParentReference(session)).toEqual(parent);
   });

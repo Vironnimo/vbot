@@ -453,6 +453,9 @@ def _summary(state: sqlite3.Row, metadata_keys: Sequence[str] = ()) -> JsonObjec
     if parent is not None:
         summary["subagent_parent"] = parent
     summary.update(_store_values._derived_metadata_from_state(state))
+    # A new live Session can already occupy the archived source's address.
+    if state["fork_parent_state"] == "archived":
+        summary[_store_values._FORK_SOURCE_KEY]["archived"] = True
     summary.setdefault(_store_values._WORKING_PROJECT_KEY, None)
     if state["pinned_at"] is not None:
         summary["pinned_at"] = str(state["pinned_at"])

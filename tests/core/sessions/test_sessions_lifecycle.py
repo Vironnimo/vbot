@@ -556,6 +556,7 @@ def test_archived_address_can_start_a_fresh_generation(manager, pending: bool) -
     original = manager.create("coder", session_id=address.session_id)
     original.append(ChatMessage.user("old"))
     original_cursor = original.load_since().cursor
+    fork = asyncio.run(manager.fork(address))
     ref = asyncio.run(
         manager.archive(
             address, facts={"session_secrets_pending": pending}, cleanup_pending=pending
@@ -576,6 +577,8 @@ def test_archived_address_can_start_a_fresh_generation(manager, pending: bool) -
 
     assert [message.content for message in replacement.load()] == ["new"]
     assert replacement.load_since(original_cursor) is None
+    summary = manager.summary(fork.address)
+    assert summary is not None and summary[FORK_SOURCE_META_KEY]["archived"] is True
 
 
 def test_import_creates_history_atomically_and_reuses_the_same_snapshot(manager) -> None:

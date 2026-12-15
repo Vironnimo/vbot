@@ -38,6 +38,8 @@ Chat reads all pin payloads, seen Skills, affinity and generation as one snapsho
 
 ## Lists and batched reads
 
+Session summaries keep the fork marker when the direct source is archived and set `fork_source.archived` to true. Accessors must skip navigation by that address because a new Session generation can reuse it.
+
 `capture_missing_start_settings` finds only live Sessions of the addressed Agent without a captured Model or effort, excluding temporary bindings. It applies the Projects resolver's capture to those rows in one transaction before an Agent default changes. Independently archived Sessions participate in access capture only.
 
 - `list_summaries_page` accepts `scopes=None` for the global list (an empty sequence still selects none). `SessionListFilters.parent` restricts it to direct live children with generation-valid Parent links. It is the bounded accessor read model: one SQLite transaction globally orders one or many Agent scopes, applies execution-category and Channel inclusion filters (a Session with a `librarian` Run kind is listed only in the global scope of the built-in Librarian, where it is an ordinary conversation, and never elsewhere whatever the filters, which hides the pass Sessions an earlier vBot left in the curated Agent's scope; a Session with a `live` Run kind likewise only in the global scope of the built-in Live voice or Live backend Agent; `_LIST_VISIBILITY_LIBRARIAN`), returns a keyset cursor and total count, and may add one explicitly required selected Session without letting it alter cursor progression. A required row outside the filters carries `selection_only: true`.
