@@ -33,6 +33,59 @@
   color: var(--text-med);
 }
 
+/* Keep links, Tool details and controls at their usual contrast. */
+.timeline-item--inherited,
+.timeline-item--inherited .msg-user-text {
+  --md-text: var(--text-med);
+  --md-emphasis: color-mix(in srgb, var(--text-med), var(--text-hi) 35%);
+}
+
+.timeline-item--inherited .msg-user-text {
+  --surface-2: var(--surface);
+  border-color: var(--border);
+}
+
+.fork-sep {
+  padding: 10px var(--chat-msg-gutter);
+}
+
+.fork-sep::before,
+.fork-sep::after {
+  min-width: 12px;
+}
+
+.fork-sep__label {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 32px;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.fork-sep__label svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.btn-tertiary.fork-sep__source {
+  display: block;
+  min-width: 0;
+  padding-inline: 0;
+  overflow: hidden;
+  font-size: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--text-faint);
+  text-underline-offset: 3px;
+  text-overflow: ellipsis;
+}
+
+.btn-tertiary.fork-sep__source:hover {
+  background: transparent;
+  text-decoration-color: currentColor;
+}
+
 .run-compaction-sep {
   margin: 14px 0;
   padding: 0;

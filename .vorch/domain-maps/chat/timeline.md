@@ -6,7 +6,7 @@ Read this when changing conversation ordering, History/live overlap, semantic Ru
 
 `core/runs/_timeline.py::RunTimeline` folds provider-neutral Run events at emission, before bounded raw replay can discard them. It retains current semantic elements, not another event log. `core/chat/timeline.py::history_timeline` adapts public canonical History records into the same reducer. Sessions remain the only durable source; no timeline database or format migration exists.
 
-`chat.timeline` marks an `assistant_run` before the Session's fork point with `inherited: true`. This covers shared History, a frozen `/btw` tail and materialized History alike. The flag belongs to the Run, including any children paged in later, not to the stored Messages.
+`chat.timeline` marks every top-level row before the Session's fork point with `inherited: true`. This covers shared History, a frozen `/btw` tail and materialized History alike. An `assistant_run` carries the flag for all its children, including later pages. The stored Messages stay unchanged.
 
 The durable Tool fold indexes the latest occurrence by Call id and by the pair of Call id and Assistant Message id in one pass. The live fold indexes occurrences by their current key and matches the newest eligible row across the current and provisional keys. Row creation order governs matching when batches overlap or a row changes keys. A discarded History fold uses `snapshot(isolated=False)` to skip isolating copies.
 

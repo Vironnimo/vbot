@@ -37,6 +37,11 @@ import {
 } from './ChatView.support.js';
 import { createChatViewParentHarness } from './ChatView.parent.support.svelte.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
+import {
+  assistantRun,
+  messageItem,
+  outputItem,
+} from './timelineItems.support.js';
 
 const SUB_AGENT_NOTICE = () => t('chat.subagentSessionNotice');
 const REFLECTION_NOTICE = () => t('chat.reflectionSessionNotice');
@@ -1592,6 +1597,47 @@ describe('ChatView Sessions', () => {
         });
       },
     );
+
+    it('separates inherited history and opens the immediate fork source by name', async () => {
+      serveSessions({
+        'alpha::session-1': {
+          id: 'session-1',
+          fork_source: { agent_id: 'alpha', session_id: 'original' },
+        },
+        'alpha::original': { id: 'original', title: 'Release planning' },
+      });
+      rpcMock.mockImplementation(
+        createChatRpcMock({
+          sessionMessages: {
+            original: [message('later', 'Original continued')],
+          },
+          sessionItems: {
+            'session-1': [
+              messageItem(message('input', 'Before', 'user'), {
+                inherited: true,
+              }),
+              assistantRun('old', [outputItem('Shared reply')], {
+                inherited: true,
+                status: 'completed',
+              }),
+              messageItem(message('own', 'New question', 'user')),
+            ],
+          },
+        }),
+      );
+      await chat.mountChat({}, { ready: 'New question' });
+      await waitForText('Release planning');
+      const rows = [...document.querySelectorAll('.timeline-item')];
+      expect(
+        rows.map((row) => row.classList.contains('timeline-item--inherited')),
+      ).toEqual([true, true, false]);
+      expect(document.querySelectorAll('.fork-sep')).toHaveLength(1);
+      const source = rows[1].querySelector('.fork-sep button');
+      expect(source.textContent.trim()).toBe('Release planning');
+      source.click();
+      await waitForText('Original continued');
+      expect(document.querySelector('.fork-sep')).toBeNull();
+    });
 
     it('returns from a Reflection Session to its source Session', async () => {
       serveSessions({

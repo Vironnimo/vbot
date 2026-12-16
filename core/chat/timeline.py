@@ -7,6 +7,7 @@ persisted records their canonical Run identity; rendering is left to clients.
 from __future__ import annotations
 
 import copy
+from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -35,6 +36,23 @@ def history_timeline(
     fork_point: int = 0,
 ) -> list[JsonObject]:
     """Project complete Run segments from public Session History records."""
+    if not fork_point:
+        return _history_segment(messages, run_statuses)
+    # A fork never continues an inherited Run. Fold the two sides separately
+    # so even rows held until the Run ends stay on the correct side.
+    boundary = bisect_left(
+        messages, fork_point, key=lambda message: message.get("history_sequence", fork_point)
+    )
+    inherited = _history_segment(messages[:boundary], run_statuses)
+    for item in inherited:
+        item["inherited"] = True
+    inherited.extend(_history_segment(messages[boundary:], run_statuses))
+    return inherited
+
+
+def _history_segment(
+    messages: Sequence[JsonObject], run_statuses: Mapping[str, str] | None
+) -> list[JsonObject]:
     items: list[JsonObject] = []
     run: RunTimeline | None = None
     # Goal changes and Sub-Agent messages outside a Run that land between its
@@ -132,10 +150,6 @@ def history_timeline(
                 continue
         if run is None:
             run = RunTimeline(str(run_id), timestamp=message.get("timestamp"), history=True)
-            # A fork never continues an inherited Run. Mark the whole row so
-            # windows loaded later share the same provenance as its first page.
-            if message.get("history_sequence", fork_point) < fork_point:
-                run.run["inherited"] = True
         event: JsonObject = {
             "run_id": run.run_id,
             "sequence": 0,

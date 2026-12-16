@@ -502,10 +502,11 @@ describe('server Timeline projection', () => {
     };
     const successful = assistantRun('one', [separator], {
       status: 'completed',
+      inherited: true,
     });
     const failed = assistantRun('two', [separator], { status: 'failed' });
     expect(visibleTimelineItemsForRender(state([successful, failed]))).toEqual([
-      separator,
+      { ...separator, inherited: true },
       failed,
     ]);
   });

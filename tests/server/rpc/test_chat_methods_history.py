@@ -964,8 +964,9 @@ async def test_side_chat_pages_its_own_messages_and_defaults_to_the_full_convers
         "message-003",
     ]
     if method == "chat.timeline":
-        inherited = next(row for row in full["items"] if row["type"] == "assistant_run")
-        assert inherited["inherited"] is True
+        first, inherited, second, third = full["items"]
+        assert first["inherited"] is True and inherited["inherited"] is True
+        assert not second.get("inherited") and not third.get("inherited")
         assert inherited["status"] == inherited["items"][0]["status"] == "interrupted"
 
     params = {"session_id": side.id, "include_inherited": False, "limit": 1}
