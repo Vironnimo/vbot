@@ -376,10 +376,7 @@
   let projectsRefreshToken = $derived(appControllerState.projectsRefreshToken);
   let sessionsRefreshToken = $derived(appControllerState.sessionsRefreshToken);
   let archiveRefreshToken = $derived(appControllerState.archiveRefreshToken);
-  let sessionInvalidations = $derived(appControllerState.sessionInvalidations);
   let dataStoreIncident = $derived(appControllerState.dataStoreIncident);
-  let commandsRefreshToken = $derived(appControllerState.commandsRefreshToken);
-  let queueInvalidation = $derived(appControllerState.queueInvalidation);
   let sessionDeletion = $derived(appControllerState.sessionDeletion);
   let clientsRefreshToken = $derived(appControllerState.clientsRefreshToken);
   let devicesRefreshToken = $derived(appControllerState.devicesRefreshToken);
@@ -409,8 +406,6 @@
   );
 
   let providerAuthEvent = $derived(appControllerState.providerAuthEvent);
-  let commandStatuses = $derived(appControllerState.commandStatuses);
-  let sessionActivity = $derived(appControllerState.sessionActivity);
   let connectionSnapshot = $derived(appControllerState.connectionSnapshot);
 
   const schedules = createScheduleActivity({
@@ -750,6 +745,7 @@
       appChats.renameAgent(oldAgentId, newAgentId);
       renameWidgetStatesAgent(oldAgentId, newAgentId);
       speechAudio.renameAgent(oldAgentId, newAgentId);
+      desktop.renameAgent(oldAgentId, newAgentId);
       // Re-key the place Chat reported along with the areas' Sessions so
       // the remapped place reads as already shown.
       selection.remapIdentityAgentId(oldAgentId, newAgentId);
@@ -771,21 +767,9 @@
     onSpeechEvent: speechAudio.handleServerEvent,
     onComputersChanged: computers.refresh,
   });
-  const runEvents = appController.runEvents;
   const sessionViewEvents = $derived({
+    ...appController.sessionViewEvents(),
     providers: setup.settings?.providers?.items ?? [],
-    providerObservations: appControllerState.providerObservations,
-    runEvents,
-    commandStatuses,
-    sessionActivity,
-    terminalsRefreshToken,
-    agentSecretsRefreshToken,
-    channelsRefreshToken,
-    connectionSnapshot,
-    sessionsRefreshToken,
-    sessionInvalidations,
-    commandsRefreshToken,
-    queueInvalidation,
     chatWorkingMode: appearancePrefs.chatWorkingMode,
     subscribeAgentRenames: selection.subscribeAgentRenames,
     onNavigateToSession: openFullSession,
@@ -1195,6 +1179,7 @@
               desktopCapabilities={desktop.desktopCapabilities}
               desktopVoice={desktop.desktopVoice}
               desktopZoom={desktop.desktopZoom}
+              quickChatRevision={desktop.quickChatRevision}
               {debugTracesRefreshToken}
               onOpenSetupGuide={setup.reopenOnboarding}
               {modelsRefreshToken}

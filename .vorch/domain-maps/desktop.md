@@ -4,7 +4,7 @@ pywebview-based desktop accessor that embeds the normal WebUI and connects to th
 
 ## Overview
 
-`desktop/` owns the native window shell around the existing WebUI. It does not import core/server business logic and it does not manage vBot server processes: closing the window ends only the Desktop process, never the target server. Desktop stays intentionally thin: it loads the same server-served WebUI a browser would load from `/`, inside a pywebview window. The server may be local or remote; the Desktop connects to localhost/LAN servers over normal HTTP and to internet servers over HTTPS.
+`desktop/` owns the native shell around the server-served WebUI at `/`. It imports no core/server business logic and manages no server processes. Closing the main window ends Desktop including Quick Chat, never the server. Desktop connects to localhost/LAN servers over HTTP and to internet servers over HTTPS.
 
 Packaged Windows distribution (the `vBot.exe` tray, `vBot.Desktop.exe`, the `vBot.GUI.exe desktop` shortcut) is owned by `cli/application/` (`cli/application.md`), not Desktop. A launch while a Desktop is open only focuses that window (`desktop/window.md` -> Single instance).
 
@@ -54,7 +54,7 @@ One `DesktopBridge` instance (`desktop/bridge.py`) is pywebview's `js_api` and s
 
 ## Conventions
 
-- The loaded UI is the normal WebUI root `/` - no desktop-only frontend build or route exists. Desktop-only controls are capability-gated sections in that shared WebUI; the Connection screen stays shell-rendered native HTML, English-only (the shell has no i18n catalog).
+- Both windows load the normal WebUI build at `/`. A query flag selects Quick Chat. Desktop-only controls are capability-gated sections in that shared WebUI; the Connection screen stays shell-rendered native HTML, English-only (the shell has no i18n catalog).
 - Desktop inherits the WebUI 1:1 including Projects. There is deliberately **no native folder picker**, because the server can be remote where a local picker would browse the wrong filesystem: server paths are chosen through the WebUI's server-listed picker, `PathField` (`webui.md` -> Ownership).
 - Desktop HTTP clients (probe, Voice, dictation, sign-in) use `trust_env=False` so proxies and `.netrc` cannot divert audio, transcripts, or RPC bodies. `desktop/_http.py` shares httpx's CA bundle for HTTPS without environment overrides. Plain HTTP loads no trust anchors.
 - Win32 ctypes bindings (single instance, hotkey, dictation insertion) load their DLLs with `win32_library()` and read errors with `win32_last_error()` from `desktop/_windows.py`: `ctypes.WinDLL` and `ctypes.get_last_error` exist only on Windows, and CI type-checks the Desktop on Linux as well (PROJECT.md -> Context -> Platforms).
@@ -91,5 +91,6 @@ Read these only when your task matches - not by default.
 - Desktop Voice or the speech core (file ownership, pipeline, threads and locks, stored `wakeword` settings, status and events, commands, server client, microphones and capture, echo cancellation, audio ducking, models, calibration, mock mode, audio and ML dependencies) -> `desktop/voice.md`
 - Live voice from the Desktop (phrase action, global shortcut, Live requests, the Live hold, WebView2 secure origins, autoplay, microphone permission) -> `desktop/live-voice.md`
 - Desktop dictation (settings, shortcut, take flow, cues, paste and fallbacks, status and failure codes, Live hold) -> `desktop/dictation.md`
+- Windows Quick Chat, second window, title bar button and screenshot consent -> `desktop/quick-chat.md`
 - Packaged update restart (pending detection, triggers and delays, handoff protocol, restored server, location and placement) -> `desktop/update-restart.md`
 - Signing in to an `authenticated` server (pairing, the connection screen's key, device tokens and their file, login ticket, local access token, the WebView profile, 401 handling, lost sign-ins, Forget sign-in) -> `desktop/sign-in.md`

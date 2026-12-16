@@ -271,6 +271,7 @@ def _run_desktop(
     from desktop.hotkey import LIVE_VOICE_HOTKEY, HotkeyController, HotkeyHandlers
     from desktop.page_events import PageEventDispatcher
     from desktop.page_permissions import PagePermissions
+    from desktop.quick_chat.popup import QuickChat
     from desktop.settings import read_section
     from desktop.speech.cues import CuePlayer
     from desktop.speech.ducking import AudioDucking
@@ -370,6 +371,15 @@ def _run_desktop(
         own_server=access.is_installation_server,
         confirm=confirm,
     )
+    quick_chat = QuickChat(
+        webview=webview,
+        settings_path=settings_file,
+        permissions=permissions,
+        page_events=page_events,
+        focus_main=lambda: desktop_window.WindowFocus(
+            window_holder[0], window_state
+        ).bring_to_front(),
+    )
 
     def publish_sharing(status: Mapping[str, Any]) -> None:
         if permissions.may_publish_sharing(status["server_url"]):
@@ -414,6 +424,7 @@ def _run_desktop(
         connection=controller,
         system_actions=system_actions,
         live_hotkey=live_hotkey,
+        quick_chat=quick_chat.settings,
         dictation=dictation,
         secure_origins=secure_origins,
         restart=desktop_restart,
@@ -432,6 +443,7 @@ def _run_desktop(
     def follow_server(url: str) -> None:
         nonlocal microphone_origin
         microphone_origin = _windows.url_origin(url) if access.is_installation_server(url) else None
+        quick_chat.settings.set_server_url(url)
         computer_sharing.set_server_url(url)
         bridge._follow_speech_server(url)
 
@@ -545,6 +557,7 @@ def _run_desktop(
         voice.start()
         live_hotkey.start()
         dictation.start()
+        quick_chat.start(window)
         if desktop_restart is not None:
             desktop_restart.start()
 
@@ -562,7 +575,10 @@ def _run_desktop(
     def allow_close() -> bool:
         if not computer_sharing.allow_close(confirm):
             return False
-        return desktop_restart is None or desktop_restart.window_closing()
+        if desktop_restart is not None and not desktop_restart.window_closing():
+            return False
+        quick_chat.close_window()
+        return True
 
     window.events.closing += allow_close
     window.events.closing += persist_window_size
@@ -584,6 +600,7 @@ def _run_desktop(
         controller.close()
         computer_sharing.close()
         live_hotkey.stop()
+        quick_chat.settings.stop()
         dictation.stop()
         voice.close()
         ducking.close()

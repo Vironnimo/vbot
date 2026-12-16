@@ -10,6 +10,28 @@ export default Object.freeze({
   'appChat.moveHint':
     'Drag the title bar to move the chat, or use the arrow keys with the window focused.',
   'appChat.openFull': 'Open in Chat',
+  'quickChat.openFull': 'Open in vBot',
+  'quickChat.pin': 'Keep on top',
+  'quickChat.sharingDeclined':
+    'You declined to share a screenshot. Remove it or retry to share it.',
+  'quickChat.ephemeral': 'Ephemeral Session',
+  'quickChat.ephemeralHint':
+    'This Session stays out of the list and expires after 24 hours of inactivity.',
+  'quickChat.fixed': 'Fixed Session',
+  'quickChat.new': 'New Session',
+  'quickChat.question': 'What would you like to ask?',
+  'quickChat.local': 'Screenshots stay on this computer until you send.',
+  'quickChat.noBridge': 'Open Quick Chat from the vBot Desktop app.',
+  'quickChat.agentUnavailable':
+    'Choose an available Chat Agent in Quick Chat settings.',
+  'quickChat.captureFailed':
+    'Could not capture this window. You can still send a message.',
+  'quickChat.captureLimit':
+    'This screenshot would exceed the limit of 8 images or 64 MiB. Send or remove pending images and try again.',
+  'quickChat.actionFailed':
+    'Quick Chat could not complete this action. Try again.',
+  'quickChat.previewStale':
+    'Your message was sent. Any remaining previews of those screenshots will be skipped.',
   'appChat.sideTitle': 'Side conversation',
   'appChat.askSettings': 'Ask about these settings',
   'appChat.settingsTitle': 'Settings chat',

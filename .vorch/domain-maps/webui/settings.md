@@ -172,6 +172,8 @@ Coverage: `webui/src/components/tools/__tests__/NewToolsDialog.test.js`.
 
 ## Desktop app settings and browser boundaries
 
+- Settings -> System -> Quick Chat is gated by the Windows Desktop capability `quickChat`. `DesktopQuickChatSettings.svelte` uses the shared shortcut control, personal-chat Session picker and autosave. Per-server preferences and Agent renames: `desktop/quick-chat.md`.
+
 - Desktop capability `computerSharing` adds the System section "Share this computer". `DesktopComputerSharing.svelte` reads and writes the bridge's computer-sharing snapshot and follows `vbot-desktop-computer-sharing` pushes. Name edits and explicit Terminal/Computer Use grants share a registered Autosave participant; only changed fields are submitted, newer edits survive older replies, and a native `declined` response restores the submitted choice without an error. The Computer id can be null until registration. The catalog excludes automatic Wakeword routing (`desktop/computer-sharing.md`). Unsupported capabilities cannot be enabled. The panel exposes connection state, active Terminal count and the app-lifetime boundary; the native bridge owns the grants and their enforcement. Coverage: `DesktopComputerSharing.test.js`.
 
 - `desktopBridge.js` is the only browser-side seam for the native desktop bridge. Web-only accessors must remain functional when no bridge exists.

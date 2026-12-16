@@ -698,5 +698,23 @@ export function createAppController({
     handleServerEvent,
     // The Run event feed every Chat owner reads (`runEventFeed.svelte.js`).
     runEvents,
+    // Both the full App and the Desktop's Quick Chat are SessionView hosts.
+    // Read through the reactive state at the host's projection boundary.
+    sessionViewEvents() {
+      return {
+        runEvents,
+        providerObservations: state.providerObservations,
+        commandStatuses: state.commandStatuses,
+        sessionActivity: state.sessionActivity,
+        terminalsRefreshToken: state.terminalsRefreshToken,
+        agentSecretsRefreshToken: state.agentSecretsRefreshToken,
+        channelsRefreshToken: state.channelsRefreshToken,
+        connectionSnapshot: state.connectionSnapshot,
+        sessionsRefreshToken: state.sessionsRefreshToken,
+        sessionInvalidations: state.sessionInvalidations,
+        commandsRefreshToken: state.commandsRefreshToken,
+        queueInvalidation: state.queueInvalidation,
+      };
+    },
   };
 }

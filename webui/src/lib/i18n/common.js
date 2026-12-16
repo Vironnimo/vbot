@@ -127,6 +127,8 @@ export default Object.freeze({
   'app.changelogFailed': 'The release notes could not be loaded.',
   'app.updateReady':
     'The update to vBot {version} is ready. Select it in the vBot tray menu or run vbot update on the server.',
+  'app.quickChat.renameFailed':
+    'Could not update the Quick Chat Agent. Check Quick Chat in Settings.',
   'app.desktopRestart.pending':
     'vBot was updated. Restart the app to use the new version.',
   'app.desktopRestart.failed':

@@ -67,6 +67,31 @@ describe('composerMemory drafts', () => {
     const stored = JSON.parse(localStorage.getItem('vbot.composer.drafts.v1'));
     expect(stored['agent::one']).toBe('keep me');
   });
+
+  it('keeps unsent Quick Chat text and attachment references in the popup across reload', async () => {
+    const key = '~quick:window';
+    const attachment = {
+      attachment_id: 'photo',
+      filename: 'private.png',
+      media_type: 'image/png',
+    };
+    setDraft(key, 'private question');
+    setPendingAttachments(key, [attachment]);
+    setDraft('agent::one', 'ordinary draft');
+    flushComposerMemory();
+    expect(JSON.stringify(localStorage)).not.toContain('private');
+
+    vi.resetModules();
+    const reloaded = await import('../composerMemory.js');
+    expect(reloaded.getDraft(key)).toBe('private question');
+    expect(reloaded.getPendingAttachments(key)).toEqual([attachment]);
+    expect(reloaded.getDraft('~quick:another')).toBe('');
+    reloaded.clearDraft(key);
+    reloaded.setPendingAttachments(key, []);
+    reloaded.flushComposerMemory();
+    expect(JSON.stringify(sessionStorage)).not.toContain('private');
+    expect(reloaded.getDraft('agent::one')).toBe('ordinary draft');
+  });
 });
 
 describe('composerMemory history', () => {

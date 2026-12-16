@@ -261,15 +261,21 @@ def test_a_waiting_session_request_is_replaced_by_the_newest(dispatchers: Any) -
     dispatcher.request_open_session("builder", "session-1", origin="https://test.example")
     assert window.started.wait(timeout=2)
 
-    dispatcher.request_open_session("builder", "session-2", origin="https://test.example")
+    replaced = dispatcher.request_open_session(
+        "builder", "session-2", origin="https://test.example"
+    )
     dispatcher.publish_event({"sequence": 1, "kind": "detected"}, origin="https://test.example")
-    dispatcher.request_open_session("reviewer@project", "session-3", origin="https://next.test")
+    newest = dispatcher.request_open_session(
+        "reviewer@project", "session-3", origin="https://next.test"
+    )
     dispatcher.request_open_session(
         "", "session-4", origin="https://test.example"
     )  # invalid: ignored
     release.set()
 
     _wait_until(lambda: len(window.scripts) == 3)
+    assert not replaced.result(timeout=1)
+    assert newest.result(timeout=1)
     assert window.direct_scripts == window.scripts
     assert window.scripts[0].startswith('window.location.origin === "https://test.example"')
     assert window.scripts[1].startswith('window.location.origin === "https://next.test"')

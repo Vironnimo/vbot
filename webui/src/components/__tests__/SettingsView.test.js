@@ -1055,7 +1055,11 @@ describe('SettingsView', () => {
       expect(
         document.querySelector('[data-settings-section="desktop_connection"]'),
       ).toBeNull();
-      for (const desktopSection of ['computer_sharing', 'desktop_dictation']) {
+      for (const desktopSection of [
+        'computer_sharing',
+        'desktop_dictation',
+        'desktop_quick_chat',
+      ]) {
         expect(
           document.querySelector(`[data-settings-section="${desktopSection}"]`),
         ).toBeNull();
@@ -1177,6 +1181,19 @@ describe('SettingsView', () => {
             },
           ]),
           listWakewordModels: vi.fn().mockResolvedValue([]),
+          getQuickChat: vi.fn().mockResolvedValue({
+            supported: true,
+            enabled: false,
+            hover: false,
+            ctrl: true,
+            alt: true,
+            shift: true,
+            win: false,
+            key: 'KeyQ',
+            agent: '',
+            mode: 'ephemeral',
+            session: '',
+          }),
           getComputerSharing: vi.fn().mockResolvedValue({
             computer_id: 'pc_laptop',
             name: 'Work laptop',
@@ -1196,6 +1213,7 @@ describe('SettingsView', () => {
             voiceApi: 4,
             serverSelection: true,
             computerSharing: true,
+            quickChat: true,
           },
           desktopVoice: {
             available: true,
@@ -1256,6 +1274,11 @@ describe('SettingsView', () => {
       ).toBeTruthy();
       expect(
         document.querySelector('.desktop-connection-settings'),
+      ).toBeTruthy();
+      expect(
+        document.querySelector(
+          '[data-settings-section="desktop_quick_chat"] #quick-chat-agent',
+        ),
       ).toBeTruthy();
       expect(
         document

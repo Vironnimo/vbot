@@ -1,15 +1,14 @@
 """Global hotkeys for the Desktop shell (Windows).
 
-A hotkey is stored as a browser ``KeyboardEvent.code`` plus modifier flags under
-the ``hotkey`` key of its feature's settings section, so the WebUI can capture
-and show it without a platform key table. This module owns everything after
-that:
+A hotkey is stored as a browser ``KeyboardEvent.code`` plus modifier flags,
+so the WebUI can capture and show it without a platform key table. This
+module owns everything after that:
 
 - the pure mapping and validation of a stored combination
   (:func:`parse_hotkey`),
 - the stored preference of one hotkey (:class:`HotkeyPreference`,
   :func:`read_hotkey_setting`),
-- one registration thread per active combination (:class:`_HotkeyThread`):
+- one registration thread per active combination (:class:`HotkeyRegistration`):
   Windows delivers ``WM_HOTKEY`` only to the thread that called
   ``RegisterHotKey``, so that thread runs its own message loop, registers the
   optional Escape key while its owner asks for it, watches a held combination
@@ -126,8 +125,8 @@ _MODIFIER_KEYS = (
 class HotkeyPreference:
     """Where one global hotkey is stored and how its logs and thread are named.
 
-    The hotkey lives at ``settings[section]["hotkey"]``; the rest of the section
-    belongs to the feature that owns it.
+    HotkeyController stores its preference at ``settings[section]["hotkey"]``.
+    Quick Chat stores its combination as part of each server profile instead.
     """
 
     section: str
@@ -455,21 +454,23 @@ class HotkeyHandlers:
     on_failure: Callable[[], None] | None = None
 
 
-class _HotkeyThread:
-    """One registration owned by a dedicated message-loop thread."""
+class HotkeyRegistration:
+    """Run one combination until stopped, independent of how its owner saves it.
+
+    Quick Chat saves its complete per-server profile atomically. Live voice
+    and dictation keep their existing storage through HotkeyController.
+    """
 
     def __init__(
         self,
-        spec: HotkeySpec,
-        handlers: HotkeyHandlers,
-        api: HotkeyApi,
         preference: HotkeyPreference,
+        setting: Mapping[str, Any],
+        handlers: HotkeyHandlers,
         *,
-        escape_armed: bool,
+        api_factory: Callable[[], HotkeyApi] | None = None,
+        escape_armed: bool = False,
     ) -> None:
-        self._spec = spec
         self._handlers = handlers
-        self._api = api
         self._label = preference.label
         self._lock = threading.Lock()
         self._ready = threading.Event()
@@ -479,21 +480,30 @@ class _HotkeyThread:
         self._error_code: str | None = None
         self._escape_wanted = escape_armed
         self._escape_registered = False
+        self._thread: threading.Thread | None = None
+        spec = parse_hotkey(setting)
+        if spec is None:
+            logger.warning("Saved %s is not a valid combination", self._label)
+            self._error_code = HOTKEY_ERROR_INVALID
+            return
+        self._spec = spec
+        try:
+            self._api = (api_factory or _Win32HotkeyApi)()
+        except Exception:
+            logger.warning("%s support could not be loaded", self._label, exc_info=True)
+            self._error_code = HOTKEY_ERROR_FAILED
+            return
         self._thread = threading.Thread(
             target=self._run,
             name=preference.thread_name,
             daemon=True,
         )
 
-    def start(self, timeout: float = _REGISTER_TIMEOUT_SECONDS) -> str | None:
-        """Register on the new thread; return ``None`` or a stable error code."""
-
         self._thread.start()
-        if not self._ready.wait(timeout):
+        if not self._ready.wait(_REGISTER_TIMEOUT_SECONDS):
             logger.warning("%s registration did not finish in time", self._label)
             self.stop()
-            return HOTKEY_ERROR_FAILED
-        return self.error_code
+            self._error_code = HOTKEY_ERROR_FAILED
 
     @property
     def error_code(self) -> str | None:
@@ -503,6 +513,8 @@ class _HotkeyThread:
     def stop(self) -> None:
         """End the loop, which unregisters on its own thread; idempotent."""
 
+        if self._thread is None:
+            return
         with self._lock:
             self._cancelled = True
             thread_id = self._thread_id if self._registered else None
@@ -665,12 +677,11 @@ class HotkeyController:
         self._settings_path = settings_path
         self._handlers = handlers
         self._supported = sys.platform == "win32" if supported is None else supported
-        self._api_factory: Callable[[], HotkeyApi] = api_factory or _Win32HotkeyApi
+        self._api_factory = api_factory
         self._lock = threading.RLock()
         self._active = False
         self._stopped = False
-        self._thread: _HotkeyThread | None = None
-        self._error_code: str | None = None
+        self._registration: HotkeyRegistration | None = None
         self._escape_armed = False
 
     @property
@@ -683,7 +694,7 @@ class HotkeyController:
         """Return ``{supported, enabled, hotkey, error_code}`` for the WebUI."""
 
         with self._lock:
-            error = self._thread.error_code if self._thread is not None else self._error_code
+            error = self._registration.error_code if self._registration is not None else None
             return self._status(self._read(), error)
 
     def update(
@@ -719,7 +730,8 @@ class HotkeyController:
                 if before_reregister is not None:
                     before_reregister(merged["enabled"])
                 self._apply(merged)
-            return self._status(merged, self._error_code)
+            error = self._registration.error_code if self._registration is not None else None
+            return self._status(merged, error)
 
     def start(self) -> None:
         """Begin honoring the saved preference (register it when enabled)."""
@@ -749,8 +761,8 @@ class HotkeyController:
             if armed == self._escape_armed:
                 return
             self._escape_armed = armed
-            if self._thread is not None:
-                self._thread.arm_escape(armed)
+            if self._registration is not None:
+                self._registration.arm_escape(armed)
 
     def set_destination(self, origin: str | None) -> None:
         with self._lock:
@@ -764,33 +776,20 @@ class HotkeyController:
 
     def _apply(self, setting: Mapping[str, Any]) -> None:
         self._release()
-        self._error_code = None
         if not self._supported or not setting.get("enabled"):
             return
-        spec = parse_hotkey(setting)
-        if spec is None:
-            logger.warning("Saved %s is not a valid combination", self._preference.label)
-            self._error_code = HOTKEY_ERROR_INVALID
-            return
-        try:
-            api = self._api_factory()
-        except Exception:
-            logger.warning("%s support could not be loaded", self._preference.label, exc_info=True)
-            self._error_code = HOTKEY_ERROR_FAILED
-            return
-        thread = _HotkeyThread(
-            spec, self._handlers, api, self._preference, escape_armed=self._escape_armed
+        self._registration = HotkeyRegistration(
+            self._preference,
+            setting,
+            self._handlers,
+            api_factory=self._api_factory,
+            escape_armed=self._escape_armed,
         )
-        error_code = thread.start()
-        if error_code is None:
-            self._thread = thread
-        self._error_code = error_code
 
     def _release(self) -> None:
-        thread = self._thread
-        self._thread = None
-        if thread is not None:
-            thread.stop()
+        if self._registration is not None:
+            self._registration.stop()
+            self._registration = None
 
     def _status(self, setting: Mapping[str, Any], error_code: str | None) -> dict[str, Any]:
         return {

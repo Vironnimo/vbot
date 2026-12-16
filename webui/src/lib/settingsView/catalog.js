@@ -95,6 +95,11 @@ const sections = [
     id: 'desktop_connection',
     label: () => t('settings.desktop.connection.title'),
   },
+  {
+    id: 'desktop_quick_chat',
+    label: () => t('settings.quickChat.title'),
+    help: () => t('settings.quickChat.help'),
+  },
   { id: 'computer_sharing', label: () => t('computers.sharingTitle') },
   {
     id: 'archive_retention',
@@ -209,6 +214,7 @@ export function settingsPages(desktopCapabilities) {
         'access',
         'computers',
         ...(desktopCapabilities?.serverSelection ? ['desktop_connection'] : []),
+        ...(desktopCapabilities?.quickChat ? ['desktop_quick_chat'] : []),
         ...(desktopCapabilities?.computerSharing ? ['computer_sharing'] : []),
       ],
     },

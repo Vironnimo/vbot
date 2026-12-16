@@ -1,0 +1,401 @@
+"""The single Quick Chat window, owned by the running Windows Desktop.
+
+The WinForms thread owns the popup, including its in-memory screenshots.
+The capture worker and the two native triggers never own GUI objects.
+"""
+
+from __future__ import annotations
+
+import base64
+import importlib
+import logging
+import secrets
+import threading
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from desktop import _windows
+from desktop.bridge import BridgeError, _reject_with_error_codes
+from desktop.page_events import PageEventDispatcher
+from desktop.window import is_session_link_part
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from desktop.page_permissions import PagePermissions
+    from desktop.window import WebviewModule
+
+    from .preview import PreviewStrip
+    from .settings import QuickChatTarget
+
+logger = logging.getLogger("vbot.desktop.quick_chat")
+_MAX_IMAGES = 8
+_MAX_BYTES = 64 * 1024 * 1024
+_MINIMUM = (340, 380)
+
+
+class QuickChat:
+    """One popup for all external applications, scoped to one settings target."""
+
+    def __init__(
+        self,
+        *,
+        webview: WebviewModule,
+        settings_path: Path | None,
+        permissions: PagePermissions,
+        page_events: PageEventDispatcher,
+        focus_main: Callable[[], None],
+    ) -> None:
+        from .settings import QuickChatSettings
+
+        self._webview = webview
+        self._permissions = permissions
+        self._page_events = page_events
+        self._focus_main = focus_main
+        self._host: Any = None
+        self._popup: QuickChatBridge | None = None
+        self._capturing = threading.Lock()
+        self._closing = False
+        self.settings = QuickChatSettings(
+            settings_path=settings_path,
+            on_request=self._request,
+            on_change=self._changed,
+        )
+
+    def start(self, window: Any) -> None:
+        self._host = window
+        self.settings.start()
+
+    def close_window(self) -> None:
+        """Run on the GUI thread after the main window has accepted a close."""
+        self._closing = True
+        if self._popup:
+            self._popup._close()
+
+    def _changed(self) -> None:
+        # Called from inside the settings change. Never wait for the UI while
+        # switching servers or applying a preference.
+        form = getattr(self._host, "native", None)
+        if form is not None and self._popup and not self._closing:
+            system = importlib.import_module("System")
+            form.BeginInvoke(system.Action(self._close_stale))
+
+    def _close_stale(self) -> None:
+        if self._popup and self._popup._active_origin() is None:
+            self._popup._close()
+
+    def _request(self, hwnd: int, target: QuickChatTarget) -> None:
+        if self._closing or not self._capturing.acquire(blocking=False):
+            return
+        # X cancels even a screenshot that is still rendering in another process.
+        original = self._popup
+
+        def deliver(image: bytes | None) -> None:
+            if self._popup is original:
+                self._show(target, hwnd, image)
+
+        def capture() -> None:
+            from .capture import CaptureError, capture_window
+
+            try:
+                if self._closing or target is not self.settings.target():
+                    return
+                try:
+                    image = capture_window(hwnd)
+                except CaptureError:
+                    image = None
+                if not self._closing:
+                    _windows.on_window_thread(self._host, lambda: deliver(image))
+            except Exception:
+                if not self._closing:
+                    logger.exception("Quick Chat could not open")
+            finally:
+                self._capturing.release()
+
+        threading.Thread(target=capture, name="vbot-quick-chat", daemon=True).start()
+
+    def _show(self, target: QuickChatTarget, hwnd: int, image: bytes | None) -> None:
+        self._close_stale()
+        if self._closing or target is not self.settings.target():
+            return
+        if not self._popup:
+            popup = QuickChatBridge(
+                target,
+                self.settings.target,
+                self._permissions,
+                self._open_session,
+                self._closed,
+            )
+            popup._create(self._webview, hwnd)
+            self._popup = popup
+        self._popup._show(image)
+
+    def _closed(self) -> None:
+        self._popup = None
+
+    def _open_session(self, agent: str, session: str, origin: str) -> bool:
+        # Called from a bridge worker. Keep the popup open when the main WebUI
+        # is reloading or no longer shows this server.
+        request = self._page_events.request_open_session(agent, session, origin)
+        try:
+            if not request.result(timeout=3):
+                return False
+        except TimeoutError:
+            request.cancel()
+            return False
+        self._focus_main()
+        return True
+
+
+@_reject_with_error_codes
+class QuickChatBridge:
+    """The popup's complete JS API. A page cannot request a new capture."""
+
+    def __init__(
+        self,
+        target: QuickChatTarget,
+        current: Callable[[], QuickChatTarget | None],
+        permissions: PagePermissions,
+        open_session: Callable[[str, str, str], bool],
+        closed: Callable[[], None],
+    ) -> None:
+        self._target = target
+        self._current = current
+        self._permissions = permissions
+        self._open_session = open_session
+        self._on_closed = closed
+        self._events = PageEventDispatcher()
+        self._window: Any = None
+        self._strip: PreviewStrip
+        self._images: dict[str, bytes] = {}
+        self._pinned = False
+        self._ready = False
+        self._version = 0
+        self._error = ""
+        self._closed = False
+        self._consent = threading.Lock()
+        self._approved: set[str] = set()
+        self._approval_current: Callable[[], bool] | None = None
+
+    def _active_origin(self) -> str | None:
+        if not self._closed and self._current() is self._target:
+            return self._target.origin
+        return None
+
+    def _create(self, webview: WebviewModule, hwnd: int) -> None:
+        from .preview import PreviewStrip
+
+        self._window = webview.create_window(
+            "Quick Chat · vBot",
+            url=f"{self._target.origin}/?quick_chat=1&desktop_session={secrets.token_hex(12)}",
+            js_api=self,
+            width=460,
+            height=600,
+            min_size=_MINIMUM,
+            text_select=True,
+            background_color="#15130F",
+        )
+        self._events.attach_window(self._window)
+        form = self._window.native
+        try:
+            self._strip = PreviewStrip(form, lambda key: self._remove([key]))
+            form.MinimizeBox = False
+            form.MaximizeBox = False
+            form.Deactivate += self._deactivate
+            form.FormClosed += self._dispose
+            if hwnd:
+                self._place(form, hwnd)
+        except Exception:
+            form.Close()
+            raise
+
+    @staticmethod
+    def _place(form: Any, hwnd: int) -> None:
+        """Start near the right edge of the source monitor, inside its work area."""
+        forms = importlib.import_module("System.Windows.Forms")
+        system = importlib.import_module("System")
+        area = forms.Screen.FromHandle(system.IntPtr(hwnd)).WorkingArea
+        # Move to the destination first so WinForms applies that screen's DPI.
+        form.Location = type(form.Location)(area.Left, area.Top)
+        form.Width = min(form.Width, area.Width)
+        form.Height = min(form.Height, area.Height)
+        form.Left = max(area.Left, area.Right - form.Width - 24)
+        form.Top = area.Top + max(0, (area.Height - form.Height) // 2)
+
+    def _dispose(self, *_: Any) -> None:
+        self._closed = True
+        self._images.clear()
+        self._approved.clear()
+        self._approval_current = None
+        self._events.close(wait=False)
+        self._on_closed()
+        # pythonnet supplies the base Form as sender, not pywebview's subclass.
+        form = self._window.native
+        form.Deactivate -= self._deactivate
+        form.FormClosed -= self._dispose
+        # pywebview 6.2.1 hooks a static .NET event on every form. Without
+        # detaching, even closed Quick Chat windows survive until Desktop exits.
+        events = importlib.import_module("Microsoft.Win32").SystemEvents
+        events.UserPreferenceChanged -= form.on_system_theme_changed
+
+    def _close(self) -> None:
+        self._window.native.Close()
+
+    def _deactivate(self, *_: Any) -> None:
+        if not self._closed and not self._pinned and not self._consent.locked():
+            self._hide()
+
+    def _hide(self) -> None:
+        form = self._window.native
+        if form.Visible:
+            form.Hide()
+            self._publish()
+
+    def _show(self, png: bytes | None) -> None:
+        form = self._window.native
+        if not png:
+            self._error = "unavailable"
+        elif (
+            len(self._images) >= _MAX_IMAGES
+            or sum(map(len, self._images.values())) + len(png) > _MAX_BYTES
+        ):
+            self._error = "limit"
+        else:
+            key = secrets.token_hex(12)
+            self._strip.add(key, png)
+            self._images[key] = png
+            self._error = ""
+        form.Show()
+        form.Activate()
+        form.webview.Focus()
+        self._publish()
+
+    def _remove(self, keys: list[str]) -> None:
+        for key in keys:
+            if key in self._images:
+                self._strip.remove(key)
+                del self._images[key]
+                self._approved.discard(key)
+                if self._error == "limit":
+                    self._error = ""
+        self._publish()
+
+    def _state(self) -> dict[str, Any]:
+        return {
+            "version": self._version,
+            "visible": bool(self._window.native.Visible),
+            "agent": self._target.agent,
+            "mode": self._target.mode,
+            "session": self._target.session,
+            "pinned": self._pinned,
+            "captures": list(self._images),
+            "error": self._error,
+        }
+
+    def _publish(self) -> None:
+        self._version += 1
+        if self._ready:
+            self._events.publish_quick_chat(self._state(), self._target.origin)
+
+    def _gui[T](self, action: Callable[[], T]) -> T:
+        # Guard both sides of the WinForms thread hop. The selected server
+        # and the caller's document can change while the callback waits.
+        valid = self._permissions.document_guard()
+        results: list[T] = []
+
+        def run() -> None:
+            if self._active_origin() and valid():
+                results.append(action())
+
+        if self._active_origin():
+            _windows.on_window_thread(self._window, run)
+        if not results:
+            raise BridgeError("quick_chat_closed")
+        return results[0]
+
+    def quickChatReady(self) -> dict[str, Any]:  # noqa: N802
+        def ready() -> dict[str, Any]:
+            self._ready = True
+            return self._state()
+
+        return self._gui(ready)
+
+    def quickChatPin(self, pinned: bool) -> bool:  # noqa: N802
+        if not isinstance(pinned, bool):
+            raise BridgeError("quick_chat_invalid")
+
+        def pin() -> bool:
+            self._window.native.TopMost = self._pinned = pinned
+            self._publish()
+            return pinned
+
+        return self._gui(pin)
+
+    def quickChatApprove(self, ids: list[str]) -> None:  # noqa: N802
+        """Authorize one submission while visible, before any uploads begin."""
+        if (
+            not isinstance(ids, list)
+            or not 0 < len(ids) <= _MAX_IMAGES
+            or not all(isinstance(key, str) for key in ids)
+        ):
+            raise BridgeError("quick_chat_invalid")
+        requested = set(ids)
+        current = self._permissions.document_guard()
+
+        def approve() -> bool:
+            if not requested.issubset(self._images):
+                return False
+            self._approved = requested
+            self._approval_current = current
+            return True
+
+        if not self._consent.acquire(blocking=False):
+            raise BridgeError("quick_chat_unavailable")
+        try:
+            if not self._gui(
+                lambda: requested.issubset(self._images) and self._window.native.Visible
+            ):
+                raise BridgeError("quick_chat_unavailable")
+            self._permissions.send_quick_chat_images(len(requested))
+            if not self._gui(approve):
+                raise BridgeError("quick_chat_unavailable")
+        finally:
+            self._consent.release()
+
+    def quickChatImage(self, key: str) -> str:  # noqa: N802
+        """A focus change must not interrupt the remaining reads of an approved send."""
+
+        def take() -> bytes | None:
+            if (
+                isinstance(key, str)
+                and key in self._approved
+                and self._approval_current
+                and self._approval_current()
+            ):
+                self._approved.remove(key)
+                return self._images.get(key)
+            return None
+
+        image = self._gui(take)
+        if not image:
+            raise BridgeError("quick_chat_unavailable")
+        return base64.b64encode(image).decode("ascii")
+
+    def quickChatSent(self, ids: list[str]) -> None:  # noqa: N802
+        if (
+            not isinstance(ids, list)
+            or len(ids) > _MAX_IMAGES
+            or not all(isinstance(key, str) for key in ids)
+        ):
+            raise BridgeError("quick_chat_invalid")
+        self._gui(lambda: self._remove(ids))
+
+    def quickChatOpen(self, agent: str, session: str) -> bool:  # noqa: N802
+        if not is_session_link_part(agent) or not is_session_link_part(session):
+            raise BridgeError("quick_chat_invalid")
+        if not self._gui(lambda: self._window.native.Visible):
+            return False
+        if not self._open_session(agent, session, self._target.origin):
+            return False
+        self._gui(self._hide)
+        return True

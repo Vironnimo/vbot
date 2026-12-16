@@ -1,9 +1,7 @@
 <script>
-  // Picks one existing Session of an Agent: every choice of a fixed Session
-  // (Automations, Desktop Voice) uses this control, so it looks and reads the
-  // same everywhere. It pages the Agent's Session list, keeps the selected
-  // Session listed even when it is not on a loaded page, and marks a selected
-  // Session the Agent no longer has as unavailable.
+  // Every fixed Session choice uses this control. It pages the Agent's
+  // Session list, keeps the selected Session listed even when it is not on
+  // a loaded page, and marks a missing selection as unavailable.
   import { onDestroy } from 'svelte';
   import { t } from '$lib/i18n.js';
   import { getSession, listSessions } from '$lib/api.js';
@@ -19,6 +17,7 @@
     id,
     // Agent address whose Sessions are offered; empty disables the picker.
     agentId = '',
+    chatOnly = false,
     // Selected Session id, or null.
     value = null,
     disabled = false,
@@ -72,7 +71,8 @@
       (result) => {
         if (destroyed || current !== selectedRequest) return;
         const row = result?.session;
-        if (row === null || row?.id === sessionId) detail = row;
+        if (row === null || row?.id === sessionId)
+          detail = chatOnly && row?.is_personal_chat === false ? null : row;
         else selectedError = '';
         selectedLoading = false;
       },
@@ -99,8 +99,12 @@
       const result = await listSessions(target, {
         limit: PAGE_SIZE,
         cursor,
-        includeCron: true,
-        includeChannels: true,
+        // All categories off is the server's personal Chat filter.
+        includeCron: !chatOnly,
+        includeChannels: !chatOnly,
+        includeSubagents: !chatOnly,
+        includeMemoryReflections: !chatOnly,
+        includeSkillReflections: !chatOnly,
       });
       if (destroyed || current !== listRequest) return;
       const rows = result?.sessions ?? [];

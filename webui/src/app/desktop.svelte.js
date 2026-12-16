@@ -9,9 +9,11 @@ import {
   getDesktopUpdate,
   getVoiceStatus,
   isDesktopAccessor,
+  isDesktopDeclined,
   onDesktopDictationRecording,
   onDesktopUpdate,
   onDesktopVoicePush,
+  renameDesktopQuickChatAgent,
   restartDesktop,
   setDesktopPageRecording,
   stopVoiceRecording,
@@ -316,6 +318,30 @@ export function createAppDesktop(context) {
   let toastState = $state(createToastState());
 
   let desktopCapabilities = $state(null);
+  // Renames arrive even while Settings is closed, possibly before bridge
+  // discovery. Keep their order through asynchronous native confirmations.
+  let releaseRenames;
+  let renames = new Promise((resolve) => {
+    releaseRenames = resolve;
+  });
+  let quickChatRevision = $state(0);
+  let cancelled = false;
+  function renameAgent(previous, current) {
+    if (!isDesktopAccessor()) return;
+    renames = renames.then(async () => {
+      if (cancelled || !desktopCapabilities?.quickChat) return;
+      try {
+        const status = await renameDesktopQuickChatAgent(previous, current);
+        if (status && !cancelled) quickChatRevision++;
+      } catch (error) {
+        if (!cancelled && !isDesktopDeclined(error))
+          showToast({
+            title: t('app.quickChat.renameFailed'),
+            variant: 'warn',
+          });
+      }
+    });
+  }
   const zoom = createDesktopZoom({
     onError: () => showToast({ title: t('errors.generic'), variant: 'error' }),
   });
@@ -528,7 +554,6 @@ export function createAppDesktop(context) {
   };
 
   onMount(() => {
-    let cancelled = false;
     const dictation = isDesktopAccessor() ? followDesktopDictation() : null;
     let stopPageRecordings = null;
     let desktopCapabilityRetryTimer = null;
@@ -553,6 +578,7 @@ export function createAppDesktop(context) {
         const caps = await getDesktopCapabilities();
         if (cancelled) return;
         desktopCapabilities = caps;
+        releaseRenames();
         if (supportsDesktopVoice(caps)) voice.start();
         if (caps.restart) updateSync.start();
         if (caps.zoom) zoom.start();
@@ -573,6 +599,7 @@ export function createAppDesktop(context) {
 
     return () => {
       cancelled = true;
+      releaseRenames();
       dictation?.stop();
       stopPageRecordings?.();
       clearToastDismissTimers();
@@ -586,6 +613,10 @@ export function createAppDesktop(context) {
     };
   });
   return {
+    renameAgent,
+    get quickChatRevision() {
+      return quickChatRevision;
+    },
     get toastState() {
       return toastState;
     },

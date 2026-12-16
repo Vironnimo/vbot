@@ -31,6 +31,7 @@ const DISABLED_DESKTOP_CAPABILITIES = Object.freeze({
   microphone: false,
   audioDucking: false,
   dictation: false,
+  quickChat: false,
   zoom: false,
   taskbarBadge: false,
   restart: false,
@@ -185,6 +186,7 @@ export async function getDesktopCapabilities() {
     microphone: Boolean(caps?.microphone),
     audioDucking: Boolean(caps?.audioDucking),
     dictation: Boolean(caps?.dictation),
+    quickChat: caps?.quickChat === true,
     zoom: Boolean(caps?.zoom),
     taskbarBadge: Boolean(caps?.taskbarBadge),
     restart: Boolean(caps?.restart),
@@ -751,8 +753,6 @@ export async function setDesktopPageRecording(recording) {
   await callBridge('setPageRecording', recording === true);
 }
 
-// -- Desktop dictation (capability `dictation`) -------------------------------
-
 function normalizeShortcut(raw) {
   if (!isPlainObject(raw)) return null;
   return {
@@ -763,6 +763,45 @@ function normalizeShortcut(raw) {
     key: text(raw.key),
   };
 }
+
+// -- Desktop Quick Chat (capability `quickChat`) -----------------------------
+
+function normalizeQuickChat(raw) {
+  if (
+    !isPlainObject(raw) ||
+    !['ephemeral', 'new', 'fixed'].includes(raw.mode) ||
+    typeof raw.agent !== 'string' ||
+    typeof raw.session !== 'string' ||
+    !text(raw.key)
+  ) {
+    throw new Error('The Desktop returned invalid Quick Chat settings');
+  }
+  return {
+    supported: raw.supported === true,
+    enabled: raw.enabled === true,
+    hover: raw.hover === true,
+    hotkey: normalizeShortcut(raw),
+    agent: raw.agent,
+    mode: raw.mode,
+    session: raw.session,
+    error_code: text(raw.error_code),
+  };
+}
+
+export async function getDesktopQuickChat() {
+  return normalizeQuickChat(await callBridge('getQuickChat'));
+}
+
+export async function setDesktopQuickChat(changes) {
+  return normalizeQuickChat(await callBridge('setQuickChat', changes));
+}
+
+export async function renameDesktopQuickChatAgent(previous, current) {
+  const status = await callBridge('renameQuickChatAgent', previous, current);
+  return status === null ? null : normalizeQuickChat(status);
+}
+
+// -- Desktop dictation (capability `dictation`) -------------------------------
 
 function normalizeDictationFailure(raw) {
   if (!isPlainObject(raw) || !text(raw.code)) return null;

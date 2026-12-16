@@ -7,6 +7,8 @@ const loadArchiveEntriesPanel = () =>
   import('../../components/archive/ArchiveEntriesPanel.svelte');
 const loadDesktopConnectionSettings = () =>
   import('../../components/settings/DesktopConnectionSettings.svelte');
+const loadDesktopQuickChatSettings = () =>
+  import('../../components/settings/DesktopQuickChatSettings.svelte');
 const loadDesktopComputerSharing = () =>
   import('../../components/settings/DesktopComputerSharing.svelte');
 const loadDesktopDictationSettings = () =>
@@ -88,6 +90,7 @@ export const settingsPanelLoaders = {
   access: loadSettingsAccessPanel,
   computers: loadSettingsComputersPanel,
   desktop_connection: loadDesktopConnectionSettings,
+  desktop_quick_chat: loadDesktopQuickChatSettings,
   computer_sharing: loadDesktopComputerSharing,
   microphone: loadTranscriptionAudioSettings,
   desktop_dictation: loadDesktopDictationSettings,

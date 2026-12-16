@@ -9,7 +9,7 @@
   import ContextMenu from './ui/ContextMenu.svelte';
   import { contextMenuAnchor } from './ui/contextMenu.js';
   import { t } from '$lib/i18n.js';
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { getContext, onDestroy, tick, untrack } from 'svelte';
   import {
     flushComposerMemory,
     getDraft,
@@ -29,6 +29,8 @@
   import ComposerWidgetStates from './composer/ComposerWidgetStates.svelte';
   import './composer/composer.css';
 
+  const captures = getContext('quickChatCaptures');
+  const ephemeralDraft = getContext('quickChatEphemeralDraft');
   let {
     disabled = false,
     receiveAndroidShares = false,
@@ -46,10 +48,12 @@
     usage = null,
     sessionUsage = null,
     runUsage = null,
-    draftKey = '',
-    placeholder = t('chat.composerPlaceholder'),
+    draftKey: sharedDraftKey = '',
+    placeholder = captures
+      ? t('chat.ownedMessagePlaceholder')
+      : t('chat.composerPlaceholder'),
     widgetSessionKey = null,
-    historyKey = '',
+    historyKey: sharedHistoryKey = '',
     focusRequest = 0,
     // Resolves true when the message was accepted, false otherwise. A send
     // that created the Session of an unsaved draft resolves `{ draftKey }`,
@@ -73,6 +77,10 @@
     // A row under the input box (the Session settings pickers).
     footer,
   } = $props();
+  // An Ephemeral Session keeps using the popup's private draft after the
+  // first send and never reads or appends to the Agent's shared history.
+  const draftKey = $derived(ephemeralDraft?.() || sharedDraftKey);
+  const historyKey = $derived(ephemeralDraft?.() ? '' : sharedHistoryKey);
   const media = createComposerMedia({
     get draftKey() {
       return draftKey;
@@ -87,13 +95,11 @@
       return insertTranscript;
     },
   });
+  const hasAttachments = $derived(
+    media.pendingAttachments.length > 0 || captures?.pending.length > 0,
+  );
   const queuesMessage = $derived(
-    isRunning &&
-      !namesKnownCommand(
-        content,
-        availableSkills,
-        media.pendingAttachments.length > 0,
-      ),
+    isRunning && !namesKnownCommand(content, availableSkills, hasAttachments),
   );
   const picker = createComposerPicker({
     get availableSkills() {
@@ -140,6 +146,7 @@
   const submission = createComposerSubmission({
     media,
     picker,
+    captures,
     get disabled() {
       return disabled;
     },
@@ -237,7 +244,7 @@
           ? t('chat.sendUnavailableUploading')
           : media.voiceBusy || media.isRecording || media.retryRecording
             ? t('chat.sendUnavailableVoice')
-            : !content.trim() && media.pendingAttachments.length === 0
+            : !content.trim() && !hasAttachments
               ? t('chat.sendUnavailableEmpty')
               : '',
   );
@@ -311,13 +318,14 @@
   // ChatView issues focus requests only for deliberate user navigation. Keep
   // the DOM detail here so a request made while history is loading waits until
   // the textarea is enabled, and never lets focus scroll the timeline.
+  const requestedFocus = $derived(captures?.focusRequest || focusRequest);
   $effect(() => {
-    const request = focusRequest;
+    const request = requestedFocus;
     if (!request || request === handledFocusRequest || disabled) {
       return;
     }
     tick().then(() => {
-      if (focusRequest === request && !disabled && inputElement) {
+      if (requestedFocus === request && !disabled && inputElement) {
         inputElement.focus({ preventScroll: true });
         handledFocusRequest = request;
       }
@@ -884,6 +892,7 @@
   ondrop={media.handleDrop}
   onsubmit={(event) => {
     event.preventDefault();
+    if (captures) inputElement?.focus({ preventScroll: true });
     submission.submit();
   }}
 >

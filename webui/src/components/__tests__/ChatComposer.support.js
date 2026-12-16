@@ -61,8 +61,12 @@ export function setupChatComposerSuite() {
   return {
     // Mounts ChatComposer into the body with `props` (a plain object or a
     // reactive props bag).
-    mount(props = {}) {
-      mountedComponent = mount(ChatComposer, { target: document.body, props });
+    mount(props = {}, { context } = {}) {
+      mountedComponent = mount(ChatComposer, {
+        target: document.body,
+        props,
+        context,
+      });
       flushSync();
       return mountedComponent;
     },

@@ -20,6 +20,7 @@ from typing import Any, cast
 from desktop._windows import url_origin
 from desktop.bridge import DesktopBridge
 from desktop.page_permissions import PagePermissions
+from desktop.quick_chat.popup import QuickChatBridge
 
 _SCREEN_METHODS = frozenset({"connect", "startPairing", "forgetSignIn", "cancelPairing"})
 
@@ -27,16 +28,17 @@ _SCREEN_METHODS = frozenset({"connect", "startPairing", "forgetSignIn", "cancelP
 class DocumentBridge:
     def __init__(
         self,
-        bridge: DesktopBridge,
+        bridge: DesktopBridge | QuickChatBridge,
         permissions: PagePermissions,
         selected: Callable[[], str | None],
     ) -> None:
         self._bridge = bridge
         self._permissions = permissions
         self._selected = selected
+        facade = QuickChatBridge if isinstance(bridge, QuickChatBridge) else DesktopBridge
         self._methods = {
             name: getattr(bridge, name)
-            for name, method in vars(DesktopBridge).items()
+            for name, method in vars(facade).items()
             if not name.startswith("_") and callable(method)
         }
         self._lock = threading.Lock()
@@ -51,7 +53,7 @@ class DocumentBridge:
                 had_server_page = bool(self._key) and self._origin is not None
                 self._key = ""
                 self._origin = None
-            if had_server_page:
+            if had_server_page and isinstance(self._bridge, DesktopBridge):
                 # The ducking lock also protects changes that check the credential.
                 self._bridge._end_page_recording()
 
@@ -59,7 +61,9 @@ class DocumentBridge:
         """Issue one credential for the native renderer's current top-level URL."""
         origin = url_origin(page_url)
         selected = url_origin(self._selected())
-        shell = not page_url or page_url.startswith(("about:", "data:", "file:"))
+        shell = isinstance(self._bridge, DesktopBridge) and (
+            not page_url or page_url.startswith(("about:", "data:", "file:"))
+        )
         with self._navigation_lock, self._lock:
             self._origin = origin
             self._key = secrets.token_hex(32) if shell or origin and origin == selected else ""
@@ -114,6 +118,8 @@ class DocumentBridge:
                 result: dict[str, object] = {"value": json.dumps(value)}
             except Exception as exc:
                 result = {"isError": True, "value": json.dumps({"message": str(exc)})}
+            if isinstance(self._bridge, QuickChatBridge) and not current():
+                return
             with self._lock:
                 if key != self._key:
                     return
@@ -130,6 +136,21 @@ class DocumentBridge:
         threading.Thread(target=call, name="vbot-desktop-bridge", daemon=True).start()
 
 
+def _bind_document(window: Any, transport: DocumentBridge) -> Any:
+    original_run_js = window.run_js
+
+    def run_js(script: str) -> Any:
+        # 6.2.1 runs its final stub setup on the injection worker, where the
+        # renderer URL is safe to read directly before the loaded event.
+        if script.startswith("window.pywebview._createApi("):
+            script = transport.prepare(window.gui.get_current_url(window.uid)) + script
+        return original_run_js(script)
+
+    window.events.before_load += transport.invalidate
+    window.run_js = run_js
+    return original_run_js
+
+
 @contextmanager
 def bind_webview_transport(
     window: Any,
@@ -140,15 +161,7 @@ def bind_webview_transport(
     """Use the same restricted dispatcher for current and lazily loaded backends."""
     util = importlib.import_module("webview.util")
     transport = DocumentBridge(bridge, permissions, selected)
-    original_run_js = window.run_js
     original_dispatch = util.js_bridge_call
-
-    def run_js(script: str) -> Any:
-        # 6.2.1 runs its final stub setup on the injection worker, where the
-        # renderer URL is safe to read directly before the loaded event.
-        if script.startswith("window.pywebview._createApi("):
-            script = transport.prepare(window.gui.get_current_url(window.uid)) + script
-        return original_run_js(script)
 
     def dispatch(target: Any, name: Any, args: Any, identifier: Any) -> None:
         if target is window:
@@ -178,22 +191,37 @@ def bind_webview_transport(
             def message_received(browser: Any, _sender: Any, event: Any) -> None:
                 # The browser supplies Source independently of any page data.
                 # vBot uses no pywebview file-drop, console, or generic host messages.
-                if browser.pywebview_window is not window:
+                target = browser.pywebview_window
+                document = transport if target is window else getattr(browser, "_vbot_popup", None)
+                if document is None:
                     return
                 try:
                     message = json.loads(event.get_WebMessageAsJson())
                     if not isinstance(message, list) or len(message) != 3:
                         return
                     name, arguments, identifier = message
-                    transport.dispatch(
-                        window, name, json.loads(arguments), identifier, source=str(event.Source)
+                    document.dispatch(
+                        target, name, json.loads(arguments), identifier, source=str(event.Source)
                     )
                 except TypeError, ValueError:
                     return
 
             def navigation_start(browser: Any, sender: Any, event: Any) -> None:
-                if browser.pywebview_window is window:
+                target = browser.pywebview_window
+                if target is window:
                     transport.invalidate()
+                elif isinstance(api := getattr(target, "_js_api", None), QuickChatBridge):
+                    # A lazily created WebView2 has no native authority beyond
+                    # this popup. Bind before pywebview injects its first stubs.
+                    if url_origin(str(event.Uri)) != api._target.origin:
+                        event.Cancel = True
+                        return
+                    if not hasattr(browser, "_vbot_popup"):
+                        popup = DocumentBridge(api, permissions, api._active_origin)
+                        _bind_document(target, popup)
+                        browser._vbot_popup = popup
+                        target.events.closed += popup.invalidate
+                    browser._vbot_popup.invalidate()
                 original_starting(browser, sender, event)
 
             edge.EdgeChrome.on_script_notify = message_received
@@ -204,8 +232,7 @@ def bind_webview_transport(
 
     replace_dispatch(original_dispatch, dispatch)
     sdk.initialize = initialize
-    window.events.before_load += transport.invalidate
-    window.run_js = run_js
+    original_run_js = _bind_document(window, transport)
     try:
         yield
     finally:

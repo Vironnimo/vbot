@@ -36,6 +36,7 @@ import {
 const DRAFTS_STORAGE_KEY = 'vbot.composer.drafts.v1';
 const HISTORY_STORAGE_KEY = 'vbot.composer.history.v1';
 const ATTACHMENTS_STORAGE_KEY = 'vbot.composer.attachments.v1';
+const WINDOW_DRAFTS_STORAGE_KEY = 'vbot.composer.window-drafts.v1';
 
 // Caps keep localStorage bounded on a long-lived install. Drafts clear on send,
 // so abandoned ones are the only growth; history is the durable list.
@@ -46,6 +47,10 @@ const PERSIST_DEBOUNCE_MS = 350;
 let drafts = readStore(DRAFTS_STORAGE_KEY) ?? {};
 let histories = readStore(HISTORY_STORAGE_KEY) ?? {};
 let attachments = readStore(ATTACHMENTS_STORAGE_KEY) ?? {};
+// Before a Quick Chat has a Session, and throughout an Ephemeral Session,
+// its draft survives a reload but belongs only to that Desktop window.
+let windowDrafts = readStore(WINDOW_DRAFTS_STORAGE_KEY) ?? {};
+let windowDraftsDirty = false;
 // Oldest edit first. A rename moves the edit itself, including removals.
 let pendingDraftEdits = new Map();
 let pendingDraftRenames = [];
@@ -124,18 +129,25 @@ let persistTimer = null;
 
 adoptOtherTabWrites();
 
+function storageFor(storageKey) {
+  return storageKey === WINDOW_DRAFTS_STORAGE_KEY
+    ? globalThis.sessionStorage
+    : globalThis.localStorage;
+}
+
 // The stored map, `{}` when absent, or `null` when storage is unavailable or
 // holds corrupt JSON (the caller then keeps its in-memory copy).
 function readStore(storageKey) {
   try {
-    if (typeof localStorage === 'undefined') {
+    const storage = storageFor(storageKey);
+    if (!storage) {
       return null;
     }
-    const parsed = parseStore(localStorage.getItem(storageKey));
+    const parsed = parseStore(storage.getItem(storageKey));
     if (!parsed) return parsed;
     const cleaned = cleanStoredText(storageKey, parsed);
     if (JSON.stringify(cleaned) !== JSON.stringify(parsed)) {
-      localStorage.setItem(storageKey, JSON.stringify(cleaned));
+      storage.setItem(storageKey, JSON.stringify(cleaned));
     }
     return cleaned;
   } catch {
@@ -185,10 +197,11 @@ function parseStore(raw) {
 
 function writeStore(storageKey, value) {
   try {
-    if (typeof localStorage === 'undefined') {
+    const storage = storageFor(storageKey);
+    if (!storage) {
       return false;
     }
-    localStorage.setItem(storageKey, JSON.stringify(value));
+    storage.setItem(storageKey, JSON.stringify(value));
     return true;
   } catch {
     // Storage unavailable or over quota: the in-memory copy still serves this
@@ -212,6 +225,8 @@ function schedulePersist() {
 }
 
 function persistNow() {
+  if (windowDraftsDirty && writeStore(WINDOW_DRAFTS_STORAGE_KEY, windowDrafts))
+    windowDraftsDirty = false;
   if (pendingDraftEdits.size > 0 || pendingDraftRenames.length > 0) {
     const stored = readStore(DRAFTS_STORAGE_KEY);
     if (stored) drafts = withPendingDrafts(stored);
@@ -352,11 +367,25 @@ export function flushComposerMemory() {
   persistNow();
 }
 
+function isWindowDraft(key) {
+  return key.startsWith('~quick:');
+}
+
+function updateWindowDraft(key, changes) {
+  const next = { ...windowDrafts[key], ...changes };
+  if (next.text || next.attachments?.length) windowDrafts[key] = next;
+  else delete windowDrafts[key];
+  windowDraftsDirty = true;
+  schedulePersist();
+}
+
 export function getDraft(sessionKey) {
   if (!sessionKey) {
     return '';
   }
-  const value = drafts[sessionKey];
+  const value = isWindowDraft(sessionKey)
+    ? windowDrafts[sessionKey]?.text
+    : drafts[sessionKey];
   return typeof value === 'string' ? value : '';
 }
 
@@ -389,7 +418,12 @@ export function setDraft(sessionKey, text) {
     clearDraft(sessionKey);
     return;
   }
-  if (drafts[sessionKey] === next) {
+  if (getDraft(sessionKey) === next) {
+    return;
+  }
+  if (isWindowDraft(sessionKey)) {
+    updateWindowDraft(sessionKey, { text: next });
+    notifyDrafts();
     return;
   }
   // Re-insert at the end so the most recently edited session is the freshest
@@ -403,9 +437,15 @@ export function setDraft(sessionKey, text) {
 }
 
 export function clearDraft(sessionKey) {
-  if (!sessionKey || !(sessionKey in drafts)) {
+  if (!sessionKey) return;
+  if (isWindowDraft(sessionKey)) {
+    if (windowDrafts[sessionKey]?.text) {
+      updateWindowDraft(sessionKey, { text: '' });
+      notifyDrafts();
+    }
     return;
   }
+  if (!(sessionKey in drafts)) return;
   delete drafts[sessionKey];
   recordDraftEdit(sessionKey, '');
   schedulePersist();
@@ -419,7 +459,9 @@ export function getPendingAttachments(sessionKey) {
   if (!sessionKey) {
     return [];
   }
-  const stored = attachments[sessionKey];
+  const stored = isWindowDraft(sessionKey)
+    ? windowDrafts[sessionKey]?.attachments
+    : attachments[sessionKey];
   if (!Array.isArray(stored)) {
     return [];
   }
@@ -449,6 +491,11 @@ export function setPendingAttachments(sessionKey, values) {
     : [];
   const previous = getPendingAttachments(sessionKey).map(toStoredAttachment);
   if (JSON.stringify(next) === JSON.stringify(previous)) {
+    return;
+  }
+  if (isWindowDraft(sessionKey)) {
+    updateWindowDraft(sessionKey, { attachments: next });
+    notifyPendingAttachments();
     return;
   }
   pendingAttachmentChanges.push({
@@ -643,6 +690,8 @@ export function resetComposerMemory() {
   drafts = {};
   histories = {};
   attachments = {};
+  windowDrafts = {};
+  windowDraftsDirty = false;
   pendingDraftEdits.clear();
   pendingDraftRenames = [];
   pendingAttachmentChanges = [];
@@ -652,6 +701,7 @@ export function resetComposerMemory() {
     persistTimer = null;
   }
   writeStore(DRAFTS_STORAGE_KEY, drafts);
+  writeStore(WINDOW_DRAFTS_STORAGE_KEY, windowDrafts);
   writeStore(HISTORY_STORAGE_KEY, histories);
   notifyDrafts();
   writeStore(ATTACHMENTS_STORAGE_KEY, attachments);
