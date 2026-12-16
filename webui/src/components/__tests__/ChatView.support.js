@@ -17,6 +17,8 @@ import { rpcBackedApiMock } from './apiMock.support.js';
 import { messageItem } from './timelineItems.support.js';
 
 export const rpcMock = vi.fn();
+export const subscribeServerEventsMock = vi.fn(() => ({ close: vi.fn() }));
+export const uploadAttachmentMock = vi.fn();
 export const subscribeRunEventsMock = vi.fn(() => ({
   close: vi.fn(),
   source: null,
@@ -54,6 +56,8 @@ vi.mock('$lib/api.js', () =>
     RUN_EVENT_TOOL_CALL_DELTA: 'tool_call_delta',
     RUN_EVENT_TOOL_CALL_OUTPUT: 'tool_call_output',
     subscribeRunEvents: (...args) => subscribeRunEventsMock(...args),
+    subscribeServerEvents: (...args) => subscribeServerEventsMock(...args),
+    uploadAttachment: (...args) => uploadAttachmentMock(...args),
     prepareExtensionPageSession: (name, page, target, draftKey, requestId) =>
       rpcMock('extensions.page_session_draft', {
         name,
@@ -172,6 +176,8 @@ export function setupChatViewTestSuite() {
         .mockImplementation(() => pageAttention.focused),
     ];
     rpcMock.mockReset();
+    subscribeServerEventsMock.mockClear();
+    uploadAttachmentMock.mockReset();
     // A fresh subscription object per call, so close() assertions never
     // cross between subscriptions or tests.
     subscribeRunEventsMock.mockReset();

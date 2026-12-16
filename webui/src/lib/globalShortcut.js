@@ -1,6 +1,6 @@
 /**
- * Pure helpers for the Desktop's global shortcuts (the Live voice shortcut
- * and Desktop dictation). The Desktop owns validation and registration.
+ * Pure helpers for the Desktop's global shortcuts.
+ * The Desktop owns validation and registration.
  */
 
 import { t } from './i18n.js';

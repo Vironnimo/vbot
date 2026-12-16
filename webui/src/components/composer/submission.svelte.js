@@ -15,7 +15,7 @@ import { pendingWidgetStates } from '$lib/widgetStates.svelte.js';
 
 // Snapshot a submission before asynchronous lookups, then consume only its admitted draft.
 export function createComposerSubmission(context) {
-  const { media, picker } = context;
+  const { media, picker, captures } = context;
   let inFlight = $state(false);
   let failedDraft = $state.raw(null);
   let pendingSnapshot = null;
@@ -45,6 +45,7 @@ export function createComposerSubmission(context) {
       key: snapshot.draftKey,
       content: snapshot.content,
       attachments: snapshot.attachments.map((entry) => entry.source),
+      captures: snapshot.captures,
       message: String(error?.message ?? error),
     };
   }
@@ -110,6 +111,7 @@ export function createComposerSubmission(context) {
     // The changed widget states of the Session this draft writes to, which
     // the send attaches; the controller marks them sent once accepted.
     widgetStates: pendingWidgetStates(context.widgetSessionKey),
+    captures: captures?.pending ?? [],
     attachments: media.pendingAttachments.map((attachment) => ({
       source: attachment,
       attachment_id: attachment.attachment_id,
@@ -125,7 +127,9 @@ export function createComposerSubmission(context) {
     media.voiceBusy ||
     media.retryRecording ||
     media.isRecording ||
-    (!snapshot.trimmedContent && snapshot.attachments.length === 0);
+    (!snapshot.trimmedContent &&
+      snapshot.attachments.length === 0 &&
+      snapshot.captures.length === 0);
 
   const submit = async (snapshot = createSubmitSnapshot()) => {
     if (submitBlocked(snapshot)) {
@@ -133,6 +137,7 @@ export function createComposerSubmission(context) {
     }
     if (
       snapshot.attachments.length === 0 &&
+      snapshot.captures.length === 0 &&
       isBareSecretCommand(snapshot.content) &&
       typeof context.onOpenSecretForm === 'function'
     ) {
@@ -152,6 +157,9 @@ export function createComposerSubmission(context) {
     inFlight = true;
     pendingSnapshot = snapshot;
     try {
+      // The native popup must still be visible to request approval. A user
+      // can switch back to work while a file mention is being resolved.
+      if (snapshot.captures.length) await captures.approve(snapshot.captures);
       const fileMentions =
         snapshot.mentionTokens.length === 0
           ? []
@@ -180,11 +188,14 @@ export function createComposerSubmission(context) {
         ? sendOptionCandidates
         : null;
 
+    const attachments = snapshot.captures.length
+      ? [...snapshot.attachments, ...(await captures.upload(snapshot.captures))]
+      : snapshot.attachments;
     let outgoingContent;
-    if (snapshot.attachments.length === 0) {
+    if (attachments.length === 0) {
       outgoingContent = snapshot.content;
     } else {
-      const contentBlocks = snapshot.attachments
+      const contentBlocks = attachments
         .filter((attachment) => attachment.attachment_id)
         .flatMap((attachment) => {
           if (media.hasMediaMediaType(attachment.media_type)) {
@@ -273,6 +284,7 @@ export function createComposerSubmission(context) {
     if (continuedDraftKey && continuedDraftKey !== snapshot.draftKey) {
       moveDraft(snapshot.draftKey, continuedDraftKey);
     }
+    if (snapshot.captures.length) await captures.sent(snapshot.captures);
     return true;
   };
 
@@ -345,6 +357,7 @@ ${movedText}`
       inputOrigin: '',
       mentionTokens: [],
       attachments: [],
+      captures: [],
       widgetStates: [],
     };
     if (submitBlocked(snapshot)) return;
@@ -368,7 +381,12 @@ ${movedText}`
       if (
         !failedDraft ||
         failedDraft.key !== context.draftKey ||
-        failedDraft.content !== context.content
+        failedDraft.content !== context.content ||
+        (captures &&
+          (failedDraft.captures.length !== captures.pending.length ||
+            failedDraft.captures.some(
+              (entry, index) => captures.pending[index] !== entry,
+            )))
       )
         return '';
       const attachments = media.pendingAttachments;

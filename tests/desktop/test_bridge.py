@@ -25,6 +25,7 @@ from desktop.connection import ConnectionController
 from desktop.page_events import PageEventDispatcher
 from desktop.page_permissions import PagePermissions
 from desktop.probe import DesktopProbeResult, DesktopTarget
+from desktop.quick_chat.settings import QuickChatSettings
 from desktop.restart import RestartError
 from desktop.speech.microphone import MicrophoneService
 from desktop.system_actions import DesktopSystemActions
@@ -142,6 +143,9 @@ def test_pywebview_sees_only_the_bridge_methods() -> None:
         "startClaudeCodeLogin",
         "getLiveHotkey",
         "setLiveHotkey",
+        "getQuickChat",
+        "setQuickChat",
+        "renameQuickChatAgent",
         "getDictation",
         "setDictation",
         "setTaskbarBadge",
@@ -377,6 +381,7 @@ def test_capabilities_announce_the_voice_bridge_version_and_optional_services(
     bridge, _ = _bridge(
         live_hotkey=hotkey,
         dictation=hotkey,
+        quick_chat=hotkey,
         zoom=hotkey,
         taskbar_badge=hotkey,
         secure_origins=("http://a.lan:8420", "http://pi.lan:9000"),
@@ -392,6 +397,7 @@ def test_capabilities_announce_the_voice_bridge_version_and_optional_services(
         "audioDucking": False,
         "liveHotkey": available,
         "dictation": available,
+        "quickChat": available,
         "zoom": available,
         "taskbarBadge": available,
         "secureOrigins": ["http://pi.lan:9000"],
@@ -507,6 +513,7 @@ def test_remote_page_needs_current_native_consent_for_clipboard_write_or_listeni
     ("method", "value"),
     [
         ("setDictation", {"enabled": True}),
+        ("setQuickChat", {"hover": True}),
         ("setLiveHotkey", {"enabled": True}),
         ("setMicrophone", {"device": "default"}),
         ("setAudioDucking", {"enabled": False}),
@@ -524,6 +531,7 @@ def test_a_remote_page_cannot_silently_change_native_settings(method: str, value
         ducking=owner,
         live_hotkey=owner,
         dictation=owner,
+        quick_chat=owner,
         connection=owner,
     )
     with pytest.raises(BridgeError, match="^declined$"):
@@ -823,6 +831,72 @@ def test_shortcut_methods_delegate(owner: str, get: str, set: str) -> None:
     assert getattr(bridge, get)()["supported"] is True
     assert getattr(bridge, set)({"enabled": True})["enabled"] is True
     assert hotkey.updates == [{"enabled": True}]
+
+
+def test_quick_chat_settings_stay_with_the_authorized_server(tmp_path: Path) -> None:
+    remote = "https://remote.example"
+    settings = QuickChatSettings(
+        settings_path=tmp_path / "settings.json",
+        supported=True,
+        on_change=lambda: None,
+        on_request=lambda *_: None,
+    )
+    settings.set_server_url(remote)
+    switch = False
+
+    def confirm(_title: str, _message: str) -> bool:
+        if switch:
+            settings.set_server_url(OWN_SERVER)
+        return True
+
+    permissions = _page_permissions(lambda: remote, confirm)
+    bridge, _ = _bridge(permissions=permissions, quick_chat=settings)
+    assert bridge.getQuickChat()["enabled"] is False
+    status = bridge.setQuickChat({"agent": "alex", "enabled": True})
+    assert status["enabled"] and status["agent"] == "alex"
+    switch = True
+    with pytest.raises(BridgeError, match="^quick_chat_server_changed$"):
+        bridge.setQuickChat({"agent": "sam"})
+    with pytest.raises(BridgeError, match="^quick_chat_server_changed$"):
+        bridge.getQuickChat()
+    assert settings.status()["agent"] == ""
+    settings.set_server_url(remote)
+    assert bridge.getQuickChat() == status
+
+
+def test_quick_chat_rename_confirms_only_the_affected_agent_and_keeps_fixed_session(
+    tmp_path: Path,
+) -> None:
+    remote = "https://remote.example"
+    settings = QuickChatSettings(
+        settings_path=tmp_path / "settings.json",
+        supported=True,
+        on_change=lambda: None,
+        on_request=lambda *_: None,
+    )
+    settings.set_server_url(remote)
+    baseline = settings.update(
+        {"agent": "alex", "mode": "fixed", "session": "home", "hover": True},
+        expected_origin=remote,
+    )
+    prompts = 0
+
+    def confirm(_title: str, _message: str) -> bool:
+        nonlocal prompts
+        prompts += 1
+        return prompts > 1
+
+    bridge, _ = _bridge(permissions=_page_permissions(lambda: remote, confirm), quick_chat=settings)
+    assert bridge.renameQuickChatAgent("unrelated", "new") is None
+    with pytest.raises(BridgeError, match="^declined$"):
+        bridge.renameQuickChatAgent("alex", "sam")
+    assert bridge.getQuickChat() == baseline
+    assert bridge.renameQuickChatAgent("alex", "sam") == {**baseline, "agent": "sam"}
+    assert bridge.renameQuickChatAgent("alex", "sam") is None
+    assert prompts == 2
+    settings.set_server_url(OWN_SERVER)
+    settings.set_server_url(remote)
+    assert bridge.getQuickChat() == {**baseline, "agent": "sam"}
 
 
 # -- Server selection ------------------------------------------------------------------

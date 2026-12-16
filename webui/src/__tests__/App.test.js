@@ -1296,6 +1296,39 @@ describe('App', () => {
     expect(notice()).toBeNull();
   });
 
+  it('forwards Quick Chat Agent renames in order before Settings is opened', async () => {
+    window.history.replaceState({}, '', '/?accessor=desktop');
+    const first = Promise.withResolvers();
+    const renameQuickChatAgent = vi
+      .fn()
+      .mockResolvedValue(null)
+      .mockReturnValueOnce(first.promise);
+    window.pywebview = {
+      api: {
+        getDesktopCapabilities: vi.fn().mockResolvedValue({ quickChat: true }),
+        renameQuickChatAgent,
+      },
+    };
+    const connection = mountApp();
+    const rename = (old_agent_id, new_agent_id) =>
+      connection.onEvent({
+        type: 'resource_changed',
+        payload: { kind: 'agents', scope: { old_agent_id, new_agent_id } },
+      });
+    await rename('alpha', 'beta');
+    await rename('beta', 'gamma');
+    await waitForCondition(() =>
+      expect(renameQuickChatAgent).toHaveBeenCalledExactlyOnceWith(
+        'alpha',
+        'beta',
+      ),
+    );
+    first.resolve(null);
+    await waitForCondition(() =>
+      expect(renameQuickChatAgent).toHaveBeenLastCalledWith('beta', 'gamma'),
+    );
+  });
+
   it('offers Desktop server switching outside the inert app content', async () => {
     vi.useFakeTimers();
     window.history.replaceState({}, '', '/?accessor=desktop');

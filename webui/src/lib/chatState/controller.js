@@ -393,13 +393,12 @@ export function createChatController({
     }
     chatState.actionError = '';
     try {
-      const response = await submitChat(
-        `${submissionScope}:${draft.key ?? `${agentAddress}::draft`}`,
-        {
-          agent_id: agentAddress,
-          new_session: newSessionParams(draft),
-          ...messageParams(content, options),
-        },
+      const { response, sessionId, destination } = await submitNewSession(
+        submitChat,
+        submissionScope,
+        draft,
+        content,
+        options,
       );
       if (response?.accepted === true && response.session_available === false) {
         return {
@@ -408,9 +407,6 @@ export function createChatController({
           sessionState: null,
         };
       }
-      const sessionId = createdSessionId(response);
-      const destination =
-        response?.session_moved === true ? response.agent_id : agentAddress;
       const sessionState = sessionId
         ? ensureSessionState(chatState, destination, sessionId)
         : null;
@@ -891,11 +887,33 @@ function normalizeBuiltInCommandName(value) {
   return value.trim().replace(/^\/+/, '').toLowerCase();
 }
 
+// The workspace and Quick Chat use the same first-send receipt. A retired
+// receipt acknowledges the input without naming a Session to reopen.
+export async function submitNewSession(submit, scope, draft, content, options) {
+  const { agentAddress } = draft;
+  const response = await submit(
+    `${scope}:${draft.key ?? `${agentAddress}::draft`}`,
+    {
+      agent_id: agentAddress,
+      new_session: newSessionParams(draft),
+      ...messageParams(content, options),
+    },
+  );
+  return {
+    response,
+    sessionId:
+      response?.session_available === false ? '' : createdSessionId(response),
+    destination:
+      response?.session_moved === true ? response.agent_id : agentAddress,
+  };
+}
+
 // What a draft asks of its new Session: the Working Project it chose
 // (`workingProjectId`, `null` for the Workspace; absent: the Agent's default
 // Project) and the Agent overrides it holds (`agentOverrides`).
 function newSessionParams(draft) {
   const params = {};
+  if (draft.ephemeral === true) params.ephemeral = true;
   if (draft.permissionProfile)
     params.permission_profile = draft.permissionProfile;
   else if (draft.permissionRules)

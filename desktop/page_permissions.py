@@ -124,6 +124,22 @@ class PagePermissions:
             "pastes its transcript into the focused app. Allow this change?",
         )
 
+    def configure_quick_chat(self, origin: str) -> None:
+        self._ask(
+            "Change Quick Chat settings",
+            "{page} asks to change Quick Chat for this server. Its global shortcut and "
+            "title bar button capture the active window for a chat. Allow this change?",
+            origin=origin,
+            changed_code="quick_chat_server_changed",
+        )
+
+    def send_quick_chat_images(self, count: int) -> None:
+        self._ask(
+            "Send screenshots to Quick Chat",
+            "{page} requests screenshots from Quick Chat. "
+            f"Send the selected images ({count}) to this server?",
+        )
+
     def configure_voice(self) -> None:
         self._ask(
             "Change Voice settings",

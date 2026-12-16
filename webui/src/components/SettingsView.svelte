@@ -63,6 +63,7 @@
     agents = [],
     projects = [],
     desktopCapabilities = null,
+    quickChatRevision = 0,
     // The app-level Desktop Voice owner (see app/desktop.svelte.js).
     desktopVoice = null,
     // The app-level window zoom owner in a Desktop that offers it, else null
@@ -684,6 +685,8 @@
     <Panel {agentsRefreshToken} {onToast} />
   {:else if panelId === 'desktop_connection'}
     <Panel {onToast} />
+  {:else if panelId === 'desktop_quick_chat'}
+    <Panel {agents} {projects} revision={quickChatRevision} />
   {:else if panelId === 'computer_sharing'}
     <Panel />
   {:else if panelId === 'desktop_dictation'}

@@ -1,7 +1,7 @@
 """Pushes from the Desktop into the loaded page: Live voice requests, Voice updates,
 requests to open a Session, application update restarts, and Desktop dictation.
 
-Six window events carry them:
+The main window and Quick Chat use separate dispatchers:
 
 - ``vbot-desktop-live`` (cancelable), ``detail``
   ``{action: "start" | "toggle", source: "wakeword" | "hotkey"}``: a wake phrase
@@ -24,6 +24,7 @@ Six window events carry them:
 - ``vbot-desktop-dictation``, ``detail`` ``{recording}``: whether a Desktop
   dictation records from the microphone right now (see :mod:`desktop.dictation`),
   so the page can hold a Live voice call meanwhile.
+- ``vbot-quick-chat`` (popup only): visibility and pending image ids, never pixels.
 
 ``Window.evaluate_js`` blocks until the page answers and deadlocks on the GUI
 thread, so one daemon thread (``vbot-desktop-page-events``) delivers every push
@@ -52,6 +53,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Any
 
@@ -165,6 +167,7 @@ class _OpenSession:
     agent: str
     session: str
     origin: str
+    handled: Future[bool]
 
 
 @dataclass
@@ -188,6 +191,12 @@ class _RestartRequest:
 
 
 @dataclass
+class _QuickChatPush:
+    detail: dict[str, Any]
+    origin: str
+
+
+@dataclass
 class _VoicePush:
     detail: dict[str, Any]
     origin: str
@@ -205,6 +214,7 @@ _Push = (
     | _DictationPush
     | _RestartRequest
     | _ComputerSharingPush
+    | _QuickChatPush
 )
 
 
@@ -223,6 +233,7 @@ class PageEventDispatcher:
         self._queue: deque[_Push] = deque()
         self._pending_status: _VoicePush | None = None
         self._pending_open: _OpenSession | None = None
+        self._pending_quick_chat: _QuickChatPush | None = None
         self._pending_update: _UpdatePush | None = None
         self._pending_computer_sharing: _ComputerSharingPush | None = None
         self._pending_dictation: _DictationPush | None = None
@@ -255,23 +266,41 @@ class PageEventDispatcher:
             self._enqueue_locked(_LiveRequest(action, source, self._clock(), origin))
         logger.info("Live voice requested (action=%s, source=%s)", action, source)
 
-    def request_open_session(self, agent: str, session: str, origin: str | None) -> None:
-        """Queue a request to open one Session, replacing a request that still waits."""
+    def request_open_session(self, agent: str, session: str, origin: str | None) -> Future[bool]:
+        """Report whether the main WebUI accepted this particular handoff."""
+        handled: Future[bool] = Future()
         if not agent or not session:
             logger.warning("Ignoring a Session request without an Agent address or Session id")
-            return
+            handled.set_result(False)
+            return handled
         with self._condition:
             if self._closed or not origin:
-                return
+                handled.set_result(False)
+                return handled
             if self._pending_open is not None:
+                replaced = self._pending_open.handled
                 self._pending_open.agent = agent
                 self._pending_open.session = session
                 self._pending_open.origin = origin
-                return
-            request = _OpenSession(agent, session, origin)
+                self._pending_open.handled = handled
+                if replaced.set_running_or_notify_cancel():
+                    replaced.set_result(False)
+                return handled
+            request = _OpenSession(agent, session, origin, handled)
             self._pending_open = request
             self._enqueue_locked(request)
         logger.info("Asking the page to open Session %s of %s", session, agent)
+        return handled
+
+    def publish_quick_chat(self, detail: dict[str, Any], origin: str) -> None:
+        """Only the newest snapshot matters, even during rapid activation changes."""
+        with self._condition:
+            if self._closed:
+                return
+            if self._pending_quick_chat is not None:
+                self._queue.remove(self._pending_quick_chat)
+            self._pending_quick_chat = _QuickChatPush(detail, origin)
+            self._enqueue_locked(self._pending_quick_chat)
 
     def publish_update(self, status: Mapping[str, Any]) -> None:
         """Queue an update restart status, replacing one that still waits."""
@@ -351,7 +380,7 @@ class PageEventDispatcher:
                 self._event_count -= 1
                 logger.debug("Dropping the oldest Voice event; the page is not keeping up")
 
-    def close(self) -> None:
+    def close(self, *, wait: bool = True) -> None:
         """Stop delivering; waiting pushes are discarded."""
         with self._condition:
             if self._closed:
@@ -359,14 +388,17 @@ class PageEventDispatcher:
             self._closed = True
             self._queue.clear()
             self._pending_status = None
+            if self._pending_open and self._pending_open.handled.set_running_or_notify_cancel():
+                self._pending_open.handled.set_result(False)
             self._pending_open = None
+            self._pending_quick_chat = None
             self._pending_update = None
             self._pending_computer_sharing = None
             self._pending_dictation = None
             self._pending_restart = None
             self._condition.notify_all()
             thread = self._thread
-        if thread is not None:
+        if wait and thread is not None:
             thread.join(_CLOSE_TIMEOUT_SECONDS)
 
     def _enqueue_locked(self, item: _Push) -> None:
@@ -390,6 +422,8 @@ class PageEventDispatcher:
                     self._live_count -= 1
                 elif isinstance(item, _OpenSession):
                     self._pending_open = None
+                elif isinstance(item, _QuickChatPush):
+                    self._pending_quick_chat = None
                 elif isinstance(item, _UpdatePush):
                     self._pending_update = None
                 elif isinstance(item, _ComputerSharingPush):
@@ -412,6 +446,13 @@ class PageEventDispatcher:
                 self._deliver_live(window, item)
             elif isinstance(item, _OpenSession):
                 self._deliver_open_session(window, item)
+            elif isinstance(item, _QuickChatPush):
+                if window is not None:
+                    script = (
+                        'window.dispatchEvent(new CustomEvent("vbot-quick-chat", '
+                        f"{{detail: {json.dumps(item.detail)}}}))"
+                    )
+                    self._evaluate(window, _for_origin(script, item.origin), scoped=True)
             elif isinstance(item, _UpdatePush):
                 if window is not None:
                     self._evaluate(window, update_push_script(status))
@@ -450,7 +491,10 @@ class PageEventDispatcher:
             )
 
     def _deliver_open_session(self, window: Any, request: _OpenSession) -> None:
+        if not request.handled.set_running_or_notify_cancel():
+            return
         if window is None:
+            request.handled.set_result(False)
             logger.debug("Dropping the Session request; no window is attached")
             return
         handled = self._evaluate(
@@ -458,6 +502,7 @@ class PageEventDispatcher:
             _for_origin(open_session_script(request.agent, request.session), request.origin),
             scoped=True,
         )
+        request.handled.set_result(handled is True)
         if handled is not True:
             logger.info(
                 "The page did not open Session %s of %s; it shows no WebUI",

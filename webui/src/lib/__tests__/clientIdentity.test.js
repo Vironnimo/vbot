@@ -53,6 +53,7 @@ describe('clientIdentity', () => {
   it.each([
     ['/', 'browser'],
     ['/?accessor=desktop', 'desktop'],
+    ['/?quick_chat=1', 'desktop'],
   ])(
     'reports the accessor of a window loaded at %s as %s',
     async (url, type) => {

@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from desktop.dictation.controller import DictationController
     from desktop.execution import ComputerSharing
     from desktop.hotkey import HotkeyController
+    from desktop.quick_chat.settings import QuickChatSettings
     from desktop.restart import DesktopRestart
     from desktop.servers import ServerEntry
     from desktop.speech.ducking import AudioDucking
@@ -182,6 +183,7 @@ class DesktopBridge:
         system_actions: DesktopSystemActions | None = None,
         live_hotkey: HotkeyController | None = None,
         dictation: DictationController | None = None,
+        quick_chat: QuickChatSettings | None = None,
         secure_origins: tuple[str, ...] = (),
         restart: DesktopRestart | None = None,
         zoom: DesktopZoom | None = None,
@@ -202,6 +204,7 @@ class DesktopBridge:
         self._system_actions = system_actions or DesktopSystemActions()
         self._live_hotkey = live_hotkey
         self._dictation = dictation
+        self._quick_chat = quick_chat
         self._restart = restart
         self._zoom = zoom
         self._taskbar_badge = taskbar_badge
@@ -233,6 +236,7 @@ class DesktopBridge:
             "audioDucking": self._ducking is not None and self._ducking.supported,
             "liveHotkey": self._live_hotkey is not None and self._live_hotkey.supported,
             "dictation": self._dictation is not None and self._dictation.supported,
+            "quickChat": self._quick_chat is not None and self._quick_chat.supported,
             "zoom": self._zoom is not None and self._zoom.supported,
             "taskbarBadge": self._taskbar_badge is not None and self._taskbar_badge.supported,
             "secureOrigins": [origin] if origin in self._secure_origins else [],
@@ -467,6 +471,39 @@ class DesktopBridge:
         """Merge, persist, and re-register the Live voice hotkey; returns its status."""
         self._permissions.configure_hotkey()
         return self._require_live_hotkey().update(changes)
+
+    # -- Quick Chat ------------------------------------------------------------
+
+    def getQuickChat(self) -> dict[str, Any]:  # noqa: N802
+        """Return the calling server's Quick Chat preferences."""
+        settings, origin = self._quick_chat_profile()
+        return settings.status(expected_origin=origin)
+
+    def setQuickChat(self, changes: Any) -> dict[str, Any]:  # noqa: N802
+        """Update only the profile that the native dialog authorized."""
+        settings, origin = self._quick_chat_profile()
+        self._permissions.configure_quick_chat(origin)
+        return settings.update(changes, expected_origin=origin)
+
+    def renameQuickChatAgent(  # noqa: N802
+        self, previous: str, current: str
+    ) -> dict[str, Any] | None:
+        """Follow a rename only when the affected Agent is this server's Quick Chat target."""
+        settings, origin = self._quick_chat_profile()
+        return settings.rename_agent(
+            previous,
+            current,
+            expected_origin=origin,
+            authorize=self._permissions.configure_quick_chat,
+        )
+
+    def _quick_chat_profile(self) -> tuple[QuickChatSettings, str]:
+        if self._quick_chat is None or not self._quick_chat.supported:
+            raise BridgeError("quick_chat_unavailable")
+        origin = self._permissions.origin
+        if not origin:
+            raise BridgeError("quick_chat_server_changed")
+        return self._quick_chat, origin
 
     # -- Window zoom -----------------------------------------------------------
 

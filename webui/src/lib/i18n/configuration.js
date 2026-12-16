@@ -82,6 +82,33 @@ export default Object.freeze({
     'The Desktop app did not return the shortcut settings.',
   'settings.liveShortcut.unsupported':
     'Global shortcuts are available in the vBot Desktop app on Windows.',
+  'settings.quickChat.title': 'Quick Chat',
+  'settings.quickChat.help':
+    'Ask about the active window while vBot Desktop is running. Each shortcut press or click on the title bar button adds a screenshot to your draft. It stays on this computer until you send.\n\nPin Quick Chat to keep it visible while you work. Otherwise it hides when you switch windows. Hiding keeps the conversation open.',
+  'settings.quickChat.agent': 'Chat Agent',
+  'settings.quickChat.chooseAgent': 'Choose an Agent…',
+  'settings.quickChat.needsAgent':
+    'Choose a Chat Agent to enable the shortcut or title bar button.',
+  'settings.quickChat.agentUnavailable': '{id} (unavailable)',
+  'settings.quickChat.mode': 'Session',
+  'settings.quickChat.ephemeral': 'Ephemeral',
+  'settings.quickChat.new': 'New',
+  'settings.quickChat.fixed': 'Fixed',
+  'settings.quickChat.ephemeralDescription':
+    'Hidden from the Session list and deleted after 24 hours of inactivity.',
+  'settings.quickChat.newDescription':
+    'Start a new saved Session each time you close and reopen Quick Chat.',
+  'settings.quickChat.fixedDescription':
+    'Return to the same Session even after closing Quick Chat.',
+  'settings.quickChat.selectSession': 'Select a Session to apply this change.',
+  'settings.quickChat.shortcut': 'Global shortcut',
+  'settings.quickChat.shortcutDescription':
+    'Open Quick Chat with a screenshot of the active window.',
+  'settings.quickChat.hover': 'Title bar button',
+  'settings.quickChat.hoverDescription':
+    'Show a Quick Chat button when you hover over the top of a window.',
+  'settings.quickChat.loadError': 'Could not load Quick Chat settings.',
+  'settings.quickChat.saveError': 'Could not save Quick Chat settings.',
   'settings.microphone.device': 'Microphone',
   'settings.microphone.deviceDescription':
     'Used by Wakeword listening and Desktop dictation.',
