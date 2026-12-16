@@ -38,6 +38,8 @@
   import { contextMenuAnchor } from './ui/contextMenu.js';
   import CopyButton from './ui/CopyButton.svelte';
   import EmptyState from './ui/EmptyState.svelte';
+  import SessionKindIcon from './sessions/SessionKindIcon.svelte';
+  import { sessionKindIcon } from './sessions/kindIcons.js';
 
   let {
     uiContext = {},
@@ -80,6 +82,8 @@
     // from there.
     sessionWorkStartedAt = null,
     onNavigateToSubAgent = () => {},
+    forkSource = null,
+    onNavigateToParentSession = () => {},
     // Open in split view for Sub-Agent links (`{ label, open(target) }`, with
     // the link's `{ agentId, sessionId }` target); null offers no link menu.
     otherArea = null,
@@ -801,7 +805,11 @@
 {/snippet}
 
 {#snippet timelineRow(item, itemIndex)}
-  <div class="timeline-item" data-timeline-item-id={item.id}>
+  <div
+    class="timeline-item"
+    class:timeline-item--inherited={item.inherited}
+    data-timeline-item-id={item.id}
+  >
     {#if shouldRenderTimelineDateSeparator(itemIndex)}
       <div class="date-sep">
         {formatDate(timestampForItem(item))}
@@ -876,6 +884,26 @@
         {onNavigateToSubAgent}
         onSubAgentContextMenu={otherArea ? openSubAgentMenu : null}
       />
+    {/if}
+    {#if item.inherited && !timelineItems[itemIndex + 1]?.inherited}
+      <div class="date-sep fork-sep">
+        <span class="fork-sep__label">
+          <SessionKindIcon icon={sessionKindIcon({ kind: 'fork' })} />
+          {#if forkSource}
+            {t('chat.continuedFrom')}
+            <Button
+              variant="tertiary"
+              class="fork-sep__source"
+              tooltip={{ text: forkSource.displayName, whenTruncated: true }}
+              onClick={() => onNavigateToParentSession(forkSource.target)}
+            >
+              {forkSource.displayName}
+            </Button>
+          {:else}
+            {t('chat.continuedFromAnotherSession')}
+          {/if}
+        </span>
+      </div>
     {/if}
     {#each transientCardGroups.byItemId.get(item.id) ?? [] as card (card.id)}
       {@render transientCard(card)}

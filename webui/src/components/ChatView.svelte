@@ -1303,6 +1303,11 @@
             onLoadToolCall={(call) =>
               chatController.loadToolCall(target.activeSessionState, call)}
             onNavigateToSubAgent={navigation.handleNavigateToSubAgentLink}
+            forkSource={navigation.sessionParentLink?.relation === 'fork' ||
+            navigation.sessionParentLink?.relation === 'reflection'
+              ? navigation.sessionParentLink
+              : null}
+            onNavigateToParentSession={navigation.navigateToParentSession}
             otherArea={subAgentOtherArea}
             onCancelToolCall={readOnly
               ? (monitor?.cancelToolCall ?? null)

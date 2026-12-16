@@ -48,6 +48,31 @@ const REPORTED_TEXTS = [
 describe('ChatTimeline Runs', () => {
   const timeline = setupChatTimelineSuite();
 
+  it('keeps the fork boundary after the last inherited answer without a source link', () => {
+    const session = timelineSession();
+    session.timelineItems = [
+      assistantRun(
+        'shared',
+        [outputItem('Shared answer', { finalAnswer: true })],
+        {
+          status: 'completed',
+          inherited: true,
+        },
+      ),
+    ];
+    timeline.render(session, { presentation: 'conversation' });
+
+    const row = document.querySelector('.timeline-item--inherited');
+    expect(row.querySelector('.msg.assistant').textContent).toContain(
+      'Shared answer',
+    );
+    const divider = row.querySelector('.fork-sep');
+    expect(divider.textContent).toContain(
+      t('chat.continuedFromAnotherSession'),
+    );
+    expect(divider.querySelector('button')).toBeNull();
+  });
+
   it('shows human messages and settled answers in a conversation and opens all details in full', () => {
     const session = timelineSession();
     const [question, run] = reportedMultiStepItems();

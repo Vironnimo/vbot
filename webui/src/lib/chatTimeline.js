@@ -11,7 +11,9 @@ export function visibleTimelineItemsForRender(sessionState) {
     ['running', 'completed'].includes(item.status) &&
     item.items?.length > 0 &&
     item.items.every((child) => child.type === 'compaction_separator')
-      ? item.items
+      ? item.inherited
+        ? item.items.map((child) => ({ ...child, inherited: true }))
+        : item.items
       : [item],
   );
 }

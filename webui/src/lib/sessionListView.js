@@ -337,7 +337,7 @@ export function sessionParentReference(session) {
   }
 
   const forkSource = normalizeForkSource(session?.fork_source);
-  if (forkSource !== null) {
+  if (forkSource !== null && !forkSource.archived) {
     return {
       kind: 'fork',
       agent_id: forkSource.agent_id,

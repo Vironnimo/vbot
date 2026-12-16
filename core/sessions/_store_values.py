@@ -213,6 +213,7 @@ _SESSION_LIST_COLUMNS = f"""
     s.subagent_parent_tool_call_index,
     s.forked_at,
     s.fork_point_seq,
+    fork_parent.state AS fork_parent_state,
     s.compaction_policy_json,
     s.agent_overrides_json,
     s.working_project_id, s.ssh_directory_json,

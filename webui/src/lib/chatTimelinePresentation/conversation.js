@@ -95,7 +95,10 @@ export function conversationTimelineRows(items) {
         status: item.status,
         timestamp: item.endTimestamp ?? item.timestamp,
       });
-    conversationRowsByRun.set(item, rows);
-    return rows;
+    const visible = item.inherited
+      ? rows.map((row) => ({ ...row, inherited: true }))
+      : rows;
+    conversationRowsByRun.set(item, visible);
+    return visible;
   });
 }

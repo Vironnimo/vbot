@@ -704,6 +704,8 @@ export default Object.freeze({
   'chat.returnToParentSession': 'Return to parent session',
   'chat.returnToMainSession': 'Return to main session',
   'chat.returnToSourceSession': 'Return to source session',
+  'chat.continuedFrom': 'Continued from',
+  'chat.continuedFromAnotherSession': 'Continued from another session',
   'chat.returnToCurrentSession': 'Return to current session',
   'chat.errorDetails': 'Details',
   'chat.compactingCurrentConversation': 'Compacting current conversation…',
