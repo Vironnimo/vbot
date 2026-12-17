@@ -344,6 +344,15 @@ def _merge_token_parts(merged: dict[str, Any], observed: Mapping[str, Any], coun
         merged.pop("request_token_parts", None)
 
 
+def _matches_session_receipt(existing: sqlite3.Row, record: dict[str, Any]) -> bool:
+    """Edited history can carry an earlier call id in a different Run."""
+    return (
+        existing["kind"] == record["kind"]
+        and existing["run_id"] in (None, record["run_id"])
+        and existing["session_generation_id"] in (None, record["generation_id"])
+    )
+
+
 def _retain_historical_speed(
     merged: dict[str, Any],
     record: dict[str, Any],
@@ -358,10 +367,8 @@ def _retain_historical_speed(
     if record["kind"] != "chat" or (
         existing is not None
         and (
-            existing["kind"] != "chat"
+            not _matches_session_receipt(existing, record)
             or existing["model"] != (record["model"] or "").split("::", 1)[0]
-            or existing["session_generation_id"] not in (None, record["generation_id"])
-            or existing["run_id"] not in (None, record["run_id"])
         )
     ):
         return
@@ -1137,16 +1144,18 @@ class UsageRecorder:
                     if existing is not None:
                         if existing["status"] not in {"started", "interrupted"}:
                             status = existing["status"]
-                        generation_id = existing["session_generation_id"] or record["generation_id"]
+                        compatible = _matches_session_receipt(existing, record)
+                        generation_id = existing["session_generation_id"]
+                        if compatible and generation_id is None:
+                            generation_id = record["generation_id"]
                         owner, group = existing["owner_name"], existing["group_id"]
                         session_owner = existing["session_owner_name"]
                         if (
                             owner is None
                             and group is None
                             and record["run_owner_name"]
-                            and generation_id == record["generation_id"]
+                            and compatible
                             and existing["run_id"] == record["run_id"]
-                            and existing["kind"] == record["kind"]
                         ):
                             owner, group = record["owner_name"], record["group_id"]
                             if session_owner is None:
@@ -1155,8 +1164,7 @@ class UsageRecorder:
                         if (
                             previous_origin is not None
                             or existing["kind"] != "chat"
-                            or generation_id != record["generation_id"]
-                            or existing["run_id"] not in (None, record["run_id"])
+                            or not compatible
                         ):
                             origin = previous_origin
                         elif existing["owner_name"]:

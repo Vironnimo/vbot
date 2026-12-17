@@ -908,8 +908,13 @@ async def test_history_import_retains_stronger_measurements_cost_and_outcome(
             provider_cost.update({"billing_source": "go", "list_cost_usd": 0.9})
             archive_cost = {"cost": {**provider_cost, "list_cost_usd": 1, "allowance_usd": 0.03}}
             expected_cost = {**provider_cost, "allowance_usd": 0.03}
+        original = sessions.create("original").start_run("original-run")
         identifier = await recorder.start(
-            model="p/original", kind="chat", agent_id="original", session_id="original-session"
+            model="p/original",
+            kind="chat",
+            agent_id="original",
+            session_id=original.id,
+            run_id=original.run_id,
         )
         await recorder.finish(
             identifier,
@@ -952,7 +957,19 @@ async def test_history_import_retains_stronger_measurements_cost_and_outcome(
         if provider_field == "reported_cost_usd":
             assert record.usage["reported_cost_usd"] == 0.7
         assert record.model == "p/original"
-        assert record.agent_id == "original" and record.session_id == "original-session"
+        assert record.agent_id == "original" and record.session_id == original.id
+        # A copied receipt may fill missing counters but cannot tie the call
+        # to a different Run before the original receipt is imported.
+        assert record.session_generation_id is None and record.chat_origin is None
+        original.append(
+            ChatMessage.assistant(
+                model="p/original", content="answer", usage={"usage_call_id": identifier}
+            )
+        )
+        recorder.import_session_history(sessions)
+        [record] = read_ledger(recorder)[1]
+        assert record.session_generation_id == original.generation_id
+        assert record.chat_origin == "user"
     finally:
         sessions.close()
 
