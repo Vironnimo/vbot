@@ -354,10 +354,16 @@ class Harness:
         """Turn on the setting that makes the user approve each app per Session."""
         self.api.config[computer_use.ASK_SETTING] = True
 
-    async def grant(self, *names: str, answer: str = "accept") -> dict[str, Any]:
+    async def grant(
+        self, *names: str, answer: str = "accept", context: ToolContext | None = None
+    ) -> dict[str, Any]:
         """Request *names* in ask mode and answer the pending input as the user."""
         task = asyncio.ensure_future(
-            self.call("computer_apps", {"action": "request", "apps": list(names), "reason": "Test"})
+            self.call(
+                "computer_apps",
+                {"action": "request", "apps": list(names), "reason": "Test"},
+                context,
+            )
         )
         request = await self.pending()
         await self.api.operations.invoke(

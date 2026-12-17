@@ -25,6 +25,7 @@ class _Remote:
     instance_id: str
     service: ComputerUseService
     target: RemoteDesktopTarget
+    stopped_runs: dict[str, str]
 
 
 class ComputerRouting:
@@ -115,11 +116,18 @@ class ComputerRouting:
                     "Retry after Extensions have reloaded.",
                 )
             existing = self._remotes.get(computer.id)
-            if existing is not None and existing.instance_id == computer.instance_id:
+            if (
+                existing is not None
+                and existing.instance_id == computer.instance_id
+                and not existing.service._closed
+            ):
                 return existing.service
+            # Only Run stops belong to the Computer across native instances. Share
+            # the same mapping so run_end during replacement clears it there too.
+            stopped_runs = existing.stopped_runs if existing is not None else {}
             if existing is not None:
-                await existing.service.close()
-                await existing.target.drain()
+                existing.target.close()
+                await settle_before_cancelling(self._retire(existing))
             target = RemoteDesktopTarget(self.computers, computer)
             service = ComputerUseService(
                 self.local.api,
@@ -128,7 +136,9 @@ class ComputerRouting:
                 computer_name=computer.name,
                 on_call_start=target.begin,
                 on_interrupt=target.interrupt,
+                stopped_runs=stopped_runs,
             )
+            remote = _Remote(computer.instance_id, service, target, stopped_runs)
 
             def changed() -> None:
                 with service._control_lock:
@@ -150,11 +160,9 @@ class ComputerRouting:
                     )
             except BaseException:
                 target.close()
-                await settle_before_cancelling(
-                    self._retire(_Remote(computer.instance_id, service, target))
-                )
+                await settle_before_cancelling(self._retire(remote))
                 raise
-            self._remotes[computer.id] = _Remote(computer.instance_id, service, target)
+            self._remotes[computer.id] = remote
             return service
 
     def _event(self, computer_id: str, event: str, data: dict[str, Any]) -> None:
@@ -189,9 +197,10 @@ class ComputerRouting:
     async def _retire(self, remote: _Remote) -> None:
         try:
             await remote.service.close()
-            await remote.target.drain()
         except Exception:
-            self.local.api.logger.exception("Computer Use removed-desktop cleanup failed")
+            self.local.api.logger.exception("Computer Use remote desktop cleanup failed")
+        finally:
+            await remote.target.drain()
 
     def pending_inputs(self) -> list[dict[str, Any]]:
         return [
@@ -240,8 +249,7 @@ class ComputerRouting:
             async with lock:
                 pass
         for remote in tuple(self._remotes.values()):
-            await remote.service.close()
-            await remote.target.drain()
+            await self._retire(remote)
         self._remotes.clear()
         if self._closing:
             await asyncio.gather(*tuple(self._closing))

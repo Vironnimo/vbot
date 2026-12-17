@@ -137,6 +137,7 @@ class ComputerUseService:
         computer_name: str | None = None,
         on_call_start: Callable[[], None] | None = None,
         on_interrupt: Callable[[], None] | None = None,
+        stopped_runs: dict[str, str] | None = None,
     ) -> None:
         self.api = api
         self.host: ExtensionHost | None = None
@@ -166,7 +167,7 @@ class ComputerUseService:
         self._control_history: dict[str, set[str]] = {}
         self._control_timer: asyncio.TimerHandle | None = None
         # Runs whose control the user stopped, mapped to how; refused until they end.
-        self._stopped_runs: dict[str, str] = {}
+        self._stopped_runs = stopped_runs if stopped_runs is not None else {}
         self._control_revision = 0
         self._inputs_revision = 0
         # The Run whose left_mouse_down still holds the left button.
