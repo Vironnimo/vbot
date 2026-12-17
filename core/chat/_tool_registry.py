@@ -546,6 +546,35 @@ class _EmittingToolRegistry(ToolRegistry):
             )
             raise asyncio.CancelledError from None
 
+    async def reject(
+        self,
+        context: ToolContext,
+        arguments: JsonObject,
+        *,
+        code: str,
+        message: str,
+        retryable: bool | None,
+    ) -> JsonObject:
+        """Answer a terminal refusal without dispatch, hooks or execution authority."""
+        started_at = datetime.now(UTC)
+        started_perf = time.perf_counter()
+        # A builder can shorten or transform text. Mask before it sees the
+        # arguments and keep Session context out of the rejected call's display.
+        display = await _tool_display_payload(
+            self._registry,
+            context.tool_name,
+            _leaving_call(self.secret_masker_for(context), arguments),
+        )
+        return await self._answer_without_running(
+            context,
+            _CallEvents(arguments),
+            tool_failure(code, message, retryable=retryable),
+            error_code=code,
+            display=display,
+            started_at=started_at,
+            started_perf=started_perf,
+        )
+
     async def _answer_without_running(
         self,
         context: ToolContext,
@@ -558,16 +587,18 @@ class _EmittingToolRegistry(ToolRegistry):
         started_perf: float,
     ) -> JsonObject:
         """Emit the lifecycle of a call answered before any hook or handler ran."""
-        masker = self.secret_masker_for(context)
-        result = _leaving_call(masker, result)
-        display = _leaving_call(masker, display)
         timing = _timing_payload(self._run, context.tool_call_id, started_at, started_perf)
-        self._tool_timings[context.tool_call_id] = timing
-        self._tool_displays[context.tool_call_id] = display
         fingerprint = _tool_context_schema_fingerprint(self, context)
         await self._emit_started(
             context, events, display=display, fingerprint=fingerprint, started_at=started_at
         )
+        # Grants can change during admission. Project the stored display and
+        # Result for the same recipient as the just-published started event.
+        masker = self.secret_masker_for(context)
+        result = _leaving_call(masker, result)
+        display = _leaving_call(masker, display)
+        self._tool_timings[context.tool_call_id] = timing
+        self._tool_displays[context.tool_call_id] = display
         self._emit_result(
             context,
             events,

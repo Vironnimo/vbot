@@ -21,6 +21,8 @@ from core.sessions._archive_types import ArchiveEntryRef
 from core.sessions._metadata import _decode_state_object
 from core.sessions._types import (
     DeliveryReceipt,
+    DeliveryReceiptFields,
+    DeliveryReceiptWrite,
     JsonObject,
     OwnedRunRecord,
     OwnedSessionSummary,
@@ -401,38 +403,26 @@ def _owned_session_summary(row: sqlite3.Row, summary: JsonObject) -> OwnedSessio
 
 # -- Delivery receipts ---------------------------------------------------------------
 
-_Receipt = tuple[int, str, str, str, str]
-
 
 def _unique_receipts(
-    messages: Sequence[ChatMessage], receipts: Sequence[_Receipt]
-) -> list[_Receipt]:
+    messages: Sequence[ChatMessage], receipts: Sequence[DeliveryReceiptFields]
+) -> list[DeliveryReceiptWrite]:
     """Validate *receipts* against their carriers; drop exact repeats in the batch."""
-    unique: list[_Receipt] = []
-    seen: dict[str, tuple[int, str, str, str]] = {}
-    for receipt in receipts:
-        if not isinstance(receipt, tuple) or len(receipt) != 5:
+    seen: dict[str, DeliveryReceiptWrite] = {}
+    for fields in receipts:
+        if not isinstance(fields, tuple) or len(fields) != 5:
             raise ChatSessionError("delivery receipt is invalid")
-        carrier_index, receipt_id, content_hash, effect_kind, carrier_kind = receipt
+        receipt = DeliveryReceiptWrite(*fields)
         if (
-            type(carrier_index) is not int
-            or not 0 <= carrier_index < len(messages)
-            or not all(
-                isinstance(value, str) and value
-                for value in (receipt_id, content_hash, effect_kind, carrier_kind)
-            )
-            or messages[carrier_index].role != carrier_kind
+            type(receipt.carrier_index) is not int
+            or not 0 <= receipt.carrier_index < len(messages)
+            or not all(isinstance(value, str) and value for value in receipt[1:])
+            or messages[receipt.carrier_index].role != receipt.carrier_kind
         ):
             raise ChatSessionError("delivery receipt is invalid")
-        desired = (carrier_index, content_hash, effect_kind, carrier_kind)
-        previous = seen.get(receipt_id)
-        if previous is not None:
-            if previous != desired:
-                raise ChatSessionError("delivery receipt conflicts within its batch")
-            continue
-        seen[receipt_id] = desired
-        unique.append(receipt)
-    return unique
+        if seen.setdefault(receipt.receipt_id, receipt) != receipt:
+            raise ChatSessionError("delivery receipt conflicts within its batch")
+    return list(seen.values())
 
 
 def append_messages_with_receipts(
@@ -442,7 +432,7 @@ def append_messages_with_receipts(
     generation_id: str,
     owner_name: str,
     messages: Sequence[ChatMessage],
-    receipts: Sequence[_Receipt],
+    receipts: Sequence[DeliveryReceiptFields],
     deduplicate_carrier: bool = False,
     run_id: str | None = None,
     assistant_message_id: str | None = None,
@@ -462,7 +452,7 @@ def append_messages_with_receipts(
     if deduplicate_carrier and (
         len(messages) != 1
         or len(unique) != 1
-        or unique[0][0] != 0
+        or unique[0].carrier_index != 0
         or messages[0].role not in {"user", "note"}
     ):
         raise ChatSessionError("delivery receipt carrier cannot be deduplicated")
@@ -476,18 +466,17 @@ def append_messages_with_receipts(
     ).fetchone()
     if binding is None:
         raise ChatSessionError("delivery receipt owner is not bound to this Session")
-    new_receipts: list[_Receipt] = []
+    new_receipts: list[DeliveryReceiptWrite] = []
     recorded = False
     for receipt in unique:
-        _index, receipt_id, content_hash, effect_kind, carrier_kind = receipt
         existing = connection.execute(
             "SELECT content_hash, effect_kind, carrier_kind FROM session_delivery_receipts "
             "WHERE session_key = ? AND owner_name = ? AND receipt_id = ?",
-            (session_key, owner_name, receipt_id),
+            (session_key, owner_name, receipt.receipt_id),
         ).fetchone()
         if existing is None:
             new_receipts.append(receipt)
-        elif tuple(existing) != (content_hash, effect_kind, carrier_kind):
+        elif tuple(existing) != (receipt.content_hash, receipt.effect_kind, receipt.carrier_kind):
             raise ChatSessionError("delivery receipt conflicts with its prior effect")
         else:
             recorded = True
@@ -509,13 +498,13 @@ def append_messages_with_receipts(
             (
                 session_key,
                 owner_name,
-                receipt_id,
-                content_hash,
-                effect_kind,
-                carrier_kind,
-                first_seq + index,
+                receipt.receipt_id,
+                receipt.content_hash,
+                receipt.effect_kind,
+                receipt.carrier_kind,
+                first_seq + receipt.carrier_index,
             )
-            for index, receipt_id, content_hash, effect_kind, carrier_kind in new_receipts
+            for receipt in new_receipts
         ],
     )
 

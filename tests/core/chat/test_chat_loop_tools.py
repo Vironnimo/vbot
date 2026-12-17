@@ -11,7 +11,9 @@ from typing import Any, cast, override
 
 import pytest
 
+from core.attachments import AttachmentStore
 from core.chat import ChatMessage, ReplySurface
+from core.chat.block_resolver import ContentBlockResolver
 from core.runs import (
     MODEL_STEP_USAGE_EVENT,
     TOOL_CALL_RESULT_EVENT,
@@ -606,13 +608,24 @@ async def test_real_run_cancel_during_parallel_tools_keeps_finished_results(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop_at", ["refusal", "append"])
 async def test_real_run_cancel_while_tool_results_are_saved_keeps_them(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop_at: str
 ) -> None:
     saving = asyncio.Event()
     release = asyncio.Event()
     persisted_callbacks: list[str] = []
     append_many_async = ChatSession.append_many_async
+    start_invocation = ChatSession.start_tool_invocation_async
+
+    async def slow_refusal(self: ChatSession, **kwargs: Any) -> int:
+        key = await start_invocation(self, **kwargs)
+        if kwargs["call_id"] == "call_b":
+            # The first call and its media are complete. Stop during the
+            # second call's refusal, after durable admission but before Result.
+            saving.set()
+            await release.wait()
+        return key
 
     async def slow_append(self: ChatSession, messages: list[ChatMessage], **kwargs: Any) -> Any:
         if any(message.role == "tool" for message in messages):
@@ -620,17 +633,36 @@ async def test_real_run_cancel_while_tool_results_are_saved_keeps_them(
             await release.wait()
         return await append_many_async(self, messages, **kwargs)
 
-    monkeypatch.setattr(ChatSession, "append_many_async", slow_append)
+    if stop_at == "refusal":
+        monkeypatch.setattr(ChatSession, "start_tool_invocation_async", slow_refusal)
+    else:
+        monkeypatch.setattr(ChatSession, "append_many_async", slow_append)
 
     async def probe(context: ToolContext, _arguments: JsonObject) -> JsonObject:
+        if context.tool_call_id == "call_a":
+            context.result_media.append(
+                {
+                    "filename": "view.png",
+                    "media_type": "image/png",
+                    "base64": (
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42"
+                        "mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    ),
+                }
+            )
         context.after_result_persisted(lambda: persisted_callbacks.append(context.tool_call_id))
         return tool_success({"probe": context.tool_call_id})
 
     tools = ToolRegistry()
     tools.register("probe", "Complete at once.", {"type": "object"}, probe, parallel_safe=True)
-    runtime = tool_runtime(tmp_path, tools, [tool_turn(("call_a", "probe"), ("call_b", "probe"))])
+    turn = tool_turn(("call_a", "probe"), ("call_b", "probe"))
+    if stop_at == "refusal":
+        turn["terminal_outcome"] = "output_truncated"
+    runtime = tool_runtime(tmp_path, tools, [turn])
     runtime.chat_sessions.create("coder", session_id="session-one")
-    run = await build_chat_loop(runtime).start_run("coder", "Probe", session_id="session-one")
+    attachments = AttachmentStore(tmp_path)
+    loop = build_chat_loop(runtime, attachment_resolver=ContentBlockResolver(attachments))
+    run = await loop.start_run("coder", "Probe", session_id="session-one")
 
     await asyncio.wait_for(saving.wait(), timeout=WAIT_SECONDS)
     run.request_cancel(reason="user")
@@ -638,13 +670,13 @@ async def test_real_run_cancel_while_tool_results_are_saved_keeps_them(
     with pytest.raises(RunCancelledError):
         await run.wait()
 
-    persisted = history(runtime)
-    assert tool_results([m for m in persisted if m.role == "tool"]) == [
-        tool_success({"probe": "call_a"}),
-        tool_success({"probe": "call_b"}),
-    ]
+    persisted = [m for m in history(runtime) if m.role == "tool"]
+    expected = ["call_a"] if stop_at == "refusal" else ["call_a", "call_b"]
+    assert tool_results(persisted) == [tool_success({"probe": call_id}) for call_id in expected]
+    [media] = persisted[0].tool_media or []
+    assert attachments.get(media["attachment_id"]).filename == "view.png"
     # Work that waits for the persisted Result still learns of it.
-    assert persisted_callbacks == ["call_a", "call_b"]
+    assert persisted_callbacks == expected
 
 
 @pytest.mark.asyncio

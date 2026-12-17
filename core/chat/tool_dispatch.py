@@ -5,10 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
-import time
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import Any
 
 from core.chat._programmatic_tools import ProgrammaticTools
@@ -29,13 +27,13 @@ from core.chat._tool_context import (
     _runtime_allowed_tools as _runtime_allowed_tools,
 )
 from core.chat._tool_registry import TOOL_REMOVED_ERROR_CODE as TOOL_REMOVED_ERROR_CODE
-from core.chat._tool_registry import _EmittingToolRegistry, _leaving_call, _safe_schema_fingerprint
+from core.chat._tool_registry import _EmittingToolRegistry, _leaving_call
 from core.chat._tool_result_projection import (
     _read_media_outputs,
     _tool_display_payload,
 )
 from core.chat.errors import ChatError
-from core.chat.events import _emit_tool_context_event, _timing_payload
+from core.chat.events import _emit_tool_context_event
 from core.chat.messages import ChatMessage, JsonObject, ToolCall, ToolCallRejection
 from core.permissions import (
     ApprovalRequirement,
@@ -45,30 +43,23 @@ from core.permissions import (
     run_permission_decision,
     suggest_session_grants,
 )
-from core.runs import TOOL_CALL_DELTA_EVENT, TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT
+from core.runs import TOOL_CALL_DELTA_EVENT
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.sessions.history import skill_tool_activation_name
 from core.skills.policy import SkillPackageRef
-from core.tools import ToolCall as ScheduledToolCall
 from core.tools import (
+    ToolBatch,
     ToolContext,
     ToolExecutionConfig,
     ToolExecutor,
     ToolNotAllowedError,
-    tool_failure,
 )
-from core.tools.availability import (
-    MEMORY_TOOL_NAME,
-    agent_tool_settings,
-)
-from core.tools.memory import is_memory_read_action
+from core.tools import ToolCall as ScheduledToolCall
+from core.tools.availability import agent_tool_settings
 from core.utils.logging import get_logger
-from core.utils.timestamps import format_canonical_timestamp
 from core.utils.workers import settle_before_cancelling
 
 _LOGGER = get_logger("chat")
-
-# How long tool_result hooks of a finished call may still run after a Run cancel.
 
 
 async def _session_grant_suggestion(
@@ -121,7 +112,6 @@ class ToolRound:
         self._started_ids: set[str] = set()
         self._preview_fields: dict[str, tuple[str, JsonObject]] = {}
         self._preview_tasks: dict[str, asyncio.Task[None]] = {}
-        self._closed = False
         self._registry = _EmittingToolRegistry(
             context.registry,
             run,
@@ -319,10 +309,10 @@ class ToolRound:
             change_tracker=context.change_tracker,
             tool_call_hook=self._call_tool,
         )
-        self._config = config
+        self._config: ToolExecutionConfig | None = config
         # Calls run in the context the round was opened in, never in the
         # Model request's scope (its retry ownership belongs to that request).
-        self._batch = ToolExecutor(self._registry).start_batch(
+        self._batch: ToolBatch | None = ToolExecutor(self._registry).start_batch(
             config, context=contextvars.copy_context()
         )
 
@@ -333,6 +323,8 @@ class ToolRound:
 
     def start(self, tool_calls: Sequence[ToolCall]) -> None:
         """Start calls at the next positions of the Assistant turn."""
+        if self._batch is None:
+            raise RuntimeError("Tool round is closed")
         self._context.run.raise_if_cancelled()
         for tool_call in tool_calls:
             # Its started event carries the display of the final arguments.
@@ -361,7 +353,7 @@ class ToolRound:
         fields are already public as the row's preview, so the display adds
         no Session context.
         """
-        if self._closed or tool_call_id in self._started_ids:
+        if self._batch is None or tool_call_id in self._started_ids:
             return
         self._preview_fields[tool_call_id] = (name, fields)
         if tool_call_id not in self._preview_tasks:
@@ -383,7 +375,7 @@ class ToolRound:
                     # A preview is optional; the started event shows the call.
                     _LOGGER.debug("Tool preview display failed for %s", name, exc_info=True)
                     continue
-                if self._closed or tool_call_id in self._started_ids:
+                if self._batch is None or tool_call_id in self._started_ids:
                     return
                 if display.get("primary") or display.get("summary"):
                     self._context.run.emit(
@@ -399,6 +391,7 @@ class ToolRound:
     ) -> tuple[list[ChatMessage], list[JsonObject]]:
         """Start ``remaining``, wait for every call and return ordered Tool Results."""
         self.start(remaining)
+        assert self._batch is not None
         results = await self._batch.results()
         return self._tool_results(list(zip(self._calls, results, strict=True)))
 
@@ -409,6 +402,7 @@ class ToolRound:
         the calls that did not finish get none and are repaired as missing
         Results in the next request.
         """
+        assert self._batch is not None
         results = await self._batch.settle()
         return self._tool_results(
             [
@@ -431,6 +425,8 @@ class ToolRound:
     ) -> JsonObject:
         calls = self._programmatic.get(parent.tool_call_id)
         if calls is None:
+            if self._config is None:
+                raise RuntimeError("Tool round is closed")
             calls = ProgrammaticTools(self._context, self._config, parent)
             self._programmatic[parent.tool_call_id] = calls
         return await calls.call(name, arguments, positional)
@@ -469,14 +465,24 @@ class ToolRound:
 
     async def aclose(self) -> None:
         """Cancel every call that has not finished and wait until all settled."""
-        self._closed = True
-        previews = list(self._preview_tasks.values())
-        for task in previews:
-            task.cancel()
-        await asyncio.gather(*previews, return_exceptions=True)
-        await self._batch.aclose()
-        for calls in self._programmatic.values():
-            await calls.aclose()
+        if self._batch is None:
+            return
+        batch, self._batch = self._batch, None
+
+        async def drain() -> None:
+            previews = list(self._preview_tasks.values())
+            for task in previews:
+                task.cancel()
+            await asyncio.gather(*previews, return_exceptions=True)
+            await batch.aclose()
+            for calls in self._programmatic.values():
+                await calls.aclose()
+            # The batches and their configuration hold callbacks to this
+            # round. Drop them now so a finished task need not wait for GC.
+            self._programmatic.clear()
+            self._config = None
+
+        await settle_before_cancelling(drain())
 
 
 async def _fail_tool_calls_without_dispatch(
@@ -487,8 +493,8 @@ async def _fail_tool_calls_without_dispatch(
     message: str,
     retryable: bool | None = None,
     start_index: int = 0,
-) -> list[ChatMessage]:
-    """Produce normal correlated failure Results without invoking any handler.
+) -> AsyncIterator[ChatMessage]:
+    """Yield each correlated failure as soon as its refusal completes.
 
     Chat uses this when the Provider's terminal outcome proves the emitted Tool
     Calls are unsafe to execute. Lifecycle events and canonical envelopes stay
@@ -497,68 +503,38 @@ async def _fail_tool_calls_without_dispatch(
     boundary.
     """
 
-    tool_messages: list[ChatMessage] = []
+    registry = _EmittingToolRegistry(
+        context.registry,
+        context.run,
+        assistant_message_id=context.session.assistant_message_id,
+        result_payloads=context,
+    )
     for index, tool_call in enumerate(tool_calls, start=start_index):
-        started_at = datetime.now(UTC)
-        started_perf = time.perf_counter()
-        contract = context.tool_contracts.get(tool_call.name)
-        fingerprint = (
-            contract.schema_fingerprint
-            if contract is not None
-            else _safe_schema_fingerprint(context.registry, tool_call.name)
+        # Supply only the identity and policy used for event projection. No
+        # executor, callbacks, approval or Secret substitution on this path.
+        recipient = ToolContext(
+            agent_id=context.run.agent_id,
+            session_id=context.run.session_id,
+            session_generation_id=context.session.generation_id,
+            run_id=context.run.id,
+            project_id=context.project_id,
+            subagent_session=context.subagent_session,
+            tool_call_id=tool_call.id,
+            tool_name=tool_call.name,
+            tool_call_index=index,
+            input_contract=context.tool_contracts.get(tool_call.name),
+            workspace=_agent_workspace(context.agent, context.data_root),
+            data_root=context.data_root,
+            vbot_root=context.vbot_root,
+            permissions=context.permissions,
         )
-        display = await _tool_display_payload(
-            context.registry,
-            tool_call.name,
-            tool_call.arguments,
+        result = await registry.reject(
+            recipient, tool_call.arguments, code=code, message=message, retryable=retryable
         )
-
-        async def admitted(call: ToolCall = tool_call, began: datetime = started_at) -> None:
-            await context.record_tool_started(call.id, call.name, format_canonical_timestamp(began))
-            context.run.record_tool_call(call.name)
-            if call.name == MEMORY_TOOL_NAME and not is_memory_read_action(call.arguments):
-                context.run.memory_write_called = True
-
-        await settle_before_cancelling(admitted())
-        context.run.emit(
-            TOOL_CALL_STARTED_EVENT,
-            {
-                "assistant_message_id": context.session.assistant_message_id,
-                "tool_call": {
-                    "id": tool_call.id,
-                    "index": index,
-                    "name": tool_call.name,
-                    "arguments": tool_call.arguments,
-                },
-                "display": display,
-                "schema_fingerprint": fingerprint,
-            },
+        yield ChatMessage.tool(
+            tool_call_id=tool_call.id,
+            name=tool_call.name,
+            content=json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+            timing=registry.timing_for_call(tool_call.id),
+            tool_display=registry.display_for_completed_call(tool_call.id),
         )
-        result = tool_failure(code, message, retryable=retryable)
-        timing = _timing_payload(context.run, tool_call.id, started_at, started_perf)
-        context.run.emit(
-            TOOL_CALL_RESULT_EVENT,
-            {
-                "assistant_message_id": context.session.assistant_message_id,
-                "tool_call": {
-                    "id": tool_call.id,
-                    "index": index,
-                    "name": tool_call.name,
-                },
-                "result": result,
-                "display": display,
-                "timing": timing,
-                "schema_fingerprint": fingerprint,
-                "error_code": code,
-            },
-        )
-        tool_messages.append(
-            ChatMessage.tool(
-                tool_call_id=tool_call.id,
-                name=tool_call.name,
-                content=json.dumps(result, ensure_ascii=False, separators=(",", ":")),
-                timing=timing,
-                tool_display=display,
-            )
-        )
-    return tool_messages

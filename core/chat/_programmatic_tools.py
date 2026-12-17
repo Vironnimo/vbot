@@ -18,8 +18,8 @@ from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.messages import ChatMessage, JsonObject, ToolCall
 from core.sessions.history import _skill_context_note_content, project_tool_context_id
 from core.skills.policy import SkillPackageRef
-from core.tools import ToolCall as ScheduledToolCall
 from core.tools import (
+    ToolBatch,
     ToolContext,
     ToolExecutionConfig,
     ToolExecutor,
@@ -27,6 +27,7 @@ from core.tools import (
     called_tool_name,
     tool_failure,
 )
+from core.tools import ToolCall as ScheduledToolCall
 from core.tools._tool_display import small_projection_inputs
 from core.tools.on_demand import CALL_TOOL_NAME
 from core.utils.ids import new_id
@@ -71,7 +72,8 @@ class ProgrammaticTools(_EmittingToolRegistry):
             if config.tool_load_registrar is not None:
                 config.tool_load_registrar(parent.tool_call_id, names)
 
-        self._config = replace(
+        self._allowed_tools = config.allowed_tools or ()
+        child_config = replace(
             config,
             programmatic=parent.tool_name != CALL_TOOL_NAME,
             parent_tool_name=parent.tool_name,
@@ -97,8 +99,8 @@ class ProgrammaticTools(_EmittingToolRegistry):
             # consumed it. The existing catalog remains available to the Model.
             tool_load_registrar=(record_proxy_load if parent.tool_name == CALL_TOOL_NAME else None),
         )
-        self._batch = ToolExecutor(self).start_batch(
-            self._config, context=contextvars.copy_context()
+        self._batch: ToolBatch | None = ToolExecutor(self).start_batch(
+            child_config, context=contextvars.copy_context()
         )
         if parent.tool_name == CALL_TOOL_NAME:
             parent.on_cancel(self._cancel_proxy_calls)
@@ -113,6 +115,8 @@ class ProgrammaticTools(_EmittingToolRegistry):
     ) -> JsonObject:
         context = self._context
         context.run.raise_if_cancelled()
+        if self._batch is None:
+            raise RuntimeError("Tool round is closed")
         if self._parent.tool_name == CALL_TOOL_NAME and context.run.tool_call_cancelled(
             self._parent.tool_call_id
         ):
@@ -121,7 +125,7 @@ class ProgrammaticTools(_EmittingToolRegistry):
             )
         name = called_tool_name(
             name,
-            self._config.allowed_tools or (),
+            self._allowed_tools,
             arguments=arguments if not positional else None,
             shell_name=context.ssh_directory.shell_name if context.ssh_directory else None,
             registered={
@@ -272,7 +276,11 @@ class ProgrammaticTools(_EmittingToolRegistry):
         return result
 
     async def aclose(self) -> None:
-        await self._batch.aclose()
+        # Both the executor and the Skill callback point back to this registry.
+        # Retire the batch so neither keeps finished child tasks alive.
+        if self._batch is not None:
+            batch, self._batch = self._batch, None
+            await batch.aclose()
 
 
 def _named_arguments(

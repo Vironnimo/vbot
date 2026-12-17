@@ -119,10 +119,15 @@ async def test_temporary_binding_and_receipt_are_generation_scoped_and_idempoten
     binding = bind()
     assert bind() == binding
 
+    with pytest.raises(ChatSessionError):
+        deliver(
+            [ChatMessage.note("one"), ChatMessage.note("two")],
+            [(0, "same", "hash", "note", "note"), (1, "same", "hash", "note", "note")],
+        )
     for _ in range(2):
         deliver(
             [ChatMessage.note("delivery")],
-            [(0, "delivery-1", "hash", "note", "note")],
+            [(0, "delivery-1", "hash", "note", "note")] * 2,
             deduplicate_carrier=True,
         )
     assert _contents(manager, address) == ["delivery"]

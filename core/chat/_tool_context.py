@@ -14,7 +14,13 @@ from core.computers import normalize_execution
 from core.extensions import ExtensionRegistry
 from core.permissions import PermissionBoundary
 from core.runs import Run
-from core.sessions import ChatSession, SessionAddress, ToolResultFacts, ToolResultPayload
+from core.sessions import (
+    ChatSession,
+    DeliveryReceiptWrite,
+    SessionAddress,
+    ToolResultFacts,
+    ToolResultPayload,
+)
 from core.tools import (
     ChangeTracker,
     ToolContext,
@@ -45,7 +51,7 @@ ActivityWriter = Callable[
         str,
         list[ChatMessage],
         Mapping[str, ToolResultFacts],
-        Sequence[tuple[int, str, str, str, str]],
+        Sequence[DeliveryReceiptWrite],
         list[JsonObject],
     ],
     Awaitable[None],
@@ -155,16 +161,7 @@ class ToolDispatchContext:
         media: list[JsonObject] | None = None,
     ) -> None:
         """Commit internal activity through the Run's normal durable result boundary."""
-        indexes = {
-            message.tool_call_id: index
-            for index, message in enumerate(messages)
-            if message.role == "tool"
-        }
-        receipts = [
-            (indexes[call_id], receipt, content_hash, kind, "tool")
-            for call_id, receipt, content_hash, kind in self.delivery_receipts
-            if call_id in indexes
-        ]
+        receipts = self.receipts_for(messages)
         if self.activity_writer is not None:
             await self.activity_writer(assistant_message_id, messages, facts, receipts, media or [])
         else:
@@ -202,6 +199,25 @@ class ToolDispatchContext:
     def register_delivery_receipt(self, tool_call_id: str, receipt: tuple[str, str, str]) -> None:
         receipt_id, content_hash, effect_kind = receipt
         self._delivery_receipts.append((tool_call_id, receipt_id, content_hash, effect_kind))
+
+    def receipts_for(self, messages: Sequence[ChatMessage]) -> list[DeliveryReceiptWrite]:
+        """Bind only the receipts whose Tool Results are in this append.
+
+        A stopped call may have no Result, and programmatic children commit
+        separately from their parents. Reconciliation still sees all receipts.
+        """
+        if not self._delivery_receipts:
+            return []
+        indexes = {
+            message.tool_call_id: index
+            for index, message in enumerate(messages)
+            if message.role == "tool"
+        }
+        return [
+            DeliveryReceiptWrite(indexes[call_id], receipt_id, content_hash, kind, "tool")
+            for call_id, receipt_id, content_hash, kind in self._delivery_receipts
+            if call_id in indexes
+        ]
 
     def request_turn_end(self, _tool_call_id: str) -> None:
         object.__setattr__(self, "_turn_end_requested", True)

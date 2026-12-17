@@ -80,23 +80,7 @@ class ToolResultPersistence:
         persist_started = time.perf_counter()
         binding = context.request.temporary_binding
         result_facts = tool_dispatch_context.with_result_payloads(tool_result_facts(tool_messages))
-        result_indexes = {
-            message.tool_call_id: index
-            for index, message in enumerate(batch_messages)
-            if message.role == "tool"
-        }
-        # A receipt counts only with its call's persisted Result; a call a Run
-        # cancel stopped has none.
-        owned_receipts = [
-            (result_indexes[tool_call_id], receipt_id, content_hash, effect_kind, "tool")
-            for (
-                tool_call_id,
-                receipt_id,
-                content_hash,
-                effect_kind,
-            ) in tool_dispatch_context.delivery_receipts
-            if tool_call_id in result_indexes
-        ]
+        owned_receipts = tool_dispatch_context.receipts_for(batch_messages)
         if binding is not None and owned_receipts:
             # The binding addresses this Run's own Session.
             await context.session_snapshot.commit(
@@ -207,15 +191,27 @@ class ToolResultPersistence:
         repairs them as missing Results.
         """
 
+        finished = await _finish_visible_boundary(tool_round.settle_cancelled(), context.run, True)
+        await self._persist_cancelled_results(
+            context, tool_dispatch_context, assistant_message_id, *finished
+        )
+
+    async def _persist_cancelled_results(
+        self,
+        context: _RunExecutionContext,
+        tool_dispatch_context: ToolDispatchContext,
+        assistant_message_id: str,
+        tool_messages: list[ChatMessage],
+        media_outputs: list[JsonObject],
+    ) -> None:
+        """Store the completed part of a cancelled batch, including transferred media."""
+        if not tool_messages and not tool_dispatch_context.programmatic_results:
+            return
+
         async def persist() -> None:
-            tool_messages, media_outputs = await tool_round.settle_cancelled()
-            if not tool_messages and not tool_dispatch_context.programmatic_results:
-                return
-            tool_messages, _ = await self._requests.media.store_tool_media(
-                tool_messages, media_outputs
-            )
+            stored, _ = await self._requests.media.store_tool_media(tool_messages, media_outputs)
             await self._persist_tool_results(
-                context, tool_dispatch_context, assistant_message_id, tool_messages
+                context, tool_dispatch_context, assistant_message_id, stored
             )
 
         await _finish_visible_boundary(persist(), context.run, True)

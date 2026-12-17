@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import weakref
 from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
 from datetime import datetime
@@ -340,17 +341,29 @@ async def test_a_started_tool_call_writes_to_its_session_while_its_turn_is_persi
 ) -> None:
     started: list[str] = []
     address = session_address("coder", SESSION_ID)
+    tasks: list[weakref.ReferenceType[asyncio.Task[Any]]] = []
+
+    def track_task() -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        tasks.append(weakref.ref(task))
+
+    async def child(_context: ToolContext, _arguments: JsonObject) -> JsonObject:
+        track_task()
+        return tool_success({})
 
     async def write_note(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        track_task()
         # Wait until Chat holds the Session lock to persist this turn and waits
         # for this call, then write under the same lock (as channel_send does).
         await _until(lambda: any(message.tool_calls for message in history(runtime)))
         async with runtime.chat_sessions.write_lock(address):
             started.append(context.tool_call_id)
-        return tool_success({})
+        return await context.call_tool("child", {})
 
     tools = ToolRegistry()
     tools.register("write_note", "Write a note.", {"type": "object"}, write_note)
+    tools.register("child", "Child.", {"type": "object"}, child)
 
     async def tool_turn() -> AsyncIterator[JsonObject]:
         yield {"type": "tool_call_delta", "id": "call_note", "name_delta": "write_note"}
@@ -359,10 +372,13 @@ async def test_a_started_tool_call_writes_to_its_session_while_its_turn_is_persi
         yield {"type": "finish", "reason": "tool_calls"}
 
     async def final_turn() -> AsyncIterator[JsonObject]:
+        # Neither the outer batch nor the child scheduler retains its tasks.
+        parent_task, child_task = tasks
+        assert parent_task() is None and child_task() is None
         for delta in answer("Done"):
             yield delta
 
-    agent = StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["write_note"])
+    agent = StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=["write_note", "child"])
     adapter = _ScriptedStreamAdapter(tool_turn, final_turn)
     runtime = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter, tools=tools)
 
