@@ -744,6 +744,10 @@ describe('CalendarView', () => {
         Boolean(document.getElementById('calendar-job-prompt')),
       );
       typeInto('calendar-job-prompt', 'Pending event job');
+      chooseOption(
+        'calendar-job-working-project',
+        t('cron.execution.workspace'),
+      );
       const close = () => {
         document.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
@@ -773,7 +777,14 @@ describe('CalendarView', () => {
       expect(document.getElementById('calendar-job-prompt').value).toBe(
         'Pending event job',
       );
-      refresh.resolve({ jobs: [eventJob({ prompt: 'Pending event job' })] });
+      expect(
+        document.getElementById('calendar-job-working-project').textContent,
+      ).toContain(t('cron.execution.workspace'));
+      refresh.resolve({
+        jobs: [
+          eventJob({ prompt: 'Pending event job', working_project_id: null }),
+        ],
+      });
     });
 
     it('shows an entry in a card beside it that Escape or a press outside closes', async () => {

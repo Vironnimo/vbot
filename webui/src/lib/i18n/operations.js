@@ -420,17 +420,20 @@ export default Object.freeze({
   'cron.execution.newSession': 'New Session for each Run',
   'cron.execution.sessionHelp':
     'Each Run continues this conversation. It waits in the Queue while the Session is busy.',
-  'cron.execution.project': 'Project',
+  'cron.execution.project': 'Working location',
   'cron.execution.workspace': 'No Project — Workspace',
   'cron.execution.selectProject': 'Choose a Project or Workspace…',
   'cron.execution.projectHelp':
     'This choice stays fixed when the Agent’s Default Project changes.',
   'cron.execution.sessionProjectHelp':
-    'A fixed Session keeps its own Project or Workspace.',
-  'cron.execution.selectSessionFirst': 'Select a Session to see its Project.',
+    'The selected Session keeps its working location.',
+  'cron.execution.agentProjectHelp':
+    'A Project Agent works in its own Project.',
+  'cron.execution.selectSessionFirst':
+    'Select a Session to see where it works.',
   'cron.execution.unavailableProject': '{project} (unavailable)',
   'cron.execution.legacyProject':
-    'This existing Automation follows the Agent’s Default Project. Choose a Project or Workspace before changing its execution.',
+    'This Automation follows the Agent’s Default Project until you choose a Project or Workspace.',
   'cron.execution.chooseProject':
     'Choose a Project or explicitly choose Workspace.',
   'cron.execution.chooseSession': 'Choose the fixed Session to continue.',

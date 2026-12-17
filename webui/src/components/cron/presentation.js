@@ -23,6 +23,8 @@ import {
   CRON_WATCH_NONE,
   CRON_WATCH_URL,
   CRON_WEEKDAYS,
+  cronKeepsDefaultProject,
+  cronNeedsProjectChoice,
   cronScheduleFields,
   describeCronExpression,
 } from '$lib/cronView.js';
@@ -33,6 +35,17 @@ const DAY_MS = 86400000;
 
 export function displayValue(value) {
   return value || t('cron.notAvailable');
+}
+
+export function cronSessionError(values, baseline) {
+  if (values.session_mode === 'existing' && !values.session_id)
+    return t('cron.execution.chooseSession');
+  if (
+    cronNeedsProjectChoice(values) &&
+    !cronKeepsDefaultProject(values, baseline)
+  )
+    return t('cron.execution.chooseProject');
+  return '';
 }
 
 export function sessionModeOptions() {

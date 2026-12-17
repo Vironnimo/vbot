@@ -358,7 +358,7 @@ describe('CronView', () => {
     expect(document.getElementById('cron-working-project')).toBeNull();
   });
 
-  it('lets legacy jobs change notifications but requires a fixed Project before an execution edit', async () => {
+  it('keeps the legacy Default Project through notification and prompt edits until explicitly changed', async () => {
     const legacy = cronJob();
     delete legacy.working_project_id;
     updateCronJobMock.mockImplementation(async (changes) => {
@@ -390,11 +390,17 @@ describe('CronView', () => {
     flushSync();
     await waitForCondition(() => findButtonByText(t('common.save')));
     buttonByText(t('common.save')).click();
-    flushSync();
-    expect(updateCronJobMock).toHaveBeenCalledTimes(1);
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 2);
+    expect(legacy.prompt).toBe('Changed execution');
+    expect(legacy).not.toHaveProperty('working_project_id');
     expect(document.body.textContent).toContain(
-      t('cron.execution.chooseProject'),
+      t('cron.execution.legacyProject'),
     );
+    chooseOption('cron-working-project', t('cron.execution.workspace'));
+    await waitForCondition(() => findButtonByText(t('common.save')));
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 3);
+    expect(legacy.working_project_id).toBeNull();
   });
 
   it('opens five recent Runs, pages more, and reads only on an explicit action', async () => {
@@ -1270,16 +1276,13 @@ describe('CronView', () => {
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
     expect(updateCronJobMock).toHaveBeenCalledWith({
       id: 'job-created',
-      agent_id: 'agent-alpha',
       name: 'Morning digest',
       prompt: 'Prepare updated digest',
       schedule_type: 'cron',
       cron_expression: '0 6 * * *',
       repeat: null,
-      session_id: null,
       notification_policy: 'all',
       watch: null,
-      working_project_id: null,
     });
   });
 
@@ -1407,31 +1410,35 @@ describe('CronView', () => {
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
     expect(updateCronJobMock).toHaveBeenCalledWith({
       id: 'job-once',
-      agent_id: 'agent-alpha',
       name: 'Default scheduled run',
       prompt: 'Updated once prompt',
       schedule_type: 'once',
       run_at: storedRunAt,
       repeat: 1,
-      session_id: 'session-preserve',
       notification_policy: 'all',
       watch: null,
     });
   });
 
   it('names the event of an event job and saves only its timing', async () => {
-    listCronJobsMock.mockResolvedValue({
-      jobs: [
-        cronJob({
-          id: 'job-event',
-          schedule_type: 'event',
-          cron_expression: null,
-          event_id: 'evt-1',
-          event_title: 'Team review',
-          event_edge: 'start',
-          event_offset_minutes: -30,
-        }),
-      ],
+    let stored = cronJob({
+      id: 'job-event',
+      schedule_type: 'event',
+      cron_expression: null,
+      event_id: 'evt-1',
+      event_title: 'Team review',
+      event_edge: 'start',
+      event_offset_minutes: -30,
+    });
+    listCronJobsMock.mockImplementation(async () => ({ jobs: [stored] }));
+    updateCronJobMock.mockImplementation(async () => {
+      // The Calendar changed the location while we were editing the time.
+      stored = {
+        ...stored,
+        event_offset_minutes: -45,
+        working_project_id: 'elsewhere',
+      };
+      return stored;
     });
 
     mountView({
@@ -1459,17 +1466,20 @@ describe('CronView', () => {
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
     expect(updateCronJobMock).toHaveBeenCalledWith({
       id: 'job-event',
-      agent_id: 'agent-alpha',
       name: 'Default scheduled run',
       prompt: 'Default cron prompt',
       schedule_type: 'event',
       event_id: 'evt-1',
       event_time: 'start - 45m',
-      working_project_id: null,
-      session_id: null,
       notification_policy: 'all',
       watch: null,
     });
+    await waitForCondition(() =>
+      document
+        .getElementById('cron-working-project')
+        .textContent.includes('elsewhere'),
+    );
+    expect(document.querySelector('.save-status button')).toBeNull();
   });
 
   it('keeps uncertain delivery visible on a completed job and retries without rerunning it', async () => {

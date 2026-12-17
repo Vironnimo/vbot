@@ -387,7 +387,6 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
     const schedule = defaultScheduleFields();
     return {
       id: '',
-      agent_id: '',
       name: '',
       startup_mode: 'once',
       prompt: '',
@@ -401,7 +400,6 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
       ...eventTimeFields('start', 0),
       repeat: '',
       ...cronSessionFields(),
-      working_project_choice: '',
       model_override: '',
       thinking_effort_override: '',
       original_run_overrides: {},
@@ -434,7 +432,6 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
 
   return {
     id: normalized.id,
-    agent_id: normalized.agent_id,
     name: normalized.name,
     prompt: normalized.prompt,
     schedule_type: normalized.schedule_type,
@@ -451,11 +448,6 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
         : String(normalized.remaining_runs),
     ...cronSessionFields(normalized),
     startup_mode: normalized.startup_mode ?? 'once',
-    working_project_choice: Object.hasOwn(normalized, 'working_project_id')
-      ? normalized.working_project_id === null
-        ? 'workspace'
-        : `project:${normalized.working_project_id}`
-      : '',
     model_override: normalized.run_overrides?.model ?? '',
     thinking_effort_override: normalized.run_overrides?.thinking_effort ?? '',
     original_run_overrides: normalized.run_overrides ?? {},
@@ -624,12 +616,7 @@ export function cronFormFingerprint(formValues) {
     session_id: requiredText(values.session_id),
     session_mode:
       values.session_mode ?? (values.session_id ? 'existing' : 'new'),
-    working_project_choice:
-      values.session_mode !== 'existing' &&
-      !values.session_id &&
-      parseAgentAddress(values.agent_id).projectId === null
-        ? (values.working_project_choice ?? '')
-        : '',
+    working_project_choice: workingProjectChoice(values),
     run_overrides: cronRunOverrides(values),
     permission_rules: values.permission_rules ?? null,
     notification_policy: values.notification_policy ?? 'all',
@@ -647,15 +634,6 @@ function repeatFingerprint(value) {
   return count > 0 ? String(count) : text;
 }
 
-export function cronNeedsProjectChoice(values) {
-  return (
-    (values.session_mode ?? (values.session_id ? 'existing' : 'new')) !==
-      'existing' &&
-    parseAgentAddress(values.agent_id).projectId === null &&
-    !values.working_project_choice
-  );
-}
-
 function cronRunOverrides(values) {
   const overrides = {};
   if (optionalText(values.model_override))
@@ -669,39 +647,107 @@ function cronRunOverrides(values) {
 // own conversation has no pinned id, just like a fresh Session for each Run.
 export function cronSessionFields(job) {
   const rule = job?.session_rule ?? (job?.session_id ? 'pinned' : 'new');
+  const agentId = cronJobTarget(job);
   return {
+    agent_id: agentId,
     session_id: job?.session_id ?? '',
     session_mode: rule === 'pinned' ? 'existing' : rule,
-    original_session_rule: rule,
+    working_project_choice:
+      rule !== 'pinned' &&
+      !parseAgentAddress(agentId).projectId &&
+      Object.hasOwn(job ?? {}, 'working_project_id')
+        ? job.working_project_id === null
+          ? 'workspace'
+          : `project:${job.working_project_id}`
+        : '',
   };
 }
 
-export function cronSessionPayload(values, updating = false) {
-  const rule =
-    values.session_mode === 'existing' || values.session_id
-      ? 'pinned'
-      : (values.session_mode ?? 'new');
-  const payload = {};
-  const sessionId = optionalText(values.session_id);
-  if (updating || sessionId !== null) payload.session_id = sessionId;
-  if (rule === 'same' || (updating && values.original_session_rule === 'same'))
-    payload.session_rule = rule;
-  return payload;
+// Another editor can change the binding during our save. Adopt the server's
+// binding as a unit unless the user has already started choosing another one.
+export function applySavedCronSession(values, submitted, job) {
+  const binding = cronSessionFields(job);
+  if (Object.keys(binding).every((key) => values[key] === submitted[key]))
+    Object.assign(values, binding);
+  return binding;
 }
 
-function cronExecutionPayload(values, updating = false) {
-  const payload = cronSessionPayload(values, updating);
-  if (values.schedule_type === 'startup')
-    payload.startup_mode = values.startup_mode ?? 'once';
-  const existing =
-    (values.session_mode ?? (values.session_id ? 'existing' : 'new')) ===
-    'existing';
-  if (!existing && parseAgentAddress(values.agent_id).projectId === null) {
-    const choice = values.working_project_choice ?? '';
+// The two modes that create Sessions share a location. A pinned Session
+// and a Project Agent each determine their own location.
+export function updateCronFormField(values, field, value) {
+  if (values[field] === value) return;
+  if (field === 'agent_id') {
+    values.session_id = '';
+    values.session_mode = 'new';
+    values.working_project_choice = '';
+  } else if (field === 'session_mode') {
+    values.session_id = '';
+    if (value === 'existing' || values.session_mode === 'existing')
+      values.working_project_choice = '';
+  }
+  values[field] = value;
+}
+
+function choosesWorkingProject(values) {
+  return (
+    values.session_mode !== 'existing' &&
+    !values.session_id &&
+    !parseAgentAddress(values.agent_id).projectId
+  );
+}
+
+function workingProjectChoice(values) {
+  return choosesWorkingProject(values)
+    ? (values.working_project_choice ?? '')
+    : '';
+}
+
+export function cronNeedsProjectChoice(values) {
+  return choosesWorkingProject(values) && !values.working_project_choice;
+}
+
+// An old job may follow the Agent's default. Leave that binding untouched
+// until the user actually chooses a location or changes the Session target.
+export function cronKeepsDefaultProject(values, baseline) {
+  return Boolean(
+    baseline &&
+    cronNeedsProjectChoice(values) &&
+    !baseline.working_project_choice &&
+    baseline.agent_id === values.agent_id &&
+    baseline.session_mode === values.session_mode,
+  );
+}
+
+// Patch the binding as one unit when retargeting. An unrelated edit must
+// neither send a blank Session id nor overwrite a location changed elsewhere.
+export function cronSessionPayload(values, baseline = null) {
+  const payload = {};
+  const changedAgent = !baseline || baseline.agent_id !== values.agent_id;
+  if (changedAgent) payload.agent_id = requiredText(values.agent_id);
+  if (
+    changedAgent ||
+    baseline.session_mode !== values.session_mode ||
+    baseline.session_id !== values.session_id
+  ) {
+    const sessionId = optionalText(values.session_id);
+    if (baseline || sessionId !== null) payload.session_id = sessionId;
+    if (values.session_mode === 'same' || baseline?.session_mode === 'same')
+      payload.session_rule = sessionId ? 'pinned' : values.session_mode;
+  }
+  const choice = workingProjectChoice(values);
+  if (changedAgent || choice !== workingProjectChoice(baseline)) {
     if (choice === 'workspace') payload.working_project_id = null;
     else if (choice.startsWith('project:'))
       payload.working_project_id = choice.slice(8);
   }
+  return payload;
+}
+
+function cronExecutionPayload(values, baseline = null) {
+  const updating = Boolean(baseline);
+  const payload = cronSessionPayload(values, baseline);
+  if (values.schedule_type === 'startup')
+    payload.startup_mode = values.startup_mode ?? 'once';
   // The job's own Permission Rules; null uses the Agent's.
   const rules = values.permission_rules ?? null;
   if (updating) {
@@ -734,7 +780,6 @@ export function buildCreateCronPayload(formValues) {
   const scheduleType = normalizeScheduleType(formValues?.schedule_type);
 
   const payload = {
-    agent_id: requiredText(formValues?.agent_id),
     ...(scheduleType === 'task'
       ? {}
       : { prompt: requiredText(formValues?.prompt) }),
@@ -776,12 +821,11 @@ export function buildCreateCronPayload(formValues) {
   return payload;
 }
 
-export function buildUpdateCronPayload(formValues, originalDelivery) {
+export function buildUpdateCronPayload(formValues, baseline = {}) {
   const scheduleType = normalizeScheduleType(formValues?.schedule_type);
 
   const payload = {
     id: requiredText(formValues?.id),
-    agent_id: requiredText(formValues?.agent_id),
     name: requiredText(formValues?.name),
     ...(scheduleType === 'task'
       ? {}
@@ -789,13 +833,13 @@ export function buildUpdateCronPayload(formValues, originalDelivery) {
     schedule_type: scheduleType,
     notification_policy: formValues.notification_policy ?? 'all',
     watch: cronWatchPayload(formValues),
-    ...cronExecutionPayload(formValues, true),
+    ...cronExecutionPayload(formValues, baseline),
   };
 
   // Sending delivery explicitly is a new binding choice, including for a
   // legacy job whose old platform is unknown. Unrelated edits leave it alone.
   const delivery = cronDeliveryPayload(formValues);
-  if (JSON.stringify(delivery) !== JSON.stringify(originalDelivery)) {
+  if (JSON.stringify(delivery) !== JSON.stringify(baseline.delivery)) {
     payload.delivery = delivery;
   }
 
