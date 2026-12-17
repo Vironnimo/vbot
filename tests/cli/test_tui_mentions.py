@@ -78,6 +78,7 @@ def test_examples_never_open_the_picker_or_turn_into_snapshots(literal: str) -> 
         "See `open\n\n@ok\n\nend`",
         '@"open @hidden\n@ok\nfinish"',
         '`@"unfinished` @ok',
+        'Use `@"` with "quotes" and @ok',
     ],
 )
 def test_examples_leave_independent_mentions_available(text: str) -> None:

@@ -30,8 +30,11 @@ _QUOTES = {
     "‹": "›",
 }
 # A quoted file name is a single token, even if it contains quote marks or
-# backticks. A quoted at-sign on its own is ordinary quoted text.
-_DELIMITER = re.compile(r"""\\.|"@"(?!\w)|@"(?:[^"\\\n]|\\.)*"|@"|`+|["'„“”‚‘’«»‹›]""")
+# backticks. A quoted at-sign on its own is ordinary quoted text. An
+# unfinished @" in code must not swallow a quote that opens the next word.
+_DELIMITER = re.compile(
+    r"""\\.|"@"(?!\w)|@"(?:[^"\\\n]|\\.)*(?!(?<=[\s@])"[^\W_])"|@"|`+|["'„“”‚‘’«»‹›]"""
+)
 
 
 def _word(char: str) -> bool:
