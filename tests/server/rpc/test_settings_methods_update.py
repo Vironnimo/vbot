@@ -381,7 +381,9 @@ async def test_settings_set_service_key_saves_replaces_and_removes_one_shared_ke
     assert "TAVILY_API_KEY" not in state.runtime.storage.load_environment()
     assert removed == await rpc_result(state, "settings.get")
     assert len(reloads) == 3
-    # Each change reaches the Secret Store's part of the data store status.
+    # Each change invalidates both projections. Removing an absent key changes neither.
+    await set_key("")
+    assert resource_changes(state, "settings") == [{"kind": "settings"}] * 3
     assert resource_changes(state, "data_store") == [{"kind": "data_store"}] * 3
     messages = [record.getMessage() for record in caplog.records if record.name == _SETTINGS_LOGGER]
     assert len(messages) == 3
@@ -440,6 +442,8 @@ async def test_settings_set_service_key_restores_the_previous_key_when_reload_fa
     assert error["code"] == "domain_error"
     assert state.runtime.storage.load_environment()["EXA_API_KEY"] == "previous-key"
     assert len(reloads) == 2
+    assert resource_changes(state, "settings") == []
+    assert resource_changes(state, "data_store") == []
 
 
 @pytest.mark.asyncio

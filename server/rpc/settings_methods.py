@@ -880,6 +880,8 @@ async def _set_service_key(state: Any, params: JsonObject) -> JsonObject:
             variable,
             runtime.environment_credential_source(variable),
         )
+        # settings.get projects key availability and source in both web panels.
+        publish_resource_changed(state, RESOURCE_KIND_SETTINGS)
         # The Secret Store's status is part of the data store status.
         publish_resource_changed(state, RESOURCE_KIND_DATA_STORE)
     try:
