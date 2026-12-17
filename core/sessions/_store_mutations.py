@@ -312,23 +312,6 @@ def record_subagent_reply_target(
     mutate_metadata(connection, address, update)
 
 
-def ensure_metadata(
-    connection: sqlite3.Connection,
-    address: SessionAddress,
-    mutation: Callable[[JsonObject], None],
-    *,
-    create_missing: bool,
-    working_project_id: str | None = None,
-) -> tuple[JsonObject, JsonObject]:
-    """Optionally create the live Session, then apply one metadata mutation.
-
-    A Session this creates works in *working_project_id* (see :func:`ensure_live`).
-    """
-    if create_missing:
-        ensure_live(connection, address, working_project_id)
-    return mutate_metadata(connection, address, mutation)
-
-
 def record_run_kind_by_key(connection: sqlite3.Connection, session_key: int, run_kind: str) -> None:
     """Add *run_kind* to one Session's Run kinds; a known kind is a no-op."""
     if run_kind not in _RUN_KIND_VALUES:

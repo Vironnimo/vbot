@@ -690,24 +690,33 @@ class SessionStore:
         state = self._read(
             lambda connection: _store_values._find_live_metadata_row(connection, address)
         )
-        working_project_id = None
         if state is not None:
             previous, updated, storage = _store_mutations.metadata_change(state, mutation)
             if storage is None:
                 return previous, updated
+
+            def update_existing(
+                connection: sqlite3.Connection,
+            ) -> tuple[JsonObject, JsonObject] | None:
+                # An archive can win between the read and the write. Leave the
+                # transaction before resolving the Agent's Default Project.
+                if create_missing and not _store_queries.exists(connection, address):
+                    return None
+                return _store_mutations.mutate_metadata(connection, address, mutation)
+
+            result = self._execute_write(update_existing)
+            if result is not None:
+                return result
         elif not create_missing:
             raise SessionNotFoundError(f"session does not exist: {address.session_id}")
-        elif new_working_project is not None:
-            working_project_id = new_working_project()
-        return self._execute_write(
-            lambda connection: _store_mutations.ensure_metadata(
-                connection,
-                address,
-                mutation,
-                create_missing=create_missing,
-                working_project_id=working_project_id,
-            )
-        )
+
+        working_project_id = None if new_working_project is None else new_working_project()
+
+        def ensure(connection: sqlite3.Connection) -> tuple[JsonObject, JsonObject]:
+            _store_mutations.ensure_live(connection, address, working_project_id)
+            return _store_mutations.mutate_metadata(connection, address, mutation)
+
+        return self._execute_write(ensure)
 
     # -- Prompt state ------------------------------------------------------------
 

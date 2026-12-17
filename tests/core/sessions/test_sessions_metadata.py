@@ -294,6 +294,23 @@ def test_ensure_metadata_writes_only_a_real_change(manager, monkeypatch) -> None
     assert manager.get_metadata(address)["platform"] == "discord"
     assert manager.get_metadata(address)["title"] == "Concurrent title"
 
+    # Concurrent archival makes this a fresh Session with today's Default Project.
+    manager.set_agent_default_project(lambda _agent_id: "new-project")
+    database = manager.database
+    write = database.write
+
+    def archive_before_write(fn, **kwargs):
+        monkeypatch.setattr(database, "write", write)
+        manager._store.archive(address)
+        return write(fn, **kwargs)
+
+    monkeypatch.setattr(database, "write", archive_before_write)
+    manager.ensure_metadata(address, route, create_missing=True)
+    assert manager.get_metadata(address) == {
+        "platform": "telegram",
+        "working_project_id": "new-project",
+    }
+
 
 @pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
 def test_callback_failure_does_not_turn_a_committed_title_into_an_error(
