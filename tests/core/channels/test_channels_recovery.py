@@ -6,6 +6,7 @@ import asyncio
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import override
@@ -135,11 +136,18 @@ async def test_platform_factory_failure_is_supervised_without_blocking_other_cha
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["returned", "cancelled", "exit"])
+@pytest.mark.parametrize(
+    "outcome", ["returned", "cancelled", "exit", "account", "deferred-account"]
+)
 async def test_an_adapter_that_ends_while_enabled_is_restarted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
-    ChannelStorage(tmp_path).save(make_config())
+    account_change = outcome in {"account", "deferred-account"}
+    config = make_config()
+    if account_change:
+        config = replace(config, platform="slack", app_token_env_var="SLACK_APP")
+        monkeypatch.setenv(config.token_env_var, "first")
+    ChannelStorage(tmp_path).save(config)
     service = make_service(tmp_path)
     original, replacement = BlockingAdapter(), BlockingAdapter()
     ended = asyncio.Event()
@@ -155,6 +163,7 @@ async def test_an_adapter_that_ends_while_enabled_is_restarted(
 
     adapters = iter((original, replacement))
     monkeypatch.setattr(original, "start", connection)
+    monkeypatch.setattr(service, "_preflight_adapter_start", lambda _config: None)
     monkeypatch.setattr(service, "_create_adapter", lambda _config: next(adapters))
     delays = _record_restart_delays(service, monkeypatch)
     service.start()
@@ -162,11 +171,20 @@ async def test_an_adapter_that_ends_while_enabled_is_restarted(
         engine = service._connections.active_engine("tg-assistant")
         async with asyncio.timeout(2):
             await original.started.wait()
+            if account_change:
+                service._state.point_conversation(config.id, "chat", "direct", "ses_first")
+                if outcome == "deferred-account":
+                    assert await service.restart_channel(config.id)
+                monkeypatch.setenv(config.token_env_var, "second")
             ended.set()
             await replacement.started.wait()
         assert original.stopped.is_set()
-        assert delays == [1.0]
-        assert service._connections.active_engine("tg-assistant") is engine
+        assert delays == ([] if outcome == "deferred-account" else [1.0])
+        if account_change:
+            assert service._connections.active_engine(config.id) is not engine
+            assert service._state.active_session_id(config.id, "chat") != "ses_first"
+        else:
+            assert service._connections.active_engine(config.id) is engine
         assert service.is_running("tg-assistant")
         assert service.failure_reason("tg-assistant") is None
     finally:

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.automation import TriggerService
+from core.channels import ChannelError
 from core.channels._conversation_routing import ChannelSessionRouting
 from core.channels.adapter import RouteFacts
 from core.database import DatabaseUnavailableError
@@ -84,7 +85,9 @@ async def test_the_dm_scope_derives_the_routed_session(
     finally:
         await engine.stop()
 
-    assert route == RouteFacts(agent_id="assistant", session_id=expected)
+    assert route == RouteFacts(
+        "assistant", expected, _sessions.get(replace(_ADDRESS, session_id=expected)).generation_id
+    )
 
 
 @pytest.mark.asyncio
@@ -249,9 +252,9 @@ async def test_async_routing_runs_each_database_on_its_own_pool(
         assert release.wait(timeout=2)
         return route_facts(conversation)
 
-    def recorded_update(*args: Any, **kwargs: Any) -> None:
+    def recorded_update(*args: Any, **kwargs: Any) -> str:
         threads["session"] = threading.current_thread().name
-        update_session_metadata(*args, **kwargs)
+        return update_session_metadata(*args, **kwargs)
 
     monkeypatch.setattr(routing, "_route_facts", blocking_route_facts)
     monkeypatch.setattr(routing, "_update_session_metadata", recorded_update)
@@ -268,13 +271,25 @@ async def test_async_routing_runs_each_database_on_its_own_pool(
     await asyncio.sleep(0)
 
     assert route_task.done() is False
+    stopping = None
+    if direction == "outbound":
+        # A successor must not install its choices while this lookup can
+        # still write the previous Agent's first generation.
+        stopping = asyncio.create_task(engine.stop())
+        await asyncio.sleep(0)
+        assert not stopping.done()
+        with pytest.raises(ChannelError):
+            await engine.ensure_channel_session(make_conversation())
     release.set()
     route = await route_task
     assert route.session_id == SESSION_ID
     # Pointer work on the Channel state's pool, Session work on the Session pool.
     assert threads["pointer"].startswith("vbot-db-channels")
     assert threads["session"].startswith("vbot-db-sessions")
-    await engine.stop()
+    if stopping is not None:
+        await stopping
+    else:
+        await engine.stop()
 
 
 @pytest.mark.asyncio
@@ -320,7 +335,7 @@ async def test_routing_writes_channel_metadata_without_notes_or_routine_logs(
         await drain(engine, 12345)
     await engine.stop()
 
-    assert route == RouteFacts(agent_id="assistant", session_id=SESSION_ID)
+    assert route == RouteFacts("assistant", SESSION_ID, chat_sessions.get(_ADDRESS).generation_id)
     assert [
         message for message in chat_sessions.get(_ADDRESS).load() if message.role == "note"
     ] == []
@@ -403,7 +418,11 @@ async def test_ensure_channel_session_follows_pointer_after_new(tmp_path: Path) 
     assert new_session_id is not None
     # Proactive channel_send resolves to the active (pointer) session, not the anchor.
     route = await engine.ensure_channel_session(make_conversation())
-    assert route == RouteFacts(agent_id="assistant", session_id=new_session_id)
+    assert route == RouteFacts(
+        "assistant",
+        new_session_id,
+        chat_sessions.get(replace(_ADDRESS, session_id=new_session_id)).generation_id,
+    )
     await engine.stop()
 
 

@@ -19,8 +19,9 @@ from core.channels import (
     ChannelStorage,
 )
 from core.channels._conversation_routing import ChannelSessionRouting
+from core.channels._conversation_work import _QueuedObservedMessage
 from core.channels._email_state import MailboxWatermark, MailThread
-from core.channels.adapter import RouteFacts, RunButtonBinding
+from core.channels.adapter import PendingReply, ReplyPlanFacts, RouteFacts, RunButtonBinding
 from core.channels.state import ChannelStateStore
 from core.sessions import ChatSessionManager, SessionAddress
 from core.utils.timestamps import utc_now_timestamp
@@ -287,6 +288,9 @@ async def test_a_disabled_channel_changes_its_binding_without_an_adapter(
         "unproven",
         "session-deleted",
         "session-replaced",
+        "replaced-before-switch",
+        "pending-new-replaced",
+        "anchor-replaced",
         "after-return",
         "rename",
         "migration",
@@ -313,13 +317,34 @@ async def test_returning_agent_resumes_only_its_original_conversation(
         router = ChannelSessionRouting(config, sessions, service._state)
         old_anchor = await router.ensure_channel_session(chat)
         unpointed = await router.ensure_channel_session(untouched)
-        sessions.create(target.agent_id, session_id=target.session_id)
-        service._state.point_conversation(
-            _CHANNEL, old_anchor.session_id, "group", target.session_id
-        )
+        if change in {"replaced-before-switch", "pending-new-replaced", "anchor-replaced"}:
+            if change != "anchor-replaced":
+                await router._move_to_new_session_async(chat)
+                if change == "pending-new-replaced":
+                    await service.update_channel(_CHANNEL, agent_id="other")
+                    await service.update_channel(_CHANNEL, agent_id=config.agent_id)
+            target = replace(
+                target, session_id=(await router.ensure_channel_session(chat)).session_id
+            )
+            sessions.delete(target)
+            sessions.create(
+                target.agent_id,
+                session_id=target.session_id,
+                metadata={"source_channel_id": "different"},
+            )
+        else:
+            selected = sessions.create(target.agent_id, session_id=target.session_id)
+            service._state.point_conversation(
+                _CHANNEL,
+                old_anchor.session_id,
+                "group",
+                target.session_id,
+                generation_id=selected.generation_id,
+            )
         await service.update_channel(_CHANNEL, agent_id="other")
         # A Session under the same id for the other Agent must never be selected.
-        sessions.create("other", session_id=target.session_id)
+        if change != "anchor-replaced":
+            sessions.create("other", session_id=target.session_id)
         other = ChannelSessionRouting(await service.get_channel(_CHANNEL), sessions, service._state)
         assert (await other.ensure_channel_session(chat)).session_id == old_anchor.session_id
         if change == "restart":
@@ -363,6 +388,8 @@ async def test_returning_agent_resumes_only_its_original_conversation(
             assert actual.generation_id == sessions.get(target).generation_id
         else:
             assert actual.session_id not in {old_anchor.session_id, target.session_id}
+        if change in {"replaced-before-switch", "pending-new-replaced", "anchor-replaced"}:
+            assert sessions.get_metadata(target)["source_channel_id"] == "different"
         if change == "migration":
             assert (
                 await returned.ensure_channel_session(untouched)
@@ -419,14 +446,16 @@ async def test_long_implicit_anchors_stay_with_their_agent(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["account", "agent-and-platform", "missing-agent"])
+@pytest.mark.parametrize(
+    "change", ["account", "agent-and-platform", "missing-agent", "offline-agent", "recreate"]
+)
 async def test_switch_does_not_restore_another_owners_choice(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     change: str,
 ) -> None:
     config = make_config(enabled=False)
-    if change == "account":
+    if change in {"account", "recreate"}:
         config = replace(config, platform="slack", app_token_env_var="SLACK_APP", dm_scope="main")
         monkeypatch.setenv(config.token_env_var, "first")
     storage = ChannelStorage(tmp_path)
@@ -435,6 +464,31 @@ async def test_switch_does_not_restore_another_owners_choice(
     agents = {"assistant", "other"}
     service = make_service(tmp_path, known_agent_ids=agents, chat_sessions=sessions)
     try:
+        if change == "offline-agent":
+            service._state.point_conversation(config.id, _MAIN, "direct", "ses_original")
+            service.close()
+            storage.save(replace(config, agent_id="other"))
+            service = make_service(tmp_path, known_agent_ids=agents, chat_sessions=sessions)
+            assert service._state.active_session_id(config.id, _MAIN) is None
+            await service.update_channel(config.id, agent_id=config.agent_id)
+            assert service._state.active_session_id(config.id, _MAIN) == "ses_original"
+            return
+        if change == "recreate":
+            chat = replace(make_conversation(), platform="slack")
+            old = await ChannelSessionRouting(
+                config, sessions, service._state
+            ).ensure_channel_session(chat)
+            await service.delete_channel(config.id)
+            monkeypatch.setenv(config.token_env_var, "second")
+            await service.create_channel(config)
+            await service.update_channel(config.id, agent_id="other")
+            await service.update_channel(config.id, agent_id=config.agent_id)
+            current = await ChannelSessionRouting(
+                config, sessions, service._state
+            ).ensure_channel_session(chat)
+            assert old.session_id == _MAIN
+            assert current.session_id != old.session_id
+            return
         service._state.point_conversation(config.id, _MAIN, "direct", "ses_main")
         await service.update_channel(config.id, agent_id="other")
         await service.update_channel(config.id, agent_id="assistant")
@@ -471,6 +525,92 @@ async def test_switch_does_not_restore_another_owners_choice(
         else:
             await service.update_channel(config.id, enabled=True)
         assert service._state.active_session_id(config.id, _MAIN) != "ses_main"
+    finally:
+        await service.aclose()
+        service.close()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_pins_existing_selections_before_the_first_message(
+    tmp_path: Path,
+) -> None:
+    config = make_config(enabled=False)
+    ChannelStorage(tmp_path).save(config)
+    sessions = ChatSessionManager(tmp_path)
+    # Before generation tracking, anchors had only Session metadata and
+    # explicit navigation stored just a Session id, including a pending /new.
+    anchor = "ch-tg-assistant-12345"
+    initial = sessions.create(
+        config.agent_id,
+        session_id=anchor,
+        metadata={
+            "source_channel_id": _CHANNEL,
+            "platform": "telegram",
+            "platform_conv_id": "12345",
+        },
+    )
+    selected = sessions.create(config.agent_id, session_id="ses_chosen")
+    state = ChannelStateStore.open(tmp_path)
+    try:
+        state.adopt({_CHANNEL: config.platform})
+        state.point_conversation(_CHANNEL, _MAIN, "direct", selected.id)
+        state.point_conversation(_CHANNEL, "another", "direct", "ses_pending")
+    finally:
+        state.close()
+    service = make_service(tmp_path, chat_sessions=sessions)
+    try:
+        assert service._state.conversation_selection(_CHANNEL, anchor) == (
+            None,
+            initial.generation_id,
+        )
+        assert service._state.conversation_selection(_CHANNEL, _MAIN) == (
+            selected.id,
+            selected.generation_id,
+        )
+        assert service._state.conversation_selection(_CHANNEL, "another") == ("ses_pending", None)
+    finally:
+        await service.aclose()
+        service.close()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_work_stays_with_its_channel_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = replace(make_config(enabled=False), platform="slack", app_token_env_var="SLACK_APP")
+    monkeypatch.setenv(config.token_env_var, "first")
+    ChannelStorage(tmp_path).save(config)
+    sessions = ChatSessionManager(tmp_path)
+    service = make_service(tmp_path, chat_sessions=sessions)
+    try:
+        chat = replace(make_conversation(kind="group"), platform="slack")
+        router = ChannelSessionRouting(config, sessions, service._state)
+        route = await router.ensure_channel_session(chat)
+        pending = PendingReply(
+            id="unfinished",
+            reply_plan=ReplyPlanFacts(config.id, chat.chat_id),
+            owner="old-engine",
+            created_at=utc_now_timestamp(),
+            route=route,
+            run_id="run_1",
+        )
+        service._state.owe_reply(config.id, pending)
+        assert await service._observations.record(
+            "old-engine", config, router, [_QueuedObservedMessage(chat, "first account")]
+        )
+        service.close()
+        monkeypatch.setenv(config.token_env_var, "second")
+        service = make_service(tmp_path, chat_sessions=sessions)
+        await service._observations.recover()
+        previous = sessions.get(SessionAddress(None, route.agent_id, route.session_id))
+        assert [message.content for message in previous.load()] == ["first account"]
+        assert service._state.take_pending_replies(config.id, "new-engine") == ([], 0)
+        assert not service._state.claim_reply(config.id, pending.id)
+        monkeypatch.setenv(config.token_env_var, "first")
+        assert not await service.restart_channel(config.id)
+        assert service._state.take_pending_replies(config.id, "returned") == ([pending], 0)
     finally:
         await service.aclose()
         service.close()

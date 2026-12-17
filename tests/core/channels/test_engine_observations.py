@@ -116,7 +116,7 @@ async def test_stopping_preserves_observed_batches_without_waiting_for_the_sessi
     monkeypatch.setattr(
         "core.channels._observations.utc_now_timestamp", lambda: "2026-10-15T12:00:00.000000Z"
     )
-    sessions.get_or_create(_ADDRESS)
+    await engine.ensure_channel_session(make_conversation(kind="group"))
     async with _held_session(sessions):
         if queued:
             await engine.handle_inbound_text(
@@ -158,7 +158,7 @@ async def test_recovery_deduplicates_a_committed_batch_after_acknowledgement_fai
 ) -> None:
     engine, sessions, _, _ = make_engine(tmp_path, observe_unaddressed=True)
     inbox = ChannelObservationInbox(channel_state(tmp_path), sessions)
-    sessions.get_or_create(_ADDRESS)
+    await engine.ensure_channel_session(make_conversation(kind="group"))
     async with _held_session(sessions):
         receipt = stored_telegram_update(tmp_path)
         for _ in range(2):
@@ -212,7 +212,7 @@ async def test_observed_context_follows_a_preceding_new_command(tmp_path: Path) 
 @pytest.mark.asyncio
 async def test_service_start_recovers_context_of_a_removed_channel(tmp_path: Path) -> None:
     engine, sessions, _, _ = make_engine(tmp_path, observe_unaddressed=True)
-    sessions.get_or_create(_ADDRESS)
+    await engine.ensure_channel_session(make_conversation(kind="group"))
     async with _held_session(sessions):
         await engine.handle_inbound_text(make_conversation(kind="group"), "survives removal")
         await engine.stop()
@@ -233,7 +233,7 @@ async def test_failed_observation_recovery_leaves_old_context_and_allows_new_ing
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
     engine, sessions, _, _ = make_engine(tmp_path, observe_unaddressed=True)
-    sessions.get_or_create(_ADDRESS)
+    await engine.ensure_channel_session(make_conversation(kind="group"))
     async with _held_session(sessions):
         await engine.handle_inbound_text(make_conversation(kind="group"), "context to retry")
         await engine.stop()
@@ -268,7 +268,7 @@ async def test_deleted_session_generation_is_never_recreated_for_old_context(
     tmp_path: Path,
 ) -> None:
     engine, sessions, _, _ = make_engine(tmp_path, observe_unaddressed=True)
-    sessions.get_or_create(_ADDRESS)
+    await engine.ensure_channel_session(make_conversation(kind="group"))
     async with _held_session(sessions):
         await engine.handle_inbound_text(make_conversation(kind="group"), "obsolete generation")
         await engine.stop()

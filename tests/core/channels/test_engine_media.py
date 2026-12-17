@@ -109,6 +109,9 @@ async def test_media_companion_text_precedes_built_media_blocks(tmp_path: Path) 
         sender=None,
         reply_surface=CHANNEL_REPLY_SURFACE,
         run_kind=RunKind.CHANNEL,
+        expected_session_generation_id=_sessions.get(
+            SessionAddress(None, "assistant", SESSION_ID)
+        ).generation_id,
     )
     await engine.stop()
 

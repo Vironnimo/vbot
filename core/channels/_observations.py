@@ -17,7 +17,7 @@ from core.sessions.errors import SessionNotFoundError
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
 
-from ._conversation_routing import ChannelSessionRouting, _session_address
+from ._conversation_routing import ChannelSessionRouting
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -68,9 +68,7 @@ class ChannelObservationInbox:
             # A fallback generation makes the inbox independent of later Channel deletion
             # or reassignment. FIFO processing may still follow an earlier /new.
             route, _ = await routing._prepare_inbound_route_async(observed.conversation)
-            session = await self._sessions.get_async(
-                _session_address(route.agent_id, route.session_id)
-            )
+            assert route.generation_id is not None
             rows.append(
                 (
                     observed.delivery_id,
@@ -86,7 +84,7 @@ class ChannelObservationInbox:
                         }
                     ),
                     json.dumps([observed.note, *observed.following_notes]),
-                    session.generation_id,
+                    route.generation_id,
                     route.session_id,
                 )
             )
@@ -139,11 +137,8 @@ class ChannelObservationInbox:
             and original.session_id == observation.session_id
         ):
             route, _ = await routing._prepare_inbound_route_async(observation.conversation)
-            session = await self._sessions.get_async(
-                _session_address(route.agent_id, route.session_id)
-            )
-            assert session.generation_id is not None
-            generation_id = session.generation_id
+            assert route.generation_id is not None
+            generation_id = route.generation_id
         # A moved/renamed Session keeps the accepted context; never recreate its old address.
         await self._state.database.write_async(
             lambda connection: connection.execute(

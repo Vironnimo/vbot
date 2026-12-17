@@ -40,7 +40,7 @@ from core.channels.adapter import (
     RunButtonClaim,
     parse_bound_run_callback_data,
 )
-from core.channels.config import telegram_chats_for, with_migrated_telegram_chat
+from core.channels.config import ChannelError, telegram_chats_for, with_migrated_telegram_chat
 from core.channels.platforms import call_transport
 from core.chat.commands import (
     CommandDispatcher,
@@ -176,6 +176,7 @@ class ChannelConversationEngine:
         self._owner = uuid4().hex
         self._started = False
         self._stopped = False
+        self._outbound_routes: set[asyncio.Task[RouteFacts]] = set()
         # Relays and deliveries that outlive the call that started them.
         # Durable records of admitted work and the Runs that answer it; stop
         # lets them finish instead of cancelling either write.
@@ -240,7 +241,14 @@ class ChannelConversationEngine:
 
     async def ensure_channel_session(self, conversation: ConversationFacts) -> RouteFacts:
         """Ensure an outbound Channel target has its routed Session."""
-        return await self._routing.ensure_channel_session(conversation)
+        if self._stopped:
+            raise ChannelError("Channel stopped while preparing an outbound Session")
+        route = asyncio.create_task(self._routing.ensure_channel_session(conversation))
+        self._outbound_routes.add(route)
+        try:
+            return await route
+        finally:
+            self._outbound_routes.discard(route)
 
     async def existing_channel_route(self, conversation: ConversationFacts) -> RouteFacts | None:
         """Find the current Session for a Note without creating or retargeting it."""
@@ -1509,6 +1517,8 @@ class ChannelConversationEngine:
         over) stays recorded for the Channel's next engine.
         """
         self._stopped = True
+        if self._outbound_routes:
+            await asyncio.gather(*self._outbound_routes, return_exceptions=True)
         workers = list(self._chat_workers.values())
         self._chat_workers.clear()
         for queue in self._chat_queues.values():
