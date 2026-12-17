@@ -874,6 +874,82 @@ class TestPersistence:
             second,
         )
 
+    @pytest.mark.asyncio
+    async def test_unaddressable_series_cannot_redirect_edits_to_a_single_event(
+        self, tmp_path: Path
+    ) -> None:
+        path = _events_path(tmp_path)
+        path.parent.mkdir()
+        single = {
+            "id": "holiday_20260304",
+            "title": "Day",
+            "start": "2026-03-04",
+            "end": "2026-03-05",
+        }
+        series = {**single, "id": "holiday", "rrule": "FREQ=DAILY"}
+        document = {"format_version": 2, "events": [single, series]}
+        path.write_text(json.dumps(document), encoding="utf-8")
+        report = validate_calendar_events_file(path)
+        assert [item.path for item in report.diagnostics if item.severity == "error"] == [
+            "$.events[0].id",
+            "$.events[1].id",
+        ]
+        calendar = CalendarService(tmp_path, tz="UTC")
+        assert calendar.list_events() == []
+        with pytest.raises(CalendarEventNotFoundError):
+            await calendar.update_event(single["id"], title="Wrong")
+        with pytest.raises(CalendarEventNotFoundError):
+            await calendar.delete_event(single["id"])
+        assert json.loads(path.read_text(encoding="utf-8")) == document
+
+        # Both IDs work as single events. Turning the second into a series must
+        # not reintroduce the conflict through an edit.
+        del series["rrule"]
+        path.write_text(json.dumps(document), encoding="utf-8")
+        calendar = CalendarService(tmp_path, tz="UTC")
+        assert len(calendar.list_events()) == 2
+        with pytest.raises(CalendarStorageError):
+            await calendar.update_event("holiday", rrule="FREQ=DAILY")
+        assert json.loads(path.read_text(encoding="utf-8")) == document
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("start", "suffix"),
+        [("2026-03-04", "20260304"), ("2026-03-04T10:00", "20260304T100000")],
+    )
+    async def test_stored_event_cannot_claim_an_occurrence_id(
+        self, tmp_path: Path, start: str, suffix: str
+    ) -> None:
+        calendar = CalendarService(tmp_path, tz="UTC")
+        series = calendar.create_event(title="Series", start=start, rrule="FREQ=DAILY")
+        claimed_id = f"{series.id}_{suffix}"
+        conflict = {**series.to_dict(), "id": claimed_id, "rrule": None, "color": "red"}
+        path = _events_path(tmp_path)
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["events"].append(conflict)
+        path.write_text(json.dumps(document), encoding="utf-8")
+        before = path.read_bytes()
+
+        report = validate_calendar_events_file(path)
+        assert [item.path for item in report.diagnostics if item.severity == "error"] == [
+            "$.events[1].id"
+        ]
+        calendar = CalendarService(tmp_path, tz="UTC")
+        first, second = _window(calendar, "2026-03-04", "2026-03-05")
+        assert first.event_id == series.id
+        with pytest.raises(CalendarStorageError):
+            await calendar.update_occurrence(first.id, title="Wrong")
+        with pytest.raises(CalendarStorageError):
+            await calendar.delete_occurrence(claimed_id)
+        assert path.read_bytes() == before
+
+        await calendar.update_occurrence(second.id, title="Updated")
+        assert conflict in json.loads(path.read_text(encoding="utf-8"))["events"]
+        restarted = CalendarService(tmp_path, tz="UTC")
+        assert restarted.get_occurrence(second.id).title == "Updated"
+        with pytest.raises(CalendarStorageError):
+            await restarted.delete_occurrence(first.id)
+
     def test_a_stored_move_requires_a_real_occurrence_key(self, tmp_path: Path) -> None:
         service = CalendarService(tmp_path, tz="UTC")
         series = service.create_event(title="Weekly", start="2026-11-02T09:00", rrule="FREQ=WEEKLY")

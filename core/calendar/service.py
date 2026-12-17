@@ -28,9 +28,11 @@ from core.calendar._events import (
     CalendarEvent,
     EventOccurrence,
     FreeSlot,
+    _can_name_occurrences,
     _check_event,
     _check_stored_span,
     _check_year,
+    _claimed_occurrences,
     _clone_event,
     _load_events_document,
     _optional_text,
@@ -136,6 +138,7 @@ class CalendarService(CalendarProjection):
         self._timezone = _resolve_zone(tz) if isinstance(tz, str) else (tz or _default_timezone())
         self._events: dict[str, CalendarEvent] = {}
         self._invalid_event_entries: list[Any] = []
+        self._claimed_occurrences: dict[str, tuple[str, str]] = {}
         self._storage_load_error: CalendarStorageError | None = None
         self._events_loaded = False
         self._retry_load_after = 0.0
@@ -494,6 +497,18 @@ class CalendarService(CalendarProjection):
 
     # -- occurrences ------------------------------------------------------------------------
 
+    def _editable_occurrence(self, occurrence_id: str) -> tuple[CalendarEvent, str]:
+        event, key = self._occurrence_target(occurrence_id)
+        if key is None:
+            raise CalendarEventNotFoundError(f"Calendar occurrence not found: {occurrence_id}")
+        # Compare parsed keys so spelling out zero seconds cannot bypass a conflict.
+        if (event.id, key) in self._claimed_occurrences.values():
+            raise CalendarStorageError(
+                f"Calendar occurrence {occurrence_id} conflicts with a stored event ID. "
+                "Run vbot doctor config and repair the ID before changing this occurrence."
+            )
+        return event, key
+
     async def update_occurrence(
         self,
         occurrence_id: str,
@@ -522,9 +537,7 @@ class CalendarService(CalendarProjection):
     async def _update_occurrence(
         self, occurrence_id: str, fields: dict[str, Any], actor: str, times_in_event_zone: bool
     ) -> EventOccurrence:
-        event, key = self._occurrence_target(occurrence_id)
-        if key is None:
-            raise CalendarEventNotFoundError(f"Calendar occurrence not found: {occurrence_id}")
+        event, key = self._editable_occurrence(occurrence_id)
         current = await _CALENDAR_WORKERS.run(self._occurrence, event, key)
         override = dict(event.overrides.get(key, {}))
         if "title" in fields:
@@ -578,9 +591,7 @@ class CalendarService(CalendarProjection):
         """
         await self.load()
         async with self._edits:
-            event, key = self._occurrence_target(occurrence_id)
-            if key is None:
-                raise CalendarEventNotFoundError(f"Calendar occurrence not found: {occurrence_id}")
+            event, key = self._editable_occurrence(occurrence_id)
             removed = await _CALENDAR_WORKERS.run(self._occurrence, event, key)
             if len(event.exdates) >= MAX_EXDATES_PER_EVENT:
                 raise CalendarValidationError(
@@ -640,6 +651,10 @@ class CalendarService(CalendarProjection):
             )
         if candidate.rrule is None:
             candidate.exdates, candidate.overrides = [], {}
+        elif not _can_name_occurrences(candidate.id):
+            raise CalendarStorageError(
+                f"Calendar event {candidate.id} cannot repeat because its ID lacks an underscore."
+            )
         elif (candidate.start, candidate.rrule, candidate.tz_name, candidate.start_utc) != (
             event.start,
             event.rrule,
@@ -872,6 +887,7 @@ class CalendarService(CalendarProjection):
         self._ensure_storage_exists()
         document = _load_events_document(self._events_path) or {"events": []}
         self._invalid_event_entries = []
+        self._claimed_occurrences = {}
         if is_legacy_events_document(document):
             ignored = document.get("events")
             _LOGGER.warning(
@@ -882,9 +898,12 @@ class CalendarService(CalendarProjection):
             self._replace_legacy_document = True
             return {}, None, None
         events: dict[str, CalendarEvent] = {}
+        self._claimed_occurrences = _claimed_occurrences(
+            [*document["events"], document.get("pending_event")]
+        )
         for index, item in enumerate(document["events"]):
             diagnostics: list[JsonDiagnostic] = []
-            event = _read_event(diagnostics, f"$.events[{index}]", item)
+            event = _read_event(diagnostics, f"$.events[{index}]", item, self._claimed_occurrences)
             if event is None:
                 details = "; ".join(
                     f"{diagnostic.path}: {diagnostic.message}"
@@ -1008,7 +1027,7 @@ class CalendarService(CalendarProjection):
             recovered = self._binding is not None and self._binding == events.get(self._binding.id)
             if pending is not None:
                 retained = events
-                event = _read_event([], "$.pending_event", pending)
+                event = _read_event([], "$.pending_event", pending, self._claimed_occurrences)
                 if (
                     event is None
                     or (event.id in events) != (witness is not None)

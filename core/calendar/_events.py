@@ -282,11 +282,21 @@ def occurrence_id(event_id: str, key: str) -> str:
     return f"{event_id}_{digits}"
 
 
+def _can_name_occurrences(event_id: str) -> bool:
+    """Occurrence routing expects a separator within the series ID itself."""
+    return "_" in event_id
+
+
 def parse_occurrence_id(value: str) -> tuple[str, str] | None:
     """Split an occurrence id into its event id and occurrence key; None for any other id."""
+    target = _split_occurrence_id(value)
+    return target if target and _can_name_occurrences(target[0]) else None
+
+
+def _split_occurrence_id(value: str) -> tuple[str, str] | None:
     event_id, separator, suffix = value.rpartition("_")
     match = _OCCURRENCE_SUFFIX.fullmatch(suffix) if separator else None
-    if match is None or "_" not in event_id:
+    if match is None:
         return None
     year, month, day, hour, minute, second = match.groups()
     key = f"{year}-{month}-{day}"
@@ -297,6 +307,28 @@ def parse_occurrence_id(value: str) -> tuple[str, str] | None:
     except ValueError:
         return None
     return event_id, key
+
+
+def _claimed_occurrences(entries: list[Any]) -> dict[str, tuple[str, str]]:
+    """Reserve occurrence IDs claimed by stored records, even rejected ones.
+
+    An invalid series without an underscore could previously expose IDs that
+    dispatch treated as single events. Keep those IDs blocked in either row order.
+    """
+    series = set()
+    claims = {}
+    for row in entries:
+        if not isinstance(row, dict) or not isinstance(value := row.get("id"), str):
+            continue
+        if row.get("rrule") is not None:
+            series.add(value)
+        if target := _split_occurrence_id(value):
+            claims[value] = target
+    return {
+        value: target
+        for value, target in claims.items()
+        if _can_name_occurrences(target[0]) or target[0] in series
+    }
 
 
 def validate_calendar_events_file(events_path: str | Path) -> JsonValidationReport:
@@ -312,9 +344,10 @@ def validate_calendar_events_data(data: Any) -> list[JsonDiagnostic]:
     records = [(f"$.events[{index}]", item) for index, item in enumerate(entries or [])]
     if isinstance(data, dict) and "pending_event" in data:
         records.append(("$.pending_event", data["pending_event"]))
+    claims = _claimed_occurrences([item for _, item in records])
     for path, item in records:
         try:
-            event = _read_event(diagnostics, path, item)
+            event = _read_event(diagnostics, path, item, claims)
         except CalendarStorageError as error:
             add_error(diagnostics, path, str(error))
             continue
@@ -338,11 +371,11 @@ def validate_calendar_events_data(data: Any) -> list[JsonDiagnostic]:
 
 
 def _read_event(
-    diagnostics: list[JsonDiagnostic], item_path: str, item: Any
+    diagnostics: list[JsonDiagnostic], item_path: str, item: Any, claims: dict[str, tuple[str, str]]
 ) -> CalendarEvent | None:
     """Check one stored event and return it, or None after reporting why it is invalid."""
     known = len(diagnostics)
-    _validate_event_data(diagnostics, item_path, item)
+    _validate_event_data(diagnostics, item_path, item, claims)
     if any(diagnostic.severity == "error" for diagnostic in diagnostics[known:]):
         return None
     try:
@@ -415,8 +448,10 @@ CALENDAR_EVENTS_FORMAT = JsonDocumentFormat(
 )
 
 
-def _validate_event_data(diagnostics: list[JsonDiagnostic], item_path: str, item: Any) -> None:
-    """Check the JSON types of one stored event; the service checks what they mean."""
+def _validate_event_data(
+    diagnostics: list[JsonDiagnostic], item_path: str, item: Any, claims: dict[str, tuple[str, str]]
+) -> None:
+    """Check one stored event's JSON types and its ID in the catalog."""
     if not isinstance(item, dict):
         add_error(diagnostics, item_path, "Expected a JSON object")
         return
@@ -427,6 +462,21 @@ def _validate_event_data(diagnostics: list[JsonDiagnostic], item_path: str, item
         validate_non_empty_string(
             diagnostics, f"{item_path}.{field_name}", item.get(field_name), required=True
         )
+    event_id = item.get("id")
+    if isinstance(event_id, str) and event_id.strip():
+        if event_id in claims:
+            series_id, key = claims[event_id]
+            add_error(
+                diagnostics,
+                f"{item_path}.id",
+                f"Event ID {event_id!r} is reserved for the occurrence of {series_id!r} at {key}.",
+            )
+        elif item.get("rrule") is not None and not _can_name_occurrences(event_id):
+            add_error(
+                diagnostics,
+                f"{item_path}.id",
+                f"Series ID {event_id!r} needs an underscore to identify its occurrences.",
+            )
     for field_name in ("description", "location", "tz_name", "rrule"):
         _validate_optional_string(diagnostics, f"{item_path}.{field_name}", item.get(field_name))
     exdates = item.get("exdates")
