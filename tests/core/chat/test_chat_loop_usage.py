@@ -121,7 +121,7 @@ async def test_cache_retention_only_learns_from_a_compatible_prefix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     usage = {**MEASURED, "input_tokens": 10_000}
-    adapter = StubAdapter([{"content": "Done", "tool_calls": None, "usage": usage}] * 3)
+    adapter = StubAdapter([{"content": "Done", "tool_calls": None, "usage": usage}] * 4)
     runtime = _runtime(tmp_path, adapter)
     recorder = runtime.usage_recorder = RecordingUsageRecorder()
     loop = build_chat_loop(runtime, compaction_service=StubCompactionService(should_auto=False))
@@ -130,8 +130,22 @@ async def test_cache_retention_only_learns_from_a_compatible_prefix(
     monkeypatch.setattr(
         compaction_host, "cache_state", partial(compaction_host.cache_state, now=lambda: later)
     )
+    # A new Run still has the previous request's measurement after restart.
+    runtime.chat_sessions.close()
+    runtime = _runtime(tmp_path, adapter)
+    runtime.usage_recorder = recorder
+    runtime.extensions = ExtensionRegistry()
+    loop = build_chat_loop(runtime, compaction_service=StubCompactionService(should_auto=False))
     await loop.send("coder", "Continue", session_id=SESSION.session_id)
     assert [probe.prefix_tokens for probe in recorder.cache_probes] == [10_000]
+
+    # Same System Prompt, Tools and Model. A hook changes the old history.
+    def insert_context(_context: Any, *, messages: list[JsonObject]) -> list[JsonObject]:
+        return [messages[0], {"role": "user", "content": "Added by hook"}, *messages[1:]]
+
+    runtime.extensions.install_handler("probe", "context", insert_context)
+    await loop.send("coder", "New context", session_id=SESSION.session_id)
+    assert len(recorder.cache_probes) == 1
 
     # The same Model need not have the same System Prompt after a pause.
     monkeypatch.setattr(runtime.system_prompts, "build_system_prompt", lambda *_a, **_kw: "Changed")
