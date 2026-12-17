@@ -101,6 +101,34 @@ describe('Session Portals', () => {
     await settle(refresh);
   });
 
+  it('retries a failed refresh on remount even with a cached result', async () => {
+    const first = nextRead();
+    const release = watch();
+    first.resolve(running);
+    await settle(first);
+
+    const refresh = nextRead();
+    invalidatePortals(scope);
+    release();
+    refresh.reject(new Error('offline'));
+    await settle(refresh);
+    expect(sessionPortals(...address)).toMatchObject({
+      loaded: true,
+      error: 'offline',
+      portals: { preview: { listening: true } },
+    });
+
+    const retry = nextRead();
+    watch(watchAsCard);
+    flushSync();
+    expect(listPortals).toHaveBeenCalledTimes(3);
+    retry.resolve(closed);
+    await settle(retry);
+    flushSync();
+    expect(sessionPortals(...address).portals).toEqual({});
+    expect(listPortals).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps an error visible until the next refresh', async () => {
     const first = nextRead();
     const retry = nextRead();

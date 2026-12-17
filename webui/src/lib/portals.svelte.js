@@ -109,9 +109,11 @@ export function watchPortals(agentId, sessionId) {
   released.delete(session);
   // A card watches its address in an effect. Updating the projection on
   // failure must not restart that effect and issue the same read again.
-  if (!session.pending && !untrack(() => sessions[key]?.loaded)) {
-    void read(session);
-  }
+  const fresh = untrack(() => {
+    const cached = sessions[key];
+    return cached?.loaded && !cached.error;
+  });
+  if (!session.pending && !fresh) void read(session);
   let active = true;
   return () => {
     if (!active) return;
