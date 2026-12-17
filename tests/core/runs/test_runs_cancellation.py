@@ -346,6 +346,8 @@ async def test_repeated_cancel_during_admission_still_persists_the_cancelled_run
 async def test_registrations_while_the_terminal_commit_is_pending(cancelled: bool) -> None:
     committing = asyncio.Event()
     release = asyncio.Event()
+    observed = asyncio.Event()
+    cleanup_release = asyncio.Event()
     callbacks: list[RunStatus] = []
     cleanup_calls: list[bool] = []
 
@@ -368,32 +370,44 @@ async def test_registrations_while_the_terminal_commit_is_pending(cancelled: boo
 
     async def execute(run: Run) -> str:
         if cancelled:
+            # No yield before the executor returns. The cancellation must
+            # not interrupt the next await in the terminal commit.
             run.request_cancel()
-            await asyncio.sleep(0)
         return "done"
 
     async def observe(status: RunStatus) -> None:
         callbacks.append(status)
+        observed.set()
+
+    async def cleanup() -> None:
+        await cleanup_release.wait()
+        cleanup_calls.append(True)
 
     run = await manager.start(SESSION, execute)
     await committing.wait()
     run.add_completion_observer(observe)
-    run.add_cancel_callback(lambda: cleanup_calls.append(True))
+    run.add_cancel_callback(cleanup)
     assert not callbacks
     release.set()
 
     expected = RunStatus.CANCELLED if cancelled else RunStatus.COMPLETED
     if cancelled:
+        await asyncio.wait_for(observed.wait(), timeout=1)
+        assert run.status == RunStatus.RUNNING
+        cleanup_release.set()
         with pytest.raises(RunCancelledError):
             await run.wait()
     else:
+        cleanup_release.set()
         assert await run.wait() == "done"
+    assert run.events[-1].payload["history_persisted"] is True
     assert callbacks == [expected]
     assert cleanup_calls == ([True] if cancelled else [])
     await manager.aclose()
 
 
-async def test_cancel_keeps_session_owned_until_async_cleanup_finishes() -> None:
+@pytest.mark.parametrize("self_cancel", [False, True])
+async def test_cancel_keeps_session_owned_until_async_cleanup_finishes(self_cancel: bool) -> None:
     manager = ChatRunManager()
     first_started = asyncio.Event()
     cleanup_started = asyncio.Event()
@@ -407,6 +421,9 @@ async def test_cancel_keeps_session_owned_until_async_cleanup_finishes() -> None
     async def first_executor(run: Run) -> str:
         run.add_cancel_callback(cleanup)
         first_started.set()
+        if self_cancel:
+            run.request_cancel()
+            return "cancelled"
         await asyncio.Event().wait()
         return "unreachable"
 
@@ -418,13 +435,13 @@ async def test_cancel_keeps_session_owned_until_async_cleanup_finishes() -> None
         SESSION,
         first_executor,
     )
-    await first_started.wait()
     queued = await manager.enqueue(
         SESSION,
         second_executor,
         display_content="second",
     )
 
+    await first_started.wait()
     cancelling = asyncio.create_task(manager.cancel(first.id, reason="user"))
     await cleanup_started.wait()
     await asyncio.sleep(0)
