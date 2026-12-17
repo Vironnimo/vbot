@@ -1221,8 +1221,15 @@ def test_exact_overlap_endpoints_survive_persistence_and_edits(
     assert datetime.fromisoformat(event.end) > datetime.fromisoformat(event.start)
     asyncio.run(reloaded.update_event(event.id, title="Renamed"))
     assert reloaded.get_occurrence(target).start_utc == item.start_utc
-    for zone in ("Europe/Berlin", "Europe/Vienna"):
-        asyncio.run(reloaded.update_event(event.id, timezone=zone))
+    # Echoing the start alone must keep an explicitly selected end across
+    # the overlap, including when its local clock appears to run backwards.
+    before = reloaded.get_occurrence(target)
+    asyncio.run(reloaded.update_event(event.id, start=first))
+    assert reloaded.get_occurrence(target) == before
+    if rrule:
+        assert asyncio.run(reloaded.update_occurrence(target, start=first)) == before
+    for fields in ({"timezone": "Europe/Vienna", "start": first}, {"timezone": "Europe/Berlin"}):
+        asyncio.run(reloaded.update_event(event.id, **fields))
         unchanged = reloaded.get_occurrence(target)
         assert (unchanged.start_utc, unchanged.end_utc) == (item.start_utc, item.end_utc)
     asyncio.run(
@@ -1250,6 +1257,10 @@ def test_exact_overlap_endpoints_survive_persistence_and_edits(
             moved.start_utc,
             moved.end_utc,
         )
+        # A different instant with the same wall clock is still a real move.
+        earlier = asyncio.run(reloaded.update_occurrence(target, start="2026-10-25T02:10+02:00"))
+        assert earlier.start_utc == moved.start_utc - timedelta(hours=1)
+        assert earlier.end_utc == moved.end_utc - timedelta(hours=1)
 
 
 def test_endpoint_metadata_survives_old_text_edits_and_invalidates_after_old_time_edits(tmp_path):

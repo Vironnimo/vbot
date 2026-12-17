@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from datetime import datetime, time, timedelta, tzinfo
+from datetime import UTC, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from time import monotonic
 from typing import Any, override
@@ -538,12 +538,14 @@ class CalendarService(CalendarProjection):
                 fields["location"], "location", MAX_LOCATION_LENGTH
             )
         if "start" in fields or "end" in fields:
-            start, end, start_utc, end_utc = self._occurrence_times(
+            times = self._occurrence_times(
                 event, current, fields, times_in_event_zone=times_in_event_zone
             )
-            override.update(start=start, end=end)
-            if start_utc is not None:
-                override.update(start_utc=start_utc, end_utc=end_utc)
+            if times is not None:
+                start, end, start_utc, end_utc = times
+                override.update(start=start, end=end)
+                if start_utc is not None:
+                    override.update(start_utc=start_utc, end_utc=end_utc)
         override = _without_series_values(event, key, override)
         candidate = _clone_event(event)
         if override:
@@ -664,12 +666,24 @@ class CalendarService(CalendarProjection):
             assert event is not None
             start = local_time(event.start)
             own_zone = None if event.all_day else zone
-            if own_zone is not None and event.start_utc is not None and event.end_utc is not None:
-                existing_span = (event.start_utc, event.end_utc)
-                if requested is not None and str(requested) != event.tz_name:
-                    existing_span = span_in_new_zone(
-                        start, local_time(event.end), *existing_span, own_zone
-                    )
+        if (
+            event is not None
+            and own_zone is not None
+            and event.start_utc is not None
+            and event.end_utc is not None
+            and start == local_time(event.start)
+        ):
+            existing_span = (event.start_utc, event.end_utc)
+            if requested is not None and str(requested) != event.tz_name:
+                existing_span = span_in_new_zone(
+                    start, local_time(event.end), *existing_span, own_zone
+                )
+            # Echoing the start keeps an exact end across a fold. Choosing
+            # the other instant of that same wall clock is still a move.
+            if "start" in fields:
+                requested_start = start.replace(tzinfo=own_zone).astimezone(UTC)
+                if requested_start != datetime.fromisoformat(existing_span[0]):
+                    existing_span = None
         all_day = own_zone is None
         if all_day and requested is not None:
             raise CalendarValidationError(
@@ -684,7 +698,7 @@ class CalendarService(CalendarProjection):
         elif point:
             end = start
         elif event is not None and event.all_day == all_day:
-            if "start" not in fields:
+            if "start" not in fields or existing_span is not None:
                 end = local_time(event.end)
             else:
                 end = (
@@ -717,7 +731,7 @@ class CalendarService(CalendarProjection):
         fields: dict[str, Any],
         *,
         times_in_event_zone: bool,
-    ) -> tuple[str, str, str | None, str | None]:
+    ) -> tuple[str, str, str | None, str | None] | None:
         system_zone = self._timezone
         event_zone = _resolve_zone(event.tz_name) if event.tz_name else system_zone
         zone = None if event.all_day else event_zone
@@ -730,6 +744,13 @@ class CalendarService(CalendarProjection):
             start, _ = self._input_time(
                 fields["start"], "start", event_zone, input_zone, kind_of=event
             )
+            if (
+                zone is not None
+                and fields.get("end") is None
+                and start.replace(tzinfo=zone).astimezone(UTC) == current.start_utc
+            ):
+                # Keep the original span, including any exact end selection.
+                return None
         if fields.get("end") is not None:
             end, _ = self._input_time(fields["end"], "end", event_zone, input_zone, kind_of=event)
         elif "start" not in fields:
