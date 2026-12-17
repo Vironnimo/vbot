@@ -88,6 +88,11 @@ class TaskModelTargetRef:
     account_id: str = ""
     local_id: str = ""
 
+    @property
+    def identity(self) -> tuple[str, ...]:
+        """Ignore spelling differences while retaining any Account in the Connection ID."""
+        return self.kind, self.provider_id, self.model_id, self.connection_id, self.local_id
+
 
 @dataclass(frozen=True)
 class TaskModelTarget:
@@ -207,13 +212,7 @@ def task_model_targets_equal(left: str | None, right: str | None) -> bool:
         right_ref = parse_task_model_target_id(right)
     except TaskModelValidationError:
         return False
-    return (
-        left_ref.kind == right_ref.kind
-        and left_ref.provider_id == right_ref.provider_id
-        and left_ref.model_id == right_ref.model_id
-        and left_ref.connection_id == right_ref.connection_id
-        and left_ref.local_id == right_ref.local_id
-    )
+    return left_ref.identity == right_ref.identity
 
 
 #: OpenRouter's own router Models pick another Model per request, so they

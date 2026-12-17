@@ -9,6 +9,19 @@ from core.utils.errors import StorageError
 MAX_TASK_FALLBACKS = 8
 
 
+def fallback_identity(entry: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """Match a retained fallback across equivalent target spellings on Settings writes."""
+    from core.model_tasks.model_tasks import TaskModelError, parse_task_model_target_id
+
+    target = entry.get("target")
+    if not isinstance(target, str):
+        return None
+    try:
+        return parse_task_model_target_id(target).identity
+    except TaskModelError:
+        return None
+
+
 def normalize_fallbacks(
     task_type: str, value: Any, *, stored: bool = False, primary_target: str | None = None
 ) -> list[dict[str, Any]]:

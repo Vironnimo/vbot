@@ -447,14 +447,7 @@ class TaskBindingResolver:
         candidates = []
         for binding in bindings:
             try:
-                ref = self.parse_target(binding.target)
-                identity: tuple[str, ...] = (
-                    ref.kind,
-                    ref.provider_id,
-                    ref.model_id,
-                    ref.connection_id,
-                    ref.local_id,
-                )
+                identity = self.parse_target(binding.target).identity
             except TaskError:
                 identity = (binding.target,)
             key = json.dumps(

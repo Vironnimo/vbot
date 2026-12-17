@@ -31,7 +31,7 @@ import json
 import os
 import stat
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -148,6 +148,7 @@ def is_kept_by_restores(path: str) -> bool:
 
 ShapeKind = Literal["object", "map", "list", "opaque"]
 DocumentValidator = Callable[[Any], list[JsonDiagnostic]]
+ListKey = str | Callable[[Mapping[str, Any]], Hashable | None]
 
 
 @dataclass(frozen=True, eq=False)
@@ -163,8 +164,9 @@ class JsonShape:
       not written: the owner keeps such an entry (``{}``) when this vBot models
       none of its fields, and it disappears only when it holds no field at all.
     - ``list``: an array of ``items``; entries are matched across versions by
-      their ``key`` field. With ``retains_rejected`` the owner writes effective
-      rows first and appends every rejected sibling verbatim.
+      their ``key`` field or owner-supplied identity. With ``retains_rejected``
+      the owner writes effective rows first and appends every rejected
+      sibling verbatim.
     - ``opaque``: the owner writes the whole value; nothing inside is preserved.
     """
 
@@ -174,7 +176,7 @@ class JsonShape:
     values: JsonShape | None = None
     known: Mapping[str, JsonShape] = field(default_factory=dict)
     items: JsonShape | None = None
-    key: str | None = None
+    key: ListKey | None = None
     drop_empty: bool = False
     retired: frozenset[str] = frozenset()
     retains_rejected: bool = False
@@ -216,8 +218,8 @@ def json_map(
     return JsonShape("map", values=values, known=dict(known or {}), drop_empty=drop_empty)
 
 
-def json_list(items: JsonShape, *, key: str, retains_rejected: bool = False) -> JsonShape:
-    """Return the shape of an array whose entries are identified by ``key``."""
+def json_list(items: JsonShape, *, key: ListKey, retains_rejected: bool = False) -> JsonShape:
+    """Match rows by a field name or an identity function returning None for invalid rows."""
 
     return JsonShape("list", items=items, key=key, retains_rejected=retains_rejected)
 
@@ -740,7 +742,7 @@ def _preserve_child(
     return preserve_unknown_fields(previous[key], current, shape)
 
 
-def _unique_entries(entries: list[Any], key: str) -> tuple[dict[Any, Any], set[Any]]:
+def _unique_entries(entries: list[Any], key: ListKey) -> tuple[dict[Any, Any], set[Any]]:
     """Index entries by identity, leaving out identities that are not unique."""
 
     index: dict[Any, Any] = {}
@@ -763,7 +765,7 @@ def _merge_retained_duplicates(
     result: list[Any],
     duplicates: set[Any],
     shape: JsonShape,
-    key: str,
+    key: ListKey,
 ) -> None:
     """Match the effective row after accounting for every rejected sibling verbatim.
 
@@ -798,16 +800,18 @@ def _merge_retained_duplicates(
             result[first] = preserve_unknown_fields(unmatched[0], current[first], shape)
 
 
-def _preserve_entry(earlier: Mapping[Any, Any], entry: Any, shape: JsonShape, key: str) -> Any:
+def _preserve_entry(earlier: Mapping[Any, Any], entry: Any, shape: JsonShape, key: ListKey) -> Any:
     identity = _identity(entry, key)
     if identity is None or identity not in earlier:
         return entry
     return preserve_unknown_fields(earlier[identity], entry, shape)
 
 
-def _identity(entry: Any, key: str) -> Any:
+def _identity(entry: Any, key: ListKey) -> Any:
     if not isinstance(entry, dict):
         return None
+    if callable(key):
+        return key(entry)
     identity = entry.get(key)
     if isinstance(identity, bool) or not isinstance(identity, str | int):
         return None

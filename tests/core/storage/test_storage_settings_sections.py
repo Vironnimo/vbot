@@ -877,7 +877,11 @@ def test_task_fallbacks_round_trip_sparse_updates_paths_and_unknown_fields(tmp_p
     from core.settings.paths import parse_patch_operations
 
     storage = StorageManager(tmp_path)
-    fallback = {"target": "local/backup", "options": {"voice": "second"}, "future": {"keep": True}}
+    fallback = {
+        "target": " example/backup::example:key:work ",
+        "options": {"voice": "second"},
+        "future": {"keep": True},
+    }
     storage.settings_path.write_text(
         json.dumps(
             {
@@ -899,16 +903,39 @@ def test_task_fallbacks_round_trip_sparse_updates_paths_and_unknown_fields(tmp_p
         )
     )
     loaded = storage.load_model_task_settings()["text_to_speech"]
-    assert loaded["fallbacks"] == [{"target": "local/backup", "options": {"voice": "second"}}]
+    assert loaded["fallbacks"] == [
+        {"target": fallback["target"].strip(), "options": {"voice": "second"}}
+    ]
     assert loaded["options"] == {"voice": "changed"}
     assert json.loads(storage.settings_path.read_text(encoding="utf-8"))["model_tasks"][
         "text_to_speech"
     ]["fallbacks"][0]["future"] == {"keep": True}
     with pytest.raises(StorageError, match="differ from the primary"):
         storage.update_settings_sections(
-            parse_settings_update({"model_tasks": {"text_to_speech": {"target": "local/backup"}}})
+            parse_settings_update(
+                {"model_tasks": {"text_to_speech": {"target": "example/backup::key:work"}}}
+            )
         )
     assert storage.load_model_task_settings()["text_to_speech"] == loaded
+    storage.update_model_task_settings(
+        {
+            "text_to_speech": {
+                "fallbacks": [
+                    {"target": "example/backup::key:personal"},
+                    {"target": "example/backup::key:work", "options": {"voice": "new"}},
+                ]
+            }
+        }
+    )
+    saved = json.loads(storage.settings_path.read_text(encoding="utf-8"))["model_tasks"][
+        "text_to_speech"
+    ]["fallbacks"]
+    assert "future" not in saved[0]
+    assert saved[1] == {
+        "target": "example/backup::key:work",
+        "options": {"voice": "new"},
+        "future": {"keep": True},
+    }
     storage.patch_settings(
         parse_patch_operations(
             [{"op": "set", "path": 'model_tasks["text_to_speech"].fallbacks', "value": []}]
