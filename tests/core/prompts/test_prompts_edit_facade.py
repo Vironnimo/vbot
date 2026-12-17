@@ -295,6 +295,10 @@ def test_create_and_remove_manage_custom_user_blocks(tmp_path: Path) -> None:
     store = StubBlockStore()
     manager = _facade_manager(tmp_path, store=store)
 
+    with pytest.raises(PromptError, match="invalid custom block slug"):
+        manager.remove_block("user:../broken")
+    assert store.read_layout("default") == []
+
     created = manager.create_block("greeting", "Hello.")
     manager.create_block("first", position=0)
 
@@ -423,8 +427,13 @@ def test_list_scopes_lists_custom_prompt_agents_with_their_customization_flag(
     [
         (None, b"{broken"),
         ("coder", b'{"format_version":1,"entries":[{"id":"core:tools","enabled":"false"}]}'),
+        (
+            None,
+            b'{"format_version":1,"entries":[{"id":"core:runtime","enabled":false},'
+            b'{"id":"user:../broken"}]}',
+        ),
     ],
-    ids=["default-invalid-json", "agent-invalid-entry"],
+    ids=["default-invalid-json", "agent-invalid-entry", "default-invalid-custom-slug"],
 )
 def test_corrupt_persisted_layout_builds_with_defaults_until_it_is_reset(
     tmp_path: Path, scope: str | None, body: bytes
@@ -460,6 +469,7 @@ def test_corrupt_persisted_layout_builds_with_defaults_until_it_is_reset(
 
     result = manager.reset_layout(edit_scope)
 
+    assert all(not block["id"].startswith("user:") for block in manager.list_blocks(edit_scope))
     document = json.loads(path.read_text(encoding="utf-8"))
     assert document["format_version"] == 1
     assert [entry["id"] for entry in document["entries"]] == [

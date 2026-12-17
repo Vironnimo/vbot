@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from core.permissions._paths import join_lexical, lexical_text, split_lexical
-from core.permissions._rules import PermissionRule, PermissionRules
+from core.permissions._rules import PermissionRule, PermissionRules, write_within_read
 
 if TYPE_CHECKING:
     from core.permissions._layers import PermissionLayer
@@ -64,7 +64,7 @@ def describe_permission_rules(
     description = _describe(
         source="agent",
         read=rules.read or "anywhere",
-        write=rules.write or "anywhere",
+        write=write_within_read(rules.read, rules.write or "anywhere"),
         commands=rules.commands or "any",
         web=rules.web or "any",
         workdir=workdir,

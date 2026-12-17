@@ -31,7 +31,7 @@ from core.secrets import (
     secret_store_health,
     settle_plaintext_credentials,
 )
-from core.secrets.store import SecretTransaction
+from core.secrets.store import SecretTransaction, Section
 from tests.core.secrets.secrets_test_support import TOKEN_TEXT, data_directory, open_store
 from tests.directory_links import link_directory
 
@@ -69,6 +69,7 @@ def test_an_import_mirrors_the_plaintext_files_and_changes_none_of_them(
         "OPENAI_API_KEY=sk-openai\r\n"
         'ANTHROPIC_API_KEY="sk-ant=with=equals"\r\n'
         "TEMPLATE_PLACEHOLDER=\r\n"
+        "USER_REMOVED=test-value\n"
         "SPLIT_VALUE=one two\n"
         "OPENAI_API_KEY=sk-openai-later\n",
     )
@@ -80,13 +81,14 @@ def test_an_import_mirrors_the_plaintext_files_and_changes_none_of_them(
 
     assert imported == PlaintextImport(
         sources=(".env", TOKEN),
-        credentials=("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SPLIT_VALUE"),
+        credentials=("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SPLIT_VALUE", "USER_REMOVED"),
         oauth_tokens=("github-copilot-oauth",),
     )
     assert store.entries(CREDENTIALS) == {
         "ANTHROPIC_API_KEY": "sk-ant=with=equals",
         "OPENAI_API_KEY": "sk-openai-later",
         "SPLIT_VALUE": "one two",
+        "USER_REMOVED": "test-value",
     }
     login = TokenStore(store).load(Account("github-copilot", "oauth"))
     assert login is not None and login.access_token == "token-value"
@@ -97,6 +99,22 @@ def test_an_import_mirrors_the_plaintext_files_and_changes_none_of_them(
     written = store.path.read_bytes()
     assert import_plaintext_credentials(store) == imported
     assert store.path.read_bytes() == written
+
+    # Recording a conflict must not make the next retry re-add a removed value.
+    store.remove_entry(CREDENTIALS, "USER_REMOVED")
+    for _attempt in range(2):
+        retry = import_plaintext_credentials(open_store(tmp_path))
+        assert retry is not None and retry.conflicts == ("USER_REMOVED",)
+        assert store.entry(CREDENTIALS, "USER_REMOVED") is None
+
+    # A temporarily unreadable encoding also preserves the last import.
+    original = env.read_bytes()
+    env.write_bytes(original + b"\xff")
+    skipped = import_plaintext_credentials(open_store(tmp_path))
+    assert skipped is not None and ".env" in skipped.skipped
+    env.write_bytes(original)
+    assert import_plaintext_credentials(open_store(tmp_path)) == retry
+    assert store.entry(CREDENTIALS, "USER_REMOVED") is None
 
     # While the import is pending, the store follows the files, but only where it
     # still holds what the import put there: a value set since stays.
@@ -410,6 +428,41 @@ def test_a_partial_or_interrupted_retire_retries_without_losing_credentials(
         assert not token.exists()
 
 
+@pytest.mark.parametrize("before_journal", [True, False])
+def test_retirement_keeps_a_concurrent_import_for_the_next_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before_journal: bool
+) -> None:
+    data_dir = _data_dir(tmp_path)
+    env = _write(data_dir, ".env", "EXAMPLE=test-value\n")
+    store = open_store(tmp_path)
+    import_plaintext_credentials(store)
+    update = store.update
+    token = data_dir / TOKEN
+
+    def import_another_file() -> None:
+        _write(data_dir, TOKEN, TOKEN_TEXT)
+        import_plaintext_credentials(open_store(tmp_path))
+
+    def interleave[Result](change: Callable[[SecretTransaction], Result]) -> Result:
+        monkeypatch.setattr(store, "update", update)
+        if before_journal:
+            import_another_file()
+        result = update(change)
+        if not before_journal:
+            import_another_file()
+        return result
+
+    monkeypatch.setattr(store, "update", interleave)
+    with pytest.raises(SecretStoreError):
+        retire_plaintext_credentials(store)
+    assert token.exists() and store.status().import_pending
+    settle_plaintext_credentials(open_store(tmp_path), mode="normal")
+    assert not token.exists() and not env.exists()
+    assert store.import_record() is None
+    assert store.entries(CREDENTIALS) == {"EXAMPLE": "test-value"}
+    assert store.entries(OAUTH_TOKENS) == {"github-copilot-oauth": TOKEN_TEXT}
+
+
 @pytest.mark.parametrize(
     "change_during_journal", ["source edited", "directory linked", "value rotated"]
 )
@@ -555,6 +608,7 @@ def test_an_update_imports_while_it_verifies_and_deletes_once_it_is_committed(
         ("mismatch", SecretStoreError),
         ("damaged", SecretEntryUnavailableError),
         ("unreadable", PermissionError),
+        ("unreadable record", SecretStoreUnavailableError),
     ],
 )
 def test_verification_fails_without_exposing_provider_accounts_in_the_startup_traceback(
@@ -576,6 +630,10 @@ def test_verification_fails_without_exposing_provider_accounts_in_the_startup_tr
 
     if failure == "unreadable":
         deny_access(token)
+    elif failure == "unreadable record":
+        settle_plaintext_credentials(store, mode="verification")
+        monkeypatch.setattr("core.secrets.store._sleep", lambda delay: None)
+        deny_access(store.path)
     else:
         monkeypatch.setattr(store, "entry", failed_readback)
 
@@ -590,6 +648,51 @@ def test_verification_fails_without_exposing_provider_accounts_in_the_startup_tr
         assert report.file_path == token
     monkeypatch.undo()
     assert token.read_text(encoding="utf-8") == TOKEN_TEXT
+
+
+@pytest.mark.parametrize("checking_copy", [False, True], ids=["source", "quarantine"])
+def test_retirement_retries_failed_store_comparisons(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    checking_copy: bool,
+) -> None:
+    data_dir = _data_dir(tmp_path)
+    env = _write(data_dir, ".env", "OPENAI_API_KEY=sk-openai\n")
+    batch = data_dir / "quarantine" / "json-documents" / "20250101T000000-0a1b2c3d"
+    copy = _write(batch, ".env", env.read_bytes())
+    store = open_store(tmp_path)
+    settle_plaintext_credentials(store, mode="verification")
+    # Even a read failure confined to the comparison with the source
+    # must keep the file recorded for retry.
+    entries = store.entries
+
+    def unreadable(section: Section, **options: bool) -> dict[str, str]:
+        if checking_copy and env.exists():
+            return entries(section, **options)
+        deny_access(store.path)
+        try:
+            return entries(section, **options)
+        finally:
+            monkeypatch.undo()
+
+    monkeypatch.setattr("core.secrets.store._sleep", lambda delay: None)
+    monkeypatch.setattr(store, "entries", unreadable)
+    if checking_copy:
+        retired = retire_plaintext_credentials(store)
+        assert retired is not None and retired.deleted == (".env",)
+        assert retired.incomplete_purge_sources == ("document_quarantine",)
+        assert not retired.backups_complete and not env.exists()
+        assert (store.import_record() or {}).get("backups_pending") is True
+    else:
+        with pytest.raises(SecretStoreUnavailableError):
+            retire_plaintext_credentials(store)
+        assert env.exists() and store.status().import_pending
+    assert copy.exists()
+    settle_plaintext_credentials(open_store(tmp_path), mode="normal")
+    assert not env.exists() and not copy.exists()
+    assert store.import_record() is None
+    assert store.entries(CREDENTIALS) == {"OPENAI_API_KEY": "sk-openai"}
 
 
 def test_an_unopenable_store_keeps_every_plaintext_file(

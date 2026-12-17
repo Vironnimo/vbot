@@ -8,6 +8,8 @@ Trace files and the index use atomic replacement; a save replaces each lone UTF-
 
 A failed retention deletion invalidates the cached catalog, so the next save reconciles the leftover capture against the published index and retries its cleanup.
 
+The orphan sweep and explicit clear also remove interrupted atomic writes of `index.json`. A directory check failure aborts clear before the index is removed. Trace reads and writes reject linked Debug or trace directories, including Windows junctions. Clear rejects a linked Debug root and removes a linked traces directory as a link only.
+
 ## File permissions
 
 On POSIX the Debug tree uses owner-only directories. New traces, index files, audio and metadata are created with owner-only file modes before content is written. Runtime startup tightens retained ordinary files and directories even with capture disabled, without following links or changing shared hardlinks.

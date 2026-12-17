@@ -11,7 +11,8 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import dev.vbot.android.transport.Notice
-import java.util.UUID
+
+private val actions = NotificationActions()
 
 /** User-started foreground lifetime. Android must never restart an old profile after stop. */
 class LinkService : Service() {
@@ -19,7 +20,7 @@ class LinkService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "stop") {
+        if (intent?.action == actions.stopAction) {
             app.server?.prefs?.edit()?.putBoolean("background", false)?.apply()
         }
         if (app.server?.inBackground != true) {
@@ -42,7 +43,7 @@ class LinkService : Service() {
     }
 
     private fun status(text: String): Notification {
-        val stop = PendingIntent.getService(this, 1, Intent(this, LinkService::class.java).setAction("stop"),
+        val stop = PendingIntent.getService(this, 1, Intent(this, LinkService::class.java).setAction(actions.stopAction),
             PendingIntent.FLAG_IMMUTABLE)
         return Alerts.builder(this, Alerts.LINK, "vBot background connection", text)
             .setOngoing(true).setOnlyAlertOnce(true)
@@ -64,7 +65,6 @@ internal object Alerts {
     const val LINK = "connection"
     private const val EVENTS = "sessions"
     private const val NETWORK = "network"
-    private val targets = linkedMapOf<String, Pair<String, Notice>>()
 
     fun createChannels(context: Context) {
         context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
@@ -84,21 +84,19 @@ internal object Alerts {
     }
 
     fun session(context: Context, server: Server, notice: Notice) {
-        val key = UUID.randomUUID().toString()
-        targets[key] = server.origin to notice
-        while (targets.size > 64) targets.remove(targets.keys.first())
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val key = actions.session(server.origin, notice) { manager.cancel(it, 3) }
         val text = when (notice.kind) {
             "approval" -> "An Agent needs your approval."
             "failure" -> "A Run failed."
             "cancelled" -> "A Run was cancelled."
             else -> "A reply is ready."
         }
-        val manager = context.getSystemService(NotificationManager::class.java)
-        manager.notify(notice.session, 3, builder(context, EVENTS, "vBot", text, key).setAutoCancel(true).build())
+        manager.notify(key, 3, builder(context, EVENTS, "vBot", text, key).setAutoCancel(true).build())
     }
 
     fun destination(action: String?, origin: String?): Notice? =
-        targets.remove(action)?.takeIf { it.first == origin }?.second
+        actions.destination(action, origin)
 
     fun vpn(context: Context) {
         val notification = builder(context, NETWORK, "VPN connection needed", "Open vBot to reconnect.", "vpn")
@@ -107,7 +105,7 @@ internal object Alerts {
     }
 
     fun clear(context: Context) {
-        targets.clear()
+        actions.clear()
         context.getSystemService(NotificationManager::class.java).cancelAll()
     }
 

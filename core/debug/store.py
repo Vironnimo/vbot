@@ -15,15 +15,17 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import stat
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from core.debug._privacy import PRIVATE_FILE_MODE, ensure_debug_directory
+from core.debug._privacy import PRIVATE_FILE_MODE, debug_directory_exists, ensure_debug_directory
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_text
+from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogates
 from core.utils.workers import OrderedWorker
@@ -61,6 +63,20 @@ class _LoadedIndex:
 # the trace thread. A changed stamp means another writer (an operator, an older
 # process) replaced the file: it is read again and its orphans are swept again.
 _LOADED_INDEXES: dict[Path, _LoadedIndex] = {}
+
+
+def _temporary_json_stem(path: Path) -> str | None:
+    """Return the target stem of an interrupted adjacent atomic JSON write."""
+    parts = path.name.split(".")
+    if (
+        len(parts) == 5
+        and parts[0] == ""
+        and parts[2] == "json"
+        and parts[4] == "tmp"
+        and _TRACE_ID_PATTERN.fullmatch(parts[3])
+    ):
+        return parts[1]
+    return None
 
 
 async def drain_debug_traces() -> None:
@@ -303,8 +319,15 @@ class DebugTraceStore:
         return entries
 
     def _read_trace(self, trace_path: Path, trace_id: str) -> dict[str, Any]:
-        if not trace_path.is_file():
+        if not debug_directory_exists(self._debug_dir) or not debug_directory_exists(
+            self._traces_dir
+        ):
             raise FileNotFoundError(f"Debug trace not found: {trace_id}")
+        status = stat_or_none(trace_path, follow_symlinks=False)
+        if status is None:
+            raise FileNotFoundError(f"Debug trace not found: {trace_id}")
+        if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+            raise ValueError("Debug trace must be a regular file")
         with open(trace_path, encoding="utf-8") as file:
             data = json.load(file)
         if not isinstance(data, dict):
@@ -313,14 +336,18 @@ class DebugTraceStore:
 
     def _clear(self) -> None:
         _LOADED_INDEXES.pop(self._index_path, None)
-        if self._traces_dir.is_symlink():
-            self._traces_dir.unlink()
-        elif self._traces_dir.is_junction():
-            self._traces_dir.rmdir()
-        elif self._traces_dir.exists():
-            if self._traces_dir.resolve().parent != self._debug_dir.resolve():
-                raise ValueError("Trace directory must stay inside the debug directory")
-            shutil.rmtree(self._traces_dir)
+        if not debug_directory_exists(self._debug_dir):
+            return
+        status = stat_or_none(self._traces_dir, follow_symlinks=False)
+        if status is not None:
+            if is_link_status(status):
+                if stat.S_ISDIR(status.st_mode):  # Windows junction
+                    self._traces_dir.rmdir()
+                else:
+                    self._traces_dir.unlink()
+            else:
+                shutil.rmtree(self._traces_dir)
+        self._remove_index_temporaries()
         self._index_path.unlink(missing_ok=True)
 
     # ------------------------------------------------------------------
@@ -353,11 +380,14 @@ class DebugTraceStore:
         return loaded
 
     def _index_stamp(self) -> tuple[int, int, int] | None:
-        try:
-            stat = self._index_path.stat()
-        except FileNotFoundError:
+        if not debug_directory_exists(self._debug_dir):
             return None
-        return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        status = stat_or_none(self._index_path, follow_symlinks=False)
+        if status is None:
+            return None
+        if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+            raise ValueError("Debug trace index must be a regular file")
+        return (status.st_mtime_ns, status.st_size, status.st_ino)
 
     def _read_index(self) -> list[dict[str, Any]] | None:
         """Read the complete index; only a missing file returns ``None``.
@@ -403,19 +433,17 @@ class DebugTraceStore:
         entries.sort(key=lambda entry: entry.get("timestamp", ""))
         return entries[-limit:]
 
+    def _remove_index_temporaries(self) -> None:
+        for path in self._debug_dir.iterdir():
+            if _temporary_json_stem(path) == self._index_path.stem:
+                path.unlink(missing_ok=True)
+
     def _remove_unindexed_files(self, entries: list[dict[str, Any]]) -> None:
         """Remove orphan/pruned captures and interrupted atomic-write remnants."""
+        self._remove_index_temporaries()
         retained = {f"{entry['trace_id']}.json" for entry in entries}
         for path in self._traces_dir.iterdir():
             is_trace = path.suffix == ".json" and _TRACE_ID_PATTERN.fullmatch(path.stem)
-            parts = path.name.split(".")
-            is_temporary = (
-                len(parts) == 5
-                and parts[0] == ""
-                and parts[2] == "json"
-                and parts[4] == "tmp"
-                and _TRACE_ID_PATTERN.fullmatch(parts[1])
-                and _TRACE_ID_PATTERN.fullmatch(parts[3])
-            )
+            is_temporary = _TRACE_ID_PATTERN.fullmatch(_temporary_json_stem(path) or "")
             if (is_trace and path.name not in retained) or is_temporary:
                 path.unlink(missing_ok=True)

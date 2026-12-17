@@ -167,6 +167,17 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
             db.execute("ALTER TABLE sessions ADD COLUMN message_count INTEGER")
             db.execute("UPDATE sessions SET message_count = ? WHERE id = 's'", (b"unknown",))
             db.execute("INSERT INTO messages VALUES (1, 's', 'user', 'hello', ?)", (b"\xff\x00",))
+            db.executemany(
+                "INSERT INTO messages VALUES (?, 's', ?, ?, NULL)",
+                [
+                    (2, "assistant", "[]"),
+                    (3, "user", '["one", "two"]'),
+                    (4, "tool", '[{"id": 12}]'),
+                    (5, "assistant", '[{"type":"text","text":"block"}]'),
+                    (6, "user", '[{"type":"text","price":3}]'),
+                    (7, "assistant", '[{"type":"reasoning","price":4}]'),
+                ],
+            )
             db.execute('ALTER TABLE messages ADD COLUMN "source""extra" TEXT DEFAULT \'kept\'')
             db.execute(
                 "ALTER TABLE messages ADD COLUMN derived TEXT "
@@ -222,19 +233,25 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
         json.dumps(page, allow_nan=False).encode("utf-8")
         assert entry.raw['source"extra'] == "kept"
         assert entry.raw["derived"] == "hello!"
+        assert [row.content for row in session.entries[1:3]] == ["[]", '["one", "two"]']
+        assert session.entries[3].content.endswith('[{"id": 12}]')
+        assert session.entries[3].raw["content"] == '[{"id": 12}]'
+        assert session.entries[4].content == "block"
+        assert session.entries[5].content == '[{"type":"text","price":3}]'
+        assert session.entries[6].content == '[{"type":"reasoning","price":4}]'
     if source == "openclaw":
         directory = reader.list(source, path=str(tmp_path))
         assert directory["total"] == 1
         assert directory["items"][0]["title"] == session.title == "OpenClaw display title"
     assert path.read_bytes() == before
-    if variant == "v1":
+    if source == "opencode":
         with closing(sqlite3.connect(path)) as db, db:
-            db.execute("DROP TABLE part")
+            db.execute("DROP TABLE session_part" if variant == "v2" else "DROP TABLE part")
         with pytest.raises(ExternalHistoryError, match="Unsupported opencode database schema"):
             reader.read(source, "s", path=str(path))
 
 
-@pytest.mark.parametrize("missing", ["payload", "row", "damaged_compressed_payload"])
+@pytest.mark.parametrize("missing", ["payload", "row", "damaged_compressed_payload", "message"])
 def test_openclaw_refuses_an_incomplete_active_path(tmp_path: Path, missing: str) -> None:
     path = tmp_path / "openclaw-agent.sqlite"
     with closing(sqlite3.connect(path)) as db, db:
@@ -251,7 +268,12 @@ def test_openclaw_refuses_an_incomplete_active_path(tmp_path: Path, missing: str
             "INSERT INTO transcript_events VALUES ('s',1,?,NULL)",
             ('{"type":"message","message":{"role":"user","content":"visible"}}',),
         )
-        if missing != "row":
+        if missing == "message":
+            db.execute(
+                "INSERT INTO transcript_events VALUES ('s',2,?,NULL)",
+                ('{"type":"message","message":null}',),
+            )
+        elif missing != "row":
             compressed = b"damaged" if missing == "damaged_compressed_payload" else None
             db.execute("INSERT INTO transcript_events VALUES ('s',2,NULL,?)", (compressed,))
     with pytest.raises(ExternalHistoryError):
@@ -284,12 +306,85 @@ def test_large_entries_page_without_losing_text_and_invalid_logs_refuse(tmp_path
         reader.read("claude-code", "broken", path=str(invalid))
 
 
-@pytest.mark.parametrize("source", ["claude-code", "opencode"])
-def test_mixed_assistant_record_keeps_answer_and_activity_in_source_order(
+@pytest.mark.parametrize("source", ["codex", "claude-code", "openclaw"])
+def test_concatenated_logs_cannot_import_one_session_under_another_id(
     tmp_path: Path, source: str
 ) -> None:
+    rows: list[dict[str, Any]] = []
+    for session_id in ("first", "second"):
+        user = {"role": "user", "content": session_id}
+        if source == "codex":
+            rows.append({"type": "session_meta", "payload": {"id": session_id}})
+            rows.append({"type": "response_item", "payload": {"type": "message", **user}})
+        elif source == "claude-code":
+            rows.append({"type": "user", "sessionId": session_id, "message": user})
+        else:
+            rows.append({"type": "session", "id": session_id})
+            rows.append({"type": "message", "message": user})
+    path = tmp_path / "joined.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    with pytest.raises(ExternalHistoryError, match="multiple Session ids"):
+        ExternalHistory().read(source, "second", path=str(path))
+
+
+@pytest.mark.parametrize(
+    ("source", "valid", "damaged"),
+    [
+        (
+            "codex",
+            {
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": "ok"},
+            },
+            {"type": "response_item", "payload": {}},
+        ),
+        (
+            "claude-code",
+            {"type": "user", "message": {"role": "user", "content": "ok"}},
+            {"type": "assistant", "message": "broken"},
+        ),
+        (
+            "openclaw",
+            {"type": "message", "message": {"role": "user", "content": "ok"}},
+            {"type": "message", "message": {}},
+        ),
+    ],
+)
+def test_damaged_message_cannot_be_omitted_from_an_otherwise_readable_log(
+    tmp_path: Path, source: str, valid: dict[str, Any], damaged: dict[str, Any]
+) -> None:
+    path = tmp_path / "s.jsonl"
+    path.write_text(f"{json.dumps(valid)}\n{json.dumps(damaged)}", encoding="utf-8")
+    reader = ExternalHistory()
+    with pytest.raises(ExternalHistoryError):
+        reader.read(source, "s", path=str(path))
+    page = reader.list(source, path=str(tmp_path))
+    assert not page["items"] and page["warnings"]
+
+
+@pytest.mark.parametrize("source", ["claude-code", "opencode", "codex"])
+def test_mixed_record_keeps_text_and_activity_in_source_order(tmp_path: Path, source: str) -> None:
     raw: dict[str, Any]
-    if source == "claude-code":
+    role = "assistant"
+    expected_kinds = ["message", "reasoning", "tool_activity", "message", "source_record"]
+    if source == "codex":
+        role = "user"
+        expected_kinds = ["message", "source_record", "message"]
+        raw = {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": role,
+                "content": [
+                    {"type": "input_text", "text": "First"},
+                    {"type": "input_image", "image_url": "opaque-record"},
+                    {"type": "input_text", "text": "Answer"},
+                ],
+            },
+        }
+        path = tmp_path / "s.jsonl"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+    elif source == "claude-code":
         raw = {
             "type": "assistant",
             "sessionId": "s",
@@ -324,17 +419,39 @@ def test_mixed_assistant_record_keeps_answer_and_activity_in_source_order(
     messages = exported.messages()
     provenance = [m.external_history for m in messages if m.external_history is not None]
     assert len(provenance) == len(messages)
-    assert [p["kind"] for p in provenance] == [
-        "message",
-        "reasoning",
-        "tool_activity",
-        "message",
-        "source_record",
+    assert [p["kind"] for p in provenance] == expected_kinds
+    assert [(m.role, m.content) for m in messages if message_is_searchable(m)] == [
+        (role, "First"),
+        (role, "Answer"),
     ]
-    assert [m.content for m in messages if message_is_searchable(m)] == ["First", "Answer"]
-    assert "opaque-record" in str(messages[-1].content)
+    assert any("opaque-record" in str(m.content) for m in messages)
     assert provenance[0]["raw"] == raw
     assert all(p["source_message_id"] == messages[0].id for p in provenance[1:])
+
+
+def test_claude_user_follow_up_sharing_a_row_with_a_tool_result_stays_user_input(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "s.jsonl"
+    raw = {
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "foreign", "content": "observation"},
+                {"type": "text", "text": "Now explain it."},
+            ],
+        },
+    }
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    session = ExternalHistory().read("claude-code", "s", path=str(path))
+    assert len(session.entries) == 1
+    result, question = session.messages()
+    assert result.role == "assistant" and "observation" in str(result.content)
+    assert not message_is_searchable(result)
+    assert question.role == "user" and question.content == "Now explain it."
+    assert message_is_searchable(question)
+    assert question.external_history and question.external_history["source_message_id"] == result.id
 
 
 def test_discovery_does_not_read_plugin_caches(tmp_path: Path, deny_access) -> None:

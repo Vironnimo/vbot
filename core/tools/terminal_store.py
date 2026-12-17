@@ -24,17 +24,20 @@ from core.config_validation import (
     JsonDiagnostic,
     JsonValidationReport,
     add_error,
+    load_validated_json_file,
     validate_json_file,
 )
 from core.json_documents import (
     JsonDocumentFormat,
     JsonDocumentWriteError,
     JsonShape,
+    has_retained_id,
     json_document,
     json_list,
     json_object,
     strip_unknown_fields,
     validate_collection_root,
+    validate_unique_ids,
     warn_unknown_fields,
     write_json_document,
 )
@@ -58,9 +61,11 @@ _GROUP_FIELDS = frozenset(("id", "name", "order", "created_at"))
 LAUNCH_HISTORY_ENTRY_SHAPE = json_object(_LAUNCH_HISTORY_ENTRY_FIELDS)
 GROUP_SHAPE = json_object(_GROUP_FIELDS)
 LAUNCH_HISTORY_SHAPE = json_document(
-    {"entries"}, {"entries": json_list(LAUNCH_HISTORY_ENTRY_SHAPE, key="id")}
+    {"entries"}, {"entries": json_list(LAUNCH_HISTORY_ENTRY_SHAPE, key="id", retains_rejected=True)}
 )
-GROUPS_SHAPE = json_document({"groups"}, {"groups": json_list(GROUP_SHAPE, key="id")})
+GROUPS_SHAPE = json_document(
+    {"groups"}, {"groups": json_list(GROUP_SHAPE, key="id", retains_rejected=True)}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,18 +306,14 @@ def _document_diagnostics(
     )
     entry_shape = shape.nested[collection].items
     assert entry_shape is not None
-    seen_ids: set[str] = set()
     for index, raw_entry in enumerate(entries or []):
         path = f"$.{collection}[{index}]"
         warn_unknown_fields(diagnostics, path, raw_entry, entry_shape)
         try:
-            entry_id = _entry_id(parse_entry(raw_entry))
+            parse_entry(raw_entry)
         except ValueError as error:
             add_error(diagnostics, path, str(error))
-            continue
-        if entry_id in seen_ids:
-            add_error(diagnostics, f"{path}.id", f"duplicate id: {entry_id}")
-        seen_ids.add(entry_id)
+    validate_unique_ids(diagnostics, entries or [], f"$.{collection}")
     return diagnostics
 
 
@@ -414,6 +415,7 @@ class TerminalOperatorStore:
         self.launch_history: list[TerminalLaunchHistoryEntry] = []
         self.groups: dict[str, TerminalGroup] = {}
         self._invalid_launch_entries: list[Any] = []
+        self._displaced_launch_entries: list[TerminalLaunchHistoryEntry] = []
         self._invalid_groups: list[Any] = []
         self._load_launch_history()
         self._load_groups()
@@ -435,16 +437,14 @@ class TerminalOperatorStore:
             computer_id=computer_id,
             used_at=datetime.now(UTC),
         )
-        self.launch_history = [
-            entry,
-            *(item for item in self.launch_history if item.id != entry.id),
-        ][:TERMINAL_LAUNCH_HISTORY_MAX_ENTRIES]
+        previous = [*self.launch_history, *self._displaced_launch_entries]
+        self._set_launch_history([entry, *(item for item in previous if item.id != entry.id)])
         path = self._launch_history_path
         if path is None:
             return
         document = {
             "entries": [
-                *launch_history_document(self.launch_history),
+                *launch_history_document([*self.launch_history, *self._displaced_launch_entries]),
                 *self._invalid_launch_entries,
             ]
         }
@@ -491,10 +491,11 @@ class TerminalOperatorStore:
 
     def group_id_available(self, candidate: str) -> bool:
         """Whether no live group and no kept invalid group entry uses this id."""
-        return candidate not in self.groups and not any(
-            isinstance(entry, dict) and entry.get("id") == candidate
-            for entry in self._invalid_groups
-        )
+        return candidate not in self.groups and not self.has_retained_group_id(candidate)
+
+    def has_retained_group_id(self, group_id: str) -> bool:
+        """A rejected sibling can become effective after the live group is removed."""
+        return has_retained_id(self._invalid_groups, group_id)
 
     def group_name_taken(self, name: str, *, exclude: str | None = None) -> bool:
         lowered = name.casefold()
@@ -505,26 +506,46 @@ class TerminalOperatorStore:
 
     def _load_launch_history(self) -> None:
         path = self._launch_history_path
-        if path is None or not path.exists():
+        if path is None:
             return
         try:
-            document = json.loads(path.read_text(encoding="utf-8"))
+            document = load_validated_json_file(
+                path, LAUNCH_HISTORY_FORMAT.validate, missing_ok=True
+            )
+            if document is None:
+                return
             parsed = parse_launch_history(document)
-        except (OSError, UnicodeError, ValueError) as error:
+        except ValueError as error:
             _LOGGER.warning("Could not load Terminal launch history from '%s': %s", path, error)
             return
         _warn_invalid_entries(parsed.invalid, "launch history", path)
-        self.launch_history = parsed.valid[:TERMINAL_LAUNCH_HISTORY_MAX_ENTRIES]
         self._invalid_launch_entries = parsed.invalid
+        self._set_launch_history(parsed.valid)
+
+    def _set_launch_history(self, entries: list[TerminalLaunchHistoryEntry]) -> None:
+        self.launch_history = entries[:TERMINAL_LAUNCH_HISTORY_MAX_ENTRIES]
+        # Keep a disputed row ahead of its rejects even after it leaves the
+        # visible history. Otherwise a restart promotes a reject and a later
+        # launch inherits that reject's fields.
+        disputed = {
+            raw["id"]
+            for raw in self._invalid_launch_entries
+            if isinstance(raw, dict) and isinstance(raw.get("id"), str)
+        }
+        self._displaced_launch_entries = [
+            item for item in entries[TERMINAL_LAUNCH_HISTORY_MAX_ENTRIES:] if item.id in disputed
+        ]
 
     def _load_groups(self) -> None:
         path = self._groups_path
-        if path is None or not path.exists():
+        if path is None:
             return
         try:
-            document = json.loads(path.read_text(encoding="utf-8"))
+            document = load_validated_json_file(path, GROUPS_FORMAT.validate, missing_ok=True)
+            if document is None:
+                return
             parsed = parse_groups(document)
-        except (OSError, UnicodeError, ValueError) as error:
+        except ValueError as error:
             _LOGGER.warning("Could not load Terminal groups from '%s': %s", path, error)
             return
         _warn_invalid_entries(parsed.invalid, "groups", path)

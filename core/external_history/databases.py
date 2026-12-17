@@ -50,8 +50,17 @@ def _table(source: str, names: set[str]) -> str:
         "openclaw": ("session_windows",),
     }
     for table in choices.get(source, ()):
-        if table in names and (table != "session" or {"message", "part"} <= names):
-            return table
+        if table not in names:
+            continue
+        if source == "opencode":
+            required = (
+                {"session_message", "session_part"}
+                if table == "session_v2"
+                else {"message", "part"}
+            )
+            if not required <= names:
+                break
+        return table
     raise ExternalHistoryError(
         f"Unsupported {source} database schema. Use a JSON/JSONL conversation export; no "
         f"source was changed."
@@ -134,7 +143,7 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                 if isinstance(raw.get("content"), str) and raw["content"].lstrip().startswith("["):
                     try:
                         blocks = json.loads(raw["content"])
-                        if isinstance(blocks, list):
+                        if isinstance(blocks, list) and blocks and all(map(_hermes_block, blocks)):
                             raw["content"] = blocks
                     except json.JSONDecodeError:
                         pass
@@ -156,17 +165,15 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                 (session_id,),
             ):
                 data = json.loads(row["data"])
-                parts = []
-                if part_table in names:
-                    part_order = "ordinal" if modern else "id"
-                    parts = [
-                        json.loads(part["data"])
-                        for part in db.execute(
-                            f'SELECT data FROM "{part_table}" '
-                            f"WHERE message_id = ? ORDER BY {part_order}",
-                            (row["id"],),
-                        )
-                    ]
+                part_order = "ordinal" if modern else "id"
+                parts = [
+                    json.loads(part["data"])
+                    for part in db.execute(
+                        f'SELECT data FROM "{part_table}" '
+                        f"WHERE message_id = ? ORDER BY {part_order}",
+                        (row["id"],),
+                    )
+                ]
                 data.setdefault("id", row["id"])
                 data.setdefault("time", {"created": row["time_created"]})
                 if modern:
@@ -229,6 +236,31 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
             )
         result.updated_at = result.entries[-1].timestamp
         return result
+
+
+def _hermes_block(value: Any) -> bool:
+    """Distinguish serialized content blocks from literal JSON in a conversation."""
+    if not isinstance(value, dict):
+        return False
+    kind = value.get("type")
+    if not isinstance(kind, str) or not kind:
+        return False
+    if kind in {"text", "input_text", "output_text"}:
+        return isinstance(value.get("text"), str)
+    if kind in {"thinking", "reasoning"}:
+        return isinstance(value.get("thinking", value.get("text")), str)
+    return kind in {
+        "image",
+        "input_image",
+        "image_url",
+        "audio",
+        "input_audio",
+        "file",
+        "tool_use",
+        "toolCall",
+        "tool_result",
+        "toolResult",
+    }
 
 
 def _value(value: Any) -> Any:

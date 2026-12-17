@@ -43,7 +43,7 @@ What `scripts/commit_check.py` checks: `.vorch/PROJECT.md` -> Commit hook. It re
 
 ## Test core pool
 
-Locally, every pytest run of every checkout claims its workers' cores from one pool per machine (all logical cores but two, at least the physical ones, `tests/cpu_pool.py`) and waits while they are busy, so parallel sessions queue instead of overloading the machine; `-n auto` means 2 workers there, an explicit `-n N` at most the pool's size. Each run appends a line to `~/.cache/vbot-test-cores/runs.jsonl` (checkout, cores, wait, duration, outcome). CI skips the pool and uses all cores.
+Locally, every pytest run of every checkout claims its workers' cores from one pool per machine (all logical cores but two, at least the physical ones, `tests/cpu_pool.py`) and waits while they are busy, so parallel sessions queue instead of overloading the machine. `-n auto` means 2 workers there, an explicit `-n N` at most the pool's size. Nested runs skip the pool while the parent holds cores. Shutdown and failed registration release the cores and restore the environment for later runs in the same interpreter. Each run appends a line to `~/.cache/vbot-test-cores/runs.jsonl` (checkout, cores, wait, duration, outcome). A separate file lock serializes rotation and appends across checkouts. CI skips the pool and uses all cores.
 
 ## References
 

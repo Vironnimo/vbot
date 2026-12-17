@@ -149,10 +149,13 @@ class Runtime(RuntimeServiceGraph):
         self.oauth_redirects = OAuthRedirects()
         self._clear_service_references()
 
-    def start(self, *, defer_background: bool = False) -> None:
-        """Start the dependency-ordered service graph, cleaning up a failed bootstrap."""
+    def _ensure_not_closing(self) -> None:
         if self._close_task is not None and not self._close_task.done():
             raise RuntimeError("Runtime is closing")
+
+    def start(self, *, defer_background: bool = False) -> None:
+        """Start the dependency-ordered service graph, cleaning up a failed bootstrap."""
+        self._ensure_not_closing()
         if not self._started:
             self._close_task = None
         bootstrap(self, defer_background=defer_background)
@@ -459,6 +462,9 @@ class Runtime(RuntimeServiceGraph):
         service references and closes logging. A single failure is re-raised
         unchanged; several are raised together as an ``ExceptionGroup``.
         """
+        # A concurrent synchronous stop would release services still needed by
+        # the async drain. Only aclose() can join that shutdown.
+        self._ensure_not_closing()
         run_shutdown(self)
 
     async def aclose(self) -> None:

@@ -387,8 +387,9 @@ def test_concurrent_writers_keep_every_entry(
 
 
 @pytest.mark.parametrize("failing", ["document", "key file"])
+@pytest.mark.parametrize("failure", [PermissionError, FileNotFoundError])
 def test_an_io_error_while_reading_is_retried_and_never_remembered(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str, failure: type[OSError]
 ) -> None:
     data_directory(tmp_path)
     store = open_store(tmp_path)
@@ -406,7 +407,7 @@ def test_an_io_error_while_reading_is_retried_and_never_remembered(
     def busy_open(path: Path, *args: Any, **kwargs: Any) -> Any:
         if path == target and failures["left"]:
             failures["left"] -= 1
-            raise PermissionError(13, "The file is in use by another process", str(path))
+            raise failure("temporary read failure")
         return real_open(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", busy_open)
@@ -416,6 +417,12 @@ def test_an_io_error_while_reading_is_retried_and_never_remembered(
     reader = open_store(tmp_path)
     assert reader.entries(CREDENTIALS) == {"OPENAI_API_KEY": "sk-openai"}
     assert sleeps
+
+    # One inconsistent open must never authorize replacing an intact store.
+    failures["left"] = 1
+    with pytest.raises(SecretStoreError):
+        reader.reset()
+    assert store.path.read_bytes() == written
 
     # A longer hold must also block a warm reader from using its cached entries.
     failures["left"] = 1_000

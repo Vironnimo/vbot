@@ -90,6 +90,8 @@ Page availability checks run outside the Settings mutation lock. The catalog cap
 
 `extensions.list` and `extensions.reload` return the same `{extensions: [...], settings: {...}}` catalog shape. `settings` is the persisted `extensions` section as `settings.update` writes it (`disabled` in saved order, `config`), including entries of Extensions without a record, so a writer can change one entry and send the section it read as `base` (`webui/autosave.md`). Each record projection includes status/path/error/shadowing/manifest metadata, persisted non-secret config, loaded schema metadata, capability summary, and derived readiness; secret fields expose only their `env_key` and live `set` boolean. Declared Commands are projected with their name and whether the stable live `CommandDispatcher` currently registers that name to this Extension, so collision-skipped declarations remain visible without being reported as active.
 
+Only loaded records expose capabilities. A failed registration keeps its diagnostic and manifest metadata, but the catalog omits any declarations collected before the failure.
+
 Readiness is a display projection, not a stored Extension status. A loaded Extension with declared Tools is `waiting` when at least one currently applied Tool is not ready; otherwise it is `ready`. A collision-skipped Tool is not applied and therefore not ready.
 
 ## Enable, disable, and configuration decisions
@@ -101,7 +103,7 @@ The disabled set and config are persisted together under Settings, but their run
 - Any newly enabled name: perform one full `reload_extensions()` after persistence. A mixed enable/disable save needs no second disable pass because the rebuild reads the final persisted set.
 - Explicit reload: rebuild the whole layer even when the disabled set did not change, so disk edits/additions/deletions and repaired failures become visible.
 
-Successful explicit reload and Settings mutations that reload/enable/disable Extensions publish `resource_changed(kind="commands")` and then an unscoped `resource_changed(kind="extensions")` (page descriptors) after the structural work. Config-only saves publish neither because per-call values change without altering the Command catalog or page registrations.
+Explicit reload and Settings mutations that reload, enable or disable Extensions invalidate Commands, page descriptors and Skills in that order. If a later contribution refresh fails after the registry swap or live deactivation, clients still receive those invalidations and the caller receives the error. A refusal before publication leaves the catalogs alone. Config-only saves leave Commands and page registrations unchanged.
 
 ## Full reload sequence
 

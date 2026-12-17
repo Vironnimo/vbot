@@ -17,8 +17,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from core.debug._privacy import PRIVATE_FILE_MODE, ensure_debug_directory
-from core.debug.store import _TRACE_THREAD
+from core.debug._privacy import PRIVATE_FILE_MODE, debug_directory_exists, ensure_debug_directory
+from core.debug.store import _TRACE_THREAD, _temporary_json_stem
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_text, write_new_bytes
 from core.utils.file_status import is_link_status, stat_or_none
@@ -132,13 +132,9 @@ class SpeechDebugStore:
         await _TRACE_THREAD.call_async(self._prune)
 
     def _check_directory(self) -> bool:
-        try:
-            status = self._directory.lstat()
-        except FileNotFoundError:
-            return False
-        if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
-            raise ValueError("Speech debug directory must be a regular directory")
-        return True
+        return debug_directory_exists(self._directory.parent) and debug_directory_exists(
+            self._directory
+        )
 
     @staticmethod
     def _validate_id(recording_id: str) -> None:
@@ -272,24 +268,21 @@ class SpeechDebugStore:
             (self._directory / f"{recording_id}.audio").unlink(missing_ok=True)
         # A crash between audio creation and metadata publication leaves only
         # an unlisted blob. No in-process writer can overlap this ordered sweep.
-        retained = {record["recording_id"] for record in records[:limit]}
-        if self._check_directory():
-            for path in self._directory.iterdir():
-                if (
-                    path.suffix in {".audio", ".json"}
-                    and _is_recording_id(path.stem)
-                    and path.stem not in retained
-                    and not stat.S_ISDIR(path.lstat().st_mode)
-                ):
-                    path.unlink(missing_ok=True)
+        self._remove_unretained({record["recording_id"] for record in records[:limit]})
 
     def _clear(self) -> None:
+        self._remove_unretained(set())
+
+    def _remove_unretained(self, retained: set[str]) -> None:
         if not self._check_directory():
             return
         for path in self._directory.iterdir():
-            if (
+            unretained = (
                 path.suffix in {".json", ".audio"}
                 and _is_recording_id(path.stem)
-                and not stat.S_ISDIR(path.lstat().st_mode)
+                and path.stem not in retained
+            )
+            if (unretained or _is_recording_id(_temporary_json_stem(path))) and not stat.S_ISDIR(
+                path.lstat().st_mode
             ):
                 path.unlink(missing_ok=True)

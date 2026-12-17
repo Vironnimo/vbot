@@ -185,6 +185,11 @@ class TerminalCatalog:
     async def delete_group_for_operator(self, group_id: str) -> dict[str, Any]:
         """Remove one user view; its Terminals keep running in their own views."""
         self.require_group(group_id)
+        if self._operator_store.has_retained_group_id(group_id):
+            raise TerminalManagerError(
+                f"Terminal group {group_id} has a duplicate ID in terminals/groups.json. "
+                "Repair the duplicate and restart vBot before deleting the group."
+            )
         pinned = [info for info in self._terminals() if info.group_id == group_id]
         for info in pinned:
             self._pin(info.terminal_id, None)

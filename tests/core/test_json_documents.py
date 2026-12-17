@@ -132,6 +132,12 @@ def test_strip_unknown_fields_keeps_only_modeled_fields_at_every_level() -> None
             {"entries": [{"id": "a", "name": "A"}]},
             id="ambiguous-identity-skipped",
         ),
+        pytest.param(
+            {"entries": [{"id": "a", "extra": 1}]},
+            {"entries": [{"id": "a", "name": "A"}, {"id": "a", "name": "B"}]},
+            {"entries": [{"id": "a", "name": "A"}, {"id": "a", "name": "B"}]},
+            id="ambiguous-destination-skipped",
+        ),
     ],
 )
 def test_preserve_unknown_fields(
@@ -235,12 +241,13 @@ def test_write_json_document_creates_a_versioned_document(tmp_path: Path) -> Non
 
 def test_write_json_document_round_trips_unknown_fields(tmp_path: Path) -> None:
     path = tmp_path / "doc.json"
+    future = [1, 2, {"escaped": "\udcff", "literal": "\\udcff", "name": "ünï"}]
     path.write_text(
         json.dumps(
             {
                 "format_version": 1,
                 "title": "old",
-                "future": [1, 2],
+                "future": future,
                 "entries": [{"id": "a", "name": "A", "extra": {"deep": 1}}],
             }
         ),
@@ -249,14 +256,34 @@ def test_write_json_document_round_trips_unknown_fields(tmp_path: Path) -> None:
     loaded = strip_unknown_fields(_read(path), SHAPE)
     loaded["title"] = "new"
 
-    write_json_document(path, loaded, FORMAT)
+    committed = write_json_document(path, loaded, FORMAT)
 
+    assert committed == path.read_text(encoding="utf-8")
+    assert "ünï" in committed
     assert _read(path) == {
         "format_version": 1,
         "title": "new",
         "entries": [{"id": "a", "name": "A", "extra": {"deep": 1}}],
-        "future": [1, 2],
+        "future": future,
     }
+
+
+def test_write_json_document_preserves_deep_unknown_data(tmp_path: Path) -> None:
+    path = tmp_path / "doc.json"
+    nested = "[" * 550 + "0" + "]" * 550
+    path.write_text('{"format_version":1,"future":' + nested + "}", encoding="utf-8")
+    write_json_document(path, {"title": "changed"}, FORMAT)
+    assert json.dumps(_read(path)["future"]) == nested
+
+
+def test_write_json_document_never_emits_an_overflowing_number(tmp_path: Path) -> None:
+    path = tmp_path / "doc.json"
+    original = '{"format_version":1,"future":1e500}'
+    path.write_text(original, encoding="utf-8")
+    with pytest.raises(JsonDocumentWriteError) as error:
+        write_json_document(path, {"title": "changed"}, FORMAT)
+    assert error.value.diagnostics[0].code == "invalid_json"
+    assert path.read_text(encoding="utf-8") == original
 
 
 def test_write_json_document_keeps_unmodeled_map_entries_of_drop_empty_maps(

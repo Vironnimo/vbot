@@ -135,20 +135,46 @@ class TestFullCycle:
         assert trace["body"] == recorded
         assert trace["headers"]["Content-Encoding"] == encoding
 
-    def test_body_limit_keeps_the_start_of_each_body_and_counts_the_rest(self, store):
-        recorder = ProviderDebugRecorder(store, body_limit=4)
+    @pytest.mark.parametrize(
+        ("limit", "request_body", "response", "expected_request", "expected_response"),
+        [
+            # A cut wire body is kept as received. Decoding it would fail.
+            (
+                4,
+                b"prompt",
+                b"abcdefgh",
+                "prom\n[2 more bytes not recorded]",
+                "abcd\n[4 more bytes not recorded]",
+            ),
+            # Complete compressed bodies can expand beyond the limit.
+            (
+                64,
+                b"p" * 100,
+                gzip.compress(b"r" * 200),
+                "p" * 64 + "\n[36 more bytes not recorded]",
+                "r" * 64 + "\n[136 more bytes not recorded]",
+            ),
+        ],
+        ids=["wire-prefix", "decoded-prefix"],
+    )
+    def test_body_limit_keeps_the_start_of_each_body_and_counts_the_rest(
+        self, store, limit, request_body, response, expected_request, expected_response
+    ):
+        recorder = ProviderDebugRecorder(store, body_limit=limit)
         capture = recorder.begin_capture(
-            method="POST", url="https://api.example.com/v1/images", headers={}, body=b"prompt"
+            method="POST",
+            url="https://api.example.com/v1/images",
+            headers={"Content-Encoding": "gzip"},
+            body=gzip.compress(request_body),
         )
         capture.record_response_head(200, {"Content-Encoding": "gzip"})
-        capture.feed_body(b"abc")
-        capture.feed_body(b"defgh")
+        capture.feed_body(response[:3])
+        capture.feed_body(response[3:])
         capture.finalize()
 
         trace = _latest_trace(store)
-        # A cut body is kept as received; decoding it would fail.
-        assert trace["request"]["body"] == "prom\n[2 more bytes not recorded]"
-        assert trace["response"]["body"] == "abcd\n[4 more bytes not recorded]"
+        assert trace["request"]["body"] == expected_request
+        assert trace["response"]["body"] == expected_response
 
 
 class TestRedaction:

@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
+from core.skills._authoring_documents import _archived_name, _projected_name
 from core.skills._history import (
     FileState,
     SkillHistory,
@@ -41,7 +42,7 @@ from core.skills._revert_journal import (
     write_cursor,
     write_journal,
 )
-from core.skills.skills import SkillRegistry
+from core.skills.skills import SKILL_FILENAME, SkillRegistry
 from core.utils.atomic import atomic_write_bytes, sync_directory
 from core.utils.file_status import exists_strict, is_dir_strict, is_link_status, stat_or_none
 from core.utils.ids import is_reserved_name, new_id
@@ -373,6 +374,7 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
         for diagnostic in SkillRegistry.load(root).diagnostics()
     }
     archived: dict[str, bool] = {}
+    archived_names: dict[str, str] = {}
 
     def available(archive_id: str) -> bool:
         if archive_id not in archived:
@@ -388,6 +390,7 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
     for step in steps:
         target = step.target
         package_name = step.package_name
+        destination = root / package_name
         if step.action == "restore":
             assert step.archive_id is not None
             if not available(step.archive_id):
@@ -395,14 +398,22 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
                     f"Revision {target.id} cannot be reverted: the archived package of "
                     f"Skill '{step.skill}' was permanently deleted."
                 )
-            if occupied[package_name] or step.skill in package_names.values():
+            declared = archived_names.pop(step.archive_id, None)
+            if declared is None:
+                declared = _archived_name(archive_root / step.archive_id, destination)
+            if declared is None:
                 raise RevertError(
-                    f"Revision {target.id} cannot be reverted: a Skill named "
-                    f"'{step.skill}' exists. Delete or rename it first."
+                    f"Archived Skill '{step.skill}' has no readable {SKILL_FILENAME}."
                 )
+            for name in (step.skill, declared):
+                if occupied[package_name] or name in package_names.values():
+                    raise RevertError(
+                        f"Revision {target.id} cannot be reverted: a Skill named "
+                        f"'{name}' exists. Delete or rename it first."
+                    )
             archived[step.archive_id] = False
             live[package_name] = occupied[package_name] = True
-            package_names[root / package_name] = step.skill
+            package_names[destination] = declared
             continue
         if not live[package_name]:
             raise RevertError(
@@ -416,8 +427,19 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
                 )
             if step.archive_id is not None:
                 archived[step.archive_id] = True
+                archived_names[step.archive_id] = package_names.get(destination, step.skill)
             live[package_name] = occupied[package_name] = False
-            package_names.pop(root / package_name, None)
+            package_names.pop(destination, None)
+        elif (text := step.writes.get(SKILL_FILENAME)) is not None:
+            # Undoing an outside edit can free a name for a later restore,
+            # or claim it. Check this before the durable plan is admitted.
+            declared = _projected_name(destination, text)
+            if package_names.get(destination) != declared and declared in package_names.values():
+                raise RevertError(
+                    f"Revision {target.id} cannot be reverted: a Skill named "
+                    f"'{declared}' exists. Delete or rename it first."
+                )
+            package_names[destination] = declared
 
 
 def _prepare(
@@ -600,11 +622,15 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
             }
             if _digests(package_state(source)) != expected:
                 raise OSError(f"The Skill package files changed during the revert: {source}")
-            if step.action == "restore" and any(
-                diagnostic.name == step.revision.skill
-                for diagnostic in SkillRegistry.load(root).diagnostics()
-            ):
-                raise OSError(f"A Skill named '{step.revision.skill}' exists in this home.")
+            if step.action == "restore":
+                declared = _archived_name(source, destination)
+                if declared is None:
+                    raise OSError(
+                        f"Archived Skill '{step.revision.skill}' has no readable {SKILL_FILENAME}."
+                    )
+                for diagnostic in SkillRegistry.load(root).diagnostics():
+                    if diagnostic.name in (step.revision.skill, declared):
+                        raise OSError(f"A Skill named '{diagnostic.name}' exists in this home.")
             destination.parent.mkdir(exist_ok=True)
             source.rename(destination)
         elif source_identity is not None or existing != step.identity:
@@ -634,9 +660,21 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
             if record.after is None:
                 target.unlink()
             else:
-                data = step.texts[record.path].encode()
+                text = step.texts[record.path]
+                data = text.encode()
                 if hashlib.sha256(data).hexdigest() != record.after:
                     raise OSError(f"The pending text is invalid for {target}")
+                if record.path == SKILL_FILENAME:
+                    # A different package may have claimed this name since
+                    # planning. Preserve pre-existing duplicates on body edits.
+                    declared = _projected_name(source, text)
+                    owners = {
+                        item.path.parent
+                        for item in SkillRegistry.load(root).diagnostics()
+                        if item.name == declared
+                    }
+                    if owners and source not in owners:
+                        raise OSError(f"A Skill named '{declared}' exists in this home.")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_bytes(target, data)
         if record.after is None:

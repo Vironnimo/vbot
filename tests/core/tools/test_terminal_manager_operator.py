@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from datetime import timedelta
@@ -841,3 +842,19 @@ async def test_deleting_a_group_returns_its_terminals_to_their_views_and_stops_n
     assert by_id[outsider]["group_id"] == "auto:manual"
     with pytest.raises(TerminalNotFoundError):
         await manager.delete_group_for_operator(group_id)
+
+
+@pytest.mark.asyncio
+async def test_group_delete_cannot_expose_a_duplicate_after_restart(tmp_path: Path) -> None:
+    path = tmp_path / "groups.json"
+    group = {"id": "grp_one", "name": "Work", "created_at": "2026-01-01T00:00:00Z", "order": []}
+    original = json.dumps({"format_version": 1, "groups": [group, {**group, "name": "Other"}]})
+    path.write_text(original, encoding="utf-8")
+    manager = _manager(groups_path=path, data_dir=tmp_path)
+    try:
+        with pytest.raises(TerminalManagerError):
+            await manager.delete_group_for_operator("grp_one")
+        assert [row["name"] for row in manager.list_groups_for_operator()] == ["Work"]
+        assert path.read_text(encoding="utf-8") == original
+    finally:
+        await manager.aclose()

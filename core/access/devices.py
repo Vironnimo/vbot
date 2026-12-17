@@ -365,8 +365,13 @@ class DeviceStore:
             due = False
             while device is not None and device.id not in seen:
                 seen.add(device.id)
-                self._usage[device.id] = (now, client)
-                due |= now - device.last_used_at >= LAST_USE_WRITE_INTERVAL
+                # The wall clock can move back before the next flush. Keep
+                # the latest activity and its client together for each issuer.
+                latest = self._usage.get(device.id)
+                if latest is None or now >= latest[0]:
+                    latest = (now, client)
+                    self._usage[device.id] = latest
+                due |= latest[0] - device.last_used_at >= LAST_USE_WRITE_INTERVAL
                 device = self._devices.get(device.approved_by) if device.via == "ticket" else None
             return due
 

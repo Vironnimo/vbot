@@ -859,6 +859,10 @@ async def test_aclose_cancels_work_and_persists_handed_off_traces(
         assert await asyncio.to_thread(write_entered.wait, 5)
         closing = asyncio.create_task(runtime.aclose())
         await drain_entered.wait()
+        # A synchronous stop cannot join the drain or close its live databases.
+        with pytest.raises(RuntimeError, match="Runtime is closing"):
+            runtime.stop()
+        assert runtime.canonical_databases()
     finally:
         release_write.set()
         await runtime.aclose()

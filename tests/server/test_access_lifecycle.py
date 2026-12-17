@@ -188,6 +188,55 @@ def test_expiry_closes_connections_even_when_persistence_fails_or_caller_cancels
     asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["rename", "create-browser", "rebind-browser"])
+async def test_device_changes_reach_open_lists_after_the_caller_cancels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    service = _service()
+    loop = asyncio.get_running_loop()
+    changes: list[dict[str, Any]] = []
+
+    def changed() -> None:
+        assert asyncio.get_running_loop() is loop
+        changes.append(service.list_devices(_HOST))
+
+    await service.start(tmp_path, on_change=changed)
+    try:
+        device_id, token = await _pair(service)
+        principal = None
+        if operation == "rebind-browser":
+            first = service.issue_ticket(_principal(service, token), "Window")["ticket"]
+            redeemed = await service.redeem_ticket(first, _facts(service))
+            assert redeemed is not None and redeemed.token is not None
+            principal = _principal(service, redeemed.token)
+        changes.clear()
+        write = DeviceStore._write
+
+        def persist(store: DeviceStore, devices: Any) -> None:
+            write(store, devices)
+            # Cancel before the worker can return its result to the request.
+            loop.call_soon_threadsafe(request.cancel)
+
+        monkeypatch.setattr(DeviceStore, "_write", persist)
+        request: asyncio.Task[Any]
+        if operation == "rename":
+            request = asyncio.create_task(service.rename_device(device_id, "Laptop", _HOST))
+        else:
+            ticket = service.issue_ticket(_HOST, "Window")["ticket"]
+            request = asyncio.create_task(service.redeem_ticket(ticket, _facts(service), principal))
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert changes == [service.list_devices(_HOST)]
+        if operation == "rename":
+            assert changes[0]["devices"][0]["name"] == "Laptop"
+        else:
+            browsers = [item for item in changes[0]["devices"] if item["kind"] == "browser"]
+            assert [item["approved_by"] for item in browsers] == ["host"]
+    finally:
+        await service.close()
+
+
 def test_redeeming_a_fresh_ticket_repairs_an_old_browser_delegation(
     tmp_path: Path,
 ) -> None:

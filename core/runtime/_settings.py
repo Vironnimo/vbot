@@ -114,7 +114,16 @@ async def apply_settings_change(
         or previous.get("extension_directories") != current.get("extension_directories")
     )
     refresh_extension_layer = rebuild_extensions or bool(newly_disabled)
-    extension_layer_changed = await apply_effect(
+    previous_registry = runtime.extensions
+    # Live disable changes records in place. A full rebuild swaps the registry.
+    disabling = []
+    if newly_disabled and not rebuild_extensions and previous_registry is not None:
+        disabling = [
+            record
+            for record in previous_registry.records()
+            if record.name in newly_disabled and record.status == "loaded"
+        ]
+    extension_layer_refreshed = await apply_effect(
         "extensions",
         refresh_extension_layer,
         lambda: (
@@ -124,12 +133,20 @@ async def apply_settings_change(
         ),
         setting="extensions.disabled",
     )
-    if extension_layer_changed:
+    if extension_layer_refreshed:
         pending.discard("skills")
         if rebuild_extensions:
             pending.discard("recall")
     if not still_current():
         return SettingsChangeEffects()
+
+    # The catalogs can already be live when a later contribution fails.
+    # Invalidate them without clearing the failed effect's retry.
+    extension_catalog_changed = (
+        extension_layer_refreshed
+        or runtime.extensions is not previous_registry
+        or any(record.status == "disabled" for record in disabling)
+    )
 
     old_providers = previous.get("providers") or {}
     new_providers = current.get("providers") or {}
@@ -144,7 +161,7 @@ async def apply_settings_change(
     )
 
     skills_changed = False
-    if not extension_layer_changed:
+    if not extension_layer_refreshed:
         skills_changed = await apply_effect(
             "skills",
             "skills" in refresh_sections
@@ -172,7 +189,7 @@ async def apply_settings_change(
             if not still_current():
                 return SettingsChangeEffects()
 
-    if not (rebuild_extensions and extension_layer_changed):
+    if not (rebuild_extensions and extension_layer_refreshed):
         await apply_effect(
             "recall",
             "recall" in refresh_sections or previous.get("recall") != current.get("recall"),
@@ -247,8 +264,8 @@ async def apply_settings_change(
     if not still_current():
         return SettingsChangeEffects()
     return SettingsChangeEffects(
-        commands_changed=extension_layer_changed,
-        skills_changed=extension_layer_changed or skills_changed,
+        commands_changed=extension_catalog_changed,
+        skills_changed=extension_catalog_changed or skills_changed,
         agents_changed=agents_changed,
         model_favorites_changed=previous.get("model_favorites") != current.get("model_favorites"),
         error=errors[0] if errors else None,

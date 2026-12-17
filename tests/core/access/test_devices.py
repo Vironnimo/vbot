@@ -210,13 +210,16 @@ def test_ticket_browser_activity_renews_its_existing_issuer_chain(tmp_path: Path
     store.add(paired)
     later = _NOW + timedelta(days=89)
     assert store.record_use(browser.id, "10.0.0.9", now=later)
+    # A clock adjustment before the write cannot move either last use back.
+    assert store.record_use(browser.id, "10.0.0.8", now=later - timedelta(minutes=2))
     store.flush_usage()
     loaded = _loaded(tmp_path)
     assert {device.id for device in loaded.expired_devices(now=_NOW + timedelta(days=91))} == {
         paired.id
     }
-    used_issuer = loaded.get(issuer.id)
-    assert used_issuer is not None and used_issuer.last_used_at == later
+    for device_id in (issuer.id, browser.id):
+        used = loaded.get(device_id)
+        assert used is not None and (used.last_used_at, used.last_client) == (later, "10.0.0.9")
     # An explicitly spared browser remains usable after its issuer is gone.
     store.remove([issuer.id])
     assert store.record_use(browser.id, "10.0.0.9", now=later + timedelta(hours=2))

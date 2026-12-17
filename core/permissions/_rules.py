@@ -240,7 +240,7 @@ def check_permission_rules(value: object, *, platform: str = sys.platform) -> Ru
         return RuleSetCheck(value, (), ())
     if not isinstance(value, Mapping):
         return RuleSetCheck(None, (), (RuleSetProblem(None, _not_an_object(value)),))
-    mapping = cast("Mapping[object, object]", value)
+    mapping = dict(cast("Mapping[object, object]", value))
     problems = [
         RuleSetProblem(str(key), _unknown_part(key))
         for key in mapping
@@ -268,7 +268,10 @@ def check_permission_rules(value: object, *, platform: str = sys.platform) -> Ru
             except PermissionRulesError as error:
                 problems.append(RuleSetProblem(part, str(error), reason=error.reason))
             continue
-        for index, item in enumerate(listed):
+        # A caller may supply a one-shot iterable. Normalize the same items
+        # we checked, even after collecting feedback for every rule.
+        mapping[part] = items = tuple(listed)
+        for index, item in enumerate(items):
             try:
                 _rule_list(part, [item], notes=notes, windows=platform == "win32")
             except PermissionRulesError as error:
@@ -284,7 +287,7 @@ def check_permission_rules(value: object, *, platform: str = sys.platform) -> Ru
                 )
     if problems:
         return RuleSetCheck(None, tuple(notes), tuple(problems))
-    return RuleSetCheck(normalize_permission_rules(value, platform=platform), tuple(notes), ())
+    return RuleSetCheck(normalize_permission_rules(mapping, platform=platform), tuple(notes), ())
 
 
 def normalize_permission_rule(text: object, *, platform: str = sys.platform) -> RuleNormalization:
@@ -703,7 +706,11 @@ def _parse_rule(text: str, *, windows: bool) -> tuple[PermissionRule, str | None
             )
         pattern_text = "*"
     if kind in PATH_RULE_KINDS:
-        pattern = _path_pattern(pattern_text, windows=windows)
+        try:
+            pattern = _path_pattern(pattern_text, windows=windows)
+        except ValueError:
+            # split_lexical also accepts file: URLs, whose authority can be incomplete.
+            raise _RuleProblemError("a file URL needs a valid address.") from None
         foreign = foreign or (pattern_text.startswith("//") and not pattern.startswith("//"))
     elif kind == "Shell":
         pattern = _command_pattern(pattern_text)
@@ -773,7 +780,11 @@ def _host_pattern(text: str) -> str:
     if host.startswith("domain:"):
         host = host[len("domain:") :].strip()
     if "://" in host:
-        host = urlsplit(host).hostname or ""
+        try:
+            host = urlsplit(host).hostname or ""
+        except ValueError:
+            # A pasted URL may still be missing a closing IPv6 bracket.
+            raise _RuleProblemError("Web needs a URL with a valid host name.") from None
     if host == "*":
         return "*"
     wildcard = host.startswith("*.")

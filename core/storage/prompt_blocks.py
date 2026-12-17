@@ -114,9 +114,17 @@ def validate_prompt_layout_data(data: Any) -> list[JsonDiagnostic]:
         warn_unknown_fields(
             diagnostics, entry_path, entry, LAYOUT_ENTRY_SHAPE, label="layout entry field"
         )
-        validate_non_empty_string(
-            diagnostics, child_path(entry_path, "id"), entry.get("id"), required=True
-        )
+        block_id = entry.get("id")
+        id_path = child_path(entry_path, "id")
+        validate_non_empty_string(diagnostics, id_path, block_id, required=True)
+        # A user: entry declares a block with its own override path. Unknown
+        # contributor ids can stay inert until their owner is present.
+        if (
+            isinstance(block_id, str)
+            and block_id.startswith("user:")
+            and not is_valid_agent_id(block_id.removeprefix("user:"))
+        ):
+            add_error(diagnostics, id_path, "invalid custom block slug")
         if "enabled" in entry and not isinstance(entry["enabled"], bool):
             add_error(diagnostics, child_path(entry_path, "enabled"), "must be a boolean")
         source = entry.get("source")

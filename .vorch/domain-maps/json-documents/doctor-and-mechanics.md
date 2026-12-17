@@ -8,7 +8,13 @@ Read when changing retired fields, retained duplicate records, the `documents_wr
 
 ## Retained duplicate records
 
-- Calendar and Automations explicitly store effective records first and append every rejected raw record. For duplicate IDs, their `json_list(..., retains_rejected=True)` preserves unknown fields of the effective record only when matching all retained siblings verbatim leaves exactly one source. The catalogs reserve retained IDs, refuse deletion that would expose a shadow record after restart, and report duplicate IDs at their item paths in `doctor config`.
+- Calendar, Automations, Terminal groups and Terminal launch history store effective records first and append every rejected raw record. For duplicate IDs, their `json_list(..., retains_rejected=True)` preserves unknown fields of the effective record only when matching all retained siblings verbatim leaves exactly one source. All four report duplicate IDs at their item paths in `doctor config`.
+- Calendar, Automations and Terminal groups reserve retained IDs and refuse deletion that would expose a shadow record after restart. Terminal launch history keeps disputed pairs together on disk even when the effective entry leaves the visible history.
+- Other lists require a unique match in both the previous and the new list before transferring unknown fields.
+
+## Serialization
+
+The writer preserves escaped unpaired UTF-16 code units as JSON escapes. If a number overflows to infinity or the merged document exceeds the encoder's nesting limit, `JsonDocumentWriteError` leaves the original file in place. Unknown subtrees can be shared with the inputs to `preserve_unknown_fields`. Treat its result as read-only.
 
 ## Document change counter
 

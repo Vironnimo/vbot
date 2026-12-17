@@ -163,7 +163,11 @@ def _remedy(store: SecretStore, source: _Source) -> str:
     details: list[str] = []
     if source.problems:
         details.append(_describe_problems(source))
-    differing = _differing(store, source) if store.status().state == "available" else []
+    differing = (
+        _differing(store.entries(source.section), source)
+        if store.status().state == "available"
+        else []
+    )
     if differing:
         details.append(
             "differs from the Secret Store, which keeps its values: " + ", ".join(differing)
@@ -204,9 +208,8 @@ def _problem_order(item: str) -> tuple[int, str]:
     return (int(line) if line.isdigit() else 0, item)
 
 
-def _differing(store: SecretStore, source: _Source) -> list[str]:
+def _differing(stored: dict[str, str], source: _Source) -> list[str]:
     """Source entries missing or different in a single read of the store."""
-    stored = store.entries(source.section)
     return [
         _label(source.section, name)
         for name, value in sorted(source.entries.items())
@@ -220,9 +223,9 @@ def _held_problem(store: SecretStore, source: _Source) -> str | None:
         return _describe_problems(source)
     if not source.entries:
         return "holds no credentials to import"
-    if store.status().state != "available":
-        return "the Secret Store is not available"
-    differing = _differing(store, source)
+    # A failed comparison must leave the retirement journal pending. Check
+    # availability in the same read as the values used to decide deletion.
+    differing = _differing(store.entries(source.section, require_available=True), source)
     if differing:
         return "differs from the Secret Store (" + ", ".join(differing) + ")"
     return None

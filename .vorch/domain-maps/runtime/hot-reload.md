@@ -20,7 +20,7 @@ The Runtime's live reload paths: `apply_settings_change` and the Provider, local
 
 Live Skill, credential and Custom Provider reload orchestration and generation-checked publication live in `_settings.py`; Runtime keeps their stable public entrypoints.
 
-Failed live effects stay pending for their Runtime incarnation. Settings and Task Model RPCs supply the requested public paths, so repeating the same save retries its pending effects with current values. An unrelated mutation can complete independently. A successful Extension layer refresh also settles the Skill or Recall effects it covered.
+Failed live effects stay pending for their Runtime incarnation. Settings and Task Model RPCs supply the requested public paths, so repeating the same save retries its pending effects with current values. An unrelated mutation can complete independently. A successful Extension layer refresh also settles the Skill or Recall effects it covered. A registry swap or live disable still invalidates its catalogs when a later refresh fails, while that failure stays pending for retry.
 
 The Settings coordinator also checks the original startup identity after awaited reloads. A change that settles after shutdown or restart applies no remaining effects to the closed or replacement service graph and returns no catalog invalidations.
 

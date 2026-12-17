@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import stat
+import sys
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +15,7 @@ from uuid import uuid4
 
 import pytest
 
-from core.debug import protect_retained_debug_artifacts
+from core.debug import SpeechDebugStore, protect_retained_debug_artifacts
 from core.debug import store as store_module
 from core.debug.store import DebugTraceStore, InvalidTraceIdError, drain_debug_traces
 from core.storage.layout import DataDirectoryLayout
@@ -229,8 +230,11 @@ class TestSaveTrace:
         traces.mkdir(parents=True)
         (traces / f"{TRACE_ID_1}.json").write_text("raw orphan")
         (traces / f".{TRACE_ID_2}.json.{TRACE_ID_3}.tmp").write_text("partial wire body")
+        temporary_index = store.get_data_dir() / f".index.json.{TRACE_ID_3}.tmp"
+        temporary_index.write_text("partial metadata")
         store.save_trace(TRACE_ID_4, _make_trace_data(TRACE_ID_4, "2025-01-04T00:00:00Z"))
         assert [path.name for path in traces.iterdir()] == [f"{TRACE_ID_4}.json"]
+        assert not temporary_index.exists()
 
         # Another writer (an operator, an older process) replaced the index:
         # it is read again, and what it does not list is swept.
@@ -436,24 +440,72 @@ class TestRetentionPruning:
 
 
 class TestClearAll:
-    def test_clear_all_removes_every_trace_artifact_only(self, tmp_path):
+    def test_clear_all_removes_every_trace_artifact_only(self, tmp_path, deny_access, monkeypatch):
         store = DebugTraceStore(tmp_path, trace_limit=10)
         store.save_trace(TRACE_ID_1, _make_trace_data(TRACE_ID_1, "2025-01-01T00:00:00Z"))
         store.save_trace(TRACE_ID_2, _make_trace_data(TRACE_ID_2, "2025-01-02T00:00:00Z"))
         nested = store.get_data_dir() / "traces" / "nested"
         nested.mkdir()
         (nested / "leftover.json").write_text("sensitive trace")
-        other = store.get_data_dir().parent / "keep.txt"
+        temporary = store.get_data_dir() / f".index.json.{TRACE_ID_1}.tmp"
+        temporary.write_text("partial metadata")
+        other = store.get_data_dir() / ".index.json.unrelated.tmp"
         other.write_text("unrelated artifact")
+
+        # A failed directory check cannot count as a successful clear.
+        deny_access(store.get_data_dir())
+        with pytest.raises(PermissionError):
+            store.clear_all()
+        monkeypatch.undo()
+        assert len(store.get_traces()) == 2
 
         store.clear_all()
 
+        assert not temporary.exists()
         assert not (store.get_data_dir() / "traces").exists()
         assert not (store.get_data_dir() / "index.json").exists()
         assert store.get_traces() == []
         assert other.read_text() == "unrelated artifact"
         # Clearing again, with nothing left, is safe.
         store.clear_all()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("linked_root", [True, False], ids=["debug", "traces"])
+    async def test_directory_links_never_redirect_trace_operations(
+        self, tmp_path: Path, linked_root: bool
+    ) -> None:
+        other = DebugTraceStore(tmp_path / "other", trace_limit=1)
+        other.save_trace(TRACE_ID_1, _make_trace_data(TRACE_ID_1, "2025-01-01T00:00:00Z"))
+        store = DebugTraceStore(tmp_path, trace_limit=1)
+        link, target = store.get_data_dir(), other.get_data_dir()
+        if not linked_root:
+            link, target = link / "traces", target / "traces"
+        link.parent.mkdir(parents=True)
+        if sys.platform == "win32":
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+
+        assert store.get_traces() == []
+        with pytest.raises(ValueError):
+            store.get_trace(TRACE_ID_1)
+        with pytest.raises((ValueError, OSError)):
+            store.save_trace(TRACE_ID_2, _make_trace_data(TRACE_ID_2, "2025-01-02T00:00:00Z"))
+        if linked_root:
+            audio = target / "speech" / "stt_other.audio"
+            audio.parent.mkdir()
+            audio.write_bytes(b"other audio")
+            with pytest.raises(ValueError):
+                store.clear_all()
+            with pytest.raises(ValueError):
+                await SpeechDebugStore(tmp_path, lambda: {}).clear_async()
+            assert audio.read_bytes() == b"other audio"
+        else:
+            store.clear_all()
+            assert not link.exists()
+        assert other.get_trace(TRACE_ID_1)["trace_id"] == TRACE_ID_1
 
 
 # ---------------------------------------------------------------------------
