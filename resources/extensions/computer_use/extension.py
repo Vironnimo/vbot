@@ -691,11 +691,13 @@ class ComputerUseService:
         context: ToolContext,
         tool: str,
         work: Callable[[Access, Any, Desktop], Awaitable[str]],
+        *,
+        app_action: str | None = None,
     ) -> dict[str, Any]:
         """Run one Tool call: permission and Session checks, then *work*, as an envelope."""
         desktop: Desktop | None = None
         try:
-            state, agent = await self._begin(context, tool)
+            state, agent = await self._begin(context, tool, app_action)
             assert self._target is not None
             access = Access(state, ask=self.asks_per_app())
             desktop = Desktop(self._target, access, context)
@@ -732,7 +734,9 @@ class ComputerUseService:
         self.api.logger.debug("Computer Use %s call failed (code=%s)", tool, code)
         return tool_failure(code, message, retryable=False)
 
-    async def _begin(self, context: ToolContext, tool: str) -> tuple[SessionState, Any]:
+    async def _begin(
+        self, context: ToolContext, tool: str, app_action: str | None
+    ) -> tuple[SessionState, Any]:
         """Refuse the call unless Computer Use is ready and this Agent may use *tool*."""
         self._authorize(context, tool)
         key = _session_key(context)
@@ -751,6 +755,10 @@ class ComputerUseService:
         assert self._target is not None
         reason = await self._on_worker(self._target.readiness)
         agent = self._authorize(context, tool)
+        # A disconnect after the reply can both stop control and invalidate
+        # Session state. Only calls taking control must honor the Run's stop.
+        if tool != "computer_apps" or app_action == "open":
+            self._check_run(context.run_id or "")
         if not self.sessions.current(key, state):
             raise self._state_expired()
         self._readiness(reason)
@@ -1140,8 +1148,9 @@ class ComputerUseService:
             if routed is not None:
                 return routed
 
+        action = arguments.get("action")
+
         async def work(access: Access, agent: Any, desktop: Desktop) -> str:
-            action = arguments.get("action")
             if action == "list":
                 return await self._on_worker(
                     _listing, desktop, arguments.get("query"), context.programmatic
@@ -1152,9 +1161,6 @@ class ComputerUseService:
                 return await self._request(context, access, agent, arguments)
             if action == "release":
                 return await self._release(context)
-            # A stopped Run cannot open anything, even if a replacement Desktop
-            # has lost all its window references and app approvals.
-            self._check_run(context.run_id or "")
             if arguments.get("window_id") is not None:
                 try:
                     window = await self._on_worker(desktop.window, arguments["window_id"])
@@ -1178,7 +1184,7 @@ class ComputerUseService:
                 return f"{desktop.completed_action}\n{shot}"
             return await self._open(context, desktop, arguments.get("app"))
 
-        return await self._handle(context, "computer_apps", work)
+        return await self._handle(context, "computer_apps", work, app_action=action)
 
     async def _request(
         self, context: ToolContext, access: Access, agent: Any, arguments: dict[str, Any]

@@ -507,6 +507,41 @@ async def test_remote_drag_batches_hit_tests_and_capture_is_bounded(
         await link.close(computer)
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments", "expected"),
+    [
+        ("computer", {"action": "type", "text": "no"}, "computer_use_interrupted"),
+        ("computer_batch", {"actions": [{"action": "screenshot"}]}, "computer_use_interrupted"),
+        ("computer_apps", {"action": "open", "app": "Notepad"}, "computer_use_interrupted"),
+        ("computer_apps", {"action": "list"}, "computer_use_state_expired"),
+    ],
+)
+async def test_disconnect_after_readiness_reports_the_stop_only_for_calls_taking_control(
+    computer: Harness, monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict, expected: str
+) -> None:
+    link = NativeLink(computer.computers)
+    await link.connect()
+    try:
+        context = remote_context(computer, link)
+        assert (await computer.call("computer", {"action": "screenshot"}, context))["ok"]
+        answer = link._answer
+
+        async def disconnect_after_reply(connection, request):
+            await answer(connection, request)
+            if request["operation"] == "readiness":
+                link.registry.disconnect(connection)
+
+        monkeypatch.setattr(link, "_answer", disconnect_after_reply)
+        call = computer.context_for(tool, execution=context.execution)
+        result = await computer.call(tool, arguments, call)
+        assert result["error"]["code"] == expected
+        assert not link.target.inputs and not link.target.opened
+        await link.disconnect()
+        await link.connect()
+    finally:
+        await link.close(computer)
+
+
 @pytest.mark.parametrize("instance_id", ["app_running", "replacement"])
 async def test_reconnect_stops_the_old_run_and_invalidates_its_screen_references(
     computer: Harness, monkeypatch: pytest.MonkeyPatch, instance_id: str
