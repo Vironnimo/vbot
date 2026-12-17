@@ -885,8 +885,7 @@ class ShellTool:
             reason: StopReason = "run_cancelled" if context.is_cancelled() else "user"
             return self._keep(self._stop(command_id, reason))
 
-        if context.background_registration_hook is not None:
-            context.background_registration_hook(move_to_background)
+        context.register_background_wait(move_to_background)
         context.on_cancel(cancel)
 
         async def wait_for_command() -> CommandWaitOutcome:

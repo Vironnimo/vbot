@@ -151,7 +151,7 @@ class Shell:
             project_id="project-a",
             tool_settings={"bash": {"allowed_env": ["API_TOKEN"]}},
             cancel_registration_hook=self.cancel_callbacks.append,
-            background_registration_hook=self.background_callbacks.append,
+            _background_wait_hook=self.background_callbacks.append,
             result_persisted_hook=self.persisted.append,
             emit_hook=lambda _event, payload: self.live_output.append(payload),
             permissions=self.permissions,

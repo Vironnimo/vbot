@@ -354,7 +354,12 @@ class ToolContext:
     cancellation_hook: ToolCancellationHook | None = None
     cancel_registration_hook: ToolCancelRegistrationHook | None = None
     cancel_check_hook: ToolCancelCheckHook | None = None
-    background_registration_hook: Callable[[ToolBackgroundCallback], None] | None = None
+    # SDK callbacks opt in to a manual move only. Built-in waits can also
+    # decide whether it is safe to release early for a pending Steer.
+    background_registration_hook: Callable[[Callable[[], bool]], None] | None = None
+    _background_wait_hook: Callable[[ToolBackgroundCallback], None] | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
     note_hook: ToolNoteHook | None = None
     skill_activation_hook: ToolSkillActivationHook | None = None
     result_persisted_hook: ToolResultPersistedHook | None = None
@@ -1022,6 +1027,13 @@ class ToolContext:
             return False
 
         return self.cancellation_hook()
+
+    def register_background_wait(self, callback: ToolBackgroundCallback) -> None:
+        """Register a built-in wait, retaining manual control outside Chat."""
+        if self._background_wait_hook is not None:
+            self._background_wait_hook(callback)
+        elif self.background_registration_hook is not None:
+            self.background_registration_hook(lambda: callback("user"))
 
     def on_cancel(self, callback: ToolCancelCallback) -> None:
         """Register a cancel callback for this call when the runtime exposes a hook.

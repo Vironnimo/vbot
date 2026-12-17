@@ -244,6 +244,9 @@ class _EmittingToolRegistry(ToolRegistry):
             tool_restriction=self._tool_restriction,
             tool_denial_resolver=self._denial_resolver,
             background_registration_hook=lambda callback: self._run.register_tool_background(
+                context.tool_call_id, lambda reason: reason == "user" and callback()
+            ),
+            _background_wait_hook=lambda callback: self._run.register_tool_background(
                 context.tool_call_id, callback
             ),
         )

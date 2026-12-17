@@ -828,13 +828,13 @@ async def test_wait_ends_at_a_matching_line_or_an_idle_program(
     else:
         arguments["timeout"] = 300
         context = dataclasses.replace(
-            context, background_registration_hook=releases.append, programmatic=ending == "script"
+            context, _background_wait_hook=releases.append, programmatic=ending == "script"
         )
 
     if ending.startswith("input-"):
         arguments.update(action="input", key="enter", pattern="not printed")
     waiting = asyncio.ensure_future(terminal(arguments, context))
-    if context.background_registration_hook is not None:
+    if context._background_wait_hook is not None:
         await eventually(lambda: bool(releases))
         if ending == "script":
             assert not releases[-1]("steering")

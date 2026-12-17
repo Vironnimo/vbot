@@ -922,8 +922,7 @@ async def _wait_unless_released(context: ToolContext, waiting: Awaitable[str]) -
         released.set_result(reason)
         return True
 
-    if context.background_registration_hook is not None:
-        context.background_registration_hook(release)
+    context.register_background_wait(release)
     wait = asyncio.ensure_future(waiting)
     try:
         await asyncio.wait((wait, released), return_when=asyncio.FIRST_COMPLETED)

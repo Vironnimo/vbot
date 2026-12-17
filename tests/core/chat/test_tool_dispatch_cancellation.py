@@ -1,4 +1,4 @@
-"""Per-Tool-Call cancellation wiring through tool dispatch."""
+"""Per-Tool-Call cancellation and background controls through tool dispatch."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from core.chat.messages import JsonObject
-from core.runs import RunStatus
+from core.runs import Run, RunStatus
 from core.tools import ToolContext, ToolRegistry, tool_failure, tool_success
 from tests.core.chat.tool_dispatch_test_support import ToolDispatchHarness, call
 
@@ -24,6 +24,39 @@ def _harness(tmp_path: Path, handler: Any) -> ToolDispatchHarness:
     tools = ToolRegistry()
     tools.register("cancellable", "Cancellable test Tool.", {"type": "object"}, handler)
     return ToolDispatchHarness(tmp_path, tools)
+
+
+@pytest.mark.asyncio
+async def test_steering_releases_only_opted_in_waits_and_keeps_sdk_moves_manual(
+    tmp_path: Path,
+) -> None:
+    moved: list[str] = []
+
+    def move(reason: str) -> bool:
+        moved.append(reason)
+        return True
+
+    async def handler(context: ToolContext, _arguments: JsonObject) -> JsonObject:
+        if context.tool_call_id == "sdk":
+            assert context.background_registration_hook is not None
+            context.background_registration_hook(lambda: move("manual"))
+            assert not moved
+            assert run.background_tool_call(context.tool_call_id)
+        else:
+            context.register_background_wait(move)
+        return tool_success({})
+
+    harness = _harness(tmp_path, handler)
+    run = Run(
+        run_id="run-steered",
+        agent_id=harness.agent.id,
+        session_id=harness.session.id,
+        steering_pending=lambda _: True,
+    )
+    for call_id in ("sdk", "builtin"):
+        dispatched = await harness.dispatch([call("cancellable", call_id)], run=run)
+        assert dispatched.results == [tool_success({})]
+    assert moved == ["manual", "steering"]
 
 
 @pytest.mark.asyncio
