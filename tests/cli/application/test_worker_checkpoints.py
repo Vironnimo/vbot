@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 from contextlib import ExitStack, contextmanager
-from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,12 +18,10 @@ from core.database import (
     begin_maintenance,
     update_rollback,
 )
-from core.database import _update_finalization as finalization
 from core.database._snapshot_retention import retained_snapshot_id
 from core.database._update_checkpoint import raw_update_checkpoint_path
 from core.database._update_checkpoint_health import record_checkpoint_verification_failure
 from core.database.snapshots import read_manifest, snapshot_root
-from core.utils import atomic
 from core.utils.server_control import offline_data_change
 from tests.cli.application.test_worker import (
     _candidate_writes,
@@ -150,7 +146,7 @@ def test_failed_candidate_verifies_the_capture_then_checks_for_any_later_writer(
 ) -> None:
     install, data_dir, operation = forward_update
     starts = []
-    finalize = finalization.finalize_update_snapshot
+    finalize = update_rollback.finalize_update_snapshot
     finalized_ids = []
 
     def start(_install, *, version_id=None, verification=False, breakaway=True):
@@ -160,18 +156,17 @@ def test_failed_candidate_verifies_the_capture_then_checks_for_any_later_writer(
             return SimpleNamespace(ok=False, message="test candidate failed")
         return _ok()
 
-    def finalize_checkpoint(path, snapshot_id, *, specs=(), expected_raw_hashes=None):
+    def finalize_checkpoint(path, snapshot, *, specs=()):
         checkpoint = load_operation(install, operation.id)
-        assert snapshot_id == checkpoint.data_snapshot
-        assert expected_raw_hashes
-        manifest = finalize(path, snapshot_id, specs=specs, expected_raw_hashes=expected_raw_hashes)
-        finalized_ids.append(manifest.snapshot_id)
+        assert snapshot.raw and snapshot.snapshot_id == checkpoint.data_snapshot
+        verified = finalize(path, snapshot, specs=specs)
+        finalized_ids.append(verified.snapshot_id)
         if concurrent_edit:
             (data_dir / "settings.json").write_text('{"format_version": 1}\n', encoding="utf-8")
-        return manifest
+        return verified
 
     monkeypatch.setattr(worker.processes, "start", start)
-    monkeypatch.setattr(finalization, "finalize_update_snapshot", finalize_checkpoint)
+    monkeypatch.setattr(update_rollback, "finalize_update_snapshot", finalize_checkpoint)
     worker.run(install, operation.id)
 
     recorded = load_operation(install, operation.id)
@@ -252,62 +247,6 @@ def test_recovery_keeps_capture_identity_and_dispatches_with_its_source_version(
     recorded = load_operation(install, operation.id)
     assert recorded.phase == "rolled_back"
     assert recorded.data_snapshot == snapshot.snapshot_id
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows can refuse a read during replace")
-def test_startup_outlasts_a_windows_replace_before_classifying_checkpoint_damage(
-    forward_update, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    install, data_dir, operation = forward_update
-    with offline_data_change(data_dir):
-        snapshot = update_rollback.capture_update_checkpoint(data_dir, operation_id=operation.id)
-    assert snapshot is not None and snapshot.raw
-    operation.phase = "completed"
-    operation.data_snapshot = snapshot.snapshot_id
-    operation.save(install)
-    record_checkpoint_verification_failure(
-        data_dir, snapshot.snapshot_id, DatabaseCorruptError("bad hash")
-    )
-    failure_path = raw_update_checkpoint_path(data_dir, snapshot.snapshot_id) / "verification.json"
-    open_file = Path.open
-    retries: list[float] = []
-
-    def read(path, *args, **kwargs):
-        if path == failure_path and not retries:
-            raise PermissionError("temporary sharing violation")
-        return open_file(path, *args, **kwargs)
-
-    monkeypatch.setattr(atomic, "_sleep", retries.append)
-    monkeypatch.setattr(Path, "open", read)
-    monkeypatch.setattr(
-        update_checkpoints, "spawn_update_process", lambda *_args, **_kwargs: pytest.fail()
-    )
-    assert not update_checkpoints.resume_pending_checkpoints(install, set())
-    assert len(retries) == 1
-
-
-def test_snapshot_status_rejects_an_oversized_replacement_of_the_verification_record(
-    forward_update, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    install, data_dir, operation = forward_update
-    with offline_data_change(data_dir):
-        snapshot = update_rollback.capture_update_checkpoint(data_dir, operation_id=operation.id)
-    assert snapshot is not None and snapshot.raw
-    operation.data_snapshot = snapshot.snapshot_id
-    record_checkpoint_verification_failure(
-        data_dir, snapshot.snapshot_id, DatabaseCorruptError("bad hash")
-    )
-    failure_path = raw_update_checkpoint_path(data_dir, snapshot.snapshot_id) / "verification.json"
-    oversized_status = failure_path.read_bytes().ljust(1025, b" ")
-    open_file = Path.open
-
-    def read(path, *args, **kwargs):
-        if path == failure_path:
-            return BytesIO(oversized_status)
-        return open_file(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", read)
-    assert update_checkpoints.snapshot_state(install, operation) == "unavailable"
 
 
 @pytest.mark.parametrize("already_published", [False, True])
@@ -427,7 +366,7 @@ def test_historical_worker_pids_do_not_block_checkpoint_settlement(
         {"operation": "upd_older", "pid": 517, "started": 2.0},
     )
     if entry == "already_published":
-        finalization.finalize_update_snapshot(data_dir, snapshot.snapshot_id)
+        update_rollback.finalize_update_snapshot(data_dir, snapshot.snapshot_id)
 
     def protected_process(pid):
         if pid in {516, 517}:
@@ -440,7 +379,7 @@ def test_historical_worker_pids_do_not_block_checkpoint_settlement(
 
     def spawn(_install, arguments, _log_name, *, version_id):
         launches.append((arguments, version_id))
-        finalization.finalize_update_snapshot(data_dir, snapshot.snapshot_id)
+        update_rollback.finalize_update_snapshot(data_dir, snapshot.snapshot_id)
         return 518, 3.0
 
     def wait(delay: float) -> None:

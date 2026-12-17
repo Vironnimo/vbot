@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Callable, Sequence
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Protocol, TypedDict, Unpack
 
 from cli._input import (
     _read_stdin_utf8,
@@ -43,11 +43,40 @@ from cli.task_model_management import (
 )
 
 
+class _ChannelOptions(TypedDict, total=False):
+    settings: Mapping[str, Any]
+    disabled: bool
+    app_token_env: str
+    server_url: str
+    email: Mapping[str, Any]
+
+
+class AddChannel(Protocol):
+    """The CLI supplies only the platform options chosen on the command line."""
+
+    def __call__(
+        self,
+        instance: ServerInstance,
+        channel_id: str,
+        platform: str,
+        agent_id: str,
+        token_env: str | None,
+        dm_scope: str,
+        allowed_chat_ids: Sequence[str],
+        response_mode: str,
+        mention_patterns: Sequence[str],
+        observe_unaddressed: bool,
+        token: str | None,
+        /,
+        **options: Unpack[_ChannelOptions],
+    ) -> CommandResult: ...
+
+
 def dispatch_channel_command(
     args: argparse.Namespace,
     instance: ServerInstance,
     *,
-    add_channel: Callable[..., CommandResult],
+    add_channel: AddChannel,
     list_channels: Callable[[ServerInstance], CommandResult],
     remove_channel: Callable[[ServerInstance, str], CommandResult],
     update_channel: Callable[[ServerInstance, str, dict[str, Any]], CommandResult],
@@ -93,7 +122,7 @@ def dispatch_channel_command(
                     instance=instance,
                     refused=True,
                 )
-        connection_options: dict[str, Any] = {}
+        connection_options: _ChannelOptions = {}
         if settings is not None:
             connection_options["settings"] = settings
         if args.disabled:
@@ -252,30 +281,6 @@ def dispatch_provider_command(
     set_provider_key: Callable[
         [ServerInstance, str, str, str | None, bool, str | None], CommandResult
     ],
-    unset_provider_key_fn: Callable[
-        [ServerInstance, str, str | None, str | None], CommandResult
-    ] = provider_unset_key,
-    connect_provider_fn: Callable[
-        [ServerInstance, str, str | None, str | None], CommandResult
-    ] = provider_connect,
-    disconnect_provider_fn: Callable[
-        [ServerInstance, str, str | None, str | None], CommandResult
-    ] = provider_disconnect,
-    connect_status_fn: Callable[
-        [ServerInstance, str, str | None, str | None], CommandResult
-    ] = provider_connect_status,
-    set_enabled_fn: Callable[
-        [ServerInstance, str, bool, str | None], CommandResult
-    ] = provider_set_enabled,
-    custom_list_fn: Callable[[ServerInstance], CommandResult] = provider_custom_list,
-    custom_save_fn: Callable[..., CommandResult] = provider_custom_save,
-    custom_delete_fn: Callable[[ServerInstance, str], CommandResult] = provider_custom_delete,
-    usage_history_fn: Callable[
-        [ServerInstance, str | None, str | None], CommandResult
-    ] = provider_usage_history,
-    usage_history_clear_fn: Callable[
-        [ServerInstance, bool], CommandResult
-    ] = provider_usage_history_clear,
 ) -> CommandResult:
     """Dispatch one parsed provider command against the server RPC client."""
 
@@ -287,7 +292,7 @@ def dispatch_provider_command(
             return list_providers(instance, details=True)
         return list_providers(instance)
     if args.command == "custom-list":
-        return custom_list_fn(instance)
+        return provider_custom_list(instance)
     if args.command == "custom-show":
         return provider_custom_show(instance, args.provider)
     if args.command == "custom-save":
@@ -322,7 +327,7 @@ def dispatch_provider_command(
                     refused=True,
                 )
             definitions[field] = value
-        return custom_save_fn(
+        return provider_custom_save(
             instance,
             args.provider,
             name=args.name,
@@ -337,7 +342,7 @@ def dispatch_provider_command(
             clear_wire=args.clear_wire,
         )
     if args.command == "custom-delete":
-        return custom_delete_fn(instance, args.provider)
+        return provider_custom_delete(instance, args.provider)
     if args.command == "status":
         return provider_status_fn(instance, args.provider, args.connection)
     if args.command == "routes":
@@ -345,11 +350,13 @@ def dispatch_provider_command(
     if args.command == "usage":
         return provider_usage_fn(instance, args.connection)
     if args.command == "usage-history":
-        return usage_history_fn(instance, args.since, args.until)
+        return provider_usage_history(instance, args.since, args.until)
     if args.command == "usage-history-clear":
-        return usage_history_clear_fn(instance, args.yes)
+        return provider_usage_history_clear(instance, args.yes)
     if args.command in ("enable", "disable"):
-        return set_enabled_fn(instance, args.provider, args.command == "enable", args.connection)
+        return provider_set_enabled(
+            instance, args.provider, args.command == "enable", args.connection
+        )
     if args.command == "set-key":
         try:
             value = _read_stdin_utf8() if args.stdin else args.value
@@ -369,13 +376,13 @@ def dispatch_provider_command(
             args.account,
         )
     if args.command == "unset-key":
-        return unset_provider_key_fn(instance, args.provider, args.connection, args.account)
+        return provider_unset_key(instance, args.provider, args.connection, args.account)
     if args.command == "connect":
-        return connect_provider_fn(instance, args.provider, args.connection, args.account)
+        return provider_connect(instance, args.provider, args.connection, args.account)
     if args.command == "disconnect":
-        return disconnect_provider_fn(instance, args.provider, args.connection, args.account)
+        return provider_disconnect(instance, args.provider, args.connection, args.account)
     if args.command == "connect-status":
-        return connect_status_fn(instance, args.provider, args.connection, args.account)
+        return provider_connect_status(instance, args.provider, args.connection, args.account)
     raise ValueError(f"Unsupported provider command: {args.command}")
 
 
@@ -410,7 +417,6 @@ def dispatch_model_command(
     list_models_fn: Callable[[ServerInstance, dict[str, Any]], CommandResult],
     show_model_fn: Callable[[ServerInstance, str], CommandResult],
     refresh_models_fn: Callable[[ServerInstance, str | None], CommandResult],
-    forget_wire_facts_fn: Callable[..., CommandResult] = model_forget_wire_facts,
 ) -> CommandResult:
     """Dispatch one parsed model command against the server RPC client."""
 
@@ -421,7 +427,7 @@ def dispatch_model_command(
     if args.command == "refresh":
         return refresh_models_fn(instance, args.provider)
     if args.command == "forget-wire-facts":
-        return forget_wire_facts_fn(instance, args.model, args.connection)
+        return model_forget_wire_facts(instance, args.model, args.connection)
     if args.command == "favorite-list":
         return model_favorites(instance)
     if args.command in {"favorite-add", "favorite-remove"}:
@@ -450,30 +456,17 @@ def _model_filters_from_args(args: argparse.Namespace) -> dict[str, Any]:
 def dispatch_task_model_command(
     args: argparse.Namespace,
     instance: ServerInstance,
-    *,
-    list_bindings_fn: Callable[[ServerInstance], CommandResult] = task_model_list,
-    list_targets_fn: Callable[[ServerInstance, str], CommandResult] = task_model_targets,
-    show_options_fn: Callable[
-        [ServerInstance, str, str | None], CommandResult
-    ] = task_model_options,
-    set_binding_fn: Callable[
-        [ServerInstance, str, str, str | None, Sequence[Sequence[str]]], CommandResult
-    ] = task_model_set,
-    set_option_fn: Callable[[ServerInstance, str, str, str], CommandResult] = task_model_set_option,
-    unset_option_fn: Callable[[ServerInstance, str, str], CommandResult] = task_model_unset_option,
-    clear_binding_fn: Callable[[ServerInstance, str], CommandResult] = task_model_clear,
-    status_fn: Callable[[ServerInstance, str], CommandResult] = task_model_status,
 ) -> CommandResult:
     """Dispatch one parsed task-model command against the server RPC client."""
 
     if args.command == "list":
-        return list_bindings_fn(instance)
+        return task_model_list(instance)
     if args.command == "status":
-        return status_fn(instance, args.task_type)
+        return task_model_status(instance, args.task_type)
     if args.command == "targets":
-        return list_targets_fn(instance, args.task_type)
+        return task_model_targets(instance, args.task_type)
     if args.command == "options":
-        return show_options_fn(instance, args.task_type, args.target)
+        return task_model_options(instance, args.task_type, args.target)
     if args.command == "set":
         options_json = args.options_json
         if args.options_stdin:
@@ -486,7 +479,7 @@ def dispatch_task_model_command(
                     instance=instance,
                     refused=True,
                 )
-        return set_binding_fn(
+        return task_model_set(
             instance,
             args.task_type,
             args.target,
@@ -520,11 +513,11 @@ def dispatch_task_model_command(
                 instance=instance,
                 refused=True,
             )
-        return set_option_fn(instance, args.task_type, args.name, value)
+        return task_model_set_option(instance, args.task_type, args.name, value)
     if args.command == "unset-option":
-        return unset_option_fn(instance, args.task_type, args.name)
+        return task_model_unset_option(instance, args.task_type, args.name)
     if args.command == "clear":
-        return clear_binding_fn(instance, args.task_type)
+        return task_model_clear(instance, args.task_type)
     if args.command == "local-memory":
         return task_model_local_memory(instance)
     if args.command == "local-unload":

@@ -281,41 +281,25 @@ def _ssh_directory(args: argparse.Namespace) -> dict[str, str] | None:
 def dispatch_project_command(
     args: argparse.Namespace,
     instance: ServerInstance,
-    *,
-    add_project_fn: Callable[
-        [ServerInstance, str | None, dict[str, Any]], CommandResult
-    ] = project_add,
-    list_projects_fn: Callable[[ServerInstance], CommandResult] = project_list,
-    show_project_fn: Callable[[ServerInstance, str], CommandResult] = project_show,
-    set_project_fn: Callable[[ServerInstance, str, dict[str, Any]], CommandResult] = project_set,
-    set_override_fn: Callable[
-        [ServerInstance, str, str, str, str], CommandResult
-    ] = project_set_override,
-    clear_override_fn: Callable[
-        [ServerInstance, str, str, str], CommandResult
-    ] = project_clear_override,
-    remove_project_fn: Callable[
-        [ServerInstance, str, bool, bool, bool], CommandResult
-    ] = project_remove,
 ) -> CommandResult:
     """Dispatch one parsed project command against the server RPC client."""
 
     if args.command == "add":
-        return add_project_fn(instance, args.cwd, _project_add_fields_from_args(args))
+        return project_add(instance, args.cwd, _project_add_fields_from_args(args))
     if args.command == "list":
-        return list_projects_fn(instance)
+        return project_list(instance)
     if args.command == "reorder":
         return reorder_roster(instance, "project", args.ids)
     if args.command == "show":
-        return show_project_fn(instance, args.id)
+        return project_show(instance, args.id)
     if args.command == "set":
-        return set_project_fn(instance, args.id, _project_set_changes_from_args(args))
+        return project_set(instance, args.id, _project_set_changes_from_args(args))
     if args.command == "set-override":
-        return set_override_fn(instance, args.id, args.agent, args.field, args.value)
+        return project_set_override(instance, args.id, args.agent, args.field, args.value)
     if args.command == "clear-override":
-        return clear_override_fn(instance, args.id, args.agent, args.field)
+        return project_clear_override(instance, args.id, args.agent, args.field)
     if args.command == "rm":
-        return remove_project_fn(
+        return project_remove(
             instance, args.id, args.copy_rooted_agent_files, args.permanent, args.yes
         )
     if args.command == "detect":
@@ -414,20 +398,6 @@ def _apply_project_default_knobs(args: argparse.Namespace, target: dict[str, Any
 def dispatch_session_command(
     args: argparse.Namespace,
     instance: ServerInstance,
-    *,
-    list_sessions_fn: Callable[[ServerInstance, str | None], CommandResult] = session_list,
-    create_session_fn: Callable[..., CommandResult] = session_create,
-    delete_session_fn: Callable[
-        [ServerInstance, str, str, bool, bool], CommandResult
-    ] = session_delete,
-    link_session_fn: Callable[
-        [ServerInstance, str, str, str, str], CommandResult
-    ] = session_link_channel,
-    fork_session_fn: Callable[[ServerInstance, str, str, str | None], CommandResult] = session_fork,
-    rename_session_fn: Callable[[ServerInstance, str, str, str], CommandResult] = session_rename,
-    set_session_policy_fn: Callable[
-        [ServerInstance, str, str, dict[str, object] | None], CommandResult
-    ] = session_set_compaction_policy,
 ) -> CommandResult:
     """Dispatch one parsed session command against the server RPC client."""
 
@@ -550,7 +520,7 @@ def dispatch_session_command(
                 include_reflections=not args.no_reflections,
                 include_channels=not args.no_channels,
             )
-        return list_sessions_fn(instance, agent)
+        return session_list(instance, agent)
     if args.command in {"create", "model"}:
         overrides: dict[str, object] = {}
         for field in ("model", "thinking_effort", "temperature", "top_p"):
@@ -559,18 +529,15 @@ def dispatch_session_command(
             elif (value := getattr(args, field)) is not None:
                 overrides[field] = value
         if args.command == "create":
-            initial: dict[str, Any] = {}
-            if args.working_project is not None or args.workspace:
-                initial.update(working_project=args.working_project, workspace=args.workspace)
-            if overrides:
-                initial["overrides"] = overrides
-            return create_session_fn(
+            return session_create(
                 instance,
                 args.agent,
                 args.id,
                 args.make_current,
                 _ssh_directory(args),
-                **initial,
+                working_project=args.working_project,
+                workspace=args.workspace,
+                overrides=overrides or None,
             )
         return session_set_model(
             instance, args.agent, args.session, overrides, remember=args.remember
@@ -585,15 +552,17 @@ def dispatch_session_command(
             policy=getattr(args, "policy", None),
         )
     if args.command == "delete":
-        return delete_session_fn(instance, args.agent, args.session, args.yes, args.permanent)
+        return session_delete(instance, args.agent, args.session, args.yes, args.permanent)
     if args.command == "fork":
-        return fork_session_fn(instance, args.agent, args.session, args.target_agent)
+        return session_fork(instance, args.agent, args.session, args.target_agent)
     if args.command == "rename":
-        return rename_session_fn(instance, args.agent, args.session, args.title or "")
+        return session_rename(instance, args.agent, args.session, args.title or "")
     if args.command == "set-compaction-policy":
-        return set_session_policy_fn(instance, args.agent, args.session, args.policy)
+        return session_set_compaction_policy(instance, args.agent, args.session, args.policy)
     if args.command == "link-channel":
-        return link_session_fn(instance, args.agent, args.session, args.channel, args.conversation)
+        return session_link_channel(
+            instance, args.agent, args.session, args.channel, args.conversation
+        )
     raise ValueError(f"Unsupported session command: {args.command}")
 
 
@@ -673,13 +642,8 @@ def dispatch_data_store_command(
     instance: ServerInstance,
     *,
     status_fn: Callable[..., CommandResult] = data_store_status,
-    snapshot_list_fn: Callable[[ServerInstance], CommandResult] = data_store_snapshot_list,
     snapshot_create_fn: Callable[[ServerInstance, str], CommandResult] = data_store_snapshot_create,
-    snapshot_verify_fn: Callable[[ServerInstance, str], CommandResult] = data_store_snapshot_verify,
     snapshot_restore_fn: Callable[..., CommandResult] = data_store_snapshot_restore,
-    incident_acknowledge_fn: Callable[
-        [ServerInstance, str], CommandResult
-    ] = data_store_incident_acknowledge,
     unregister_fn: Callable[[ServerInstance, str, bool], CommandResult] = data_store_unregister,
     config_backup_list_fn: Callable[
         [ServerInstance], CommandResult
@@ -708,11 +672,11 @@ def dispatch_data_store_command(
         return data_store_compact(instance, args.name, args.yes)
     if args.command == "snapshot":
         if args.snapshot_command == "list":
-            return snapshot_list_fn(instance)
+            return data_store_snapshot_list(instance)
         if args.snapshot_command == "create":
             return snapshot_create_fn(instance, args.reason)
         if args.snapshot_command == "verify":
-            return snapshot_verify_fn(instance, args.snapshot_id)
+            return data_store_snapshot_verify(instance, args.snapshot_id)
         if args.snapshot_command == "restore":
             return snapshot_restore_fn(
                 instance,
@@ -732,7 +696,7 @@ def dispatch_data_store_command(
                 instance, args.backup_id, args.yes, args.file, complete=args.all
             )
     if args.command == "incident" and args.incident_command == "acknowledge":
-        return incident_acknowledge_fn(instance, args.incident_id)
+        return data_store_incident_acknowledge(instance, args.incident_id)
     if args.command == "unregister":
         return unregister_fn(instance, args.name, args.yes)
     if args.command == "convert":

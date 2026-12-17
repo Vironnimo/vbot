@@ -27,8 +27,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import overload
 
 from core.database._documents import DocumentMember, document_modes_match, live_document_files
 from core.database._files import sha256_file
@@ -46,6 +47,7 @@ from core.database._update_checkpoint import (
     raw_update_checkpoint_ids,
     read_raw_update_checkpoint,
 )
+from core.database._update_checkpoint_health import read_checkpoint_verification_failure
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseError,
@@ -247,6 +249,98 @@ def has_raw_update_checkpoint(data_dir: Path, operation_id: str, snapshot_id: st
     if raw.operation_id != operation_id:
         raise DatabaseCorruptError("the raw checkpoint belongs to another operation")
     return True
+
+
+def pending_update_checkpoints(
+    data_dir: Path, snapshot_ids: Collection[str] | None = None, *, skip_damaged: bool = False
+) -> list[tuple[str, str]]:
+    """Read operation and capture ids together, without exposing checkpoint records."""
+    if snapshot_ids is None:
+        snapshot_ids = raw_update_checkpoint_ids(data_dir)
+    if not snapshot_ids:
+        return []
+    pending = []
+    with operation_lock(data_dir):
+        for snapshot_id in sorted(snapshot_ids):
+            try:
+                record = read_raw_update_checkpoint(data_dir, snapshot_id)
+            except DatabaseCorruptError:
+                if not skip_damaged:
+                    raise
+                continue
+            if record is not None:
+                pending.append((record.operation_id, record.snapshot_id))
+    return pending
+
+
+def update_checkpoint_retries(data_dir: Path) -> dict[str, str]:
+    """Read retry evidence before opening possibly damaged capture metadata."""
+    retries = {}
+    for snapshot_id in raw_update_checkpoint_ids(data_dir):
+        try:
+            failure = read_checkpoint_verification_failure(data_dir, snapshot_id)
+        except DatabaseCorruptError:
+            # An unreadable record needs an explicit attempt. Other captures
+            # can still be considered independently.
+            retries[snapshot_id] = "explicit"
+        else:
+            retries[snapshot_id] = failure["retry"] if failure else "automatic"
+    return retries
+
+
+def update_checkpoint_state(data_dir: Path, operation_id: str, snapshot_id: str) -> str | None:
+    """Read publication status without starting verification or reading member bytes."""
+    try:
+        if has_raw_update_checkpoint(data_dir, operation_id, snapshot_id):
+            if read_checkpoint_verification_failure(data_dir, snapshot_id) is not None:
+                return "verification_failed"
+            return "pending_verification"
+        manifest = read_manifest(data_dir, snapshot_root(data_dir) / snapshot_id)
+        if manifest is not None and manifest.update_checkpoint_sha256 is not None:
+            return "verified"
+    except DatabaseError, OSError:
+        return "unavailable"
+    except ValueError:
+        # Older operation records predate the deferred checkpoint id format.
+        return None
+    return None
+
+
+@overload
+def finalize_update_snapshot(
+    data_dir: Path, snapshot: UpdateSnapshot, *, specs: Iterable[DatabaseSpec] = ()
+) -> UpdateSnapshot: ...
+
+
+@overload
+def finalize_update_snapshot(
+    data_dir: Path, snapshot: str, *, specs: Iterable[DatabaseSpec] = ()
+) -> None: ...
+
+
+def finalize_update_snapshot(
+    data_dir: Path, snapshot: UpdateSnapshot | str, *, specs: Iterable[DatabaseSpec] = ()
+) -> UpdateSnapshot | None:
+    """Publish a deferred checkpoint by id or verify an in-memory capture for rollback.
+
+    Only the original capture carries rollback authority. Bind it to the compact
+    copies after checking the original hashes, retaining the live-data stamp.
+    """
+    from core.database._update_finalization import finalize_update_snapshot as publish
+
+    if isinstance(snapshot, str):
+        publish(data_dir, snapshot, specs=specs)
+        return None
+    if not snapshot.raw:
+        return snapshot
+    manifest = publish(
+        data_dir, snapshot.snapshot_id, specs=specs, expected_raw_hashes=snapshot.member_hashes
+    )
+    return replace(
+        snapshot,
+        raw=False,
+        member_hashes={name: member.sha256 for name, member in manifest.members.items()},
+    )
 
 
 def create_update_snapshot(
@@ -494,9 +588,14 @@ __all__ = [
     "data_changed_since",
     "data_stamp",
     "describe_change",
+    "finalize_update_snapshot",
     "find_update_snapshot",
     "has_raw_update_checkpoint",
+    "pending_update_checkpoints",
+    "raw_update_checkpoint_ids",
     "release_obsolete_update_claims",
     "restore_update_snapshot",
+    "update_checkpoint_retries",
+    "update_checkpoint_state",
     "update_snapshot_reason",
 ]

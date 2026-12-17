@@ -22,7 +22,6 @@ import os
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import replace
 from pathlib import Path
 
 import psutil  # type: ignore[import-untyped]
@@ -289,26 +288,16 @@ def _restore_failed_candidate_data(
         )
         return f"The new version left the data unchanged; snapshot {snapshot_id} was not needed."
     if snapshot.raw:
-        from core.database._update_finalization import finalize_update_snapshot
+        from core.database.update_rollback import finalize_update_snapshot
 
         try:
-            manifest = finalize_update_snapshot(
-                data_dir,
-                snapshot_id,
-                specs=_database_specs(data_dir),
-                expected_raw_hashes=snapshot.member_hashes,
-            )
+            snapshot = finalize_update_snapshot(data_dir, snapshot, specs=_database_specs(data_dir))
         except (DatabaseError, OSError, ValueError) as exc:
             raise ApplicationError(
                 f"The new version failed its startup check ({operation.error}). "
                 f"The pre-update checkpoint {snapshot_id} could not be verified and no restore "
                 f"started: {exc}. Inspect the preserved data with `vbot data-store status`"
             ) from exc
-        snapshot = replace(
-            snapshot,
-            raw=False,
-            member_hashes={name: member.sha256 for name, member in manifest.members.items()},
-        )
     try:
         if operation.data_restore_started:
             # This operation deliberately retired newer database registrations.

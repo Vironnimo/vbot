@@ -196,3 +196,23 @@ jobs:
         run: npx vitest run
       - name: Build WebUI
         run: npm run build
+
+  # GitHub waits for every matrix leg. The release gate reads this one
+  # conclusion instead of reconstructing the matrix from displayed job names.
+  verified:
+    needs: [static, backend, authorship, frontend]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every CI job to succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          if not needs:
+              sys.exit("Missing CI results")
+          for job, outcome in needs.items():
+              if outcome["result"] != "success":
+                  sys.exit(f"{job} did not pass ({outcome['result']})")

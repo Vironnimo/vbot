@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 from cli._input import (
@@ -104,19 +104,6 @@ from cli.skill_management import (
 from cli.statistics_management import statistics_period, statistics_report
 
 
-def _statistics_report_adapter(
-    instance: ServerInstance, section: str, since: str | None, until: str | None
-) -> CommandResult:
-    """Adapt the keyword-only statistics report call to a positional signature.
-
-    ``statistics_report`` takes ``since``/``until`` as keyword-only options; the
-    dispatcher and its injected test double use a uniform positional signature,
-    so this thin adapter bridges the two.
-    """
-
-    return statistics_report(instance, section, since=since, until=until)
-
-
 def dispatch_tool_command(
     args: argparse.Namespace,
     instance: ServerInstance,
@@ -142,14 +129,6 @@ def dispatch_prompt_command(
     update_prompt_fn: Callable[[ServerInstance, str, str, str], CommandResult],
     reset_prompt_fn: Callable[[ServerInstance, str, str], CommandResult],
     preview_prompt_fn: Callable[[ServerInstance, str, str], CommandResult],
-    create_prompt_fn: Callable[
-        [ServerInstance, str, str | None, int | None, str], CommandResult
-    ] = prompt_create,
-    remove_prompt_fn: Callable[[ServerInstance, str, str], CommandResult] = prompt_remove,
-    set_prompt_layout_fn: Callable[
-        [ServerInstance, list[object], str], CommandResult
-    ] = prompt_set_layout,
-    reset_prompt_layout_fn: Callable[[ServerInstance, str], CommandResult] = prompt_reset_layout,
 ) -> CommandResult:
     """Dispatch one parsed prompt command against the server RPC client."""
 
@@ -180,13 +159,13 @@ def dispatch_prompt_command(
                 instance=instance,
                 refused=True,
             )
-        return create_prompt_fn(instance, args.slug, create_content, args.position, args.scope)
+        return prompt_create(instance, args.slug, create_content, args.position, args.scope)
     if args.command == "remove":
-        return remove_prompt_fn(instance, args.block_id, args.scope)
+        return prompt_remove(instance, args.block_id, args.scope)
     if args.command == "set-layout":
-        return set_prompt_layout_fn(instance, args.layout_json, args.scope)
+        return prompt_set_layout(instance, args.layout_json, args.scope)
     if args.command == "reset-layout":
-        return reset_prompt_layout_fn(instance, args.scope)
+        return prompt_reset_layout(instance, args.scope)
     if args.command == "preview":
         return preview_prompt_fn(instance, args.agent, args.scope)
     raise ValueError(f"Unsupported prompt command: {args.command}")
@@ -247,35 +226,13 @@ def dispatch_skill_command(
     instance: ServerInstance,
     *,
     list_skills_fn: Callable[[ServerInstance], CommandResult],
-    read_skills_fn: Callable[[ServerInstance, str], CommandResult] = skill_read,
-    create_skill_fn: Callable[
-        [ServerInstance, str, str, str, str | None], CommandResult
-    ] = skill_create,
-    update_skill_fn: Callable[
-        [ServerInstance, str, str, str, str | None], CommandResult
-    ] = skill_update,
-    delete_skill_fn: Callable[[ServerInstance, str, str], CommandResult] = skill_delete,
-    write_skill_file_fn: Callable[
-        [ServerInstance, str, str, str, str], CommandResult
-    ] = skill_write_file,
-    remove_skill_file_fn: Callable[
-        [ServerInstance, str, str, str, bool], CommandResult
-    ] = skill_remove_file,
-    inventory_skills_fn: Callable[[ServerInstance], CommandResult] = skill_inventory,
-    set_skill_disabled_fn: Callable[
-        [ServerInstance, str, bool], CommandResult
-    ] = skill_set_disabled,
-    share_skill_fn: Callable[
-        [ServerInstance, str, str, Sequence[str]], CommandResult
-    ] = skill_share,
-    unshare_skill_fn: Callable[[ServerInstance, str, str], CommandResult] = skill_unshare,
 ) -> CommandResult:
     """Dispatch one parsed skill command against the server RPC client."""
 
     if args.command == "list":
         return list_skills_fn(instance)
     if args.command == "inventory":
-        return inventory_skills_fn(instance)
+        return skill_inventory(instance)
     if args.command == "install":
         return skill_install(
             instance,
@@ -291,15 +248,13 @@ def dispatch_skill_command(
     if args.command == "inspect":
         return skill_inspect(instance, args.id)
     if args.command in {"disable", "enable"}:
-        return set_skill_disabled_fn(instance, args.name, args.command == "disable")
+        return skill_set_disabled(instance, args.name, args.command == "disable")
     if args.command == "share":
-        return share_skill_fn(instance, args.agent, args.name, args.receivers)
+        return skill_share(instance, args.agent, args.name, args.receivers)
     if args.command == "unshare":
-        return unshare_skill_fn(instance, args.agent, args.name)
+        return skill_unshare(instance, args.agent, args.name)
     if args.command == "read":
-        if args.name is not None:
-            return skill_read(instance, args.scope, args.name)
-        return read_skills_fn(instance, args.scope)
+        return skill_read(instance, args.scope, args.name)
     if args.command in {"create", "update", "write-file"}:
         try:
             content = _prompt_content_from_args(args)
@@ -311,14 +266,14 @@ def dispatch_skill_command(
                 refused=True,
             )
         if args.command == "create":
-            return create_skill_fn(instance, args.scope, args.name, content, args.source)
+            return skill_create(instance, args.scope, args.name, content, args.source)
         if args.command == "update":
-            return update_skill_fn(instance, args.scope, args.name, content, args.source)
-        return write_skill_file_fn(instance, args.scope, args.name, args.path, content)
+            return skill_update(instance, args.scope, args.name, content, args.source)
+        return skill_write_file(instance, args.scope, args.name, args.path, content)
     if args.command == "delete":
-        return delete_skill_fn(instance, args.scope, args.name)
+        return skill_delete(instance, args.scope, args.name)
     if args.command == "remove-file":
-        return remove_skill_file_fn(instance, args.scope, args.name, args.path, args.yes)
+        return skill_remove_file(instance, args.scope, args.name, args.path, args.yes)
     if args.command == "history":
         return skill_history(
             instance, args.scope, args.name, args.limit, before=args.before, all_pages=args.all
@@ -419,18 +374,11 @@ def dispatch_librarian_command(
 def dispatch_automation_command(
     args: argparse.Namespace,
     instance: ServerInstance,
-    *,
-    create_cron_fn: Callable[[ServerInstance, dict[str, Any]], CommandResult] = cron_create,
-    list_cron_fn: Callable[[ServerInstance], CommandResult] = cron_list,
-    update_cron_fn: Callable[[ServerInstance, str, dict[str, Any]], CommandResult] = cron_update,
-    delete_cron_fn: Callable[[ServerInstance, str], CommandResult] = cron_delete,
-    enable_cron_fn: Callable[[ServerInstance, str], CommandResult] = cron_enable,
-    disable_cron_fn: Callable[[ServerInstance, str], CommandResult] = cron_disable,
 ) -> CommandResult:
     """Dispatch one parsed cron command against the server RPC client."""
 
     if args.command == "list":
-        return list_cron_fn(instance)
+        return cron_list(instance)
     if args.command == "show":
         return cron_show(instance, args.id)
     if args.command in {"activity", "overview"}:
@@ -486,19 +434,19 @@ def dispatch_automation_command(
         refusal = _add_cron_delivery_and_watch(args, fields)
         if refusal is not None:
             return CommandResult(ok=False, message=refusal, instance=instance, refused=True)
-        return create_cron_fn(instance, fields)
+        return cron_create(instance, fields)
     if args.command == "update":
         changes = _cron_changes_from_args(args)
         refusal = _add_cron_delivery_and_watch(args, changes)
         if refusal is not None:
             return CommandResult(ok=False, message=refusal, instance=instance, refused=True)
-        return update_cron_fn(instance, args.id, changes)
+        return cron_update(instance, args.id, changes)
     if args.command == "delete":
-        return delete_cron_fn(instance, args.id)
+        return cron_delete(instance, args.id)
     if args.command == "enable":
-        return enable_cron_fn(instance, args.id)
+        return cron_enable(instance, args.id)
     if args.command == "disable":
-        return disable_cron_fn(instance, args.id)
+        return cron_disable(instance, args.id)
     if args.command == "secret":
         return cron_secret(instance, args.id, rotate=args.rotate)
     if args.command == "retry-delivery":
@@ -733,9 +681,8 @@ def dispatch_statistics_command(
     args: argparse.Namespace,
     instance: ServerInstance,
     *,
-    statistics_report_fn: Callable[
-        [ServerInstance, str, str | None, str | None], CommandResult
-    ] = _statistics_report_adapter,
+    statistics_report_fn: Callable[[ServerInstance, str, str | None, str | None], CommandResult]
+    | None = None,
 ) -> CommandResult:
     """Dispatch one parsed statistics command against the server RPC client.
 
@@ -758,34 +705,28 @@ def dispatch_statistics_command(
             all_rows=args.all,
             json_output=args.json,
         )
-    if args.period or args.json:
-        return statistics_report(
-            instance,
-            args.command,
-            since=args.since,
-            until=args.until,
-            period=args.period,
-            json_output=args.json,
-        )
-    return statistics_report_fn(instance, args.command, args.since, args.until)
+    if statistics_report_fn and not args.period and not args.json:
+        return statistics_report_fn(instance, args.command, args.since, args.until)
+    return statistics_report(
+        instance,
+        args.command,
+        since=args.since,
+        until=args.until,
+        period=args.period,
+        json_output=args.json,
+    )
 
 
 def dispatch_debug_command(
     args: argparse.Namespace,
     instance: ServerInstance,
-    *,
-    debug_status_fn: Callable[[ServerInstance], CommandResult] = debug_status,
-    trace_list_fn: Callable[[ServerInstance], CommandResult] = debug_trace_list,
-    trace_show_fn: Callable[[ServerInstance, str], CommandResult] = debug_trace_show,
-    trace_clear_fn: Callable[[ServerInstance], CommandResult] = debug_trace_clear,
-    model_probe_fn: Callable[[ServerInstance, str, str], CommandResult] = debug_model_probe,
 ) -> CommandResult:
     """Dispatch one parsed debug command against the server RPC client."""
 
     if args.command == "status":
-        return debug_status_fn(instance)
+        return debug_status(instance)
     if args.command == "traces":
-        return trace_list_fn(instance)
+        return debug_trace_list(instance)
     if args.command == "speech-list":
         return debug_speech_recordings(
             instance, limit=args.limit, offset=args.offset, all_rows=args.all
@@ -795,11 +736,11 @@ def dispatch_debug_command(
     if args.command == "speech-clear":
         return debug_speech_clear(instance, args.yes)
     if args.command == "trace":
-        return trace_show_fn(instance, args.trace_id)
+        return debug_trace_show(instance, args.trace_id)
     if args.command == "clear":
-        return trace_clear_fn(instance)
+        return debug_trace_clear(instance)
     if args.command == "probe":
-        return model_probe_fn(instance, args.provider, args.connection)
+        return debug_model_probe(instance, args.provider, args.connection)
     raise ValueError(f"Unsupported debug command: {args.command}")
 
 
