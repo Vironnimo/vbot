@@ -1117,6 +1117,8 @@ export default Object.freeze({
   'systemPrompt.preview.agentGroup.project': 'Project agents',
   'systemPrompt.preview.empty': 'Select an agent to preview its system prompt.',
   'systemPrompt.error.loadFailed': 'Failed to load prompt data',
+  'systemPrompt.error.scopeRemoved':
+    'The custom System Prompt for {agent} is no longer available. Copy your unsaved changes before leaving this page.',
   'systemPrompt.error.saveFailed': 'Failed to save',
   'systemPrompt.error.resetFailed': 'Failed to reset',
   'systemPrompt.error.previewFailed': 'Failed to load preview',

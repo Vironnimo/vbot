@@ -207,8 +207,9 @@ export function createPromptEditor(context) {
 
   function saveBlock(blockId) {
     const target = context.editTarget;
-    const saveKey = `${target.key}/${blockId}`;
-    const activeSave = blockSavePromises.get(saveKey);
+    if (target.retired) return Promise.resolve(false);
+    // The map belongs to this visit. A rename keeps its outstanding saves.
+    const activeSave = blockSavePromises.get(blockId);
     if (activeSave) {
       return activeSave.then((saved) => {
         if (!saved) return false;
@@ -219,10 +220,10 @@ export function createPromptEditor(context) {
     }
 
     const operation = persistBlock(blockId);
-    blockSavePromises.set(saveKey, operation);
+    blockSavePromises.set(blockId, operation);
     void operation.finally(() => {
-      if (blockSavePromises.get(saveKey) === operation) {
-        blockSavePromises.delete(saveKey);
+      if (blockSavePromises.get(blockId) === operation) {
+        blockSavePromises.delete(blockId);
       }
     });
     return operation;
@@ -273,6 +274,7 @@ export function createPromptEditor(context) {
       context.schedulePreviewRefresh();
       return true;
     } catch {
+      if (context.editTarget !== target) return false;
       context.showToast(t('systemPrompt.error.saveFailed'), 'error');
       return false;
     } finally {
@@ -341,6 +343,7 @@ export function createPromptEditor(context) {
       }
       context.schedulePreviewRefresh();
     } catch {
+      if (context.editTarget !== target) return;
       context.showToast(t('systemPrompt.error.resetFailed'), 'error');
     } finally {
       const liveIndex = blockIndexById(blockId);
@@ -479,6 +482,7 @@ export function createPromptEditor(context) {
         await context.reloadBlocks();
       }
     } catch {
+      if (context.editTarget !== target) return;
       context.showToast(t('systemPrompt.blockList.removeFailed'), 'error');
     }
   }
@@ -501,14 +505,23 @@ export function createPromptEditor(context) {
         await context.reloadBlocks();
       }
     } catch {
+      if (context.editTarget !== target) return;
       context.showToast(t('systemPrompt.error.layoutFailed'), 'error');
     }
   }
 
-  function leaveScope() {
+  function leaveScope({ keepDraft = false } = {}) {
     clearAutoSaveTimers();
     blockSavePromises.clear();
-    blocks = [];
+    if (keepDraft) {
+      for (const block of blocks) {
+        block.isBusy = false;
+        if (block.isSaving) block.isDirty = true;
+        block.isSaving = false;
+      }
+    } else {
+      blocks = [];
+    }
     resetConfirmBlockId = null;
     removeConfirmBlockId = null;
     resetLayoutConfirmOpen = false;
@@ -518,7 +531,7 @@ export function createPromptEditor(context) {
 
   function destroy() {
     unregisterPromptAutosave();
-    clearAutoSaveTimers();
+    leaveScope();
   }
 
   return {

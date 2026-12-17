@@ -830,6 +830,23 @@ async def test_a_model_pinned_to_a_connection_it_permits_is_accepted(tmp_path: P
 
 
 @pytest.mark.asyncio
+async def test_agent_list_marks_an_incomplete_roster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _real_agent_state(tmp_path, {})
+    state.runtime.agents.create("coder")
+    assert "complete" not in await rpc_result(state, "agent.list", compact=True)
+
+    def unreadable(_path: Path) -> bool:
+        raise PermissionError
+
+    monkeypatch.setattr("core.agents._roster.is_file_strict", unreadable)
+    partial = await rpc_result(state, "agent.list", compact=True)
+    assert partial["agents"] == []
+    assert partial["complete"] is False
+
+
+@pytest.mark.asyncio
 async def test_agent_reorder_persists_the_order_and_rejects_a_stale_revision(
     tmp_path: Path,
 ) -> None:

@@ -174,7 +174,7 @@
       return { scopeKey };
     }
     return {
-      scopeKey: scopeKey === 'default' ? 'default' : undefined,
+      scopeKey: scopeKey ? 'default' : undefined,
       agentId: agentSegment.startsWith(AGENT_PREFIX)
         ? agentSegment.slice(AGENT_PREFIX.length)
         : '',
@@ -248,6 +248,7 @@
             <Dropdown
               id="sp-agent-select"
               value={scope.selectedAgentId}
+              placeholder={scope.selectedAgentId}
               options={scope.previewAgentOptions}
               ariaLabel={t('systemPrompt.preview.agentLabel')}
               triggerClass="sp-agent-dropdown"
@@ -290,7 +291,13 @@
           >{t('systemPrompt.preview.refresh')}</Button
         >
       </div>
-      {#if scope.previewingSharedDefault}
+      {#if scope.editTarget.retired}
+        <Banner variant="warn">
+          {t('systemPrompt.error.scopeRemoved', {
+            agent: scope.selectedAgentId,
+          })}
+        </Banner>
+      {:else if scope.previewingSharedDefault}
         <Banner variant="neutral"
           >{t('systemPrompt.preview.defaultOverride')}</Banner
         >
@@ -306,6 +313,14 @@
       </div>
     </div>
     <div class="sp-scroll view-frame">
+      {#if scope.agentLoadFailed && !scope.loadError}
+        <Banner variant="error">
+          {t('systemPrompt.error.loadFailed')}
+          <Button variant="secondary" onClick={scope.reloadAgents}
+            >{t('common.retry')}</Button
+          >
+        </Banner>
+      {/if}
       {#if scope.loadError}
         <Banner variant="error">
           {scope.loadError}
@@ -333,13 +348,14 @@
             <Dropdown
               id="sp-scope-select"
               value={scope.selectedScopeKey}
+              placeholder={scope.selectedAgentId}
               options={scope.scopeOptions}
               ariaLabel={t('systemPrompt.scope.label')}
               triggerClass="sp-scope-dropdown"
               onValueChange={selectScope}
             />
           </div>
-          {#if !scope.isLoadingData && !scope.loadError}
+          {#if !scope.isLoadingData && !scope.loadError && !scope.editTarget.retired}
             <div class="sp-blocklist-toolbar-actions view-toolbar__actions">
               <Button
                 variant="secondary"
@@ -410,7 +426,7 @@
                 .filter(Boolean)
                 .join(' ')}
             getLabel={(block) => blockName(block.id)}
-            disabled={editor.isBusy}
+            disabled={editor.isBusy || scope.editTarget.retired}
             aria-label={t('systemPrompt.tabs.edit')}
             onReorder={editor.reorderBlocks}
           >
@@ -508,7 +524,9 @@
                     <Button
                       variant="secondary"
                       class="sp-btn-sm"
-                      disabled={block.isBusy || block.isSaving}
+                      disabled={block.isBusy ||
+                        block.isSaving ||
+                        scope.editTarget.retired}
                       onClick={() => editor.resetBlock(block.id)}
                     >
                       {block.isBusy
@@ -520,6 +538,7 @@
                     <Button
                       variant="danger"
                       class="sp-btn-sm"
+                      disabled={scope.editTarget.retired}
                       onClick={() => editor.removeCustomBlock(block.id)}
                     >
                       {t('common.remove')}
@@ -527,6 +546,7 @@
                   {/if}
                   <Toggle
                     checked={block.enabled}
+                    disabled={scope.editTarget.retired}
                     size="sm"
                     ariaLabel={t('systemPrompt.blockList.toggleAria', {
                       id: block.id,
@@ -543,6 +563,7 @@
                 {#if block.editable}
                   <TextArea
                     ariaLabel={block.id}
+                    readonly={scope.editTarget.retired}
                     rows={12}
                     variant="inset"
                     spellcheck="false"
@@ -598,14 +619,16 @@
             />
           {/if}
 
-          <div class="sp-global-footer">
-            <span>{t('systemPrompt.editor.autosave')}</span>
-            <SaveStatus
-              saving={editor.isBusy}
-              pending={editor.hasUnsavedEdits}
-              onClick={editor.handleManualSaveAll}
-            />
-          </div>
+          {#if !scope.editTarget.retired}
+            <div class="sp-global-footer">
+              <span>{t('systemPrompt.editor.autosave')}</span>
+              <SaveStatus
+                saving={editor.isBusy}
+                pending={editor.hasUnsavedEdits}
+                onClick={editor.handleManualSaveAll}
+              />
+            </div>
+          {/if}
         {/if}
       </div>
       {#if activeTab !== 'edit' && !scope.loadError}

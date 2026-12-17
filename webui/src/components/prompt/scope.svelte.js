@@ -1,5 +1,5 @@
 import { agentDisplayOrder, agentDisplayName } from '$lib/agentPlacement.js';
-import { SvelteMap } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import {
   createAgentTargetCatalogLoader,
   buildAgentTargetDropdownOptions,
@@ -32,6 +32,7 @@ export function createPromptScope(context) {
   );
   let previewError = $state('');
   let loadError = $state('');
+  let agentLoadFailed = $state(false);
 
   let isLoadingData = $state(true);
 
@@ -39,8 +40,7 @@ export function createPromptScope(context) {
 
   let scopeLoadRequestId = 0;
 
-  // Agent list reads are numbered; a response older than the shown Agents is
-  // dropped, also when a newer read failed.
+  // A rename or a newer roster read supersedes an earlier response.
   let agentsRequested = 0;
 
   let agentsShown = 0;
@@ -91,10 +91,10 @@ export function createPromptScope(context) {
       ]);
 
       if (requestId !== scopeLoadRequestId) return;
-      showAgents(agentsRequest, agentsResult);
+      const current = showAgents(agentsRequest, agentsResult);
       selectedAgentId = resolvePreviewAgentId(selectedAgentId);
       promptScopes = withAgentNames(
-        normalizePromptScopes(promptsResult?.scopes, agents),
+        normalizePromptScopes(current ? promptsResult?.scopes : null, agents),
       );
       applyBlocks(promptsResult?.blocks);
     } catch {
@@ -134,25 +134,69 @@ export function createPromptScope(context) {
     if (isLoadingData) void reloadBlocks();
   }
 
-  // Reread the Agents after they changed, so the preview picker and the Agent
-  // scopes show their current names. The shown scope, the preview Agent and
-  // the block drafts stay.
+  // A roster change can enable or withdraw an Agent's own scope. Reconcile
+  // the choices without replacing drafts or an explicitly selected Default.
   async function reloadAgents() {
     const request = ++agentsRequested;
     try {
-      if (showAgents(request, await listAgents())) {
-        promptScopes = withAgentNames(promptScopes);
+      const result = await listAgents();
+      if (request !== agentsRequested) return;
+      const previous = agents;
+      showAgents(request, result);
+      if (!promptScopes.length) return;
+
+      // prompt.list may also contain scopes outside the personal roster.
+      const personal = new SvelteSet(
+        [...previous, ...agents].map((agent) => agent.id),
+      );
+      const other = promptScopes.filter(
+        (scope) => scope.type === 'agent' && !personal.has(scope.agent_id),
+      );
+      promptScopes = withAgentNames([
+        ...normalizePromptScopes(null, agents),
+        ...other,
+      ]);
+      if (editTarget.retired) return;
+      if (!isAgentScope) {
+        selectedAgentId = resolvePreviewAgentId(selectedAgentId);
+      } else if (!promptScopes.some((scope) => scope.key === editTarget.key)) {
+        retireScope();
       }
     } catch {
-      // The shown names stay until the next change or view load.
+      if (request === agentsRequested) agentLoadFailed = true;
     }
+  }
+
+  function retireScope() {
+    if (
+      !context.blocks.some(
+        (block) => block.isDirty || block.isSaving || block.isBusy,
+      )
+    ) {
+      selectedAgentId = resolvePreviewAgentId(selectedAgentId);
+      void applyScopeSelection('default');
+      return;
+    }
+
+    // Keep unsaved text available to copy, never transfer it to Default or
+    // to a newly created Agent that later reuses the same id.
+    scopeLoadRequestId += 1;
+    clearPreview();
+    editTarget = { key: editTarget.key, retired: true };
+    context.leaveScope({ keepDraft: true });
+    loadError = '';
+    isLoadingData = false;
   }
 
   // Adopts an `agent.list` response unless newer Agents are shown already.
   function showAgents(request, result) {
     if (request < agentsShown) return false;
+    if (!Array.isArray(result?.agents) || result.complete === false) {
+      throw new Error('Incomplete Agent roster');
+    }
     agentsShown = request;
-    agents = Array.isArray(result?.agents) ? result.agents : [];
+    agentLoadFailed = false;
+    agents = result.agents;
     return true;
   }
 
@@ -195,12 +239,18 @@ export function createPromptScope(context) {
     const requestedAgent = scopeKey?.startsWith('agent:')
       ? scopeKey.slice('agent:'.length)
       : agentId;
-    const resolvedId = resolvePreviewAgentId(requestedAgent);
-    const ownKey = `agent:${resolvedId}`;
-    const useOwn =
+    // A dead link must not open another Agent's private editor. Only a
+    // genuinely empty selection uses the first Agent's own scope.
+    const target =
+      !scopeKey && !requestedAgent ? agents[0]?.id : requestedAgent;
+    const own =
       scopeKey !== 'default' &&
-      promptScopes.some((scope) => scope.key === ownKey);
-    return { scopeKey: useOwn ? ownKey : 'default', agentId: resolvedId };
+      promptScopes.find(
+        (scope) => scope.type === 'agent' && scope.agent_id === target,
+      );
+    return own
+      ? { scopeKey: own.key, agentId: own.agent_id }
+      : { scopeKey: 'default', agentId: resolvePreviewAgentId(requestedAgent) };
   }
 
   // Show a selection as `resolveSelection` resolves it and return what is
@@ -224,8 +274,10 @@ export function createPromptScope(context) {
   }
 
   async function reloadBlocks() {
+    if (editTarget.retired) return false;
     clearPreview();
     const scopeKey = editTarget.key;
+    const roster = agentsShown;
     const requestId = ++scopeLoadRequestId;
     const baselines = new SvelteMap(
       context.blocks.map(({ id, content, isModified, inheritance }) => [
@@ -241,14 +293,18 @@ export function createPromptScope(context) {
       if (requestId !== scopeLoadRequestId) {
         return false;
       }
-      promptScopes = withAgentNames(
-        normalizePromptScopes(promptsResult?.scopes, agents),
-      );
-      if (!promptScopes.some((scope) => scope.key === scopeKey)) {
-        // The Agent scope vanished between listing its blocks and its scopes.
-        // Never install those rows as the Default blocks.
-        void applyScopeSelection('default');
-        return false;
+      if (roster === agentsShown) {
+        const scopes = withAgentNames(
+          normalizePromptScopes(promptsResult?.scopes, agents),
+        );
+        if (scopes.some((scope) => scope.key === scopeKey)) {
+          promptScopes = scopes;
+        } else {
+          // A separate scope scan can miss a temporarily unreadable Agent.
+          // Only a complete roster can retire the editor's target.
+          await reloadAgents();
+          if (requestId !== scopeLoadRequestId) return false;
+        }
       }
       applyBlocks(promptsResult?.blocks, baselines);
       return true;
@@ -403,7 +459,7 @@ export function createPromptScope(context) {
   }
 
   function previewParams() {
-    if (isLoadingData || loadError) return null;
+    if (isLoadingData || loadError || editTarget.retired) return null;
     const scope = selectedScopePayload();
     if (scope?.type === 'agent') {
       return { agent_id: scope.agent_id, scope };
@@ -486,6 +542,8 @@ export function createPromptScope(context) {
 
   function destroy() {
     targetCatalog.dispose();
+    editTarget = { key: editTarget.key, retired: true };
+    agentsRequested += 1;
     scopeLoadRequestId += 1;
     previewRequestId += 1;
     clearPreviewRefreshTimer();
@@ -541,6 +599,9 @@ export function createPromptScope(context) {
     },
     get loadError() {
       return loadError;
+    },
+    get agentLoadFailed() {
+      return agentLoadFailed;
     },
     get isLoadingData() {
       return isLoadingData;
