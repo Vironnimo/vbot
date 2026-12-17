@@ -111,8 +111,8 @@ async def test_draft_cannot_send_to_a_replacement_at_the_same_session_address() 
         assert app.conversation is not None and app.conversation.generation_id == "replacement"
         assert editor.text == ""
         saved = app.submissions.recovered_drafts[old.draft_id]
-        assert saved["generation_id"] == "original"
-        assert saved["draft"] == "Draft for the original"
+        assert saved.generation_id == "original"
+        assert saved.draft == "Draft for the original"
 
 
 @pytest.mark.asyncio
@@ -567,8 +567,59 @@ async def test_restore_draft_keeps_input_and_follows_rename_during_picker(
         await worker.wait()
         assert app.query_one("#composer", TextArea).text == "Second draft"
         assert app.conversation is not None and app.conversation.agent == "renamed"
-        assert app.submissions.recovered_drafts[current.draft_id]["draft"] == "First draft"
-        assert app.submissions.recovered_drafts[current.draft_id]["agent"] == "renamed"
+        assert app.submissions.recovered_drafts[current.draft_id].draft == "First draft"
+        assert app.submissions.recovered_drafts[current.draft_id].agent == "renamed"
         await app.submissions.persist()
         assert len(store.load()) == 2
         assert not any(method == "chat.stream" for method, _ in server.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collision", ["rename", "assignment"])
+async def test_displaced_pending_draft_tracks_the_original_submission(
+    tmp_path: Path, collision: str
+) -> None:
+    server = Server()
+    server.release_send.clear()
+    server.fail_send = collision == "assignment"
+    store = DraftStore(server.url, directory=tmp_path)
+    app = ConversationApp(server, agent_id="main", draft_store=store)
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        pending = app.conversation
+        assert pending is not None
+        editor = app.query_one("#composer", TextArea)
+        editor.load_text("Original input")
+        send = app.action_send()
+        await server.sent.wait()
+        request = next(params for method, params in server.calls if method == "chat.stream")
+        editor.load_text("Later draft" if collision == "rename" else "")
+        if collision == "rename":
+            await app.navigation.open(Conversation("old", session="session-one"))
+            await app.navigation.resource_changed(
+                {"kind": "agents", "scope": {"old_agent_id": "old", "new_agent_id": "main"}}
+            )
+        else:
+            new = Conversation("main")
+            await app.navigation.open(new)
+            app.navigation.move_view(new, "main", "session-one")
+        await app.submissions.persist()
+        saved = store.load()[pending.draft_id]
+        assert saved["uncertain"] and saved["uncertain_submission"]["request"] == request
+        assert saved["generation_id"] == "one"
+        assert not app.submissions.saved_drafts
+        server.release_send.set()
+        await send.wait()
+        await app.submissions.persist()
+        settled = store.load()[pending.draft_id]
+        if server.fail_send:
+            assert settled == saved
+        else:
+            assert settled["draft"] == "Later draft"
+            assert not settled["uncertain"] and settled["uncertain_submission"] is None
+        restoring = app._start(app.submissions.restore)
+        await pilot.pause()
+        await pilot.press("enter")
+        await restoring.wait()
+        assert app.conversation is pending and pending.uncertain == server.fail_send
+        assert sum(method == "chat.stream" for method, _ in server.calls) == 1

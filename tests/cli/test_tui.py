@@ -22,7 +22,6 @@ from cli._server_target import resolve_instance
 from cli.tui import _timers
 from cli.tui.app import ConversationApp
 from cli.tui.dialogs import Picker, TextDialog
-from cli.tui.drafts import draft_record
 from cli.tui.rendering import file_links, tool_detail
 from cli.tui.state import Conversation
 from cli.tui.transport import ClientError, TerminalClient
@@ -1374,13 +1373,10 @@ async def test_scoped_rename_move_and_deletion_keep_local_drafts() -> None:
         assert view is not None
         app.query_one("#composer", TextArea).load_text("Unsent context")
         await pilot.pause()
-        displaced = draft_record(view)
-        assert displaced is not None
-        app.submissions.recovered_drafts["displaced"] = displaced
-        app.submissions.recovered_drafts["other-session"] = {
-            **displaced,
-            "session": "other-session",
-        }
+        displaced = Conversation("main", session="session-one", draft="Other draft")
+        other = Conversation("main", session="other-session", draft="Another Session")
+        app.submissions.keep_displaced(displaced)
+        app.submissions.keep_displaced(other)
         saved_edit = {
             **app.submissions.snapshot(view),
             "operation": "chat.edit",
@@ -1394,7 +1390,7 @@ async def test_scoped_rename_move_and_deletion_keep_local_drafts() -> None:
             {"kind": "agents", "scope": {"old_agent_id": "main", "new_agent_id": "renamed"}}
         )
         assert view.agent == "renamed" and old_key not in app.navigation.views
-        assert displaced["agent"] == saved_edit["agent"] == "renamed"
+        assert displaced.agent == saved_edit["agent"] == "renamed"
         await app.navigation.resource_changed(
             {
                 "kind": "sessions",
@@ -1407,8 +1403,8 @@ async def test_scoped_rename_move_and_deletion_keep_local_drafts() -> None:
         )
         assert app.conversation is view and view.agent == "worker@project"
         assert view.draft == "Unsent context"
-        assert displaced["agent"] == saved_edit["agent"] == "worker@project"
-        assert app.submissions.recovered_drafts["other-session"]["agent"] == "renamed"
+        assert displaced.agent == saved_edit["agent"] == "worker@project"
+        assert other.agent == "renamed"
         assert saved_edit["request"]["agent_id"] == "main"
         await app.navigation.resource_changed(
             {

@@ -21,7 +21,7 @@ from cli.tui import agent_secrets
 from cli.tui._timers import call_after
 from cli.tui.activity import SessionActivity, session_mark
 from cli.tui.dialogs import Picker
-from cli.tui.drafts import draft_record, kept_draft, readdress_saved_inputs
+from cli.tui.drafts import kept_draft, readdress_saved_inputs
 from cli.tui.state import Conversation, JsonObject, TimelineGapError
 from cli.tui.transport import ClientError
 
@@ -247,21 +247,37 @@ class ConversationController:
                 raise ClientError("History catch-up did not advance. Reconnect to try again.")
             after = next_after
 
+    def replace_view(self, view: Conversation) -> None:
+        """Index one view per address without discarding another draft at that key."""
+        previous = self.views.get(view.key)
+        if previous is not None and previous is not view:
+            if previous is self.app.conversation:
+                self.save_view()
+            self.app.submissions.keep_displaced(previous)
+        self.app.submissions.recovered_drafts.pop(view.draft_id, None)
+        self.views[view.key] = view
+
     def move_view(self, view: Conversation, agent: str, session: str) -> None:
-        if self.views.get(view.key) is view:
+        view.available = True
+        self._readdress(view, agent, session)
+
+    def _readdress(self, view: Conversation, agent: str, session: str | None) -> None:
+        indexed = self.views.get(view.key) is view
+        if indexed:
             del self.views[view.key]
         view.refresh_revision += 1
         if view.session != session:
             view.generation_id = None
         view.agent, view.session = agent, session
-        if (
-            (previous := self.views.get(view.key)) is not None
-            and previous is not view
-            and (previous.draft or previous.attachments)
-        ):
-            self.app.submissions.saved_drafts.append(self.app.submissions.snapshot(previous))
-        self.views[view.key] = view
-        view.available = True
+        if indexed:
+            # A background response must leave the visible composer attached.
+            if (
+                self.app.conversation is not None
+                and self.views.get(view.key) is self.app.conversation
+            ):
+                self.app.submissions.keep_displaced(view)
+            else:
+                self.replace_view(view)
         self.app.submissions.changed(view)
 
     def _accept_generation(self, view: Conversation, candidate: Conversation) -> bool:
@@ -564,29 +580,16 @@ class ConversationController:
         scope = payload.get("scope") or {}
         old, new = scope.get("old_agent_id"), scope.get("new_agent_id")
         if payload.get("kind") == "agents" and old and new:
-            if readdress_saved_inputs(
-                self.app.submissions.saved_drafts, self.app.submissions.recovered_drafts, old, new
-            ):
+            if readdress_saved_inputs(self.app.submissions.saved_drafts, old, new):
                 self.app.submissions.changed(self.app.conversation)
-            views = {id(view): view for view in [*self.views.values(), *self.backstack]}
+            views = {
+                id(view): view for view in [*self.app.submissions.draft_views(), *self.backstack]
+            }
             if self.app.conversation:
                 views[id(self.app.conversation)] = self.app.conversation
             for view in views.values():
                 if view.agent == old:
-                    self.views.pop(view.key, None)
-                    view.refresh_revision += 1
-                    view.agent = new
-                    previous = self.views.get(view.key)
-                    if (
-                        previous is not None
-                        and previous is not view
-                        and (previous.draft or previous.attachments)
-                    ):
-                        self.app.submissions.saved_drafts.append(
-                            self.app.submissions.snapshot(previous)
-                        )
-                    self.views[view.key] = view
-                    self.app.submissions.changed(view)
+                    self._readdress(view, new, view.session)
                 if (
                     view.parent
                     and view.parent.get("agent_id") == old
@@ -605,13 +608,12 @@ class ConversationController:
         if agent and moved_to and scope.get("session_id"):
             if readdress_saved_inputs(
                 self.app.submissions.saved_drafts,
-                self.app.submissions.recovered_drafts,
                 agent,
                 moved_to,
                 session=scope["session_id"],
             ):
                 self.app.submissions.changed(self.app.conversation)
-            for view in list(self.views.values()):
+            for view in self.app.submissions.draft_views():
                 if view.agent == agent and view.session == scope["session_id"]:
                     self.move_view(view, moved_to, scope["session_id"])
             self.app._header()
@@ -757,11 +759,7 @@ class ConversationController:
                 )
                 known = self.views.get(view.key)
                 if known is not None and not known.available:
-                    if self.app.conversation is known:
-                        self.save_view()
-                    if record := draft_record(known):
-                        self.app.submissions.recovered_drafts[known.draft_id] = record
-                    self.views.pop(view.key)
+                    self.replace_view(view)
                 await self.open(view)
             return
 
