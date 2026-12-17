@@ -490,28 +490,80 @@ describe('StatisticsView', () => {
     ).toHaveLength(2);
   });
 
-  it('shows the reports in their ordinary ranges when the period cannot be read', async () => {
-    let fail = true;
-    const routed = routedRpc();
-    rpcMock.mockImplementation((method, params) => {
-      if (method === 'statistics.period')
-        return fail
-          ? Promise.reject(new Error('period read sentinel'))
-          : Promise.resolve({ started_at: null });
-      return routed(method, params);
-    });
-    suite.mountedComponent = mount(StatisticsView, { target: document.body });
+  it.each(['7d', 'period'])(
+    'keeps the saved %s range for retry when the period cannot be read',
+    async (saved) => {
+      const start = '2026-06-13T10:37:12.123456Z';
+      localStorage.setItem('vbot.statistics.range', saved);
+      localStorage.setItem('vbot.statistics.period', start);
+      let fail = true;
+      const routed = routedRpc();
+      rpcMock.mockImplementation((method, params) => {
+        if (method === 'statistics.period')
+          return fail
+            ? Promise.reject(new Error('period read sentinel'))
+            : Promise.resolve({ started_at: start });
+        return routed(method, params);
+      });
+      const props = reactiveProps({ refreshToken: 0 });
+      suite.mountedComponent = mount(StatisticsView, {
+        target: document.body,
+        props,
+      });
 
-    await waitForOverview();
-    expect(document.body.textContent).toContain('period read sentinel');
-    expect(overviewCalls().at(-1)).not.toHaveProperty('period');
+      await waitForOverview();
+      await waitForCondition(() =>
+        reportCalls().some((params) => params.sections.includes('extensions')),
+      );
+      expect(document.body.textContent).toContain('period read sentinel');
+      expect(buttonNamed('statistics.range.period')).toBeUndefined();
+      const visible = saved === 'period' ? 'all' : saved;
+      expect(
+        buttonNamed(`statistics.range.${visible}`).getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(localStorage.getItem('vbot.statistics.range')).toBe(saved);
+      expect(localStorage.getItem('vbot.statistics.period')).toBe(start);
+      expect(
+        reportCalls()
+          .map((p) => p.sections[0])
+          .sort(),
+      ).toEqual(['activity', 'extensions', 'overview']);
+      for (const params of reportCalls()) {
+        expect(params).not.toHaveProperty('period');
+        expect(Boolean(params.since)).toBe(
+          saved === '7d' && !params.sections.includes('activity'),
+        );
+      }
 
-    fail = false;
-    buttonNamed('common.retry').click();
-    await waitForCondition(
-      () => !document.body.textContent.includes('period read sentinel'),
-    );
-  });
+      fail = false;
+      buttonNamed('common.retry').click();
+      await waitForCondition(
+        () => !document.body.textContent.includes('period read sentinel'),
+      );
+      expect(
+        buttonNamed(`statistics.range.${saved}`).getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(Boolean(overviewCalls().at(-1).period)).toBe(saved === 'period');
+
+      // A later failure must hide the old start too. A manual selection wins
+      // when the same start becomes readable again.
+      fail = true;
+      props.refreshToken += 1;
+      await waitForCondition(() =>
+        document.body.textContent.includes('period read sentinel'),
+      );
+      expect(buttonNamed('statistics.range.period')).toBeUndefined();
+      expect(overviewCalls().at(-1)).not.toHaveProperty('period');
+      buttonNamed('statistics.range.24h').click();
+      fail = false;
+      buttonNamed('common.retry').click();
+      await waitForCondition(() => buttonNamed('statistics.range.period'));
+      expect(
+        buttonNamed('statistics.range.24h').getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(overviewCalls().at(-1)).toHaveProperty('since');
+    },
+  );
 
   it('keeps the shown numbers under an error banner and retries on request', async () => {
     let fail = true;

@@ -160,6 +160,31 @@ export function statisticsWindow(range, timeZone = 'UTC', now = Date.now()) {
   return { since: new Date(start).toISOString() };
 }
 
+/** Resolve the toolbar and every report from the same available range.
+ * A saved period can be unavailable until the server confirms its start. */
+export function statisticsReportSelection(
+  preference,
+  timeZone,
+  periodStartedAt,
+) {
+  const range =
+    preference === 'period' && !periodStartedAt ? 'all' : preference;
+  return {
+    range,
+    query(tab) {
+      // The activity calendar covers all time outside a measurement period.
+      const reportRange =
+        tab === 'activity' && range !== 'period' ? 'all' : range;
+      return new StatisticsReportQuery(
+        tab,
+        reportRange,
+        timeZone,
+        periodStartedAt,
+      );
+    },
+  };
+}
+
 /** One report's cache identity and request window. The window is resolved
  * at request time, so a retained query never freezes a rolling range. */
 export class StatisticsReportQuery {

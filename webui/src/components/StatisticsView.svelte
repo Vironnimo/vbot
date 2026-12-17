@@ -29,7 +29,7 @@
     STATISTICS_TABS,
     formatDateTime,
     isStatisticsRange,
-    StatisticsReportQuery,
+    statisticsReportSelection,
     statisticsTabForPlace,
     statisticsTabLabel,
     statisticsTabShowsReport,
@@ -64,8 +64,9 @@
   const PERIOD_STORAGE_KEY = 'vbot.statistics.period';
 
   const activeTab = $derived(statisticsTabForPlace(navigation.place[0] ?? ''));
-  let range = $state(readStoredRange());
+  let preferredRange = $state(readStoredRange());
   let periodStartedAt = $state(null);
+  let lastSeenStart;
   let periodLoaded = $state(false);
   let periodBusy = $state(false);
   let periodError = $state(null);
@@ -92,39 +93,26 @@
   const reportTab = $derived(showsReport ? activeTab : null);
   const logsNavigation = subNavigation(() => navigation, 'logs');
   const loadLogsView = () => import('./LogsView.svelte');
+  const selection = $derived(
+    statisticsReportSelection(preferredRange, timeZone, periodStartedAt),
+  );
+  const range = $derived(selection.range);
   const query = $derived(
-    periodLoaded && reportTab
-      ? new StatisticsReportQuery(reportTab, range, timeZone, periodStartedAt)
-      : null,
+    periodLoaded && reportTab ? selection.query(reportTab) : null,
   );
   const entry = $derived(query ? statisticsReport(query.key) : null);
   const recentCallsQuery = $derived(
-    periodLoaded && reportTab === 'usage'
-      ? new StatisticsReportQuery('calls', range, timeZone, periodStartedAt)
-      : null,
+    periodLoaded && reportTab === 'usage' ? selection.query('calls') : null,
   );
   const recentCallsEntry = $derived(
     recentCallsQuery ? statisticsReport(recentCallsQuery.key) : null,
   );
   const extensionsQuery = $derived(
-    periodLoaded
-      ? new StatisticsReportQuery(
-          'extensions',
-          range,
-          timeZone,
-          periodStartedAt,
-        )
-      : null,
+    periodLoaded ? selection.query('extensions') : null,
   );
-  // The activity hero covers all time except in the explicit measurement period.
   const activityQuery = $derived(
     periodLoaded && activeTab === 'overview'
-      ? new StatisticsReportQuery(
-          'activity',
-          range === 'period' ? 'period' : 'all',
-          timeZone,
-          periodStartedAt,
-        )
+      ? selection.query('activity')
       : null,
   );
   const activityEntry = $derived(
@@ -239,7 +227,7 @@
   }
 
   function chooseRange(next) {
-    range = next;
+    preferredRange = next;
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(RANGE_STORAGE_KEY, next);
@@ -251,16 +239,17 @@
 
   function applyPeriod(result, select = false) {
     const startedAt = result?.started_at ?? null;
-    let seen = periodStartedAt;
+    let seen = lastSeenStart;
     try {
-      if (!periodLoaded) seen = localStorage.getItem(PERIOD_STORAGE_KEY);
+      if (seen === undefined) seen = localStorage.getItem(PERIOD_STORAGE_KEY);
       localStorage.setItem(PERIOD_STORAGE_KEY, startedAt ?? '');
     } catch {
       // The shared server state still works when browser storage is unavailable.
     }
+    lastSeenStart = startedAt;
     periodStartedAt = startedAt;
     if (startedAt && (select || seen !== startedAt)) chooseRange('period');
-    if (!startedAt && range === 'period') chooseRange('all');
+    if (!startedAt && preferredRange === 'period') chooseRange('all');
     periodLoaded = true;
   }
 
@@ -276,7 +265,9 @@
       if (disposed || request !== periodRequest) return;
       periodError = error;
       periodRetry = loadPeriod;
-      // An unreadable start leaves the reports on their ordinary ranges.
+      // A retry can recover the same start. Keep the preference and last seen
+      // start so an ordinary range chosen in the meantime also survives.
+      periodStartedAt = null;
       periodLoaded = true;
     }
   }
