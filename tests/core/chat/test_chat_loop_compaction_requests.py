@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, cast, override
+from unittest.mock import Mock
 
 import pytest
 
@@ -117,6 +118,8 @@ async def test_compaction_counts_hook_context_and_renders_the_changed_request(
         ("summary_tail", False, None),
         ("summary_tail", False, "other/summary"),
         ("summary_tail", False, "openai/gpt-5.2"),
+        ("summary_tail", False, "openai/gpt-5.2::api-key:default"),
+        ("summary_tail", False, "openai/gpt-5.2::api-key:spare"),
         ("summary_tail", True, None),
         ("summary_tail", True, "other/summary"),
         ("summary_tail", True, "openai/gpt-5.2"),
@@ -127,6 +130,8 @@ async def test_compaction_counts_hook_context_and_renders_the_changed_request(
         "automatic-summary-tail-active-target",
         "automatic-summary-tail-summary-target",
         "automatic-summary-tail-summary-model-names-active-target",
+        "automatic-summary-tail-explicit-active-account",
+        "automatic-summary-tail-other-account",
         "manual-summary-tail-active-target",
         "manual-summary-tail-summary-target",
         "manual-summary-tail-summary-model-names-active-target",
@@ -137,7 +142,7 @@ async def test_compaction_counts_hook_context_and_renders_the_changed_request(
 async def test_compaction_routes_session_context_through_selected_adapter(
     tmp_path: Path, strategy: str, manual: bool, summary_model: str | None
 ) -> None:
-    separate_summary = summary_model == "other/summary"
+    separate_summary = summary_model in ("other/summary", "openai/gpt-5.2::api-key:spare")
     active = _ContextAdapter(
         [{"content": "finished", "tool_calls": None}], summaries=["ACTIVE SUMMARY"]
     )
@@ -155,9 +160,14 @@ async def test_compaction_routes_session_context_through_selected_adapter(
         },
         provider_ids={"openai", "other"},
         projects=StubProjects({"repo": StubProject("repo", str(tmp_path), [])}),
-        adapters_by_connection={"other:api-key:default": summary},
+        adapters_by_connection={
+            "other:api-key:default": summary,
+            "openai:api-key:spare": summary,
+        },
         models=StubModels({("openai", "gpt-5.2"): 1_000_000, ("other", "summary"): 1_000_000}),
     )
+    # The stub returns one object per route. Production creates a new Adapter on every call.
+    runtime.get_adapter = Mock(wraps=runtime.get_adapter)
     session = runtime.chat_sessions.create(
         "coder", session_id="child-session", working_project_id="repo"
     )
@@ -185,6 +195,7 @@ async def test_compaction_routes_session_context_through_selected_adapter(
     # target the summary call keeps the Agent's reasoning setting, which shapes
     # the rendered prompt; another target gets the Provider default.
     selected, other = (summary, active) if separate_summary else (active, summary)
+    assert runtime.get_adapter.call_count == (2 if separate_summary else 1)
     [compaction_request] = selected.stream_requests
     assert compaction_request["kwargs"]["_test_context"] == {
         "agent_id": "coder",

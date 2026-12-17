@@ -832,10 +832,12 @@ class StubRuntime:
     def get_adapter(self, connection: ConnectionRef) -> StubAdapter:
         self.adapter_provider_id = connection.provider_id
         self.adapter_connection_id = connection.connection_id
-        if connection.connection_id in self.raise_on_connection:
-            raise self.raise_on_connection[connection.connection_id]
-        if connection.connection_id in self.adapters_by_connection:
-            return self.adapters_by_connection[connection.connection_id]
+        # A bare fixture key also serves that Connection's default Account.
+        for key in (connection.connection_id, connection.connection_id.removesuffix(":default")):
+            if key in self.raise_on_connection:
+                raise self.raise_on_connection[key]
+            if key in self.adapters_by_connection:
+                return self.adapters_by_connection[key]
         return self.adapter
 
     def skills_for(self, project_id: str | None = None, agent_id: str | None = None) -> Any:
@@ -873,6 +875,8 @@ class StubProviderCredentials:
     def has_credentials(self, _provider_id: str, connection_id: str | None = None) -> bool:
         if connection_id in self._usable_connection_ids:
             return True
+        if connection_id is not None and connection_id.count(":") == 2:
+            return connection_id.removesuffix(":default") in self._usable_connection_ids
         return (
             isinstance(connection_id, str)
             and connection_id.count(":") == 1
