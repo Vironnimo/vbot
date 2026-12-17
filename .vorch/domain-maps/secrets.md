@@ -35,7 +35,7 @@ The record of an unfinished plaintext conversion: which files it imported and th
 - `store_id`: random 128-bit hex id.
 - `key`: `{id, protection, check, wrapped?}`. `protection` is `dpapi` or `key_file`; `check` is a sealed constant that proves a key belongs to this store; `wrapped` is the DPAPI-wrapped data key (DPAPI only).
 - `credentials`: environment-variable name -> sealed value.
-- `oauth_tokens`: token id (`<provider>-<connection>[--<account>]`) -> sealed token document text (the OAuth token JSON format stays owned by `token_store.py`).
+- `oauth_tokens`: token id -> sealed token document text. `token_store.py` owns the id and OAuth token JSON format (`providers/connections.md` -> Identity and Accounts).
 - `webhook_secrets` holds credentials for both URL triggers. Each key is scoped to its protocol and, for program tasks, SSH binding (`automation/triggers.md`, `automation/cron-webhooks.md`). A restored job with no live secret requires rotation.
 - `agent_secrets`: Secret id -> sealed Agent Secret record, metadata and values together (`secrets/agent-secrets.md` -> Records).
 - `archive_revocations`: cleanup receipts (`archive/recovery.md`).

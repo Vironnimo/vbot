@@ -197,7 +197,7 @@ async def test_provider_disconnect_removes_a_stored_token_that_fails_to_load(
 ) -> None:
     state = oauth_provider_state(tmp_path, copilot_provider(oauth_connection()))
     secrets = state.runtime.storage.secrets
-    secrets.set_entry(OAUTH_TOKENS, "github-copilot-oauth", "not json")
+    secrets.set_entry(OAUTH_TOKENS, "github-copilot.oauth", "not json")
 
     result = await rpc_result(state, "provider.disconnect", **_CONNECTION)
 

@@ -1,14 +1,15 @@
 """OAuth token persistence for provider connections.
 
 Each token is one OAuth token document (``OAUTH_TOKEN_FORMAT``) stored as an
-encrypted entry of the Secret Store (``core.secrets``), keyed by its token id
-``<provider>-<connection>`` or ``<provider>-<connection>--<account>``.
+encrypted entry of the Secret Store (``core.secrets``). Its key preserves the
+original spelling only when there is exactly one possible Connection.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -32,16 +33,23 @@ from core.json_documents import (
 from core.providers.accounts import (
     ACCOUNT_ID_PATTERN,
     DEFAULT_ACCOUNT_ID,
+    MAX_ACCOUNT_ID_LENGTH,
     Account,
     sorted_account_ids,
 )
-from core.secrets import OAUTH_TOKENS, SecretStore, SecretStoreError, SecretTransaction
+from core.secrets import (
+    ENTRY_NAME_PATTERN,
+    OAUTH_TOKENS,
+    SecretStore,
+    SecretStoreError,
+    SecretTransaction,
+)
 from core.utils.errors import ConfigError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
 
-_ACCOUNT_FILE_SEPARATOR = "--"
+_ACCOUNT_SEPARATOR = "--"
 OAUTH_TOKEN_FORMAT_VERSION = 1
 # ``extra`` is keyed by data (Provider-specific metadata), so only the root has fields.
 OAUTH_TOKEN_SHAPE = json_document({"access_token", "refresh_token", "expires_at", "extra"})
@@ -54,6 +62,22 @@ _LOGGER = get_logger("providers.token_store")
 
 class OAuthTokenFileError(ConfigError):
     """Raised when a stored OAuth token fails to load or must not be overwritten."""
+
+
+def _legacy_base(account: Account) -> str:
+    return f"{account.provider_id}-{account.local_connection_id}"
+
+
+def oauth_registration_key(provider_id: str, local_connection_id: str) -> str:
+    """Reserve the original namespace and ensure even the longest Account fits."""
+    try:
+        base = _legacy_base(Account(provider_id, local_connection_id))
+    except ValueError as error:
+        raise ConfigError(str(error)) from error
+    longest = f"{base}{_ACCOUNT_SEPARATOR}{'a' * MAX_ACCOUNT_ID_LENGTH}"
+    if not ENTRY_NAME_PATTERN.fullmatch(longest):
+        raise ConfigError("OAuth Provider and Connection ids are too long for the Secret Store")
+    return base
 
 
 def validate_oauth_token_data(data: Any) -> list[JsonDiagnostic]:
@@ -333,7 +357,7 @@ class TokenStore:
         """Return stored account ids for the connection, default first then sorted."""
 
         base = self._token_id(Account(provider_id, local_connection_id))
-        prefix = f"{base}{_ACCOUNT_FILE_SEPARATOR}"
+        prefix = f"{base}{_ACCOUNT_SEPARATOR}"
         account_ids: list[str] = []
         for token_id in self._secrets.entry_names(OAUTH_TOKENS):
             if token_id == base:
@@ -343,18 +367,25 @@ class TokenStore:
             if (
                 suffix != token_id
                 and ACCOUNT_ID_PATTERN.fullmatch(suffix)
-                and suffix not in account_ids
+                and suffix != DEFAULT_ACCOUNT_ID
             ):
                 account_ids.append(suffix)
         return sorted_account_ids(account_ids)
 
     @staticmethod
     def _token_id(account: Account) -> str:
-        """Encode an Account with the stable Generation 1 Secret Store key."""
-        base = f"{account.provider_id}-{account.local_connection_id}"
+        """Use a distinct key whenever the old spelling admits another split.
+
+        A Connection id starts with a letter or digit. A second such boundary
+        is ambiguous even if the other Provider is no longer registered.
+        Dots cannot occur in either component or in any old token id.
+        """
+        base = _legacy_base(account)
+        if len(re.findall(r"-(?=[A-Za-z0-9])", base)) > 1:
+            base = f"{account.provider_id}.{account.local_connection_id}"
         if account.account_id == DEFAULT_ACCOUNT_ID:
             return base
-        return f"{base}{_ACCOUNT_FILE_SEPARATOR}{account.account_id}"
+        return f"{base}{_ACCOUNT_SEPARATOR}{account.account_id}"
 
     def _write(
         self, transaction: SecretTransaction, token_id: str, payload: dict[str, object]

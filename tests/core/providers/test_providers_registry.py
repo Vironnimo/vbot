@@ -70,6 +70,13 @@ def _provider(**changes: Any) -> dict[str, Any]:
     )
 
 
+def _oauth_provider(provider: str, connection: str) -> dict[str, Any]:
+    return _provider(
+        id=provider,
+        connections=[_connection(id=connection, type="oauth", oauth=_oauth())],
+    )
+
+
 def _write_providers(resources: Path, *documents: Any) -> Path:
     providers_dir = resources / "providers"
     providers_dir.mkdir(parents=True, exist_ok=True)
@@ -333,7 +340,7 @@ def test_auth_config_carries_only_credential_centric_fields() -> None:
         pytest.param(
             [_provider(connections=[_connection(base_url=42)])], ConfigError, id="invalid-base-url"
         ),
-        # '--' and ':' would break token filenames and Connection id parsing.
+        # '--' and ':' would break Account and Connection id parsing.
         pytest.param(
             [_provider(connections=[_connection(id="api--key")])],
             ConfigError,
@@ -348,6 +355,16 @@ def test_auth_config_carries_only_credential_centric_fields() -> None:
             [_provider(connections=[_connection(), _connection()])],
             KeyError,
             id="duplicate-connection-id",
+        ),
+        pytest.param([_oauth_provider("invalid.id", "oauth")], ConfigError, id="oauth-provider-id"),
+        pytest.param([_oauth_provider("valid", "bad.id")], ConfigError, id="oauth-connection-id"),
+        pytest.param(
+            [_oauth_provider("p", "a" * 165)], ConfigError, id="oauth-named-account-too-long"
+        ),
+        pytest.param(
+            [_oauth_provider("a-b", "c"), _oauth_provider("a", "b-c")],
+            ConfigError,
+            id="colliding-oauth-connections",
         ),
         pytest.param(
             [_provider(connections=[_connection(type="bearer")])],
@@ -469,6 +486,31 @@ def test_several_connections_may_share_a_type(tmp_path: Path) -> None:
         ("primary-key", "api_key"),
         ("secondary-key", "api_key"),
     ]
+
+
+def test_oauth_registration_conflicts_follow_provider_lifetime(tmp_path: Path) -> None:
+    first = _oauth_provider("a-b", "c")
+    second = _oauth_provider("a", "b-c")
+    owner = object()
+    registry = ProviderRegistry.load(tmp_path, custom_providers={})
+    for rejected in (_oauth_provider("a", "b.c"), _oauth_provider("a", "b" * 165)):
+        with pytest.raises(ConfigError):
+            registry.register_provider(owner, rejected, is_current=lambda: True)
+    registry.register_provider(owner, first, is_current=lambda: True)
+    with pytest.raises(ConfigError):
+        registry.register_provider(object(), second, is_current=lambda: True)
+    assert registry.list_ids() == ["a-b"]
+
+    registry.release_providers(owner)
+    registry.register_provider(owner, second, is_current=lambda: True)
+    assert registry.list_ids() == ["a"]
+    resources = _write_providers(tmp_path, first, second, _provider())
+    registry.reload(resources, tolerate_invalid=True)
+    assert registry.list_ids() == ["a-b", "minimal"]
+    with pytest.raises(ConfigError):
+        registry.register_provider(owner, second, is_current=lambda: True)
+    registry.reload(tmp_path / "empty")
+    assert registry.list_ids() == []
 
 
 # ---------------------------------------------------------------------------

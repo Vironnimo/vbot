@@ -10,7 +10,7 @@ key derived from the connection's base ``credential_key``: the default
 account uses the base key unchanged, named accounts use
 ``BASE__<ACCOUNT>`` (account id uppercased). The account id alphabet is
 restricted to lowercase letters, digits, and underscores so the
-derivation stays bijective and OAuth token filenames stay unambiguous.
+derivation stays bijective and OAuth Account suffixes stay unambiguous.
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from core.utils.errors import ConfigError
 
 DEFAULT_ACCOUNT_ID = "default"
-ACCOUNT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_]{0,31}$")
+MAX_ACCOUNT_ID_LENGTH = 32
+ACCOUNT_ID_PATTERN = re.compile(rf"^[a-z0-9][a-z0-9_]{{0,{MAX_ACCOUNT_ID_LENGTH - 1}}}$")
 CREDENTIAL_KEY_ACCOUNT_SEPARATOR = "__"
 
 
@@ -150,6 +151,10 @@ class Account:
                     f"OAuth token {field_name} must contain only letters, numbers, underscores, "
                     "or hyphens, and must start with a letter or number"
                 )
+            if "--" in value:
+                raise ValueError(f"OAuth token {field_name} must not contain '--'")
+        if self.provider_id.endswith("-"):
+            raise ValueError("OAuth token provider_id must not end with '-'")
         if not isinstance(self.account_id, str) or not ACCOUNT_ID_PATTERN.fullmatch(
             self.account_id
         ):
