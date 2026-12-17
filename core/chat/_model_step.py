@@ -183,18 +183,27 @@ class ModelStepBoundary:
                 from core.chat._secret_history import guard_hook_secret_notices
 
                 guard_hook_secret_notices(hook_messages, messages_for_request)
-            # Hook notes were persisted before this Model step. Send them
-            # here too, so replay cannot move them ahead of its reply later.
+            # Another writer can commit before the deferred hook notes. Include
+            # both in Session order now so replay never inserts a note between them.
             hook_notes = session.drain_pending_notes()
+            arrived, _ = await context.session_snapshot.missing_arrived_notes(
+                messages,
+                replay_policy=target.replay_policy,
+                agent_model=target.model_reference,
+                server_files=context.ssh_directory is None,
+                delivering=hook_notes,
+            )
+            notes = [*arrived, *hook_notes]
             for request_view in (
                 [messages] if messages_for_request is messages else [messages, messages_for_request]
             ):
                 extend_request_with_notes(
                     request_view,
-                    hook_notes,
+                    notes,
                     context.session_snapshot.active_messages,
                     server_files=context.ssh_directory is None,
                 )
+            context.session_snapshot.forget_arrived_notes()
 
         if isinstance(target.adapter, ProviderAdapter):
             await target.adapter.refresh_admission_context(target.model_id)
