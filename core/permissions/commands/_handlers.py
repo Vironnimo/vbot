@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -33,8 +34,48 @@ from core.permissions.commands._syntax import CallTarget, Part, RawCommand, Word
 if TYPE_CHECKING:
     from core.permissions.commands._analysis import Analysis
 
-# (analysis, context, raw, program name, arguments, fed by xargs)
-type Handler = Callable[[Analysis, Context, RawCommand, str, Sequence[Word], bool], None]
+
+@dataclass(frozen=True, slots=True)
+class ProgramInvocation:
+    """One special handler's view after wrappers and global options have taken effect."""
+
+    analysis: Analysis
+    context: Context
+    raw: RawCommand
+    name: str
+    arguments: Sequence[Word]
+    fed: bool  # xargs supplies additional operands from the pipeline.
+
+    def text(self, word: Word | None) -> str | None:
+        """Resolve an option or operand in the current scope, including directory changes."""
+        return self.analysis.literal_of(self.context, self.raw, word)
+
+    def texts(self) -> list[str | None]:
+        return [self.text(word) for word in self.arguments]
+
+    def path(
+        self,
+        kind: AccessKind,
+        word: Word,
+        *,
+        glob: bool = False,
+        subtree: bool = False,
+        every_depth: bool = False,
+    ) -> None:
+        """Record a known path operand as tier A against every candidate directory."""
+        self.analysis.access(
+            self.context,
+            self.raw,
+            kind,
+            word,
+            tier="a",
+            glob=glob,
+            subtree=subtree,
+            every_depth=every_depth,
+        )
+
+
+type Handler = Callable[[ProgramInvocation], None]
 
 
 _FD_PLACEHOLDER = re.compile(r"\{(?:/|//|\.|/\.)?\}")
@@ -72,20 +113,15 @@ def handle_fd_exec(
     nested_program(analysis, context, raw, words)
 
 
-def _handle_certutil(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
+def _handle_certutil(call: ProgramInvocation) -> None:
     """The conversion verbs take an input, an output, then an optional numeric format."""
+    analysis, raw = call.analysis, call.raw
+    arguments = call.arguments
     operands: list[Word] = []
     conversion = ""
     words = iter(arguments)
     for word in words:
-        text = (analysis.literal_of(context, raw, word) or "").lower()
+        text = (call.text(word) or "").lower()
         switch = text[1:] if text.startswith(("-", "/")) else ""
         if switch in ("pin", "sid"):
             next(words, None)
@@ -110,7 +146,9 @@ def _handle_certutil(
         else:
             operands.append(word)
     if not conversion:
-        analysis.apply_spec(context, raw, name, PROGRAMS[name], arguments, fed=fed)
+        analysis.apply_spec(
+            call.context, raw, call.name, PROGRAMS[call.name], arguments, fed=call.fed
+        )
         return
     if len(operands) > 2 and not (len(operands) == 3 and conversion.endswith("hex")):
         analysis.unresolve(
@@ -118,19 +156,13 @@ def _handle_certutil(
         )
         return
     for index, word in enumerate(operands[:2]):
-        analysis.access(context, raw, "write" if index else "read", word, glob=False, tier="a")
+        call.path("write" if index else "read", word)
 
 
-def _handle_find(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
-    location = analysis.first(context, raw)
-    texts = [analysis.value(context, word, location).text for word in arguments]
+def _handle_find(call: ProgramInvocation) -> None:
+    analysis, context, raw = call.analysis, call.context, call.raw
+    arguments = call.arguments
+    texts = call.texts()
     roots: list[Word] = []
     index = 0
     while (
@@ -148,61 +180,48 @@ def _handle_find(
     expression = list(zip(arguments[index:], texts[index:], strict=True))
     position = 0
     while position < len(expression):
-        word, text = expression[position]
+        _, text = expression[position]
         position += 1
         if text == "-delete":
             writes = True
         elif text in ("-fprint", "-fprint0", "-fprintf", "-fls"):
             if position < len(expression):
-                analysis.access(
-                    context, raw, "write", expression[position][0], glob=False, tier="a"
-                )
+                call.path("write", expression[position][0])
         elif text in ("-exec", "-execdir", "-ok", "-okdir"):
-            inner: list[Word] = []
+            start = position
             while position < len(expression) and expression[position][1] not in (";", "+"):
-                inner.append(expression[position][0])
                 position += 1
+            inner = expression[start:position]
             position += 1
             if inner:
-                inner_name = analysis.value(context, inner[0], location).text
+                inner_name = inner[0][1]
                 if inner_name is None:
                     analysis.unresolve(
                         "command", raw.source, "find -exec runs a command computed when it runs"
                     )
                     continue
-                program = _paths.program_name(inner_name).lower()
-                spec = PROGRAMS.get(program)
-                analysis.emit(
-                    context,
-                    _paths.program_name(inner_name),
-                    [w for w in inner[1:] if analysis.value(context, w, location).text != "{}"],
-                    raw,
-                )
-                if spec is None or "write" in (spec.operands, spec.last) or program in POSIX_SHELLS:
+                program = _paths.program_name(inner_name)
+                spec = PROGRAMS.get(program.lower())
+                others = [word for word, value in inner[1:] if value != "{}"]
+                analysis.emit(context, program, others, raw)
+                if (
+                    spec is None
+                    or "write" in (spec.operands, spec.last)
+                    or program.lower() in POSIX_SHELLS
+                ):
                     writes = True
-                others = [w for w in inner[1:] if analysis.value(context, w, location).text != "{}"]
                 analysis.tier_b(context, raw, others)
-        del word
-    found = []
     for root in roots:
-        found += analysis.access(context, raw, "read", root, glob=True, tier="a", subtree=True)
+        call.path("read", root, glob=True, subtree=True)
         if writes:
-            analysis.access(context, raw, "write", root, glob=True, tier="a", subtree=True)
+            call.path("write", root, glob=True, subtree=True)
     if raw.pipeline is not None:
         listing = analysis.resolve_listing(context, raw, roots, recursive=True)
         context.listings[(raw.pipeline.id, raw.pipeline.index)] = listing
-    del found
 
 
-def _handle_tar(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
-    location = analysis.first(context, raw)
+def _handle_tar(call: ProgramInvocation) -> None:
+    arguments = call.arguments
     archive: Word | None = None
     directory: Word | None = None
     mode = "list"
@@ -210,7 +229,7 @@ def _handle_tar(
     index = 0
     while index < len(arguments):
         word = arguments[index]
-        text = analysis.value(context, word, location).text
+        text = call.text(word)
         index += 1
         if text is None:
             operands.append(word)
@@ -258,42 +277,26 @@ def _handle_tar(
                     break
             continue
         operands.append(word)
-    target = directory or Word.literal(".", source=raw.source)
+    target = directory or Word.literal(".", source=call.raw.source)
     if mode == "extract":
         if archive is not None:
-            analysis.access(context, raw, "read", archive, glob=False, tier="a")
-        analysis.access(context, raw, "write", target, glob=False, tier="a", subtree=True)
+            call.path("read", archive)
+        call.path("write", target, subtree=True)
     elif mode == "create":
         if archive is not None:
-            analysis.access(context, raw, "write", archive, glob=False, tier="a")
+            call.path("write", archive)
         for operand in operands:
-            analysis.access(
-                context,
-                raw,
-                "read",
-                relative_to(operand, directory),
-                glob=True,
-                tier="a",
-                subtree=True,
-            )
+            call.path("read", relative_to(operand, directory), glob=True, subtree=True)
     elif archive is not None:
-        analysis.access(context, raw, "read", archive, glob=False, tier="a")
+        call.path("read", archive)
 
 
-def _handle_dd(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
-    location = analysis.first(context, raw)
-    for word in arguments:
-        text = analysis.value(context, word, location).text
+def _handle_dd(call: ProgramInvocation) -> None:
+    for word in call.arguments:
+        text = call.text(word)
         if text is None:
             if word.source.startswith(("of=", "if=")):
-                analysis.unresolve(
+                call.analysis.unresolve(
                     "path_write" if word.source.startswith("of=") else "path_read",
                     word.source,
                     "the path is computed when it runs",
@@ -301,26 +304,12 @@ def _handle_dd(
             continue
         key, equals, value = text.partition("=")
         if equals and key in ("if", "of"):
-            analysis.access(
-                context,
-                raw,
-                "read" if key == "if" else "write",
-                word.part(value),
-                glob=False,
-                tier="a",
-            )
+            call.path("read" if key == "if" else "write", word.part(value))
 
 
-def _handle_unzip(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
-    location = analysis.first(context, raw)
-    texts = [analysis.value(context, word, location).text for word in arguments]
+def _handle_unzip(call: ProgramInvocation) -> None:
+    arguments = call.arguments
+    texts = call.texts()
     destination: Word | None = None
     listing_only = False
     archive: Word | None = None
@@ -343,30 +332,16 @@ def _handle_unzip(
             archive = arguments[index]
         index += 1
     if archive is not None:
-        analysis.access(context, raw, "read", archive, glob=True, tier="a")
+        call.path("read", archive, glob=True)
     if not listing_only:
-        analysis.access(
-            context,
-            raw,
-            "write",
-            destination or Word.literal(".", source=raw.source),
-            glob=False,
-            tier="a",
-            subtree=True,
-        )
+        call.path("write", destination or Word.literal(".", source=call.raw.source), subtree=True)
 
 
-def _handle_download(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
+def _handle_download(call: ProgramInvocation) -> None:
     """curl and wget: where downloads land and which files they upload."""
-    location = analysis.first(context, raw)
-    program = name.lower()
+    analysis, raw = call.analysis, call.raw
+    arguments = call.arguments
+    program = call.name
     writes = _CURL_WRITES if program == "curl" else _WGET_WRITES
     reads = _CURL_READS if program == "curl" else _WGET_READS
     options = _CURL_VALUES if program == "curl" else _WGET_VALUES
@@ -377,7 +352,7 @@ def _handle_download(
     index = 0
     while index < len(arguments):
         word = arguments[index]
-        text = analysis.value(context, word, location).text
+        text = call.text(word)
         index += 1
         if text == "--":
             ended = True
@@ -416,7 +391,7 @@ def _handle_download(
                 index += 1
             if value is None:
                 continue
-            text_value = analysis.value(context, value, location).text
+            text_value = call.text(value)
             if network_option:
                 connections.append((option, text_value, value.source))
             elif option == "--url":
@@ -440,14 +415,12 @@ def _handle_download(
                     continue
                 text_value = text_value.split("@", 1)[1].split(";", 1)[0]
                 value = value.part(text_value)
-            analysis.access(context, raw, kind, value, glob=False, tier="a")
+            call.path(kind, value)
     if remote_name:
-        analysis.access(
-            context, raw, "write", Word.literal(".", source=raw.source), glob=False, tier="a"
-        )
+        call.path("write", Word.literal(".", source=raw.source))
     endpoints: list[tuple[str, int]] = []
     for word in operands:
-        text = analysis.value(context, word, location).text
+        text = call.text(word)
         if text is None:
             analysis.unresolve("url", word.source, "the address is computed when it runs")
         else:
@@ -457,7 +430,7 @@ def _handle_download(
                 endpoints.append(endpoint)
     for option, text, source in connections:
         _download_connection(analysis, option, text, source, endpoints)
-    analysis.tier_b(context, raw, operands)
+    analysis.tier_b(call.context, raw, operands)
 
 
 def add_web_target(analysis: Analysis, text: str, source: str) -> None:
@@ -692,18 +665,11 @@ _CURL_VALUES = frozenset(
 )
 
 
-def _handle_acl(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
+def _handle_acl(call: ProgramInvocation) -> None:
     """icacls and attrib: the files they change; switches, their values and flags are no paths."""
-    location = analysis.first(context, raw)
-    icacls = name.lower() == "icacls"
-    texts = [analysis.value(context, word, location).text for word in arguments]
+    arguments = call.arguments
+    icacls = call.name == "icacls"
+    texts = call.texts()
     recursive = any((text or "").lower() in ("/t", "/s") for text in texts)
     index = 0
     files = 0
@@ -713,7 +679,7 @@ def _handle_acl(
         lowered = (text or "").lower()
         if icacls and lowered in ("/save", "/restore") and index < len(arguments):
             kind: AccessKind = "write" if lowered == "/save" else "read"
-            analysis.access(context, raw, kind, arguments[index], glob=False, tier="a")
+            call.path(kind, arguments[index])
             index += 1
             continue
         if icacls and lowered.split(":", 1)[0] in _ICACLS_VALUES:
@@ -727,16 +693,7 @@ def _handle_acl(
             continue  # icacls names one file or folder; later words are values
         files += 1
         # attrib /s and icacls /t apply the name in every subfolder.
-        analysis.access(
-            context,
-            raw,
-            "write",
-            word,
-            glob=True,
-            tier="a",
-            subtree=recursive,
-            every_depth=recursive,
-        )
+        call.path("write", word, glob=True, subtree=recursive, every_depth=recursive)
 
 
 _ICACLS_VALUES = frozenset(
@@ -779,17 +736,11 @@ _GIT_INIT_VALUES = frozenset(
 _GIT_OUTPUTS = frozenset({"-o", "--output", "--output-directory"})
 
 
-def handle_git(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
+def handle_git(call: ProgramInvocation) -> None:
     """git after its global options: what it changes and reads, clone targets, remote hosts."""
-    location = analysis.first(context, raw)
-    texts = [analysis.value(context, word, location).text for word in arguments]
+    analysis, context, raw = call.analysis, call.context, call.raw
+    arguments = call.arguments
+    texts = call.texts()
     subcommand = (texts[0] or "") if texts else ""
     rest = list(zip(arguments[1:], texts[1:], strict=True))
     writing = git_writes(texts)
@@ -808,30 +759,22 @@ def handle_git(
         remote = operands[0] if operands else None
         targets = operands[1:]
         if targets:
-            analysis.access(
-                context, raw, "write", targets[0][0], glob=False, tier="a", subtree=True
-            )
+            call.path("write", targets[0][0], subtree=True)
             consumed.add(id(targets[0][0]))
         else:
             folder = _repository_name(remote[1] if remote is not None else None)
-            analysis.access(
-                context,
-                raw,
-                "write",
-                Word.literal(folder or ".", source=raw.source),
-                glob=False,
-                tier="a",
-                subtree=folder is not None,
+            call.path(
+                "write", Word.literal(folder or ".", source=raw.source), subtree=folder is not None
             )
         if remote is not None and remote[1] is not None and is_local(remote[1]):
-            analysis.access(context, raw, "read", remote[0], glob=False, tier="a", subtree=True)
+            call.path("read", remote[0], subtree=True)
             consumed.add(id(remote[0]))
     elif subcommand == "init":
         target = operands[0][0] if operands else Word.literal(".", source=raw.source)
-        analysis.access(context, raw, "write", target, glob=False, tier="a")
+        call.path("write", target)
         consumed.update(id(word) for word, _ in operands[:1])
     elif subcommand == "worktree" and operands and operands[0][1] == "add" and len(operands) > 1:
-        analysis.access(context, raw, "write", operands[1][0], glob=False, tier="a", subtree=True)
+        call.path("write", operands[1][0], subtree=True)
         consumed.add(id(operands[1][0]))
     else:
         if writing:
@@ -874,21 +817,15 @@ def _inline_python(analysis: Analysis, raw: RawCommand) -> None:
     )
 
 
-def handle_python(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
+def handle_python(call: ProgramInvocation) -> None:
     """python: the script it runs is a read; known ``-m`` modules record their writes."""
-    location = analysis.first(context, raw)
+    analysis, context, raw = call.analysis, call.context, call.raw
+    arguments = call.arguments
     executes_stdin = raw.reads_input
     index = 0
     while index < len(arguments):
         word = arguments[index]
-        text = analysis.value(context, word, location).text
+        text = call.text(word)
         if text is None:
             analysis.unresolve("command", raw.source, "Python's entry point is computed at runtime")
             return
@@ -932,9 +869,7 @@ def handle_python(
                 else (arguments[index + 1] if index + 1 < len(arguments) else None)
             )
             rest = arguments[index + (1 if attached else 2) :]
-            module = (
-                None if module_word is None else analysis.value(context, module_word, location).text
-            )
+            module = call.text(module_word)
             if module is not None:
                 _handle_python_module(analysis, context, raw, module.lower(), rest)
                 return
@@ -945,8 +880,8 @@ def handle_python(
             return
         index += 1
     script = arguments[index] if index < len(arguments) else None
-    if script is not None and analysis.literal_of(context, raw, script) != "-":
-        analysis.access(context, raw, "read", script, glob=False, tier="a")
+    if script is not None and call.text(script) != "-":
+        call.path("read", script)
     elif executes_stdin:
         _inline_python(analysis, raw)
         return
@@ -1163,15 +1098,9 @@ def _inline_node(analysis: Analysis, raw: RawCommand) -> None:
     )
 
 
-def _handle_node(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
-    location = analysis.first(context, raw)
+def _handle_node(call: ProgramInvocation) -> None:
+    analysis, context, raw = call.analysis, call.context, call.raw
+    arguments = call.arguments
     skip_value = False
     test_runner = False
     executes_stdin = raw.reads_input
@@ -1180,7 +1109,7 @@ def _handle_node(
         if skip_value:
             skip_value = False
             continue
-        text = analysis.value(context, word, location).text
+        text = call.text(word)
         if text is None:
             analysis.unresolve("command", raw.source, "Node's entry point is computed at runtime")
             return
@@ -1248,7 +1177,7 @@ def _handle_node(
                 hint="Use an explicit entry point and options the permission check can interpret.",
             )
             return
-    if entries and analysis.literal_of(context, raw, entries[0]) == "-":
+    if entries and call.text(entries[0]) == "-":
         entries = ()
     if test_runner:
         # Discovery can descend into a directory, and every positional input is a target.
@@ -1270,11 +1199,11 @@ def _handle_node(
                     enumerated=True,
                 )
     elif entries:
-        analysis.access(context, raw, "read", entries[0], glob=False, tier="a")
+        call.path("read", entries[0])
     elif executes_stdin:
         _inline_node(analysis, raw)
         return
-    program_outputs(analysis, context, raw, name, arguments)
+    program_outputs(analysis, context, raw, call.name, arguments)
 
 
 def program_outputs(
@@ -1349,20 +1278,13 @@ def _operands(
     return operands
 
 
-def _handle_script_editor(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
+def _handle_script_editor(call: ProgramInvocation) -> None:
     """perl and ruby: ``-i`` edits the file operands in place, as ``sed -i`` does.
 
     Without ``-e`` the first operand is the script, which they read; the other
     words are mentions as for any program without a spec.
     """
-    location = analysis.first(context, raw)
+    arguments = call.arguments
     in_place = False
     code = False
     rest: list[Word] = []
@@ -1370,7 +1292,7 @@ def _handle_script_editor(
     index = 0
     while index < len(arguments):
         word = arguments[index]
-        text = analysis.value(context, word, location).text
+        text = call.text(word)
         index += 1
         if text is None or not text.startswith("-") or text == "-" or operands:
             operands.append(word)
@@ -1391,26 +1313,19 @@ def _handle_script_editor(
             if letter in "IMmxdDCF0l":
                 break  # the rest of the bundle is this option's value
     if not code and operands:
-        analysis.access(context, raw, "read", operands.pop(0), glob=False, tier="a")
+        call.path("read", operands.pop(0))
     if in_place:
         for word in operands:
-            analysis.access(context, raw, "write", word, glob=True, tier="a")
+            call.path("write", word, glob=True)
     else:
         rest += operands
-    analysis.tier_b(context, raw, rest, mentions=True)
+    call.analysis.tier_b(call.context, call.raw, rest, mentions=True)
 
 
-def _handle_ln(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
+def _handle_ln(call: ProgramInvocation) -> None:
     """ln [-s] target... link: each target is linked (``Analysis.link``)."""
-    location = analysis.first(context, raw)
-    pairs = [(word, analysis.value(context, word, location).text) for word in arguments]
+    raw = call.raw
+    pairs = [(word, call.text(word)) for word in call.arguments]
     symbolic = any(
         text is not None
         and (text == "--symbolic" or (re.match(r"^-[A-Za-z]+$", text) is not None and "s" in text))
@@ -1427,7 +1342,7 @@ def _handle_ln(
         folder = operands.pop()
     for target in operands:
         if folder is None:
-            text = analysis.value(context, target, location).text or ""
+            text = call.text(target) or ""
             link = Word.literal(
                 re.split(r"[\\/]", text.rstrip("/\\"))[-1] or ".",
                 source=raw.source,
@@ -1435,25 +1350,19 @@ def _handle_ln(
             )
         else:
             link = folder
-        analysis.link(context, raw, link, target, hard=not symbolic)
+        call.analysis.link(call.context, raw, link, target, hard=not symbolic)
 
 
-def _handle_forfiles(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
+def _handle_forfiles(call: ProgramInvocation) -> None:
     """forfiles /p folder /m mask /s /c command: reads what it finds, runs /c on each."""
-    location = analysis.first(context, raw)
+    raw = call.raw
+    arguments = call.arguments
     folder: Word | None = None
     mask: Word | None = None
     recursive = False
     index = 0
     while index < len(arguments):
-        option = (analysis.value(context, arguments[index], location).text or "").lower()
+        option = (call.text(arguments[index]) or "").lower()
         index += 1
         if option == "/s":
             recursive = True
@@ -1461,7 +1370,7 @@ def _handle_forfiles(
             value = arguments[index] if index < len(arguments) else None
             index += 1
             if option == "/c":
-                analysis.unresolve(
+                call.analysis.unresolve(
                     "command",
                     raw.source,
                     "forfiles fills in its /c command for each file it finds when it runs",
@@ -1472,9 +1381,7 @@ def _handle_forfiles(
                 mask = value
     target = mask or Word.literal("*", source=raw.source)
     target = relative_to(target, folder or Word.literal(".", source=raw.source))
-    analysis.access(
-        context, raw, "read", target, glob=True, tier="a", subtree=recursive, every_depth=recursive
-    )
+    call.path("read", target, glob=True, subtree=recursive, every_depth=recursive)
 
 
 HANDLERS: Mapping[str, Handler] = {

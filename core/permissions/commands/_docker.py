@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import csv
 import re
-from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from core.permissions.commands import _paths
-from core.permissions.commands._state import Context
-from core.permissions.commands._syntax import RawCommand, Word
+from core.permissions.commands._syntax import Word
 
 if TYPE_CHECKING:
-    from core.permissions.commands._analysis import Analysis
+    from core.permissions.commands._handlers import ProgramInvocation
 
 
 _FLAGS = frozenset(
@@ -38,17 +36,11 @@ _SHORT_FLAGS = frozenset("ditPq")
 _SHORT_VOLUME = re.compile(r"^-[ditPq]*v(.*)$")
 
 
-def handle_docker(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
+def handle_docker(call: ProgramInvocation) -> None:
     """Inspect mount options before the image; retain tier B for other arguments."""
-    location = analysis.first(context, raw)
-    texts = [analysis.value(context, word, location).text for word in arguments]
+    analysis, context, raw = call.analysis, call.context, call.raw
+    arguments = call.arguments
+    texts = call.texts()
     start = 1 if texts[:1] in (["run"], ["create"]) else 0
     if texts[:2] in (["container", "run"], ["container", "create"]):
         start = 2
@@ -85,7 +77,7 @@ def handle_docker(
                 consumed.add(index)
                 index += 1
             if value is not None:
-                _mount(analysis, context, raw, value, structured=option == "--mount")
+                _mount(call, value, structured=option == "--mount")
             continue
         if (
             equals
@@ -109,14 +101,13 @@ def handle_docker(
         [word for index, word in enumerate(arguments) if index not in consumed],
         mentions=True,
     )
-    if fed:
+    if call.fed:
         analysis.pipeline_targets(context, raw, "read")
 
 
-def _mount(
-    analysis: Analysis, context: Context, raw: RawCommand, word: Word, *, structured: bool
-) -> None:
-    text = analysis.literal_of(context, raw, word)
+def _mount(call: ProgramInvocation, word: Word, *, structured: bool) -> None:
+    analysis = call.analysis
+    text = call.text(word)
     if text is None:
         analysis.unresolve("path_write", word.source, "the mount source is computed when it runs")
         return
@@ -169,18 +160,10 @@ def _mount(
         # This is a source, never a /switch; the equivalent Windows spelling
         # lets even a one-segment source retain deny-only mention checks.
         target = word.part(source.replace("/", "\\"))
-        analysis.access(context, raw, "read", target, glob=False, tier="b", mention=True)
+        analysis.access(call.context, call.raw, "read", target, glob=False, tier="b", mention=True)
     else:
         if readonly and creates_source:
             # -v creates a missing host directory, even with :ro. --mount does
             # so only with bind-create-src. Creation does not write its subtree.
-            analysis.access(context, raw, "write", target, glob=False, tier="a")
-        analysis.access(
-            context,
-            raw,
-            "read" if readonly else "write",
-            target,
-            glob=False,
-            tier="a",
-            subtree=True,
-        )
+            call.path("write", target)
+        call.path("read" if readonly else "write", target, subtree=True)

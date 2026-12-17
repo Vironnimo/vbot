@@ -16,6 +16,7 @@ from core.permissions.commands._syntax import RawCommand, Word
 
 if TYPE_CHECKING:
     from core.permissions.commands._analysis import Analysis
+    from core.permissions.commands._handlers import ProgramInvocation
 
 # [user@]host:path, as git, scp and rsync name a remote.
 _SCP_TARGET = re.compile(r"^(?:[^@/\\\s:]+@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][\w.-]*):(?!//)")
@@ -123,33 +124,27 @@ def _ssh_option(
         analysis.access(context, raw, "write", value, glob=False, tier="a")
 
 
-def handle_remote_shell(
-    analysis: Analysis,
-    context: Context,
-    raw: RawCommand,
-    name: str,
-    arguments: Sequence[Word],
-    fed: bool,
-) -> None:
+def handle_remote_shell(call: ProgramInvocation) -> None:
     """The host is the first operand; options can start a local connection command."""
-    location = analysis.first(context, raw)
+    analysis, context, raw = call.analysis, call.context, call.raw
+    arguments = call.arguments
     index = 0
     consumed: set[int] = set()
     host_seen = False
     while index < len(arguments):
         word = arguments[index]
-        text = analysis.value(context, word, location).text
+        text = call.text(word)
         index += 1
         if text is None:
-            if name in ("ssh", "sftp") and (not host_seen or word.source.startswith("-")):
+            if call.name in ("ssh", "sftp") and (not host_seen or word.source.startswith("-")):
                 analysis.unresolve(
-                    "command", word.source, f"{name} runs a command computed when it runs"
+                    "command", word.source, f"{call.name} runs a command computed when it runs"
                 )
             continue
         if text == "--":
             if not host_seen and index < len(arguments):
                 host = arguments[index]
-                _ssh_host(analysis, analysis.literal_of(context, raw, host), host.source)
+                _ssh_host(analysis, call.text(host), host.source)
                 consumed.add(id(host))
             break
         if text.startswith("-") and len(text) >= 2:
@@ -165,14 +160,14 @@ def handle_remote_shell(
                 else:
                     break
                 consumed.update((id(value), id(word)))
-                _ssh_option(analysis, context, raw, name, option, value)
+                _ssh_option(analysis, context, raw, call.name, option, value)
                 break
             continue
         if host_seen:
             break
         _ssh_host(analysis, text, word.source)
         consumed.add(id(word))
-        if name != "ssh":
+        if call.name != "ssh":
             break
         host_seen = True  # ssh also accepts options immediately after the host.
     analysis.tier_b(context, raw, [word for word in arguments if id(word) not in consumed])
