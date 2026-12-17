@@ -736,27 +736,46 @@ async def test_google_video_rejects_frames_omni_cannot_place_before_sending(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", ["none", "handoff", "cancel-request"])
 @respx.mock
-async def test_cancelled_google_video_cancels_the_interaction_and_follows_it() -> None:
+async def test_cancelled_google_video_cancels_the_interaction_and_follows_it(shutdown: str) -> None:
     respx.post(GOOGLE_INTERACTIONS_URL).respond(200, json={"id": "int-1", "status": "in_progress"})
-    cancel = respx.post(f"{GOOGLE_INTERACTIONS_URL}/int-1/cancel").respond(
-        200, json={"id": "int-1", "status": "cancelled"}
-    )
+    cancelling = asyncio.Event()
     polled = asyncio.Event()
+    poll_ended = asyncio.Event()
 
-    def status(_request: httpx.Request) -> httpx.Response:
+    async def cancel_job(_request: httpx.Request) -> httpx.Response:
+        cancelling.set()
+        if shutdown == "cancel-request":
+            await asyncio.Future()
+        return httpx.Response(200, json={"id": "int-1", "status": "cancelled"})
+
+    async def status(_request: httpx.Request) -> httpx.Response:
         polled.set()
-        state = "cancelled" if cancel.called else "in_progress"
-        return httpx.Response(200, json={"id": "int-1", "status": state})
+        try:
+            if shutdown != "none":
+                await asyncio.Future()
+            await cancelling.wait()
+            return httpx.Response(200, json={"id": "int-1", "status": "cancelled"})
+        finally:
+            await asyncio.sleep(0)
+            poll_ended.set()
 
+    cancel = respx.post(f"{GOOGLE_INTERACTIONS_URL}/int-1/cancel").mock(side_effect=cancel_job)
     respx.get(f"{GOOGLE_INTERACTIONS_URL}/int-1").mock(side_effect=status)
     handed: list[tuple[str, asyncio.Task]] = []
+
+    def follow(job_id: str, task: asyncio.Task) -> None:
+        handed.append((job_id, task))
+        if shutdown == "handoff":
+            task.cancel()
+
     generation = asyncio.create_task(
         _google_video_client().generate(
             "A river",
             options={},
-            poll_interval=0.01,
-            on_cancelled_job=lambda job_id, task: handed.append((job_id, task)),
+            poll_interval=0,
+            on_cancelled_job=follow,
         )
     )
     await asyncio.wait_for(polled.wait(), timeout=1)
@@ -765,9 +784,17 @@ async def test_cancelled_google_video_cancels_the_interaction_and_follows_it() -
         await generation
 
     [(job_id, follower)] = handed
-    with pytest.raises(ProviderError, match="cancelled"):
-        await asyncio.wait_for(follower, timeout=1)
-    assert (job_id, cancel.call_count) == ("int-1", 1)
+    if shutdown == "none":
+        with pytest.raises(ProviderError, match="cancelled"):
+            await asyncio.wait_for(follower, timeout=1)
+        assert (job_id, cancel.call_count) == ("int-1", 1)
+    else:
+        if shutdown == "cancel-request":
+            await asyncio.wait_for(cancelling.wait(), timeout=1)
+            follower.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await follower
+    assert poll_ended.is_set()
 
 
 def _sse(payload: dict) -> str:

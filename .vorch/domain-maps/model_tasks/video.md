@@ -24,7 +24,7 @@ Non-null job statuses must be strings before polling logic inspects them. Malfor
 
 Durable `video_generation` accounting starts at each create POST attempt. Poll responses may enrich the accepted create call with reported Usage; status and content GETs never add Model calls. Consumption survives a failed download or artifact write. Tool callers pass their internal execution scope; absent Provider counters or costs remain unknown. `test_task_usage.py` covers polling enrichment followed by download failure, and a cancelled generation whose job later reports its cost or is logged by id at shutdown.
 
-Shutdown cancels the owned status polls directly and drains their cost watchers, including a watcher that has not started yet. Caller cancellation cannot finish service shutdown while an adopted poll still runs.
+Shutdown cancels the owned status polls and drains their cost watchers, including a watcher that has not started yet. The Google cancellation task owns the poll from handoff and drains it even if shutdown interrupts the cancellation request. Caller cancellation cannot finish service shutdown while an adopted poll still runs.
 
 ## Session delivery after a lost response
 

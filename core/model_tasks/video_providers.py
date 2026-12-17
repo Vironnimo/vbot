@@ -39,6 +39,7 @@ from core.providers.task_client import (
 )
 from core.utils.errors import ConfigError, VBotError
 from core.utils.logging import get_logger
+from core.utils.workers import cancel_and_wait
 
 JsonObject = dict[str, Any]
 VIDEO_CREATE_ENDPOINT = "/videos"
@@ -181,7 +182,9 @@ class ProviderVideoClient(ProviderTaskClient):
                 on_cancelled_job(
                     job_id,
                     asyncio.create_task(
-                        self._cancel_and_follow(job_id, polling), name="video-job-cancel"
+                        self._cancel_and_follow(job_id, polling),
+                        name="video-job-cancel",
+                        eager_start=True,
                     )
                     if google and (cancel_at_provider is None or cancel_at_provider())
                     else polling,
@@ -329,9 +332,12 @@ class ProviderVideoClient(ProviderTaskClient):
         """Cancel a Google interaction whose caller left, then follow it to its end."""
 
         try:
+            # Take ownership before the handoff can shut down, but keep the
+            # cancellation request off the original caller's return path.
+            await asyncio.sleep(0)
             await self._request_cancel(job_id)
-        except asyncio.CancelledError:
-            polling.cancel()
+        except BaseException:
+            await cancel_and_wait(polling)
             raise
         return await polling
 
