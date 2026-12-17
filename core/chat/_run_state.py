@@ -607,6 +607,19 @@ class _RunExecutionContext:
             return ""
         return target.direct_inputs if configured == resolved else ""
 
+    def temporary_route(self, target: _ModelTarget) -> bool:
+        """Whether this Run is borrowing a route outside the Session's normal Model."""
+        overrides = self.request.run_overrides
+        return (
+            target is not self.primary_target
+            or target.public_model != self.agent.model
+            or (
+                overrides is not None
+                and overrides.model is not None
+                and overrides.model != self.permission_sources.inputs.overrides.model
+            )
+        )
+
     def fallback_lists_all_tools(self, target: _ModelTarget) -> bool:
         """Return whether *target* is a fallback route.
 

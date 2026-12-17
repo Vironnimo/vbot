@@ -125,6 +125,23 @@ def test_soft_compaction_uses_the_resolved_route_when_known() -> None:
     fresh = after_pause("p/m", "p/m::key", checkpoint, other)
     assert fresh == changed
 
+    # A second scheduled Run has a cold cache of its own. Its retention says
+    # nothing about the primary Model, whose last request was only 16 min ago.
+    def scheduled(*messages: ChatMessage):
+        return cache_state(
+            messages,
+            provider_id="p",
+            public_model="p/text",
+            model_reference="p/text::key",
+            retention_seconds=lambda: 600,
+            temporary_route=True,
+            now=lambda: ended.timestamp() + 960,
+        )
+
+    assert scheduled(previous, other).facts is None
+    own = scheduled(previous, checkpoint, other)
+    assert own.facts is not None and own.facts.reason == "cache_cold"
+
 
 def test_cache_probe_requires_the_final_requests_measured_input() -> None:
     ended = datetime(2026, 1, 1, tzinfo=UTC)

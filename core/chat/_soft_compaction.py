@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import groupby
+from itertools import groupby, takewhile
 from typing import Protocol
 
 from core.chat._request_images import RequestImageBudget, _ImageKey
@@ -168,26 +168,25 @@ def cache_state(
     public_model: str,
     model_reference: str,
     retention_seconds: Callable[[], int],
+    temporary_route: bool = False,
     now: Callable[[], float] = time.time,
 ) -> CacheState:
     """Find this route's latest request, even after a short fallback elsewhere."""
-    previous: ChatMessage | None = None
-    switched = False
-    for message in reversed(session_messages):
-        if message.role == "compaction_checkpoint":
-            break
-        if message.role != "assistant" or not message.model or message.usage is None:
-            continue
+
+    def same_route(message: ChatMessage) -> bool:
         # The resolved Connection and Account can match across public aliases.
-        same_route = (
-            message.reasoning_scope == model_reference
-            if message.reasoning_scope
-            else message.model in (public_model, model_reference)
-        )
-        if same_route:
-            previous = message
-            break
-        switched = True
+        if message.reasoning_scope:
+            return message.reasoning_scope == model_reference
+        return message.model in (public_model, model_reference)
+
+    epoch = takewhile(lambda m: m.role != "compaction_checkpoint", reversed(session_messages))
+    requests = (m for m in epoch if m.role == "assistant" and m.model and m.usage is not None)
+    previous = next(requests, None)
+    switched = previous is not None and not same_route(previous)
+    if switched:
+        if temporary_route:
+            return CacheState(None, None)
+        previous = next((message for message in requests if same_route(message)), None)
     no_match = CacheState(SoftCompactionFacts("route_changed") if switched else None, None)
     if previous is None:
         return no_match
@@ -212,5 +211,9 @@ def cache_state(
         else None
     )
     if pause > retention:
+        # A second scheduled Run can outlive its own cache while the Session's
+        # usual Model is still warm. Only clean up a temporary route's own history.
+        if temporary_route and any(not same_route(message) for message in requests):
+            return CacheState(None, probe)
         return CacheState(SoftCompactionFacts("cache_cold", pause), probe)
     return CacheState(None, probe)

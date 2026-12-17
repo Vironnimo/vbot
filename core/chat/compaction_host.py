@@ -1035,18 +1035,11 @@ class ChatCompactionHost:
             public_model=target.public_model,
             model_reference=target.model_reference,
             retention_seconds=retention,
+            temporary_route=context.temporary_route(target),
         )
         context.cache_probe = state.probe
         current_state = context.request_state
         if state.facts is None or current_state is None:
-            return None
-        overrides = context.request.run_overrides
-        if state.facts.reason == "route_changed" and (
-            (overrides is not None and overrides.model is not None)
-            or target is not context.primary_target
-            or target.public_model != context.agent.model
-        ):
-            # A temporary route must not replace the Session's shared prompt epoch.
             return None
         edits = await self.run_transform(
             plan_edits, request_messages, context.image_budget, state.facts

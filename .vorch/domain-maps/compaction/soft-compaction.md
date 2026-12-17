@@ -14,7 +14,7 @@ Every request of a prompt epoch resends the same prefix so the Provider cache ho
 
 - Consecutive requests on the same route can trigger `cache_cold` after the route's retention expires.
 - A return to a still-warm route preserves its prefix. Intervening routes preclude a retention probe.
-- Other route changes trigger `route_changed`. A fallback or a Run-only Model override cannot start a new Session prompt epoch on that basis alone.
+- Other route changes trigger `route_changed`. A fallback or temporary Run Model can only start a new prompt epoch for cache expiry if it is the only route used since the most recent checkpoint. Even several consecutive scheduled Runs cannot establish that the Session's usual Model has gone cold.
 
 A Compaction checkpoint never applies the rules: it can start in the middle of a Run, where the Agent may still be working with the images it just viewed, so its new epoch keeps every image the Provider limits allow (user decision 2026-12-10).
 
