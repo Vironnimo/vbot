@@ -13,7 +13,7 @@ A Sub-Agent call naming one fails `agent_not_found` like an unknown Agent; Chann
 ## Creation and problems
 
 - **Creation:** Runtime startup calls `AgentStore.ensure_builtin_agents()` right after `ensure_bootstrap()`; it creates each missing one through the normal create path (Workspace with the bundled `SOUL.md`, no Session yet) with a new Agent's defaults, so its Model is empty and resolves to `defaults.agent.model` until the user picks one; the Live Agents start with their default Tools (below). `builtin_problem(kind)` names why one is unavailable: `missing` (not created yet), `agent_id_taken` (an Agent of the user, or an unfinished rename, holds the id - that Agent stays untouched and keeps working) or `invalid_config`; `builtin_agent(kind)` returns it or `None`. `librarian()` / `librarian_problem()` are the Librarian's shortcuts, and `librarian_problem_message(problem)` says the problem to the user with the way out (`automation/librarian.md` -> Surfaces). Startup logs a WARNING for each unavailable one.
-- **RPC payload:** `agent.get`/`agent.update` responses carry `builtin` (the built-in kind or `null`).
+- **Configuration:** `agent.get` and `agent.update` return `builtin` (the built-in kind or `null`). `AgentStore.update` refuses both the creation-only `builtin` and the runtime-only `skill_agent_id` on every Agent.
 
 ## App chat profiles
 
