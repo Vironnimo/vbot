@@ -5,10 +5,6 @@ import {
   visibleTimelineItemsForRender,
   selectAgent,
 } from '../../../lib/chatState.js';
-import {
-  extractMentionTokens,
-  resolveMentionFiles,
-} from '$lib/fileMentions.js';
 import { t } from '$lib/i18n.js';
 import { getAppChats } from '$lib/appChats.svelte.js';
 import { qualifyAgentAddress } from '$lib/agentAddress.js';
@@ -515,53 +511,13 @@ export function createChatViewActions(context) {
     if (!sessionState) {
       return false;
     }
-    const fileMentions = await collectQueueEditFileMentions(
-      newContent,
-      sessionState.agentId,
-      sessionState.sessionId,
-    );
     return await context.chatController.updateQueued(
       sessionState,
       queuedMessageId,
       newContent,
-      fileMentions,
     );
   };
 
-  const collectQueueEditFileMentions = async (
-    text,
-    agentAddress,
-    sessionId,
-  ) => {
-    const tokens = extractMentionTokens(typeof text === 'string' ? text : '');
-    if (tokens.length === 0) {
-      return [];
-    }
-    try {
-      if (!agentAddress) {
-        return [];
-      }
-      const result = await context.chatController.listFiles(agentAddress, {
-        sessionId,
-      });
-      // Files reached by browsing a folder (ignored ones too) are confirmed
-      // by listing that folder.
-      return await resolveMentionFiles(tokens, {
-        files: Array.isArray(result?.files) ? result.files : [],
-        listEntries: async (directory) => {
-          const listing = await context.chatController.listFiles(agentAddress, {
-            sessionId,
-            directory,
-          });
-          return Array.isArray(listing?.entries) ? listing.entries : [];
-        },
-      });
-    } catch {
-      // Without a file list nothing can be verified as a mention; the edit
-      // still goes through as plain text.
-      return [];
-    }
-  };
   const loadCurrentHistory = () => {
     context.chatState.actionError = '';
     return context.chatController.loadCurrentHistory();

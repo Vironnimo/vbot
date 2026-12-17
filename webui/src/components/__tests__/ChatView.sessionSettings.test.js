@@ -805,6 +805,14 @@ describe('ChatView Session settings', () => {
         expect(pickerText('Model')).toBe(SONNET_NAME);
         expect(pickerText('Thinking effort')).toBe('medium');
 
+        // The Agent's default may change on the server while this draft
+        // still displays (and will send) vBot.
+        setInputValue(document.querySelector('.msg-input'), '@notes');
+        await waitForCondition(() => rpcCalls('files.list').length > 0);
+        expect(rpcCalls('files.list').at(-1).working_project_id).toBe('vbot');
+        setInputValue(document.querySelector('.msg-input'), '');
+        flushSync();
+        rpcMock.mockClear();
         await choose('Project', projectLabel);
         await waitForCondition(() =>
           rpcCalls('chat.commands').some(

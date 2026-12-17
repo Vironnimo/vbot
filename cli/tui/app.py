@@ -767,8 +767,12 @@ class ConversationApp(App[int]):
         if view is None:
             return
         key = view.key
+
+        def still_active() -> bool:
+            return self.conversation is view and view.key == key and view.available
+
         response = await self.client.rpc("chat.queue_list", view.params())
-        if self.conversation is not view or view.key != key or not view.available:
+        if not still_active():
             return
         self.queue_items = response.get("items", [])
         self._header()
@@ -780,7 +784,7 @@ class ConversationApp(App[int]):
             self._notice("The Queue is empty.")
             return
         item = await self.push_screen_wait(Picker("Queue · shared with every accessor", choices))
-        if not item or self.conversation is not view or view.key != key or not view.available:
+        if not item or not still_active():
             return
         actions = [("Remove from Queue", "remove")]
         if item.get("steerable") and not item.get("steering"):
@@ -788,33 +792,38 @@ class ConversationApp(App[int]):
         if item.get("editable"):
             actions.insert(1, ("Edit queued message", "update"))
         action = await self.push_screen_wait(Picker("Queued message", actions))
-        if not action or self.conversation is not view or view.key != key or not view.available:
+        if not action or not still_active():
             return
         params = {**view.params(), "item_id": item["id"]}
         if action == "update":
-            text = await self.push_screen_wait(
-                TextDialog("Edit queued message", content_text(item.get("content")))
-            )
-            if (
-                text is None
-                or self.conversation is not view
-                or view.key != key
-                or not view.available
-            ):
-                return
-            if holds_secret(text):
-                # The Queue keeps its messages; the composer sends the command alone.
-                self._notice(
-                    "A /secret command cannot replace a queued message. Send it from the composer."
-                )
-                return
-            params["content"] = text
-            params["reply_surface"] = "tui"
-            mentions = await resolve_mentions(self.client, view.params(), text)
-            if self.conversation is not view or view.key != key or not view.available:
-                return
-            if mentions:
-                params["file_mentions"] = mentions
+            draft = content_text(item.get("content"))
+            while True:
+                text = await self.push_screen_wait(TextDialog("Edit queued message", draft))
+                if text is None or not still_active():
+                    return
+                if holds_secret(text):
+                    # The Queue keeps its messages; the composer sends the command alone.
+                    self._notice(
+                        "A /secret command cannot replace a queued message. "
+                        "Send it from the composer."
+                    )
+                    return
+                try:
+                    mentions = await resolve_mentions(self.client, view.params(), text)
+                except ClientError as error:
+                    # Only a read failed. Keep the edit for an explicit retry.
+                    if not still_active():
+                        return
+                    self._notice(str(error), error=True)
+                    draft = text
+                    continue
+                if not still_active():
+                    return
+                params["content"] = text
+                params["reply_surface"] = "tui"
+                if mentions:
+                    params["file_mentions"] = mentions
+                break
         await self.client.rpc(f"chat.queue_{action}", params)
         await self.navigation.refresh(view)
 

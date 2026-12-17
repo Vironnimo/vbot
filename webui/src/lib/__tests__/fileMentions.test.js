@@ -86,14 +86,20 @@ describe('resolveMentionFiles', () => {
   });
 
   it('confirms files outside the index by listing their folder', async () => {
-    const listEntries = vi.fn(async (directory) => {
-      if (directory === 'missing') throw new Error('not_found');
-      return directory === 'build'
-        ? [
-            { name: 'out.log', kind: 'file', ignored: true },
-            { name: 'cache', kind: 'directory', ignored: true },
-          ]
-        : [{ name: '.env', kind: 'file', ignored: true }];
+    const listFiles = vi.fn(async ({ directory }) => {
+      if (directory === 'missing')
+        throw Object.assign(new Error(), {
+          details: { data: { reason: 'not_found' } },
+        });
+      return {
+        entries:
+          directory === 'build'
+            ? [
+                { name: 'out.log', kind: 'file', ignored: true },
+                { name: 'cache', kind: 'directory', ignored: true },
+              ]
+            : [{ name: '.env', kind: 'file', ignored: true }],
+      };
     });
 
     await expect(
@@ -106,16 +112,17 @@ describe('resolveMentionFiles', () => {
           'missing/x',
           // Folders outside the root are never listed.
           '../secret.txt',
+          '/.env',
           '/etc/hosts',
           'C:\\x\\y.txt',
           'src/../build/out.log',
         ],
-        { files, listEntries },
+        { files, listFiles },
       ),
     ).resolves.toEqual(['src/app.py', 'build/out.log', '.env']);
     // Indexed tokens list nothing; each other folder is listed once.
     expect(
-      listEntries.mock.calls.map(([directory]) => directory).sort(),
+      listFiles.mock.calls.map(([{ directory }]) => directory).sort(),
     ).toEqual(['', 'build', 'missing']);
   });
 });
@@ -127,9 +134,6 @@ describe('formatMentionToken', () => {
       '@"notes/meeting notes.md"',
     );
     expect(formatMentionToken('a "b".txt')).toBe('@"a \\"b\\".txt"');
-    // A chosen folder stays open for the rest of the path.
-    expect(formatMentionToken('my notes/', { open: true })).toBe('@"my notes/');
-    expect(formatMentionToken('docs/', { open: true })).toBe('@docs/');
   });
 
   it('round-trips every listed path into a mention', async () => {

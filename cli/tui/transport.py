@@ -48,11 +48,13 @@ class ClientError(Exception):
         *,
         state: Literal["not_sent", "unknown", "responded"] = "responded",
         code: str = "",
+        data: JsonObject | None = None,
         retry_after: float | None = None,
     ) -> None:
         super().__init__(message)
         self.state = state
         self.code = code
+        self.data = data or {}
         self.retry_after = retry_after
 
 
@@ -143,7 +145,13 @@ class TerminalClient:
                 if isinstance(message, str) and isinstance(code, str):
                     if response.status_code in _REFUSAL_STATUSES or code == DEVICES_UNAVAILABLE:
                         raise self.refusal(code, retry_after=_retry_after(response))
-                    raise ClientError(message, code=code, retry_after=_retry_after(response))
+                    data = error.get("data")
+                    raise ClientError(
+                        message,
+                        code=code,
+                        data=data if isinstance(data, dict) else None,
+                        retry_after=_retry_after(response),
+                    )
             if (
                 response.status_code == 200
                 and body.get("ok") is True

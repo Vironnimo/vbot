@@ -4,6 +4,8 @@
 // receives into durable message snapshots; this module only decides what to
 // show and which tokens count as mentions.
 
+import { listingErrorReason } from './pathPicker.js';
+
 // Mention grammar. A bare token is `@` followed by letters, digits and path
 // punctuation in any script (`@docs/Übersicht.md`). Every other path (spaces,
 // symbols, quotes, `@`) uses the quoted form `@"notes/meeting notes.md"`, where
@@ -31,13 +33,11 @@ const MAX_CONFIRMED_DIRECTORIES = 20;
 export const isMentionTokenChar = (char) => MENTION_TOKEN_PATTERN.test(char);
 
 // The text the picker inserts for a listed path (without the trailing space).
-// `open` leaves a quoted token unclosed so typing can continue inside it.
-export const formatMentionToken = (path, { open = false } = {}) => {
+export const formatMentionToken = (path) => {
   if (BARE_PATH_PATTERN.test(path)) {
     return `@${path}`;
   }
-  const quoted = `@"${path.replace(/["\\]/g, '\\$&')}`;
-  return open ? quoted : `${quoted}"`;
+  return `@"${path.replace(/["\\]/g, '\\$&')}"`;
 };
 
 // A quoted mention still being typed before `cursor` (`@"my notes/me`):
@@ -82,6 +82,29 @@ export const extractMentionTokens = (text) => {
   return tokens;
 };
 
+// Completion is line-local. Never take a quote in the next paragraph as
+// the end of the token, or consume sentence punctuation after the caret.
+export function mentionReplacementEnd(text, start, cursor) {
+  const newline = text.indexOf('\n', cursor);
+  const first = text
+    .slice(start, newline === -1 ? undefined : newline)
+    .matchAll(MENTION_EXTRACT_PATTERN)
+    .next().value;
+  if (first?.index !== 0) return cursor;
+  const token = first[0].replace(TRAILING_PUNCTUATION_PATTERN, '');
+  const end = start + token.length;
+  // In an unfinished quote followed by ` and @"other file"` or ` "text"`,
+  // the next quote opens another word. Preserve that text on completion.
+  if (
+    end > cursor + 1 &&
+    /[\s@]"$/.test(token) &&
+    /^[\p{L}\p{N}]/u.test(text.slice(end))
+  ) {
+    return cursor;
+  }
+  return Math.max(cursor, end);
+}
+
 // The paths a token may name, best first: the exact text, then with typed
 // backslash separators normalized, then with trailing sentence punctuation
 // trimmed.
@@ -107,15 +130,15 @@ function splitMentionPath(path) {
 /**
  * Which tokens are actual files, in token order and deduplicated. A token
  * counts when the listed index holds it, or else when the direct entries of
- * its directory do (`listEntries(directory)`), so files reached by
- * navigation, ignored ones included, count too. Everything else (pasted code
- * decorators, handles) is silently not a mention; a directory that cannot be
- * listed confirms nothing, and one outside the root is never listed.
+ * its directory do, so files reached by navigation, ignored ones included,
+ * count too. A missing directory can just be a handle in the message.
+ * A failed lookup must leave the message editable for retry.
  */
 export async function resolveMentionFiles(
   tokens,
-  { files = [], listEntries = null } = {},
+  { files = null, listedEntries = null, listFiles = null } = {},
 ) {
+  if (files === null && listFiles) files = (await listFiles())?.files;
   const indexed = new Set(Array.isArray(files) ? files : []);
   const resolved = new Map();
   const unresolved = [];
@@ -125,7 +148,7 @@ export async function resolveMentionFiles(
     else unresolved.push(token);
   }
 
-  if (unresolved.length > 0 && typeof listEntries === 'function') {
+  if (unresolved.length > 0 && listFiles) {
     const listedFiles = new Map();
     for (const token of unresolved) {
       for (const path of mentionVariants(token)) {
@@ -143,20 +166,30 @@ export async function resolveMentionFiles(
       [...listedFiles.keys()].map(async (directory) => {
         let names = new Set();
         try {
-          const entries = await listEntries(directory);
+          const entries =
+            listedEntries?.(directory) ??
+            (await listFiles({ directory }))?.entries;
           names = new Set(
             (Array.isArray(entries) ? entries : [])
               .filter((entry) => entry?.kind === 'file')
               .map((entry) => entry.name),
           );
-        } catch {
-          // Unlisted: nothing in it is confirmed.
+        } catch (error) {
+          if (
+            !['not_found', 'not_a_directory', 'invalid'].includes(
+              listingErrorReason(error),
+            )
+          ) {
+            throw error;
+          }
         }
         listedFiles.set(directory, names);
       }),
     );
     for (const token of unresolved) {
       const match = mentionVariants(token).find((path) => {
+        // Another token can have listed the root even when this path is absolute.
+        if (leavesRoot(path)) return false;
         const { directory, name } = splitMentionPath(path);
         return listedFiles.get(directory)?.has(name);
       });

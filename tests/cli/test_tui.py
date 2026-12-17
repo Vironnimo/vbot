@@ -435,9 +435,22 @@ async def test_terminal_stop_uses_a_bounded_timeline_to_find_the_active_run() ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("edited", ["Edited queue", "/secret NPM_TOKEN npm_value"])
-async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(edited: str) -> None:
+@pytest.mark.parametrize("edited", ["Edited @first.txt", "/secret NPM_TOKEN npm_value"])
+async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(
+    edited: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     server = Server()
+    original_rpc = server.rpc
+    fail_listing = True
+
+    async def respond(method: str, params: JsonObject | None = None) -> JsonObject:
+        nonlocal fail_listing
+        if method == "files.list" and fail_listing:
+            fail_listing = False
+            raise ClientError("listing timed out")
+        return await original_rpc(method, params)
+
+    monkeypatch.setattr(server, "rpc", respond)
     app = ConversationApp(server, agent_id="main")
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
@@ -455,6 +468,14 @@ async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(edited: str) -
         await pilot.pause()
         # The Queue keeps what it holds, so a Secret value never enters it.
         secret = edited.startswith("/secret")
+        if not secret:
+            assert server.queued[0]["content"] == "Queue text"
+            assert isinstance(app.screen, TextDialog)
+            assert app.screen.query_one(TextArea).text == edited
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            updates = [p for method, p in server.calls if method == "chat.queue_update"]
+            assert [update["file_mentions"] for update in updates] == [["first.txt"]]
         assert server.queued[0]["content"] == ("Queue text" if secret else edited)
         assert not server.sent.is_set()
         assert app.query_one("#composer", TextArea).text == "Do not send"

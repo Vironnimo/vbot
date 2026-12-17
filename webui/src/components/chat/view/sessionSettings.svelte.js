@@ -744,7 +744,7 @@ export function createSessionSettings(context) {
     // Where the displayed conversation's commands, Skills and files come
     // from: its Session, or the Project its draft chose (none: the Agent's
     // default Project).
-    readScope() {
+    readScope({ pinDefaultProject = false } = {}) {
       const shown = current;
       if (shown?.kind === 'session') {
         return { sessionId: shown.sessionId };
@@ -754,6 +754,18 @@ export function createSessionSettings(context) {
         return { workingProjectId: null, sshDirectory: draft.sshDirectory };
       }
       const projectId = draft?.workingProjectId;
+      // Files and the first send must agree even if the Agent's default
+      // changes on the server before this draft's roster refreshes.
+      if (
+        pinDefaultProject &&
+        projectId === undefined &&
+        shown &&
+        !parseAgentAddress(shown.agentAddress).projectId
+      ) {
+        return {
+          workingProjectId: agentDefaults(shown.agentAddress).rootProjectId,
+        };
+      }
       return projectId === undefined ? {} : { workingProjectId: projectId };
     },
     // The draft with what its new Session should start with.

@@ -427,15 +427,29 @@ class SubmissionController:
         try:
             previous = view.retry_submission
             previous_request = (previous or {}).get("request") or {}
+            implicit_project = (
+                view.session is None
+                and view.ssh_directory is None
+                and not view.project_selected
+                and "@" not in view.agent
+            )
+            previous_session = previous_request.get("new_session")
+            if implicit_project and previous_session and previous_request.get("file_mentions"):
+                # The file lookup pinned the displayed default for this request.
+                # It is not a new draft choice. Compare the original addressing
+                # and keep the exact prepared request for an unchanged retry.
+                previous_session = previous_session.copy()
+                previous_session.pop("working_project_id", None)
             if (
                 previous
+                and previous_session == request.get("new_session")
                 and all(
                     previous.get(key) == submitted[key]
                     for key in ("text", "attachments", "mentions")
                 )
                 and all(
                     previous_request.get(key) == request.get(key)
-                    for key in ("agent_id", "session_id", "new_session", "reply_surface")
+                    for key in ("agent_id", "session_id", "reply_surface")
                 )
             ):
                 submitted["request"] = copy.deepcopy(previous_request)
@@ -446,6 +460,10 @@ class SubmissionController:
                     view.pending_session_id = new_id("ses")
                     request["new_session"]["session_id"] = view.pending_session_id
                 mention_params = view.params(draft=True, files=True)
+                if implicit_project and "@" in text:
+                    row = self.app._agent_row(view.agent)
+                    if row and "root_project_id" in row:
+                        mention_params["working_project_id"] = row["root_project_id"]
                 request_agent = view.agent
                 mention_paths = await resolve_mentions(self.app.client, mention_params, text)
                 if not view.available or view.agent != request_agent:
@@ -455,6 +473,10 @@ class SubmissionController:
                     return
                 if mention_paths:
                     request["file_mentions"] = mention_paths
+                    if implicit_project and "working_project_id" in mention_params:
+                        request["new_session"]["working_project_id"] = mention_params[
+                            "working_project_id"
+                        ]
                 if not text.lstrip().startswith("/"):
                     request["input_id"] = new_id("inp")
                 submitted["request"] = copy.deepcopy(request)

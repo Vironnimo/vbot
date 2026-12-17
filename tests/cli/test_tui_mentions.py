@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, cast
 
+import httpx
 import pytest
 
 from cli.tui.mentions import extract_mentions, format_mention, resolve_mentions
 from cli.tui.state import Conversation
+from cli.tui.transport import ClientError, TerminalClient
+from tests.cli.cli_test_support import make_instance
 
 
 @pytest.mark.parametrize(
@@ -43,3 +48,23 @@ async def test_submitted_tokens_resolve_index_ignored_files_and_quoted_paths() -
     view = Conversation("main", mentions=["old.py"])
     assert "file_mentions" not in view.submission(text)
     assert extract_mentions("No files remain") == []
+
+
+@pytest.mark.asyncio
+async def test_file_lookup_distinguishes_absent_folders_from_failed_reads(tmp_path: Path) -> None:
+    async def respond(request: httpx.Request) -> httpx.Response:
+        params = json.loads(request.content)["params"]
+        if "directory" not in params:
+            return httpx.Response(200, json={"ok": True, "result": {"files": ["notes.md"]}})
+        reason = "not_found" if params["directory"] == "absent" else "timeout"
+        error = {"code": "domain_error", "message": "listing failed", "data": {"reason": reason}}
+        return httpx.Response(400, json={"ok": False, "error": error})
+
+    params = {"agent_id": "main", "session_id": "s"}
+    async with TerminalClient(
+        make_instance(tmp_path), transport=httpx.MockTransport(respond)
+    ) as client:
+        assert await resolve_mentions(client, params, "@notes.md @absent/path") == ["notes.md"]
+        with pytest.raises(ClientError) as failure:
+            await resolve_mentions(client, params, "@notes.md @build/out.log")
+        assert failure.value.data["reason"] == "timeout"
