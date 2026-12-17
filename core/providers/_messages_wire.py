@@ -345,6 +345,10 @@ def mark_recent_cache_turns(
         if not isinstance(message, dict):
             continue
         role = message.get("role")
+        # A per-message effort update can fall between Tool Results and a
+        # System Reminder. Both still belong to the same user turn.
+        if role == "system" and "output_config" in message and not message.get("content"):
+            continue
         if role == "tool":
             role = "user"
         if role != previous_role:
