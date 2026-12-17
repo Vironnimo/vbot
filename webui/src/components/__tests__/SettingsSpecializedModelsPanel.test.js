@@ -138,12 +138,12 @@ describe('SettingsSpecializedModelsPanel', () => {
   });
 
   it('adds, edits, reorders and removes fallbacks while preserving each model options', async () => {
-    const primary = 'test/primary::key';
-    const backup = 'test/backup::key';
+    const primary = 'test/primary::test:key';
+    const backup = 'test/backup::test:key';
     const last = 'test/last::key';
     targetsFor('text_to_speech', [
-      { id: primary, label: 'Primary' },
-      { id: backup, label: 'Backup' },
+      { id: 'test/primary::key', label: 'Primary' },
+      { id: 'test/backup::key', label: 'Backup' },
       { id: last, label: 'Last' },
     ]);
     api.getTaskModelOptions.mockResolvedValue({
@@ -169,6 +169,17 @@ describe('SettingsSpecializedModelsPanel', () => {
       ),
     );
     expect(api.updateTaskModelSettings).not.toHaveBeenCalled();
+    document.getElementById('settings-specialized-text_to_speech').click();
+    flushSync();
+    expect(optionLabels()).toEqual([
+      'Not configured',
+      'Primary',
+      'Backup',
+      'Last',
+    ]);
+    document.querySelectorAll('[role="option"]')[1].click();
+    await settle();
+    expect(button('Save')).toBeUndefined();
     document.getElementById('settings-fallback-text_to_speech').click();
     flushSync();
     expect(optionLabels()).toEqual(['Last']);
@@ -1007,8 +1018,10 @@ describe('SettingsSpecializedModelsPanel', () => {
     it.each([{ retired: true }, { voice: 'removed' }])(
       'resets stale options without changing the target: %j',
       async (options) => {
-        const target = 'openrouter/voice::api-key';
-        targetsFor('text_to_speech', [{ id: target, label: 'Voice model' }]);
+        const target = 'openrouter/voice::openrouter:api-key';
+        targetsFor('text_to_speech', [
+          { id: 'openrouter/voice::api-key', label: 'Voice model' },
+        ]);
         api.getTaskModelOptions.mockResolvedValue({
           fields: [
             {

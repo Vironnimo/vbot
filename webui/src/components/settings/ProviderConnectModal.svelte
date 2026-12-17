@@ -16,6 +16,7 @@
     updateSettings,
   } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
+  import { setupConnectionChoices } from '$lib/onboarding.js';
   import { writeClipboardText } from '$lib/clipboard.js';
   import {
     DEFAULT_ACCOUNT_ID,
@@ -49,12 +50,18 @@
     onClose = noop,
   } = $props();
 
+  function connectionChoices(provider) {
+    return setupMode
+      ? setupConnectionChoices(provider)
+      : getAddableConnections(provider);
+  }
+
   function initialConnection() {
     if (scopedConnection) {
       return scopedConnection;
     }
     if (scopedProvider) {
-      const addable = getAddableConnections(scopedProvider);
+      const addable = connectionChoices(scopedProvider);
       if (addable.length === 1) {
         return addable[0];
       }
@@ -111,7 +118,7 @@
               : 'oauth',
   );
   let methodOptions = $derived(
-    selectedProvider ? getAddableConnections(selectedProvider) : [],
+    selectedProvider ? connectionChoices(selectedProvider) : [],
   );
   let canGoBack = $derived(computeCanGoBack(step));
   let filteredProviders = $derived(filterProviders(providers, providerQuery));
@@ -245,7 +252,7 @@
     selectedProvider = provider;
     executablePath = provider.executable_path ?? '';
     errorMessage = '';
-    const addable = getAddableConnections(provider);
+    const addable = connectionChoices(provider);
     if (addable.length === 1) {
       selectedConnection = addable[0];
     }
@@ -420,7 +427,12 @@
     }
   }
 
-  function finishExternalConnect() {
+  async function applyExternalEnrollment(result) {
+    if (closed) return;
+    // Settings refreshes after enrollment, even when login needs a retry.
+    // In setup, completion closes the dialog and advances to the Model step.
+    if (!setupMode || result?.connected === true) await onCompleted();
+    if (closed || result?.connected !== true) return;
     onToast({
       title: t('settings.providers.device_flow.success_toast', {
         provider: providerName(selectedProvider),
@@ -435,25 +447,21 @@
     if (closed || signal.aborted) return null;
     const providerId = selectedProvider.id;
     const connectionId = getPublicConnectionId(selectedConnection);
-    if (!claudeEnrolled) {
+    if (!claudeEnrolled && !(setupMode && selectedConnection.added)) {
       const result = await callConnectProvider(
         providerId,
         connectionId,
         DEFAULT_ACCOUNT_ID,
       );
       claudeEnrolled = true;
-      if (!closed) await onCompleted();
-      if (result?.connected === true && !closed) finishExternalConnect();
+      await applyExternalEnrollment(result);
       return result;
     }
     const result = await getProviderConnectionStatus(providerId, connectionId, {
       signal,
       recheckRejected,
     });
-    if (result?.connected === true && !closed) {
-      await onCompleted();
-      if (!closed) finishExternalConnect();
-    }
+    if (result?.connected === true) await applyExternalEnrollment(result);
     return result;
   }
 
@@ -467,13 +475,10 @@
         getPublicConnectionId(selectedConnection),
         DEFAULT_ACCOUNT_ID,
       );
-      await onCompleted();
-      if (closed) return;
-      if (result?.connected !== true) {
+      await applyExternalEnrollment(result);
+      if (!closed && result?.connected !== true) {
         errorMessage = describeExternalStatus(selectedProvider, result?.status);
-        return;
       }
-      finishExternalConnect();
     } catch (error) {
       if (!closed) errorMessage = error.message;
     } finally {

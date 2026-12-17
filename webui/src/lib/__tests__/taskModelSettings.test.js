@@ -10,6 +10,7 @@ import {
   parseJsonFieldValue,
   reconcileDependentOptions,
   stringifyJsonFieldValue,
+  targetsForBinding,
   taskModelBindingsMatch,
   visibleFieldOptions,
 } from '../taskModelSettings.js';
@@ -126,6 +127,25 @@ describe('task model bindings', () => {
     ).toEqual([
       ['voice', 'select', 'alloy'],
       ['text_layout', 'json', ''],
+    ]);
+  });
+
+  it('matches each Connection spelling without pooling pinned Accounts', () => {
+    const model = 'provider/org/model::';
+    const id = model + 'key';
+    const alias = model + 'provider:key';
+    const targets = [id, id + ':work', id + ':home', 'local/engine'].map(
+      (id) => ({ id }),
+    );
+    const binding = {
+      target: alias + ':work',
+      fallbacks: [{ target: alias + ':home' }],
+    };
+    expect(targetsForBinding(targets, binding)).toEqual([
+      { id },
+      { id: binding.target, catalogId: id + ':work' },
+      { id: binding.fallbacks[0].target, catalogId: id + ':home' },
+      { id: 'local/engine' },
     ]);
   });
 });

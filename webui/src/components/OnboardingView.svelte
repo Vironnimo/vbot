@@ -30,12 +30,13 @@
     modelFilterFooterLabel,
     parseModelSelectionValue,
   } from '$lib/modelSelection.js';
-  import { getUsableProviderItems } from '$lib/settingsView.js';
   import {
     CORE_ONBOARDING_STEPS,
     ONBOARDING_TARGET_AGENT_ID,
     connectedProviderId,
+    isSetupConnectionReady,
     pickDefaultOnboardingModel,
+    readySetupProviders,
   } from '$lib/onboarding.js';
 
   import ProviderConnectModal from './settings/ProviderConnectModal.svelte';
@@ -89,17 +90,21 @@
   let loadingModels = $state(false);
   let refreshingModels = $state(false);
   let modelsError = $state('');
-  let selectedModelValue = $state('');
+  // Null follows the Agent and catalog. An empty string is an explicit clear.
+  let chosenModel = $state(null);
   let savedAgentModel = $state('');
-  let userClearedModel = $state(false);
   let showAllModels = $state(false);
   let onlyFree = $state(false);
   let assigning = $state(false);
   let assignError = $state('');
 
-  let usableProviders = $derived(getUsableProviderItems(settings));
+  let usableProviders = $derived(readySetupProviders(settings));
   let connectedProvider = $derived(
-    connectedProviderId(settings, preferredProviderId),
+    connectedProviderId(
+      settings,
+      preferredProviderId ||
+        parseModelSelectionValue(savedAgentModel).model.split('/')[0],
+    ),
   );
   let activeProvider = $derived(
     usableProviders.find((provider) => provider.id === connectedProvider),
@@ -107,14 +112,26 @@
   let providerModels = $derived(
     models.filter((model) => model.provider_id === connectedProvider),
   );
+  // Keep the pin when a Model offers just that Account. Setup still
+  // requires a usable Connection, even for an existing Agent.
+  let preferredRoute = $derived(chosenModel || savedAgentModel);
   let allModelOptions = $derived(
     buildModelSelectOptions({
       models: providerModels,
+      selectedModelValue: parseModelSelectionValue(preferredRoute)
+        .connectionLocalId
+        ? preferredRoute
+        : '',
       connections: connections.filter(
-        (connection) => connection.provider_id === connectedProvider,
+        (connection) =>
+          connection.provider_id === connectedProvider &&
+          isSetupConnectionReady(connection) &&
+          activeProvider?.connections.some(
+            (item) => item.id === connection.id && isSetupConnectionReady(item),
+          ),
       ),
     })
-      .filter((option) => option.value)
+      .filter((option) => option.value && !option.isUnavailable)
       .map((option) => {
         const model = providerModels.find(
           (item) => item.id === parseModelSelectionValue(option.value).model,
@@ -135,7 +152,7 @@
   let suitableOptions = $derived(
     filterModelSelectOptions(allModelOptions, {
       showAll: showAllModels,
-      selectedModelValue,
+      selectedModelValue: preferredRoute,
     }),
   );
   let modelOptions = $derived(
@@ -144,6 +161,13 @@
           parseModelSelectionValue(option.value).model.endsWith(':free'),
         )
       : suitableOptions,
+  );
+  // Settings, the Agent and the catalog may arrive in any order.
+  let selectedModelValue = $derived(
+    chosenModel ??
+      pickDefaultOnboardingModel(modelOptions, {
+        currentModel: savedAgentModel,
+      }),
   );
   let selectedOption = $derived(
     allModelOptions.find((option) => option.value === selectedModelValue),
@@ -154,15 +178,17 @@
       hiddenCount: allModelOptions.length - suitableOptions.length,
     }),
   );
-  let canStart = $derived(
+  // Skip and Optional setup stay available even when a refresh failed.
+  // Never save the previous catalog's selection while a read is unresolved.
+  let canSaveModel = $derived(
     Boolean(selectedOption) &&
       !loadingModels &&
+      !refreshingModels &&
       !modelsError &&
       !settingsError &&
-      !loadingSettings &&
-      !assigning &&
-      !transitioning,
+      !loadingSettings,
   );
+  let canStart = $derived(canSaveModel && !assigning && !transitioning);
 
   onMount(() => {
     void loadSettings();
@@ -196,14 +222,30 @@
       return;
     const shared = pendingSharedSetup;
     pendingSharedSetup = null;
-    untrack(() => {
-      if (stepIds.includes(shared.step) && shared.step !== step) {
-        step = shared.step;
-        if (step === 'model') void loadModels();
-      }
-      activeAgentId = shared.agent_id || targetAgentId;
-    });
+    untrack(() => applySetup(shared.step, shared.agent_id || targetAgentId));
   });
+
+  function applySetup(next, agentId) {
+    const changedAgent = agentId !== (activeAgentId || targetAgentId);
+    if (changedAgent) {
+      modelRequest += 1;
+      catalog.invalidate();
+      loadingModels = false;
+      modelsError = '';
+      models = [];
+      connections = [];
+      preferredProviderId = '';
+      savedAgentModel = '';
+      chosenModel = null;
+      onlyFree = false;
+      showAllModels = false;
+      assignError = '';
+    }
+    activeAgentId = agentId;
+    if (!stepIds.includes(next) || (next === step && !changedAgent)) return;
+    step = next;
+    if (step === 'model') void loadModels();
+  }
 
   function reflectFocus() {
     queueMicrotask(() => {
@@ -278,7 +320,7 @@
         if (
           step === 'model' &&
           next !== 'provider' &&
-          selectedOption &&
+          canSaveModel &&
           !(await saveModel())
         )
           return false;
@@ -286,10 +328,8 @@
         if (disposed) return false;
         setupRevision += 1;
         pendingSharedSetup = null;
-        activeAgentId = result.agent_id || targetAgentId;
+        applySetup(next, result.agent_id || targetAgentId);
         onSetupChange(result);
-        step = next;
-        if (next === 'model') void loadModels();
         void focusStep();
         return true;
       } catch (error) {
@@ -310,7 +350,7 @@
         if (
           saveSelection &&
           step === 'model' &&
-          selectedOption &&
+          canSaveModel &&
           !(await saveModel())
         )
           return false;
@@ -381,34 +421,28 @@
   );
 
   function selectModelProvider(providerId) {
-    if (providerId !== preferredProviderId) {
-      selectedModelValue = '';
-      userClearedModel = false;
+    if (providerId !== connectedProvider) {
+      chosenModel = null;
       onlyFree = false;
       showAllModels = false;
       assignError = '';
     }
     preferredProviderId = providerId;
-    if (step === 'model' && !selectedModelValue && !userClearedModel) {
-      selectedModelValue = pickDefaultOnboardingModel(suitableOptions, {
-        currentModel: savedAgentModel,
-      });
-    }
   }
 
   function goToModelStep() {
     if (disposed || !connectedProvider || loadingSettings || settingsError)
       return;
-    selectModelProvider(connectedProvider);
     void moveToStep('model');
   }
 
   async function handleConnected() {
     const hadConnectedBefore = hadProviderBeforeConnect;
-    const providerId = modalScope?.scopedProvider?.id ?? '';
+    const scope = modalScope;
+    const providerId = scope?.scopedProvider?.id ?? '';
     await loadSettings();
-    if (disposed) return;
-    if (providerId) preferredProviderId = providerId;
+    if (disposed || modalScope !== scope) return;
+    if (providerId) selectModelProvider(providerId);
     modalScope = null;
     connectionRevision += 1;
     void refreshModelDatabase();
@@ -419,36 +453,31 @@
 
   async function loadModels() {
     const request = ++modelRequest;
+    const isCurrent = () => !disposed && request === modelRequest;
     loadingModels = true;
     modelsError = '';
-    userClearedModel = false;
     try {
       const agentId = activeAgentId || targetAgentId;
       const [result, agent] = await Promise.all([
         catalog.load(),
-        getAgent(agentId).catch(() => null),
+        getAgent(agentId),
       ]);
-      if (!result || disposed) return;
+      if (!result || !isCurrent()) return;
       models = result.models;
       connections = result.connections;
-      if (typeof agent?.model === 'string') {
-        savedAgentModel = agent.model;
-      }
+      savedAgentModel =
+        typeof agent?.model === 'string' ? agent.model.trim() : '';
       if (
-        !allModelOptions.some((option) => option.value === selectedModelValue)
+        chosenModel &&
+        !allModelOptions.some((option) => option.value === chosenModel)
       ) {
-        selectedModelValue = '';
-      }
-      if (!selectedModelValue && !onlyFree) {
-        selectedModelValue = pickDefaultOnboardingModel(suitableOptions, {
-          currentModel: savedAgentModel,
-        });
+        chosenModel = onlyFree ? '' : null;
       }
     } catch (error) {
-      if (!disposed)
+      if (isCurrent())
         modelsError = `${t('onboarding.model.loadError')} ${error.message}`;
     } finally {
-      if (!disposed && request === modelRequest) loadingModels = false;
+      if (isCurrent()) loadingModels = false;
     }
   }
 
@@ -472,14 +501,14 @@
   }
 
   async function saveModel() {
-    if (!selectedOption) return false;
     const model = selectedModelValue;
     const agentId = activeAgentId || targetAgentId;
     assigning = true;
     assignError = '';
     try {
       const current = await getAgent(agentId);
-      if (disposed) return;
+      if (disposed || !canSaveModel || model !== selectedModelValue)
+        return false;
       const baseline = createAgentFormValues(current);
       const result = normalizeAgentForm(
         { ...baseline, model },
@@ -699,9 +728,9 @@
           </div>
           <div
             class="onboarding-model-body"
-            aria-busy={loadingModels || refreshingModels}
+            aria-busy={loadingSettings || loadingModels || refreshingModels}
           >
-            {#if (loadingModels || refreshingModels) && !allModelOptions.length}
+            {#if (loadingSettings || loadingModels || refreshingModels) && !allModelOptions.length}
               <p class="onboarding-loading" role="status">
                 <span class="s-inline-spinner" aria-hidden="true"></span>{t(
                   'onboarding.model.loading',
@@ -733,22 +762,17 @@
                     aria-pressed={onlyFree}
                     disabled={assigning || transitioning}
                     onClick={() => {
-                      onlyFree = !onlyFree;
                       if (
-                        onlyFree &&
+                        !onlyFree &&
                         !parseModelSelectionValue(
                           selectedModelValue,
                         ).model.endsWith(':free')
                       ) {
-                        selectedModelValue = '';
-                        userClearedModel = true;
-                      } else if (!onlyFree && !selectedModelValue) {
-                        userClearedModel = false;
-                        selectedModelValue = pickDefaultOnboardingModel(
-                          suitableOptions,
-                          { currentModel: savedAgentModel },
-                        );
+                        chosenModel = '';
+                      } else if (onlyFree && !selectedModelValue) {
+                        chosenModel = null;
                       }
+                      onlyFree = !onlyFree;
                     }}>{t('onboarding.model.freeOnly')}</Button
                   >{/if}
               </div>
@@ -768,8 +792,8 @@
                 footerActionLabel={modelFilterFooter}
                 onFooterAction={() => (showAllModels = !showAllModels)}
                 onValueChange={(value) => {
-                  selectedModelValue = value;
-                  userClearedModel = !value;
+                  preferredProviderId = connectedProvider;
+                  chosenModel = value;
                   assignError = '';
                 }}
               />

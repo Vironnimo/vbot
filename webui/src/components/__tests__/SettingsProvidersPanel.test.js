@@ -548,8 +548,10 @@ describe('SettingsProvidersPanel', () => {
     rpcMock.mockImplementation((method) =>
       Promise.resolve(
         method === 'provider.connect'
-          ? { connected: true, status: 'connected' }
-          : {},
+          ? { connected: false, status: 'logged_out' }
+          : method === 'provider.connection_status'
+            ? { connected: true, status: 'ready' }
+            : {},
       ),
     );
     mountedComponent = mount(SettingsProvidersPanel, {
@@ -607,6 +609,15 @@ describe('SettingsProvidersPanel', () => {
       rpcMock.mock.calls.findIndex(([method]) => method === 'settings.update'),
     ).toBeLessThan(
       rpcMock.mock.calls.findIndex(([method]) => method === 'provider.connect'),
+    );
+    // Enrollment refreshes Settings even if the native login still needs a retry.
+    await waitForCondition(() =>
+      document.querySelector('.claude-code-login [role="status"]'),
+    );
+    expect(onRefreshProviderSettingsMock).toHaveBeenCalledTimes(1);
+    findButton('Check login and connect').click();
+    await waitForCondition(
+      () => onRefreshProviderSettingsMock.mock.calls.length === 2,
     );
     expect(document.querySelector('.provider-connect-modal')).toBeNull();
   });

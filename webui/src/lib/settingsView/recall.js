@@ -215,7 +215,7 @@ export function buildEmbeddingModelOptions(targets, selectedId = '') {
         disabled: !target.usable && !embeddingTargetNeedsInstall(target),
         searchText: `${target.label} ${target.id}`,
         tooltip: textOrEmpty(target.facts?.note),
-        ...modelFavoriteFields(target.id),
+        ...modelFavoriteFields(target.catalogId ?? target.id),
       })),
     ),
   );

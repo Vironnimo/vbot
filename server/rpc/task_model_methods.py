@@ -148,27 +148,10 @@ def _task_model_options(state: Any, params: JsonObject) -> JsonObject:
     if target is not None and (not isinstance(target, str) or not target.strip()):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.target must be a non-empty string")
     try:
-        binding = None
-        if target is None:
-            binding = state.runtime.model_tasks.binding_for(task_type)
-            target = binding.target
-        else:
-            target = target.strip()
-        schema = state.runtime.model_tasks.options(task_type, target)
-        if binding is None:
-            with suppress(TaskModelError):
-                configured = state.runtime.model_tasks.binding_for(task_type)
-                if configured.target == target:
-                    binding = configured
-        configured_options = dict(binding.options) if binding is not None else {}
-        effective_options = schema.default_options()
-        effective_options.update(configured_options)
+        schema = state.runtime.model_tasks.option_details(task_type, target)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    payload = schema.to_dict()
-    payload["configured_options"] = configured_options
-    payload["effective_options"] = effective_options
-    return {"schema": payload}
+    return {"schema": schema}
 
 
 async def _task_model_patch_options(state: Any, params: JsonObject) -> JsonObject:

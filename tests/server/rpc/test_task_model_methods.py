@@ -13,9 +13,6 @@ from core.model_tasks import (
     TASK_TEXT_TO_SPEECH,
     TaskModelBinding,
     TaskModelError,
-    TaskModelOptionChoice,
-    TaskModelOptionField,
-    TaskModelOptionSchema,
     TaskModelService,
 )
 from core.model_tasks.speech_setup import LocalSpeechSetup
@@ -259,26 +256,57 @@ async def test_overflowing_task_option_is_an_invalid_request() -> None:
 
 @pytest.mark.asyncio
 async def test_task_model_options_uses_current_binding_and_reports_effective_values() -> None:
-    state = SimpleNamespace(runtime=SimpleNamespace(model_tasks=_ModelTasks()))
-
-    result = await dispatch_rpc(
-        state,
-        {"method": "task_model.options", "params": {"task_type": TASK_TEXT_TO_SPEECH}},
-    )
-
-    assert result["ok"] is True
-    schema = result["result"]["schema"]
-    assert schema["target"] == "openrouter/microsoft/mai-voice-2::api-key"
-    assert schema["configured_options"] == {"voice": "Harper"}
-    assert schema["effective_options"] == {
-        "extra_options": {},
-        "response_format": "mp3",
-        "voice": "Harper",
+    task = TASK_TEXT_TO_SPEECH
+    model = _model("microsoft/mai-voice-2", (task,), supported_voices=("Harper", "Klaus"))
+    target = "openrouter/microsoft/mai-voice-2::api-key"
+    alias = "openrouter/microsoft/mai-voice-2::openrouter:api-key"
+    binding = {
+        "target": alias,
+        "options": {"voice": "klaus", "retired": True},
+        "fallbacks": [
+            {"target": f"{target}:work", "options": {"speed": 1.25}},
+            {"target": f"{alias}:home", "options": {"voice": "removed"}},
+        ],
     }
+    service = TaskModelService(
+        _Providers(), _Models([model]), _Credentials(), _Storage({task: binding})
+    )
+    state = _settings_state(service)
+
+    async def read(**params: str) -> dict[str, Any]:
+        result = await dispatch_rpc(
+            state,
+            {"method": "task_model.options", "params": {"task_type": task, **params}},
+        )
+        details = result["result"]["schema"]
+        assert isinstance(details, dict)
+        return details
+
+    primary = service.binding_for(task)
+    schema = await read()
+    assert schema["target"] == alias
+    assert schema["configured_options"] == binding["options"]
+    assert (
+        schema["effective_options"]
+        == service.options_with_defaults(primary)
+        == {
+            "extra_options": {},
+            "response_format": "mp3",
+            "speed": 1.0,
+            "voice": "Klaus",
+        }
+    )
     assert schema["fields"][0]["options"] == [
         {"value": "Harper", "label": "Harper"},
         {"value": "Klaus", "label": "Klaus"},
     ]
+    assert await read(target=target) == {**schema, "target": target}
+    work = await read(target=f"{alias}:work")
+    assert work["configured_options"] == {"speed": 1.25}
+    assert work["effective_options"] == service.options_with_defaults(primary.fallbacks[0])
+    # An invalid choice must remain readable for repair.
+    assert (await read(target=f"{target}:home"))["configured_options"] == {"voice": "removed"}
+    assert (await read(target=f"{target}:other"))["configured_options"] == {}
 
 
 @pytest.mark.asyncio
@@ -424,42 +452,6 @@ class _ModelTasks:
 
     def settings(self) -> dict[str, object]:
         return {TASK_TEXT_TO_SPEECH: self._binding.to_dict()}
-
-    def binding_for(self, task_type: str) -> TaskModelBinding:
-        assert task_type == TASK_TEXT_TO_SPEECH
-        return self._binding
-
-    def options(self, task_type: str, target: str) -> TaskModelOptionSchema:
-        assert task_type == TASK_TEXT_TO_SPEECH
-        assert target == self._binding.target
-        return TaskModelOptionSchema(
-            task_type=task_type,
-            target=target,
-            fields=(
-                TaskModelOptionField(
-                    name="voice",
-                    type="select",
-                    label="Voice",
-                    required=True,
-                    options=(
-                        TaskModelOptionChoice("Harper", "Harper"),
-                        TaskModelOptionChoice("Klaus", "Klaus"),
-                    ),
-                ),
-                TaskModelOptionField(
-                    name="response_format",
-                    type="select",
-                    label="Format",
-                    default="mp3",
-                ),
-                TaskModelOptionField(
-                    name="extra_options",
-                    type="json",
-                    label="Extra options",
-                    default={},
-                ),
-            ),
-        )
 
     def patch_options(
         self,

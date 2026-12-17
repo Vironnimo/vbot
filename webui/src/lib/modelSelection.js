@@ -333,7 +333,7 @@ export function buildModelSelectOptions({
         model,
         connection,
         showConnectionLabel,
-        selectedValue,
+        canonicalSelectedValue,
       ),
     );
   });
@@ -553,10 +553,10 @@ function connectionModelOptions(
     ...modelOptionFields(model, localId),
   };
 
-  if (model.available_accounts && usableAccounts.length === 1) {
+  if (usableAccounts.length === 1) {
     // Keep an existing pin exact, but leave new selections on automatic routing.
     const pin = `${automatic.value}:${usableAccounts[0].id}`;
-    automatic.soleAccountValue = pin;
+    if (model.available_accounts) automatic.soleAccountValue = pin;
     if (selectedValue === pin) automatic.value = pin;
   }
   if (usableAccounts.length <= 1) {

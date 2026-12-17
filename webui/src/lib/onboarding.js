@@ -3,7 +3,8 @@ import {
   getAddableConnections,
   getProviderItems,
   getUsableProviderItems,
-  isOAuthDeviceFlowConnection,
+  isExternalConnection,
+  supportsProviderSetup,
 } from './settingsView/providers.js';
 import {
   parseModelSelectionValue,
@@ -23,11 +24,10 @@ export function pickDefaultOnboardingModel(
   const trimmed = typeof currentModel === 'string' ? currentModel.trim() : '';
   if (trimmed) {
     const resolved = selectModelValue(trimmed, options);
+    if (options.some((option) => option.value === resolved)) return resolved;
     const parsed = parseModelSelectionValue(trimmed);
     const match = options.find(
-      (option) =>
-        option.value === resolved ||
-        parseModelSelectionValue(option.value).model === parsed.model,
+      (option) => parseModelSelectionValue(option.value).model === parsed.model,
     );
     if (match) return match.value;
   }
@@ -44,13 +44,39 @@ export function isOperational(settings) {
   return getUsableProviderItems(settings).length > 0;
 }
 
+// External enrollment sets usable before the native login succeeds.
+export function isSetupConnectionReady(connection) {
+  return (
+    connection?.usable === true &&
+    (!isExternalConnection(connection) ||
+      connection.external_auth?.connected === true)
+  );
+}
+
+export function readySetupProviders(settings) {
+  return getProviderItems(settings).filter((provider) =>
+    provider.connections?.some(isSetupConnectionReady),
+  );
+}
+
+export function setupConnectionChoices(provider) {
+  const addable = getAddableConnections(provider);
+  return (provider?.connections ?? []).filter(
+    (connection) =>
+      addable.includes(connection) ||
+      (isExternalConnection(connection) &&
+        connection.usable === true &&
+        !isSetupConnectionReady(connection)),
+  );
+}
+
 export function agentNeedsModel(agent) {
   const model = typeof agent?.model === 'string' ? agent.model.trim() : '';
   return model.length === 0;
 }
 
 export function connectedProviderId(settings, preferredId = '') {
-  const usable = getUsableProviderItems(settings);
+  const usable = readySetupProviders(settings);
   return (
     usable.find((provider) => provider.id === preferredId)?.id ??
     usable[0]?.id ??
@@ -60,7 +86,7 @@ export function connectedProviderId(settings, preferredId = '') {
 
 // Choose the Provider first. Skip the method chooser only if there is no choice.
 export function providerModalScope(provider) {
-  const addable = getAddableConnections(provider);
+  const addable = setupConnectionChoices(provider);
   if (!provider || addable.length === 0) return null;
   return {
     scopedProvider: provider,
@@ -75,14 +101,11 @@ export function onboardingProviders(settings, search = '') {
     .map((provider) => {
       const connections = (provider.connections ?? []).filter(
         (connection) =>
-          connection.type === 'api_key' ||
-          connection.type === 'none' ||
-          isOAuthDeviceFlowConnection(connection) ||
-          connection.usable === true,
+          supportsProviderSetup(connection) || connection.usable === true,
       );
       return {
         provider,
-        connected: connections.some((connection) => connection.usable === true),
+        connected: connections.some(isSetupConnectionReady),
         scope: provider.custom ? null : providerModalScope(provider),
         methodTypes: [
           ...new Set(connections.map((connection) => connection.type)),

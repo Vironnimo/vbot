@@ -1444,7 +1444,7 @@ describe('SettingsView', () => {
         metadata: { license: 'Apache-2.0', download_bytes: 346_806_730 },
       },
       {
-        id: 'openrouter/unranked-embed',
+        id: 'openrouter/unranked-embed::api-key',
         label: 'OpenRouter / Unranked Embed',
         kind: 'provider',
         provider_id: 'openrouter',
@@ -1683,13 +1683,16 @@ describe('SettingsView', () => {
         available_backends: ['sqlite_fts', 'vector', 'hybrid'],
       };
       settings.model_tasks = {
-        text_embedding: { target: 'openrouter/unranked-embed', options: {} },
+        text_embedding: {
+          target: 'openrouter/unranked-embed::openrouter:api-key',
+          options: {},
+        },
       };
       await mountSettings({
         settings,
         taskModelTargets: embeddingTargets,
         taskModelOptions: {
-          'openrouter/unranked-embed': { fields: [] },
+          'openrouter/unranked-embed::openrouter:api-key': { fields: [] },
         },
         recallIndexStatus: recallIndexStatusPayload({
           state: 'error',

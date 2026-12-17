@@ -35,6 +35,7 @@ import {
   parseJsonFieldValue,
   reconcileDependentOptions,
   stringifyJsonFieldValue,
+  targetsForBinding,
   taskModelBindingsMatch,
   visibleFieldOptions,
 } from '$lib/taskModelSettings.js';
@@ -112,6 +113,14 @@ export function createTaskModelEditor({
     leafDepth: 1,
   });
   let targetsByType = $state({});
+  const choicesByType = $derived(
+    Object.fromEntries(
+      Object.entries(targetsByType).map(([task, targets]) => [
+        task,
+        targetsForBinding(targets, binding(task)),
+      ]),
+    ),
+  );
   let schemasByType = $state({});
   let loading = $state(false);
   // True once the target lists have loaded.
@@ -541,7 +550,7 @@ export function createTaskModelEditor({
   }
 
   function targets(taskType) {
-    return targetsByType[taskType.split(FALLBACK_KEY)[0]] ?? [];
+    return choicesByType[taskType.split(FALLBACK_KEY)[0]] ?? [];
   }
 
   // The searchable picker's choices: "Not configured", every target with the
@@ -556,7 +565,7 @@ export function createTaskModelEditor({
           label:
             target.kind === 'local' ? `${target.label} (local)` : target.label,
           searchText: `${target.label} ${target.id} ${target.kind === 'local' ? 'local' : ''}`,
-          ...modelFavoriteFields(target.id),
+          ...modelFavoriteFields(target.catalogId ?? target.id),
         })),
       ),
     ];
