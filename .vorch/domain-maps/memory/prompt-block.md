@@ -8,7 +8,7 @@ Read when changing how Memory renders into the System Prompt: the `{generated:me
 
 Chat pins the combined rendering with the personal mode and effective Memory Project id. At Run start a different mode, Project or Project Memory permission invalidates only this snapshot. With the selection unchanged, Chat keeps the pinned contents until a successful Compaction reads the files again (`core/prompts/pinned_context.py`, `tests/core/chat/test_chat_prompt.py`).
 
-Compaction pins an empty rendering for an Agent without a Workspace when the Agent loses access to Project Memory. A missing snapshot would read the files again under the Run's original Memory settings.
+The Agent's Project Memory switch follows the same timing as the personal mode. The Project's own switch still applies at every Project Memory operation. Compaction pins an empty rendering for an Agent without a Workspace when the Agent loses access to Project Memory. A missing snapshot would read the files again under the Run's original Memory settings.
 
 ## Rendering
 

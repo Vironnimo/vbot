@@ -872,10 +872,13 @@ async def test_compaction_switches_personal_memory_and_its_tool_together(
 
 
 @pytest.mark.asyncio
-async def test_compaction_pins_empty_memory_after_project_agent_loses_access(
+@pytest.mark.parametrize("enabled", [False, True], ids=["revoked", "granted"])
+async def test_compaction_refreshes_the_agents_project_memory_access(
     tmp_path: Path,
+    enabled: bool,
 ) -> None:
     from core.projects import ConfigAgent
+    from core.tools import register_memory_tool
     from tests.core.prompts.prompts_test_support import _manager
 
     agent = ConfigAgent(
@@ -883,7 +886,8 @@ async def test_compaction_pins_empty_memory_after_project_agent_loses_access(
         name="Coder",
         model="openai/gpt-5.2",
         temperature=None,
-        tool_access=ToolAccess(mode="none"),
+        tool_access=ToolAccess(mode="all"),
+        project_memory_enabled=not enabled,
         allowed_skills=["*"],
         tools={},
         body="",
@@ -900,38 +904,47 @@ async def test_compaction_pins_empty_memory_after_project_agent_loses_access(
     runtime = compaction_runtime(
         tmp_path, projects=projects, project_agents={("proj", agent.id): agent}
     )
+    register_memory_tool(runtime.tools, MemoryService())
     runtime.system_prompts = _manager(tmp_path, tools=runtime.tools)
     session = runtime.chat_sessions.create(agent.id, session_id="s1", project_id="proj")
     service = StubCompactionService(should_auto=True, checkpoint=seed_tail(session))
     loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
-    run = Run(
-        run_id="first",
-        agent_id=agent.id,
-        session_id=session.id,
-        project_id="proj",
-        working_project_id="proj",
-    )
-    context = await run_context(loop, run, session)
-    assert "INITIAL_PROJECT_MEMORY" in context.request_state.messages[0]["content"]
+
+    def project_run(run_id: str) -> Run:
+        return Run(
+            run_id=run_id,
+            agent_id=agent.id,
+            session_id=session.id,
+            project_id="proj",
+            working_project_id="proj",
+        )
+
+    context = await run_context(loop, project_run("first"), session)
+    assert ("INITIAL_PROJECT_MEMORY" in context.request_state.messages[0]["content"]) != enabled
 
     runtime.agent_resolver._project_agents["proj", agent.id] = replace(
-        agent, project_memory_enabled=False
+        agent, project_memory_enabled=enabled
     )
-    memory.write_text("- REVOKED_PROJECT_MEMORY", encoding="utf-8")
+    memory.write_text("- UPDATED_PROJECT_MEMORY", encoding="utf-8")
     refreshed = await compact_context(loop, context)
     rebuilt = await loop._requests.build_request_state(
         context.agent,
         session,
         inputs=RequestBuildInputs.from_context(context, context.primary_target),
     )
-    for state in (refreshed, rebuilt):
-        assert "INITIAL_PROJECT_MEMORY" not in state.messages[0]["content"]
-        assert "REVOKED_PROJECT_MEMORY" not in state.messages[0]["content"]
-    assert runtime.chat_sessions.prompt_pin(session.address, PINNED_MEMORY_FILES_SLOT) == {
-        "text": "",
-        "mode": "off",
-        "memory_project_id": None,
-    }
+    pin = runtime.chat_sessions.prompt_pin(session.address, PINNED_MEMORY_FILES_SLOT)
+    next_run = await run_context(loop, project_run("second"), session)
+    for state in (refreshed, rebuilt, next_run.request_state):
+        prompt = state.messages[0]["content"]
+        assert "INITIAL_PROJECT_MEMORY" not in prompt
+        assert ("UPDATED_PROJECT_MEMORY" in prompt) == enabled
+        assert ("memory" in state.allowed_tool_names) == enabled
+        assert prompt == refreshed.messages[0]["content"]
+        assert state.tools == refreshed.tools
+    assert pin["mode"] == "off"
+    assert pin["memory_project_id"] == ("proj" if enabled else None)
+    if not enabled:
+        assert pin["text"] == ""
 
 
 @pytest.mark.asyncio
