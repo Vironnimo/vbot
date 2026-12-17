@@ -22,6 +22,7 @@ from core.runs import (
     RunExecutionOwner,
     RunInterruptedError,
     RunKind,
+    RunNotFoundError,
 )
 from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 from core.subagents.links import link_session
@@ -47,7 +48,7 @@ from tests.core.tools.command_manager_helpers import (
     format_report,
     turns,
 )
-from tests.server.rpc.chat_methods_test_support import call
+from tests.server.rpc.chat_methods_test_support import call, resource_changes
 from tests.server.rpc_test_support import JsonObject, StubAdapter, make_state
 
 ADDRESS = SessionAddress(project_id=None, agent_id="coder", session_id="session-one")
@@ -367,9 +368,12 @@ async def test_stop_all_stops_the_session_tree_and_reports_how_much_it_stopped(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["turn", "tree"])
+@pytest.mark.parametrize(
+    ("scope", "failure"),
+    [("turn", None), ("tree", None), ("tree", RunNotFoundError), ("tree", asyncio.CancelledError)],
+)
 async def test_subagent_stop_withdraws_only_the_listed_send_and_protects_its_successor(
-    tmp_path: Path, scope: str
+    tmp_path: Path, scope: str, failure: type[BaseException] | None
 ) -> None:
     harness = SubAgentHarness(tmp_path)
     manager = harness.manager
@@ -409,9 +413,29 @@ async def test_subagent_stop_withdraws_only_the_listed_send_and_protects_its_suc
                     refused = await call(state, "subagent.stop", **{**request, **stale})
                     assert refused["error"]["code"] == RPC_ERROR_RUN_NOT_FOUND
                 assert not selected.future.done()
-                assert (await call(state, "subagent.stop", **request))["result"]["stopped"] == 1
+                assert not resource_changes(state, "queue")
+                goals.pause_for_stop.side_effect = failure
+                if failure is asyncio.CancelledError:
+                    with pytest.raises(asyncio.CancelledError):
+                        await call(state, "subagent.stop", **request)
+                elif failure:
+                    failed = await call(state, "subagent.stop", **request)
+                    assert failed["error"]["code"] == RPC_ERROR_RUN_NOT_FOUND
+                else:
+                    assert (await call(state, "subagent.stop", **request))["result"]["stopped"] == 1
+                goals.pause_for_stop.side_effect = None
                 assert selected.future.cancelled()
                 assert (await call(state, "subagent.stop", **request))["result"]["stopped"] == 0
+                assert resource_changes(state, "queue") == [
+                    {
+                        "kind": "queue",
+                        "scope": {
+                            "project_id": address.project_id,
+                            "agent_id": address.agent_id,
+                            "session_id": address.session_id,
+                        },
+                    }
+                ]
                 assert not human.future.done() and not successor.future.done()
                 inspection = (await call(state, "subagent.inspect", **target))["result"]
                 assert inspection["item_id"] == successor.item_id

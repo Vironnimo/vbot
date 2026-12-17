@@ -464,9 +464,10 @@ class SubAgentCoordinator:
         target: SubAgentStop,
         *,
         stop_all: Callable[[SessionAddress], Awaitable[tuple[int, bool]]] | None = None,
+        on_withdraw: Callable[[SessionAddress], None] | None = None,
     ) -> int:
         """Stop the selected turn, optionally including the Session's background work."""
-        return await self._tree.stop_work(target, stop_all=stop_all)
+        return await self._tree.stop_work(target, stop_all=stop_all, on_withdraw=on_withdraw)
 
     async def work_snapshot(
         self, address: SessionAddress, *, include_entries: bool = False

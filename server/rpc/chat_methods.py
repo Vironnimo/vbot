@@ -707,12 +707,12 @@ async def _subagent_stop(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "Select a Run or a Queue item.")
     try:
         stopped = await state.runtime.subagents.stop_work(
-            target, stop_all=state.command_dispatcher.stop_all if scope == "tree" else None
+            target,
+            stop_all=state.command_dispatcher.stop_all if scope == "tree" else None,
+            on_withdraw=lambda address: _publish_queue_changed(state, address),
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    if stopped and target.item_id:
-        _publish_queue_changed(state, target.session)
     return {"stopped": stopped}
 
 

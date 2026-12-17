@@ -410,6 +410,7 @@ class SubAgentTreeControl:
         target: SubAgentStop,
         *,
         stop_all: Callable[[SessionAddress], Awaitable[tuple[int, bool]]] | None,
+        on_withdraw: Callable[[SessionAddress], None] | None,
     ) -> int:
         """Stop an operator's exact selection. A successor is never a substitute."""
         address = target.session
@@ -434,6 +435,9 @@ class SubAgentTreeControl:
                         ):
                             return 0
                         withdrawn = 1
+                        # Withdrawal is final even if Stop all fails or is cancelled.
+                        if on_withdraw is not None:
+                            on_withdraw(address)
                 if stop_all is not None:
                     stopped, paused = await stop_all(address)
                     return withdrawn + stopped + int(paused)
