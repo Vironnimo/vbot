@@ -96,6 +96,7 @@ from core.settings._raw_sections import (
 )
 from core.settings.agent_defaults import INVALID_PERMISSION_RULES
 from core.settings.settings import SettingsValidationError
+from core.utils.file_status import exists_strict
 
 SettingsDiagnostic = JsonDiagnostic
 SettingsValidationReport = JsonValidationReport
@@ -154,6 +155,13 @@ def load_validated_settings_json(settings_path: str | Path) -> JsonObject:
     return _settings_fields(data)
 
 
+def _read_settings_bytes(path: Path) -> bytes | None:
+    """Only an absent directory entry allows defaults, even for a dangling link."""
+    if not exists_strict(path, follow_symlinks=False):
+        return None
+    return path.read_bytes()
+
+
 def load_runtime_settings_json(
     settings_path: str | Path,
 ) -> tuple[JsonObject, tuple[JsonDiagnostic, ...]]:
@@ -170,9 +178,10 @@ def load_runtime_settings_json(
 
     path = Path(settings_path)
     try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}, ()
+        content = _read_settings_bytes(path)
+        if content is None:
+            return {}, ()
+        raw = content.decode("utf-8")
     except UnicodeDecodeError as error:
         raise SettingsValidationError(f"{path}: error $: File is not valid UTF-8") from error
     except OSError as error:
@@ -304,9 +313,9 @@ def unusable_settings_fallback(settings_path: str | Path) -> JsonObject:
     every part keep running.
     """
     try:
-        raw: bytes | None = Path(settings_path).read_bytes()
-    except FileNotFoundError:
-        return {}
+        raw = _read_settings_bytes(Path(settings_path))
+        if raw is None:
+            return {}
     except OSError:
         raw = None
     if raw is not None:
