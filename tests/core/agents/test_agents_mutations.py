@@ -429,6 +429,8 @@ def test_failed_workspace_seeding_rolls_back_only_its_own_file(
         ({"librarian_enabled": None}, "librarian_enabled must be a boolean"),
         ({"current_session_id": "missing"}, "current session does not exist: missing"),
         ({"id": "other"}, "Agent id is immutable"),
+        ({"builtin": "librarian"}, "builtin"),
+        ({"skill_agent_id": "other"}, "skill_agent_id"),
         ({"unknown": True}, "Unknown agent fields: unknown"),
     ],
 )

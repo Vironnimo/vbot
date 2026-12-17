@@ -257,8 +257,10 @@ class ChatLoopDependencies:
     # ``None`` (or a runner of ``None``) runs none.
     get_context_command_runner: Callable[[], ContextCommandRunner | None] | None = None
 
-    # Called when a persisted user input switches a Sub-Agent's answer destination.
-    subagent_reply_to_user: Callable[[SessionAddress, str, str | None], None] | None = None
+    # Called once an input changes a Sub-Agent's answer destination in history.
+    subagent_reply_target_changed: Callable[[SessionAddress, str, str, str | None], None] | None = (
+        None
+    )
     # Called once a Run has persisted a message from another Session, whose
     # Session then receives the Run's final answer (``core/chat/_peer_replies.py``).
     peer_message_committed: Callable[[Run, MessageSender], None] | None = None
@@ -340,38 +342,33 @@ def goal_is_open(goal: object) -> bool:
     return isinstance(goal, dict) and goal.get("status") in SESSION_GOAL_OPEN_STATUSES
 
 
-def subagent_input_reply_target(context: _RunExecutionContext, request: _RunRequest) -> str | None:
-    """Destination selected by this input; internal continuations keep the current one."""
+async def subagent_input_reply_target(
+    context: _RunExecutionContext, request: _RunRequest, sessions: ChatSessionManager
+) -> tuple[str | None, bool]:
+    """Read the selected destination and whether it changes under the Session write lock."""
     if (
         not context.subagent_session
         or request.internal
         or request.input_already_persisted
         or request.session_message
     ):
-        return None
-    return "parent" if request.parent_agent_input else "user"
-
-
-async def switches_subagent_reply_to_user(
-    context: _RunExecutionContext, target: str | None, sessions: ChatSessionManager
-) -> bool:
-    """Read under the Session write lock, before persisting the input and its destination."""
-    return (
-        target == "user"
-        and await sessions.metadata_value_async(
-            context.session.address, SUBAGENT_REPLY_TARGET_META_KEY
-        )
-        != "user"
+        return None, False
+    target = "parent" if request.parent_agent_input else "user"
+    previous = await sessions.metadata_value_async(
+        context.session.address, SUBAGENT_REPLY_TARGET_META_KEY
     )
+    return target, target != ("user" if previous == "user" else "parent")
 
 
-def report_subagent_user_input(
-    dependencies: ChatLoopDependencies, session: ChatSession, message_id: str
+def report_subagent_reply_target(
+    dependencies: ChatLoopDependencies, session: ChatSession, target: str, message_id: str
 ) -> None:
-    """Tell the Parent after the input and its answer destination committed together."""
-    if dependencies.subagent_reply_to_user is not None:
+    """Report a switch only after the input and its destination committed together."""
+    if dependencies.subagent_reply_target_changed is not None:
         try:
-            dependencies.subagent_reply_to_user(session.address, message_id, session.generation_id)
+            dependencies.subagent_reply_target_changed(
+                session.address, target, message_id, session.generation_id
+            )
         except Exception, asyncio.CancelledError:
             _LOGGER.warning(
                 "Sub-Agent reply destination report failed for %s", session.address, exc_info=True

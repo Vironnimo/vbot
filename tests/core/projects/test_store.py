@@ -729,6 +729,13 @@ def test_project_update_keeps_unknown_fields_on_disk(data_dir: Path, repo: Path)
     payload["overrides"] = {
         "builder": {"model": "openai/gpt-5", "future_override": True},
         "future_only": {"future": 1},
+        "reviewer": {"compaction_policy": None},
+        "planner": {
+            "compaction_policy": {
+                "enabled": False,
+                "strategy": {"type": "continuation", "tail_tokens": 20, "future": True},
+            }
+        },
     }
     config_path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -736,7 +743,17 @@ def test_project_update_keeps_unknown_fields_on_disk(data_dir: Path, repo: Path)
     store.set_override("vbot", "builder", "temperature", 0.5)
 
     # An override with no known field overrides nothing but stays an entry.
-    assert loaded.overrides == {"builder": {"model": "openai/gpt-5"}, "future_only": {}}
+    policy = {
+        "enabled": False,
+        "trigger": {"type": "context_ratio", "threshold": 0.8},
+        "strategy": {"type": "continuation"},
+    }
+    assert loaded.overrides == {
+        "builder": {"model": "openai/gpt-5"},
+        "future_only": {},
+        "reviewer": {},
+        "planner": {"compaction_policy": policy},
+    }
     rewritten = json.loads(config_path.read_text("utf-8"))
     assert rewritten["format_version"] == PROJECT_FORMAT_VERSION
     assert rewritten["future_field"] == [1, 2]
@@ -748,7 +765,12 @@ def test_project_update_keeps_unknown_fields_on_disk(data_dir: Path, repo: Path)
             "future_override": True,
         },
         "future_only": {"future": 1},
+        "planner": {
+            "compaction_policy": {**policy, "strategy": {"type": "continuation", "future": True}},
+        },
     }
+    with pytest.raises(ProjectError):
+        store.set_override("vbot", "builder", "compaction_policy", {"enabled": False})
 
 
 def test_clearing_the_last_known_override_field_keeps_unknown_fields(

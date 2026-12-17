@@ -16,7 +16,6 @@ from core.model_tasks import SUPPORTED_TASK_TYPES
 from core.recall.recall import FIRST_PARTY_RECALL_BACKENDS
 from core.search_config import FIRST_PARTY_WEB_SEARCH_PROVIDERS, WEB_SEARCH_CREDENTIALS
 from core.settings import (
-    APPLICATION_RESTART,
     SettingsPatchOperation,
     SettingsPathError,
     SettingsValidationError,
@@ -222,9 +221,8 @@ async def _settings_timezones(_state: Any, params: JsonObject) -> JsonObject:
 
 def _preserve_shared_access(runtime: Any, previous: JsonObject, candidate: JsonObject) -> None:
     def access(document: JsonObject) -> Any:
-        return effective_agent_defaults(document.get("defaults", {}).get("agent")).get(
-            "permission_rules"
-        )
+        defaults = document.get("defaults") or {}
+        return effective_agent_defaults(defaults.get("agent")).get("permission_rules")
 
     if access(previous) != access(candidate):
         runtime.agent_resolver.preserve_shared_access()
@@ -502,14 +500,6 @@ def _runtime_setting_details(
         if not details.get("configured"):
             details["source"] = "provider_default"
 
-    details["restart_required"] = bool(
-        details.get("restart_required")
-        or (
-            details.get("application") == APPLICATION_RESTART
-            and details.get("configured")
-            and details.get("configured_value") != details.get("value")
-        )
-    )
     return _apply_extension_field_metadata(state.runtime, details, values)
 
 
@@ -728,8 +718,6 @@ def _settings_response_payload(state: Any, *, include_timezones: bool) -> JsonOb
     effective = build_effective_settings(raw_settings)
     appearance = effective["appearance"]
     web_search = effective["web_search"]
-    defaults = effective["defaults"]
-    defaults["agent"] = effective_agent_defaults(defaults.get("agent"))
     providers = effective["providers"]
     credentials = runtime.provider_credentials.snapshot_connection_settings(
         providers["connections"]
@@ -768,7 +756,7 @@ def _settings_response_payload(state: Any, *, include_timezones: bool) -> JsonOb
             "chat_working_mode": appearance["chat_working_mode"],
             "ui_layout": appearance["ui_layout"],
         },
-        "defaults": defaults,
+        "defaults": effective["defaults"],
         "subagents": effective["subagents"],
         "compaction": effective["compaction"],
         "recall": {

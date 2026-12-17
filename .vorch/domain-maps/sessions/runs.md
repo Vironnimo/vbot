@@ -70,5 +70,6 @@ Schedule History uses descending Run keys and bounded keyset pages (default five
 
 ## Run reads
 
+- Without an id, `load_run_result` returns the latest finished Run the Session admitted. An explicit Run or work id can also select an inherited Run while its summary remains in the current view. Materializing a fork's history keeps this distinction.
 - `ChatSession.run_records(expected_generation_id=None)` returns the Session's own Runs (`inherited = 0`) in start order as `SessionRunRecord`s with status and completion facts; it raises `SessionNotFoundError` for a missing Session or another live generation. Statistics reads it after `load_since`.
 - `ChatSession.reflection_runs()` selects every settled Reflection Run of each live direct review fork of this generation (`sessions.md` -> Terms -> Review fork). Attempts in the same fork retain their own Run ids for learning outcomes and undo, and the fork's Agent/Project for opening after source moves. Inherited Runs and later user work stay out.

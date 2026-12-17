@@ -33,6 +33,7 @@ from core.database import (
 )
 from core.database import _config_restore as config_restore_module
 from core.database import config_backups as config_backups_module
+from core.database import marker as marker_module
 from core.database.marker import acquire_operation_lock, begin_maintenance
 from core.utils import atomic
 from tests.core.database.database_test_support import write_document
@@ -154,18 +155,20 @@ def test_a_damaged_json_document_is_marked_and_never_restored(
 
 
 @pytest.mark.parametrize(
-    "content", [*INVALID_JSON, None], ids=["torn-json", "integer-limit", "newer-manifest"]
+    "content",
+    [*INVALID_JSON, {"manifest_version": 2}, {"manifest_version": True}, {"ordered_at": "bad"}],
+    ids=["torn-json", "integer-limit", "newer-manifest", "boolean-version", "ordering-time"],
 )
 def test_unreadable_manifests_keep_their_objects_and_leave_purging_incomplete(
-    data_dir: Path, content: bytes | None
+    data_dir: Path, content: bytes | dict[str, object]
 ) -> None:
     _write(data_dir, "settings.json", _settings("Europe/Berlin"))
     backup_id = _backup(data_dir)
     stored = _objects(data_dir)
     manifest = config_backup_root(data_dir) / "backups" / f"{backup_id}.json"
-    if content is None:
+    if isinstance(content, dict):
         payload = json.loads(manifest.read_bytes())
-        payload["manifest_version"] = 2
+        payload.update(content)
         payload["files"][".env"] = payload["files"]["settings.json"]
         content = json.dumps(payload).encode("utf-8")
     manifest.write_bytes(content)
@@ -295,20 +298,24 @@ def test_malformed_reservations_do_not_interrupt_capture_or_retention(
 
 def test_a_restore_replaces_the_named_files_after_backing_up_the_state_it_replaces(
     data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write(data_dir, "settings.json", _settings("Europe/Berlin"))
     _write(data_dir, "agents/nova/agent.json", '{"format_version": 1, "id": "nova"}\n')
-    earlier = _backup(data_dir)
+    earlier = _backup(data_dir, now=NOW + timedelta(minutes=5))
     _write(data_dir, "settings.json", _settings("UTC"))
     _write(data_dir, "agents/nova/agent.json", '{"format_version": 1, "id": "nova", "x": 1}\n')
 
     plan = restore_config_backup(data_dir, earlier, paths=["settings.json"], check_only=True)
     assert plan.restored == ("settings.json",) and plan.before_restore is None
     assert _read(data_dir, "settings.json") == _settings("UTC")
+    # A clock correction must not make retention discard the new undo point.
     # A Windows path names the same file.
-    restored = restore_config_backup(
-        data_dir, earlier, paths=["settings.json", "agents\\nova\\agent.json"]
-    )
+    with monkeypatch.context() as patched:
+        patched.setattr(config_backups_module, "CONFIG_BACKUP_KEEP_LATEST", 1)
+        restored = restore_config_backup(
+            data_dir, earlier, paths=["settings.json", "agents\\nova\\agent.json"], now=NOW
+        )
 
     assert restored.restored == ("agents/nova/agent.json", "settings.json")
     assert _read(data_dir, "settings.json") == _settings("Europe/Berlin")
@@ -316,6 +323,8 @@ def test_a_restore_replaces_the_named_files_after_backing_up_the_state_it_replac
     assert restored.before_restore is not None
     before = read_config_backup(data_dir, restored.before_restore)
     assert before.reason == f"before restore {earlier}"
+    assert before.created_instant() == NOW
+    assert list_config_backups(data_dir)[0] == before
 
     restore_config_backup(data_dir, before.backup_id, paths=["settings.json"])
 
@@ -557,11 +566,22 @@ def test_an_interrupted_restore_holds_the_maintenance_guard_until_repeated_or_re
     assert restore_config_backup(data_dir, other_id, check_only=True).replaced == backup_id
 
     if ending == "repeated":
+        # A replacement may have backed up the half-restored state but failed
+        # to take over the guard. The original restore and its undo point survive.
+        def fail_guard(*_args: object, **_kwargs: object) -> None:
+            raise PermissionError("busy maintenance guard")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(marker_module, "atomic_write_text", fail_guard)
+            with pytest.raises(DatabaseUnavailableError):
+                restore_config_backup(data_dir, other_id, now=NOW + timedelta(minutes=15))
+        assert read_maintenance(data_dir) == guard
         repeated = restore_config_backup(data_dir, backup_id, paths=retry_paths)
 
         assert read_maintenance(data_dir) is None
         assert repeated.restored == (() if wrote_every_file else ("settings.json",))
         assert repeated.before_restore == undo_point.backup_id
+        assert read_config_backup(data_dir, undo_point.backup_id) == undo_point
         assert _read(data_dir, NOTE) == "KEY=one\n"
         assert _read(data_dir, "settings.json") == _settings("Europe/Berlin")
         return

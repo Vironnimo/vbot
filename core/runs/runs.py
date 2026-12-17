@@ -38,7 +38,7 @@ from core.runs.run import (
 )
 from core.utils.ids import new_id
 from core.utils.timestamps import format_canonical_timestamp
-from core.utils.workers import settle_before_cancelling
+from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
@@ -1403,7 +1403,10 @@ class ChatRunManager:
             try:
                 if run.cancel_requested or status == RunStatus.CANCELLED:
                     status = RunStatus.CANCELLED
-                    await run._wait_for_cancel_cleanup()  # noqa: SLF001
+                    # The executor can request its own cancellation and return
+                    # without yielding. Consume that pending cancellation here,
+                    # before it can interrupt cleanup or the terminal commit.
+                    await finish_despite_cancel(run._wait_for_cancel_cleanup())  # noqa: SLF001
             except BaseException as exc:
                 status, abort = RunStatus.CANCELLED, exc
             run._completion_started = True  # noqa: SLF001 - freeze outcome before the commit.
@@ -1456,6 +1459,14 @@ class ChatRunManager:
                 notification_errors.append(error_message(exc) or type(exc).__name__)
             if notification_errors:
                 payload["completion_notification_errors"] = notification_errors
+            if run.cancel_requested:
+                # Finalizers, persistence and observers can yield to late
+                # registrations. Drain them under the original deadline, with
+                # no scheduling gap between the last check and publication.
+                try:
+                    await run._wait_for_cancel_cleanup()  # noqa: SLF001
+                except BaseException as exc:
+                    abort = exc
             if status == RunStatus.CANCELLED:
                 run.mark_cancelled(payload_extras=payload)
             elif status == RunStatus.INTERRUPTED:
@@ -1520,7 +1531,7 @@ class ChatRunManager:
                         return
                     if self._closed:
                         # Shutdown took ownership of the Queue during reservation.
-                        await settlement(None)
+                        await self._release_start_reservation(address, item, settlement)
                         return
             queue.popleft()
             self._notify_queue_changed(address, by_owner=reservation_error is not None)
@@ -1545,7 +1556,7 @@ class ChatRunManager:
                 )
             except (Exception, asyncio.CancelledError) as error:
                 if settlement is not None:
-                    await settlement(None)
+                    await self._release_start_reservation(address, item, settlement)
                 if not isinstance(error, RunAdmissionBlockedError):
                     _LOGGER.exception(
                         "Queued Run could not start (agent=%s session=%s item=%s)",
@@ -1576,6 +1587,24 @@ class ChatRunManager:
             return
 
         self._queues.pop(address, None)
+
+    @staticmethod
+    async def _release_start_reservation(
+        address: SessionAddress,
+        item: QueuedRunItem,
+        settlement: Callable[[Run | None], Awaitable[None]],
+    ) -> None:
+        # A failed owner cleanup cannot take over the item's outcome, skip
+        # receipt withdrawal or leave the rest of the Queue without a drainer.
+        try:
+            await settlement(None)
+        except Exception, asyncio.CancelledError:
+            _LOGGER.exception(
+                "Queue reservation release failed (agent=%s session=%s item=%s)",
+                address.agent_id,
+                address.session_id,
+                item.item_id,
+            )
 
     def _start_run_locked(
         self,

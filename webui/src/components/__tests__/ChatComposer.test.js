@@ -372,6 +372,22 @@ describe('ChatComposer', () => {
       expect(getHistory('agent')).toEqual(['hello there']);
     });
 
+    it.each(['my draft', 'sent earlier'])(
+      'returns to the live draft %j after sending recalled text',
+      async (draft) => {
+        pushHistory('agent', 'sent earlier');
+        const onSendMessage = vi.fn().mockResolvedValue(true);
+        composer.mount({ ...sessionProps, onSendMessage });
+        typeInComposer(draft, 0);
+        pressKey('ArrowUp');
+        submitComposer();
+        await settle();
+        expect(onSendMessage).toHaveBeenCalledWith('sent earlier');
+        expect(composerInput().value).toBe(draft);
+        expect(getDraft('agent::one')).toBe(draft);
+      },
+    );
+
     it('sends /secret with a value without keeping it and opens the Secret form for a bare /secret', async () => {
       const onSendMessage = vi.fn().mockResolvedValue(true);
       const onOpenSecretForm = vi.fn();

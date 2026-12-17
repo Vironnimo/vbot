@@ -22,7 +22,7 @@ export function createSessionProvenance(context) {
 
   let sessionParentLink = $state(null);
 
-  let sessionParentFetchKey = '';
+  let sessionParentRequest = null;
 
   // Bumped when a Session invalidation names the displayed Session or its
   // resolved Parent Session (a title, provenance, or deletion change).
@@ -74,15 +74,17 @@ export function createSessionProvenance(context) {
     const displayKey = context.target.displayedSessionKey();
     const fetchKey = `${displayKey}::${context.sessionsRefreshToken}::${sessionParentRevision}`;
     if (!displayKey || !addressing.agentAddress || !addressing.sessionId) {
-      sessionParentFetchKey = '';
+      sessionParentRequest = null;
       sessionParentAddresses = [];
       clearParent();
       return;
     }
-    if (fetchKey === sessionParentFetchKey) {
+    if (fetchKey === sessionParentRequest?.fetchKey) {
       return;
     }
-    sessionParentFetchKey = fetchKey;
+    // Returning to a Session can reuse its key while an older read is pending.
+    const request = { fetchKey, cursor: lastSessionInvalidationId };
+    sessionParentRequest = request;
     sessionParentAddresses = [
       {
         agentAddress: addressing.agentAddress,
@@ -92,7 +94,7 @@ export function createSessionProvenance(context) {
     clearParent();
     untrack(() =>
       loadSessionParent(
-        fetchKey,
+        request,
         displayKey,
         addressing.agentAddress,
         addressing.sessionId,
@@ -108,7 +110,7 @@ export function createSessionProvenance(context) {
   }
 
   const loadSessionParent = async (
-    fetchKey,
+    request,
     displayKey,
     childAddress,
     childSessionId,
@@ -118,7 +120,7 @@ export function createSessionProvenance(context) {
     }
     const superseded = () =>
       context.target.displayedSessionKey() !== displayKey ||
-      sessionParentFetchKey !== fetchKey;
+      sessionParentRequest !== request;
     try {
       const child = await context.chatController.getSession(
         childAddress,
@@ -134,19 +136,12 @@ export function createSessionProvenance(context) {
         parent?.kind === 'fork' && isReflectionSession(child?.session)
           ? 'reflection'
           : parent?.kind;
-      reflectionSession = relation === 'reflection';
       if (!parent) {
         return;
       }
       const parentAgentId = parent.agent_id;
       const parentSessionId = parent.session_id;
       const parentProjectId = parent.project_id ?? '';
-      // A vanished identity parent cannot be opened — keep the
-      // return-to-current fallback (a project parent is not roster-checkable
-      // and surfaces a load error instead of dead-ending).
-      if (!parentProjectId && !context.target.agentById(parentAgentId)) {
-        return;
-      }
       const parentAgentAddress = formatAgentAddress(
         parentAgentId,
         parentProjectId,
@@ -155,6 +150,23 @@ export function createSessionProvenance(context) {
         ...sessionParentAddresses,
         { agentAddress: parentAgentAddress, sessionId: parentSessionId },
       ];
+      // The first read may have missed an invalidation for its then-unknown
+      // parent. Recheck the lineage before following a potentially reused id.
+      const { targets, overflowed } = takeSessionInvalidations(
+        context.sessionInvalidations,
+        request.cursor,
+      );
+      if (overflowed || targets.some(namesSessionLineage)) {
+        sessionParentRevision += 1;
+        return;
+      }
+      reflectionSession = relation === 'reflection';
+      // A vanished identity parent cannot be opened — keep the
+      // return-to-current fallback (a project parent is not roster-checkable
+      // and surfaces a load error instead of dead-ending).
+      if (!parentProjectId && !context.target.agentById(parentAgentId)) {
+        return;
+      }
       const target = {
         agentAddress: parentAgentAddress,
         sessionId: parentSessionId,

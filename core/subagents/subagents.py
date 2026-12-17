@@ -273,11 +273,13 @@ class SubAgentCoordinator:
             self._runtime, agent, project_id, ssh_directory=ssh_directory
         )
 
-    def subagent_reply_to_user(
-        self, address: SessionAddress, message_id: str, generation_id: str | None = None
+    def subagent_reply_target_changed(
+        self, address: SessionAddress, target: str, message_id: str, generation_id: str | None
     ) -> None:
-        """Handle an input that switches a Sub-Agent to user-directed answers."""
-        self._forwarding.reply_to_user(address, message_id, generation_id)
+        """Recheck the Parent's wait even if the child is still working."""
+        self._forwarding.notify_changed(address)
+        if target == "user":
+            self._forwarding.reply_to_user(address, message_id, generation_id)
 
     def subagent_tool_usable(self, address: SessionAddress) -> bool:
         """Return whether the Session at *address* has a use for ``subagent``. Blocking.
@@ -438,6 +440,7 @@ class SubAgentCoordinator:
                 await session.append_many_async([], subagent_reply_target="parent")
             except SessionNotFoundError:
                 return False
+            self._forwarding.notify_changed(address)
             return True
 
     async def inspect(
@@ -486,12 +489,11 @@ class SubAgentCoordinator:
         to delivery; a Run its Parent stopped itself forwards nothing."""
         return self._forwarding.pending(address)
 
-    def add_forwarded_callback(
+    def add_forwarding_changed_callback(
         self, callback: Callable[[SessionAddress], None]
     ) -> Callable[[], None]:
-        """Call *callback* with a Session's address once a Run of it is done
-        forwarding, delivered or not. Returns the unsubscribe function."""
-        return self._forwarding.add_forwarded_callback(callback)
+        """Observe changes to pending forwarding and committed reply targets."""
+        return self._forwarding.add_forwarding_changed_callback(callback)
 
     async def parent_link(self, address: SessionAddress) -> SubAgentLink | None:
         """Read the Session's Parent link off the Event Loop.

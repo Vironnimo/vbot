@@ -16,6 +16,10 @@ import pytest
 
 from core.secrets import CREDENTIALS
 from core.settings.agent_defaults import effective_agent_defaults
+from core.settings.paths import (
+    DEFAULT_ATTACHMENT_MAX_SIZE_BYTES,
+    DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES,
+)
 from core.tools.web_fetch import LocalBrowser
 from server.rpc import settings_methods
 from tests.server.rpc_test_support import (
@@ -571,6 +575,35 @@ async def test_settings_get_path_returns_effective_value_and_details(tmp_path: P
     assert setting["configured"] is False
     assert setting["source"] == "default"
     assert setting["restart_required"] is False
+
+    # Compare next-start values with the active values, preserving the raw spelling.
+    state.runtime.storage.save_settings(
+        {
+            "server_port": "8420",
+            "attachment_max_size_bytes": None,
+            "speech_upload_max_size_bytes": None,
+        }
+    )
+    state.runtime.attachment_store = SimpleNamespace(
+        max_size_bytes=DEFAULT_ATTACHMENT_MAX_SIZE_BYTES
+    )
+    state.runtime.speech_upload_max_size_bytes = DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES
+    for path, raw in (
+        ("server.port", "8420"),
+        ("attachments.max_size_bytes", None),
+        ("speech.upload_max_size_bytes", None),
+    ):
+        setting = (await rpc_result(state, "settings.get_path", path=path))["setting"]
+        assert setting["configured_value"] == raw
+        assert setting["restart_required"] is False
+        assert "pending_value" not in setting
+
+    state.runtime.speech_upload_max_size_bytes = 1024
+    setting = (await rpc_result(state, "settings.get_path", path="speech.upload_max_size_bytes"))[
+        "setting"
+    ]
+    assert setting["restart_required"] is True
+    assert setting["pending_value"] == DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES
 
 
 @pytest.mark.asyncio

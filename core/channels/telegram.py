@@ -536,7 +536,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             and message_text.startswith("/")
             and self._engine.is_command(message_text)
         ):
-            await self._inbound._flush_pending_forward_comment(conversation.chat_id)
+            await self._inbound.flush_chat(conversation.chat_id)
             await self._engine.handle_inbound_text(conversation, message_text, inbox_claim=claim)
             return False
 
@@ -549,7 +549,7 @@ class TelegramChannelAdapter(ChannelAdapter):
     async def _greet(
         self, conversation: ConversationFacts, payload: str, claim: TelegramInboxClaim | None
     ) -> None:
-        await self._inbound._flush_pending_forward_comment(conversation.chat_id)
+        await self._inbound.flush_chat(conversation.chat_id)
         await self._engine.trigger_internal_reply(
             conversation, _start_greeting_prompt(payload), inbox_claim=claim
         )
@@ -562,11 +562,13 @@ class TelegramChannelAdapter(ChannelAdapter):
         if not username or not text.startswith("/"):
             return text
 
-        first_token, separator, remainder = text.partition(" ")
+        # Match Chat's command boundary, including tabs and newlines. Keep
+        # the argument exactly as written, even if it ends in the bot's name.
+        first_token = text.split(maxsplit=1)[0]
         command, at_sign, suffix = first_token.partition("@")
         if not at_sign or suffix.casefold() != username.casefold():
             return text
-        return command + separator + remainder
+        return command + text[len(first_token) :]
 
     async def _handle_inbound_media(self, update: Any, claim: TelegramInboxClaim | None) -> bool:
 
@@ -597,6 +599,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             )
             return True
 
+        await self._inbound.flush_chat(conversation.chat_id)
         await self._inbound.dispatch_media(
             conversation, (message,), comment, [claim] if claim else []
         )
@@ -624,7 +627,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             return
 
         conversation = await self._with_reply_origin(conversation, message)
-        await self._inbound._flush_pending_forward_comment(conversation.chat_id)
+        await self._inbound.flush_chat(conversation.chat_id)
         await self._engine.handle_inbound_text(conversation, rendered_text, inbox_claim=claim)
 
     async def _handle_chat_migration(self, update: Any, claim: TelegramInboxClaim | None) -> None:
@@ -772,7 +775,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         if not self._engine.should_respond(conversation):
             return
 
-        await self._inbound._flush_pending_forward_comment(conversation.chat_id)
+        await self._inbound.flush_chat(conversation.chat_id)
         # Same reply semantics as engine replies: group replies reference the message
         # they answer, and the reply follows the message into its forum topic.
         if claim and not await claim.settle():
@@ -843,6 +846,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         )
 
         if data.split(":", 1)[0] == RUN_TRIGGER_PREFIX:
+            await self._inbound.flush_chat(conversation.chat_id)
             # A reserved-prefix tap wakes the agent instead of an extension. Bound
             # buttons first claim their durable origin and repoint the conversation;
             # legacy buttons keep the current Channel route. Only accepted or terminal

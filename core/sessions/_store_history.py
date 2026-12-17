@@ -590,15 +590,15 @@ def _finished_run(
     field, value = ("r.run_id", run_id) if run_id is not None else ("r.work_id", work_id)
     own = connection.execute(
         f"SELECT {_RUN_COLUMNS} FROM runs AS r WHERE r.session_key = ? AND {field} = ? "
-        "AND r.end_entry_key IS NOT NULL ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1",
+        "AND r.inherited = 0 AND r.end_entry_key IS NOT NULL "
+        "ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1",
         (state["session_key"], value),
     ).fetchone()
     if own is not None:
         return own  # type: ignore[no-any-return]
-    session_key = int(state["session_key"])
-    for view_range in reversed(ranges):
-        if view_range.source_key == session_key:
-            continue
+    # A materialized prefix is still inherited. It follows the same visibility
+    # rules as a shared prefix, including subsequent edits in this fork.
+    for view_range in reversed(_store_lineage.clip(ranges, 0, own_floor(state))):
         row = connection.execute(
             f"SELECT {_RUN_COLUMNS} FROM runs AS r JOIN entries AS e "
             f"ON e.entry_key = r.end_entry_key WHERE {field} = ? AND "
@@ -763,7 +763,8 @@ def run_result(
     if run_id is None and work_id is None:
         run = connection.execute(
             f"SELECT {_RUN_COLUMNS} FROM runs AS r WHERE r.session_key = ? "
-            "AND r.end_entry_key IS NOT NULL ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1",
+            "AND r.inherited = 0 AND r.end_entry_key IS NOT NULL "
+            "ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1",
             (state["session_key"],),
         ).fetchone()
     else:

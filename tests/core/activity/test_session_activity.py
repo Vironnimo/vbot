@@ -142,7 +142,7 @@ class _SubAgents:
         for callback in list(self.moved_callbacks):
             callback(source, target)
 
-    def add_forwarded_callback(
+    def add_forwarding_changed_callback(
         self, callback: Callable[[SessionAddress], None]
     ) -> Callable[[], None]:
         return _subscribe(self.callbacks, callback)
@@ -170,6 +170,9 @@ class _SubAgents:
 
     def forwarded(self, address: SessionAddress) -> None:
         self.forwarding.discard(address)
+        self.forwarding_changed(address)
+
+    def forwarding_changed(self, address: SessionAddress) -> None:
         for callback in list(self.callbacks):
             callback(address)
 
@@ -433,6 +436,12 @@ async def test_a_parent_waits_for_sub_agents_answering_it_until_their_answers_ar
     assert world.activity.state(CHILD).waiting_for == WaitingFor(subagents=1)
     assert world.activity.state(PARENT).waiting_for == WaitingFor(subagents=1)
     assert await world.activity.pending_wakes(PARENT) == WaitingFor(subagents=1)
+    # Steering can change the recipient while the same child Run continues.
+    for target, expected in (("parent", 2), ("user", 1)):
+        world.subagents.link(DIRECT, PARENT, target)
+        world.subagents.forwarding_changed(DIRECT)
+        await _turns()
+        assert world.activity.state(PARENT).waiting_for == WaitingFor(subagents=expected)
     await world.finish(direct_run)
     await world.clock.settle()
     assert world.activity.state(DIRECT) == IDLE

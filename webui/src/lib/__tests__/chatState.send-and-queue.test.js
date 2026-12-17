@@ -625,6 +625,42 @@ describe('send and edit admission', () => {
     },
   );
 
+  it.each(['send', 'edit'])(
+    'keeps a Run settled when History overtakes its %s acknowledgement',
+    async (operation) => {
+      const response = deferred();
+      const { controller, chatState, runStream } = setupController({
+        isDisplayedSession: () => true,
+        operationOverrides: {
+          startChatRun: () => response.promise,
+          editChatMessage: () => response.promise,
+          loadChatHistory: async () => ({
+            runs: [{ run_id: 'one', status: 'failed', complete: true }],
+            retry_run_id: 'one',
+          }),
+        },
+      });
+      const session = ensureSessionState(chatState, 'alpha', 'session');
+      const pending =
+        operation === 'send'
+          ? controller.sendMessage(session, 'Hello')
+          : controller.editMessage(session, 'original', 'Hello');
+      startRun(session, { run_id: 'one' });
+      appendRunEvent(session, {
+        run_id: 'one',
+        sequence: 2,
+        type: 'run_failed',
+      });
+      await controller.reconcileRunSession(session, 'one');
+      response.resolve({ run_id: 'one', status: 'running', sse_url: '/one' });
+      expect(await pending).toEqual({ kind: 'started', runId: 'one' });
+      expect(session.currentRun).toBeNull();
+      expect(session.retryRunId).toBe('one');
+      expect(runStream.subscribeToRun).not.toHaveBeenCalled();
+      controller.destroy();
+    },
+  );
+
   it('keeps a successor Run when an older send response arrives', async () => {
     const response = deferred();
     const { controller, chatState, runStream } = setupController({
@@ -669,20 +705,29 @@ describe('send and edit admission', () => {
   it.each([
     ['Hello', { run_id: 'old', status: 'running', sse_url: '/old' }],
     ['/new', { command_handled: true, data: { command: 'new' } }],
+    ['edit', { run_id: 'old', status: 'running', sse_url: '/old' }],
   ])(
-    'keeps an accepted send of %s out of a later Session at the same address',
+    'keeps an accepted %s out of a later Session at the same address',
     async (content, acknowledgment) => {
       const response = deferred();
       const { controller, chatState, runStream } = setupController({
-        operationOverrides: { startChatRun: vi.fn(() => response.promise) },
+        operationOverrides: {
+          startChatRun: () => response.promise,
+          editChatMessage: () => response.promise,
+        },
       });
       const session = ensureSessionState(chatState, 'alpha', 'session');
       loadHistory(session, [], { generation: 'original' });
-      const sending = controller.sendMessage(session, content);
-      loadHistory(session, [], { generation: 'replacement' });
+      const sending =
+        content === 'edit'
+          ? controller.editMessage(session, 'target', 'Edit')
+          : controller.sendMessage(session, content);
+      const replacement = [{ id: 'target', role: 'user', content: 'New' }];
+      loadHistory(session, replacement, { generation: 'replacement' });
       response.resolve(acknowledgment);
 
       expect(await sending).toMatchObject({ kind: 'accepted' });
+      expect(session.messages).toEqual(replacement);
       expect(session.currentRun).toBeNull();
       expect(runStream.subscribeToRun).not.toHaveBeenCalled();
       controller.destroy();

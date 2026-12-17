@@ -1048,8 +1048,10 @@ async def test_stream_model_response_preserves_tool_callback_failure_after_finis
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("caller_cancelled", [False, True])
-async def test_completed_stream_cleanup_distinguishes_caller_cancellation(
+@pytest.mark.parametrize("failed", [False, True])
+async def test_stream_cleanup_distinguishes_caller_cancellation(
     caller_cancelled: bool,
+    failed: bool,
 ) -> None:
     closing = asyncio.Event()
     release = asyncio.Event()
@@ -1068,6 +1070,8 @@ async def test_completed_stream_cleanup_distinguishes_caller_cancellation(
             return self
 
         async def __anext__(self) -> JsonObject:
+            if failed:
+                raise NetworkError("connection reset")
             if (delta := next(self.deltas, None)) is None:
                 raise StopAsyncIteration
             return delta
@@ -1094,6 +1098,9 @@ async def test_completed_stream_cleanup_distinguishes_caller_cancellation(
     release.set()
     if caller_cancelled:
         with pytest.raises(asyncio.CancelledError):
+            await request
+    elif failed:
+        with pytest.raises(NetworkError):
             await request
     else:
         response = await request

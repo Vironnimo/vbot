@@ -846,12 +846,20 @@ async def test_message_parent_resumes_final_answer_delivery_in_a_user_run(tmp_pa
     coordinator = SubAgentCoordinator(runtime, service)
     register_subagent_tools(registry, coordinator)
     coordinator.install(manager)
-    runtime.subagent_reply_to_user = coordinator.subagent_reply_to_user
+    runtime.subagent_reply_target_changed = coordinator.subagent_reply_target_changed
+    recipients: list[object] = []
+
+    def observe_routing(address: SessionAddress) -> None:
+        if coordinator.forwarding_pending(address):
+            recipients.append(sessions.metadata_value(address, "subagent_reply_target"))
+
+    coordinator.add_forwarding_changed_callback(observe_routing)
     loop = build_chat_loop(runtime)
     try:
         run = await loop.start_run("coder", "Here is why that failed", session_id=child.id)
         await run.wait()
         await asyncio.wait_for(service.wait_for_notice(f"subagent:{run.id}"), 5)
+        assert recipients == ["user", "parent"]
         notices = service.to(parent.address)
         assert sum("FOUND_CAUSE" in notice.body for notice in notices) == 1
         assert sum("FIXED_REPORT" in notice.body for notice in notices) == 1

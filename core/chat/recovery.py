@@ -13,7 +13,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from core.chat.messages import InterruptionCause
-from core.providers.errors import NetworkError, ProviderError, ProviderTimeoutError
+from core.providers.errors import (
+    NetworkError,
+    ProviderError,
+    ProviderRateLimitError,
+    ProviderTimeoutError,
+)
 from core.runs import RunInterruptedError
 from core.utils.retry import RetryNotice, compute_retry_delay
 
@@ -56,7 +61,7 @@ def normalize_interruption_cause(error: BaseException | None) -> InterruptionCau
         return "timeout"
     if isinstance(error, NetworkError):
         return "network"
-    if isinstance(error, ProviderError):
+    if isinstance(error, ProviderError) or getattr(error, "failure_class", None) == "provider":
         return "provider"
     return "internal"
 
@@ -87,6 +92,7 @@ class RoutePatience:
 class _RouteRecovery:
     attempts: int = 0
     stalls: int = 0
+    rate_limited: bool = False
     deadline: float | None = None
 
 
@@ -128,6 +134,7 @@ class RecoveryBudget:
         patience = self.patience(target)
         return (
             route.attempts < patience.attempts
+            and not (patience.fallback_follows and route.rate_limited)
             and (patience.stalls is None or route.stalls < patience.stalls)
             and (route.deadline is None or self.clock() < route.deadline)
         )
@@ -138,6 +145,10 @@ class RecoveryBudget:
             route.deadline = self.clock() + RECOVERY_TIMEOUT_SECONDS
         if normalize_interruption_cause(error) == "timeout":
             route.stalls += 1
+        if isinstance(error, ProviderRateLimitError):
+            # A continuation after visible output or a started Tool Call spends
+            # this same route budget, even though it cannot replay the stream.
+            route.rate_limited = True
         self.last_error = error
         self.failed_target = target
 

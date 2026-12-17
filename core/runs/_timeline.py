@@ -395,7 +395,7 @@ class RunTimeline:
             # An abandoned attempt has no durable output. Executed Tool rows
             # survive; the next attempt gets the same vacated text slots.
             self.run["items"] = [item for item in self.run["items"] if not item.get("streaming")]
-            self._recount_text_slots()
+            self._reset_attempt_slots()
             self._streaming_text = False
         elif kind == "model_fallback_activated":
             self._fallback(event)
@@ -513,7 +513,12 @@ class RunTimeline:
         self.run["items"][position:position] = canonical
         self._streaming_text = False
         retained_ids = {item["id"] for item in canonical}
-        for child_id in phase_ids - retained_ids:
+        dropped = phase_ids - retained_ids
+        if dropped:
+            # A normalized-away draft has no History row. Its slot must be free
+            # before the next step so a live paging cursor still works after settlement.
+            self._recount_slots(_TEXT_KINDS)
+        for child_id in dropped:
             self._text_parts.pop(child_id, None)
             self._dirty_children.discard(child_id)
 
@@ -1108,10 +1113,10 @@ class RunTimeline:
             key: value for key, value in self._parent_tools.items() if value["id"] in retained
         }
 
-    def _recount_text_slots(self) -> None:
-        for kind in ("reasoning", "assistant_output", "tool_call"):
-            # Canonical text can remove an interleaved section, leaving gaps.
-            # Counted rows would reuse an id still held by a later settled step.
+    def _recount_slots(self, kinds: tuple[str, ...]) -> None:
+        for kind in kinds:
+            # A dropped interleaved draft can leave gaps. Counting rows would
+            # reuse an id still held by a later settled step.
             self._counts[kind] = 1 + max(
                 (
                     int(item["id"].rsplit("-", 1)[1])
@@ -1120,6 +1125,9 @@ class RunTimeline:
                 ),
                 default=-1,
             )
+
+    def _reset_attempt_slots(self) -> None:
+        self._recount_slots((*_TEXT_KINDS, "tool_call"))
         retained = {item["id"] for item in self.run["items"]}
         self._text_parts = {
             key: value for key, value in self._text_parts.items() if key in retained

@@ -68,6 +68,7 @@ from core.settings import (
     validate_thinking_effort,
     validate_top_p,
 )
+from core.settings.normalizers import normalize_compaction_policy
 from core.settings.validation import (
     COMPACTION_POLICY_SHAPE,
     validate_optional_compaction_policy,
@@ -884,8 +885,6 @@ def _validate_override(agent_id: str, override: Any) -> dict[str, Any]:
             agent_id, override["thinking_effort"]
         )
     if "compaction_policy" in override:
-        from core.settings.normalizers import normalize_compaction_policy
-
         try:
             validated["compaction_policy"] = normalize_compaction_policy(
                 override["compaction_policy"]
@@ -950,23 +949,28 @@ def _overrides_from_data(value: Any) -> dict[str, dict[str, Any]]:
     """Return the persisted override map from validated data, normalizing shapes.
 
     The Projects-owned schema validator runs before this, so a malformed value is
-    already rejected; this only copies each override object. A missing field defaults
-    to an empty map. An override that set only fields this vBot does not know is
+    already rejected. An override that set only fields this vBot does not know is
     empty after loading and stays in the map, so the Project writer keeps its
     fields on disk.
     """
     if not isinstance(value, dict):
         return {}
-    return {
-        agent_id: {
-            field: field_value
-            for field, field_value in cast("dict[str, Any]", override).items()
-            # ``thinking_effort: ""`` (the retired Provider default) overrides nothing.
-            if not (field == "thinking_effort" and field_value == "")
-        }
-        for agent_id, override in value.items()
-        if isinstance(override, dict)
-    }
+    overrides: dict[str, dict[str, Any]] = {}
+    for agent_id, override in value.items():
+        if not isinstance(override, dict):
+            continue
+        fields = dict(override)
+        if fields.get("thinking_effort") == "":
+            del fields["thinking_effort"]  # The retired Provider default overrides nothing.
+        # A later edit rebuilds every override under strict input rules. Carry
+        # the same complete Policy a Run uses, or no override for a stored null.
+        policy = fields.pop("compaction_policy", None)
+        if policy is not None:
+            fields["compaction_policy"] = normalize_compaction_policy(
+                policy, use_defaults=True, stored=True
+            )
+        overrides[agent_id] = fields
+    return overrides
 
 
 def _override_shape() -> JsonShape:

@@ -20,7 +20,7 @@ import {
   isRecord,
 } from './sessionState.js';
 import { truncateSessionForEdit } from './history.js';
-import { startRun } from './runEvents.js';
+import { isReleasedRun, startRun } from './runEvents.js';
 import { takeSessionInvalidations } from '../sessionInvalidation.js';
 import { resolveMoveActionFromResponse } from './addressing.js';
 import { createChatSubmissions, namesKnownCommand } from './submissions.js';
@@ -455,22 +455,37 @@ export function createChatController({
       await syncSessionQueue(sessionState);
       return { kind: 'queued' };
     }
-    // Live admission may already have moved on to a successor Run.
+    return admitRun(sessionState, run, previousRunId);
+  }
+
+  async function admitRun(sessionState, run, previousRunId, editMessageId) {
+    const outcome = { kind: 'started', runId: run.run_id ?? '' };
+    // History may already have settled this Run and dropped its live events.
+    // A delayed acknowledgement must not reopen it or trim the new History.
+    if (
+      sessionState.historyRuns[run.run_id]?.complete ||
+      isReleasedRun(sessionState, run.run_id)
+    )
+      return outcome;
     const currentRunId = sessionState.currentRun?.runId;
     if (
       currentRunId &&
       currentRunId !== run.run_id &&
       currentRunId !== previousRunId
     ) {
-      return { kind: 'started', runId: run.run_id ?? '' };
+      // Reconcile an edit's new lineage while keeping its successor's stream.
+      if (editMessageId) await reconcileRunSession(sessionState, currentRunId);
+      return outcome;
     }
+    if (editMessageId)
+      truncateSessionForEdit(sessionState, editMessageId, run.run_id);
     startRun(sessionState, run);
     if (isDisplayedSession(sessionState.agentId, sessionState.sessionId)) {
       runStream.subscribeToRun(sessionState, run.sse_url, {
         afterSequence: 0,
       });
     }
-    return { kind: 'started', runId: run.run_id ?? '' };
+    return outcome;
   }
 
   // Continue the selected Run in place. No composer input, attachment or
@@ -493,10 +508,7 @@ export function createChatController({
         run_id: runId,
         expected_generation_id: generation,
       });
-      if (
-        session.historyGeneration === generation &&
-        !session.historyRuns[run.run_id]?.complete
-      )
+      if (session.historyGeneration === generation)
         await admitSend(session, run, runId);
     } catch (error) {
       if (
@@ -519,6 +531,9 @@ export function createChatController({
     }
     sessionState.actionError = '';
     const previousRunId = sessionState.currentRun?.runId;
+    const generation = sessionState.historyGeneration;
+    const replaced = () =>
+      generation && generation !== sessionState.historyGeneration;
     try {
       const run = await operations.editChatMessage({
         agent_id: sessionState.agentId,
@@ -526,28 +541,11 @@ export function createChatController({
         message_id: messageId,
         content,
       });
-      const currentRunId = sessionState.currentRun?.runId;
-      if (
-        currentRunId &&
-        currentRunId !== run.run_id &&
-        currentRunId !== previousRunId
-      ) {
-        // The edited Run can finish and admit its successor before this RPC
-        // returns. Reconcile the new lineage without truncating that Run's
-        // live events or replacing its subscription with the predecessor.
-        await reconcileRunSession(sessionState, currentRunId);
-        return { kind: 'started', runId: run.run_id ?? '' };
-      }
-      truncateSessionForEdit(sessionState, messageId, run.run_id);
-      startRun(sessionState, run);
-      if (isDisplayedSession(sessionState.agentId, sessionState.sessionId)) {
-        runStream.subscribeToRun(sessionState, run.sse_url, {
-          afterSequence: 0,
-        });
-      }
-      return { kind: 'started', runId: run.run_id ?? '' };
+      if (replaced()) return { kind: 'accepted', runId: run.run_id ?? '' };
+      return await admitRun(sessionState, run, previousRunId, messageId);
     } catch (error) {
-      sessionState.actionError = `${t('chat.editError')} ${errorMessage(error)}`;
+      if (!replaced())
+        sessionState.actionError = `${t('chat.editError')} ${errorMessage(error)}`;
       return { kind: 'failed' };
     }
   }

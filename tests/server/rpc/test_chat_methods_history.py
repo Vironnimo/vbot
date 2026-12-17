@@ -37,6 +37,7 @@ from server.extension_services import bind_application_services
 from server.file_delivery import FileDelivery
 from server.rpc import _chat_reads as chat_reads
 from server.rpc.methods import METHODS
+from server.timeline import timeline_snapshot
 from tests.core.sessions.history_fixtures import append_tool_fixture, complete_run, seed_history
 from tests.server.rpc.chat_methods_test_support import call
 
@@ -1120,6 +1121,8 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
                 model="test/model",
                 content=f"Step {index}",
                 reasoning=f"Thinking {index}",
+                reasoning_meta={"secret": "opaque"},
+                reasoning_scope="private",
                 tool_calls=[ToolCall(id=call_id, name="read", arguments={"path": f"{index}.txt"})],
             ),
             ChatMessage.tool(
@@ -1192,9 +1195,17 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
         ]
         pages = steps_page + pages
         before = page["items"][0]["before"] if page["has_more"] else None
-    assert [(child["id"], child["position"]) for child in pages] == [
-        (child["id"], index) for index, child in enumerate(children[:8])
+    assert [(child["id"], child["position"], child.get("result")) for child in pages] == [
+        (child["id"], index, child.get("result")) for index, child in enumerate(children[:8])
     ]
+    # A fresh stream of a settled Run must retain the same Tool result data.
+    settled = Run(run_id="run-one", agent_id="coder", session_id="session-one")
+    settled.mark_completed(None)
+    snapshot = await timeline_snapshot(history.state, settled, child_limit=4)
+    reconnected = next(item for item in snapshot["items"] if item["type"] == "assistant_run")
+    assert reconnected["items"][1]["result"] == window[0]["result"]
+    for private in ("reasoning_meta", "reasoning_scope"):
+        assert private not in json.dumps([pages, reconnected])
     rejected = await call(
         history.state,
         "chat.timeline_children",

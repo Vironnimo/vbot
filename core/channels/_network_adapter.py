@@ -209,9 +209,11 @@ class NetworkChannelAdapter(ChannelAdapter):
         blocks: list[ContentBlock] = []
         if raw_message.get("text"):
             blocks.append(TextBlock(type="text", text=raw_message["text"]))
-        for file in raw_message.get("files", []):
+        for item in raw_message.get("files", []):
             if self._attachment_store is None:
                 raise ChannelError("Attachment storage is unavailable")
+            self._attachment_store.ensure_within_limit(item.get("size"))
+            file = await self._resolve_file(item)
             self._attachment_store.ensure_within_limit(file.get("size"))
             data = await self.download(file)
             record = await store_inbound_attachment(
@@ -223,6 +225,10 @@ class NetworkChannelAdapter(ChannelAdapter):
             )
             blocks.extend(content_blocks_for_attachment(record))
         return blocks
+
+    async def _resolve_file(self, file: dict[str, Any]) -> dict[str, Any]:
+        """Return the event metadata or a new record completed by the platform."""
+        return file
 
     async def download(self, file: dict[str, Any]) -> bytes:
         raise NotImplementedError

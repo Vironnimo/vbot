@@ -632,6 +632,24 @@ _ALL_NOTIFICATIONS_ON = dict.fromkeys(NOTIFICATION_DEFAULTS, True)
 
 # (stored, update, base, the paths a conflict names or None when the update applies)
 BASED_UPDATES: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any], Any]] = {
+    "first-edit-of-shipped-agent-access": (
+        {},
+        {"defaults": {"agent": {"allowed_skills": []}}},
+        {"defaults": {"agent": {"allowed_skills": ["*"]}}},
+        None,
+    ),
+    "shipped-effort-with-another-stored-default": (
+        {"defaults": {"agent": {"temperature": 0.4}}},
+        {"defaults": {"agent": {"thinking_effort": "high"}}},
+        {"defaults": {"agent": {"thinking_effort": "medium"}}},
+        None,
+    ),
+    "agent-default-reset-meanwhile": (
+        {},
+        {"defaults": {"agent": {"thinking_effort": "high"}}},
+        {"defaults": {"agent": {"thinking_effort": "low"}}},
+        ("defaults.agent.thinking_effort",),
+    ),
     "layout-different-surfaces-still-conflict-as-a-whole": (
         {"appearance": {"ui_layout": {"future.surface": {"hidden": ["newer"]}}}},
         {"appearance": {"ui_layout": {"chat.footer": {"hidden": ["mine"]}}}},

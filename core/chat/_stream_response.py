@@ -33,6 +33,7 @@ from core.chat.streaming import (
     STREAM_PROGRESS_TIMEOUT_SECONDS,
     StreamingAccumulator,
     StreamingChunkTimeoutError,
+    StreamingDeltaError,
     StreamingProgressTimeoutError,
     StreamingRepetitionError,
     StreamRecoveryAction,
@@ -303,6 +304,7 @@ async def consume_stream_response(
         ProviderError,
         NetworkError,
         StreamingChunkTimeoutError,
+        StreamingDeltaError,
         StreamingProgressTimeoutError,
     ) as exc:
         delta_emitter.flush()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -573,6 +574,8 @@ async def test_queue_drain_skips_future_cancelled_in_same_tick() -> None:
         "preparer-cancelled",
         "withdrawal-cancelled",
         "withdrawal-shutdown",
+        "release-cancelled",
+        "release-failed",
     ],
 )
 async def test_drain_failure_resolves_item_and_keeps_draining_unless_closed(
@@ -581,21 +584,38 @@ async def test_drain_failure_resolves_item_and_keeps_draining_unless_closed(
 ) -> None:
     broken_work_id = "broken"
     closing: asyncio.Task[None] | None = None
+    owner = RunExecutionOwner("fixture", "group", "member", "gen", "epoch")
+    release_fault = fault.startswith("release")
+    withdrawn: list[str] = []
 
     def admission_validator(_address: SessionAddress, admission: RunAdmission) -> None:
         if admission.work_id == broken_work_id and active_release.is_set():
             if fault == "validator":
                 raise RuntimeError("admission failed")
-            if fault.startswith("withdrawal"):
+            if fault.startswith("withdrawal") or release_fault:
                 raise RunAdmissionBlockedError("admission failed")
+
+    async def reserve(
+        _owner: RunExecutionOwner,
+    ) -> Callable[[Run | None], Awaitable[None]]:
+        async def release(run: Run | None) -> None:
+            assert run is None
+            if fault == "release-cancelled":
+                raise asyncio.CancelledError
+            raise RuntimeError("owner failed to release reservation")
+
+        return release
 
     def prepare(_executor: RunExecutor) -> RunExecutor:
         if fault == "preparer-cancelled":
             raise asyncio.CancelledError("admission failed")
         raise RuntimeError("admission failed")
 
-    async def withdraw(_address: SessionAddress, _input_id: str) -> bool:
+    async def withdraw(_address: SessionAddress, input_id: str) -> bool:
         nonlocal closing
+        if release_fault:
+            withdrawn.append(input_id)
+            return True
         if fault == "withdrawal-shutdown":
             closing = asyncio.create_task(manager.aclose())
             while not manager._closed:
@@ -623,7 +643,9 @@ async def test_drain_failure_resolves_item_and_keeps_draining_unless_closed(
         admission=RunAdmission(
             work_id=broken_work_id,
             prepare_executor=prepare if fault.startswith("preparer") else None,
-            accessor_input_id="input" if fault.startswith("withdrawal") else None,
+            accessor_input_id="input" if fault.startswith("withdrawal") or release_fault else None,
+            owner=owner if release_fault else None,
+            reserve_start=reserve if release_fault else None,
         ),
     )
     healthy_item = await manager.enqueue(
@@ -639,9 +661,13 @@ async def test_drain_failure_resolves_item_and_keeps_draining_unless_closed(
         "withdrawal-cancelled": RunAdmissionBlockedError,
         "withdrawal-shutdown": RunAdmissionBlockedError,
         "preparer-cancelled": asyncio.CancelledError,
+        "release-cancelled": RunAdmissionBlockedError,
+        "release-failed": RunAdmissionBlockedError,
     }.get(fault, RuntimeError)
     with pytest.raises(expected, match="admission failed"):
-        await broken_item.future
+        await asyncio.wait_for(broken_item.future, 1)
+    if release_fault:
+        assert withdrawn == ["input"]
     if fault == "withdrawal-shutdown":
         assert closing is not None
         await closing

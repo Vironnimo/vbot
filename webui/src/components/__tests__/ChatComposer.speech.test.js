@@ -12,6 +12,7 @@ import {
   modelCatalogFixture,
   prepareSpeechTranscription,
   pressKey,
+  pushHistory,
   settle,
   setupChatComposerSuite,
   submitComposer,
@@ -69,7 +70,12 @@ describe('ChatComposer speech input', () => {
     const recorder = recorderFixture();
     createAudioRecorder.mockReturnValue(permission.promise);
     const transcription = holdTranscription();
-    composer.mount({ onSendMessage });
+    pushHistory('agent', 'typed earlier');
+    composer.mount({
+      onSendMessage,
+      historyKey: 'agent',
+      draftKey: 'agent::one',
+    });
     typeInComposer('Typed introduction');
 
     const expectSubmissionBlocked = async () => {
@@ -110,6 +116,12 @@ describe('ChatComposer speech input', () => {
       expect(composerInput().placeholder).toBe(t('chat.composerPlaceholder')),
     );
     expect(buttonLabelled('chat.sendMessage').disabled).toBe(false);
+    composerInput().setSelectionRange(0, 0);
+    pressKey('ArrowUp');
+    submitComposer();
+    expect(onSendMessage).toHaveBeenCalledWith('typed earlier');
+    await settle(2);
+    expect(composerInput().value).toBe('Typed introduction\nhello world');
     submitComposer();
     expect(onSendMessage).toHaveBeenCalledWith(
       'Typed introduction\nhello world',

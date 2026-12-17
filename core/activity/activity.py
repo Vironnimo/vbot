@@ -165,7 +165,7 @@ class SessionSource(Protocol):
 class SubAgentSource(Protocol):
     """``SubAgentCoordinator``: Parent links and answer forwarding."""
 
-    def add_forwarded_callback(
+    def add_forwarding_changed_callback(
         self, callback: Callable[[SessionAddress], None]
     ) -> Callable[[], None]: ...
 
@@ -262,7 +262,7 @@ class SessionActivity:
             runs.add_queue_changed_callback(self._mark),
             commands.add_changed_callback(self._on_command),
             completions.add_completion_changed_callback(self._mark),
-            subagents.add_forwarded_callback(self._on_forwarded),
+            subagents.add_forwarding_changed_callback(self._on_forwarding_changed),
             sessions.add_moved_callback(self._on_moved),
         ]
         # Each finishing Run records the span it belongs to, so Accessors can
@@ -398,8 +398,8 @@ class SessionActivity:
         if previous is not None and previous != owner:
             self._mark(previous)
 
-    def _on_forwarded(self, address: SessionAddress) -> None:
-        # The Sub-Agent's own state is unchanged; its Parent counts the forwarding.
+    def _on_forwarding_changed(self, address: SessionAddress) -> None:
+        # A reply-target change can leave the child's own state unchanged.
         self._mark(address, tell_parent=True)
 
     def _on_moved(self, source: SessionAddress, target: SessionAddress) -> None:

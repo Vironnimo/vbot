@@ -495,6 +495,7 @@ class Run:
             CancelCallback | _ActiveToolCallSentinel | _CancelledToolCallSentinel,
         ] = {}
         self._cancel_cleanup_futures: set[asyncio.Future[Any]] = set()
+        self._cancel_cleanup_deadline: float | None = None
         self._cancel_cleanup_expired = False
         self._started_from_queue_item_id: str | None = None
         # Executor-supplied extras merged into every terminal event payload
@@ -780,7 +781,9 @@ class Run:
         callbacks; cleanup remains best effort and the Session can advance.
         """
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + _CANCEL_CLEANUP_TIMEOUT_SECONDS
+        if self._cancel_cleanup_deadline is None:
+            self._cancel_cleanup_deadline = loop.time() + _CANCEL_CLEANUP_TIMEOUT_SECONDS
+        deadline = self._cancel_cleanup_deadline
         while self._cancel_cleanup_futures:
             cleanup_futures = tuple(self._cancel_cleanup_futures)
             done, pending = await asyncio.wait(

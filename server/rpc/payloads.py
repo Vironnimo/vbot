@@ -21,6 +21,7 @@ from core.providers.providers import (
 from core.providers.wire_observations import EXCLUSIVE_GROUP_SEPARATOR
 from core.runs import QueuedRunItem, Run
 from core.settings import AgentDefaults
+from core.tools import is_tool_result_envelope
 from core.utils.workers import OwnerWorkerPools
 
 JsonObject = dict[str, Any]
@@ -696,8 +697,7 @@ def _public_fields(record: JsonObject, file_delivery: Any | None) -> JsonObject:
 
 
 # Only server-owned envelopes can carry Messages and Tool displays. Arbitrary
-# JSON (in particular Tool arguments, results and usage) still needs recursive
-# redaction, but must never grant file access, even if it imitates a Message.
+# JSON must never grant file access, even if it imitates a Message.
 _PROJECTION_CONTAINERS = frozenset(
     {
         "events",
@@ -718,8 +718,23 @@ def _redact(record: JsonObject) -> JsonObject:
     return _public_fields(record, None)
 
 
+def _tool_result_position(path: tuple[str, ...], record: JsonObject) -> bool:
+    """Only Run events, timeline rows/patches and a Tool detail own Tool results."""
+    if path in {("payload",), ("events", "payload")}:
+        return isinstance(record.get("tool_call"), dict)
+    if path in {("items",), ("items", "items"), ("children",)}:
+        return record.get("type") == "tool_call"
+    if path == ("child_updates", "set"):
+        return True
+    return not path and {"run_id", "tool_id", "history_generation"} <= record.keys()
+
+
 def _project_tree(
-    value: Any, project: Callable[[JsonObject], JsonObject], *, redact_data: bool = True
+    value: Any,
+    project: Callable[[JsonObject], JsonObject],
+    *,
+    redact_data: bool = True,
+    path: tuple[str, ...] = (),
 ) -> Any:
     """Share unmodified containers with the source. Treat projections as read-only."""
     if isinstance(value, dict):
@@ -728,8 +743,19 @@ def _project_tree(
         for key, item in source.items():
             if isinstance(item, (list, dict)):
                 if key in _PROJECTION_CONTAINERS:
-                    child = _project_tree(item, project, redact_data=redact_data)
+                    child = _project_tree(item, project, redact_data=redact_data, path=(*path, key))
                 elif redact_data:
+                    # A Tool Result carries application data, never display metadata.
+                    # History decodes the same JSON after filtering its Message.
+                    # Keep its keys without granting any links, including on live patches.
+                    if (
+                        key == "result"
+                        and project is not _redact
+                        and _tool_result_position(path, source)
+                        and isinstance(item, dict)
+                        and is_tool_result_envelope(item)
+                    ):
+                        continue
                     child = _project_tree(item, _redact)
                 else:
                     continue
@@ -742,7 +768,7 @@ def _project_tree(
         sequence = value
         for index, item in enumerate(value):
             if isinstance(item, (list, dict)):
-                child = _project_tree(item, project, redact_data=redact_data)
+                child = _project_tree(item, project, redact_data=redact_data, path=path)
                 if child is not item:
                     if sequence is value:
                         sequence = value.copy()

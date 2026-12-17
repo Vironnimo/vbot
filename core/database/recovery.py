@@ -354,10 +354,10 @@ def _probe(spec: DatabaseSpec, expected_database_id: str) -> _Probe:
             generation = int(connection.execute("PRAGMA user_version").fetchone()[0])
             if application_id != spec.application_id:
                 return damaged(f"{name} database identity is invalid")
-            if generation > spec.format_generation:
-                return untouchable(f"{name} database is from a newer vBot")
             if generation != spec.format_generation:
-                return damaged(f"{name} database format generation is invalid")
+                # The ordinary open requires conversion for an older generation.
+                # A pending incident must not turn it into a corruption restore.
+                return untouchable(f"{name} database format generation differs")
             identity = dict(connection.execute("SELECT key, value FROM kernel_meta").fetchall())
             database_id = identity.get("database_id")
             if (
@@ -590,9 +590,14 @@ def auto_restore_if_needed(data_dir: Path, spec: DatabaseSpec, expected_database
     if lock is None:
         return False
     try:
+        require_no_maintenance(data_dir)
         marker = read_marker(data_dir)
         entry = None if marker is None else marker.databases.get(spec.name)
-        if entry is None or entry.database_id != expected_database_id:
+        if (
+            entry is None
+            or entry.database_id != expected_database_id
+            or entry.format_generation != spec.format_generation
+        ):
             # Unregistered or replaced meanwhile: nothing here may be restored.
             return False
         probe = _probe(spec, expected_database_id)

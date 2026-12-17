@@ -290,6 +290,8 @@ class AgentMutations:
 
             allowed_fields = set(Agent.__dataclass_fields__) - {
                 "id",
+                "builtin",
+                "skill_agent_id",
                 "created_at",
                 "creation_time_persisted",
                 "extension_owner",

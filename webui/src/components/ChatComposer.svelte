@@ -186,10 +186,15 @@
     get onOpenSecretForm() {
       return onOpenSecretForm;
     },
+    get recalled() {
+      return historyCursor !== -1;
+    },
     resetInputHistory() {
+      const recalled = historyCursor !== -1;
       historyCursor = -1;
+      if (recalled) applyNavSlot();
+      else resetInputHeight();
       navWorkingCopies = {};
-      resetInputHeight();
     },
     refreshMovedDraft(toKey) {
       if (
@@ -294,7 +299,8 @@
     subscribeDraft(draftKey, (value, previous) => {
       // A recalled entry (or an unpersisted Secret) belongs to the input
       // editing it. Its live-draft slot still follows the shared draft.
-      if (navWorkingCopies[-1] === previous) navWorkingCopies[-1] = value;
+      if (navWorkingCopies[-1]?.content === previous)
+        navWorkingCopies[-1] = { content: value, inputOrigin: '' };
       if (historyCursor !== -1 || content !== previous) return;
       content = value;
       inputOrigin = '';
@@ -407,7 +413,7 @@
   // live draft (cursor -1) that also persists it; edits to a recalled history
   // entry stay a transient working copy that never overwrites the draft.
   const noteContentEdited = () => {
-    navWorkingCopies[historyCursor] = content;
+    navWorkingCopies[historyCursor] = { content, inputOrigin };
     if (historyCursor === -1) {
       setDraft(draftKey, content);
     }
@@ -468,13 +474,13 @@
     inputElement?.selectionEnd === position;
 
   const applyNavSlot = (history) => {
-    const slotText =
-      historyCursor in navWorkingCopies
-        ? navWorkingCopies[historyCursor]
-        : historyCursor === -1
-          ? getDraft(draftKey)
-          : (history[historyCursor] ?? '');
-    content = slotText;
+    const slot = navWorkingCopies[historyCursor];
+    content =
+      slot?.content ??
+      (historyCursor === -1
+        ? getDraft(draftKey)
+        : (history[historyCursor] ?? ''));
+    inputOrigin = slot?.inputOrigin ?? '';
     picker.triggerContext = null;
     picker.activeSkillIndex = 0;
     // Don't auto-open the skill popup from recalled text that begins with `/`.
@@ -503,7 +509,7 @@
     if (history.length === 0) {
       return false;
     }
-    navWorkingCopies[historyCursor] = content;
+    navWorkingCopies[historyCursor] = { content, inputOrigin };
     if (historyCursor >= history.length - 1) {
       // Already at the oldest entry: hold position, but still swallow the key.
       return true;
@@ -515,7 +521,7 @@
 
   const recallNewerMessage = () => {
     const history = getHistory(historyKey);
-    navWorkingCopies[historyCursor] = content;
+    navWorkingCopies[historyCursor] = { content, inputOrigin };
     historyCursor -= 1;
     applyNavSlot(history);
     return true;

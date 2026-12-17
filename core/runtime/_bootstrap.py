@@ -878,9 +878,9 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
                 if runtime._peer_replies is not None
                 else None
             ),
-            subagent_reply_to_user=lambda address, message_id, generation_id: (
-                runtime._subagent_coordinator.subagent_reply_to_user(
-                    address, message_id, generation_id
+            subagent_reply_target_changed=lambda address, target, message_id, generation_id: (
+                runtime._subagent_coordinator.subagent_reply_target_changed(
+                    address, target, message_id, generation_id
                 )
                 if runtime._subagent_coordinator is not None
                 else None

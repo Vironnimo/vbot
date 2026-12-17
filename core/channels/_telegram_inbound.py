@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
+from weakref import WeakValueDictionary
 
 from core.channels.adapter import (
     ConversationFacts,
@@ -54,6 +55,7 @@ class TelegramInboundBuffer:
         self._album_tasks: dict[_AlbumKey, asyncio.Task[None]] = {}
         self._pending_forward_comments: dict[str, _PendingForwardComment] = {}
         self._forward_comment_tasks: dict[str, asyncio.Task[None]] = {}
+        self._dispatch_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         # Timer slots may be reused once dispatch begins; retain ownership until
         # dispatch completes so shutdown also drains work beyond the settle window.
         self._tasks: set[asyncio.Task[None]] = set()
@@ -109,16 +111,35 @@ class TelegramInboundBuffer:
         await asyncio.sleep(_ALBUM_FLUSH_SECONDS)
         if self._album_tasks.get(album_key) is asyncio.current_task():
             self._album_tasks.pop(album_key, None)
+            await self.flush_chat(album_key[0], ready_only=True)
 
-        messages = self._album_buffers.pop(album_key, [])
-        conversation = self._album_conversations.pop(album_key, None)
-        comment = self._album_comments.pop(album_key, None)
-        if not messages or conversation is None:
-            return
+    async def flush_chat(self, chat_id: str, *, ready_only: bool = False) -> None:
+        """Admit older turns before another message can change the chat's Session.
 
-        await self.dispatch_media(
-            conversation, tuple(messages), comment, self._album_claims.pop(album_key, [])
-        )
+        Albums keep first-arrival order, even when a later item restarts an
+        earlier album's timer. A still separate comment follows the albums.
+        Timers stop at a pending window. Direct dispatch ends those windows.
+        """
+        async with self._dispatch_locks.setdefault(chat_id, asyncio.Lock()):
+            # New album items can arrive while a timer awaits admission.
+            while key := next((k for k in self._album_buffers if k[0] == chat_id), None):
+                if ready_only and key in self._album_tasks:
+                    return
+                timer = self._album_tasks.pop(key, None)
+                if timer is not None:
+                    timer.cancel()
+                await self.dispatch_media(
+                    self._album_conversations.pop(key),
+                    tuple(self._album_buffers.pop(key)),
+                    self._album_comments.pop(key, None),
+                    self._album_claims.pop(key, []),
+                )
+            if ready_only and chat_id in self._forward_comment_tasks:
+                return
+            pending = self._pending_forward_comments.pop(chat_id, None)
+            self._cancel_forward_comment_task(chat_id)
+            if pending is not None:
+                await self._dispatch_text(pending)
 
     async def dispatch_media(
         self,
@@ -176,6 +197,7 @@ class TelegramInboundBuffer:
     ) -> None:
         message_id = _parse_message_id(conversation.message_id)
         if message_id is None:
+            await self.flush_chat(conversation.chat_id)
             await self._text_handler(
                 conversation,
                 message_text,
@@ -186,7 +208,8 @@ class TelegramInboundBuffer:
                 await claim.settle()
             return
 
-        await self._flush_pending_forward_comment(conversation.chat_id)
+        if conversation.chat_id in self._pending_forward_comments:
+            await self.flush_chat(conversation.chat_id)
         self._pending_forward_comments[conversation.chat_id] = _PendingForwardComment(
             conversation=conversation,
             text=message_text,
@@ -211,15 +234,21 @@ class TelegramInboundBuffer:
         if pending is None:
             return None, conversation
 
+        album_id = getattr(message, "media_group_id", None)
+        if album_id is not None and (conversation.chat_id, str(album_id)) in self._album_buffers:
+            # The text came after this album began. It cannot introduce it.
+            return None, conversation
+
         message_id = _parse_message_id(conversation.message_id)
         is_matching_forward = (
-            getattr(message, "forward_origin", None) is not None
+            conversation.chat_id in self._forward_comment_tasks
+            and getattr(message, "forward_origin", None) is not None
             and message_id == pending.message_id + 1
             and conversation.user_id == pending.conversation.user_id
             and conversation.thread_id == pending.conversation.thread_id
         )
         if not is_matching_forward:
-            await self._flush_pending_forward_comment(conversation.chat_id)
+            await self.flush_chat(conversation.chat_id)
             return None, conversation
 
         self._pending_forward_comments.pop(conversation.chat_id, None)
@@ -234,13 +263,9 @@ class TelegramInboundBuffer:
 
     async def _flush_forward_comment_after_delay(self, chat_id: str) -> None:
         await asyncio.sleep(_FORWARD_COMMENT_SETTLE_SECONDS)
-        await self._flush_pending_forward_comment(chat_id)
-
-    async def _flush_pending_forward_comment(self, chat_id: str) -> None:
-        pending = self._pending_forward_comments.pop(chat_id, None)
-        self._cancel_forward_comment_task(chat_id)
-        if pending is not None:
-            await self._dispatch_text(pending)
+        if self._forward_comment_tasks.get(chat_id) is asyncio.current_task():
+            self._forward_comment_tasks.pop(chat_id, None)
+            await self.flush_chat(chat_id, ready_only=True)
 
     async def _dispatch_text(self, pending: _PendingForwardComment) -> None:
         await self._text_handler(
@@ -315,13 +340,13 @@ class TelegramInboundBuffer:
         self._album_buffers.clear()
         self._album_conversations.clear()
         self._album_comments.clear()
-        for pending in comments:
-            await self._dispatch(self._dispatch_text(pending))
         for conversation, messages, comment, claims in albums:
             if conversation is not None and messages:
                 await self._dispatch(
                     self.dispatch_media(conversation, tuple(messages), comment, claims)
                 )
+        for pending in comments:
+            await self._dispatch(self._dispatch_text(pending))
 
     async def _dispatch(self, handling: Awaitable[object]) -> None:
         try:

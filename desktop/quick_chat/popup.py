@@ -128,6 +128,11 @@ class QuickChat:
             )
             popup._create(self._webview, hwnd)
             self._popup = popup
+            # A server switch during creation could not schedule retirement:
+            # the new popup was not visible to _changed yet.
+            if self._closing or target is not self.settings.target():
+                popup._close()
+                return
         self._popup._show(image)
 
     def _closed(self) -> None:

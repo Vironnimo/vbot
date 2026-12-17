@@ -438,6 +438,26 @@ describe('composerMemory across browser tabs', () => {
     expect(storedDrafts()).toEqual({});
   });
 
+  it.each(['before', 'after'])(
+    "keeps another tab's next draft saved %s local send confirmation",
+    async (when) => {
+      const key = 'alpha::s1';
+      localStorage.setItem(DRAFTS, JSON.stringify({ [key]: 'sent text' }));
+      const tabA = await openTab();
+      const tabB = await openTab();
+
+      // The storage event has not yet reached the tab confirming the send.
+      if (when === 'after') tabA.clearDraft(key);
+      tabB.setDraft(key, 'next draft');
+      tabB.flushComposerMemory();
+      if (when === 'before') tabA.clearDraft(key);
+      tabA.flushComposerMemory();
+
+      expect(storedDrafts()).toEqual({ [key]: 'next draft' });
+      expect(tabA.getDraft(key)).toBe('next draft');
+    },
+  );
+
   it.each(['unsaved', 'saved before the event'])(
     "adopts another tab's writes while keeping %s local edits",
     async (localState) => {

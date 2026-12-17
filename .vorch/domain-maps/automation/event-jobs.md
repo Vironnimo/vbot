@@ -12,11 +12,15 @@ User decision 2026-10-08, replacing the Calendar actions: a Cron job of schedule
 
 ## Personal reminders
 
+Admission and previews use the committed event throughout a joint edit. Only binding validation and capacity accounting consult the staged event. In particular, a due occurrence and its admission recheck must see the same version while the edit waits for storage.
+
 User decision 2026-12-01: Calendar owns the visible entry, event jobs deliver its notifications. The operator can convert an existing time-based Automation into a reminder in one action when the trigger can be represented exactly.
 
 `core/automation/reminders.py` coordinates Calendar and Cron under the existing Agent reference lock. Appointment offsets are unique whole minutes before the start, up to the event-job limit. Cron saves all requested jobs together and starts them only after the save. `calendar` uses the same delivery resolution and permission ceiling as a job the Agent creates in the current conversation. The WebUI chooses an Agent and delivers to the app.
 
 Calendar-created notification jobs carry an optional `calendar_reminder` digest of the job identity and execution configuration. Unmarked jobs, including historical notifications, manually created jobs and conversions, are never adopted or removed. Editing a notification through Cron releases Calendar management. An offset present in both old and new sets retains its id, Run history, target, delivery and access boundary. New offsets use the updating caller's usual Cron destination and execution boundary. One Cron edit replaces the whole set, accounting for removed and revived jobs in capacity and target checks. A point's on-time binding is preserved, including an unmarked job; a missing one is recreated on the next notification edit.
+
+An Identity Agent rename rebinds a verified Calendar reminder digest to the new Agent id. It preserves Calendar management on live rename and startup recovery.
 
 The single action `automation.convert_to_reminder` (user decision 2026-12-01) retains the job id, prompt, target, Session rule, delivery and history. It binds the existing job at the start of a new point event. A repeated call on the same binding returns the existing reminder. Eligible triggers have future whole-second times: one-offs, whole-day UTC intervals and fixed local daily, weekday or monthly schedules. Conversion pins the application zone for a wall-clock series; the event can subsequently be edited like any other. A watch, a finite recurring Run budget, an executing or owed fire, terminal history or an unrepresentable expression/precision excludes conversion. The eligibility check is repeated before changing the trigger.
 

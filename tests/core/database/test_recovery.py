@@ -255,8 +255,8 @@ def test_restore_rejects_an_incompatible_member_before_touching_data(
     assert read_incident(data_dir, "notes") is None
 
 
-@pytest.mark.parametrize("condition", ["newer-vbot", "unreadable"])
-def test_a_newer_or_unreadable_database_is_never_replaced(
+@pytest.mark.parametrize("condition", ["newer-vbot", "older-generation", "unreadable"])
+def test_an_incompatible_or_unreadable_database_is_never_replaced(
     data_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
     deny_access: Callable[[Path], None],
@@ -270,6 +270,10 @@ def test_a_newer_or_unreadable_database_is_never_replaced(
             "INSERT INTO kernel_migrations (name, applied_at, applied_by_version, breaks_older) "
             "VALUES ('notes.future', '2027-01-01T00:00:00Z', '9.0.0', 1)",
         )
+    elif condition == "older-generation":
+        raw_execute(path, "PRAGMA user_version=0")
+        with pytest.raises(DatabaseFormatError):
+            open_database(notes_spec(data_dir))
     original = path.read_bytes()
     if condition == "unreadable":
         # A file that cannot even be checked may hold data newer than any snapshot.
@@ -334,8 +338,9 @@ def test_a_failed_restore_keeps_the_original_the_guard_and_its_pending_evidence(
             assert path.read_bytes() == original
     with pytest.raises(DatabaseFormatError, match="maintenance is incomplete"):
         open_database(notes_spec(data_dir))
-    # The re-probe never mistakes the untouched original for the restored copy.
-    assert _restore(data_dir) is False
+    # An opener already waiting for the lock cannot complete the pending incident.
+    with pytest.raises(DatabaseFormatError):
+        _restore(data_dir)
     assert path.read_bytes() == original
     assert read_incident(data_dir, "notes") == pending
 
@@ -415,8 +420,9 @@ def test_incident_publication_failure_does_not_report_recovery(
     assert _quarantine_batches(data_dir) == []
 
 
-def test_a_final_incident_failure_stops_at_pending_evidence_that_the_next_open_completes(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("changed", [False, True])
+def test_the_next_open_completes_only_pending_evidence_matching_the_installed_file(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, changed: bool
 ) -> None:
     snapshot_with_notes(data_dir, "one")
     snapshot_with_notes(data_dir, "two")
@@ -445,6 +451,13 @@ def test_a_final_incident_failure_stops_at_pending_evidence_that_the_next_open_c
     pending["operator_note"] = {"source": "newer vBot"}
     pending["possible_loss_interval"]["confidence"] = "exact"
     evidence.write_text(json.dumps(pending), encoding="utf-8")
+
+    if changed:
+        # A usable file with later changes is not proof of the restored snapshot.
+        raw_execute(notes_spec(data_dir).path, "INSERT INTO notes (body) VALUES ('later')")
+        assert stored_bodies(notes_spec(data_dir)) == ["one", "two", "later"]
+        assert read_incident(data_dir, "notes") == pending
+        return
 
     # The installed newest copy is confirmed; an older snapshot is never tried.
     with caplog.at_level(logging.ERROR, logger="vbot.database"):

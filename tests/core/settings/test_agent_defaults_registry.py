@@ -37,7 +37,7 @@ from core.settings.agent_defaults import (
     InvalidPermissionRulesDefaultError,
     agent_default_specs,
 )
-from core.settings.paths import setting_definitions
+from core.settings.paths import build_effective_settings, setting_definitions
 from core.settings.settings import (
     ALLOWED_THINKING_EFFORTS,
     MAX_TEMPERATURE,
@@ -134,6 +134,10 @@ def test_agent_defaults_absent_fields_take_vbots_own_values() -> None:
     assert defaults.to_dict() == shipped
     # The retired Provider default of older settings files reads as unset.
     assert AgentDefaults.from_dict({"thinking_effort": ""}).thinking_effort == "medium"
+    stored = {"defaults": {"agent": {"thinking_effort": "", "temperature": 0.4}}}
+    assert build_effective_settings(stored)["defaults"]["agent"] == {**shipped, "temperature": 0.4}
+    with pytest.raises(SettingsValidationError):
+        parse_agent_default_value("thinking_effort", "", label="thinking_effort")
 
 
 # --- fallback chain rules -----------------------------------------------------

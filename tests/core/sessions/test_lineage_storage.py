@@ -294,10 +294,15 @@ async def test_a_fork_shares_history_until_its_ancestor_is_deleted(
     before_materialization = child.load_since()
     assert before_materialization is not None
     assert before_materialization.active_owned == (False,) * len(inherited)
+    inherited_result = child.load_run_result(run_id="run-one")
+    assert inherited_result is not None
+    assert child.load_run_result() is None
 
     manager.delete(source.address)
 
     assert not manager.exists(review.address)
+    assert child.load_run_result() is None
+    assert child.load_run_result(run_id="run-one") == inherited_result
     assert child.load_active() == grandchild.load_active() == inherited
     assert await child.load_run_tool_call_async("run-one", tool_id) == raw_call
     assert child.load() == grandchild.load() == []
@@ -367,6 +372,10 @@ async def test_a_fork_shares_history_until_its_ancestor_is_deleted(
     assert sorted((hit.address.session_id, hit.role) for hit in hits) == sorted(
         (fork.id, role) for fork in (child, grandchild) for role in ("user", "tool", "assistant")
     )
+    child.apply_edit(question.id, [ChatMessage.user("new question")])
+    assert child.load_run_result(run_id="run-one") is None
+    assert child.find_run_summary(run_id="run-one") is None
+    assert grandchild.load_run_result(run_id="run-one") == inherited_result
 
 
 @pytest.mark.asyncio

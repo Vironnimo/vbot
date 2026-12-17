@@ -794,6 +794,18 @@ class StreamingAccumulator:
         text = _optional_delta_string(delta, "text")
         if not text:
             return None
+        # A rejected delta must not enter the partial response kept on failure.
+        raw_index = delta.get("summary_index")
+        raw_text = delta.get("summary_text")
+        summary: tuple[int, str] | None = None
+        if (
+            isinstance(raw_index, int)
+            and not isinstance(raw_index, bool)
+            and isinstance(raw_text, str)
+        ):
+            if raw_index < 0 or raw_index > len(self._reasoning_summary):
+                raise StreamingDeltaError("reasoning summary sections must arrive in order")
+            summary = (raw_index, raw_text)
         self._open_tool_slot = None
         self._last_text_delta_type = "reasoning_delta"
         self._record_reasoning_activity()
@@ -803,11 +815,8 @@ class StreamingAccumulator:
         # Measure before batching. The final visible delta and the saved
         # Thinking row then agree even at a rounding boundary.
         payload: JsonObject = {"reasoning_delta": text, "duration_ms": self._reasoning_duration_ms}
-        index = delta.get("summary_index")
-        summary_text = delta.get("summary_text")
-        if isinstance(index, int) and not isinstance(index, bool) and isinstance(summary_text, str):
-            if index < 0 or index > len(self._reasoning_summary):
-                raise StreamingDeltaError("reasoning summary sections must arrive in order")
+        if summary is not None:
+            index, summary_text = summary
             if index == len(self._reasoning_summary):
                 self._reasoning_summary.append([])
             self._reasoning_summary[index].append(summary_text)
@@ -1245,7 +1254,13 @@ async def stream_model_response(
             await _close_model_stream(source)
         except asyncio.CancelledError:
             task = asyncio.current_task()
-            if completed_response and task is not None and task.cancelling():
+            # A caller aborting cleanup must not receive a retryable failure.
+            # Preserve a broken stream's already handed-out Tool Calls, though.
+            if (
+                task is not None
+                and task.cancelling()
+                and (completed_response or not accumulator.has_taken_tool_calls)
+            ):
                 raise
     return accumulator.finalize_assistant_fields().to_response_dict()
 

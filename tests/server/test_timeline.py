@@ -26,6 +26,7 @@ from core.compaction.compaction import (
 )
 from core.runs import Run, RunTimeline
 from core.sessions import SessionAddress
+from core.tools import tool_success
 from server import timeline
 from server.file_delivery import FileDelivery
 from server.timeline import (
@@ -380,10 +381,13 @@ async def test_timeline_reports_settled_run_after_terminal_projection_failure(
 
 
 @pytest.mark.asyncio
-async def test_timeline_preserves_tool_data_resembling_an_assistant_node() -> None:
+async def test_timeline_preserves_tool_data_resembling_an_assistant_node(tmp_path: Path) -> None:
     active = run()
-    state = SimpleNamespace(file_delivery=None)
+    state = SimpleNamespace(file_delivery=FileDelivery())
     arguments = {"type": "assistant_output", "messages": ["from a document"]}
+    result = tool_success({"widget_reference": {"id": "data", "title": "Result JSON"}})
+    image = tmp_path / "private" / "report.png"
+    display = {"media_files": [{"kind": "image", "path": str(image)}]}
     async with aclosing(sse_timeline(state, active, batch_interval_seconds=0)) as stream:
         await anext(stream)
         active.emit(
@@ -398,9 +402,25 @@ async def test_timeline_preserves_tool_data_resembling_an_assistant_node() -> No
         )
         patch = data(await anext(stream))
         assert patch["children"][0]["arguments"] == arguments
+        active.emit(
+            "tool_call_result",
+            {
+                "tool_call": {"id": "call", "name": "inspect"},
+                "result": result,
+                "display": display,
+            },
+        )
+        update = data(await anext(stream))["child_updates"][0]["set"]
+        assert update["result"] == result
+        assert update["display"]["media"][0]["url"].startswith("/api/files/")
+        assert "media_files" not in update["display"]
+        assert json.dumps(str(image)) not in json.dumps(update)
     async with aclosing(sse_timeline(state, active)) as reconnected:
         snapshot = data(await anext(reconnected))
-        assert snapshot["items"][0]["items"][0]["arguments"] == arguments
+        child = snapshot["items"][0]["items"][0]
+        assert child["arguments"] == arguments
+        assert child["result"] == result
+        assert child["display"] == update["display"]
 
 
 @pytest.mark.asyncio

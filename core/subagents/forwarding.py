@@ -234,7 +234,7 @@ class SubAgentForwarding:
         self._scanning_live: set[str] | None = None
         self._awaiting_receipt: set[str] = set()
         self._notifications: set[asyncio.Task[None]] = set()
-        self._forwarded_callbacks: list[Callable[[SessionAddress], None]] = []
+        self._forwarding_callbacks: list[Callable[[SessionAddress], None]] = []
         self._fact_errors = LoggedConditions()
         self._closed = False
 
@@ -248,7 +248,7 @@ class SubAgentForwarding:
         if followed is None or followed[1].done() or run_id in self._silenced:
             return False
         self._silenced.add(run_id)
-        self._notify_forwarded(_run_address(followed[0]))
+        self.notify_changed(_run_address(followed[0]))
         return True
 
     def followed_runs(self) -> list[Run]:
@@ -289,16 +289,15 @@ class SubAgentForwarding:
                 return True
         return False
 
-    def add_forwarded_callback(
+    def add_forwarding_changed_callback(
         self, callback: Callable[[SessionAddress], None]
     ) -> Callable[[], None]:
-        """Call *callback* with a Session's address once a followed Run of it is
-        done forwarding, delivered or not. Returns the unsubscribe function."""
-        self._forwarded_callbacks.append(callback)
+        """Observe changes to which Parent answers remain pending for a Session."""
+        self._forwarding_callbacks.append(callback)
 
         def remove() -> None:
-            if callback in self._forwarded_callbacks:
-                self._forwarded_callbacks.remove(callback)
+            if callback in self._forwarding_callbacks:
+                self._forwarding_callbacks.remove(callback)
 
         return remove
 
@@ -388,13 +387,13 @@ class SubAgentForwarding:
         _log_task_failure(task)
         if followed is None:
             return
-        self._notify_forwarded(_run_address(followed[0]))
+        self.notify_changed(_run_address(followed[0]))
 
-    def _notify_forwarded(self, address: SessionAddress) -> None:
-        for callback in list(self._forwarded_callbacks):
+    def notify_changed(self, address: SessionAddress) -> None:
+        for callback in list(self._forwarding_callbacks):
             try:
                 callback(address)
-            except Exception:
+            except Exception, asyncio.CancelledError:
                 _LOGGER.warning("A Sub-Agent forwarding callback failed", exc_info=True)
 
     async def _follow(self, run: Run, *, recovered: SubagentAnswerHandoff | None = None) -> None:

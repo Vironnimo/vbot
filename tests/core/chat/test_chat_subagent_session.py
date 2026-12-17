@@ -99,14 +99,19 @@ def _runtime(tmp_path: Path, adapter: StubAdapter) -> Any:
     )
     agent = StubAgent(id="coder", model="openai/gpt-5.2", allowed_tools=[SUBAGENT_TOOL_NAME])
     runtime: Any = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter, tools=tools)
-    runtime.user_reply_switches = []
+    runtime.reply_switches = []
     runtime.tool_calls = calls
 
-    def note_reply_switch(address: SessionAddress, _message_id: str, generation_id: str) -> None:
+    def note_reply_switch(
+        address: SessionAddress, target: str, _message_id: str, generation_id: str
+    ) -> None:
         assert generation_id == runtime.chat_sessions.get(address).generation_id
-        runtime.user_reply_switches.append(address)
+        assert target == runtime.chat_sessions.metadata_value(
+            address, SUBAGENT_REPLY_TARGET_META_KEY
+        )
+        runtime.reply_switches.append((address, target))
 
-    runtime.subagent_reply_to_user = note_reply_switch
+    runtime.subagent_reply_target_changed = note_reply_switch
     runtime.subagent_tool_usable = SubAgentCoordinator(runtime, None).subagent_tool_usable
     return runtime
 
@@ -174,7 +179,7 @@ async def test_parent_and_user_input_switch_the_answer_destination(
         ("Back", [SUBAGENT_REPLY_TO_USER_SYSTEM_REMINDER]),
     ]
     assert runtime.chat_sessions.metadata_value(address, SUBAGENT_REPLY_TARGET_META_KEY)
-    assert runtime.user_reply_switches == [address, address]
+    assert runtime.reply_switches == [(address, "user"), (address, "parent"), (address, "user")]
     assert [m.subagent_reply_target for m in history if m.role == "assistant"] == [
         "parent",
         "user",
@@ -203,7 +208,13 @@ async def test_steered_input_is_framed_and_switches_the_answer_destination(
         admission=RunAdmission(run_kind=RunKind.SUBAGENT),
     )
     user = await loop.queue_run("coder", "Hi", session_id="one")
-    for item in (parent, user):
+    resume = await manager.enqueue(
+        address,
+        loop.run_executor("Resume", parent_agent_input=True),
+        steerable=True,
+        admission=RunAdmission(run_kind=RunKind.SUBAGENT),
+    )
+    for item in (parent, user, resume):
         manager.steer_queued("coder", "one", item.item_id, project_id=None)
     adapter.release.set()
     await asyncio.wait_for(run.wait(), 10)
@@ -213,8 +224,9 @@ async def test_steered_input_is_framed_and_switches_the_answer_destination(
         ("Task", [PARENT_AGENT_INPUT_SYSTEM_REMINDER]),
         ("More", [PARENT_AGENT_STEERING_SYSTEM_REMINDER]),
         ("Hi", [SUBAGENT_REPLY_TO_USER_SYSTEM_REMINDER, STEERING_SYSTEM_REMINDER]),
+        ("Resume", [PARENT_AGENT_STEERING_SYSTEM_REMINDER]),
     ]
-    assert runtime.user_reply_switches == [address]
+    assert runtime.reply_switches == [(address, "user"), (address, "parent")]
 
 
 async def test_a_run_cancelled_as_its_user_input_commits_keeps_the_answer_destination(
@@ -290,4 +302,4 @@ async def test_the_session_decides_which_subagent_tools_are_offered(
     assert [context.subagent_session for context in runtime.tool_calls] == [True]
     # A user message in an ordinary Session does not change Sub-Agent routing.
     assert runtime.chat_sessions.metadata_value(plain, SUBAGENT_REPLY_TARGET_META_KEY) is None
-    assert runtime.user_reply_switches == [linked, nested]
+    assert runtime.reply_switches == [(linked, "user"), (nested, "user")]

@@ -52,17 +52,21 @@ def exists_strict(path: str | os.PathLike[str], *, follow_symlinks: bool = True)
     return stat_or_none(path, follow_symlinks=follow_symlinks) is not None
 
 
-def is_dir_strict(path: str | os.PathLike[str]) -> bool:
-    """Whether ``path`` is a directory or a link to one; raises ``OSError`` when unknown."""
+def is_dir_strict(path: str | os.PathLike[str], *, follow_symlinks: bool = True) -> bool:
+    """Whether ``path`` is a directory, optionally excluding symlinks and junctions."""
 
-    status = stat_or_none(path)
-    return status is not None and stat.S_ISDIR(status.st_mode)
+    status = stat_or_none(path, follow_symlinks=follow_symlinks)
+    return (
+        status is not None
+        and stat.S_ISDIR(status.st_mode)
+        and (follow_symlinks or not is_link_status(status))
+    )
 
 
-def is_file_strict(path: str | os.PathLike[str]) -> bool:
-    """Whether ``path`` is a regular file or a link to one; raises ``OSError`` when unknown."""
+def is_file_strict(path: str | os.PathLike[str], *, follow_symlinks: bool = True) -> bool:
+    """Whether ``path`` is a regular file, optionally excluding symlinks."""
 
-    status = stat_or_none(path)
+    status = stat_or_none(path, follow_symlinks=follow_symlinks)
     return status is not None and stat.S_ISREG(status.st_mode)
 
 

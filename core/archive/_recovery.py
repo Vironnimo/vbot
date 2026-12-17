@@ -51,6 +51,7 @@ from core.utils.timestamps import format_canonical_timestamp
 from core.utils.tree_move import move_tree, remove_tree
 
 if TYPE_CHECKING:
+    from core.agents import ArchivedAgentPayload
     from core.archive.archive import ArchiveServices
 
 _LOGGER = get_logger("archive")
@@ -295,6 +296,10 @@ def _adopt_orphan_payloads(services: ArchiveServices) -> bool:
     ledger = services.sessions.archive_ledger
     entries_dir = services.data_dir / ARCHIVE_ENTRIES_DIR
     try:
+        if not is_dir_strict(entries_dir.parent, follow_symlinks=False) or not is_dir_strict(
+            entries_dir, follow_symlinks=False
+        ):
+            return False
         children = sorted(entries_dir.iterdir())
     except FileNotFoundError:
         return False
@@ -306,8 +311,7 @@ def _adopt_orphan_payloads(services: ArchiveServices) -> bool:
         try:
             if not child.name.startswith("arc_"):
                 continue
-            status = child.lstat()
-            if stat.S_ISDIR(status.st_mode) and not is_link_status(status):
+            if is_dir_strict(child, follow_symlinks=False):
                 candidates.append(child)
         except OSError as error:
             _unreadable(child, error)
@@ -351,6 +355,23 @@ def _unreadable(path: Path, error: OSError) -> None:
     )
 
 
+def _recovered_agent_facts(data_dir: Path, payload: ArchivedAgentPayload) -> dict[str, Any]:
+    facts = _format_facts(payload.problem, AGENT_FORMAT_VERSION)
+    if (agent := payload.agent) is not None:
+        root = data_dir.resolve()
+        workspace = Path(agent.workspace).resolve()
+        facts["name"] = agent.name
+        facts["root_project_id"] = agent.root_project_id
+        facts["workspace"] = {
+            "path": workspace.relative_to(root).as_posix()
+            if workspace.is_relative_to(root)
+            else str(workspace),
+            "external": not workspace.is_relative_to((root / "agents" / agent.id).resolve()),
+            "moved": False,
+        }
+    return facts
+
+
 def _payload_contents(
     services: ArchiveServices, directory: str, child: Path
 ) -> tuple[str, tuple[ArchiveTree, ...], str, dict[str, Any]]:
@@ -360,33 +381,20 @@ def _payload_contents(
     """
     agent_dir = child / "agent"
     project_dir = child / "project"
-    if is_dir_strict(agent_dir) and not is_link_status(agent_dir.lstat()):
+    if is_dir_strict(agent_dir, follow_symlinks=False):
         inspected = services.agents.inspect_archived(agent_dir)
-        facts = _format_facts(inspected.problem, AGENT_FORMAT_VERSION)
-        subject = child.name
-        if inspected.agent is not None:
-            subject = inspected.agent.id
-            facts["name"] = inspected.agent.name
+        facts = _recovered_agent_facts(services.data_dir, inspected)
+        subject = child.name if inspected.agent is None else inspected.agent.id
         trees = [ArchiveTree(f"{directory}/agent", ARCHIVE_TREE_AGENT, f"agents/{subject}")]
         private_dir = child / "private"
         private_facts = []
-        if is_dir_strict(private_dir) and not is_link_status(private_dir.lstat()):
+        if is_dir_strict(private_dir, follow_symlinks=False):
             for member_dir in sorted(private_dir.iterdir()):
-                if not is_dir_strict(member_dir) or is_link_status(member_dir.lstat()):
+                if not is_dir_strict(member_dir, follow_symlinks=False):
                     continue
                 member = services.agents.inspect_archived(member_dir)
-                member_facts = _format_facts(member.problem, AGENT_FORMAT_VERSION)
+                member_facts = _recovered_agent_facts(services.data_dir, member)
                 member_facts["agent_id"] = member_dir.name
-                if member.agent is not None:
-                    member_facts["name"] = member.agent.name
-                    member_facts["root_project_id"] = member.agent.root_project_id
-                    member_facts["workspace"] = {
-                        "path": member.agent.workspace,
-                        "external": not Path(member.agent.workspace)
-                        .resolve()
-                        .is_relative_to((services.data_dir / "agents" / member.agent.id).resolve()),
-                        "moved": False,
-                    }
                 private_facts.append(member_facts)
                 trees.append(
                     ArchiveTree(
@@ -403,7 +411,7 @@ def _payload_contents(
             subject,
             facts,
         )
-    if is_dir_strict(project_dir) and not is_link_status(project_dir.lstat()):
+    if is_dir_strict(project_dir, follow_symlinks=False):
         inspected_project = services.projects.inspect_archived(project_dir)
         facts = _format_facts(
             inspected_project.problem, inspected_project.format_version or PROJECT_FORMAT_VERSION

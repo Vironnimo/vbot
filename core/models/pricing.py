@@ -72,8 +72,12 @@ class TokenPricing:
         tiers: list[PriceTier] = []
         supported = True
         raw_tiers = cost.get("tiers")
-        if raw_tiers is None and isinstance(cost.get("context_over_200k"), Mapping):
-            raw_tiers = [{**cost["context_over_200k"], "tier": {"type": "context", "size": 200000}}]
+        legacy = cost.get("context_over_200k")
+        if raw_tiers is None and legacy is not None:
+            if isinstance(legacy, Mapping):
+                raw_tiers = [{**legacy, "tier": {"type": "context", "size": 200000}}]
+            else:
+                supported = False
         if raw_tiers is not None:
             if not isinstance(raw_tiers, list):
                 supported = False
@@ -99,7 +103,11 @@ class TokenPricing:
             rates["tiers"] = [
                 {
                     **{
-                        key: value for key, value in asdict(tier.rates).items() if value is not None
+                        # An omitted rate inherits the base. Keep explicit
+                        # unknowns when omission would restore a base rate.
+                        key: value
+                        for key, value in asdict(tier.rates).items()
+                        if value is not None or key in rates
                     },
                     "tier": {"type": "context", "size": tier.above_tokens},
                 }
@@ -186,6 +194,10 @@ def price_usage(usage: Mapping[str, Any] | None, pricing: TokenPricing | None) -
     supplied = project_cost(usage.get("cost"))
     details = billing_details(supplied)
     if reported is not None:
+        # A structured estimate qualifies the scalar only when it is
+        # another representation of the same Provider amount.
+        if not supplied or supplied["source"] != "provider" or supplied["amount_usd"] != reported:
+            details.pop("estimated", None)
         return {"amount_usd": reported, "source": "provider", **details}
     if supplied and provider_cost_evidence(supplied):
         return supplied
