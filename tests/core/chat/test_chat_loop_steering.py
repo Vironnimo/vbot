@@ -35,6 +35,7 @@ from tests.core.chat.chat_loop_support import (
     build_request_messages,
     session_address,
 )
+from tests.core.chat.usage_recorder_support import RecordingUsageRecorder
 
 
 def _steering_notes(messages: list[ChatMessage]) -> list[ChatMessage]:
@@ -485,6 +486,72 @@ async def test_input_selected_for_a_cancelled_run_starts_next(tmp_path: Path) ->
     history = runtime.chat_sessions.get(session_address("coder", "one")).load()
     assert [m.content for m in history if m.role == "user"] == ["Original", "Retained"]
     assert not _steering_notes(history)
+
+
+@pytest.mark.asyncio
+async def test_steering_during_preparation_and_retry_reaches_the_next_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Use the last available attempt to catch a rebuild spending the retry.
+    failures: list[Any] = [NetworkError("offline") for _ in range(8)]
+    adapter = StubAdapter([*failures, {"content": "Done"}])
+    runtime = compaction_runtime(tmp_path, adapter=adapter, context_window=1_000_000)
+    session = runtime.chat_sessions.create("coder", session_id="one")
+    recorder = runtime.usage_recorder = RecordingUsageRecorder()
+    injected = False
+    waits = 0
+
+    async def during_preparation(_run: Any, _session: Any) -> None:
+        nonlocal injected
+        if not injected:
+            injected = True
+            await loop.queue_run("coder", "Early", session_id="one", steering=True)
+
+    async def during_backoff(_delay: float) -> None:
+        nonlocal waits
+        waits += 1
+        if waits == 8:
+            await loop.queue_run("coder", "Late", session_id="one", steering=True)
+
+    runtime.deliver_background_completions = during_preparation
+    monkeypatch.setattr("core.chat.recovery._sleep", during_backoff)
+    loop = build_chat_loop(runtime)
+    run = await loop.start_run("coder", "Original", session_id="one")
+    assert (await run.wait()).content == "Done"
+    assert run.iteration_count == 1
+    assert waits == 8
+    assert len(recorder.calls) == len(adapter.requests) == 9
+    for index, request in enumerate(adapter.requests):
+        contents = [m["content"] for m in request["messages"] if m["role"] == "user"]
+        assert contents.count("Early") == 1
+        assert contents.count("Late") == int(index == 8)
+    assert [m.content for m in session.load() if m.role == "user"] == ["Original", "Early", "Late"]
+
+
+@pytest.mark.asyncio
+async def test_continuous_steering_cannot_starve_the_model(tmp_path: Path) -> None:
+    adapter = StubAdapter([{"content": "First"}, {"content": "Done"}])
+    runtime = compaction_runtime(tmp_path, adapter=adapter, context_window=1_000_000)
+    runtime.chat_sessions.create("coder", session_id="one")
+    arrivals: list[str] = []
+
+    async def during_preparation(_run: Any, _session: Any) -> None:
+        if not adapter.requests and len(arrivals) < 10:
+            arrivals.append(f"Steer {len(arrivals)}")
+            await loop.queue_run("coder", arrivals[-1], session_id="one", steering=True)
+
+    runtime.deliver_background_completions = during_preparation
+    loop = build_chat_loop(runtime)
+    run = await loop.start_run("coder", "Original", session_id="one")
+    assert (await run.wait()).content == "Done"
+    first, second = adapter.requests
+    assert 1 < len(arrivals) < 10
+    for request, expected in ((first, arrivals[:-1]), (second, arrivals)):
+        assert [
+            m["content"]
+            for m in request["messages"]
+            if m["role"] == "user" and m["content"] in arrivals
+        ] == expected
 
 
 @pytest.mark.asyncio

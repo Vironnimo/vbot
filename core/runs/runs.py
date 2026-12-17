@@ -728,6 +728,8 @@ class ChatRunManager:
                 await self._drain_next_locked(address)
                 if item.future.done():
                     return item
+            if item.steering:
+                self._release_steering_waits(address)
             _notify(self._input_queued_callbacks, address, "Queued input callback failed")
             self._notify_queue_changed(address)
             _LOGGER.debug(
@@ -819,6 +821,8 @@ class ChatRunManager:
                 item.future.set_result(run)
             else:
                 self._queues.setdefault(address, deque()).append(item)
+                if item.steering:
+                    self._release_steering_waits(address)
                 self._notify_queue_changed(address)
 
     async def bind_owned_inputs(self, address: SessionAddress, owner: RunExecutionOwner) -> None:
@@ -839,6 +843,7 @@ class ChatRunManager:
                         item.admission = replace(item.admission, owner=owner)
                         changed = True
             if changed:
+                self._release_steering_waits(address)
                 self._notify_queue_changed(address, by_owner=True)
             if owner.epoch:
                 await self._drain_next_locked(address)
@@ -858,6 +863,7 @@ class ChatRunManager:
             self._paused_queues[address] -= 1
             if not self._paused_queues[address]:
                 del self._paused_queues[address]
+                self._release_steering_waits(address)
                 await self._drain_next_locked(address)
 
     @asynccontextmanager
@@ -1019,16 +1025,27 @@ class ChatRunManager:
                 self.active_run(agent_id=agent_id, session_id=session_id, project_id=project_id),
             ):
                 raise ActiveRunError("this queued input cannot steer this Run")
-            if not item.steering:
-                item.steering = True
-                _LOGGER.debug(
-                    "Queue steering requested (agent=%s session=%s item=%s)",
-                    agent_id,
-                    session_id,
-                    item.item_id,
-                )
+            self.commit_steering_selection(_session_address(project_id, agent_id, session_id), item)
             return item
         raise RunNotFoundError(f"queued item not found: {item_id}")
+
+    def commit_steering_selection(self, address: SessionAddress, item: QueuedRunItem) -> None:
+        """Publish an eligible selection after any durable write under the Queue lock."""
+        if item.steering:
+            return
+        item.steering = True
+        self._release_steering_waits(address)
+        _LOGGER.debug(
+            "Queue steering requested (agent=%s session=%s item=%s)",
+            address.agent_id,
+            address.session_id,
+            item.item_id,
+        )
+
+    def _release_steering_waits(self, address: SessionAddress) -> None:
+        run = self._active_by_session.get(address)
+        if run is not None:
+            run.release_tool_waits_for_steering()
 
     @staticmethod
     def can_steer(item: QueuedRunItem, run: Run | None) -> bool:
@@ -1643,6 +1660,7 @@ class ChatRunManager:
             schedule_scope=admission.schedule_scope,
             run_overrides=admission.run_overrides,
             notification_policy=admission.notification_policy,
+            steering_pending=lambda run: not self._closed and bool(self.pending_steering(run)),
             event_retention_limit=self._run_event_retention_limit,
             history_edit=admission.history_edit,
             auto_resume_of=admission.auto_resume_of,

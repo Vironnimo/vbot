@@ -41,6 +41,10 @@ _WAITED_SECONDS = 20.0
 # The waiting hint names at most this many of the caller's running tasks.
 _WAITED_SHOWN = 5
 
+_STEERING_BACKGROUND = (
+    "An incoming message ended the wait. The command continues in the background as"
+)
+
 
 async def waited_hint(
     commands: CommandManager,
@@ -158,8 +162,9 @@ async def shell_result(
             "effects before repeating it."
         )
         if not report.ended:
+            opening = _STEERING_BACKGROUND if reason == "steering" else "The command continues as"
             data["next"] = (
-                f"The command continues as {report.command_id}."
+                f"{opening} {report.command_id}."
                 f"{running_output_note(report, can_page=names(BACKGROUND_TASKS_TOOL_NAME))} "
                 f"If you no longer need it, {stop_action(report, names)}."
             ).rstrip()
@@ -173,8 +178,9 @@ def _running_next(
 ) -> str:
     """What to do about a command that continues in the background.
 
-    *reason* is ``background`` for a call with ``run_in_background``, ``moved``
-    when the user moved it, ``timeout`` when the Agent's timeout passed, and
+    *reason* is ``background`` for a call with ``run_in_background``, ``user``
+    for a manual move, ``steering`` for an incoming message,
+    ``timeout`` when the Agent's timeout passed, and
     ``default`` when the default wait passed. *idle*: the command's processes
     were idle over the end of the wait (``CommandManager.wait``).
     """
@@ -219,7 +225,9 @@ def _running_next(
         "task still needs. When no such work is left, end your turn: reply with a short status "
         "and no tool call. Your next turn starts when the result arrives."
     )
-    if reason == "moved":
+    if reason == "steering":
+        return f"{_STEERING_BACKGROUND} {command_id}.{silence}{log} {tail}"
+    if reason == "user":
         return (
             "The user moved the command to the background after "
             f"{duration(report.elapsed_seconds)}; it continues as {command_id}."

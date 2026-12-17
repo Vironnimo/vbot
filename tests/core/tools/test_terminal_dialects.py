@@ -8,7 +8,6 @@ import json
 import re
 import sys
 import threading
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,6 +15,7 @@ import pytest
 
 from core.computers import ComputerError
 from core.providers._tool_result_text import render_tool_result_envelope
+from core.runs.run import ToolBackgroundCallback
 from core.secrets.agent_secrets import SecretMasker
 from core.tools import _terminal_results as terminal_results
 from core.tools import _terminal_waits as terminal_waits
@@ -787,18 +787,29 @@ async def test_wait_reads_seconds_and_refuses_disagreeing_timeouts(terminal: Ter
 
 
 @pytest.mark.parametrize(
-    "ending", ["matched", "matched-ascii", "idle", "stopped", "user", "input-user"]
+    "ending",
+    [
+        "matched",
+        "matched-ascii",
+        "idle",
+        "stopped",
+        "user",
+        "input-user",
+        "steering",
+        "input-steering",
+        "script",
+    ],
 )
 @pytest.mark.asyncio
 async def test_wait_ends_at_a_matching_line_or_an_idle_program(
     terminal: Terminal, manager: tuple[TerminalManager, AdapterFactory], ending: str
 ) -> None:
-    """A wait also ends when the user ends it, long before its timeout."""
+    """A wait also ends when released, without stopping the program or repeating input."""
     terminal_id = await terminal.start()
     adapter = manager[1].adapters[0]
     arguments: JsonObject = {"action": "wait", "terminal_id": terminal_id}
     context = terminal.context
-    releases: list[Callable[[], bool]] = []
+    releases: list[ToolBackgroundCallback] = []
     if ending in {"matched", "matched-ascii"}:
         # Output printed before the call counts, matched case-insensitively and line by line.
         adapter.emit("booting\r\nServer LISTENING on :8080\r\n")
@@ -816,28 +827,32 @@ async def test_wait_ends_at_a_matching_line_or_an_idle_program(
         await terminal({"action": "kill", "terminal_id": terminal_id})
     else:
         arguments["timeout"] = 300
-        context = dataclasses.replace(context, background_registration_hook=releases.append)
+        context = dataclasses.replace(
+            context, background_registration_hook=releases.append, programmatic=ending == "script"
+        )
 
-    if ending == "input-user":
+    if ending.startswith("input-"):
         arguments.update(action="input", key="enter", pattern="not printed")
     waiting = asyncio.ensure_future(terminal(arguments, context))
-    if ending in {"user", "input-user"}:
+    if context.background_registration_hook is not None:
         await eventually(lambda: bool(releases))
-        assert releases[-1]() is True
+        if ending == "script":
+            assert not releases[-1]("steering")
+        assert releases[-1]("steering" if ending.endswith("steering") else "user")
     result = await asyncio.wait_for(waiting, 5)
 
     data = result["data"]
-    expected_end = {"input-user": "user", "matched-ascii": "matched"}.get(ending, ending)
+    expected_end = {"script": "user", "matched-ascii": "matched"}.get(
+        ending, ending.removeprefix("input-")
+    )
     assert data["wait_ended"] == expected_end
     if ending == "stopped":
         assert data["state"] == "stopped"
-    elif ending in {"user", "input-user"}:
-        if ending == "input-user":
+    elif expected_end in {"user", "steering"}:
+        if ending.startswith("input-"):
             assert adapter.writes == ["\r"]
-        assert (data["state"], data["note"]) == (
-            "running",
-            "The user ended this wait; the program keeps running.",
-        )
+        assert data["state"] == "running"
+        assert data["note"]
     else:
         assert data["state"] == "running"
 

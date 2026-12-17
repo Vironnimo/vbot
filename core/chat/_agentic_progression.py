@@ -106,6 +106,9 @@ if TYPE_CHECKING:
 
 
 _LOGGER = get_logger("chat")
+# Allow late input during preparation and again during Compaction. A steady
+# stream of new messages must still let the Model see the ones already taken.
+_MAX_STEERING_REBUILDS = 2
 
 
 def _record_payload(
@@ -210,6 +213,9 @@ class AgenticProgression:
         # Set when a final answer is followed by selected steering input.
         awaiting_steering = False
         overflow_recovery_iteration: int | None = None
+        compaction_attempt_iteration: int | None = None
+        owner_delivery_iteration: int | None = None
+        steering_rebuilds = 0
         track = session_track(run.agent_id, run.session_id, project_id)
         run_args = {"run_id": run.id}
 
@@ -235,11 +241,30 @@ class AgenticProgression:
                 ),
             )
 
+        def late_steering() -> bool:
+            return steering_rebuilds < _MAX_STEERING_REBUILDS and bool(
+                self._dependencies.run_manager.pending_steering(run)
+            )
+
+        async def request_is_current() -> bool:
+            nonlocal steering_rebuilds
+            if context.owner_binding is not None:
+                await admit_model_request()
+            # Last safe check after retry waits and owner admission. Dispatch
+            # accounting commits this attempt to its immutable request next.
+            if late_steering():
+                return False
+            steering_rebuilds = 0
+            return True
+
         while True:
             # The previous turn has left its Session write lock, even on a
             # retry or Steer. Retire its tasks before preparing another one.
             # The enclosing exit stack also drains the last or aborted turn.
             await tool_rounds.aclose()
+            # Rebuilding an unsent request keeps the same iteration, including
+            # any committed owner delivery and attempted Compaction.
+            request_iteration_number = run.iteration_count + 1
             # Step 1 began before the Run assembled its initial request state.
             build_started = context.request_build_started or time.perf_counter()
             context.request_build_started = None
@@ -362,7 +387,12 @@ class AgenticProgression:
                 binding = context.request.temporary_binding
                 extension_registry = self._dependencies.get_extension_registry()
                 try:
-                    if binding is not None and extension_registry is not None:
+                    if (
+                        binding is not None
+                        and extension_registry is not None
+                        and owner_delivery_iteration != request_iteration_number
+                    ):
+                        owner_delivery_iteration = request_iteration_number
                         delivery = await extension_registry.dispatch_session_before_request(
                             binding,
                             self._dependencies.tools,
@@ -492,9 +522,13 @@ class AgenticProgression:
                 context_window,
                 context_capacity,
             ) = await self._model_step._prepare_model_request(context, target, state)
+            # A Steer during hooks or media preparation changes the input that
+            # Compaction must size. Reuse normal delivery and rebuild from history.
             if (
                 self._compaction_service is not None
-                and overflow_recovery_iteration != run.iteration_count + 1
+                and overflow_recovery_iteration != request_iteration_number
+                and compaction_attempt_iteration != request_iteration_number
+                and not late_steering()
             ):
                 # This request is needed: steering has been delivered (or its
                 # withdrawal ended the Run), complete Tool Results and pending
@@ -513,6 +547,7 @@ class AgenticProgression:
                 )
                 context.request_state = compacted_state
                 if context.compaction_attempts != attempts:
+                    compaction_attempt_iteration = request_iteration_number
                     # The attempt is measured as ``chat.compaction``, also when it
                     # failed and left the request unchanged.
                     build_started = time.perf_counter()
@@ -531,10 +566,11 @@ class AgenticProgression:
                         _,
                         context_capacity,
                     ) = await self._model_step._prepare_model_request(context, target, state)
+            if late_steering():
+                steering_rebuilds += 1
+                context.request_build_started = build_started
+                continue
 
-            # The next ordinal is derived from the canonical completed count.
-            # Failed requests therefore do not consume an Iteration number.
-            request_iteration_number = run.iteration_count + 1
             target.adapter.set_debug_context(
                 DebugContext(
                     run_id=run.id,
@@ -723,10 +759,13 @@ class AgenticProgression:
                                 if context.request.temporary_binding is not None
                                 else ""
                             ),
-                            before_request=admit_model_request
-                            if context.owner_binding is not None
-                            else None,
+                            before_request=request_is_current,
                         )
+                        if assistant_step is None:
+                            # No physical attempt started. The outer loop retires
+                            # this unused Tool round and delivers the late input.
+                            steering_rebuilds += 1
+                            break
                         response.annotate(**_response_metrics(assistant_step.message))
                 except ProviderContextOverflowError:
                     # Only establishment failures reach here. A fatal break after

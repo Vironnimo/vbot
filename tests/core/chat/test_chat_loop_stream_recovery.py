@@ -269,26 +269,49 @@ async def test_failure_after_answer_text_continues_from_the_durable_partial(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("steer", [False, True])
 async def test_streaming_unsupported_before_output_falls_back_to_one_plain_request(
     tmp_path: Path,
+    steer: bool,
+    recovery_waits: list[float],
 ) -> None:
-    adapter = StubAdapter(
+    # A Steer arriving with a streaming refusal must leave the last attempt
+    # for the completed response, even though its request needs rebuilding.
+    failures = 7 if steer else 0
+
+    class RefusingAdapter(StubAdapter):
+        @override
+        async def stream(self, messages: list[JsonObject], *, model_id: str, **kwargs: Any) -> Any:
+            if steer and len(self.stream_requests) == failures:
+                await loop.queue_run("coder", "Correction", session_id="session-one", steering=True)
+            async for delta in super().stream(messages, model_id=model_id, **kwargs):
+                yield delta
+
+    adapter = RefusingAdapter(
         [{"content": "Fallback answer", "tool_calls": None}],
-        stream_responses=[ProviderStreamingUnsupportedError("streaming is not supported")],
+        stream_responses=[
+            *(NetworkError("offline") for _ in range(failures)),
+            ProviderStreamingUnsupportedError("streaming is not supported"),
+        ],
     )
     runtime = stream_runtime(tmp_path, adapter)
+    loop = build_chat_loop(runtime)
 
-    assistant = await send_streaming(runtime)
+    assistant = await loop.send("coder", "Hi", session_id="session-one")
 
     assert assistant.content == "Fallback answer"
     assert await event_types(runtime, last_run(runtime)) == [
         "run_started",
         "user_message_persisted",
+        *([STREAM_ATTEMPT_RESTARTED_EVENT] * failures),
+        *(["user_message_persisted"] if steer else []),
         "assistant_output",
         MODEL_STEP_USAGE_EVENT,
         "run_completed",
     ]
-    assert (len(adapter.stream_requests), len(adapter.requests)) == (1, 1)
+    assert (len(adapter.stream_requests), len(adapter.requests)) == (failures + 1, 1)
+    assert len(recovery_waits) == failures
+    assert [m["content"] for m in adapter.requests[0]["messages"]].count("Correction") == int(steer)
 
 
 @pytest.mark.asyncio

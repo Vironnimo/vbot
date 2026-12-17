@@ -26,6 +26,8 @@ JsonObject = dict[str, Any]
 type ApprovalAnswer = bool | Literal["permitted"]
 RunExecutor = Callable[["Run"], Awaitable[Any]]
 CancelCallback = Callable[[], Any]
+type ToolBackgroundReason = Literal["user", "steering"]
+type ToolBackgroundCallback = Callable[[ToolBackgroundReason], bool]
 # Decides from the final status and result whether a finished Run counts as
 # Agent activity (a Session completion the user is told about).
 CompletionActivity = Callable[["RunStatus", Any], bool]
@@ -412,6 +414,7 @@ class Run:
         schedule_scope: str | None = None,
         run_overrides: AgentOverrides | None = None,
         notification_policy: Callable[[], str] | None = None,
+        steering_pending: Callable[[Run], bool] | None = None,
         event_retention_limit: int = DEFAULT_RUN_EVENT_RETENTION_LIMIT,
         subscriber_queue_limit: int = DEFAULT_RUN_SUBSCRIBER_QUEUE_LIMIT,
         history_edit: bool = False,
@@ -529,7 +532,8 @@ class Run:
         self.internal = False
         self.compaction_state = "unavailable"
         self._user_compaction_requested = False
-        self._tool_background_callbacks: dict[str, Callable[[], bool]] = {}
+        self._tool_background_callbacks: dict[str, ToolBackgroundCallback] = {}
+        self._steering_pending = steering_pending
 
     @classmethod
     def from_completed_history(
@@ -604,15 +608,50 @@ class Run:
         if not programmatic:
             self.top_level_tool_call_count += 1
 
-    def register_tool_background(self, tool_call_id: str, callback: Callable[[], bool]) -> None:
+    def register_tool_background(self, tool_call_id: str, callback: ToolBackgroundCallback) -> None:
         if (
             self.status != RunStatus.RUNNING
             or self.cancel_requested
             or self.tool_call_cancelled(tool_call_id)
         ):
             return
+        # A Tool can reach its wait after the Steer, even while the Model is
+        # still streaming. Consult the live selection in case it was withdrawn.
+        if self._has_pending_steering() and self._release_for_steering(tool_call_id, callback):
+            return
         self._tool_background_callbacks[tool_call_id] = callback
         self.emit("run_controls_changed", self.controls())
+
+    def release_tool_waits_for_steering(self) -> None:
+        """Release only waits whose Tool accepts an automatic handoff."""
+        if not self._tool_background_callbacks or not self._has_pending_steering():
+            return
+        changed = False
+        for tool_call_id in tuple(self._tool_background_callbacks):
+            callback = self._tool_background_callbacks.get(tool_call_id)
+            if self.cancel_requested:
+                break
+            if callback is not None and self._release_for_steering(tool_call_id, callback):
+                self._tool_background_callbacks.pop(tool_call_id, None)
+                changed = True
+        if changed:
+            self.emit("run_controls_changed", self.controls())
+
+    def _has_pending_steering(self) -> bool:
+        return self._steering_pending is not None and self._steering_pending(self)
+
+    def _release_for_steering(self, tool_call_id: str, callback: ToolBackgroundCallback) -> bool:
+        try:
+            return callback("steering")
+        except Exception, asyncio.CancelledError:
+            # The input was already accepted. A failed optimization must
+            # leave this Tool waiting normally and let siblings proceed.
+            _LOGGER.exception(
+                "Could not release Tool wait for steering (run=%s tool_call=%s)",
+                self.id,
+                tool_call_id,
+            )
+            return False
 
     def background_tool_call(self, tool_call_id: str) -> bool:
         if (
@@ -624,7 +663,7 @@ class Run:
         callback = self._tool_background_callbacks.pop(tool_call_id, None)
         if callback is None:
             return False
-        accepted = callback()
+        accepted = callback("user")
         self.emit("run_controls_changed", self.controls())
         if accepted:
             _LOGGER.debug("Tool background requested (run=%s tool_call=%s)", self.id, tool_call_id)
@@ -1038,6 +1077,7 @@ class Run:
         self._completion_finalizers.clear()
         self._completion_observers.clear()
         self._tool_background_callbacks.clear()
+        self._steering_pending = None
         self._tool_cancel_callbacks = {
             tool_call_id: entry
             for tool_call_id, entry in self._tool_cancel_callbacks.items()

@@ -80,6 +80,7 @@ from core.utils.paths import model_path
 from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
+    from core.runs.run import ToolBackgroundReason
     from core.subagents import SubAgentTree
 
 from ._terminal_definition import (
@@ -912,28 +913,27 @@ def _wait_end(ended: str, data: JsonObject) -> str:
 
 
 async def _wait_unless_released(context: ToolContext, waiting: Awaitable[str]) -> str:
-    """How *waiting* ended, or ``user`` when the user ended the wait first."""
-    released = asyncio.Event()
+    """How *waiting* ended, including a manual release or a pending Steer."""
+    released: asyncio.Future[ToolBackgroundReason] = asyncio.get_running_loop().create_future()
 
-    def release() -> bool:
-        if released.is_set():
+    def release(reason: ToolBackgroundReason) -> bool:
+        if released.done() or (reason == "steering" and context.programmatic):
             return False
-        released.set()
+        released.set_result(reason)
         return True
 
     if context.background_registration_hook is not None:
         context.background_registration_hook(release)
     wait = asyncio.ensure_future(waiting)
-    user = asyncio.ensure_future(released.wait())
     try:
-        await asyncio.wait({wait, user}, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait((wait, released), return_when=asyncio.FIRST_COMPLETED)
     finally:
-        for task in (wait, user):
-            task.cancel()
-        await asyncio.gather(wait, user, return_exceptions=True)
-    if wait.done() and not wait.cancelled():
+        wait.cancel()
+        released.cancel()
+        await asyncio.gather(wait, return_exceptions=True)
+    if not wait.cancelled():
         return wait.result()
-    return "user"
+    return released.result()
 
 
 def _matched_line(line: str, *, programmatic: bool) -> str:

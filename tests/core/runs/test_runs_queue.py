@@ -757,6 +757,72 @@ async def test_update_queued_item_replaces_executor_and_display_content() -> Non
     assert await queued_run.wait() == "updated"
 
 
+@pytest.mark.parametrize("selection", ["at-admission", "after-admission", "while-paused"])
+async def test_only_pending_steering_releases_existing_and_later_tool_waits(
+    selection: str,
+) -> None:
+    manager = ChatRunManager()
+    execute, _release = held()
+    run = await manager.start(SESSION, execute)
+    calls: list[str] = []
+
+    def background(reason: str) -> bool:
+        calls.append(reason)
+        return True
+
+    try:
+        run.register_tool_background("first", background)
+        item = await manager.enqueue(
+            SESSION, execute, steerable=True, steering=selection == "at-admission"
+        )
+        if selection == "after-admission":
+            assert calls == []
+            manager.steer_queued("coder", "session-one", item.item_id, project_id=None)
+        elif selection == "while-paused":
+            async with manager.pause_queue(SESSION):
+                manager.steer_queued("coder", "session-one", item.item_id, project_id=None)
+                run.register_tool_background("second", background)
+                assert calls == []
+        assert calls == ["steering"] * (2 if selection == "while-paused" else 1)
+        assert not item.future.done()
+        assert not run.background_tool_call("first")
+        calls.clear()
+        run.register_tool_background("later", background)
+        assert calls == ["steering"]
+        assert run.controls()["background_tool_call_ids"] == []
+
+        # A cancelled transient waiter is abandoned before the removal callback runs.
+        item.future.cancel()
+        run.register_tool_background("normal", background)
+        assert run.background_tool_call("normal")
+        assert calls == ["steering", "user"]
+    finally:
+        await manager.aclose()
+
+
+async def test_a_failed_or_declined_handoff_keeps_manual_control_and_other_waits_release() -> None:
+    manager = ChatRunManager()
+    execute, _release = held()
+    run = await manager.start(SESSION, execute)
+
+    def failed(reason: str) -> bool:
+        if reason == "steering":
+            raise asyncio.CancelledError
+        return True
+
+    try:
+        run.register_tool_background("failed", failed)
+        run.register_tool_background("sibling", lambda reason: reason == "steering")
+        item = await manager.enqueue(SESSION, execute, steerable=True, steering=True)
+        run.register_tool_background("declined", lambda reason: reason == "user")
+        assert run.controls()["background_tool_call_ids"] == ["failed", "declined"]
+        assert run.background_tool_call("failed")
+        assert run.background_tool_call("declined")
+        assert manager.pending_steering(run) == [item]
+    finally:
+        await manager.aclose()
+
+
 async def test_steering_append_failure_retains_input_and_blocks_mid_append_edits() -> None:
     manager = ChatRunManager()
     release = asyncio.Event()
@@ -914,10 +980,19 @@ async def test_input_an_active_run_cannot_take_stays_selected(
     execute, _release = held()
     run = await manager.start(SESSION, execute, admission=admission)
     item = await manager.enqueue(SESSION, execute, steerable=True)
-    manager.steer_queued("coder", "session-one", item.item_id, project_id=None)
     try:
+        released = asyncio.Event()
+
+        def background(_reason: str) -> bool:
+            released.set()
+            return True
+
+        run.register_tool_background("existing", background)
         if cancel:
             run.request_cancel(reason="user")
+        manager.steer_queued("coder", "session-one", item.item_id, project_id=None)
+        run.register_tool_background("later", background)
+        assert not released.is_set()
         assert manager.pending_steering(run) == []
         assert item.steering
     finally:

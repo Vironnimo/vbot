@@ -590,11 +590,21 @@ async def test_selected_input_steers_once_and_never_returns_on_restart(tmp_path,
     async with _harness(tmp_path, adapter) as (runtime, loop):
         active = await _submit(loop, "active", "original", new_session=True)
         await asyncio.wait_for(adapter.entered.wait(), 3)
+        releases = []
+
+        def release_wait(reason):
+            releases.append(reason)
+            return True
+
+        active.run.register_tool_background("waiting", release_wait)
         selected = await _submit(
             loop, "selected", "correction", session_id=active.record.address.session_id
         )
         address = active.record.address
+        assert not releases
         await loop.steer_accessor_queued(address, selected.record.queue_id)
+        assert releases == ["steering"]
+        assert not selected.queued_item.future.done()
         appending, release = asyncio.Event(), asyncio.Event()
         append = ChatSession.append_many_async
 
@@ -616,6 +626,7 @@ async def test_selected_input_steers_once_and_never_returns_on_restart(tmp_path,
         retry = await loop.lookup_accessor_input("selected", request_hash="original-selected")
         assert retry.record.state == "steered" and retry.run is active.run
         assert len(adapter.requests) == 2
+        assert releases == ["steering"]
 
     unused = StubAdapter([])
     async with _harness(tmp_path, unused) as (runtime, loop):

@@ -204,6 +204,8 @@ def _wait_ended_notes(ended: str, *, pattern: bool, seconds: float) -> list[str]
         ]
     if ended == "user":
         return ["The user ended this wait; the program keeps running."]
+    if ended == "steering":
+        return ["An incoming message ended the wait without stopping the program."]
     if ended == "timeout" and pattern:
         return [f"No output matched pattern within {seconds:g} seconds."]
     return []

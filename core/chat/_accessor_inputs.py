@@ -685,7 +685,7 @@ class AccessorInputs:
                 # We hold the Queue lock and already accepted this selection.
                 # If the Run ended during the write, this input leads the next turn.
                 item.executor = executor
-                item.steering = True
+                manager.commit_steering_selection(address, item)
                 return item
 
             return await settle_before_cancelling(change())
