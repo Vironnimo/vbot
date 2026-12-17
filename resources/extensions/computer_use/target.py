@@ -76,12 +76,18 @@ class WindowInfo:
     owner: int = 0
     shell: bool = False
     process_id: int = 0
+    native_keys: frozenset[str] | None = None
+
+    @property
+    def identity_keys(self) -> frozenset[str]:
+        """A Start-menu shortcut can add app aliases after a Quick Chat capture."""
+        return self.native_keys or self.app.keys
 
     def same_window(self, other: WindowInfo) -> bool:
-        return (self.handle, self.process_id, self.app.keys) == (
+        return (self.handle, self.process_id, self.identity_keys) == (
             other.handle,
             other.process_id,
-            other.app.keys,
+            other.identity_keys,
         )
 
     def contains(self, x: int, y: int) -> bool:
@@ -141,6 +147,12 @@ class DesktopTarget(Protocol):
 
     def snapshot(self, points: list[tuple[int, int]]) -> DesktopSnapshot:
         """Read display geometry, z-order, focus and all input receivers together."""
+        ...
+
+    def quick_chat_window(
+        self, receipt: str, digest: str
+    ) -> tuple[WindowInfo, tuple[int, int, int, int], tuple[Display, ...]] | None:
+        """Verify an uploaded Quick Chat PNG against its live window without activating it."""
         ...
 
     def capture_region(

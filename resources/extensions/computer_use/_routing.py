@@ -44,6 +44,28 @@ class ComputerRouting:
             for item in self.computers.list()
         )
 
+    async def screenshot_owner(
+        self, context: ToolContext, computer_id: str, *, lookup_only: bool
+    ) -> ComputerUseService | None:
+        """A Quick Chat capture belongs to the exact Computer that made it."""
+        if self.computers is None or self._closed:
+            return None
+        try:
+            computer = self.computers.resolve(context, computer_id, "computer_use")
+            if computer.id != computer_id:  # Never accept a display name as a routing id.
+                return None
+            if computer.id == "server":
+                return self.local
+            if lookup_only:
+                remote = self._remotes.get(computer.id)
+                if remote is None or remote.instance_id != computer.instance_id:
+                    return None
+                return remote.service
+            # The native receipt check already tests readiness in the same round trip.
+            return await self._service(computer, probe=False)
+        except ComputerError:
+            return None
+
     async def call(
         self, tool: str, context: ToolContext, arguments: dict[str, Any]
     ) -> dict[str, Any] | None:
@@ -80,7 +102,7 @@ class ComputerRouting:
         except ComputerError as error:
             return tool_failure(error.code, error.message)
 
-    async def _service(self, computer: ComputerInfo) -> ComputerUseService:
+    async def _service(self, computer: ComputerInfo, *, probe: bool = True) -> ComputerUseService:
         from ._remote_target import RemoteDesktopTarget, RemoteHotkey
         from .extension import ComputerUseService
 
@@ -115,7 +137,7 @@ class ComputerRouting:
             target.on_control_changed = changed
             target.on_stopped = service.native_stopped
             try:
-                await service.start(self.host)
+                await service.start(self.host, probe=probe)
                 # Registration can be removed while native readiness waits.
                 current = self.computers.get(computer.id)
                 if (

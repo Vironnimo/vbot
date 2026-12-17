@@ -37,6 +37,7 @@ _READ_OPERATIONS = frozenset(
         "cursor",
         "capture",
         "snapshot",
+        "quick_chat_window",
         "capture_region",
         "inspect",
     }
@@ -219,6 +220,23 @@ class ComputerExecution:
                     raise InputInterrupted()
         if operation == "readiness":
             return {"reason": target.readiness()}
+        if operation == "quick_chat_window":
+            receipt, digest = params.get("receipt"), params.get("digest")
+            if (
+                not isinstance(receipt, str)
+                or not isinstance(digest, str)
+                or target.readiness() is not None
+            ):
+                return {"window": None}
+            match = target.quick_chat_window(receipt, digest)
+            if match is None:
+                return {"window": None}
+            source, rectangle, displays = match
+            return {
+                "window": window_data(source),
+                "area": list(rectangle),
+                "displays": [display_data(item) for item in displays],
+            }
         if operation == "snapshot":
             points = params.get("points")
             if not isinstance(points, list) or len(points) > 200:

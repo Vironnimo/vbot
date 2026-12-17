@@ -7,20 +7,19 @@ from collections.abc import Callable, Iterator, Sequence
 
 from PIL import Image, ImageDraw
 
+from core.utils.screenshots import SCREENSHOT_RESOLUTION
+
 from .target import WindowInfo
 
-MAX_LONG_EDGE = 1568
-MAX_AREA = 1_150_000
+MAX_LONG_EDGE = SCREENSHOT_RESOLUTION.max_dimension
+MAX_AREA = SCREENSHOT_RESOLUTION.max_area
 MASK_FILL = (128, 128, 128)
 type Area = tuple[int, int, int, int]
 
 
 def fit(width: int, height: int) -> tuple[int, int]:
     """Return *width* x *height* scaled down to the image limits, never up."""
-    factor = min(1.0, MAX_LONG_EDGE / max(width, height), math.sqrt(MAX_AREA / (width * height)))
-    if factor >= 1.0:
-        return width, height
-    return max(1, math.floor(width * factor)), max(1, math.floor(height * factor))
+    return SCREENSHOT_RESOLUTION.fit((width, height))
 
 
 def mask(

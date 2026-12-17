@@ -6,6 +6,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -28,6 +29,61 @@ from tests.resources.extensions.computer_use.computer_use_test_support import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_quick_chat_requires_verified_pixels_and_existing_session_authority(
+    computer: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions = computer.service.sessions
+    clock = 0.0
+    sessions.clock = lambda: clock
+    target = computer.target
+    target.quick_chat[("original", "c" * 64)] = target.foreground(), (100, 100, 600, 500)
+    bind = computer.service.quick_chat_screenshot
+    capture: dict[str, Any] = {
+        "computer_id": "server",
+        "receipt": "original",
+        "digest": "c" * 64,
+        "width": 500,
+        "height": 400,
+    }
+    computer.ask_per_app()
+    assert await bind(computer.context, **capture) is None
+    assert (await computer.grant("Google Chrome"))["ok"]
+    assert await bind(computer.context, **capture) is None
+    assert (await computer.grant("Notepad"))["ok"]
+    assert await bind(computer.context, **{**capture, "digest": "a" * 64}) is None
+    assert await bind(computer.context, **{**capture, "width": 499}) is None
+    assert await bind(computer.context, lookup_only=True, **capture) is None
+    async with computer.service._lock:
+        async with asyncio.timeout(1):
+            assert await bind(computer.context, **capture) is None
+    refs = await bind(computer.context, **capture)
+    assert refs and not computer.hotkeys and not target.activity
+    recreated = computer.context_for("computer", session_generation_id="replacement")
+    assert await bind(recreated, lookup_only=True, **capture) is None
+    assert await bind(recreated, **capture) is None
+    clock += sessions.idle - 1
+    assert await bind(computer.context, lookup_only=True, **capture) == refs
+    prior = computer.agent.tool_access
+    computer.agent.tool_access = ToolAccess(mode="none")
+    assert await bind(computer.context, lookup_only=True, **capture) is None
+    computer.agent.tool_access = prior
+    reads = 0
+
+    async def expire_during_lookup(_context):
+        nonlocal reads, clock
+        reads += 1
+        clock += 2
+        return computer.agent
+
+    monkeypatch.setattr(computer.service.host, "resolve_tool_agent_async", expire_during_lookup)
+    assert await bind(computer.context, lookup_only=True, **capture) is None
+    assert await bind(computer.context, lookup_only=True, **capture) is None
+    assert reads == 1
+    assert await bind(computer.context, **capture) is None
+    assert target.inputs == []
 
 
 @pytest.mark.parametrize("changed", ["tool", "apps"])
@@ -162,7 +218,7 @@ async def test_accepted_request_approves_apps_for_the_session(
         assert result["error"]["code"] == (
             "tool_not_allowed" if revoked == "tool" else "computer_use_state_expired"
         )
-        assert computer.service.sessions.use((None, "agent", "session")).grants == []
+        assert computer.service.sessions.use((None, "agent", "session", None)).grants == []
         assert computer.api.operations.pending_inputs() == []  # type: ignore[misc]
         return
     assert model_text(result).startswith(

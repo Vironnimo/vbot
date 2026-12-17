@@ -100,9 +100,17 @@ def desktop(monkeypatch: pytest.MonkeyPatch) -> Any:
         permissions=permissions,
         page_events=page,
         focus_main=lambda: None,
+        computer=lambda origin: ("office", "pc_one"),
     )
     monkeypatch.setattr(controller.settings, "target", lambda: state.target)
-    state.show = lambda data: controller._show(target, 0, data)
+
+    def show(data: bytes | None) -> None:
+        image = (
+            capture.Capture(data, {"title": data.decode(), "receipt": "private"}) if data else None
+        )
+        controller._show(target, 0, image)
+
+    state.show = show
     state.controller = controller
     state.permissions = permissions
     try:
@@ -154,17 +162,24 @@ def test_only_approved_snapshot_can_leave_desktop_even_across_hide_and_navigatio
     api: QuickChatBridge = window.api
     state = api.quickChatReady()
     one, two = state["captures"]
+    assert "private" not in str(state) and "title" not in state
     assert not desktop.requests
     with pytest.raises(BridgeError, match="quick_chat_unavailable"):
-        api.quickChatImage(one)
+        api.quickChatCapture(one)
     with pytest.raises(BridgeError, match="declined"):
         api.quickChatApprove([one, two])
     assert _ORIGIN in desktop.requests[0]
     desktop.allow = True
     api.quickChatApprove([one, two])
-    assert base64.b64decode(api.quickChatImage(one)) == b"one"
+    first = api.quickChatCapture(one)
+    assert base64.b64decode(first["base64"]) == b"one"
+    assert first["quick_chat"] == {"title": "one", "receipt": "private"}
+    with pytest.raises(BridgeError, match="quick_chat_unavailable"):
+        api.quickChatImage(one)
     window.native.Deactivate()
     assert base64.b64decode(api.quickChatImage(two)) == b"two"
+    with pytest.raises(BridgeError, match="quick_chat_unavailable"):
+        api.quickChatCapture(two)
     with pytest.raises(BridgeError, match="quick_chat_unavailable"):
         api.quickChatApprove([two])
     desktop.show(b"three")
@@ -177,11 +192,11 @@ def test_only_approved_snapshot_can_leave_desktop_even_across_hide_and_navigatio
         api.quickChatApprove([three])
     current = False
     with pytest.raises(BridgeError, match="quick_chat_unavailable"):
-        api.quickChatImage(three)
+        api.quickChatCapture(three)
     api.quickChatApprove([three])
     desktop.target = QuickChatTarget(_ORIGIN, "alex", "ephemeral", "")
     with pytest.raises(BridgeError, match="quick_chat_closed"):
-        api.quickChatImage(three)
+        api.quickChatCapture(three)
 
 
 def test_server_change_during_window_creation_discards_the_capture(
@@ -209,10 +224,11 @@ def test_close_discards_in_flight_window_capture(
     release = threading.Event()
     delivered = threading.Event()
 
-    def delayed(_hwnd: int) -> bytes:
+    def delayed(_hwnd: int, computer: str, computer_id: str | None) -> capture.Capture:
         rendering.set()
+        assert (computer, computer_id) == ("office", "pc_one")
         assert release.wait(1)
-        return b"late"
+        return capture.Capture(b"late", {})
 
     def run(_window: Any, action: Callable[[], None]) -> None:
         action()

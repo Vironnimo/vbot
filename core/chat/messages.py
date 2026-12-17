@@ -159,6 +159,7 @@ from core.chat.content_blocks import (
     ContentBlock,
     TextBlock,
     content_block_to_dict,
+    quick_chat_labels,
 )
 from core.chat.errors import ChatMessageValidationError
 from core.chat.output_files import AssistantFileReference
@@ -210,8 +211,15 @@ _OBJECT_FIELDS = frozenset(
 
 
 def compaction_user_quote_text(fields: JsonObject) -> str:
-    """Quote the canonical User input while keeping import provenance out of Context."""
+    """Quote the User input without private import or desktop routing data."""
     visible = {key: value for key, value in fields.items() if key != "external_history"}
+    if isinstance(content := visible.get("content"), list):
+        visible["content"] = [
+            {**block, "quick_chat": quick_chat_labels(block["quick_chat"])}
+            if isinstance(block, dict) and isinstance(block.get("quick_chat"), dict)
+            else block
+            for block in content
+        ]
     quoted = json.dumps(visible, ensure_ascii=False, separators=(",", ":"))
     return COMPACTION_USER_QUOTE_PREFIX + quoted.replace("<", "\\u003c").replace(">", "\\u003e")
 

@@ -371,15 +371,6 @@ def _run_desktop(
         own_server=access.is_installation_server,
         confirm=confirm,
     )
-    quick_chat = QuickChat(
-        webview=webview,
-        settings_path=settings_file,
-        permissions=permissions,
-        page_events=page_events,
-        focus_main=lambda: desktop_window.WindowFocus(
-            window_holder[0], window_state
-        ).bring_to_front(),
-    )
 
     def publish_sharing(status: Mapping[str, Any]) -> None:
         if permissions.may_publish_sharing(status["server_url"]):
@@ -394,6 +385,26 @@ def _run_desktop(
         extension_catalog=native_extensions,
         reload_extensions=reload_native_extensions,
         publish=publish_sharing,
+    )
+
+    def quick_chat_computer(origin: str) -> tuple[str, str | None]:
+        status = computer_sharing.status()
+        computer_id = None
+        if access.is_installation_server(origin):
+            computer_id = "server"
+        elif _windows.url_origin(status["server_url"]) == origin:
+            computer_id = status["computer_id"]
+        return status["name"], computer_id
+
+    quick_chat = QuickChat(
+        webview=webview,
+        settings_path=settings_file,
+        permissions=permissions,
+        page_events=page_events,
+        computer=quick_chat_computer,
+        focus_main=lambda: desktop_window.WindowFocus(
+            window_holder[0], window_state
+        ).bring_to_front(),
     )
     desktop_restart = (
         restart.DesktopRestart(

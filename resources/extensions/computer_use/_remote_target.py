@@ -70,6 +70,12 @@ class RemoteDesktopTarget:
         timeout = max(30.0, float(params.get("seconds", 0)) + 15)
         if operation == "type":
             timeout = max(timeout, len(str(params.get("text", ""))) * 0.06 + 15)
+        if operation == "quick_chat_window":
+            # Optional context: never queue behind desktop input or hold up a chat
+            # question for the normal deadline of a native operation.
+            if self._lock.locked():
+                return {}
+            timeout = 1.5
 
         async def perform() -> dict[str, Any]:
             if self._closed or connection != self._connection:
@@ -160,6 +166,27 @@ class RemoteDesktopTarget:
 
     def snapshot(self, points: list[tuple[int, int]]) -> DesktopSnapshot:
         return snapshot_value(self._call("snapshot", points=[list(point) for point in points]))
+
+    def quick_chat_window(
+        self, receipt: str, digest: str
+    ) -> tuple[WindowInfo, tuple[int, int, int, int], tuple[Display, ...]] | None:
+        data = self._call("quick_chat_window", receipt=receipt, digest=digest)
+        area = data.get("area")
+        if (
+            not isinstance(area, list)
+            or len(area) != 4
+            or any(type(value) is not int for value in area)
+        ):
+            return None
+        try:
+            window = window_value(data.get("window"))
+            displays = tuple(display_value(item) for item in data["displays"])
+        except ValueError, KeyError, TypeError, OverflowError:
+            return None
+        left, top, right, bottom = area
+        if window is None or not displays or left >= right or top >= bottom:
+            return None
+        return window, (left, top, right, bottom), displays
 
     def capture_region(
         self,

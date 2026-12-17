@@ -716,6 +716,9 @@ class RequestBuilder:
                 effective_input_modalities,
                 prompt_state,
                 can_read_files=inputs.ssh_directory is None and "read" in allowed_tool_names,
+                quick_chat=inputs.quick_chat(self._dependencies, allowed_tool_names)
+                if inputs.quick_chat
+                else None,
                 live_messages=live_messages,
             ),
             tools,

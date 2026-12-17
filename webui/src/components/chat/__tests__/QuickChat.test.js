@@ -41,6 +41,18 @@ function bridge(overrides = {}) {
   return api;
 }
 
+function source(title) {
+  return {
+    computer: 'PC',
+    app: 'Editor',
+    title,
+    process: 'editor.exe',
+    captured_at: '2026-12-17T12:30:45Z',
+    computer_id: 'server',
+    receipt: `proof-${title}`,
+  };
+}
+
 function push(state) {
   window.dispatchEvent(
     new CustomEvent('vbot-quick-chat', {
@@ -183,7 +195,11 @@ describe('Desktop Quick Chat', () => {
       '',
       '/?quick_chat=1&desktop_session=retry',
     );
-    const api = bridge();
+    const api = bridge({ captures: ['first', 'second'] });
+    api.quickChatCapture = vi.fn(async (id) => ({
+      base64: btoa('private screenshot'),
+      quick_chat: source(id),
+    }));
     uploadAttachmentMock.mockImplementation(async () => ({
       attachment_id: `saved-${uploadAttachmentMock.mock.calls.length}`,
       filename: 'screenshot.png',
@@ -197,8 +213,15 @@ describe('Desktop Quick Chat', () => {
     rpcMock.mockImplementation(createChatRpcMock({ streamHandler }));
     chat.mount({ target: document.body }, QuickChat);
     await waitForCondition(() => input());
+    expect(api.quickChatCapture).not.toHaveBeenCalled();
     sendComposerMessage('Question');
     await waitForCondition(() => document.querySelector('[role=alert]'));
+    expect(api.quickChatApprove).toHaveBeenCalledBefore(api.quickChatCapture);
+    expect(api.quickChatImage).not.toHaveBeenCalled();
+    expect(JSON.stringify(sessionStorage)).not.toContain(
+      btoa('private screenshot'),
+    );
+    expect(JSON.stringify(localStorage)).not.toContain('proof-first');
     expect(api.quickChatSent).not.toHaveBeenCalled();
     await chat.unmount();
 
@@ -208,12 +231,19 @@ describe('Desktop Quick Chat', () => {
     expect(streamHandler).toHaveBeenCalledTimes(2);
     sendComposerMessage('Question');
     await waitForText('Hello');
-    expect(uploadAttachmentMock).toHaveBeenCalledOnce();
+    expect(uploadAttachmentMock).toHaveBeenCalledTimes(2);
+    expect(api.quickChatCapture.mock.calls).toEqual([['first'], ['second']]);
     expect(api.quickChatApprove).toHaveBeenCalledOnce();
     const requests = rpcCalls('chat.stream');
     expect(requests[0].input_id).toBeTruthy();
+    expect(requests[0].content).toMatchObject([
+      { type: 'text', text: 'Question' },
+      { type: 'media', attachment_id: 'saved-1', quick_chat: source('first') },
+      { type: 'media', attachment_id: 'saved-2', quick_chat: source('second') },
+    ]);
     expect(requests[2]).toEqual(requests[0]);
-    expect(api.quickChatSent).toHaveBeenCalledWith(['first']);
+    expect(api.quickChatSent).toHaveBeenCalledWith(['first', 'second']);
+    expect(JSON.stringify(sessionStorage)).not.toContain('proof-first');
 
     // The preview may outlive its acknowledgement. Don't send it twice.
     await chat.unmount();
@@ -223,6 +253,37 @@ describe('Desktop Quick Chat', () => {
     sendComposerMessage('Follow up');
     await waitForCondition(() => streamHandler.mock.calls.length === 4);
     expect(rpcCalls('chat.stream')[3].content).toBe('Follow up');
+  });
+
+  it('keeps a window title with a possible API key out of retry storage', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/?quick_chat=1&desktop_session=private',
+    );
+    const api = bridge();
+    const details = source('sk-private-token');
+    api.quickChatCapture = vi.fn(async () => ({
+      base64: 'AQID',
+      quick_chat: details,
+    }));
+    uploadAttachmentMock.mockResolvedValue({
+      attachment_id: 'saved',
+      filename: 'screenshot.png',
+      media_type: 'image/png',
+    });
+    rpcMock.mockImplementation(
+      createChatRpcMock({
+        streamHandler: vi.fn().mockRejectedValue({ code: 'network_error' }),
+      }),
+    );
+    chat.mount({ target: document.body }, QuickChat);
+    await waitForCondition(() => input());
+    sendComposerMessage('Question');
+    await waitForCondition(() => document.querySelector('[role=alert]'));
+    expect(rpcCalls('chat.stream')[0].content[1].quick_chat).toEqual(details);
+    expect(JSON.stringify(sessionStorage)).not.toContain(details.title);
+    expect(JSON.stringify(localStorage)).not.toContain(details.title);
   });
 
   it('waits for the native bridge and opens a fixed Session on a failed capture', async () => {

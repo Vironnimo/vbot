@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+import re
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from core.attachments import AttachmentError, canonical_extension_for_media_type
 from core.secrets.agent_secrets import SecretMasker
 from core.utils.errors import VBotError
+from core.utils.ids import is_safe_id
+from core.utils.timestamps import canonical_timestamp
 
 
 def direct_inputs_suffix(input_modalities: frozenset[str], wire_media_types: frozenset[str]) -> str:
@@ -44,6 +47,14 @@ class ContentBlockError(VBotError):
     """Raised when content blocks cannot be serialized or parsed."""
 
 
+_WINDOW_LABEL_LIMITS = {"computer": 256, "app": 256, "title": 1024, "process": 256}
+
+
+def quick_chat_labels(source: dict[str, str]) -> dict[str, str]:
+    """Only capture-time observations belong in prose or historical quotes."""
+    return {key: source[key] for key in (*_WINDOW_LABEL_LIMITS, "captured_at") if source.get(key)}
+
+
 @dataclass(frozen=True)
 class TextBlock:
     """Plain text content block."""
@@ -66,6 +77,9 @@ class MediaBlock:
     # Speech-to-text of an audio block, written by Chat before the message is
     # persisted, so history, search and accessors carry what was said.
     transcription: str | None = None
+    # One Desktop Quick Chat capture. Its labels are untrusted attachment data.
+    # The opaque receipt is for verification by the native Computer Use target.
+    quick_chat: dict[str, str] | None = field(default=None, hash=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -108,13 +122,13 @@ def masked_content(
 ) -> str | list[ContentBlock]:
     """User input with every known Secret value replaced by its reference.
 
-    Covers typed text, transcribed audio and ``@``-mention snapshots, so no
-    value the user pasted reaches the Session history or a Provider.
+    Covers typed text, transcribed audio, Quick Chat window labels and
+    ``@``-mention snapshots before they reach Session history or a Provider.
     """
-    if not masker:
-        return content
     if isinstance(content, str):
         return masker.mask(content)
+    if not masker and not any(isinstance(b, MediaBlock) and b.quick_chat for b in content):
+        return content
     return [_masked_block(block, masker) for block in content]
 
 
@@ -122,11 +136,19 @@ def _masked_block(block: ContentBlock, masker: SecretMasker) -> ContentBlock:
     if isinstance(block, TextBlock):
         return replace(block, text=masker.mask(block.text))
     if isinstance(block, MediaBlock):
+        capture = block.quick_chat
+        if capture:
+            # Window titles can contain credentials. Redact even newly recognized
+            # keys without granting them to the Agent or modifying native proofs.
+            capture = dict(capture)
+            for name, limit in _WINDOW_LABEL_LIMITS.items():
+                capture[name] = masker.mask_unbound(capture[name])[:limit]
         return replace(
             block,
             filename=masker.mask(block.filename),
             media_type=masker.mask(block.media_type),
             transcription=masker.mask(block.transcription) if block.transcription else None,
+            quick_chat=capture,
         )
     if isinstance(block, FileBlock):
         return replace(
@@ -158,6 +180,8 @@ def content_block_to_dict(block: ContentBlock) -> dict[str, Any]:
             payload["image_reference"] = block.image_reference
         if block.transcription is not None:
             payload["transcription"] = block.transcription
+        if block.quick_chat is not None:
+            payload["quick_chat"] = dict(block.quick_chat)
         return payload
 
     if isinstance(block, FileBlock):
@@ -188,13 +212,17 @@ def content_block_from_dict(data: dict[str, Any]) -> ContentBlock:
         return TextBlock(type="text", text=_require_string(data, "text"))
 
     if block_type == "media":
+        media_type = _require_string(data, "media_type")
         return MediaBlock(
             type="media",
             attachment_id=_require_string(data, "attachment_id"),
             filename=_require_string(data, "filename"),
-            media_type=_require_string(data, "media_type"),
+            media_type=media_type,
             image_reference=_optional_positive_integer(data, "image_reference"),
             transcription=_optional_non_empty_string(data, "transcription"),
+            quick_chat=_quick_chat_from_dict(data["quick_chat"], media_type)
+            if "quick_chat" in data
+            else None,
         )
 
     if block_type == "file":
@@ -209,6 +237,35 @@ def content_block_from_dict(data: dict[str, Any]) -> ContentBlock:
         return _file_mention_from_dict(data)
 
     raise ContentBlockError(f"unknown content block type: {block_type}")
+
+
+def _quick_chat_from_dict(value: object, media_type: str) -> dict[str, str]:
+    if media_type != "image/png" or not isinstance(value, dict):
+        raise ContentBlockError("quick_chat requires a window description on a PNG image")
+    capture = {}
+    for name, limit in _WINDOW_LABEL_LIMITS.items():
+        label = _require_string(value, name)
+        if len(label) > limit or (name == "computer" and not label.strip()):
+            raise ContentBlockError(f"invalid quick_chat.{name}")
+        capture[name] = label
+    captured_at = _require_string(value, "captured_at")
+    if len(captured_at) > 40:
+        raise ContentBlockError("invalid quick_chat.captured_at")
+    try:
+        capture["captured_at"] = canonical_timestamp(captured_at)
+    except ValueError as exc:
+        raise ContentBlockError("quick_chat.captured_at requires a timestamp with offset") from exc
+    if "computer_id" in value:
+        identifier = _require_string(value, "computer_id")
+        if identifier != "server" and not (identifier.startswith("pc_") and is_safe_id(identifier)):
+            raise ContentBlockError("invalid quick_chat.computer_id")
+        capture["computer_id"] = identifier
+    if "receipt" in value:
+        receipt = _require_string(value, "receipt")
+        if len(receipt) > 4096 or not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", receipt):
+            raise ContentBlockError("invalid quick_chat.receipt")
+        capture["receipt"] = receipt
+    return capture
 
 
 def _file_mention_from_dict(data: dict[str, Any]) -> FileMentionBlock:

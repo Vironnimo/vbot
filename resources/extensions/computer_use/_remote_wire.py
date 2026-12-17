@@ -59,7 +59,12 @@ def display_value(data: dict[str, Any]) -> Display:
 def window_data(window: WindowInfo | None) -> dict[str, Any] | None:
     if window is None:
         return None
-    return {**asdict(window), "app": app_data(window.app)}
+    data = {**asdict(window), "app": app_data(window.app)}
+    if window.native_keys:
+        data["native_keys"] = sorted(window.native_keys)
+    else:
+        del data["native_keys"]
+    return data
 
 
 def window_value(data: dict[str, Any] | None) -> WindowInfo | None:
@@ -77,6 +82,7 @@ def window_value(data: dict[str, Any] | None) -> WindowInfo | None:
         int(data.get("owner", 0)),
         bool(data.get("shell", False)),
         int(data.get("process_id", 0)),
+        frozenset(data["native_keys"]) if data.get("native_keys") else None,
     )
 
 

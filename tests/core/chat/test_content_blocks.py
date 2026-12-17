@@ -12,7 +12,9 @@ from core.chat.content_blocks import (
     TextBlock,
     content_block_from_dict,
     content_block_to_dict,
+    masked_content,
 )
+from core.secrets.agent_secrets import SecretMasker
 
 
 class TestContentBlocks:
@@ -110,6 +112,25 @@ class TestContentBlocks:
         assert content_block_from_dict(serialized) == block
         with pytest.raises(FrozenInstanceError):
             block.type = "changed"
+
+    def test_quick_chat_masks_window_labels_without_changing_the_native_proof(self):
+        known = "known-private-token"
+        detected = "ghp_" + ("aB3dE6gH9jK2mN5pQ8sT1vW4yZ7" * 2)[:36]
+        source = {
+            "computer": "workstation",
+            "app": "Editor",
+            "process": "editor.exe",
+            "title": f"{known} {detected}",
+            "captured_at": "2026-12-17T14:00:00.000000Z",
+            "receipt": known,
+        }
+        block = MediaBlock("media", "att_1", "screenshot.png", "image/png", quick_chat=source)
+        assert detected not in masked_content([block], SecretMasker({}))[0].quick_chat["title"]
+        [masked] = masked_content([block], SecretMasker({known: "{{secret:TOKEN}}"}))
+        assert "{{secret:TOKEN}}" in masked.quick_chat["title"]
+        assert detected not in masked.quick_chat["title"]
+        assert masked.quick_chat["receipt"] == known
+        assert block.quick_chat["title"] == f"{known} {detected}"
 
     @pytest.mark.parametrize(
         "payload",

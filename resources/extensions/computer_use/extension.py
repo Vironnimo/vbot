@@ -30,6 +30,7 @@ from core.utils.workers import settle_before_cancelling
 from ._access import (
     Access,
     AccessRequests,
+    SessionKey,
     Sessions,
     SessionState,
     request_message,
@@ -46,6 +47,7 @@ from ._presentation import (
     _unexpected_text,
     _with_screen,
 )
+from ._quick_chat import QuickChatImage
 from ._registration import register as register
 from .target import AppInfo, CaptureChangedError, DesktopTarget, InputInterrupted, TargetError
 
@@ -119,6 +121,10 @@ def _new_hotkey(callback: Callable[[object], None]) -> Hotkey:
     return hotkey
 
 
+def _session_key(context: ToolContext) -> SessionKey:
+    return context.project_id, context.agent_id, context.session_id, context.session_generation_id
+
+
 class ComputerUseService:
     """Desktop access for Agents: permission, approvals, serialization and stop control."""
 
@@ -174,7 +180,7 @@ class ComputerUseService:
 
     # Lifecycle
 
-    async def start(self, host: ExtensionHost) -> None:
+    async def start(self, host: ExtensionHost, *, probe: bool = True) -> None:
         self.host = host
         self._loop = asyncio.get_running_loop()
         if self._computer_name is None:
@@ -183,7 +189,7 @@ class ComputerUseService:
             self._routing = ComputerRouting(self, host)
         self._executor = ThreadPoolExecutor(1, thread_name_prefix="computer-use")
         try:
-            self._unready = await self._on_worker(self._probe_target)
+            self._unready = await self._on_worker(self._probe_target) if probe else None
         except TargetError as error:
             self._unready = str(error)
         except Exception:
@@ -639,7 +645,7 @@ class ComputerUseService:
     def _admit(self, context: ToolContext, desktop: Desktop) -> None:
         """Recheck authority at desktop admission, after every preparation wait."""
         self._authorize(context, context.tool_name)
-        key = (context.project_id, context.agent_id, context.session_id)
+        key = _session_key(context)
         if not self.sessions.current(key, desktop.state):
             raise self._state_expired()
         desktop.access = Access(desktop.state, ask=self.asks_per_app())
@@ -717,7 +723,7 @@ class ComputerUseService:
     async def _begin(self, context: ToolContext, tool: str) -> tuple[SessionState, Any]:
         """Refuse the call unless Computer Use is ready and this Agent may use *tool*."""
         self._authorize(context, tool)
-        key = (context.project_id, context.agent_id, context.session_id)
+        key = _session_key(context)
         state = self.sessions.use(key)
         if self._target is None:
             try:
@@ -740,7 +746,7 @@ class ComputerUseService:
             raise CallRefusedError("computer_use_unavailable", reason)
         return state, agent
 
-    def _authorize(self, context: ToolContext, tool: str) -> Any:
+    def _authorize(self, context: ToolContext, tool: str, *, agent: Any = None) -> Any:
         """Read the calling Agent's current policy without yielding."""
         registry = self.api.operations.tool_registry
         stopped = (
@@ -758,7 +764,8 @@ class ComputerUseService:
                 "Computer Use works only inside a Session. Nothing was done.",
             )
         try:
-            agent = self.host.resolve_tool_agent(context)
+            if agent is None:
+                agent = self.host.resolve_tool_agent(context)
         except ValueError as error:
             self.api.logger.warning(
                 "Computer Use could not identify calling Agent (error=%s)", error
@@ -786,6 +793,89 @@ class ComputerUseService:
                 "computer_use_interrupted", "The Run was cancelled. Nothing was done."
             )
         return agent
+
+    async def _quick_chat_allowed(self, context: ToolContext) -> bool:
+        """Resolve the Agent off the Event Loop while Chat is building requests."""
+        if self.host is None or self.host.resolve_tool_agent_async is None:
+            return False
+        try:
+            agent = await self.host.resolve_tool_agent_async(context)
+        except ValueError:
+            return False
+        if agent is None:
+            return False
+        self._authorize(context, context.tool_name, agent=agent)
+        return True
+
+    async def quick_chat_screenshot(
+        self,
+        context: ToolContext,
+        *,
+        computer_id: str,
+        receipt: str,
+        digest: str,
+        width: int,
+        height: int,
+        lookup_only: bool = False,
+    ) -> dict[str, str] | None:
+        """Optional Quick Chat metadata. Never start desktop control or ask for access here."""
+        if self._routing is None or context.tool_name not in {
+            "computer",
+            "computer_batch",
+            "computer_apps",
+        }:
+            return None
+        try:
+            owner = await self._routing.screenshot_owner(
+                context, computer_id, lookup_only=lookup_only
+            )
+            if owner is None:
+                return None
+            image = QuickChatImage(
+                computer_id,
+                receipt,
+                digest,
+                width,
+                height,
+                coordinates=context.tool_name != "computer_apps",
+            )
+            key = _session_key(context)
+            current = owner.sessions.peek(key)
+            if lookup_only:
+                if current is None or not image.references(
+                    Access(current, ask=owner.asks_per_app())
+                ):
+                    return None
+                if (
+                    not await owner._quick_chat_allowed(context)
+                    or owner.sessions.peek(key) is not current
+                ):
+                    return None
+                return image.references(Access(current, ask=owner.asks_per_app()))
+            # Optional metadata must not queue behind a long desktop action.
+            if owner._lock.locked():
+                return None
+            async with owner._lock:
+                if not await owner._quick_chat_allowed(context):
+                    return None
+                state = owner.sessions.use(key, refresh=False)
+                if owner.asks_per_app() and not state.grants:
+                    return None
+                if found := image.references(Access(state, ask=owner.asks_per_app())):
+                    return found
+                if owner._target is None:
+                    await owner._on_worker(owner._open_target)
+                assert owner._target is not None
+                if owner is self and await owner._on_worker(owner._target.readiness) is not None:
+                    return None
+                frame = await owner._on_worker(image.observe, owner._target)
+                if frame is None or not await owner._quick_chat_allowed(context):
+                    return None
+                if owner.sessions.peek(key) is not state:
+                    return None
+                return image.references(Access(state, ask=owner.asks_per_app()), frame)
+        except CallRefusedError, TargetError:
+            return None
 
     async def computer(self, context: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
         if self._routing is not None:
@@ -1118,9 +1208,7 @@ class ComputerUseService:
                 "user how to proceed; do not request them again unless the user asks you to.",
             )
         self._authorize(context, "computer_apps")
-        if not self.sessions.current(
-            (context.project_id, context.agent_id, context.session_id), access.state
-        ):
+        if not self.sessions.current(_session_key(context), access.state):
             raise self._state_expired()
         state = access.state
         for app in new:

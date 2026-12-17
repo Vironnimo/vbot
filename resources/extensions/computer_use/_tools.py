@@ -55,8 +55,8 @@ COMPUTER_DESCRIPTION = (
     "Operate the selected computer's desktop (Windows) with "
     "screenshots, mouse, keyboard and UI elements. Use inspect when you need UI elements, "
     "text or focus state; screenshots remain the default. Start with a screenshot unless "
-    "the last result already shows the screen; it shows the foreground window unless you "
-    "choose a whole display with view. Coordinates are [x, y] pixels of the latest "
+    "you already have a current screenshot_id. Screenshots show the foreground window "
+    "unless you choose a whole display with view. Coordinates are [x, y] pixels of the latest "
     "screenshot, or the one named by screenshot_id, counted from its top-left corner: "
     "use the position where you see the target, and the Tool maps it to the screen. "
     "Input returns a fresh screenshot "
@@ -152,8 +152,8 @@ _ACTION_PROPERTIES: dict[str, Any] = {
     "screenshot_id": {
         "type": "string",
         "description": (
-            "The screenshot_id of an earlier screenshot that coordinate, start_coordinate, "
-            "path or region refer to, as a result gave it. Omit to use the latest screenshot."
+            "The screenshot_id shown with the image for coordinate, start_coordinate, path or "
+            "region. Required for Quick Chat images. Otherwise defaults to the latest screenshot."
         ),
     },
     "view": {

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from core.attachments.images import OriginalImageData, PixelExactImageData, image_payload_digest
+from core.chat._quick_chat import QuickChatNote
 from core.chat.messages import ChatMessage, JsonObject
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.providers.errors import ProviderImageLimitError
@@ -93,13 +94,38 @@ def original_image_block(block: JsonObject) -> JsonObject:
 
 def expand_repeated_images(messages: list[JsonObject]) -> list[JsonObject]:
     """Expose every active image to context hooks, including copies they can redact."""
-    field = TOOL_RESULT_CONTENT_BLOCKS_FIELD
     result = list(messages)
     for index, message in enumerate(messages):
+        field = "content" if message.get("role") == "user" else TOOL_RESULT_CONTENT_BLOCKS_FIELD
         blocks = message.get(field)
         if isinstance(blocks, list) and any(isinstance(block, _Repeat) for block in blocks):
             result[index] = {**message, field: list(map(original_image_block, blocks))}
     return result
+
+
+def _check_quick_chat_notes(messages: list[JsonObject]) -> None:
+    """A limit or context hook may have removed the pixels but left their note."""
+    for index, message in enumerate(messages):
+        blocks = message.get("content")
+        if message.get("role") != "user" or not isinstance(blocks, list):
+            continue
+        previous_id = None
+        for position, block in enumerate(blocks):
+            if not isinstance(block, dict):
+                previous_id = None
+                continue
+            note = block.get("text")
+            if isinstance(note, QuickChatNote) and note.screenshot_id != previous_id:
+                if messages[index] is message:
+                    messages[index] = {**message, "content": list(blocks)}
+                messages[index]["content"][position] = {**block, "text": note.without_image()}
+            data = block.get("base64")
+            if isinstance(block, _Repeat):
+                previous_id = block.screenshot_id
+            elif isinstance(data, PixelExactImageData) and block.get("type") == "media":
+                previous_id = data.screenshot_id
+            else:
+                previous_id = None
 
 
 @dataclass(frozen=True)
@@ -203,7 +229,7 @@ def _request_images(
                     digest = digests[payload] = image_payload_digest(*payload)
                 active[payload] = digest
                 key = (str(role), identity, block_index, digest)
-            exact = data if role == "tool" and isinstance(data, PixelExactImageData) else None
+            exact = data if isinstance(data, PixelExactImageData) else None
             target = exact.screenshot_target if exact else None
             shot_id = (
                 slot.screenshot_id
@@ -216,7 +242,14 @@ def _request_images(
                 not target
                 or not shot_id
                 or not is_safe_id(shot_id)
-                or shot_id not in str(message.get("content"))
+                or not (
+                    shot_id in str(message.get("content"))
+                    if role == "tool"
+                    else any(
+                        isinstance(part, dict) and shot_id in str(part.get("text", ""))
+                        for part in content
+                    )
+                )
             ):
                 target = shot_id = None
             images.append(
@@ -607,6 +640,7 @@ class RequestImageBudget:
                 if result[index] is messages[index]:
                     result[index] = {**messages[index], field_name: list(blocks)}
                 result[index][field_name][image.block_index] = replacement
+        _check_quick_chat_notes(result)
         return result
 
 

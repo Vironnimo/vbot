@@ -255,6 +255,7 @@ async def persist_steering_input(
     context.request = active_request
     if direct_input:
         context.direct_user_input = True
+        context.admit_quick_chat(message)
     if target_changed and reply_target is not None:
         report_subagent_reply_target(dependencies, session, reply_target, message.id)
     if request.session_message and request.sender is not None:

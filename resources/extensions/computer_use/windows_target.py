@@ -91,7 +91,9 @@ class WindowsTarget(WindowsInput):
 
     def displays(self) -> list[Display]:
         _win32.enter_thread()
-        monitors = _win32.monitors()
+        return self._named_displays(_win32.monitors())
+
+    def _named_displays(self, monitors: Sequence[_win32.Monitor]) -> list[Display]:
         if not monitors:
             raise TargetError("Windows reports no display.", "computer_use_unavailable")
         devices = tuple(sorted(monitor.device for monitor in monitors))
@@ -101,6 +103,27 @@ class WindowsTarget(WindowsInput):
 
     def snapshot(self, points: list[tuple[int, int]]) -> DesktopSnapshot:
         return snapshot(self, points)
+
+    def quick_chat_window(
+        self, receipt: str, digest: str
+    ) -> tuple[WindowInfo, tuple[int, int, int, int], tuple[Display, ...]] | None:
+        from ._quick_capture import verify
+
+        match = verify(receipt, digest, self._quick_chat_source)
+        if match is None:
+            return None
+        window, area, monitors = match
+        return window, area, tuple(self._named_displays(monitors))
+
+    def _quick_chat_source(self, handle: int) -> WindowInfo | None:
+        # A question about a window need not start PowerShell or wait for the
+        # Start menu. Check just the window named by the native receipt.
+        if _win32.root_window(handle) != handle:
+            return None
+        bounds = _visible_bounds(handle, _win32.virtual_screen())
+        if bounds is None:
+            return None
+        return self._describe(handle, bounds, self._resolver(_win_apps.StartIndex()))
 
     def capture_region(
         self,
@@ -217,28 +240,12 @@ class WindowsTarget(WindowsInput):
     def windows(self) -> list[WindowInfo]:
         _win32.enter_thread()
         resolver = self._resolver()
-        left, top, width, height = _win32.virtual_screen()
+        screen = _win32.virtual_screen()
         found = []
         for handle in _win32.top_level_windows():
-            if (
-                not _win32.is_visible(handle)
-                or _win32.is_minimized(handle)
-                or _win32.is_cloaked(handle)
-            ):
-                continue
-            bounds = _win32.window_bounds(handle)
-            if bounds is None or bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
-                continue
-            if (
-                bounds[2] <= left
-                or bounds[3] <= top
-                or bounds[0] >= left + width
-                or bounds[1] >= top + height
-            ):
-                continue  # parked off-screen
-            if _invisible_overlay(handle):
-                continue
-            found.append(self._describe(handle, bounds, resolver))
+            bounds = _visible_bounds(handle, screen)
+            if bounds is not None:
+                found.append(self._describe(handle, bounds, resolver))
         return found
 
     def foreground(self) -> WindowInfo | None:
@@ -384,6 +391,7 @@ class WindowsTarget(WindowsInput):
         resolver: _win_apps.AppResolver,
     ) -> WindowInfo:
         app, facts = resolver.window(handle)
+        native_keys = _win_apps.identity_keys(facts.path, facts.family)
         left, top, right, bottom = bounds or _win32.window_bounds(handle) or (0, 0, 0, 0)
         return WindowInfo(
             handle=handle,
@@ -397,6 +405,7 @@ class WindowsTarget(WindowsInput):
             owner=_win32.window_owner(handle),
             shell=_win_apps.is_shell_surface(_win32.window_class(handle), facts.executable),
             process_id=_win32.window_process(handle)[0],
+            native_keys=native_keys if native_keys and native_keys < app.keys else None,
         )
 
     @staticmethod
@@ -460,6 +469,25 @@ class WindowsTarget(WindowsInput):
                     "or click its taskbar button."
                 )
             self._pause(0.05)
+
+
+def _visible_bounds(
+    handle: int, screen: tuple[int, int, int, int]
+) -> tuple[int, int, int, int] | None:
+    if not _win32.is_visible(handle) or _win32.is_minimized(handle) or _win32.is_cloaked(handle):
+        return None
+    bounds = _win32.window_bounds(handle)
+    if bounds is None or bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
+        return None
+    left, top, width, height = screen
+    if (
+        bounds[2] <= left
+        or bounds[3] <= top
+        or bounds[0] >= left + width
+        or bounds[1] >= top + height
+    ):
+        return None  # parked off-screen
+    return None if _invisible_overlay(handle) else bounds
 
 
 def _invisible_overlay(handle: int) -> bool:

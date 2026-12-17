@@ -24,6 +24,7 @@ APP_DESKTOP_TARGET = tuple(
         "windows_target",
         "hotkey",
         "_capture",
+        "_quick_capture",
         "_imaging",
         "_uia_worker",
         "_win32",
