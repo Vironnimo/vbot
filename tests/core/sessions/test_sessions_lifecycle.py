@@ -534,9 +534,11 @@ def test_fork_titles_and_classifies_the_copy_in_its_one_write(manager, monkeypat
         asyncio.run(manager.fork(source.address, run_kind="reflection"))
 
 
-def test_archive_hides_session_until_its_entry_is_restored(manager) -> None:
+@pytest.mark.parametrize("target_id", [None, "session-two"])
+def test_archive_hides_session_until_its_entry_is_restored(manager, target_id: str | None) -> None:
     address = _address("coder", "session-one")
     manager.create("coder", session_id=address.session_id)
+    affinity = manager.prompt_cache_affinity_id(address)
 
     ref = asyncio.run(manager.archive(address))
 
@@ -545,9 +547,11 @@ def test_archive_hides_session_until_its_entry_is_restored(manager) -> None:
     with pytest.raises(ChatSessionError, match="does not exist"):
         manager.get(address)
     ledger = manager.archive_ledger
-    ledger.begin_restore(ref.entry_id, {"target_id": None})
-    assert ledger.commit_restore(ref.entry_key) == (address,)
-    assert manager.exists(address) is True
+    ledger.begin_restore(ref.entry_id, {"target_id": target_id})
+    restored = _address("coder", target_id or address.session_id)
+    assert ledger.commit_restore(ref.entry_key, session_id=target_id) == (restored,)
+    assert manager.exists(restored) is True
+    assert manager.prompt_cache_affinity_id(restored) == affinity
 
 
 @pytest.mark.parametrize("pending", [False, True], ids=["available", "secret-cleanup-pending"])
