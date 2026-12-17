@@ -80,6 +80,29 @@ def test_what_the_powershell_guards_refused_names_the_next_step(
 
 
 @pytest.mark.parametrize(
+    ("command", "literal"),
+    [
+        (r'rg -n "import \$VBOT_HINT_ENV/src" src', True),
+        (r'cd src; rg.exe -il "one|\\\$VBOT_HINT_ENV|two" .', True),
+        (r'rg "$VBOT_HINT_ENV" src', False),
+        (r'rg needle "src\$VBOT_HINT_ENV"', False),
+        (r'rg --file "src\$VBOT_HINT_ENV" .', False),
+        (r"""rg '\$VBOT_HINT_ENV' src; Get-Content "src\$VBOT_HINT_ENV" """, False),
+    ],
+)
+def test_rg_regex_escape_preserves_a_literal_dollar_instead_of_reading_the_environment(
+    monkeypatch: pytest.MonkeyPatch, command: str, literal: bool
+) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+    monkeypatch.setenv("VBOT_HINT_ENV", "set")
+    output = _UNASSIGNED.format(command=command, name="VBOT_HINT_ENV")
+    hint = annotate_failure(command, 1, output)
+    assert hint is not None
+    assert (r"'\$VBOT_HINT_ENV'" in hint) is literal
+    assert ("$env:VBOT_HINT_ENV" in hint) is not literal
+
+
+@pytest.mark.parametrize(
     ("command", "output", "expected"),
     [
         # PowerShell and programs read /dev/null as a path on the current drive.
@@ -227,6 +250,7 @@ def test_bash_habits_in_powershell_name_the_powershell_form(
     ("command", "name", "expected", "template"),
     [
         ("which node", "which", "(Get-Command name).Source", NOT_RECOGNIZED),
+        ("Read-Content a.txt", "Read-Content", "Get-Content -LiteralPath", NOT_RECOGNIZED),
         ("export A=1", "export", "$env:NAME = 'value'", NOT_RECOGNIZED),
         ("make || true", "true", "drop `|| true`", NOT_RECOGNIZED),
         ("python3 app.py", "python3", "`python` (or `py`)", NOT_RECOGNIZED),

@@ -60,7 +60,7 @@ from cli._parser_operations import (
 from cli._parser_service import add_service_parser
 from cli._parser_setup import add_setup_parser
 from cli._progress import color_enabled, status_line
-from cli._recovery import format_command
+from cli._recovery import format_command, suggest_options
 from core.utils.config import DEFAULT_PORT
 
 AREA_ALIASES = {
@@ -129,7 +129,7 @@ class _CliParser(argparse.ArgumentParser):
             )
         hints = []
         for option in unknown[:3]:
-            matches = get_close_matches(option, selected._option_string_actions, n=3, cutoff=0.7)
+            matches = suggest_options(option, selected._option_string_actions)
             if matches:
                 hints.append(f"For {option}, did you mean {', '.join(matches)}?")
         details = "\n".join(

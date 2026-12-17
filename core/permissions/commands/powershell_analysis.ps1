@@ -394,10 +394,30 @@ function Get-Feed($Ast) {
     return $null
 }
 
+function Get-AssignedLiteralList($Right) {
+    if ($Right -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
+        $Right.Redirections.Count) { return $null }
+    $value = $Right.Expression
+    if ($value -is [System.Management.Automation.Language.ArrayExpressionAst]) {
+        # @() collects the output of a statement block. Only unwrap a single
+        # foreground expression so its literal elements are the whole output.
+        $block = $value.SubExpression
+        if ($block.Traps.Count -or $block.Statements.Count -ne 1 -or
+            $block.Statements[0].Background) { return $null }
+        $value = Get-SoleExpression $block.Statements[0]
+    }
+    if ($value -isnot [System.Management.Automation.Language.ArrayLiteralAst]) { return $null }
+    foreach ($item in $value.Elements) {
+        if ($item -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { return $null }
+    }
+    return $value
+}
+
 function Get-LiteralList($Reference) {
     if ($Reference -isnot [System.Management.Automation.Language.VariableExpressionAst]) { return $null }
     $name = Get-ReferenceName $Reference
-    $definition = $literalLists[$name]
+    $list = $literalLists[$name]
+    $definition = $list.definition
     if (-not $definition -or $definition.Extent.EndOffset -ge $Reference.Extent.StartOffset -or
         -not (Test-ValueScope $Reference)) { return $null }
     # An array can be changed through another reference. Accept an immediately
@@ -414,7 +434,7 @@ function Get-LiteralList($Reference) {
         ($n -is [System.Management.Automation.Language.CommandAst] -and
             $n.GetCommandName() -notin 'Get-Content', 'Measure-Object', 'Test-Path', 'ForEach-Object', 'Select-String', 'rg')
     }, $true)
-    if (-not $unknown) { return $definition.Right.Expression }
+    if (-not $unknown) { return $list.value }
     return $null
 }
 
@@ -790,13 +810,10 @@ function Get-Analysis([string]$Text) {
             $node.Left -is [System.Management.Automation.Language.VariableExpressionAst]) {
             $name = Get-ReferenceName $node.Left
             $directCounts[$name] = 1 + $directCounts[$name]
-            if ($assignmentCounts[$name] -eq 1 -and -not $script:FixedVariables.ContainsKey($name) -and
-                $node.Right -is [System.Management.Automation.Language.CommandExpressionAst] -and
-                $node.Right.Expression -is [System.Management.Automation.Language.ArrayLiteralAst] -and
-                $node.Right.Redirections.Count -eq 0 -and
-                @($node.Right.Expression.Elements | Where-Object {
-                    $_ -isnot [System.Management.Automation.Language.StringConstantExpressionAst]
-                }).Count -eq 0) { $literalLists[$name] = $node }
+            if ($assignmentCounts[$name] -eq 1 -and -not $script:FixedVariables.ContainsKey($name)) {
+                $list = Get-AssignedLiteralList $node.Right
+                if ($list) { $literalLists[$name] = @{ definition = $node; value = $list } }
+            }
         }
     }
     # A trap can continue after a terminating producer error with an earlier variable value.

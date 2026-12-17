@@ -824,7 +824,11 @@ def _work_tree_top(boundary: PermissionBoundary, folder: Path) -> tuple[Path, bo
 
 def _server_refusal(boundary: PermissionBoundary, command: SimpleCommand) -> PermissionRefusal:
     return boundary.refusal(
-        "command", _shown(command.source), "protected_location", location="vbot_server"
+        "command",
+        _shown(command.source),
+        "protected_location",
+        location="vbot_server",
+        detail="the command contains the protected vBot server address",
     )
 
 

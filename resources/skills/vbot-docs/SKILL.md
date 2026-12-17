@@ -20,7 +20,7 @@ Find recent Sessions with `vbot session list --limit 5` (add `--no-cron`, `--no-
 
 For a script that processes Chat Models, run `vbot model list --task chat --limit 20 --json` and read `result.models` from stdout. Pass each non-null `result.page.next_cursor` back with `--cursor`, keeping the filters and target. Use `vbot model list --task chat --all --json` when you need every matching Model at once. Other commands can return different fields. For example, `vbot session list --json` puts `sessions` and `next_cursor` at the top level.
 
-Use `vbot wakeword set --session this` to keep sending wakeword commands to this Session even after another Session becomes active. Use `--session active` to follow the Agent’s current Session instead. Both change the default and keep overrides. For one wake phrase, add `--phrase <model-id>` from `vbot wakeword show`. For a specific Desktop, add `--computer <id>` from `vbot wakeword list`.
+For a named wake phrase, find its model id with `vbot wakeword show`. To keep that phrase in this Session, use `vbot wakeword set --phrase <model-id> --session this`. Use `--session active` to follow the Agent’s current Session. Omit `--phrase` only when the user asks to change the default or all wake phrases. Existing overrides stay in place. If the scope is unclear, ask before changing the default. For a specific Desktop, add `--computer <id>` from `vbot wakeword list`.
 
 For finding past conversations by content, use `session_search` first. Read `references/session-search.md` for Session filters, transcripts, exact Tool Results, or when search excerpts lack the evidence.
 

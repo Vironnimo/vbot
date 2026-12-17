@@ -72,7 +72,7 @@ def _add_wakeword_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         commands,
         "set",
         "Save and show wakeword destinations for this server without enabling Voice",
-        example="wakeword set --session this",
+        example="wakeword set --phrase <model-id> --session this",
     )
     for parser in (show, change):
         parser.add_argument(
@@ -83,7 +83,8 @@ def _add_wakeword_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
     change.add_argument(
         "--phrase",
         metavar="<model-id>",
-        help="Command phrase id from wakeword show. Omit to edit the default, keeping overrides.",
+        help="For a named wake phrase, use its model id from wakeword show. "
+        "Omit to change the default for all phrases that inherit it.",
     )
     change.add_argument(
         "--session",

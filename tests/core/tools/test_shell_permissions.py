@@ -227,7 +227,7 @@ async def test_full_access_review_cannot_launch_in_a_retargeted_workdir(tmp_path
         pytest.param(
             {},
             plan(f"nc localhost {PORT}"),
-            "it is the vBot server itself",
+            "vBot server address",
             id="loopback-host-and-port",
         ),
         pytest.param(

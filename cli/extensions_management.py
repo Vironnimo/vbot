@@ -20,6 +20,7 @@ from typing import Any
 
 from cli._input import _read_stdin_utf8, _read_text_file, document_file_review
 from cli._pagination import list_result
+from cli._recovery import suggest_options
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
@@ -750,7 +751,7 @@ def _operation_arguments(operation: dict[str, Any], tokens: list[str]) -> dict[s
         key = token.removeprefix("--").replace("-", "_")
         if not token.startswith("--") or key not in properties:
             options = ["--" + name.replace("_", "-") for name in properties]
-            matches = get_close_matches(token.split("=", 1)[0], options, n=3, cutoff=0.7)
+            matches = suggest_options(token.split("=", 1)[0], options)
             hint = f" Did you mean {', '.join(matches)}?" if matches else ""
             raise ValueError(f"Unknown Extension argument.{hint} Available: {', '.join(options)}")
         if key in arguments:
