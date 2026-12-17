@@ -733,7 +733,13 @@ describe('CalendarView', () => {
         if (method === 'automation.list' && !refuse) return refresh.promise;
         return backend(method, params);
       });
-      mountedComponent = await mountCalendarView();
+      const listeners = new Set();
+      mountedComponent = await mountCalendarView({
+        subscribeAgentRenames(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      });
       document.querySelector('.calendar-cell .calendar-entry').click();
       flushSync();
       await waitForCondition(() =>
@@ -770,6 +776,8 @@ describe('CalendarView', () => {
       expect(rpcCalls('automation.update')).toHaveLength(2);
       // The event's card stays open below the closed job dialog.
       expect(document.querySelector('.calendar-event-card')).not.toBeNull();
+      for (const listener of listeners) listener('main', 'desk');
+      flushSync();
       document.querySelector('.calendar-job-main').click();
       await waitForCondition(() =>
         Boolean(document.getElementById('calendar-job-prompt')),
@@ -780,11 +788,19 @@ describe('CalendarView', () => {
       expect(
         document.getElementById('calendar-job-working-project').textContent,
       ).toContain(t('cron.execution.workspace'));
+      expect(
+        document.getElementById('calendar-job-target').textContent,
+      ).toContain('desk');
       refresh.resolve({
         jobs: [
           eventJob({ prompt: 'Pending event job', working_project_id: null }),
         ],
       });
+      await refresh.promise;
+      flushSync();
+      expect(
+        document.querySelector('.calendar-job-agent').textContent,
+      ).toContain('desk');
     });
 
     it('shows an entry in a card beside it that Escape or a press outside closes', async () => {

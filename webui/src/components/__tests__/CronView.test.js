@@ -1425,6 +1425,61 @@ describe('CronView', () => {
     expect(updateCronJobMock.mock.calls[2][0].repeat).toBe(4);
   });
 
+  it('keeps a newly selected Agent reusing the old id while the previous save completes', async () => {
+    let rename;
+    let job = cronJob();
+    listCronJobsMock.mockImplementation(async () => ({ jobs: [job] }));
+    const pending = Promise.withResolvers();
+    updateCronJobMock.mockReturnValueOnce(pending.promise);
+    mountView({
+      navigation: createStandaloneNavigation([job.id, 'settings']),
+      subscribeAgentRenames(listener) {
+        rename = listener;
+      },
+    });
+    await waitForCondition(() => document.getElementById('cron-job-name'));
+    const name = inputById('cron-job-name');
+    name.value = 'Updated';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
+    rename('agent-alpha', 'agent-beta');
+    flushSync();
+    chooseOption('cron-form-agent', 'Agent Alpha');
+    chooseOption('cron-working-project', t('cron.execution.workspace'));
+    job = cronJob({ name: 'Updated', agent_id: 'agent-beta' });
+    pending.resolve(job);
+    await waitForCondition(() => findButtonByText(t('common.save')));
+    expect(document.getElementById('cron-form-agent').textContent).toContain(
+      'Agent Alpha',
+    );
+    const refreshed = Promise.withResolvers();
+    job = cronJob({ name: 'Updated' });
+    updateCronJobMock.mockResolvedValueOnce(job);
+    listCronJobsMock.mockReturnValueOnce(refreshed.promise);
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => listCronJobsMock.mock.calls.length === 3);
+    expect(updateCronJobMock.mock.calls[1][0]).toMatchObject({
+      agent_id: 'agent-alpha',
+      working_project_id: null,
+    });
+    rename('agent-alpha', 'agent-beta');
+    refreshed.resolve({ jobs: [job] });
+    await waitForCondition(() =>
+      document.querySelector('.save-status__text--saved'),
+    );
+    expect(document.getElementById('cron-form-agent').textContent).toContain(
+      'Agent Beta',
+    );
+    name.value = 'Changed again';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 3);
+    expect(updateCronJobMock.mock.calls[2][0]).not.toHaveProperty('agent_id');
+  });
+
   it('keeps once run_at and session_id when saving another field', async () => {
     const storedRunAt = '2026-05-14T10:00:00+00:00';
 

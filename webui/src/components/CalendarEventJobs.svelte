@@ -43,6 +43,7 @@
     applySavedCronSession,
     cronSessionFields,
     renameCronAgent,
+    trackCronRequest,
     updateCronFormField,
     cronSessionPayload,
     eventTimeFields,
@@ -97,7 +98,7 @@
   let busy = $state(false);
   let saving = $state(false);
   let baseline = $state.raw(null);
-  let submittedJob = null;
+  let pendingSave = null;
   // The job whose deletion waits for confirmation, and why it failed.
   let deleting = $state(null);
   let deleteError = $state('');
@@ -173,7 +174,7 @@
     loadTargets();
     const unsubscribe = subscribeAgentRenames?.((oldId, newId) => {
       baseline = renameCronAgent(editor, baseline, oldId, newId);
-      if (submittedJob?.agent_id === oldId) submittedJob.agent_id = newId;
+      pendingSave?.renameAgent(oldId, newId);
     });
     return () => {
       unsubscribe?.();
@@ -257,8 +258,7 @@
       return false;
     }
     const submitted = { ...editor };
-    const originalAgent = submitted.agent_id;
-    submittedJob = submitted;
+    pendingSave = trackCronRequest(submitted);
     const submittedEventId = eventId;
     const fields = jobChanges(submitted);
     if (submitted.id) saving = true;
@@ -277,17 +277,7 @@
           delivery: { kind: CRON_DELIVERY_APP },
         });
       }
-      // An earlier response must not reintroduce the old Agent address.
-      if (
-        submitted.agent_id !== originalAgent &&
-        cronSessionFields(saved).agent_id === originalAgent
-      ) {
-        saved = {
-          ...saved,
-          agent_id: submitted.agent_id,
-          target: submitted.agent_id,
-        };
-      }
+      saved = pendingSave.resolveJob(saved);
       if (editor?.id === submitted.id && eventId === submittedEventId) {
         if (submitted.id) {
           baseline = {
@@ -302,7 +292,7 @@
       error = e.message ?? String(e);
       return false;
     } finally {
-      submittedJob = null;
+      pendingSave = null;
       busy = false;
       saving = false;
     }

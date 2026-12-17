@@ -36,7 +36,7 @@
   import Banner from './ui/Banner.svelte';
   import Modal from './ui/Modal.svelte';
 
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { createStandaloneNavigation } from '$lib/navigation.svelte.js';
   import { createCalendarEventEditor } from './calendar/editor.svelte.js';
   import { recurrenceSummary } from './calendar/presentation.js';
@@ -60,6 +60,7 @@
   provideAutosaveContext(useAutosaveContext());
   let viewState = $state(createCalendarViewState());
   const controller = createCalendarController({ state: viewState });
+  onMount(() => subscribeAgentRenames?.(controller.renameAgent));
 
   const editor = createCalendarEventEditor({
     get viewState() {

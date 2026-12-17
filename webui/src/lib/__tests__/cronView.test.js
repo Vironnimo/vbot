@@ -11,6 +11,7 @@ import {
   cronNeedsProjectChoice,
   cronScheduleFields,
   describeCronExpression,
+  renameCronJob,
   updateCronFormField,
   updateCronSchedule,
   visibleCronJobs,
@@ -601,6 +602,11 @@ describe('cron form payloads and history projection', () => {
       // Without a target, the address is formatted from agent_id/project_id.
       const [listed] = visibleCronJobs([{ ...job, target: undefined }]);
       expect(listed.agent_id).toBe(address);
+      for (const row of [job, listed]) {
+        expect(renameCronJob(row, agentId, 'desk').agent_id).toBe(
+          projectId ? row.agent_id : 'desk',
+        );
+      }
     },
   );
 });

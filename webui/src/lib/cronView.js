@@ -678,10 +678,32 @@ export function cronSessionFields(job) {
 // A rename keeps the same Session and location. Move each address
 // independently because the draft may already target another Agent.
 export function renameCronAgent(values, baseline, oldId, newId) {
-  if (values?.agent_id === oldId) values.agent_id = newId;
-  return baseline?.agent_id === oldId
+  if (values?.agent_id === oldId && !values.project_id) values.agent_id = newId;
+  return baseline?.agent_id === oldId && !baseline.project_id
     ? { ...baseline, agent_id: newId }
     : baseline;
+}
+
+export function renameCronJob(job, oldId, newId) {
+  if (job?.project_id || cronJobTarget(job) !== oldId) return job;
+  return { ...job, agent_id: newId, target: newId };
+}
+
+// An in-flight response can name any intermediate Agent id. Keep renames
+// only for the life of this request, since old ids can be assigned again.
+export function trackCronRequest(submitted = null) {
+  const renames = [];
+  return {
+    renameAgent(oldId, newId) {
+      if (submitted?.agent_id === oldId) submitted.agent_id = newId;
+      renames.push([oldId, newId]);
+    },
+    resolveJob(job) {
+      for (const [oldId, newId] of renames)
+        job = renameCronJob(job, oldId, newId);
+      return job;
+    },
+  };
 }
 
 // Another editor can change the binding during our save. Adopt the server's

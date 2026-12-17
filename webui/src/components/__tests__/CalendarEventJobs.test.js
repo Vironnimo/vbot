@@ -600,14 +600,13 @@ it('names the Agents anew after an Agent change and keeps the open edit', async 
     'Review the agenda',
   );
 
-  rename('main', 'alias');
-  flushSync();
   button(t('common.save')).click();
   await settle();
   expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
     id: 'cron-1',
     prompt: 'Review the agenda',
   });
+  rename('main', 'alias');
   rename('alias', 'desk');
   pending.resolve(
     job({

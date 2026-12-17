@@ -18,6 +18,8 @@ import {
   applyCronListResponse,
   applySavedCronSession,
   renameCronAgent,
+  renameCronJob,
+  trackCronRequest,
   canWatch,
   eventTimeText,
   updateCronSchedule,
@@ -98,6 +100,7 @@ export function createCronEditor(context) {
   let showDiscardConfirm = $state(false);
 
   let pendingJobsResult = null;
+  let pendingSave = null;
 
   let selectedJob = $derived(
     context.jobs.find((job) => job.id === selectedJobId) ?? null,
@@ -293,6 +296,14 @@ export function createCronEditor(context) {
   }
 
   function renameAgent(oldId, newId) {
+    pendingSave?.renameAgent(oldId, newId);
+    const renamed = (job) => renameCronJob(job, oldId, newId);
+    context.viewState.jobs = context.viewState.jobs.map(renamed);
+    if (pendingJobsResult?.jobs)
+      pendingJobsResult = {
+        ...pendingJobsResult,
+        jobs: pendingJobsResult.jobs.map(renamed),
+      };
     formBaseline = JSON.stringify(
       renameCronAgent(formValues, JSON.parse(formBaseline), oldId, newId),
     );
@@ -435,7 +446,8 @@ export function createCronEditor(context) {
     }
 
     if (!isCreating && !isDirty) return true;
-    const submitted = cronFormFingerprint(formValues);
+    const submitted = JSON.parse(cronFormFingerprint(formValues));
+    pendingSave = trackCronRequest(submitted);
     const creating = isCreating;
     const createRevision = context.navigation.revision;
     submittingForm = true;
@@ -462,7 +474,7 @@ export function createCronEditor(context) {
         // A failed or superseded list refresh must not restore the old binding.
         if (!context.destroyed && updated?.id === targetJobId) {
           context.viewState.jobs = context.viewState.jobs.map((job) =>
-            job.id === targetJobId ? updated : job,
+            job.id === targetJobId ? pendingSave.resolveJob(updated) : job,
           );
         }
       }
@@ -485,7 +497,10 @@ export function createCronEditor(context) {
       if (targetJobId) selectedJobId = targetJobId;
       // Keep the acknowledged creation visible if the first list read lags behind it.
       if (created?.id && !context.jobs.some((job) => job.id === created.id)) {
-        context.viewState.jobs = [...context.viewState.jobs, created];
+        context.viewState.jobs = [
+          ...context.viewState.jobs,
+          pendingSave.resolveJob(created),
+        ];
       }
       const savedJob = context.jobs.find((job) => job.id === targetJobId);
       if (creating && savedJob) {
@@ -495,12 +510,11 @@ export function createCronEditor(context) {
           ? cronFormFingerprint(
               createCronFormValues(savedJob, context.viewState.systemTimezone),
             )
-          : submitted;
+          : JSON.stringify(submitted);
         if (savedJob) {
-          const sent = JSON.parse(submitted);
-          if (!cronRepeatChanged(formValues, sent))
+          if (!cronRepeatChanged(formValues, submitted))
             formValues.repeat = savedValues.repeat;
-          applySavedCronSession(formValues, sent, savedJob);
+          applySavedCronSession(formValues, submitted, savedJob);
           formValues.original_run_overrides = savedJob.run_overrides ?? {};
           formValues.original_permission_rules =
             savedJob.permission_rules ?? null;
@@ -513,6 +527,7 @@ export function createCronEditor(context) {
       formErrorMessage = `${t('cron.errors.save')} ${context.errorMessageText(error, t('common.unknown'))}`;
       return false;
     } finally {
+      pendingSave = null;
       if (!context.destroyed) {
         submittingForm = false;
       }
