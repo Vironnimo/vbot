@@ -125,17 +125,20 @@ def shipped_agent_default(name: str) -> Any:
     return None
 
 
+def stored_agent_overrides(stored: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Keep only stored values that override a default, before strict input normalization."""
+    return {
+        name: value
+        for name, value in (stored or {}).items()
+        # Older files used "" for the retired Provider default effort.
+        if value is not None and not (name == "thinking_effort" and value == "")
+    }
+
+
 def effective_agent_defaults(stored: Mapping[str, Any] | None) -> dict[str, Any]:
     """Return ``defaults.agent`` as Agents inherit it: the stored values over the shipped ones."""
     effective = {name: shipped_agent_default(name) for name in SHIPPED_AGENT_DEFAULT_FIELDS}
-    effective.update(
-        {
-            name: copy.deepcopy(value)
-            for name, value in (stored or {}).items()
-            # ``""`` is the retired Provider default effort: the shipped level applies.
-            if value is not None and not (name == "thinking_effort" and value == "")
-        }
-    )
+    effective.update(copy.deepcopy(stored_agent_overrides(stored)))
     return effective
 
 

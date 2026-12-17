@@ -543,20 +543,26 @@ async def test_settings_patch_reports_each_change_with_its_effective_value(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["settings.patch", "settings.update"])
-async def test_settings_change_accepts_raw_null_extension_disabled_set(
+async def test_settings_change_accepts_raw_null_defaults_and_extension_disabled_set(
     tmp_path: Path, method: str
 ) -> None:
     state = _stored_state(tmp_path)
-    state.runtime.storage.save_settings({"extensions": {"disabled": None}})
+    state.runtime.storage.save_settings({"defaults": None, "extensions": {"disabled": None}})
+    initial = await rpc_result(state, "settings.get")
+    values = await rpc_result(state, "settings.values")
+    assert values["settings"]["defaults"] == initial["defaults"]
     params = (
-        _patch(_set("server.keep_awake", False))
+        _patch(_set("defaults.agent.allowed_skills", []))
         if method == "settings.patch"
-        else {"server": {"keep_awake": False}}
+        else {
+            "defaults": {"agent": {"allowed_skills": []}},
+            "base": {"defaults": initial["defaults"]},
+        }
     )
 
     await rpc_result(state, method, **params)
 
-    assert state.runtime.storage.load_settings()["keep_awake"] is False
+    assert state.runtime.storage.load_settings()["defaults"] == {"agent": {"allowed_skills": []}}
 
 
 @pytest.mark.asyncio

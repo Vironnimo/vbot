@@ -34,6 +34,7 @@ from core.settings._path_types import (
     SettingsPath,
     SettingsPathError,
 )
+from core.settings.agent_defaults import effective_agent_defaults
 from core.settings.normalizers import (
     normalize_appearance_settings,
     normalize_archive_settings,
@@ -148,6 +149,8 @@ def build_effective_settings(raw_settings: JsonObject) -> JsonObject:
             break
 
     appearance = normalize_appearance_settings(raw_settings.get("appearance"))
+    defaults = normalize_defaults_settings(raw_settings.get("defaults"))
+    defaults["agent"] = effective_agent_defaults(defaults.get("agent"))
     extensions = normalize_extensions_settings(raw_settings.get("extensions"))
     providers = normalize_providers_settings(raw_settings.get("providers"))
     speech = normalize_speech_settings(raw_settings.get("speech"))
@@ -188,7 +191,7 @@ def build_effective_settings(raw_settings: JsonObject) -> JsonObject:
             for field, default in SUBAGENT_SETTING_DEFAULTS.items()
         },
         "compaction": normalize_compaction_settings(raw_settings.get("compaction"), stored=True),
-        "defaults": normalize_defaults_settings(raw_settings.get("defaults")),
+        "defaults": defaults,
         "permission_profiles": profiles,
         "permissions": _tolerant_permission_settings(raw_settings.get("permissions")),
         "providers": providers,

@@ -222,9 +222,8 @@ async def _settings_timezones(_state: Any, params: JsonObject) -> JsonObject:
 
 def _preserve_shared_access(runtime: Any, previous: JsonObject, candidate: JsonObject) -> None:
     def access(document: JsonObject) -> Any:
-        return effective_agent_defaults(document.get("defaults", {}).get("agent")).get(
-            "permission_rules"
-        )
+        defaults = document.get("defaults") or {}
+        return effective_agent_defaults(defaults.get("agent")).get("permission_rules")
 
     if access(previous) != access(candidate):
         runtime.agent_resolver.preserve_shared_access()
@@ -728,8 +727,6 @@ def _settings_response_payload(state: Any, *, include_timezones: bool) -> JsonOb
     effective = build_effective_settings(raw_settings)
     appearance = effective["appearance"]
     web_search = effective["web_search"]
-    defaults = effective["defaults"]
-    defaults["agent"] = effective_agent_defaults(defaults.get("agent"))
     providers = effective["providers"]
     credentials = runtime.provider_credentials.snapshot_connection_settings(
         providers["connections"]
@@ -768,7 +765,7 @@ def _settings_response_payload(state: Any, *, include_timezones: bool) -> JsonOb
             "chat_working_mode": appearance["chat_working_mode"],
             "ui_layout": appearance["ui_layout"],
         },
-        "defaults": defaults,
+        "defaults": effective["defaults"],
         "subagents": effective["subagents"],
         "compaction": effective["compaction"],
         "recall": {

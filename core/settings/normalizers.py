@@ -72,7 +72,11 @@ from core.settings._rules import (
     is_archive_retention_days,
 )
 from core.settings._ui_layout import normalize_ui_layout
-from core.settings.agent_defaults import AGENT_DEFAULT_FIELDS, normalize_agent_default_value
+from core.settings.agent_defaults import (
+    AGENT_DEFAULT_FIELDS,
+    normalize_agent_default_value,
+    stored_agent_overrides,
+)
 from core.utils.errors import StorageError
 
 DEFAULT_APPEARANCE_LANGUAGE = "en"
@@ -380,7 +384,7 @@ def normalize_agent_defaults(defaults: Any) -> dict[str, Any]:
     validate_supported_agent_default_fields(section)
 
     normalized_agent_defaults: dict[str, Any] = {}
-    for field, value in section.items():
+    for field, value in stored_agent_overrides(section).items():
         normalized_value = normalize_agent_default_value(field, value)
         if normalized_value is None:
             continue
