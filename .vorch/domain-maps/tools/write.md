@@ -33,9 +33,10 @@ The explicit target is preflighted before any file change.
   (before, any CRLF, then any lone CR, in new content set the ending of all
   lines). An explicit final line break is written even if the file lacks one.
   Content without a final line break gets one when the file is new or empty
-  and keeps a replaced file's lack of one (Models drop the final line break from
-  JSON strings; a probe case lost it), while `apply_patch` marks a missing final
-  line break explicitly. Numbered content is literal. Replacing a UTF-16/32 BOM file
+  (including a UTF-8 BOM alone) and keeps a replaced file's lack of one.
+  Models sometimes drop the final line break from JSON strings, while
+  `apply_patch` marks a missing final line break explicitly. Numbered content
+  is literal. Replacing a UTF-16/32 BOM file
   fails with `unsupported_encoding`, and NUL in new text fails with `binary_file`. Results:
   `Created X (N lines).`,
   `Replaced the content of X (N lines).`, `X already has this content. No file was

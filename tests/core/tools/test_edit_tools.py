@@ -1338,6 +1338,13 @@ async def test_a_line_of_escaped_line_breaks_is_written_as_sent_with_a_note(
             id="new-file-crlf",
         ),
         pytest.param(
+            b"\xef\xbb\xbf",
+            "write",
+            {"path": "a.txt", "content": "first"},
+            b"\xef\xbb\xbffirst\n",
+            id="empty-with-bom",
+        ),
+        pytest.param(
             b"one\r\ntwo",
             "write",
             {"path": "a.txt", "content": "one\ntwo\n"},
