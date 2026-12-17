@@ -96,6 +96,7 @@ export function createComposerSubmission(context) {
 
   const createSubmitSnapshot = () => ({
     content: context.content,
+    recalled: context.recalled,
     trimmedContent: context.content.trim(),
     inputOrigin: context.inputOrigin,
     draftKey: context.draftKey,
@@ -264,23 +265,7 @@ export function createComposerSubmission(context) {
       ),
     );
 
-    // Typing and navigation stay available while admission is pending. Clear
-    // only the exact draft snapshot that succeeded; later edits or another
-    // Session's draft must survive the older request completing.
-    if (getDraft(snapshot.draftKey) === snapshot.content) {
-      clearDraft(snapshot.draftKey);
-    }
-    if (
-      context.draftKey === snapshot.draftKey &&
-      context.content === snapshot.content
-    ) {
-      context.content = '';
-      context.inputOrigin = '';
-      picker.triggerContext = null;
-      picker.activeSkillIndex = 0;
-      media.isDragOver = false;
-      context.resetInputHistory();
-    }
+    consumeInput(snapshot);
     if (continuedDraftKey && continuedDraftKey !== snapshot.draftKey) {
       moveDraft(snapshot.draftKey, continuedDraftKey);
     }
@@ -333,19 +318,33 @@ ${movedText}`
     context.refreshMovedDraft(toKey);
   };
 
-  // A bare `/secret` opens the Secret form instead of being sent; the form
-  // takes the value, so the command leaves the composer and its history.
-  const openSecretForm = (snapshot) => {
-    if (getDraft(snapshot.draftKey) === snapshot.content) {
+  // A recalled entry belongs to a separate editing slot, even if its text
+  // matches the live draft. Clearing the draft notifies listeners immediately.
+  function consumeInput(snapshot) {
+    const stillShown =
+      context.draftKey === snapshot.draftKey &&
+      context.recalled === snapshot.recalled &&
+      context.content === snapshot.content;
+    if (
+      !snapshot.recalled &&
+      getDraft(snapshot.draftKey) === snapshot.content
+    ) {
       clearDraft(snapshot.draftKey);
     }
-    if (context.draftKey === snapshot.draftKey) {
+    if (stillShown) {
       context.content = '';
       context.inputOrigin = '';
       picker.triggerContext = null;
       picker.activeSkillIndex = 0;
+      media.isDragOver = false;
       context.resetInputHistory();
     }
+  }
+
+  // A bare `/secret` opens the Secret form instead of being sent; the form
+  // takes the value, so the command leaves the composer and its history.
+  const openSecretForm = (snapshot) => {
+    consumeInput(snapshot);
     context.onOpenSecretForm();
   };
 
@@ -362,13 +361,15 @@ ${movedText}`
     };
     if (submitBlocked(snapshot)) return;
     context.content = command;
-    setDraft(context.draftKey, command);
+    if (!snapshot.recalled) {
+      setDraft(context.draftKey, command);
+      context.resetInputHistory();
+    }
     context.inputOrigin = '';
     picker.triggerContext = null;
     picker.activeSkillIndex = 0;
     picker._triggerClosed = true;
     media.isDragOver = false;
-    context.resetInputHistory();
     void submit(snapshot);
   }
 

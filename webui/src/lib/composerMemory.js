@@ -255,12 +255,15 @@ function persistNow() {
   }
 }
 
-function withPendingDrafts(base, renames = pendingDraftRenames) {
-  let merged = { ...base };
+function withPendingDrafts(stored, renames = pendingDraftRenames) {
+  let merged = { ...stored };
   for (const { fromAgent, toAgent } of renames) {
     merged = withRenamedSessionKeys(merged, fromAgent, toAgent);
   }
-  for (const [key, text] of pendingDraftEdits) {
+  for (const [key, { text, base, removed }] of pendingDraftEdits) {
+    // A send can finish before the storage event for another tab's next
+    // draft. Only remove the version we saw or the text we just consumed.
+    if (!text && merged[key] !== base && merged[key] !== removed) continue;
     delete merged[key];
     if (text) merged[key] = text;
   }
@@ -268,9 +271,9 @@ function withPendingDrafts(base, renames = pendingDraftRenames) {
   return merged;
 }
 
-function recordDraftEdit(key, text) {
+function recordDraftEdit(key, edit) {
   pendingDraftEdits.delete(key);
-  pendingDraftEdits.set(key, text);
+  pendingDraftEdits.set(key, edit);
 }
 
 function withPendingHistory(base) {
@@ -428,9 +431,10 @@ export function setDraft(sessionKey, text) {
   }
   // Re-insert at the end so the most recently edited session is the freshest
   // for the insertion-order LRU prune below.
+  const base = pendingDraftEdits.get(sessionKey)?.base ?? getDraft(sessionKey);
   delete drafts[sessionKey];
   drafts[sessionKey] = next;
-  recordDraftEdit(sessionKey, next);
+  recordDraftEdit(sessionKey, { text: next, base });
   pruneOldest(drafts, MAX_DRAFT_SESSIONS);
   schedulePersist();
   notifyDrafts();
@@ -446,8 +450,10 @@ export function clearDraft(sessionKey) {
     return;
   }
   if (!(sessionKey in drafts)) return;
+  const removed = getDraft(sessionKey);
+  const base = pendingDraftEdits.get(sessionKey)?.base ?? removed;
   delete drafts[sessionKey];
-  recordDraftEdit(sessionKey, '');
+  recordDraftEdit(sessionKey, { text: '', base, removed });
   schedulePersist();
   notifyDrafts();
 }
@@ -618,12 +624,12 @@ export function renameComposerAgent(oldAgentId, newAgentId) {
   pendingDraftRenames.push(rename);
   const edits = pendingDraftEdits;
   pendingDraftEdits = new Map();
-  for (const [key, text] of edits) {
+  for (const [key, edit] of edits) {
     recordDraftEdit(
       key.startsWith(prefix)
         ? `${newAgentId}::${key.slice(prefix.length)}`
         : key,
-      text,
+      edit,
     );
   }
   const stored = readStore(DRAFTS_STORAGE_KEY);
