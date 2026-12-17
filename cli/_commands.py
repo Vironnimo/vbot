@@ -27,13 +27,13 @@ from cli._output import (
     print_config_command_result,
     print_home_result,
     print_management_command_result,
-    print_server_command_start,
     with_command_output,
 )
 from cli.parser import parse_args
 from core.utils.config import VBOT_ROOT, Config
 
 if TYPE_CHECKING:
+    from cli._dispatch_connections import AddChannel
     from cli._server_target import CommandResult, ServerInstance
 
 __all__ = [
@@ -62,23 +62,7 @@ def run(
     update_agent: Callable[[ServerInstance, str, dict[str, Any]], CommandResult] | None = None,
     rename_agent: Callable[[ServerInstance, str, str], CommandResult] | None = None,
     delete_agent: Callable[[ServerInstance, str, bool, bool], CommandResult] | None = None,
-    add_channel: Callable[
-        [
-            ServerInstance,
-            str,
-            str,
-            str,
-            str,
-            str,
-            Sequence[str],
-            str,
-            Sequence[str],
-            bool,
-            str | None,
-        ],
-        CommandResult,
-    ]
-    | None = None,
+    add_channel: AddChannel | None = None,
     list_channels: Callable[[ServerInstance], CommandResult] | None = None,
     remove_channel: Callable[[ServerInstance, str], CommandResult] | None = None,
     update_channel: Callable[[ServerInstance, str, dict[str, Any]], CommandResult] | None = None,
@@ -179,28 +163,22 @@ def run(
 
     if args.area == "server":
         from cli import server_management as servers
-        from cli._dispatch_lifecycle import ServerCommandContext, dispatch_server_command
+        from cli._dispatch_lifecycle import dispatch_server_command
 
-        context = ServerCommandContext(
-            command=args.command,
-            host=args.host,
-            port=args.port,
-            data_dir=args.data_dir,
+        result = dispatch_server_command(
+            args,
             resolve=resolve or servers.resolve_instance,
             start=start or servers.start_server,
             stop=stop or servers.stop_server,
             status=status or servers.get_status,
         )
-        result = dispatch_server_command(context, announce=print_server_command_start)
-        print_command_result(context.command, result)
-        return exit_code_for(context.command, result)
+        print_command_result(args.command, result)
+        return exit_code_for(args.command, result)
 
     if args.area == "desktop":
-        from cli._dispatch_lifecycle import _launch_desktop, dispatch_desktop_command
+        from cli._dispatch_lifecycle import dispatch_desktop_command
 
-        return dispatch_desktop_command(
-            args, launch_desktop_fn=launch_desktop_fn or _launch_desktop
-        )
+        return dispatch_desktop_command(args, launch_desktop_fn=launch_desktop_fn)
 
     if args.area == "doctor":
         from cli import doctor_management as doctor
@@ -494,13 +472,10 @@ def run(
         return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE
 
     if args.area == "statistics":
-        from cli._dispatch_operations import (
-            _statistics_report_adapter,
-            dispatch_statistics_command,
-        )
+        from cli._dispatch_operations import dispatch_statistics_command
 
         result = dispatch_statistics_command(
-            args, instance, statistics_report_fn=statistics_report_fn or _statistics_report_adapter
+            args, instance, statistics_report_fn=statistics_report_fn
         )
         print_management_command_result(result)
         return SUCCESS_EXIT_CODE if result.ok else FAILURE_EXIT_CODE

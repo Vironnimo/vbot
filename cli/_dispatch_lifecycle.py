@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 
 from cli._output import (
     FAILURE_EXIT_CODE,
     SUCCESS_EXIT_CODE,
+    print_server_command_start,
 )
 from cli._server_target import CommandResult, ServerInstance
 from core.utils.config import DEFAULT_HOST, Config, checkout_data_dir, resolve_port
@@ -26,20 +26,6 @@ def _launch_desktop(argv: Sequence[str]) -> None:
     from desktop.main import main as desktop_main
 
     desktop_main(list(argv))
-
-
-@dataclass(frozen=True)
-class ServerCommandContext:
-    """Parsed server command target and service dispatch functions."""
-
-    command: str
-    host: str
-    port: int | None
-    data_dir: str | None
-    resolve: Callable[..., ServerInstance]
-    start: Callable[[ServerInstance], CommandResult]
-    stop: Callable[[ServerInstance], CommandResult]
-    status: Callable[[ServerInstance], CommandResult]
 
 
 def dispatch_doctor_command(
@@ -73,7 +59,7 @@ def dispatch_doctor_command(
 def dispatch_desktop_command(
     args: argparse.Namespace,
     *,
-    launch_desktop_fn: Callable[[Sequence[str]], None],
+    launch_desktop_fn: Callable[[Sequence[str]], None] | None = None,
 ) -> int:
     """Launch the Desktop window locally and return a stable exit code.
 
@@ -93,7 +79,7 @@ def dispatch_desktop_command(
 
     launch_argv = _desktop_launch_argv(args)
     try:
-        launch_desktop_fn(launch_argv)
+        (launch_desktop_fn or _launch_desktop)(launch_argv)
     except RuntimeError as exc:
         print(f"error: {exc}")
         return FAILURE_EXIT_CODE
@@ -135,33 +121,34 @@ def _desktop_launch_argv(args: argparse.Namespace) -> list[str]:
 
 
 def dispatch_server_command(
-    context: ServerCommandContext,
+    args: argparse.Namespace,
     *,
-    announce: Callable[[str, ServerInstance], None] | None = None,
+    resolve: Callable[..., ServerInstance],
+    start: Callable[[ServerInstance], CommandResult],
+    stop: Callable[[ServerInstance], CommandResult],
+    status: Callable[[ServerInstance], CommandResult],
 ) -> CommandResult:
     """Resolve the target and dispatch the requested server command."""
 
-    instance = context.resolve(host=context.host, port=context.port, data_dir=context.data_dir)
-    if announce is not None:
-        announce(context.command, instance)
-    if context.command == "start":
-        return context.start(instance)
-    if context.command == "stop":
-        return context.stop(instance)
-    if context.command == "restart":
+    def target() -> ServerInstance:
+        return resolve(host=args.host, port=args.port, data_dir=args.data_dir)
+
+    instance = target()
+    print_server_command_start(args.command, instance)
+    if args.command == "start":
+        return start(instance)
+    if args.command == "stop":
+        return stop(instance)
+    if args.command == "restart":
         from cli._progress import operation_progress
 
         operation_progress("Stopping the current server")
-        stop_result = context.stop(instance)
+        stop_result = stop(instance)
         if not stop_result.ok:
             return stop_result
-        restarted_instance = context.resolve(
-            host=context.host,
-            port=context.port,
-            data_dir=context.data_dir,
-        )
+        restarted_instance = target()
         operation_progress("Starting the server and checking its health")
-        return context.start(restarted_instance)
-    if context.command == "status":
-        return context.status(instance)
-    raise ValueError(f"Unsupported server command: {context.command}")
+        return start(restarted_instance)
+    if args.command == "status":
+        return status(instance)
+    raise ValueError(f"Unsupported server command: {args.command}")

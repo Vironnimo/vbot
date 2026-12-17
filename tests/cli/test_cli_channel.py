@@ -7,9 +7,12 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
+from cli.main import run
+from cli.server_management import CommandResult, ServerInstance
 from tests.cli.cli_test_support import FakeRpc, RunCli
 
 ADD = ("channel", "add", "tg-assistant", "--platform", "telegram", "--agent", "assistant")
@@ -141,6 +144,24 @@ def test_channel_add_sends_the_platform_connection_options(
     assert rpc.params("channel.create") == expected
     for text in shown:
         assert text in out
+
+
+def test_channel_add_passes_only_selected_options_to_an_injected_callback(
+    instance: ServerInstance, tmp_path: Path
+) -> None:
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"room":"updates"}', encoding="utf-8")
+    add = Mock(return_value=CommandResult(True, "saved", instance))
+    args = ["channel", "add", "team", "--platform", "matrix", "--agent", "assistant"]
+    code = run(
+        [*args, "--disabled", "--settings-file", str(settings)],
+        resolve=lambda **_target: instance,
+        add_channel=add,
+    )
+    assert code == 0
+    add.assert_called_once()
+    assert add.call_args.args[:5] == (instance, "team", "matrix", "assistant", None)
+    assert add.call_args.kwargs == {"disabled": True, "settings": {"room": "updates"}}
 
 
 def test_channel_add_sends_a_managed_token_from_stdin_without_echoing_it(
