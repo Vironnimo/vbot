@@ -30,9 +30,7 @@ class QuickChatNote(str):
         return self.rpartition("\n")[0] + "\n" + _FRESH_SCREENSHOT
 
 
-def capture_note(
-    source: dict[str, str], frame: dict[str, str] | None = None, *, can_act: bool = False
-) -> str:
+def capture_note(source: dict[str, str], frame: dict[str, str] | None = None) -> str:
     """Keep window labels beside their image, including on a text-only route."""
     from core.chat.wire_shaping import quote_external_value
 
@@ -56,7 +54,7 @@ def capture_note(
             )
             + "."
         )
-    elif can_act:
+    else:
         note += "\n" + _FRESH_SCREENSHOT
     return note
 

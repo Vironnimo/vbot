@@ -108,6 +108,8 @@ async def test_quick_chat_pairs_window_data_and_only_verified_coordinates_with_e
             notes = [part["text"] for part in parts if part["type"] == "text"]
             assert len(notes) == 2 and "outside" in notes[0] and "second" in notes[1]
             assert "<system-reminder>" not in notes[0]
+            # An unverified capture keeps the same warning regardless of input access.
+            assert "fresh screenshot" in notes[1]
             assert all(
                 source[field] in notes[0] for field in ("app", "computer", "process", "captured_at")
             )
