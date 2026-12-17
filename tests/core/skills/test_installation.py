@@ -175,14 +175,12 @@ def test_special_source_is_rejected_before_open(tmp_path, monkeypatch):
 
 
 def test_preview_and_ambiguous_source_never_write(tmp_path):
-    source = archive(
-        tmp_path,
-        {
-            "skills/a/SKILL.md": DOCUMENT,
-            "skills/b/SKILL.md": DOCUMENT.replace(b"research", b"other"),
-        },
-        prefix="repo-main/",
-    )
+    files = {
+        "skills/b/SKILL.md": b"---\nname: 123\ndescription: 2026-01-03\n---\nExample\n",
+        "skills/b/example/SKILL.md": DOCUMENT,
+        "skills/a/SKILL.md": DOCUMENT,
+    }
+    source = archive(tmp_path, files, prefix="repo-main/")
     authoring = SkillAuthoringService()
     target = tmp_path / "skills"
     preview = authoring.install(target, str(source), dry_run=True)
@@ -190,13 +188,26 @@ def test_preview_and_ambiguous_source_never_write(tmp_path):
     assert preview.operation == "candidates"
     assert [(item["path"], item["name"]) for item in preview.candidates] == [
         ("skills/a", "research"),
-        ("skills/b", "other"),
+        ("skills/b", "123"),
     ]
     with pytest.raises(SkillAuthoringError):
         authoring.install(target, str(source))
+    selected = preview.candidates[1]
+    archive(tmp_path, {**files, "skills/b/example/SKILL.md": b"changed"}, prefix="repo-main/")
+    with pytest.raises(SkillAuthoringError):
+        authoring.install(
+            target, str(source), path=selected["path"], expected_sha256=selected["sha256"]
+        )
     assert not target.exists()
-    result = authoring.install(target, str(source), path="skills/b")
-    assert result.name == "other"
+    archive(tmp_path, {**files, "skills/a/readme.txt": b"unrelated"}, prefix="repo-main/")
+    result = authoring.install(
+        target, str(source), path=selected["path"], expected_sha256=selected["sha256"]
+    )
+    assert result.name == "123"
+    installed = SkillRegistry.load(target).get("123")
+    assert selected["description"] == installed.description == "2026-01-03"
+    assert result.sha256 == selected["sha256"]
+    assert (target / "123/example/SKILL.md").read_bytes() == DOCUMENT
     assert not (target / "research").exists()
 
 

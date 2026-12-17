@@ -30,6 +30,7 @@ from core.skills.requirements import (
 )
 from core.skills.skill_validator import (
     ValidationResult,
+    metadata_field_text,
     normalize_and_validate_skill_metadata,
     parse_skill_front_matter,
     split_skill_document,
@@ -803,8 +804,8 @@ def _read_skill_metadata(skill_file: Path) -> tuple[SkillMetadata | None, Valida
         body=body,
         parse_warnings=[*document_warnings, *parse_warnings],
     )
-    name = _field_to_string(fields.get("name"))
-    description = _field_to_string(fields.get("description"))
+    name = metadata_field_text(fields.get("name"))
+    description = metadata_field_text(fields.get("description"))
     metadata = _optional_mapping(fields.get("metadata"))
     try:
         requirements = parse_vbot_requirements(metadata)
@@ -944,16 +945,8 @@ def scan_skill_resources(skill_dir: Path) -> list[str]:
     )
 
 
-def _field_to_string(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value.strip()
-    return str(value).strip()
-
-
 def _optional_string(value: Any) -> str | None:
-    text = _field_to_string(value)
+    text = metadata_field_text(value)
     return text or None
 
 

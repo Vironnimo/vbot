@@ -225,15 +225,30 @@ def unwrap_archive(files: dict[str, PackageFile]) -> dict[str, PackageFile]:
     return files
 
 
-def package_roots(files: dict[str, PackageFile]) -> list[str]:
-    """Find outermost Skills; a Skill's nested example packages remain its resources."""
-    candidates = sorted(
-        name.removesuffix("SKILL.md").rstrip("/")
-        for name in files
-        if name == "SKILL.md" or name.endswith("/SKILL.md")
-    )
-    roots: list[str] = []
-    for path in candidates:
-        if not any(not root or path.startswith(root + "/") for root in roots):
-            roots.append(path)
-    return roots
+def collect_packages(
+    files: dict[str, PackageFile], selection: str | None
+) -> dict[str, dict[str, PackageFile]]:
+    """Group files by outermost Skill, or take an explicitly selected subtree."""
+    if selection is not None:
+        prefix = selection + "/" if selection else ""
+        return {
+            selection: {
+                path[len(prefix) :]: file for path, file in files.items() if path.startswith(prefix)
+            }
+        }
+    if "SKILL.md" in files:
+        return {"": files}
+
+    # Inspect ancestors only. Nested examples belong to the outer Skill, and
+    # a repository with many sibling Skills needs no pairwise comparisons.
+    packages: dict[str, dict[str, PackageFile]] = {}
+    for path, file in files.items():
+        parent = path.rpartition("/")[0]
+        root = ""
+        while parent:
+            if f"{parent}/SKILL.md" in files:
+                root = parent
+            parent = parent.rpartition("/")[0]
+        if root:
+            packages.setdefault(root, {})[path[len(root) + 1 :]] = file
+    return packages
