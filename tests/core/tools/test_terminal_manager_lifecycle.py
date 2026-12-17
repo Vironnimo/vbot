@@ -329,9 +329,11 @@ async def test_waiting_reader_does_not_block_input_resize_or_stop(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("paused_at", ["process", "log"])
+@pytest.mark.parametrize(
+    ("paused_at", "stop_fails"), [("process", False), ("log", False), ("process", True)]
+)
 async def test_cancelled_start_waits_for_child_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paused_at: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paused_at: str, stop_fails: bool
 ) -> None:
     loop = asyncio.get_running_loop()
     loop_thread = threading.get_ident()
@@ -374,6 +376,9 @@ async def test_cancelled_start_waits_for_child_cleanup(
     async def start() -> Any:
         return await spawn(manager, tmp_path)
 
+    def fail_stop(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("controlled stop failure")
+
     task = asyncio.create_task(start())
     waiting = asyncio.create_task(entered.wait())
     try:
@@ -386,15 +391,30 @@ async def test_cancelled_start_waits_for_child_cleanup(
         with pytest.raises(TerminalCapacityError):
             await start()
         assert len(log_paths) == 1
-        for _ in range(2):
-            task.cancel()
+        for reason in ("original", "repeated"):
+            task.cancel(reason)
             checkpoint = loop.create_future()
             loop.call_soon(checkpoint.set_result, None)
             await checkpoint
         assert not task.done()
-        release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        if stop_fails:
+            with monkeypatch.context() as patch:
+                patch.setattr(terminal_backend, "terminate_process_tree", fail_stop)
+                release.set()
+                with pytest.raises(TerminalManagerError) as failed:
+                    await task
+            assert isinstance(failed.value.__cause__, OSError)
+            [survivor] = manager.list_terminals()
+            assert adapter.alive
+            with pytest.raises(TerminalCapacityError):
+                await start()
+            await manager.kill_for_operator(survivor.terminal_id)
+        else:
+            release.set()
+            with pytest.raises(asyncio.CancelledError) as cancelled:
+                await task
+            assert cancelled.value.args == ("original",)
+        assert not manager.busy_addresses()
         assert not adapter.alive
         assert adapter.closed
         assert all(info.state == "exited" for info in manager.list_terminals())
