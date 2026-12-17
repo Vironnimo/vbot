@@ -8,7 +8,9 @@ without making the Agent reconstruct the scaling or the rectangle's origin.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import json
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -51,6 +53,8 @@ class Frame:
     # The windows over the image's area when it was taken, topmost first.
     stack: tuple[WindowInfo, ...] = ()
     front_window: WindowInfo | None = None
+    # Quick Chat printed this window alone, even if a popup now covers it.
+    quick_chat_key: str | None = None
 
     @classmethod
     def of(cls, display: Display) -> Frame:
@@ -119,6 +123,19 @@ def display_area(display: Display) -> Area:
         display.left + display.width,
         display.top + display.height,
     )
+
+
+def screenshot_target(
+    scope: str, display: Display, window: WindowInfo | None, area: Area, size: tuple[int, int]
+) -> str:
+    """Match WindowInfo.same_window without releasing native handles or app keys."""
+    identity = (
+        (window.handle, window.process_id, sorted(window.identity_keys))
+        if window is not None
+        else None
+    )
+    mapping = (scope, display.id, identity, area, size)
+    return hashlib.sha256(json.dumps(mapping).encode()).hexdigest()
 
 
 def display_of_window(displays: Sequence[Display], window: WindowInfo) -> Display | None:
@@ -228,4 +245,5 @@ __all__ = [
     "overlaps",
     "publish_image",
     "resized",
+    "screenshot_target",
 ]

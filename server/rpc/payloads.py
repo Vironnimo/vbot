@@ -696,6 +696,15 @@ def _public_fields(record: JsonObject, file_delivery: Any | None) -> JsonObject:
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             # A failed preview cannot expose its private metadata or end a bridge.
             _LOGGER.warning("Skipped unavailable file or widget preview (%s)", type(error).__name__)
+    # Keep the window description on the capture. Only the server and native
+    # Computer Use target need the proof bound to those particular pixels.
+    if (
+        source.get("type") == "media"
+        and "attachment_id" in source
+        and isinstance(capture := source.get("quick_chat"), dict)
+        and "receipt" in capture
+    ):
+        source = {**source, "quick_chat": {k: v for k, v in capture.items() if k != "receipt"}}
     if not _PRIVATE_FIELDS.isdisjoint(source):
         return {key: item for key, item in source.items() if key not in _PRIVATE_FIELDS}
     return source

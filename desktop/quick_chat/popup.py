@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from desktop.page_permissions import PagePermissions
     from desktop.window import WebviewModule
 
+    from .capture import Capture
     from .preview import PreviewStrip
     from .settings import QuickChatTarget
 
@@ -45,6 +46,7 @@ class QuickChat:
         permissions: PagePermissions,
         page_events: PageEventDispatcher,
         focus_main: Callable[[], None],
+        computer: Callable[[str], tuple[str, str | None]],
     ) -> None:
         from .settings import QuickChatSettings
 
@@ -52,6 +54,7 @@ class QuickChat:
         self._permissions = permissions
         self._page_events = page_events
         self._focus_main = focus_main
+        self._computer = computer
         self._host: Any = None
         self._popup: QuickChatBridge | None = None
         self._capturing = threading.Lock()
@@ -90,7 +93,7 @@ class QuickChat:
         # X cancels even a screenshot that is still rendering in another process.
         original = self._popup
 
-        def deliver(image: bytes | None) -> None:
+        def deliver(image: Capture | None) -> None:
             if self._popup is original:
                 self._show(target, hwnd, image)
 
@@ -101,7 +104,7 @@ class QuickChat:
                 if self._closing or target is not self.settings.target():
                     return
                 try:
-                    image = capture_window(hwnd)
+                    image = capture_window(hwnd, *self._computer(target.origin))
                 except CaptureError:
                     image = None
                 if not self._closing:
@@ -114,7 +117,7 @@ class QuickChat:
 
         threading.Thread(target=capture, name="vbot-quick-chat", daemon=True).start()
 
-    def _show(self, target: QuickChatTarget, hwnd: int, image: bytes | None) -> None:
+    def _show(self, target: QuickChatTarget, hwnd: int, image: Capture | None) -> None:
         self._close_stale()
         if self._closing or target is not self.settings.target():
             return
@@ -172,7 +175,7 @@ class QuickChatBridge:
         self._events = PageEventDispatcher()
         self._window: Any = None
         self._strip: PreviewStrip
-        self._images: dict[str, bytes] = {}
+        self._images: dict[str, Capture] = {}
         self._pinned = False
         self._ready = False
         self._version = 0
@@ -256,19 +259,19 @@ class QuickChatBridge:
             form.Hide()
             self._publish()
 
-    def _show(self, png: bytes | None) -> None:
+    def _show(self, image: Capture | None) -> None:
         form = self._window.native
-        if not png:
+        if image is None:
             self._error = "unavailable"
         elif (
             len(self._images) >= _MAX_IMAGES
-            or sum(map(len, self._images.values())) + len(png) > _MAX_BYTES
+            or sum(len(entry.png) for entry in self._images.values()) + len(image.png) > _MAX_BYTES
         ):
             self._error = "limit"
         else:
             key = secrets.token_hex(12)
-            self._strip.add(key, png)
-            self._images[key] = png
+            self._strip.add(key, image.png)
+            self._images[key] = image
             self._error = ""
         form.Show()
         form.Activate()
@@ -367,10 +370,10 @@ class QuickChatBridge:
         finally:
             self._consent.release()
 
-    def quickChatImage(self, key: str) -> str:  # noqa: N802
+    def _take(self, key: str) -> Capture:
         """A focus change must not interrupt the remaining reads of an approved send."""
 
-        def take() -> bytes | None:
+        def take() -> Capture | None:
             if (
                 isinstance(key, str)
                 and key in self._approved
@@ -382,9 +385,17 @@ class QuickChatBridge:
             return None
 
         image = self._gui(take)
-        if not image:
+        if image is None:
             raise BridgeError("quick_chat_unavailable")
-        return base64.b64encode(image).decode("ascii")
+        return image
+
+    def quickChatCapture(self, key: str) -> dict[str, Any]:  # noqa: N802
+        image = self._take(key)
+        return {"base64": base64.b64encode(image.png).decode("ascii"), "quick_chat": image.details}
+
+    def quickChatImage(self, key: str) -> str:  # noqa: N802
+        """Older WebUIs consume the same approval for just the PNG."""
+        return base64.b64encode(self._take(key).png).decode("ascii")
 
     def quickChatSent(self, ids: list[str]) -> None:  # noqa: N802
         if (

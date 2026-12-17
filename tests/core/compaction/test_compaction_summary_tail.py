@@ -10,6 +10,7 @@ import pytest
 from core.chat import ChatMessage
 from core.chat._effort_epoch import EffortPin, EffortState
 from core.chat._message_history import effective_compaction_messages
+from core.chat.content_blocks import MediaBlock
 from core.chat.messages import COMPACTION_SUMMARY_NOTE_PREFIX
 from core.chat.wire_shaping import _embed_notes_into_request
 from core.compaction import (
@@ -242,9 +243,20 @@ async def test_user_quote_is_escaped_carried_forward_and_replaced_by_a_newer_use
     assert sum(payload in str(item.get("content")) for item in adapter.requests[1]["messages"]) == 1
 
     # A newer User replaces the quote.
-    newer = user("u-newer", "Actually do B")
+    labels = {
+        "computer": "work-pc",
+        "title": "New document",
+        "app": "Editor",
+        "process": "editor.exe",
+        "captured_at": "2026-12-17T13:32:05.000000Z",
+    }
+    image = MediaBlock("media", "att_1", "screenshot.png", "image/png", quick_chat=labels)
+    original = replace(image, quick_chat={**labels, "receipt": "native", "computer_id": "server"})
+    newer = ChatMessage.user([original])
     effective = await compact_history(newer, assistant("a-later", "later step"))
-    assert [quoted_user(quote) for quote in user_quotes(effective)] == [newer.to_dict()]
+    assert [quoted_user(quote) for quote in user_quotes(effective)] == [
+        replace(newer, content=[image]).to_dict()
+    ]
 
 
 @pytest.mark.asyncio

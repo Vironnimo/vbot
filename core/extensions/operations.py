@@ -182,6 +182,11 @@ class ExtensionOperations:
     # ``PENDING_INPUTS_RESOURCE`` change whenever the list changes.
     pending_inputs: Callable[[], list[JsonObject]] | None = None
     input_response_operation: str | None = None
+    # Internal to Chat and the bundled Computer Use owner. This is not an
+    # Accessor-callable management operation and cannot grant desktop access.
+    _quick_chat_screenshot: Callable[..., Awaitable[dict[str, str] | None]] | None = field(
+        default=None, init=False, repr=False
+    )
     _closed: bool = False
 
     def register(

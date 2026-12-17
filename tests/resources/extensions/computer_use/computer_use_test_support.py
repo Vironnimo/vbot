@@ -122,6 +122,9 @@ class FakeTarget:
     fail: dict[str, Exception] = field(default_factory=dict)
     accessibility: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
     inspections: list[int] = field(default_factory=list)
+    quick_chat: dict[tuple[str, str], tuple[WindowInfo, tuple[int, int, int, int]]] = field(
+        default_factory=dict
+    )
 
     def readiness(self) -> str | None:
         return self.reason
@@ -131,6 +134,13 @@ class FakeTarget:
 
     def snapshot(self, points: list[tuple[int, int]]) -> DesktopSnapshot:
         return snapshot(self, points)
+
+    def quick_chat_window(
+        self, receipt: str, digest: str
+    ) -> tuple[WindowInfo, tuple[int, int, int, int], tuple[Display, ...]] | None:
+        if match := self.quick_chat.get((receipt, digest)):
+            return *match, tuple(self.displays_)
+        return None
 
     def capture_region(
         self,
@@ -445,9 +455,14 @@ async def computer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
     computers._infos["server"] = replace(
         computers.get("server"), capabilities=("terminal", "computer_use")
     )
+
+    async def resolve_agent(context: ToolContext) -> Any:
+        return agent
+
     host = SimpleNamespace(
         data_dir=tmp_path,
         resolve_tool_agent=lambda context: agent,
+        resolve_tool_agent_async=resolve_agent,
         publish_change=lambda resource, ids, revision: published.append(
             (resource, list(ids), revision)
         ),

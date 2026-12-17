@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from core.chat._effort_epoch import EffortState, thinking_effort
 from core.chat._message_history import effective_compaction_messages
 from core.chat._prompt_block_epoch import PromptBlockPin
+from core.chat._quick_chat import FrameSource, frame_binder
 from core.chat._run_permissions import (
     PermissionInputs,
     RunPermissions,
@@ -24,7 +25,7 @@ from core.chat._step_outcomes import _ToolProgress
 from core.chat._stream_draft import StreamDraft
 from core.chat._tool_epoch import LiveToolCatalog, ToolChange, ToolEpochView
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
-from core.chat.content_blocks import ContentBlock, direct_inputs_suffix
+from core.chat.content_blocks import ContentBlock, MediaBlock, direct_inputs_suffix
 from core.chat.errors import ChatError
 from core.chat.events import _close_adapter
 from core.chat.messages import (
@@ -567,6 +568,15 @@ class _RunExecutionContext:
     metadata_revision: int | None = None
     metadata: JsonObject = field(default_factory=dict)
     stream_draft: StreamDraft = field(init=False)
+    pending_quick_chat: set[int] = field(default_factory=set)
+
+    def admit_quick_chat(self, message: ChatMessage) -> None:
+        if isinstance(message.content, list):
+            self.pending_quick_chat.update(
+                block.image_reference
+                for block in message.content
+                if isinstance(block, MediaBlock) and block.quick_chat and block.image_reference
+            )
 
     async def current_metadata(self, sessions: ChatSessionManager) -> JsonObject:
         revision = sessions.metadata_revision
@@ -988,6 +998,7 @@ class RequestBuildInputs:
     # With ``fresh_prompt_epoch``: the thinking effort the new epoch pins (the
     # effort the Run's requests use now); ``None`` pins the Agent's.
     fresh_thinking_effort: str | None = None
+    quick_chat: FrameSource | None = None
 
     @classmethod
     def from_context(
@@ -1003,6 +1014,7 @@ class RequestBuildInputs:
         admitted_effort = thinking_effort(context.agent)
         return cls(
             replay_policy=target.replay_policy,
+            quick_chat=partial(frame_binder, context),
             reasoning_scope_model=target.model_reference,
             readable_replay=lambda _current: target.supports_readable_replay(admitted_effort),
             input_modalities=target.input_modalities,

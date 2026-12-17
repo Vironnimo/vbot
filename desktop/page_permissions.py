@@ -136,8 +136,9 @@ class PagePermissions:
     def send_quick_chat_images(self, count: int) -> None:
         self._ask(
             "Send screenshots to Quick Chat",
-            "{page} requests screenshots from Quick Chat. "
-            f"Send the selected images ({count}) to this server?",
+            "{page} requests screenshots from Quick Chat, including this computer's name, "
+            "each window's title, app, executable name and capture time. "
+            f"Send the selected images ({count}) and those details to this server?",
         )
 
     def configure_voice(self) -> None:

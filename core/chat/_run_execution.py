@@ -484,6 +484,7 @@ class RunExecution:
                         report_peer_message(self._dependencies, run, request.sender)
                     _emit_display_records(run, persisted_messages)
                     if not internal and not request.input_already_persisted:
+                        context.admit_quick_chat(user_message)
                         # A Stop during speech-to-text still persisted the input.
                         _emit_message_event(
                             run, USER_MESSAGE_EVENT, user_message, allow_after_cancel=True

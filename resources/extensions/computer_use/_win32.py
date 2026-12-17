@@ -494,6 +494,14 @@ def capture_bgrx(left: int, top: int, width: int, height: int) -> bytes:
     return pixels
 
 
+def print_window_area(handle: int) -> tuple[int, int, int, int] | None:
+    """PrintWindow includes the invisible resize border outside the visible frame."""
+    rect = Rect()
+    if not api().user32.GetWindowRect(handle, ct.byref(rect)):
+        return None
+    return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+
+
 def render_window_bgrx(handle: int) -> tuple[tuple[int, int, int, int], bytes] | None:
     """A window's own rendering of its whole rectangle, before desktop composition.
 
@@ -501,10 +509,10 @@ def render_window_bgrx(handle: int) -> tuple[tuple[int, int, int, int], bytes] |
     window cannot render. Blocks while the window's thread is busy, so callers
     bound the wait. Composition effects such as a colour filter are absent.
     """
-    rect = Rect()
-    if not api().user32.GetWindowRect(handle, ct.byref(rect)):
+    area = print_window_area(handle)
+    if area is None:
         return None
-    width, height = rect.right - rect.left, rect.bottom - rect.top
+    width, height = area[2] - area[0], area[3] - area[1]
     if width <= 0 or height <= 0:
         return None
 
@@ -517,7 +525,7 @@ def render_window_bgrx(handle: int) -> tuple[tuple[int, int, int, int], bytes] |
         return None
     if pixels is None:
         return None
-    return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)), pixels
+    return area, pixels
 
 
 def _draw_bgrx(width: int, height: int, draw: Callable[[int, int], bool]) -> bytes | None:
@@ -710,11 +718,14 @@ def foreground_window() -> int:
     return int(api().user32.GetForegroundWindow() or 0)
 
 
+def root_window(handle: int) -> int:
+    return int(api().user32.GetAncestor(handle, _GA_ROOT) or 0)
+
+
 def window_at(x: int, y: int) -> int:
     """The top-level window that receives a click at a point, or 0."""
-    user32 = api().user32
-    child = user32.WindowFromPoint(Point(x, y))
-    return int(user32.GetAncestor(child, _GA_ROOT) or 0) if child else 0
+    child = api().user32.WindowFromPoint(Point(x, y))
+    return root_window(child) if child else 0
 
 
 # Activation

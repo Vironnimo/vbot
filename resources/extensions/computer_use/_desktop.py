@@ -7,7 +7,6 @@ thread. Refusals raise ``CallRefusedError`` before any input; the target raises
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Sequence
 from typing import Any
@@ -27,6 +26,7 @@ from ._screens import (
     find_display,
     overlaps,
     publish_image,
+    screenshot_target,
 )
 from .target import (
     AppInfo,
@@ -79,10 +79,9 @@ class Desktop:
 
     def frame(self, action: Action) -> Frame:
         """Resolve an image reference before the call or batch sends any input."""
-        if action.window_id is not None:
-            self.window(action.window_id)
+        selected = self.window(action.window_id) if action.window_id is not None else None
         if action.element_id is not None:
-            window, element = self.element_reference(action)
+            _, element = self.element_reference(action)
             if action.name != "left_click" and action.name not in element.get("actions", []):
                 raise CallRefusedError(
                     "element_not_supported",
@@ -102,10 +101,11 @@ class Desktop:
             images = self.state.images
             reference = action.screenshot_id or self.state.latest_image
             found = images.get(reference or "")
-            if found is not None:
+            if found is not None and not _targets_quick_chat(action, found):
                 return found
-            if action.screenshot_id is None:
+            if found is None and action.screenshot_id is None:
                 return Frame.of(self._chosen(self.target.displays()))
+            needs_image = True
         if not needs_image:
             displays = self.target.displays()
             if action.display is not None:
@@ -124,12 +124,21 @@ class Desktop:
                 f'{which}. Take a new screenshot with {{"action":"screenshot"}} and use '
                 "its screenshot_id and pixel coordinates. Nothing was done.",
             )
-        self.validate_frame(frame)
+        window = self.validate_frame(frame)
+        if window is not None and frame.quick_chat_key is not None:
+            self._allow(action, window, "The selected window")
+            if action.screenshot_id is None and (action.frame_points() or action.region):
+                # The latest upload may have been omitted by a request image limit.
+                raise CallRefusedError(
+                    "invalid_arguments",
+                    "Quick Chat coordinates need the screenshot_id shown with the image. "
+                    "Nothing was done. Use that id or take a fresh screenshot first.",
+                )
         if (
-            action.window_id
-            and action.frame_points()
-            and frame.window is not None
-            and not frame.window.same_window(self.window(action.window_id))
+            selected is not None
+            and (action.frame_points() or _targets_quick_chat(action, frame))
+            and window is not None
+            and not window.same_window(selected)
         ):
             raise CallRefusedError(
                 "invalid_arguments",
@@ -138,13 +147,15 @@ class Desktop:
             )
         return frame
 
-    def validate_frame(self, frame: Frame, snapshot: DesktopSnapshot | None = None) -> None:
+    def validate_frame(
+        self, frame: Frame, snapshot: DesktopSnapshot | None = None
+    ) -> WindowInfo | None:
         """Do not apply an observed mapping after its display/window geometry changes.
 
         *snapshot* is the current observation when the caller already has it.
         """
         if not frame.screenshot_id:
-            return
+            return None
         snapshot = snapshot or self.target.snapshot([])
         current = {item.id: item for item in snapshot.displays}
         if current != {item.id: item for item in frame.displays}:
@@ -158,6 +169,15 @@ class Desktop:
             observed = frame.window
             stack = snapshot.windows
             window = next((item for item in stack if item.handle == observed.handle), None)
+            if frame.quick_chat_key is not None and (
+                window is None or window.title != observed.title
+            ):
+                raise CallRefusedError(
+                    "invalid_arguments",
+                    f'The window in image "{frame.screenshot_id}" changed or closed. '
+                    "Nothing was sent for this action. Take a new screenshot of the intended "
+                    "window and use its screenshot_id and coordinates.",
+                )
             if (
                 window is None
                 or not window.same_window(observed)
@@ -170,6 +190,8 @@ class Desktop:
                     'Take a new screenshot with {"action":"screenshot"} and use its '
                     "screenshot_id and coordinates. Nothing was sent for this action.",
                 )
+            return window
+        return None
 
     def _chosen(self, displays: Sequence[Display]) -> Display:
         foreground = self.target.foreground()
@@ -214,17 +236,9 @@ class Desktop:
 
     # Images
 
-    def screenshot(
-        self, display: str | None = None, view: str | None = None, window_id: str | None = None
-    ) -> str:
-        """Publish the foreground window by default, or an explicitly selected display."""
-        if window_id is not None:
-            selected = self.window(window_id)
-            self._allow(Action("screenshot"), selected, "The selected window")
-            self._activate_window(selected)
-            view = "window"
-        observed = self.target.snapshot([])
-        if window_id is not None and (
+    @staticmethod
+    def _check_capture_window(selected: WindowInfo | None, observed: DesktopSnapshot) -> None:
+        if selected is not None and (
             observed.foreground is None or not observed.foreground.same_window(selected)
         ):
             raise CallRefusedError(
@@ -234,6 +248,18 @@ class Desktop:
                     "returned. Select the window again."
                 ),
             )
+
+    def screenshot(
+        self, display: str | None = None, view: str | None = None, window_id: str | None = None
+    ) -> str:
+        """Publish the foreground window by default, or an explicitly selected display."""
+        selected = self.window(window_id) if window_id is not None else None
+        if selected is not None:
+            self._allow(Action("screenshot"), selected, "The selected window")
+            self._activate_window(selected)
+            view = "window"
+        observed = self.target.snapshot([])
+        self._check_capture_window(selected, observed)
         displays = observed.displays
         if display is not None:
             self.state.display = self._selection(displays, display)
@@ -322,17 +348,11 @@ class Desktop:
         covered = self.target.capture_region(area, observed, handles, size)
         # Hidden names derive from the same stable observation as the pixels.
         hidden = hidden_apps(size, area, windows, visible)
-        target = None
-        if not zoom:
-            # Match WindowInfo.same_window even across title changes. Only the
-            # digest leaves Computer Use, never a native handle or app key.
-            identity = (
-                (window.handle, window.process_id, sorted(window.app.keys))
-                if window is not None
-                else None
-            )
-            mapping = (self.state.screenshot_scope, display.id, identity, area, size)
-            target = hashlib.sha256(json.dumps(mapping).encode()).hexdigest()
+        target = (
+            None
+            if zoom
+            else screenshot_target(self.state.screenshot_scope, display, window, area, size)
+        )
         path = publish_image(self.context, covered, target)
         if zoom:
             # For looking only: a zoom never becomes a coordinate basis, so Agents keep
@@ -356,12 +376,7 @@ class Desktop:
             stack,
             foreground if front else None,
         )
-        self.state.images[frame.screenshot_id] = frame
-        self.state.latest_image = frame.screenshot_id
-        self.state.shown = display
-        # Keep references bounded without retaining image bytes in Session state.
-        while len(self.state.images) > 64:
-            del self.state.images[next(iter(self.state.images))]
+        self.state.remember_frame(frame)
         # No size, ratio or reduction: Agents used each to convert coordinates by hand
         # instead of using the position where they saw the target.
         text = f'{label}, screenshot_id="{frame.screenshot_id}".'
@@ -374,7 +389,11 @@ class Desktop:
     def zoom(self, frame: Frame, action: Action) -> str:
         """Publish a fresh capture of a screenshot's region, for looking only."""
         assert action.region is not None
+        selected = (
+            self._quick_chat_window(action, frame) if frame.quick_chat_key is not None else None
+        )
         observed = self.target.snapshot([])
+        self._check_capture_window(selected, observed)
         self.validate_frame(frame, observed)
         return self._publish(
             frame.region(*action.region),
@@ -544,6 +563,17 @@ class Desktop:
     def _activate_window(self, window: WindowInfo) -> None:
         self.target.activate(window, keep_focus=self.keep_batch_focus and self.input_started)
 
+    def _quick_chat_window(self, action: Action, frame: Frame) -> WindowInfo:
+        """Only explicit targets can take focus back from the popup or another application."""
+        if action.screenshot_id is None and action.window_id is None:
+            assert frame.window is not None
+            return frame.window
+        selected = self.validate_frame(frame)
+        assert selected is not None
+        self._allow(action, selected, "The selected window")
+        self.target.activate(selected, keep_focus=self.input_started)
+        return selected
+
     def _element_action(self, action: Action) -> str:
         window, reference = self.element_reference(action)
         self._activate_window(window)
@@ -602,7 +632,10 @@ class Desktop:
         if action.element_id is not None:
             return self._element_action(action)
         selected = self.window(action.window_id) if action.window_id is not None else None
-        if selected is not None:
+        quick_chat = _targets_quick_chat(action, frame)
+        if quick_chat:
+            selected = self._quick_chat_window(action, frame)
+        elif selected is not None:
             if (
                 action.frame_points()
                 and frame.window is not None
@@ -619,11 +652,24 @@ class Desktop:
         points = self._points(action, frame)
         observed = self.target.snapshot(points)
         windows = observed.windows
-        if action.frame_points() or (action.uses_pointer and action.screenshot_id is not None):
+        if (
+            quick_chat
+            or action.frame_points()
+            or (action.uses_pointer and action.screenshot_id is not None)
+        ):
             self.validate_frame(frame, observed)
         if selected is not None:
-            selected_receivers = observed.receivers if points else (observed.foreground,)
+            selected_receivers = observed.receivers
+            if not points or quick_chat:
+                selected_receivers = (*selected_receivers, observed.foreground)
             if any(item is None or not item.same_window(selected) for item in selected_receivers):
+                if quick_chat:
+                    raise CallRefusedError(
+                        "focus_changed",
+                        "Input would reach a different window than the screenshot shows. "
+                        "Nothing was sent. Take a screenshot of the intended window or "
+                        "select it by window_id.",
+                    )
                 raise CallRefusedError(
                     "focus_changed",
                     (
@@ -822,6 +868,13 @@ class Desktop:
                 f"{action.name} was not sent. Ask the user to do this step, or to restart {app} "
                 "without administrator rights.",
             )
+
+
+def _targets_quick_chat(action: Action, frame: Frame) -> bool:
+    """An explicit window supersedes an implicit image only for input without coordinates."""
+    return frame.quick_chat_key is not None and (
+        action.window_id is None or action.screenshot_id is not None or bool(action.frame_points())
+    )
 
 
 __all__ = ["Desktop", "CallRefusedError", "request_call"]

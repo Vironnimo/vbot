@@ -18,8 +18,10 @@ from core.attachments.images import (
     ImageConverter,
     ImageResolution,
     ImageTarget,
+    PixelExactImageData,
     encode_image_data,
 )
+from core.chat._quick_chat import FrameBinder, QuickChatNote, capture_note
 from core.chat.content_blocks import ContentBlock, MediaBlock
 from core.chat.errors import ChatError
 from core.chat.file_mentions import file_mention_request_text
@@ -27,6 +29,7 @@ from core.model_tasks import SpeechError
 from core.tools.read import render_text_file
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
+from core.utils.screenshots import SCREENSHOT_RESOLUTION
 from core.utils.workers import BoundedWorkerPool, cancel_and_wait
 
 JsonObject = dict[str, Any]
@@ -77,6 +80,7 @@ class _PreparedAttachment:
     data: str
     media_type: str
     note: str | None = None
+    original_size: tuple[int, int] | None = None
 
 
 # A screenshot without correlation fields still requires exact pixels.
@@ -134,6 +138,7 @@ class ContentBlockResolver:
         self._transcriber = transcriber
         self._prepared_attachments = _PreparedAttachments()
         self._server_files = True
+        self._quick_chat: FrameBinder | None = None
 
     @property
     def attachment_store(self) -> AttachmentStore:
@@ -190,6 +195,7 @@ class ContentBlockResolver:
         max_image_bytes: int | None = None,
         image_resolution: ImageResolution | None = None,
         server_files: bool = True,
+        quick_chat: FrameBinder | None = None,
     ) -> list[JsonObject]:
         """Return a new message list with user content blocks resolved.
 
@@ -205,12 +211,13 @@ class ContentBlockResolver:
         holds no provider format knowledge - it only intersects the two sets it
         is handed.
         """
-        # The same resolver serves concurrent local and SSH requests. Only its path
-        # presentation is request-local; the store and image converter are shared.
+        # The same resolver serves concurrent Sessions. Path presentation and
+        # window references are request-local, the store and image cache shared.
         renderer = self
-        if not server_files:
+        if not server_files or quick_chat is not None:
             renderer = copy(self)
-            renderer._server_files = False
+            renderer._server_files = server_files
+            renderer._quick_chat = quick_chat
         resolved_messages: list[JsonObject] = []
         for message in messages:
             content = message.get("content")
@@ -344,17 +351,45 @@ class ContentBlockResolver:
             self._load_record_or_none, attachment_id, generation_id
         )
         if media_type.startswith("image/"):
-            return await self._resolve_image_block(
+            source = block.get("quick_chat")
+            reference = self._optional_positive_integer(block, "image_reference")
+            if (
+                source
+                and reference
+                and self._quick_chat
+                and source.get("receipt")
+                and source.get("computer_id")
+                and record
+                and record.media_type == media_type == "image/png"
+                and "image" in input_modalities
+                and {"image/png", "image/webp"}.intersection(wire_media_types)
+            ):
+                bound = await self._quick_chat_image(
+                    self._quick_chat,
+                    source,
+                    reference,
+                    record,
+                    filename,
+                    wire_media_types,
+                    max_image_bytes,
+                )
+                if bound is not None:
+                    return bound
+            blocks = await self._resolve_image_block(
                 record,
                 filename,
                 media_type,
-                self._optional_positive_integer(block, "image_reference"),
+                reference,
                 screenshot=self._screenshot(block),
                 input_modalities=input_modalities,
                 wire_media_types=wire_media_types,
                 max_image_bytes=max_image_bytes,
                 image_resolution=image_resolution,
             )
+            if source:
+                can_act = self._quick_chat is not None and self._quick_chat.tool != "computer_apps"
+                blocks[-1]["text"] += "\n" + capture_note(source, can_act=can_act)
+            return blocks
         if media_type.startswith("audio/"):
             return await self._resolve_audio_block(
                 record,
@@ -381,6 +416,58 @@ class ContentBlockResolver:
                 "Media", record, filename, media_type, reason=_UNSUPPORTED_MEDIA_REASON
             )
         ]
+
+    async def _quick_chat_image(
+        self,
+        binder: FrameBinder,
+        source: dict[str, str],
+        reference: int,
+        record: AttachmentRecord,
+        filename: str,
+        wire_media_types: frozenset[str],
+        max_image_bytes: int | None,
+    ) -> list[JsonObject] | None:
+        """Publish only a usable, exact copy. Otherwise send an ordinary user image."""
+        target = replace(
+            ImageTarget.for_chat(
+                wire_media_types,
+                preserve_pixels=True,
+                max_output_bytes=min(self.max_image_bytes, max_image_bytes)
+                if max_image_bytes is not None
+                else self.max_image_bytes,
+            ),
+            resolution=SCREENSHOT_RESOLUTION,
+        )
+        try:
+            prepared = await _IMAGE_WORKERS.run(
+                self._read_prepared_image, record.id, record.media_type, target, (None, None)
+            )
+        except ImageConversionError:
+            return None
+        data = prepared.data
+        assert (
+            isinstance(data, PixelExactImageData)
+            and data.original_digest
+            and prepared.original_size
+        )
+        frame = await binder.bind(source, reference, data.original_digest, prepared.original_size)
+        if frame is None:
+            return None
+        # The prepared bytes can be shared across Sessions, their references cannot.
+        pixels = PixelExactImageData(
+            data,
+            data.max_output_bytes,
+            data.original_digest,
+            frame.get("screenshot_target"),
+            frame.get("screenshot_id"),
+        )
+        note = self._record_path_note(_image_label(reference), record, filename, record.media_type)
+        note["text"] += "\n" + capture_note(source, frame)
+        if pixels.screenshot_id:
+            tagged = QuickChatNote(note["text"])
+            tagged.screenshot_id = pixels.screenshot_id
+            note["text"] = tagged
+        return [{"type": "media", "base64": pixels, "media_type": prepared.media_type}, note]
 
     @staticmethod
     async def resolve_tool_image(
@@ -877,6 +964,7 @@ class ContentBlockResolver:
                 ),
                 image.media_type,
                 image.note,
+                image.original_size,
             )
             self._prepared_attachments.remember(key, prepared)
         return prepared

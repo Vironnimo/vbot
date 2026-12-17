@@ -239,6 +239,138 @@ async def test_screenshot_coordinates_use_returned_pixels_and_keep_the_display(
     assert '1. "Main" 1280x720 (primary, current)\n2. "Wide" 3136x1000' in model_text(result)
 
 
+async def test_quick_chat_clicks_map_printed_pixels_and_return_focus_to_the_exact_window(
+    computer: Harness,
+) -> None:
+    target = computer.target
+    paint = replace(target.windows_[5], left=-3128, top=8, right=-8, bottom=992)
+    target.windows_[5] = paint
+    target.windows_.insert(0, replace(paint, handle=8))  # another document in the same app
+    target.front(VBOT)
+    target.quick_chat[("paint", "a" * 64)] = paint, (-3136, 0, 0, 1000)
+    bind = computer.api.operations._quick_chat_screenshot
+    assert bind is not None
+    capture: dict[str, Any] = {
+        "computer_id": "server",
+        "receipt": "paint",
+        "digest": "a" * 64,
+        "width": 3136,
+        "height": 1000,
+    }
+    refs = await bind(computer.context, **capture)
+    assert refs is not None
+    assert refs["computer_id"] == "server"
+    assert target.foreground().app == VBOT
+    assert not (target.inputs or target.activity or target.inspections or computer.hotkeys)
+
+    # A failed later capture must not let implicit input refocus an older source.
+    target.front(CHROME)
+    assert await bind(computer.context, **{**capture, "receipt": "stale"}) is None
+    result = await computer.computer(action="type", text="x")
+    assert result["error"]["code"] == "focus_changed"
+    assert target.foreground().app == CHROME and target.inputs == []
+    target.front(PAINT)  # a different document of the same application
+    result = await computer.computer(action="left_click", coordinate=[200, 200])
+    assert result["error"]["code"] == "invalid_arguments"
+    assert "screenshot_id" in model_text(result)
+    assert target.foreground().handle == 8 and target.inputs == []
+    target.front(VBOT)
+    # PrintWindow includes the invisible border. Coordinates are in the fitted 1568x500 image.
+    result = await computer.computer(
+        action="left_click",
+        coordinate=[200, 200],
+        window_id=refs["window_id"],
+        screenshot_id=refs["screenshot_id"],
+    )
+    assert result["ok"], result
+    assert target.foreground() == paint
+    assert target.inputs == [("click", -2735, 401, "left", 1, [])]
+
+    # Rebuilding history finds the same references and does not make the user image latest again.
+    target.front(NOTEPAD)
+    context = computer.context_for("computer")
+    assert (await computer.call("computer", {"action": "screenshot"}, context))["ok"]
+    assert await bind(computer.context, lookup_only=True, **capture) == refs
+    assert await bind(computer.context, **capture) == refs
+    assert (await computer.computer(action="left_click", coordinate=[20, 20]))["ok"]
+    assert target.inputs[-1][:3] == ("click", 120, 120)
+    result = await computer.computer(
+        action="key", text="ctrl+c", screenshot_id=refs["screenshot_id"]
+    )
+    assert result["ok"] and target.foreground() == paint
+
+
+async def test_quick_chat_apps_only_references_do_not_replace_the_latest_screenshot(
+    computer: Harness,
+) -> None:
+    assert (await computer.computer(action="screenshot"))["ok"]
+    target = computer.target
+    target.quick_chat[("browser", "e" * 64)] = target.windows_[1], (700, 100, 1200, 500)
+    apps = computer.context_for("computer_apps")
+    bind = computer.service.quick_chat_screenshot
+    capture: dict[str, Any] = {
+        "computer_id": "server",
+        "receipt": "browser",
+        "digest": "e" * 64,
+        "width": 500,
+        "height": 400,
+    }
+    refs = await bind(apps, **capture)
+    assert refs and set(refs) == {"computer_id", "window_id"}
+    assert await bind(apps, lookup_only=True, **capture) == refs
+    assert (await computer.computer(action="left_click", coordinate=[10, 10]))["ok"]
+    assert target.inputs[0][:3] == ("click", 110, 110)
+    result = await computer.call(
+        "computer_apps", {"action": "open", "window_id": refs["window_id"]}, apps
+    )
+    assert result["ok"] and target.foreground().app == CHROME
+
+
+async def test_quick_chat_preflights_explicit_window_conflicts_and_document_changes(
+    computer: Harness,
+) -> None:
+    target = computer.target
+    source = target.foreground()
+    target.quick_chat[("editor", "b" * 64)] = source, (100, 100, 600, 500)
+    target.front(CHROME)
+    context = computer.context_for("computer")
+    result = await computer.call("computer", {"action": "screenshot"}, context)
+    other = re.search(r'window_id="([^"]+)"', model_text(result))
+    assert other
+    refs = await computer.service.quick_chat_screenshot(
+        computer.context,
+        computer_id="server",
+        receipt="editor",
+        digest="b" * 64,
+        width=500,
+        height=400,
+    )
+    assert refs
+    result = await computer.call(
+        "computer_batch",
+        {
+            "actions": [
+                {"action": "left_click", "coordinate": [2, 2]},
+                {
+                    "action": "type",
+                    "text": "x",
+                    "screenshot_id": refs["screenshot_id"],
+                    "window_id": other[1],
+                },
+            ]
+        },
+    )
+    assert result["error"]["code"] == "invalid_arguments"
+    assert target.inputs == [] and target.foreground().app == CHROME
+    target.windows_[target.windows_.index(source)] = replace(source, title="Another document")
+    result = await computer.computer(action="type", text="x")
+    assert result["error"]["code"] == "invalid_arguments"
+    assert target.inputs == [] and target.foreground().app == CHROME
+    # The same window may still be explicitly selected for a fresh observation.
+    result = await computer.computer(action="screenshot", window_id=refs["window_id"])
+    assert result["ok"] and target.foreground().app == NOTEPAD
+
+
 def desktop_like(width: int, height: int) -> Image.Image:
     """Windows with text over a gradient, plus a noise patch any lossy encoding alters."""
     rng = random.Random(7)

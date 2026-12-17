@@ -735,7 +735,9 @@ Desktop loads the same server-served WebUI. A local folder picker would browse t
 
 **Quick Chat on Windows** lets you ask about the window you are working in. In vBot Desktop, open **Settings -> System -> Quick Chat**, choose a Chat Agent and enable the global shortcut (initially Ctrl+Alt+Shift+Q), the title bar button, or both. Both work while Desktop is running, even when minimized. Hover anywhere along the active window's title bar to show the button. A custom title bar can put another control in the same spot.
 
-Opening Quick Chat adds a screenshot of that window. Select a thumbnail to enlarge it, or remove it with its own X. Screenshots stay on this computer until you send. For a remote server, confirm the transfer in the Desktop dialog. Protected windows and some graphics surfaces may not produce a usable image. You can still send text.
+Opening Quick Chat adds a screenshot of that window. Each screenshot includes the computer name, capture time and available window details (app, window title and executable name). The Agent gets this context even without Computer Use. Quick Chat does not query selected text or focused fields. Select a thumbnail to enlarge it, or remove it with its own X. Screenshots and window details stay on this computer until you send. For a remote server, confirm the transfer in the Desktop dialog. Protected windows and some graphics surfaces may not produce a usable image. You can still send text.
+
+You can ask the Agent to use Computer Use in that window. When the Agent has access and vBot can verify the original window and image, the Agent can use the attached screenshot directly. Sending a screenshot grants no additional access. If the window has changed or the screenshot cannot be used for input, the Agent needs a fresh screenshot before using coordinates.
 
 Click outside to hide Quick Chat, or pin it to keep it on top. Invoke it again from any app to add another screenshot to the same conversation. **Open in vBot** continues the Session in the main window. Close the popup with X to discard unsent screenshots. Your choice for this server determines what happens when you reopen it.
 

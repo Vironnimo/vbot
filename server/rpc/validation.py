@@ -9,7 +9,12 @@ from functools import cache
 from typing import Any, Literal, cast
 
 from core.chat import ChatError, ReplySurface
-from core.chat.content_blocks import ContentBlock, ContentBlockError, content_block_from_dict
+from core.chat.content_blocks import (
+    ContentBlock,
+    ContentBlockError,
+    MediaBlock,
+    content_block_from_dict,
+)
 from core.chat.model_resolution import parse_model_with_connection
 from core.projects import (
     AGENT_OVERRIDE_FIELDS,
@@ -29,6 +34,9 @@ CHAT_INPUT_ORIGINS = frozenset(
     (CHAT_INPUT_ORIGIN_SPEECH_TRANSCRIPTION, CHAT_INPUT_ORIGIN_LIVE_VOICE)
 )
 ChatInputOrigin = Literal["speech_transcription", "live_voice"]
+_TOOL_SCREENSHOT_FIELDS = frozenset(
+    ("preserve_pixels", "screenshot_id", "screenshot_target", "window_id")
+)
 
 
 def rpc_request_fields(method: str) -> frozenset[str]:
@@ -55,13 +63,16 @@ def _chat_reply_surface(params: JsonObject) -> ReplySurface:
     return surface
 
 
-def _parse_chat_content(params: JsonObject, key: str) -> str | list[ContentBlock]:
+def _parse_chat_content(
+    params: JsonObject, key: str, *, allow_quick_chat: bool = False
+) -> str | list[ContentBlock]:
     value = params.get(key)
     if isinstance(value, str):
         if value:
             return value
     elif isinstance(value, list):
         parsed_blocks: list[ContentBlock] = []
+        captures = 0
         for index, item in enumerate(value):
             if not isinstance(item, dict):
                 raise RpcError(
@@ -69,7 +80,22 @@ def _parse_chat_content(params: JsonObject, key: str) -> str | list[ContentBlock
                     f"params.{key}[{index}] must be an object",
                 )
             try:
-                parsed_blocks.append(content_block_from_dict(item))
+                if item.get("type") == "media" and not _TOOL_SCREENSHOT_FIELDS.isdisjoint(item):
+                    raise ContentBlockError("screenshot references cannot be supplied by clients")
+                block = content_block_from_dict(item)
+                if "quick_chat" in item:
+                    if not allow_quick_chat:
+                        raise RpcError(
+                            "access_denied", "Only the user can send Quick Chat captures."
+                        )
+                    if not isinstance(block, MediaBlock) or block.quick_chat is None:
+                        raise ContentBlockError("quick_chat requires a PNG media block")
+                    if item["quick_chat"].keys() != block.quick_chat.keys():
+                        raise ContentBlockError("unsupported quick_chat field")
+                    captures += 1
+                    if captures > 8:
+                        raise ContentBlockError("at most 8 Quick Chat captures per message")
+                parsed_blocks.append(block)
             except ContentBlockError as exc:
                 raise RpcError(
                     RPC_ERROR_INVALID_REQUEST,

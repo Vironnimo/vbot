@@ -205,6 +205,7 @@ def test_only_the_root_bootstraps_are_compiled_as_stable_hosts(
                 "resources/extensions/computer_use/target.py",
                 "resources/extensions/computer_use/windows_target.py",
                 "resources/extensions/computer_use/_capture.py",
+                "resources/extensions/computer_use/_quick_capture.py",
                 "resources/extensions/computer_use/_imaging.py",
                 "resources/extensions/computer_use/_win_accessibility.py",
                 "resources/extensions/computer_use/_uia_worker.py",

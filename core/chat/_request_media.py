@@ -27,6 +27,7 @@ from core.performance import record_span, session_track
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 
 if TYPE_CHECKING:
+    from core.chat._quick_chat import FrameBinder
     from core.chat._run_state import RequestBuildInputs
     from core.sessions import ChatSession, ChatSessionManager, PromptStateSnapshot
 
@@ -51,10 +52,22 @@ class RequestMedia:
         prompt_state: PromptStateSnapshot | None,
         *,
         can_read_files: bool,
+        quick_chat: FrameBinder | None = None,
         live_messages: list[JsonObject] | None = None,
     ) -> list[JsonObject]:
         """Resolve the active user/Tool media and apply the Session's image-retirement pin."""
         if self._attachment_resolver is None:
+            # A headless embedding without attachments still cannot put a
+            # native receipt on a Provider wire.
+            from core.chat._quick_chat import capture_note
+
+            for message in request_messages:
+                if message.get("role") == "user" and isinstance(
+                    content := message.get("content"), list
+                ):
+                    for index, block in enumerate(content):
+                        if isinstance(block, dict) and (source := block.get("quick_chat")):
+                            content[index] = {"type": "text", "text": capture_note(source)}
             return request_messages
         started = time.perf_counter()
         current_user_message, read_media_outputs = await _CHAT_TRANSFORM_WORKERS.run(
@@ -73,6 +86,7 @@ class RequestMedia:
         if current_user_message is not None:
             request_messages = await self._attachment_resolver.resolve_messages(
                 request_messages,
+                quick_chat=quick_chat,
                 generation_id=delivery_id,
                 input_modalities=input_modalities,
                 wire_media_types=inputs.wire_media_types,

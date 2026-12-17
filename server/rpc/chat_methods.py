@@ -129,7 +129,7 @@ async def _submit_chat(
     _reject_unsupported(params, fields, method)
     agent_id, project_id = _required_agent_address(params, "agent_id")
     target = _chat_target(params, agent_id, project_id, state=state)
-    content = _parse_chat_content(params, "content")
+    content = _parse_chat_content(params, "content", allow_quick_chat=is_ssh_operator())
     input_origin = _optional_chat_input_origin(params)
     reply_surface = _chat_reply_surface(params)
     file_mentions = _optional_file_mentions(params)

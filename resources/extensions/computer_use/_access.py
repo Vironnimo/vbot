@@ -28,7 +28,7 @@ REQUEST_TIMEOUT_SECONDS = 300.0
 ACCESS_REQUEST_KIND = "computer_access"
 RESPONSE_ACTIONS = ("accept", "decline", "cancel")
 
-type SessionKey = tuple[str | None, str, str]
+type SessionKey = tuple[str | None, str, str, str | None]
 
 
 @dataclass
@@ -49,6 +49,16 @@ class SessionState:
     screenshot_scope: str = field(
         default_factory=lambda: new_id("screen"), repr=False, compare=False
     )
+
+    def remember_frame(self, frame: Frame, *, latest: bool = True) -> None:
+        """Keep bounded references without retaining image bytes in Session state."""
+        self.images[frame.screenshot_id] = frame
+        if latest:
+            self.latest_image = frame.screenshot_id
+            self.shown = frame.display
+        while len(self.images) > 64:
+            oldest = next(key for key in self.images if key != self.latest_image)
+            del self.images[oldest]
 
     def remember_window(self, window: WindowInfo) -> str:
         for identifier, old in self.windows.items():
@@ -105,20 +115,28 @@ class Sessions:
         self.idle = idle
         self._states: dict[SessionKey, SessionState] = {}
 
-    def use(self, key: SessionKey) -> SessionState:
+    def use(self, key: SessionKey, *, refresh: bool = True) -> SessionState:
         """Return *key*'s state for a new call, after dropping every expired state."""
         now = self.clock()
         for other, state in tuple(self._states.items()):
             if now - state.last_used > self.idle:
                 del self._states[other]
         if key not in self._states:
-            self._states[key] = SessionState()
+            self._states[key] = SessionState(last_used=now)
         state = self._states[key]
-        state.last_used = now
+        if refresh:
+            state.last_used = now
         return state
 
     def clear(self) -> None:
         self._states.clear()
+
+    def peek(self, key: SessionKey) -> SessionState | None:
+        """Read an unexpired Session without extending its grants during history replay."""
+        state = self._states.get(key)
+        if state is None or self.clock() - state.last_used > self.idle:
+            return None
+        return state
 
     def current(self, key: SessionKey, state: SessionState) -> bool:
         """Whether a prepared call still holds this Session's live state."""

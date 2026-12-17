@@ -60,6 +60,7 @@ def register(api: ExtensionAPI) -> None:
         ]
     )
     api.operations.startup.append(service.start)
+    api.operations._quick_chat_screenshot = service.quick_chat_screenshot
     api.operations.pending_inputs = service.pending_inputs
     api.operations.input_response_operation = "respond"
     api.operations.register(

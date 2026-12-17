@@ -5,6 +5,7 @@ import {
 } from './api/mediaTransfers.js';
 import { isDesktopDeclined } from './desktopBridge.js';
 import { t } from './i18n.js';
+import { containsPotentialApiKey } from './secretDetection.js';
 
 function pngFile(encoded) {
   if (!encoded) throw new Error(t('chat.attachment.uploadFailed'));
@@ -29,13 +30,22 @@ export function createQuickChatCaptures(getApi, windowId) {
   let destroyed = false;
 
   // A fresh upload gets a different attachment id and would turn an unchanged
-  // retry after reload into a second message. Keep only the upload receipts
-  // for ids still present in this popup. The native window owns the PNGs.
+  // retry after reload into a second message. Keep the approved window details
+  // with each receipt until admission. The native window owns the PNGs.
   function rememberUploads() {
     if (!windowId || destroyed) return;
     const uploads = entries
-      .filter((entry) => entry.attachment)
-      .map(({ id, attachment, sent }) => ({ id, attachment, sent }));
+      .filter(
+        ({ attachment, source }) =>
+          attachment &&
+          !Object.values(source ?? {}).some(containsPotentialApiKey),
+      )
+      .map(({ id, attachment, source, sent }) => ({
+        id,
+        attachment,
+        source,
+        sent,
+      }));
     try {
       if (uploads.length)
         sessionStorage.setItem(storageKey, JSON.stringify(uploads));
@@ -77,6 +87,7 @@ export function createQuickChatCaptures(getApi, windowId) {
         entry.attachment = attachment;
         if (saved.sent === true)
           entry.sent = entry.acknowledgementFailed = true;
+        else entry.source = saved.source;
       }
       return entry;
     });
@@ -111,7 +122,12 @@ export function createQuickChatCaptures(getApi, windowId) {
       if (entry.attachment) continue;
       let file;
       try {
-        file = pngFile(await getApi().quickChatImage(entry.id));
+        const api = getApi();
+        const capture = api.quickChatCapture
+          ? await api.quickChatCapture(entry.id)
+          : { base64: await api.quickChatImage(entry.id) };
+        file = pngFile(capture.base64);
+        entry.source = capture.quick_chat;
       } catch (error) {
         throw new Error(t('chat.attachment.uploadFailed'), { cause: error });
       }
@@ -133,14 +149,19 @@ export function createQuickChatCaptures(getApi, windowId) {
     }
     return batch.map((entry) => {
       entry.abort.signal.throwIfAborted();
-      return entry.attachment;
+      return entry.source
+        ? { ...entry.attachment, quick_chat: entry.source }
+        : entry.attachment;
     });
   }
 
   async function sent(batch) {
     // Admission has succeeded even if the native acknowledgement fails. Keep
     // these ids suppressed while the popup still lists them.
-    for (const entry of batch) entry.sent = true;
+    for (const entry of batch) {
+      entry.sent = true;
+      delete entry.source;
+    }
     entries = [...entries];
     rememberUploads();
     try {

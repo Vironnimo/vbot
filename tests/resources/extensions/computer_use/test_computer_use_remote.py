@@ -152,6 +152,52 @@ async def test_remote_capture_rejects_out_of_bounds_images_before_opening_them(
         _remote_wire.image_value(data, expected_size=expected_size)
 
 
+async def test_quick_chat_remote_window_belongs_only_to_its_connected_computer(
+    computer: Harness,
+) -> None:
+    link = NativeLink(computer.computers)
+    await link.connect()
+    try:
+        link.target.quick_chat[("capture", "d" * 64)] = (
+            link.target.windows_[1],
+            (700, 100, 1200, 500),
+        )
+        capture: dict[str, Any] = {
+            "computer_id": link.computer_id,
+            "receipt": "capture",
+            "digest": "d" * 64,
+            "width": 500,
+            "height": 400,
+        }
+        bind = computer.service.quick_chat_screenshot
+        remote = remote_context(computer, link)
+        assert await bind(computer.context, **capture) is None
+        assert await bind(remote, **{**capture, "computer_id": link.name}) is None
+        assert await bind(remote, lookup_only=True, **capture) is None
+        assert link.operations == []
+        refs = await bind(remote, **capture)
+        assert refs and refs["computer_id"] == link.computer_id
+        assert link.operations == ["quick_chat_window"]
+        assert not link.target.activity and not link.target.inputs
+        link.operations.clear()
+        assert await bind(remote, lookup_only=True, **capture) == refs
+        assert link.operations == []
+        click = {
+            "action": "left_click",
+            "coordinate": [4, 8],
+            "screenshot_id": refs["screenshot_id"],
+        }
+        assert not (await computer.call("computer", click))["ok"]
+        assert (await computer.call("computer", click, remote))["ok"]
+        assert computer.target.inputs == []
+        assert link.target.inputs[0][:3] == ("click", 704, 108)
+        await link.disconnect()
+        await link.connect()
+        assert await bind(remote_context(computer, link), lookup_only=True, **capture) is None
+    finally:
+        await link.close(computer)
+
+
 @pytest.mark.parametrize("hotkey_available", [True, False])
 async def test_remote_calls_keep_policy_images_and_input_on_the_selected_computer(
     computer: Harness,

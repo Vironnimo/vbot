@@ -7,6 +7,7 @@ from copy import deepcopy
 import pytest
 
 from core.attachments.images import OriginalImageData, PixelExactImageData, image_payload_digest
+from core.chat._request_images import expand_repeated_images
 from core.chat.messages import ChatMessage
 from core.chat.wire_shaping import RequestImageBudget, limit_request_images
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
@@ -246,6 +247,31 @@ def test_screenshot_reference_requires_identical_visible_pixels_and_target() -> 
     restored.restore(budget.take_unsaved_pin(), budget.take_unsaved_delivery_pin())
     assert restored.project(source) == smaller
     assert _native_image_calls(restored.project([*source, frame(4)]))[-1] == "call-4"
+
+    # Quick Chat publishes the id alongside the image in the User message.
+    # A history transformation that hides the id must also prevent reuse.
+    quick_chat: dict = {
+        "id": "message",
+        "role": "user",
+        "content": [
+            source[0][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0],
+            {"type": "text", "text": source[0]["content"]},
+        ],
+    }
+    pair = [quick_chat, frame(1)]
+    visible = RequestImageBudget().project(pair)
+    assert "shot_0" in visible[1][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["text"]
+    # Context hooks may remove every media block, including repeated user images.
+    copies = [quick_chat, {**quick_chat, "id": "copy"}]
+    projected = RequestImageBudget().project(copies)
+    assert "shot_0" in projected[1]["content"][0]["text"]
+    expanded = expand_repeated_images(projected)
+    assert expanded == copies
+    for msg in expanded:
+        msg["content"] = [part for part in msg["content"] if part["type"] != "media"]
+    assert RequestImageBudget().project(expanded) == expanded
+    quick_chat["content"].pop()
+    assert RequestImageBudget().project(pair) == pair
 
 
 def test_repeated_read_requires_same_original_and_preserves_simultaneous_comparisons() -> None:

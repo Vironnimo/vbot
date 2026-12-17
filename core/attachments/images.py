@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self, cast, override
 
 from core.attachments._png import can_encode_exact_palette, can_encode_exact_webp, recompress_png
 from core.attachments.attachments import AttachmentError, sniff_media_type
+from core.utils.screenshots import ScreenshotResolution
 from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
@@ -224,7 +225,7 @@ class ImageTarget:
     max_output_bytes: int | None = None
     max_dimension: int | None = None
     _policy: Literal["standard", "chat", "exact"] = "standard"
-    resolution: ImageResolution | None = None
+    resolution: ImageResolution | ScreenshotResolution | None = None
 
     @classmethod
     def for_chat(
@@ -335,8 +336,8 @@ class ImageTarget:
             self.max_dimension,
             self._policy,
             (self.resolution.max_dimension, self.resolution.patch_size, self.resolution.max_patches)
-            if self.resolution
-            else None,
+            if isinstance(self.resolution, ImageResolution)
+            else self.resolution,
         )
 
 

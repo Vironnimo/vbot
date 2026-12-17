@@ -9,17 +9,29 @@ every platform.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import itertools
 import logging
 import threading
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
-from resources.extensions.computer_use import _keys, _win_apps, _win_input, _win_overlay
+from core.utils import dpapi
+from resources.extensions.computer_use import (
+    _keys,
+    _quick_capture,
+    _remote_wire,
+    _win32,
+    _win_apps,
+    _win_input,
+    _win_overlay,
+)
 from resources.extensions.computer_use._win32 import Monitor
 from resources.extensions.computer_use._win_apps import StartApps, StartIndex, StartRow
-from resources.extensions.computer_use.target import AppInfo
-from resources.extensions.computer_use.windows_target import name_displays
+from resources.extensions.computer_use.target import AppInfo, WindowInfo
+from resources.extensions.computer_use.windows_target import WindowsTarget, name_displays
 
 WINDOWS = "C:\\Windows"
 CODE = "C:\\Users\\Ada\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe"
@@ -72,6 +84,93 @@ def product(path: str) -> str | None:
 
 def running(name: str, path: str) -> AppInfo:
     return AppInfo(name, _win_apps.identity_keys(path, None), True, True)
+
+
+def test_quick_chat_requires_the_original_upload_and_live_window(monkeypatch):
+    protected = {}
+
+    def protect(data, entropy):
+        protected[entropy] = data
+        return b"sealed"
+
+    def unprotect(blob, entropy):
+        if blob != b"sealed" or entropy not in protected:
+            raise dpapi.DpapiError("invalid")
+        return protected[entropy]
+
+    seconds, created = 10, 4
+    bounds = (-799, 25, -25, 649)
+    area = (-806, 24, -18, 656)  # PrintWindow includes the invisible resize border.
+    window = WindowInfo(42, "a.txt", running("Blender", BLENDER), *bounds, False, process_id=17)
+    display = Monitor("D1", -1280, 0, 0, 720, True, 96)
+    facts = _win_apps.ProcessFacts(17, BLENDER, None, 1)
+    monkeypatch.setattr(dpapi, "protect", protect)
+    monkeypatch.setattr(dpapi, "unprotect", unprotect)
+    monkeypatch.setattr(_quick_capture, "time", SimpleNamespace(time=lambda: seconds))
+    monkeypatch.setattr(
+        _quick_capture.psutil, "Process", lambda pid: SimpleNamespace(create_time=lambda: created)
+    )
+    monkeypatch.setattr(_win32, "enter_thread", lambda: None)
+    monkeypatch.setattr(_win32, "windows_directory", lambda: WINDOWS)
+    monkeypatch.setattr(_win32, "root_window", lambda hwnd: hwnd)
+    monkeypatch.setattr(_win32, "virtual_screen", lambda: (-1280, 0, 1280, 720))
+    monkeypatch.setattr(_win32, "is_visible", lambda hwnd: True)
+    monkeypatch.setattr(_win32, "is_minimized", lambda hwnd: False)
+    monkeypatch.setattr(_win32, "is_cloaked", lambda hwnd: False)
+    monkeypatch.setattr(_win32, "extended_style", lambda hwnd: 0)
+    monkeypatch.setattr(_win32, "window_owner", lambda hwnd: 0)
+    monkeypatch.setattr(_win32, "monitor_names", lambda: {})
+    monkeypatch.setattr(_win32, "input_desktop_available", lambda: True)
+    monkeypatch.setattr(_win32, "is_enabled", lambda hwnd: True)
+    monkeypatch.setattr(_win32, "window_process", lambda hwnd: (17, 7))
+    monkeypatch.setattr(_win32, "window_class", lambda hwnd: "Editor")
+    monkeypatch.setattr(_win32, "monitors", lambda: [display])
+    monkeypatch.setattr(_win32, "window_bounds", lambda hwnd: bounds)
+    monkeypatch.setattr(_win32, "print_window_area", lambda hwnd: area)
+    monkeypatch.setattr(_win32, "window_title", lambda hwnd: window.title)
+    monkeypatch.setattr(_win_apps, "process_facts", lambda pid: facts)
+    monkeypatch.setattr(
+        _win_apps, "file_version", lambda path: _win_apps.FileVersion("Blender", "Blender")
+    )
+    target = WindowsTarget()
+    target._own_integrity = 1
+    monkeypatch.setattr(StartApps, "index", lambda *a, **kw: pytest.fail("Start menu lookup"))
+    monkeypatch.setattr(_win32, "top_level_windows", lambda: pytest.fail("Desktop enumeration"))
+    timestamp = "1970-01-01T00:00:08Z"
+    details = _quick_capture.describe(42, area, b"image", timestamp, window.title)
+    assert details["app"] == window.app.name and details["title"] == window.title
+    assert details["process"] == "blender.exe"
+    receipt = details["receipt"]
+    digest = hashlib.sha256(b"image").hexdigest()
+    assert target.quick_chat_window(receipt, digest) == (window, area, tuple(target.displays()))
+    # A subsequent Computer Use call can discover the Blender launcher's shortcut.
+    # The window still names the actual process, including across a remote call.
+    with monkeypatch.context() as discovered:
+        discovered.setattr(StartApps, "index", lambda *a, **kw: StartIndex(start_rows()))
+        discovered.setattr(_win32, "top_level_windows", lambda: [42])
+        (live,) = target.windows()
+        assert live.app.keys > window.app.keys
+        remote = _remote_wire.window_value(_remote_wire.window_data(live))
+        assert remote is not None and remote.same_window(window)
+        assert not remote.same_window(replace(window, app=running("Blender", BLENDER_LAUNCHER)))
+    assert target.quick_chat_window(receipt, "0" * 64) is None
+    assert target.quick_chat_window("invalid", digest) is None
+    display = replace(display, dpi=144)
+    assert target.quick_chat_window(receipt, digest) is None
+    display = replace(display, dpi=96)
+    created += 1
+    assert target.quick_chat_window(receipt, digest) is None
+    created -= 1
+    seconds += 1800
+    assert target.quick_chat_window(receipt, digest) is None
+    seconds -= 1800
+    area = (-807, 24, -19, 656)
+    assert target.quick_chat_window(receipt, digest) is None
+    area = (-806, 24, -18, 656)
+    window = replace(window, title="b.txt")
+    assert target.quick_chat_window(receipt, digest) is None
+    changed = _quick_capture.describe(42, area, b"image", timestamp, "a.txt")
+    assert changed["title"] == "a.txt" and "receipt" not in changed
 
 
 def test_every_canonical_key_has_a_virtual_key():

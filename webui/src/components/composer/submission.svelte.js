@@ -208,6 +208,9 @@ export function createComposerSubmission(context) {
                 attachment_id: attachment.attachment_id,
                 filename: attachment.filename,
                 media_type: attachment.media_type,
+                ...(attachment.quick_chat
+                  ? { quick_chat: attachment.quick_chat }
+                  : {}),
               },
             ];
           }

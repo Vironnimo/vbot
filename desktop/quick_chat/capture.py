@@ -13,6 +13,8 @@ import struct
 import sys
 import threading
 from concurrent.futures import Future
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -20,6 +22,8 @@ from desktop._windows import win32_library
 
 if TYPE_CHECKING:
     from PIL import Image
+
+type _RenderedWindow = tuple[Image.Image, tuple[int, int, int, int], str, str]
 
 _SHELL_CLASSES = frozenset(
     {
@@ -42,6 +46,14 @@ _MAX_PIXELS = 32_000_000  # Chat's image decoder limit
 
 class CaptureError(Exception):
     """The intended window was unavailable or did not return a usable image."""
+
+
+@dataclass(frozen=True, repr=False)
+class Capture:
+    """Keep the original pixels together with the source observed at capture time."""
+
+    png: bytes
+    details: dict[str, str]
 
 
 @cache
@@ -82,14 +94,17 @@ def foreground_window() -> int:
     return hwnd if _source(hwnd) else 0
 
 
-def capture_window(hwnd: int) -> bytes:
+def capture_window(hwnd: int, computer: str, computer_id: str | None) -> Capture:
     """Return a lossless PNG of this HWND only. Call off the GUI thread."""
     if sys.platform != "win32" or not hwnd:
         raise CaptureError
+    from resources.extensions.computer_use import _quick_capture
+    from resources.extensions.computer_use.target import TargetError
+
     source = _source(hwnd)
     if not source or not _PAINT_SLOTS.acquire(blocking=False):
         raise CaptureError
-    result: Future[Image.Image] = Future()
+    result: Future[_RenderedWindow] = Future()
 
     def paint() -> None:
         try:
@@ -107,13 +122,27 @@ def capture_window(hwnd: int) -> bytes:
         _PAINT_SLOTS.release()
         raise CaptureError from exc
     try:
-        with result.result(timeout=_PAINT_TIMEOUT) as image:
+        image, area, title, captured_at = result.result(timeout=_PAINT_TIMEOUT)
+        with image:
             if not image.getbbox():  # unsupported surfaces can report success with all black
                 raise CaptureError
             data = io.BytesIO()
             image.save(data, format="PNG", compress_level=4)
-            return data.getvalue()
-    except (OSError, ValueError, MemoryError) as exc:
+        png = data.getvalue()
+        if _source(hwnd) != source:
+            raise CaptureError
+        details = _quick_capture.describe(hwnd, area, png, captured_at, title)
+        if _source(hwnd) != source:
+            raise CaptureError
+        details["captured_at"] = captured_at
+        name = computer[:256].encode("utf-8", "ignore").decode("utf-8").strip()
+        details["computer"] = name or "This computer"
+        if computer_id:
+            details["computer_id"] = computer_id
+        else:
+            details.pop("receipt", None)
+        return Capture(png, details)
+    except (OSError, ValueError, MemoryError, TargetError) as exc:
         raise CaptureError from exc
 
 
@@ -126,17 +155,18 @@ def _gdi32() -> ctypes.CDLL:
     return gdi
 
 
-def _render(hwnd: int, source: tuple[int, int]) -> Image.Image:
-    from ctypes import wintypes
-
+def _render(hwnd: int, source: tuple[int, int]) -> _RenderedWindow:
     from PIL import Image
 
+    from resources.extensions.computer_use import _win32
+
+    _win32.enter_thread()
     user, gdi = _user32(), _gdi32()
     window = ctypes.c_void_p(hwnd)
-    rect = wintypes.RECT()
-    if not user.GetWindowRect(window, ctypes.byref(rect)):
+    area = _win32.print_window_area(hwnd)
+    if area is None:
         raise CaptureError
-    width, height = rect.right - rect.left, rect.bottom - rect.top
+    width, height = area[2] - area[0], area[3] - area[1]
     if width <= 0 or height <= 0 or width * height > _MAX_PIXELS:
         raise CaptureError
     # BITMAPINFOHEADER: negative height selects top-down, uncompressed BGRX rows.
@@ -154,12 +184,19 @@ def _render(hwnd: int, source: tuple[int, int]) -> Image.Image:
             raise CaptureError
         size = width * height * 4
         ctypes.memset(pixels, 0, size)
+        title = _win32.window_title(hwnd)
+        captured_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         if _source(hwnd) != source or not user.PrintWindow(window, memory, _PW_RENDERFULLCONTENT):
             raise CaptureError
         if not gdi.GdiFlush() or _source(hwnd) != source:
             raise CaptureError
         data = ctypes.memoryview_at(pixels.value, size, readonly=True)
-        return Image.frombytes("RGB", (width, height), data, "raw", "BGRX")
+        return (
+            Image.frombytes("RGB", (width, height), data, "raw", "BGRX"),
+            area,
+            title,
+            captured_at,
+        )
     finally:
         # Deleting our DC first deselects the bitmap before it is freed.
         gdi.DeleteDC(memory)
