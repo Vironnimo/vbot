@@ -26,6 +26,8 @@ _ENV = {
     "EMPTY_OPT": "",
     "MULTI_OPT": "--bare --no-pager",
     "ONE_OPT": "--no-pager",
+    "DD_INPUT": "if=",
+    "DD_OUTPUT": "of",
     "IPV6": "::1",
     "DOCS": "./my docs",
 }
@@ -159,6 +161,17 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
                 "start_dir w/p/sub",
                 "read w/p/*.tmp",
                 "read w/p/sub/*.tmp",
+                "write w/p/out",
+                "write w/p/sub/out",
+            ),
+        ),
+        case(
+            'cd sub; dd "$DD_INPUT$PWD/in" "$DD_OUTPUT=$PWD/out"',
+            id="dd checks every possible directory when variables supply the option names",
+            paths=(
+                "start_dir w/p/sub",
+                "read w/p/in",
+                "read w/p/sub/in",
                 "write w/p/out",
                 "write w/p/sub/out",
             ),

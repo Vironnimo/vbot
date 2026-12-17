@@ -43,7 +43,7 @@ What becomes an unresolved `command`: a command line above the limit or that doe
 
 ## Paths
 
-Special program handlers receive a private `ProgramInvocation` (`_handlers.py`) at dispatch, after wrappers and global options have taken effect. Use `text` for option parsing. Pass the original path template to `path` so tier A checks every candidate directory. For example, `dd` strips a literal `if=` or `of=` prefix while preserving the remaining expansions, source and wildcard flag.
+Special program handlers receive a private `ProgramInvocation` (`_handlers.py`) at dispatch, after wrappers and global options have taken effect. Use `text` for option parsing. Pass the original path template to `path` so tier A checks every candidate directory. For example, `dd` resolves the `if=` or `of=` prefix even when supplied by variables, while preserving the remaining expansions, source and wildcard flag.
 
 Commands that run other commands (wrappers, runners, nested shells) are analyzed through the command they run (`_nesting.py`); an inline `sed` script is checked for file writes without running it (`_sed.py`); `core/permissions/_listed_paths.py` inspects the links in a filesystem listing whose names a command consumes.
 

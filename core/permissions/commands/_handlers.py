@@ -291,20 +291,24 @@ def _handle_tar(call: ProgramInvocation) -> None:
         call.path("read", archive)
 
 
+def _dd_prefix(call: ProgramInvocation, word: Word) -> tuple[str | None, tuple[Part, ...]]:
+    """Expand through if= or of=, keeping later parts for each possible directory."""
+    if word.items is not None or word.join is not None or word.parameter is not None:
+        return call.text(word), ()
+    prefix = ""
+    for index, part in enumerate(word.parts):
+        # A variable can supply part of the option name or include the '='.
+        text = call.text(Word((Part("text", prefix), part), word.source))
+        if text is None or len(text) >= 3:
+            return text, word.parts[index + 1 :]
+        prefix = text
+    return prefix, ()
+
+
 def _handle_dd(call: ProgramInvocation) -> None:
     for word in call.arguments:
-        # Preserve the path template so a preceding cd can give it several values.
-        if word.parts and word.parts[0].kind == "text":
-            prefix = word.parts[0].value
-            if prefix.startswith(("if=", "of=")):
-                path = Word(
-                    (Part("text", prefix[3:]), *word.parts[1:]), word.source, glob=word.glob
-                )
-                call.path("read" if prefix.startswith("if=") else "write", path)
-                continue
-        # The option name itself can come from an expansion.
-        text = call.text(word)
-        if text is None:
+        prefix, rest = _dd_prefix(call, word)
+        if prefix is None:
             if word.source.startswith(("of=", "if=")):
                 call.analysis.unresolve(
                     "path_write" if word.source.startswith("of=") else "path_read",
@@ -312,9 +316,9 @@ def _handle_dd(call: ProgramInvocation) -> None:
                     "the path is computed when it runs",
                 )
             continue
-        key, equals, value = text.partition("=")
-        if equals and key in ("if", "of"):
-            call.path("read" if key == "if" else "write", word.part(value))
+        if prefix.startswith(("if=", "of=")):
+            path = Word((Part("text", prefix[3:]), *rest), word.source, glob=word.glob)
+            call.path("read" if prefix.startswith("if=") else "write", path)
 
 
 def _handle_unzip(call: ProgramInvocation) -> None:
