@@ -16,6 +16,8 @@ During Queue drain, Chat can already have an active Run while its receipt still 
 
 `ProgramTasks.run_started` captures the optional chat destination for each Run independently, including a Run starting from the Queue. The destination check (`cron.md` -> Delivery) leaves the program's receipt and Session result intact. Recovery of a terminal receipt with a pending claim uses the claimed job under the catalog edit lock, before an edit can replace it.
 
+When program tasks finish concurrently, a failure alert belongs to the Run that triggered it. A later outcome or failure count supersedes a pending alert, including during final budget settlement. Chat's latest committed Run supplies the final status and error.
+
 ## Server startup
 
 `core/automation/bootstrap.py::StartupTriggers` is the execution component of the same catalog. A Runtime startup id arms each new or materially changed startup job for a later server start. The serving lifespan activates eligible jobs only after application-ready and the initial catalog reconciliation, including recovery from an unreadable catalog. No job runs twice per startup; jobs in the same fixed Session start in creation order, with the owner's global Run slots limiting concurrent work. A successful once job completes. A failed once job can be explicitly rearmed. A startup trigger checks its exact saved SSH binding at execution; a changed directory needs operator authorization. User startup Runs use the shared job settings and result delivery. The system-owned update continuation uses an internal Run in the ticket's Session, stays hidden from Automation management and preserves its application receipt.

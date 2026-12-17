@@ -397,6 +397,7 @@ class ProgramTasks:
             return False
         self._open_budgets.discard(job.id)
         if status is not None:
+            same_run = job.last_run_id == run_id
             job.last_run_id = run_id
             job.last_outcome = (
                 "success"
@@ -407,7 +408,7 @@ class ProgramTasks:
             )
             if status == "completed":
                 job.last_error = None
-            elif not job.last_error:
+            elif not same_run or not job.last_error:
                 job.last_error = f"Program task {status}"
         return True
 

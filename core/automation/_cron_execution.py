@@ -832,6 +832,7 @@ class CronExecution:
             was_failed=job.status == "failed",
             failures=job.consecutive_failures,
             target=target or _delivery.DeliveryTarget.capture(job),
+            task_run_id=job.last_run_id if job.schedule_type == "task" else None,
         )
 
     async def _save_and_alert(
@@ -863,6 +864,13 @@ class CronExecution:
         """
         job = self._owner._jobs.get(job_id)
         if job is None or baseline is None:
+            return None
+        # Another task may have finished while saving or settling the budget.
+        # Never pair its error or failure streak with this Run's destination.
+        if baseline.task_run_id is not None and (
+            job.last_run_id != baseline.task_run_id
+            or job.consecutive_failures != baseline.failures + 1
+        ):
             return None
         kind = _delivery.delivery_kind(job)
         if kind == "none" or (kind == "app" and run_reports):
@@ -919,6 +927,7 @@ class FailureBaseline:
     was_failed: bool
     failures: int
     target: _delivery.DeliveryTarget
+    task_run_id: str | None
 
 
 def end_failure_alert(job: CronJob) -> None:

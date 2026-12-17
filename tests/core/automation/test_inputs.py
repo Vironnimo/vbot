@@ -198,6 +198,63 @@ async def test_tasks_queue_continue_and_use_run_overrides_without_changing_defau
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [None, 2])
+async def test_overlapping_failures_do_not_send_another_tasks_error_to_chat(
+    tmp_path, monkeypatch, budget
+):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class ParallelTasks(StubAdapter):
+        @override
+        async def send(self, messages: Any, *, model_id: str, **kwargs: Any) -> Any:
+            if "Second program request" in str(messages):
+                raise RuntimeError("Request failed")
+            await asyncio.Future()
+
+    async with harness(tmp_path, ParallelTasks([])) as (runtime, service, _store, _loop):
+        chats = FakeChats(owners={"tg-main": "coder"})
+        service.set_chat_delivery(chats)
+        job = await service.create_job(
+            name="Build",
+            agent_id="coder",
+            schedule_type="task",
+            remaining_runs=budget,
+            working_project_id=None,
+            delivery=CronDelivery(kind="app"),
+        )
+        first = await service.tasks.submit(
+            job.id, {"prompt": "First program request"}, request_id="first"
+        )
+        await service.update_job(
+            job.id, delivery=CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat")
+        )
+        save = service._execution._save_terminal
+
+        async def hold_first_failure(current):
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+            return await save(current)
+
+        monkeypatch.setattr(service._execution, "_save_terminal", hold_first_failure)
+        try:
+            second = await service.tasks.submit(
+                job.id, {"prompt": "Second program request"}, request_id="second"
+            )
+            await asyncio.wait_for(entered.wait(), 2)
+            await runtime.chat_runs.cancel(first["run_id"])
+        finally:
+            release.set()
+        await runtime.chat_runs.get(second["run_id"]).wait_settled()
+        latest = service.get_job(job.id)
+        assert latest.last_run_id == first["run_id"]
+        assert latest.last_error == "Program task cancelled"
+        assert latest.consecutive_failures == 2
+        assert latest.status == ("failed" if budget else "active")
+        assert not latest.notifications and not chats.sent
+
+
+@pytest.mark.asyncio
 async def test_manual_retry_keeps_the_program_request_and_its_receipt_separate(tmp_path):
     adapter = StubAdapter([RuntimeError("provider unavailable"), {"content": "finished"}])
     async with harness(tmp_path, adapter) as (runtime, service, _store, _loop):
