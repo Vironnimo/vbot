@@ -38,6 +38,15 @@ _MAX_FLOAT_DECIMAL_EXPONENT = 308
 _MIN_FLOAT_DECIMAL_EXPONENT = -324
 
 
+class _AmbiguousEncodingError(ToolContractError):
+    """Several distinct values satisfy the schema at this level."""
+
+    def __init__(self, schema: JsonObject, readings: list[Any]) -> None:
+        super().__init__("Ambiguous argument encoding; provide the intended JSON value.")
+        self.schema = schema
+        self.readings = readings
+
+
 def normalize_schema_value(
     value: Any,
     schema: Any,
@@ -98,7 +107,7 @@ def normalize_schema_value(
     if valid:
         first = valid[0]
         if any(not same_json_value(first, candidate) for candidate in valid[1:]):
-            raise ToolContractError("Ambiguous argument encoding; provide the intended JSON value.")
+            raise _AmbiguousEncodingError(schema, valid)
         return first
     return min(candidates, key=lambda candidate: _validation_score(validator, candidate))
 
@@ -552,16 +561,49 @@ def _normalize_object_value(
     root_validator: Draft202012Validator,
 ) -> JsonObject:
     normalized: JsonObject = {}
+    deferred: dict[str, _AmbiguousEncodingError] = {}
     for key, item in value.items():
-        item_schema = shape.field(key)
-        normalized[key] = (
-            normalize_schema_value(
-                item, item_schema, root_schema=root_schema, root_validator=root_validator
+        field = shape.field(key)
+        try:
+            normalized[key] = normalize_schema_value(
+                item, field, root_schema=root_schema, root_validator=root_validator
             )
-            if isinstance(item_schema, dict)
-            else item
+        except _AmbiguousEncodingError as error:
+            if error.schema is not field or not any(shape.alternatives()):
+                raise
+            deferred[key] = error
+            normalized[key] = item
+    if not deferred:
+        return normalized
+
+    # An action can determine a field's type. Try each branch's object and
+    # check every competing field reading against the whole schema, without
+    # forming the Cartesian product of independently ambiguous fields.
+    validator = root_validator.evolve(schema=shape.schema)
+    selected: JsonObject | None = None
+    if len(deferred) == 1:
+        # This field is filled from its readings below, so an unrelated
+        # branch cannot reject it before the complete object is checked.
+        normalized.pop(next(iter(deferred)))
+    for branch in shape.alternatives():
+        if not isinstance(branch, dict):
+            continue
+        candidate = _normalize_object_value(
+            normalized,
+            RepairShape(branch, root_schema),
+            root_schema=root_schema,
+            root_validator=root_validator,
         )
-    return normalized
+        for key, ambiguity in deferred.items():
+            for reading in ambiguity.readings:
+                complete = candidate | {key: reading}
+                if validator.is_valid(complete):
+                    if selected is not None and not same_json_value(selected, complete):
+                        raise ambiguity
+                    selected = complete
+    if selected is None:
+        raise next(iter(deferred.values()))
+    return selected
 
 
 def same_json_value(left: Any, right: Any) -> bool:

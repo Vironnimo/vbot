@@ -780,6 +780,40 @@ async def test_dispatch_repairs_referenced_and_sibling_fields_together() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+async def test_dispatch_uses_the_action_to_disambiguate_a_referenced_field(union: str) -> None:
+    registry = ToolRegistry()
+    received: list[Any] = []
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments["choice"])
+        return tool_success({})
+
+    schema = {
+        "type": "object",
+        "$defs": {"base": {"properties": {"choice": {"type": ["integer", "boolean"]}}}},
+        "$ref": "#/$defs/base",
+        "properties": {"action": {"type": "string"}},
+        union: [
+            {"properties": {"action": {"const": "single"}, "choice": {"type": "boolean"}}},
+            {"properties": {"action": {"const": "multiple"}, "choice": {"type": "integer"}}},
+            {"properties": {"action": {"const": "either"}}},
+        ],
+    }
+    registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
+    for action in ("single", "multiple"):
+        await registry.dispatch(
+            make_context("sample"), {"action": action, "choice": "1"}, ["sample"]
+        )
+    with pytest.raises(ToolContractError):
+        await registry.dispatch(
+            make_context("sample"), {"action": "either", "choice": "1"}, ["sample"]
+        )
+    assert received == [True, 1]
+    assert received[0] is True and type(received[1]) is int
+
+
+@pytest.mark.asyncio
 async def test_dispatch_respects_a_closed_branch_even_for_a_sibling_parameter() -> None:
     registry = ToolRegistry()
     schema = {
