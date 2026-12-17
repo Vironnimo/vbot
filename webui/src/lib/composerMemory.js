@@ -9,7 +9,9 @@
 //
 // Three scopes, three keys:
 //   - draft  → keyed by the full session key (`<agent>::<session>`): each
-//     conversation remembers its own unsent text.
+//     conversation remembers its own unsent text. Drafts with picker
+//     selections store { text, files } together so another tab can never
+//     apply a path's working directory to a different edit.
 //   - attachment → keyed by that same full session key: completed uploads stay
 //     with their originating conversation until sent or removed.
 //   - history → keyed by the agent id/address alone: the messages you sent to
@@ -157,12 +159,15 @@ function readStore(storageKey) {
 }
 
 function cleanStoredText(storageKey, store) {
-  if (storageKey === DRAFTS_STORAGE_KEY) {
+  if (
+    storageKey === DRAFTS_STORAGE_KEY ||
+    storageKey === WINDOW_DRAFTS_STORAGE_KEY
+  ) {
     return Object.fromEntries(
-      Object.entries(store).filter(
-        ([, value]) =>
-          typeof value !== 'string' || !containsPotentialApiKey(value),
-      ),
+      Object.entries(store).filter(([, value]) => {
+        const text = draftText(value);
+        return !containsPotentialApiKey(text) && !holdsSecretArgument(text);
+      }),
     );
   }
   if (storageKey === HISTORY_STORAGE_KEY) {
@@ -263,7 +268,12 @@ function withPendingDrafts(stored, renames = pendingDraftRenames) {
   for (const [key, { text, base, removed }] of pendingDraftEdits) {
     // A send can finish before the storage event for another tab's next
     // draft. Only remove the version we saw or the text we just consumed.
-    if (!text && merged[key] !== base && merged[key] !== removed) continue;
+    if (
+      !text &&
+      !sameDraft(merged[key], base) &&
+      !sameDraft(merged[key], removed)
+    )
+      continue;
     delete merged[key];
     if (text) merged[key] = text;
   }
@@ -382,27 +392,62 @@ function updateWindowDraft(key, changes) {
   schedulePersist();
 }
 
+function draftEntry(key) {
+  return key && (isWindowDraft(key) ? windowDrafts[key] : drafts[key]);
+}
+
+function draftText(entry) {
+  const text = typeof entry === 'string' ? entry : entry?.text;
+  return typeof text === 'string' ? text : '';
+}
+
+function draftFiles(entry) {
+  if (!Array.isArray(entry?.files)) return [];
+  return entry.files.filter(
+    (file) =>
+      typeof file?.path === 'string' &&
+      file.path &&
+      (file.root == null || typeof file.root === 'string'),
+  );
+}
+
+export function sameDraftFiles(left, right) {
+  return (
+    left.length === right.length &&
+    left.every(
+      (item, index) =>
+        item.path === right[index].path && item.root === right[index].root,
+    )
+  );
+}
+
+function sameDraft(left, right) {
+  return (
+    left === right ||
+    (draftText(left) === draftText(right) &&
+      sameDraftFiles(draftFiles(left), draftFiles(right)))
+  );
+}
+
 export function getDraft(sessionKey) {
-  if (!sessionKey) {
-    return '';
-  }
-  const value = isWindowDraft(sessionKey)
-    ? windowDrafts[sessionKey]?.text
-    : drafts[sessionKey];
-  return typeof value === 'string' ? value : '';
+  return draftText(draftEntry(sessionKey));
+}
+
+export function getDraftFiles(sessionKey) {
+  return draftFiles(draftEntry(sessionKey));
 }
 
 // A popup and a retained Chat may both hold the same Session. Notify only
-// when the stored text for the observed key changes. Text excluded from
+// when the text or its file selections change. Text excluded from
 // composer memory is never broadcast to a second input.
 export function subscribeDraft(sessionKey, listener) {
-  let previous = getDraft(sessionKey);
+  let previous = draftEntry(sessionKey);
   const update = () => {
-    const value = getDraft(sessionKey);
-    if (previous === value) return;
+    const value = draftEntry(sessionKey);
+    if (sameDraft(previous, value)) return;
     const replaced = previous;
     previous = value;
-    listener(value, replaced);
+    listener(draftText(value), draftText(replaced), draftFiles(value));
   };
   draftListeners.add(update);
   return () => draftListeners.delete(update);
@@ -412,7 +457,7 @@ function notifyDrafts() {
   for (const update of draftListeners) update();
 }
 
-export function setDraft(sessionKey, text) {
+export function setDraft(sessionKey, text, files = []) {
   if (!sessionKey) {
     return;
   }
@@ -421,20 +466,22 @@ export function setDraft(sessionKey, text) {
     clearDraft(sessionKey);
     return;
   }
-  if (getDraft(sessionKey) === next) {
+  const entry = files.length ? { text: next, files } : next;
+  if (sameDraft(draftEntry(sessionKey), entry)) {
     return;
   }
   if (isWindowDraft(sessionKey)) {
-    updateWindowDraft(sessionKey, { text: next });
+    updateWindowDraft(sessionKey, { text: next, files });
     notifyDrafts();
     return;
   }
   // Re-insert at the end so the most recently edited session is the freshest
   // for the insertion-order LRU prune below.
-  const base = pendingDraftEdits.get(sessionKey)?.base ?? getDraft(sessionKey);
+  const base =
+    pendingDraftEdits.get(sessionKey)?.base ?? drafts[sessionKey] ?? '';
   delete drafts[sessionKey];
-  drafts[sessionKey] = next;
-  recordDraftEdit(sessionKey, { text: next, base });
+  drafts[sessionKey] = entry;
+  recordDraftEdit(sessionKey, { text: entry, base });
   pruneOldest(drafts, MAX_DRAFT_SESSIONS);
   schedulePersist();
   notifyDrafts();
@@ -444,13 +491,13 @@ export function clearDraft(sessionKey) {
   if (!sessionKey) return;
   if (isWindowDraft(sessionKey)) {
     if (windowDrafts[sessionKey]?.text) {
-      updateWindowDraft(sessionKey, { text: '' });
+      updateWindowDraft(sessionKey, { text: '', files: [] });
       notifyDrafts();
     }
     return;
   }
   if (!(sessionKey in drafts)) return;
-  const removed = getDraft(sessionKey);
+  const removed = drafts[sessionKey];
   const base = pendingDraftEdits.get(sessionKey)?.base ?? removed;
   delete drafts[sessionKey];
   recordDraftEdit(sessionKey, { text: '', base, removed });

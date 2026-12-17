@@ -169,6 +169,12 @@
      with the chat timeline and lives in styles/chat-timeline.css. Only the
      composer-specific controls below (tray, remove button) stay scoped here. */
 
+.input-area [data-file-mention] .attachment-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .input-area .attachment-remove {
   display: flex;
   width: 22px;
