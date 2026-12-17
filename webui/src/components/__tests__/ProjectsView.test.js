@@ -1453,6 +1453,22 @@ describe('ProjectsView auto-load files', () => {
           expect(document.querySelector('.path-browser')).toBeNull();
         } else {
           input.focus();
+          if (method === 'completion') {
+            setInputValue('project-edit-auto-load', 'old/g');
+            await settle();
+            expect(input.getAttribute('aria-expanded')).toBe('true');
+            setInputValue('project-edit-auto-load', 'new/b');
+            const tab = new KeyboardEvent('keydown', {
+              key: 'Tab',
+              bubbles: true,
+              cancelable: true,
+            });
+            input.dispatchEvent(tab);
+            expect(tab.defaultPrevented).toBe(false);
+            await settle(DEFAULT_AUTOSAVE_DEBOUNCE_MS);
+            expect(input.value).toBe('new/b');
+            expect(setProjectMock).not.toHaveBeenCalled();
+          }
           setInputValue(
             'project-edit-auto-load',
             method === 'completion' ? '.context/' : filePath,

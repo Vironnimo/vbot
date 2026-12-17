@@ -413,13 +413,15 @@ describe('Dropdown', () => {
     );
   });
 
-  it('opens programmatically from a related control', async () => {
+  it('opens from a related control and balances callbacks on reopen and teardown', async () => {
+    const onOpenChange = vi.fn();
     mountedComponent = mount(Dropdown, {
       target: document.body,
       props: {
         id: 'programmatic-dropdown',
         value: 'b',
-        options: ['a', 'b'],
+        options: ['a', 'b', 'c'],
+        onOpenChange,
       },
     });
     flushSync();
@@ -436,5 +438,14 @@ describe('Dropdown', () => {
     expect(
       document.activeElement.getAttribute('aria-activedescendant'),
     ).toContain('-option-1');
+
+    await mountedComponent.open({ focus: 'last' });
+    expect(
+      document.activeElement.getAttribute('aria-activedescendant'),
+    ).toContain('-option-2');
+    expect(onOpenChange.mock.calls).toEqual([[true]]);
+    await unmount(mountedComponent);
+    mountedComponent = null;
+    expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
   });
 });

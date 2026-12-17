@@ -8,23 +8,21 @@
 //
 // The answer holds each Portal's access credential for this browser
 // (`token`). It stays in this module's memory, never in storage.
+import { untrack } from 'svelte';
 import { formatAgentAddress } from './agentAddress.js';
 import { closePortal as closePortalRpc, listPortals } from './api.js';
 import { isPlainObject } from './values.js';
 
 // Unwatched answers kept so a card scrolled back into view needs no read.
 const MAX_UNWATCHED_SESSIONS = 20;
-const SEPARATOR = '::';
 
 // Session key -> `{ loaded, error, reverseProxy, portals: { [id]: portal } }`.
 const sessions = $state({});
-// Bookkeeping, never rendered: watcher counts and the read in flight per
-// Session (`{ again }`: an invalidation arrived during it).
+// Tracks a Session from the first watch, including a released Session
+// whose first read has yet to produce a projection.
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping, never rendered
-const watchers = new Map();
-// eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping, never rendered
-const reads = new Map();
-// Unwatched Session keys, least recently released first.
+const tracked = new Map();
+// Unwatched Sessions, least recently released first.
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping, never rendered
 const released = new Set();
 
@@ -73,53 +71,56 @@ function applyError(key, error) {
   };
 }
 
-async function read(agentId, sessionId) {
-  const key = keyOf(agentId, sessionId);
-  const pending = reads.get(key);
-  if (pending) {
-    pending.again = true;
-    return;
-  }
-  const flight = { again: false };
-  reads.set(key, flight);
+async function read(session) {
+  const { agentId, sessionId, key } = session;
+  session.pending?.abort();
+  const request = new AbortController();
+  session.pending = request;
   try {
-    do {
-      flight.again = false;
-      try {
-        const result = await listPortals(agentId, sessionId);
-        if (!flight.again) applyAnswer(key, result);
-      } catch (error) {
-        if (!flight.again) applyError(key, error);
-      }
-    } while (flight.again && watchers.has(key));
+    const result = await listPortals(agentId, sessionId, {
+      signal: request.signal,
+    });
+    if (session.pending === request) applyAnswer(key, result);
+  } catch (error) {
+    if (session.pending === request) applyError(key, error);
   } finally {
-    reads.delete(key);
+    if (session.pending === request) session.pending = null;
   }
 }
 
-function forget(key) {
-  released.delete(key);
-  delete sessions[key];
+function forget(session) {
+  session.pending?.abort();
+  session.pending = null;
+  tracked.delete(session.key);
+  released.delete(session);
+  delete sessions[session.key];
 }
 
 // Watches one Session's Portals for a mounted card; returns the release.
 export function watchPortals(agentId, sessionId) {
   if (!agentId || !sessionId) return () => {};
   const key = keyOf(agentId, sessionId);
-  watchers.set(key, (watchers.get(key) ?? 0) + 1);
-  released.delete(key);
-  if (!sessions[key]?.loaded && !reads.has(key)) void read(agentId, sessionId);
+  let session = tracked.get(key);
+  if (!session) {
+    session = { key, agentId, sessionId, watchers: 0, pending: null };
+    tracked.set(key, session);
+  }
+  session.watchers++;
+  released.delete(session);
+  // A card watches its address in an effect. Updating the projection on
+  // failure must not restart that effect and issue the same read again.
+  const fresh = untrack(() => {
+    const cached = sessions[key];
+    return cached?.loaded && !cached.error;
+  });
+  if (!session.pending && !fresh) void read(session);
   let active = true;
   return () => {
     if (!active) return;
     active = false;
-    const count = (watchers.get(key) ?? 1) - 1;
-    if (count > 0) {
-      watchers.set(key, count);
-      return;
-    }
-    watchers.delete(key);
-    released.add(key);
+    session.watchers--;
+    if (session.watchers) return;
+    released.add(session);
     while (released.size > MAX_UNWATCHED_SESSIONS) {
       forget(released.values().next().value);
     }
@@ -143,16 +144,13 @@ export async function closePortal(agentId, sessionId, portalId) {
     delete portals[portalId];
     sessions[key] = { ...held, portals };
   }
-  if (watchers.has(key)) void read(agentId, sessionId);
+  invalidate(tracked.get(key));
 }
 
-function invalidate(key) {
-  if (!watchers.has(key)) {
-    forget(key);
-    return;
-  }
-  const at = key.indexOf(SEPARATOR);
-  void read(key.slice(0, at), key.slice(at + SEPARATOR.length));
+function invalidate(session) {
+  if (!session) return;
+  if (session.watchers) void read(session);
+  else forget(session);
 }
 
 // Applies a `resource_changed(kind:"portals")` scope (`{ project_id,
@@ -160,10 +158,7 @@ function invalidate(key) {
 // or a server restart.
 export function invalidatePortals(scope) {
   if (scope == null) {
-    const keys = [...Object.keys(sessions), ...watchers.keys()];
-    for (const key of keys.filter((key, at) => keys.indexOf(key) === at)) {
-      invalidate(key);
-    }
+    for (const session of tracked.values()) invalidate(session);
     return;
   }
   const agentId = typeof scope.agent_id === 'string' ? scope.agent_id : '';
@@ -173,5 +168,6 @@ export function invalidatePortals(scope) {
     invalidatePortals(null);
     return;
   }
-  invalidate(keyOf(formatAgentAddress(agentId, scope.project_id), sessionId));
+  const key = keyOf(formatAgentAddress(agentId, scope.project_id), sessionId);
+  invalidate(tracked.get(key));
 }

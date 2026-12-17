@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
 
   import {
@@ -11,6 +11,7 @@
   import { isImeComposing } from '$lib/keyboard.js';
   import { holdModelFavoriteOrder } from '$lib/modelFavorites.svelte.js';
   import { tooltip } from '$lib/tooltip.js';
+  import { createDropdownPanel } from './dropdown.svelte.js';
   import OptionMarker from './OptionMarker.svelte';
 
   // The panel's chrome around the scrolling options, for when it cannot be
@@ -78,7 +79,14 @@
   let panelElement = $state();
   let optionsElement = $state();
   let searchInputElement = $state();
-  let isOpen = $state(false);
+  const panel = createDropdownPanel({
+    root: () => rootElement,
+    element: () => panelElement,
+    reposition: updatePanelPosition,
+    keydown: handleDocumentKeyDown,
+    reset: resetPanel,
+    onOpenChange: (open) => onOpenChange(open),
+  });
   // Seeded from the prop at creation (the dropdown is recreated per use); the
   // close() reset re-applies the current default filter reactively.
   let searchQuery = $state(untrack(() => searchText));
@@ -183,7 +191,7 @@
   });
   let chunks = $derived(chunkSections.flatMap((section) => section.chunks));
   $effect(() => {
-    if (!isOpen) {
+    if (!panel.isOpen) {
       untrack(() => chunkHeights.clear());
       return;
     }
@@ -422,37 +430,25 @@
       return;
     }
 
-    const wasOpen = isOpen;
-    isOpen = true;
     setInitialActiveOption(focus);
-    if (!wasOpen) onOpenChange(true);
+    panel.open();
     await tick();
     updatePanelPosition();
     if (chunks.length) scrollToActiveRow();
     searchInputElement?.focus();
   }
 
-  function close() {
-    if (!isOpen) {
-      return;
-    }
-
-    isOpen = false;
+  function resetPanel() {
     scrollOffset = 0;
     searchQuery = searchText;
     panelStyle = '';
     panelPlacement = 'bottom';
     activeKey = '';
-    onOpenChange(false);
   }
 
-  onDestroy(() => {
-    if (isOpen) onOpenChange(false);
-  });
-
   async function toggleOpen() {
-    if (isOpen) {
-      close();
+    if (panel.isOpen) {
+      panel.close();
       return;
     }
 
@@ -562,12 +558,12 @@
     }
     if (event.key === 'Escape') {
       event.preventDefault();
-      close();
+      panel.close();
       triggerElement?.focus();
       return;
     }
     if (event.key === 'Tab') {
-      close();
+      panel.close();
       // Resume native Tab order at the trigger before the portaled panel
       // disappears or an enclosing Modal checks its focus boundary.
       triggerElement?.focus();
@@ -615,7 +611,7 @@
   }
 
   function updatePanelPosition() {
-    if (!isOpen || !triggerElement) {
+    if (!panel.isOpen || !triggerElement) {
       return;
     }
 
@@ -646,30 +642,10 @@
     ].join('; ');
   }
 
-  function handleDocumentMouseDown(event) {
-    if (!isOpen) {
-      return;
-    }
-
-    // The panel is portaled out of `rootElement`, so check both.
-    if (
-      rootElement?.contains(event.target) ||
-      panelElement?.contains(event.target)
-    ) {
-      return;
-    }
-
-    close();
-  }
-
   function handleDocumentKeyDown(event) {
     if (event.key === 'Escape' && !isImeComposing(event)) {
-      close();
+      panel.close();
     }
-  }
-
-  function handleWindowResize() {
-    updatePanelPosition();
   }
 
   function selectOption(option) {
@@ -678,45 +654,15 @@
     }
 
     onValueChange(option.value, option);
-    close();
-  }
-
-  function handleWindowScroll(event) {
-    if (!isOpen) {
-      return;
-    }
-
-    if (event.target instanceof Node && panelElement?.contains(event.target)) {
-      return;
-    }
-
-    close();
+    panel.close();
   }
 
   // A changed favorite moves its row once the panel has closed.
   $effect(() => {
-    if (!isOpen) {
+    if (!panel.isOpen) {
       return undefined;
     }
     return holdModelFavoriteOrder();
-  });
-
-  $effect(() => {
-    if (!isOpen) {
-      return undefined;
-    }
-
-    document.addEventListener('mousedown', handleDocumentMouseDown);
-    document.addEventListener('keydown', handleDocumentKeyDown);
-    window.addEventListener('resize', handleWindowResize);
-    window.addEventListener('scroll', handleWindowScroll, true);
-
-    return () => {
-      document.removeEventListener('mousedown', handleDocumentMouseDown);
-      document.removeEventListener('keydown', handleDocumentKeyDown);
-      window.removeEventListener('resize', handleWindowResize);
-      window.removeEventListener('scroll', handleWindowScroll, true);
-    };
   });
 </script>
 
@@ -858,8 +804,8 @@
 <div
   bind:this={rootElement}
   class="s-dropdown searchable-dropdown {triggerClass}"
-  class:open={isOpen}
-  data-state={isOpen ? 'open' : 'closed'}
+  class:open={panel.isOpen}
+  data-state={panel.isOpen ? 'open' : 'closed'}
 >
   {#if name}
     <input type="hidden" {name} {value} />
@@ -875,8 +821,8 @@
     aria-label={ariaLabel || placeholder}
     aria-describedby={ariaDescribedby}
     aria-haspopup={collapsibleGroups ? 'tree' : 'listbox'}
-    aria-expanded={isOpen}
-    aria-controls={isOpen ? listboxId : undefined}
+    aria-expanded={panel.isOpen}
+    aria-controls={panel.isOpen ? listboxId : undefined}
     use:tooltip={triggerHint}
     onclick={toggleOpen}
     onkeydown={handleTriggerKeyDown}
@@ -910,7 +856,7 @@
     {/if}
   </button>
 
-  {#if isOpen}
+  {#if panel.isOpen}
     <div
       bind:this={panelElement}
       use:portal

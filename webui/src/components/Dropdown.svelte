@@ -8,6 +8,7 @@
   } from '$lib/dropdownPanel.js';
   import { t } from '$lib/i18n.js';
   import { tooltip } from '$lib/tooltip.js';
+  import { createDropdownPanel } from './dropdown.svelte.js';
   import OptionMarker from './OptionMarker.svelte';
 
   const noop = () => {};
@@ -44,7 +45,14 @@
   let rootElement = $state();
   let triggerElement = $state();
   let listElement = $state();
-  let isOpen = $state(false);
+  const panel = createDropdownPanel({
+    root: () => rootElement,
+    element: () => listElement,
+    reposition: updateListPosition,
+    keydown: handleDocumentKeyDown,
+    reset: resetList,
+    onOpenChange: (open) => onOpenChange(open),
+  });
   let listStyle = $state('');
   let listPlacement = $state('bottom');
   // null = no active option; '' is a valid option value (e.g. "All").
@@ -120,25 +128,18 @@
       return;
     }
 
-    isOpen = true;
     setInitialActiveOption(focus || 'selected');
-    onOpenChange(true);
+    panel.open();
     await tick();
     updateListPosition();
     listElement?.focus();
   }
 
-  function close() {
-    if (!isOpen) {
-      return;
-    }
-
-    isOpen = false;
+  function resetList() {
     listStyle = '';
     listPlacement = 'bottom';
     activeOptionValue = null;
     typeaheadQuery = '';
-    onOpenChange(false);
   }
 
   function toggleOpen() {
@@ -146,8 +147,8 @@
       return;
     }
 
-    if (isOpen) {
-      close();
+    if (panel.isOpen) {
+      panel.close();
       return;
     }
 
@@ -155,7 +156,7 @@
   }
 
   function updateListPosition() {
-    if (!isOpen || !triggerElement || !listElement) {
+    if (!panel.isOpen || !triggerElement || !listElement) {
       return;
     }
 
@@ -178,25 +179,9 @@
     ].join('; ');
   }
 
-  function handleDocumentMouseDown(event) {
-    if (!isOpen) {
-      return;
-    }
-
-    // The list is portaled out of `rootElement`, so check both.
-    if (
-      rootElement?.contains(event.target) ||
-      listElement?.contains(event.target)
-    ) {
-      return;
-    }
-
-    close();
-  }
-
   function handleDocumentKeyDown(event) {
     if (event.key === 'Escape') {
-      close();
+      panel.close();
     }
   }
 
@@ -292,12 +277,12 @@
     );
     if (event.key === 'Escape') {
       event.preventDefault();
-      close();
+      panel.close();
       triggerElement?.focus();
       return;
     }
     if (event.key === 'Tab') {
-      close();
+      panel.close();
       // Resume native Tab order at the trigger before the portaled list
       // disappears or an enclosing Modal checks its focus boundary.
       triggerElement?.focus();
@@ -343,48 +328,14 @@
     setActiveOption(availableOptions[nextIndex]);
   }
 
-  function handleWindowResize() {
-    updateListPosition();
-  }
-
-  function handleWindowScroll(event) {
-    if (!isOpen) {
-      return;
-    }
-
-    if (event.target instanceof Node && listElement?.contains(event.target)) {
-      return;
-    }
-
-    close();
-  }
-
   function selectOption(option) {
     if (option.disabled) {
       return;
     }
 
     onValueChange(option.value, option);
-    close();
+    panel.close();
   }
-
-  $effect(() => {
-    if (!isOpen) {
-      return undefined;
-    }
-
-    document.addEventListener('mousedown', handleDocumentMouseDown);
-    document.addEventListener('keydown', handleDocumentKeyDown);
-    window.addEventListener('resize', handleWindowResize);
-    window.addEventListener('scroll', handleWindowScroll, true);
-
-    return () => {
-      document.removeEventListener('mousedown', handleDocumentMouseDown);
-      document.removeEventListener('keydown', handleDocumentKeyDown);
-      window.removeEventListener('resize', handleWindowResize);
-      window.removeEventListener('scroll', handleWindowScroll, true);
-    };
-  });
 </script>
 
 {#snippet optionButton(option, optionIndex)}
@@ -427,8 +378,8 @@
 <div
   bind:this={rootElement}
   class="dropdown dropdown-primitive {triggerClass}"
-  class:open={isOpen}
-  data-state={isOpen ? 'open' : 'closed'}
+  class:open={panel.isOpen}
+  data-state={panel.isOpen ? 'open' : 'closed'}
 >
   {#if name}
     <input type="hidden" {name} {value} />
@@ -447,8 +398,8 @@
       : undefined}
     aria-describedby={ariaDescribedby}
     aria-haspopup="listbox"
-    aria-expanded={isOpen}
-    aria-controls={isOpen ? listboxId : undefined}
+    aria-expanded={panel.isOpen}
+    aria-controls={panel.isOpen ? listboxId : undefined}
     use:tooltip={triggerHint}
     onclick={toggleOpen}
     onkeydown={handleTriggerKeyDown}
@@ -476,7 +427,7 @@
     </svg>
   </button>
 
-  {#if isOpen}
+  {#if panel.isOpen}
     <div
       bind:this={listElement}
       use:portal
