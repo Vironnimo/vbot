@@ -15,7 +15,7 @@ from core.computers import ComputerRegistry
 from core.computers.computers import ComputerConnection
 from core.utils.native_capabilities import decode_binary_result, encode_native_frame
 from desktop.computer_execution import ComputerExecution
-from resources.extensions.computer_use import _remote_wire
+from resources.extensions.computer_use import _remote_wire, extension
 from resources.extensions.computer_use.target import TargetError
 from tests.resources.extensions.computer_use.computer_use_test_support import (
     FakeHotkey,
@@ -54,13 +54,13 @@ class NativeLink:
         self.answers: set[asyncio.Task] = set()
         self.operations: list[str] = []
 
-    async def connect(self) -> None:
+    async def connect(self, instance_id: str = "app_running") -> None:
         self.connection = await self.registry.connect(
             {
                 "type": "hello",
                 "protocol": 1,
                 "computer_id": self.computer_id,
-                "instance_id": "app_running",
+                "instance_id": instance_id,
                 "name": self.name,
                 "platform": "win32",
                 "key": "test-computer-key-0000000000000000",
@@ -275,6 +275,18 @@ async def test_remote_calls_keep_policy_images_and_input_on_the_selected_compute
             "control", {"action": "stop", "control_id": status["control_id"]}
         )
         assert {item["computer_id"] for item in stopped["controls"] if item["active"]} == {"server"}
+        action = {"action": "type", "text": "must not arrive"}
+        refused = await computer.call("computer", action, remote)
+        assert refused["error"]["code"] == "computer_use_interrupted"
+        await link.disconnect()
+        await link.connect("replacement")
+        # A restart must preserve the user's stop and its reason on this Computer only.
+        assert (await computer.call("computer", action, remote))["error"] == refused["error"]
+        assert len(link.target.inputs) == 1
+        local = await computer.call("computer", {"action": "cursor_position"}, server_context)
+        assert local["ok"]
+        await computer.service.run_end(remote)
+        assert (await computer.call("computer", {"action": "screenshot"}, remote))["ok"]
     finally:
         await link.close(computer)
 
@@ -346,6 +358,66 @@ async def test_slow_native_start_does_not_block_another_computer(
         await slow.close(computer)
 
 
+@pytest.mark.parametrize("cancel_hook", [False, True])
+async def test_run_end_retires_all_computers_while_another_run_holds_one_desktop(
+    computer: Harness, monkeypatch: pytest.MonkeyPatch, cancel_hook: bool
+) -> None:
+    busy = NativeLink(computer.computers, computer_id="pc_busy", name="Busy")
+    stopped = NativeLink(computer.computers)
+    await busy.connect()
+    await stopped.connect()
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def pause(seconds: float, stop: asyncio.Event) -> bool:
+        entered.set()
+        await finish.wait()
+        return stop.is_set()
+
+    pending = None
+    try:
+        busy.target.pointer = computer.target.pointer = (200, 150)
+        press = {"action": "left_mouse_down"}
+        assert (await computer.call("computer", press, remote_context(computer, busy)))["ok"]
+        other = remote_context(computer, stopped)
+        assert (await computer.call("computer", {"action": "screenshot"}, other))["ok"]
+        stopped.native._stop_from_hotkey(stopped.native._owner)
+        refused = await computer.call("computer", {"action": "cursor_position"}, other)
+        assert refused["error"]["code"] == "computer_use_interrupted"
+        assert (await computer.computer(**press))["ok"]
+
+        monkeypatch.setattr(extension, "_sleep", pause)
+        waiting = remote_context(computer, busy, run_id="other")
+        pending = asyncio.create_task(
+            computer.call("computer", {"action": "wait", "duration": 100}, waiting)
+        )
+        await entered.wait()
+        hook = asyncio.create_task(computer.service.run_end(computer.context))
+        await asyncio.sleep(0)  # let the Hook reach its first wait
+        assert computer.target.activity == [True, False]
+        if cancel_hook:
+            hook.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await hook
+        else:
+            await hook
+        await computer.service._on_worker(lambda: None)
+        assert computer.target.released == 1
+        assert (await computer.call("computer", {"action": "screenshot"}, other))["ok"]
+        assert not pending.done() and busy.target.released == 0
+
+        finish.set()
+        assert (await pending)["ok"]
+        # A subsequent call observes the release ordered behind the active call.
+        assert (await computer.call("computer", {"action": "cursor_position"}, waiting))["ok"]
+        assert busy.target.released == 1
+    finally:
+        finish.set()
+        if pending is not None:
+            await pending
+        await busy.close(computer)
+        await stopped.close(computer)
+
+
 @pytest.mark.parametrize("late_reply", [False, True])
 async def test_lost_native_stop_is_reconciled_before_a_new_control(
     computer: Harness, monkeypatch: pytest.MonkeyPatch, late_reply: bool
@@ -386,6 +458,20 @@ async def test_lost_native_stop_is_reconciled_before_a_new_control(
             "computer", {"action": "screenshot"}, remote_context(computer, link, run_id="next_run")
         )
         assert fresh["ok"]
+        await link.disconnect()
+        await link.connect("replacement")
+        apps = computer.context_for(
+            "computer_apps", execution=remote_context(computer, link).execution
+        )
+        computer.ask_per_app()
+        # Stop wins over the replacement's missing approval and lost window references.
+        for target in ({"app": "Notepad"}, {"window_id": "expired"}):
+            refused = await computer.call("computer_apps", {"action": "open", **target}, apps)
+            assert refused["error"]["code"] == "computer_use_interrupted"
+        assert not link.target.opened
+        assert (await computer.call("computer_apps", {"action": "list"}, apps))["ok"]
+        assert (await computer.grant("Notepad", context=apps))["ok"]
+        assert (await computer.call("computer_apps", {"action": "release"}, apps))["ok"]
     finally:
         await link.close(computer)
 
@@ -421,8 +507,44 @@ async def test_remote_drag_batches_hit_tests_and_capture_is_bounded(
         await link.close(computer)
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments", "expected"),
+    [
+        ("computer", {"action": "type", "text": "no"}, "computer_use_interrupted"),
+        ("computer_batch", {"actions": [{"action": "screenshot"}]}, "computer_use_interrupted"),
+        ("computer_apps", {"action": "open", "app": "Notepad"}, "computer_use_interrupted"),
+        ("computer_apps", {"action": "list"}, "computer_use_state_expired"),
+    ],
+)
+async def test_disconnect_after_readiness_reports_the_stop_only_for_calls_taking_control(
+    computer: Harness, monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict, expected: str
+) -> None:
+    link = NativeLink(computer.computers)
+    await link.connect()
+    try:
+        context = remote_context(computer, link)
+        assert (await computer.call("computer", {"action": "screenshot"}, context))["ok"]
+        answer = link._answer
+
+        async def disconnect_after_reply(connection, request):
+            await answer(connection, request)
+            if request["operation"] == "readiness":
+                link.registry.disconnect(connection)
+
+        monkeypatch.setattr(link, "_answer", disconnect_after_reply)
+        call = computer.context_for(tool, execution=context.execution)
+        result = await computer.call(tool, arguments, call)
+        assert result["error"]["code"] == expected
+        assert not link.target.inputs and not link.target.opened
+        await link.disconnect()
+        await link.connect()
+    finally:
+        await link.close(computer)
+
+
+@pytest.mark.parametrize("instance_id", ["app_running", "replacement"])
 async def test_reconnect_stops_the_old_run_and_invalidates_its_screen_references(
-    computer: Harness, monkeypatch: pytest.MonkeyPatch
+    computer: Harness, monkeypatch: pytest.MonkeyPatch, instance_id: str
 ) -> None:
     link = NativeLink(computer.computers)
     await link.connect()
@@ -459,18 +581,17 @@ async def test_reconnect_stops_the_old_run_and_invalidates_its_screen_references
             await link.connect()
             service._lock.release()
         assert (await pending)["error"]["code"] == "computer_use_state_expired"
-        listed = await computer.call(
-            "computer_apps",
-            {"action": "list"},
-            computer.context_for("computer_apps", execution=context.execution, run_id="next_run"),
-        )
+        computer.ask_per_app()
+        apps = computer.context_for("computer_apps", execution=context.execution, run_id="next_run")
+        listed = await computer.call("computer_apps", {"action": "list"}, apps)
         assert listed["ok"], listed
+        assert (await computer.grant("Notepad", context=apps))["ok"]
         await link.disconnect()
         offline = await computer.call(
             "computer", {"action": "type", "text": "no"}, remote_context(computer, link)
         )
         assert offline["error"]["code"] == "computer_offline"
-        await link.connect()
+        await link.connect(instance_id)
         stopped = await computer.call(
             "computer", {"action": "type", "text": "no"}, remote_context(computer, link)
         )
@@ -481,17 +602,26 @@ async def test_reconnect_stops_the_old_run_and_invalidates_its_screen_references
             remote_context(computer, link, run_id="next_run"),
         )
         assert stale["error"]["code"] == "invalid_arguments"
+        denied = await computer.call(
+            "computer",
+            {"action": "type", "text": "no"},
+            remote_context(computer, link, run_id="next_run"),
+        )
+        assert denied["error"]["code"] == "access_required"
         assert link.target.inputs == []
+        assert (await computer.grant("Notepad", context=apps))["ok"]
         fresh = await computer.call(
             "computer", {"action": "screenshot"}, remote_context(computer, link, run_id="next_run")
         )
         assert fresh["ok"]
+        current = computer.service._routing._remotes[link.computer_id].service
         await link.disconnect()
         await computer.computers.forget(link.computer_id)
         routing = computer.service._routing
         await asyncio.gather(*tuple(routing._closing))
         assert link.computer_id not in routing._remotes
-        assert service._closed
-        assert service._executor is not None and service._executor._shutdown
+        for retired in (service, current):
+            assert retired._closed
+            assert retired._executor is not None and retired._executor._shutdown
     finally:
         await link.close(computer)

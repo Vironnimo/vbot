@@ -670,10 +670,9 @@ class ServerAccess:
         token, loopback = document.get("token"), document.get("loopback")
         if not isinstance(token, str) or not _LOCAL_TOKEN_PATTERN.fullmatch(token):
             return None
-        if not isinstance(loopback, list):
+        if not isinstance(loopback, list) or not all(isinstance(item, str) for item in loopback):
             return None
-        listening = {_loopback_literal(item) for item in loopback if isinstance(item, str)}
-        return token if literal in listening else None
+        return token if any(_loopback_literal(item) == literal for item in loopback) else None
 
 
 def _loopback_literal(host: str) -> str | None:
