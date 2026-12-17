@@ -22,6 +22,7 @@ from core.permissions._rules import (
     normalize_permission_rules,
     permission_rules_to_dict,
     resolve_rule_set,
+    validated_base,
     write_within_read,
 )
 
@@ -217,7 +218,12 @@ def editor_bases(
 
     def own_base(part: str) -> str | None:
         value = stored.get(part)
-        return value if isinstance(value, str) and value in BASE_CHOICES[part] else None
+        if value is None:
+            return None
+        try:
+            return validated_base(part, value)
+        except PermissionRulesError:
+            return None
 
     own_read = own_base("read")
     read = cast(ReadBase, own_read or fallback("read")[0])

@@ -11,6 +11,7 @@ from core.permissions import (
     apply_preset,
     check_permission_rules,
     describe_permission_rules,
+    editor_bases,
     intersect_rule_sets,
     matching_preset,
     normalize_permission_rule,
@@ -118,6 +119,8 @@ def test_a_drive_relative_pattern_is_refused_on_windows() -> None:
         pytest.param({"allow": "Read(docs)"}, "list", id="rules-not-a-list"),
         pytest.param({"deny": ["Read(docs)", 3]}, "deny[1]", id="rule-not-a-string"),
         pytest.param({"deny": ["Read(docs)", "Copy(x)"]}, "deny[1]", id="rule-error-located"),
+        pytest.param({"allow": ["Web(https://[::1)"]}, "allow[0]", id="incomplete-web-url"),
+        pytest.param({"deny": ["Read(file://[::1/docs)"]}, "deny[0]", id="incomplete-file-url"),
         pytest.param(
             {"read": "work_area", "write": "anywhere"}, "only files it can read", id="write-wider"
         ),
@@ -136,13 +139,18 @@ def test_invalid_rule_sets_are_refused_naming_the_part(value: object, named: str
 
 def test_the_check_reports_every_problem_of_a_rule_set() -> None:
     check = check_permission_rules(
-        {"read": "somewhere", "allow": ["Copy(x)", "Read(docs)", 3], "deny": "Read(docs)"}
+        {
+            "read": "somewhere",
+            "allow": ["Copy(x)", "Read(docs)", 3, "Web(https://[::1)"],
+            "deny": "Read(docs)",
+        }
     )
 
     assert [(problem.part, problem.index, problem.rule) for problem in check.problems] == [
         ("read", None, None),
         ("allow", 0, "Copy(x)"),
         ("allow", 2, None),
+        ("allow", 3, "Web(https://[::1)"),
         ("deny", None, None),
     ]
     assert "allow[2]" in check.problems[2].message
@@ -176,6 +184,8 @@ def test_the_stored_form_round_trips_and_reports_rewritten_rules() -> None:
     }
     assert len(notes) == 1
     assert normalize_permission_rules(document, platform="linux") == rules
+    checked = check_permission_rules({**stored, "allow": iter(stored["allow"])}, platform="linux")
+    assert checked.rules == rules and list(checked.notes) == notes
     assert permission_rules_to_dict(normalize_permission_rules({})) == {}
     assert normalize_permission_rules({"read": None}) == PermissionRules()
 
@@ -393,6 +403,18 @@ def test_named_profiles_resolve_complete_policies() -> None:
     for reserved in ("restricted", "Full Access"):
         with pytest.raises(PermissionRulesError):
             permission_profile_catalog({reserved: {}})
+
+
+def test_editor_bases_and_preview_use_the_same_normalization_and_write_limit() -> None:
+    candidate = {"read": " Work Area ", "commands": "Listed"}
+    rules = normalize_permission_rules(candidate)
+    bases = editor_bases(candidate, None)
+    assert (bases["read"]["value"], bases["read"]["source"]) == ("work_area", "own")
+    assert (bases["commands"]["value"], bases["commands"]["source"]) == ("listed", "own")
+    assert bases["write"]["value"] == "work_area"
+    preview = describe_permission_rules(rules)
+    assert preview["bases"] == {part: base["value"] for part, base in bases.items()}
+    assert preview["write"] == ["{workdir}", "{scratch}"]
 
 
 def test_a_description_expands_placeholders_and_lists_inactive_rules() -> None:
