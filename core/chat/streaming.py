@@ -1245,7 +1245,13 @@ async def stream_model_response(
             await _close_model_stream(source)
         except asyncio.CancelledError:
             task = asyncio.current_task()
-            if completed_response and task is not None and task.cancelling():
+            # A caller aborting cleanup must not receive a retryable failure.
+            # Preserve a broken stream's already handed-out Tool Calls, though.
+            if (
+                task is not None
+                and task.cancelling()
+                and (completed_response or not accumulator.has_taken_tool_calls)
+            ):
                 raise
     return accumulator.finalize_assistant_fields().to_response_dict()
 
