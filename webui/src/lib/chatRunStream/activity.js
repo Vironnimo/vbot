@@ -1,5 +1,9 @@
 import { formatAgentAddress, qualifyAgentAddress } from '../agentAddress.js';
-import { ensureSessionState } from '../chatState.js';
+import {
+  ensureSessionState,
+  isRunActive,
+  sessionKey,
+} from '../chatState/sessionState.js';
 import { isReflectionRunKind } from '../chatTimelinePresentation.js';
 import { isPlainObject } from '../values.js';
 
@@ -20,12 +24,33 @@ export function createRunActivityProjection({
   updateSubAgentRunStatuses,
   onReflectionFinished = () => {},
 }) {
-  function trackSubAgentRunStatus(event) {
+  function hasOtherActiveRun(address, sessionId, runId, replayActiveIds) {
+    const session = chatState.sessions[sessionKey(address, sessionId)];
+    const currentId = session?.currentRun?.runId;
+    return (
+      currentId &&
+      currentId !== runId &&
+      (isRunActive(session) || replayActiveIds?.has(currentId))
+    );
+  }
+
+  function trackSubAgentRunStatus(event, replayActiveIds) {
     const updates = {};
-    trackExplicitSubAgentStatus(event, updates);
-    // Run events are addressed at ingestion for both transports.
-    const statusAddress =
+    trackExplicitSubAgentStatus(event, updates, replayActiveIds);
+    // A Session can already be running a successor when the previous
+    // Run's last Tool and terminal arrive. Keep those facts on that Run.
+    const address =
       typeof event.agent_id === 'string' ? event.agent_id.trim() : '';
+    const statusAddress =
+      (replayActiveIds || event.type !== 'run_started') &&
+      hasOtherActiveRun(
+        address,
+        event.session_id,
+        event.run_id,
+        replayActiveIds,
+      )
+        ? ''
+        : address;
 
     // The most recent tool call a run made, so a running sub-agent row can
     // show live activity instead of its frozen prompt preview. Recorded for
@@ -55,7 +80,12 @@ export function createRunActivityProjection({
 
       // A reused child session must not surface the previous run's last tool
       // on run-id-less rows, so a fresh run clears the session-scoped name.
-      if (event.type === 'run_started' && statusAddress && event.session_id) {
+      if (
+        event.type === 'run_started' &&
+        !replayActiveIds &&
+        statusAddress &&
+        event.session_id
+      ) {
         updates[`sessionTool:${statusAddress}::${event.session_id}`] = '';
       }
       if (event.type === 'run_started' && event.timestamp) {
@@ -89,7 +119,7 @@ export function createRunActivityProjection({
     }
   }
 
-  function trackExplicitSubAgentStatus(event, updates) {
+  function trackExplicitSubAgentStatus(event, updates, replayActiveIds) {
     if (event.type !== 'subagent_status_changed') {
       return;
     }
@@ -104,10 +134,19 @@ export function createRunActivityProjection({
       return;
     }
 
-    updates[`session:${childAddress}::${childSessionId}`] = childStatus;
-
     const childRunId =
       typeof data?.run_id === 'string' ? data.run_id.trim() : '';
+    const updateSession = !(
+      (replayActiveIds || childRunId) &&
+      hasOtherActiveRun(
+        childAddress,
+        childSessionId,
+        childRunId,
+        replayActiveIds,
+      )
+    );
+    if (updateSession)
+      updates[`session:${childAddress}::${childSessionId}`] = childStatus;
     if (childRunId) {
       updates[`run:${childRunId}`] = childStatus;
     }
@@ -117,8 +156,9 @@ export function createRunActivityProjection({
       if (childRunId) {
         updates[`runStarted:${childRunId}`] = childStartedAt;
       }
-      updates[`sessionStarted:${childAddress}::${childSessionId}`] =
-        childStartedAt;
+      if (updateSession)
+        updates[`sessionStarted:${childAddress}::${childSessionId}`] =
+          childStartedAt;
     }
   }
 
@@ -216,6 +256,9 @@ export function createRunActivityProjection({
         activeRun.project_id,
       );
       if (address && activeRun.session_id) {
+        const key = sessionKey(address, activeRun.session_id);
+        if (chatState.sessions[key]?.currentRun?.runId !== activeRun.run_id)
+          subAgentUpdates[`sessionTool:${key}`] = '';
         subAgentUpdates[`session:${address}::${activeRun.session_id}`] =
           'running';
         subAgentUpdates[`sessionRun:${address}::${activeRun.session_id}`] =

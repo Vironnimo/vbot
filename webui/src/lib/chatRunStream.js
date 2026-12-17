@@ -48,6 +48,7 @@ export function createChatRunStream({
   const connections = new Map();
   const reconciliations = new Map();
   const terminalQueues = new WeakMap();
+  let activeAtSnapshot = new Set();
   let destroyed = false;
 
   function closeSubscriptionFor(key) {
@@ -270,13 +271,13 @@ export function createChatRunStream({
     return true;
   }
 
-  function trackActivity(event) {
+  function trackActivity(event, replayActiveIds) {
     activity.trackReflectionTask(event);
     if (
       event.contributes_to_agent_activity !== false ||
       event.type === 'subagent_status_changed'
     )
-      activity.trackSubAgentRunStatus(event);
+      activity.trackSubAgentRunStatus(event, replayActiveIds);
   }
 
   function handleServerEvent(serverEvent) {
@@ -287,7 +288,12 @@ export function createChatRunStream({
       !acceptsSession(event.agent_id, event.session_id)
     )
       return;
-    trackActivity(event);
+    const replayActiveIds = serverEvent.snapshotReplay
+      ? activeAtSnapshot
+      : null;
+    if (event.type === 'run_started' && replayActiveIds?.has(event.run_id))
+      return;
+    trackActivity(event, replayActiveIds);
     const session = ensureSessionState(
       chatState,
       event.agent_id,
@@ -295,13 +301,17 @@ export function createChatRunStream({
     );
     if (
       session.historyRuns?.[event.run_id]?.complete === true ||
+      // The timeline can finish the successor before socket replay catches up.
+      (event.type === 'run_started' &&
+        replayActiveIds?.has(session.currentRun?.runId)) ||
       isReleasedRun(session, event.run_id)
     )
       return;
-    appendRunEvent(session, event);
+    appendRunEvent(session, event, serverEvent.snapshotReplay);
     const displayed = isDisplayedSession(event.agent_id, event.session_id);
     if (
       event.type === 'run_started' &&
+      !serverEvent.snapshotReplay &&
       displayed &&
       session.currentRun?.runId === event.run_id
     ) {
@@ -336,12 +346,12 @@ export function createChatRunStream({
           run.session_id,
         ),
     );
-    const activeIds = new Set(runs.map((run) => run.run_id));
+    activeAtSnapshot = new Set(runs.map((run) => run.run_id));
     for (const session of Object.values(chatState.sessions)) {
       const current = session.currentRun;
       if (
         !current ||
-        activeIds.has(current.runId) ||
+        activeAtSnapshot.has(current.runId) ||
         (!isRunActive(session) && current.status !== CHAT_STATUS_IDLE)
       )
         continue;

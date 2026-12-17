@@ -235,7 +235,14 @@ describe('App controller', () => {
       payload: run,
     });
     await controller.handleServerEvent(next);
-    expect(controller.runEvents.read(0).events).toEqual([done, next]);
+    expect(controller.runEvents.read(0).events).toEqual([
+      expect.objectContaining({ sequence: 11, snapshotReplay: true }),
+      { ...done, snapshotReplay: true },
+      expect.objectContaining({ sequence: 13, snapshotReplay: true }),
+      next,
+    ]);
+    expect(controller.runEvents.runStarts).toBe(1);
+    expect(controller.runEvents.lifecycle).toBe(2);
     expect(controller.runEvents.activeRuns.map((item) => item.run_id)).toEqual([
       'current',
       'next',
@@ -867,11 +874,17 @@ describe('App controller', () => {
     // The renamed Agent's working Session moves to its new address.
     expect(Object.keys(state.sessionActivity)).toEqual(['analyst::one']);
     expect(state.sessionActivity['analyst::one'].agentAddress).toBe('analyst');
-    expect(onAgentIdChanged).toHaveBeenNthCalledWith(1, 'alpha', 'researcher');
+    expect(onAgentIdChanged).toHaveBeenNthCalledWith(
+      1,
+      'alpha',
+      'researcher',
+      undefined,
+    );
     expect(onAgentIdChanged).toHaveBeenNthCalledWith(
       2,
       'researcher',
       'analyst',
+      undefined,
     );
     expect(actions.onReloadAgents).toHaveBeenCalledTimes(2);
     // The local rename still applies, but the hello already describes
@@ -883,7 +896,7 @@ describe('App controller', () => {
       }),
       sequence: 9,
     });
-    expect(onAgentIdChanged).toHaveBeenLastCalledWith('analyst', 'other');
+    expect(onAgentIdChanged).toHaveBeenLastCalledWith('analyst', 'other', []);
     expect(Object.keys(state.sessionActivity)).toEqual(['analyst::one']);
   });
 

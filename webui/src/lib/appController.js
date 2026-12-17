@@ -480,15 +480,13 @@ export function createAppController({
       onSpeechEvent(event);
       if (event.payload?.schedule_id || event.payload?.history === 'replaced')
         onScheduleSessionChange(event.payload);
-      // Chat has already attached the active Runs. An older start would
-      // replace the current Run and its controls. Terminals still reconcile
-      // History and deliver completion activity.
-      if (
-        event.type === 'run_started' &&
+      // Retain start times and completions even for a Run that started and
+      // ended offline. Only the hello can say which of these Runs is active.
+      runEvents.append(
         snapshotCovers(event, state.connectionSnapshot?.active_runs)
-      )
-        return;
-      runEvents.append(event);
+          ? { ...event, snapshotReplay: true }
+          : event,
+      );
       return;
     }
     if (event.type === 'permissions_approvals') {
@@ -615,7 +613,12 @@ export function createAppController({
             scope.new_agent_id,
           );
         }
-        onAgentIdChanged(scope.old_agent_id, scope.new_agent_id);
+        const activeRuns = state.connectionSnapshot?.active_runs;
+        onAgentIdChanged(
+          scope.old_agent_id,
+          scope.new_agent_id,
+          snapshotCovers(event, activeRuns) ? activeRuns : undefined,
+        );
       }
     }
     const tokenKeys = tokenKeysForKind(kind);

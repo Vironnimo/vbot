@@ -59,14 +59,12 @@ export function createRunEventFeed({ capacity = MAX_RUN_EVENTS } = {}) {
       if (runId && isTerminalRunEvent(serverEvent.type)) {
         terminalPositions.set(runId, position);
       }
-      activeRuns = nextActiveRuns(activeRuns, serverEvent);
-      if (serverEvent?.type === 'run_started') {
-        runStarts += 1;
-      }
-      if (
-        serverEvent?.type === 'run_started' ||
-        isTerminalRunEvent(serverEvent?.type)
-      ) {
+      if (!serverEvent?.snapshotReplay)
+        activeRuns = nextActiveRuns(activeRuns, serverEvent);
+      const liveStart =
+        serverEvent?.type === 'run_started' && !serverEvent.snapshotReplay;
+      if (liveStart) runStarts += 1;
+      if (liveStart || isTerminalRunEvent(serverEvent?.type)) {
         lifecycle += 1;
       }
       end = position;

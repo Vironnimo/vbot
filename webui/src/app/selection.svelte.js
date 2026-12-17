@@ -325,9 +325,9 @@ export function createAppSelection() {
     };
   };
 
-  const remapIdentityAgentId = (oldAgentId, newAgentId) => {
+  const remapIdentityAgentId = (oldAgentId, newAgentId, replayActiveRuns) => {
     for (const listener of [...agentRenameListeners]) {
-      listener(oldAgentId, newAgentId);
+      listener(oldAgentId, newAgentId, replayActiveRuns);
     }
     if (selectedAgentId === oldAgentId) {
       selectedAgentId = newAgentId;

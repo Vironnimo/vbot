@@ -737,7 +737,7 @@
     },
     onLoadProjects: selection.loadProjects,
     canRemountViews: () => !autosave.hasPending(),
-    onAgentIdChanged: (oldAgentId, newAgentId) => {
+    onAgentIdChanged: (oldAgentId, newAgentId, replayActiveRuns) => {
       if (cronNewJobDraft?.agent_id === oldAgentId) {
         cronNewJobDraft = { ...cronNewJobDraft, agent_id: newAgentId };
       }
@@ -748,7 +748,7 @@
       desktop.renameAgent(oldAgentId, newAgentId);
       // Re-key the place Chat reported along with the areas' Sessions so
       // the remapped place reads as already shown.
-      selection.remapIdentityAgentId(oldAgentId, newAgentId);
+      selection.remapIdentityAgentId(oldAgentId, newAgentId, replayActiveRuns);
       chatNavigation.remapIdentityAgentId(oldAgentId, newAgentId);
     },
     onReloadAgents: selection.reloadAgentsFromServer,
