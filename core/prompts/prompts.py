@@ -32,7 +32,7 @@ from core.prompts._formatting import (
     _format_skill_catalog,
 )
 from core.prompts._render_inputs import PromptRenderInputs
-from core.prompts._templates import capture_workspace_includes
+from core.prompts._templates import GENERATED_PATTERN, capture_workspace_includes
 from core.prompts._tool_policy import PromptToolPolicy, _tool_names
 from core.prompts._types import (
     AGENT_SCOPE_KEY_PREFIX,
@@ -42,6 +42,7 @@ from core.prompts._types import (
     BLOCK_OWNER_SKILL_MANAGE,
     BLOCK_OWNER_SUBAGENT_SESSION,
     BUILTIN_SCOPE_KEY,
+    CHANNEL_LIST_PRODUCER,
     CORE_AGENT_BODY_BLOCK_ID,
     CORE_CHANNELS_BLOCK_ID,
     CORE_IDENTITY_RUNTIME_BLOCK_ID,
@@ -81,6 +82,7 @@ from core.prompts.blocks import (
     BLOCK_KIND_DATA,
     BlockCatalog,
     BlockDefinition,
+    BlockProducer,
     BlockRenderContext,
     BlockStore,
     CallableOwnerActivity,
@@ -155,11 +157,16 @@ _LOGGER = get_logger("prompts")
 # Names the Channels ``core:channels`` lists when a change is told entry by entry:
 # "{title} changed since your System Prompt listed them."
 CHANNEL_CATALOG_TITLE = "Your configured channels"
-
 _PROMPT_WORKERS = BoundedWorkerPool(
     name="prompt",
     max_workers=PROMPT_WORKER_LIMIT,
 )
+
+
+def _channel_producer(catalog: BlockCatalog) -> BlockProducer:
+    """Render the very same entries as the block snapshot and its change notes."""
+    text = "\n".join(line for _, line in catalog.entries)
+    return lambda _context: text
 
 
 class SystemPromptManager:
@@ -256,7 +263,7 @@ class SystemPromptManager:
         effective_tool_definitions: Sequence[Mapping[str, Any]] | None = None,
         on_demand_tools: Sequence[tuple[str, str]] | None = None,
         session_tool_grants: Sequence[str] = (),
-        pinned_blocks: Mapping[str, str] | None = None,
+        pinned_blocks: Mapping[str, RenderedBlock | str] | None = None,
         pinned_block_order: Sequence[str] = (),
         workspace_includes: Mapping[str, str] | None = None,
         request_block_definitions: Sequence[BlockDefinition] = (),
@@ -321,7 +328,7 @@ class SystemPromptManager:
         live ``tool_list`` leaves them out.
 
         ``pinned_blocks`` maps the ids of Tool and Extension dynamic blocks and of
-        ``core:channels`` and temporary Session blocks to their epoch texts.
+        ``core:channels`` and temporary Session blocks to their epoch snapshots or fixed texts.
         These blocks keep their pinned membership even if their contributor is
         removed; newly contributed dynamic blocks wait for the next epoch.
         ``pinned_block_order`` keeps their position among the other blocks.
@@ -363,6 +370,18 @@ class SystemPromptManager:
             on_demand=on_demand,
             session_tool_grants=session_tool_grants,
         )
+        channels = pinned_blocks.get(CORE_CHANNELS_BLOCK_ID) if pinned_blocks else None
+        # A custom template can repeat the channel list. Reuse the catalog
+        # only when the pinned block announces changes to that list.
+        if (
+            isinstance(channels, RenderedBlock)
+            and channels.catalog is not None
+            and any(
+                marker.strip() == CHANNEL_LIST_PRODUCER
+                for marker in GENERATED_PATTERN.findall(channels.catalog.frame)
+            )
+        ):
+            producers[CHANNEL_LIST_PRODUCER] = _channel_producer(channels.catalog)
         layout = self._catalog.resolve_layout(scope_key)
         definitions = self._collect_block_definitions(
             agent,
@@ -541,6 +560,10 @@ class SystemPromptManager:
                     replacements = self._inputs._runtime_replacements(
                         agent, thinking_effort, context.ssh_directory, model_direct_inputs
                     )
+                catalog = None
+                if definition.id == CORE_CHANNELS_BLOCK_ID:
+                    catalog = self._channel_catalog(definition, agent, prompt_scope, scope_key)
+                    producers[CHANNEL_LIST_PRODUCER] = _channel_producer(catalog)
                 text = resolve_block_text(
                     block,
                     context,
@@ -548,12 +571,7 @@ class SystemPromptManager:
                     producers=producers,
                     replacements=replacements,
                 )
-                rendered[definition.id] = RenderedBlock(
-                    text,
-                    self._channel_catalog(definition, agent, prompt_scope, scope_key)
-                    if definition.id == CORE_CHANNELS_BLOCK_ID
-                    else None,
-                )
+                rendered[definition.id] = RenderedBlock(text, catalog)
                 continue
             value = render_dynamic_block(definition, context)
             if value is not None:
@@ -658,7 +676,7 @@ class SystemPromptManager:
         agent_body: str,
         layout: Sequence[LayoutEntry] = (),
         core_text_ids: Collection[str] | None = None,
-        pinned_blocks: Mapping[str, str] | None = None,
+        pinned_blocks: Mapping[str, RenderedBlock | str] | None = None,
         request_block_definitions: Sequence[BlockDefinition] = (),
     ) -> list[BlockDefinition]:
         """Build the full ordered-agnostic block-definition list for one build.
@@ -701,10 +719,10 @@ class SystemPromptManager:
                     id=block_id,
                     owner=BLOCK_OWNER_ALWAYS,
                     kind=BLOCK_KIND_DATA,
-                    default_text=text,
+                    default_text=value if isinstance(value, str) else value.text,
                     default_rank=by_id[block_id].default_rank if block_id in by_id else 1000,
                 )
-                for block_id, text in pinned_blocks.items()
+                for block_id, value in pinned_blocks.items()
             ),
         ]
 

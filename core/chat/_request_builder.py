@@ -671,7 +671,7 @@ class RequestBuilder:
             agent,
             agent_body=inputs.agent_body,
             read_paths=prompt_read_paths,
-            pinned_blocks=prompt_blocks.texts(),
+            pinned_blocks=prompt_blocks.blocks,
             pinned_block_order=prompt_blocks.order,
             workspace_includes=prompt_blocks.workspace_includes,
             request_block_definitions=request_block_definitions,

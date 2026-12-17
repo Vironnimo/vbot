@@ -536,7 +536,7 @@ async def test_dynamic_blocks_stay_pinned_and_each_change_is_announced_once(
     from core.tools.subagent import register_subagent_tools
     from core.tools.tools import ToolPromptBlockRegistry
     from tests.core.chat.chat_loop_support import history
-    from tests.core.prompts.prompts_test_support import _agent, _manager
+    from tests.core.prompts.prompts_test_support import StubBlockStore, _agent, _manager
 
     projects = ProjectStore(tmp_path / "project-store")
     for project_id in ("vbot", "web"):
@@ -581,6 +581,7 @@ async def test_dynamic_blocks_stay_pinned_and_each_change_is_announced_once(
     runtime.system_prompts = _manager(
         tmp_path,
         tools=tools,
+        block_store=StubBlockStore(),
         channels=cast(Any, SimpleNamespace(list_channels=lambda: list(channels))),
         block_definitions=[
             *prompt_blocks.block_definitions(),
@@ -592,6 +593,7 @@ async def test_dynamic_blocks_stay_pinned_and_each_change_is_announced_once(
             ),
         ],
     )
+    runtime.system_prompts.create_block("custom", "Custom list: {generated:channel_list}")
     session = runtime.chat_sessions.create(agent.id, session_id="s1")
     address = session_address(agent.id, "s1")
     runtime.chat_sessions.ensure_prompt_pin(
@@ -640,7 +642,8 @@ async def test_dynamic_blocks_stay_pinned_and_each_change_is_announced_once(
         == StaleReason.MODIFIED
     )
     assert '<project id="vbot"' not in systems[0] and "`reviewer`" in systems[0]
-    assert "- tg-private: telegram" in systems[0]
+    assert systems[0].count("- tg-private: telegram") == 2
+    assert "- tg-group: telegram" in runtime.system_prompts.build_system_prompt(agent)
     assert '<project id="web"' not in systems[0] and "`writer`" not in systems[0]
     assert "tg-group" not in systems[0]
     notes = [
