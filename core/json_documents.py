@@ -250,7 +250,7 @@ def json_document(
 
 
 class JsonDocumentWriteError(JsonConfigValidationError):
-    """Raised when a document on disk failed to load and must not be overwritten."""
+    """Raised when a document cannot be loaded or rewritten safely."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -416,7 +416,8 @@ def preserve_unknown_fields(previous: Any, current: Any, shape: JsonShape) -> An
     """Return ``current`` with the unknown fields of ``previous`` merged back.
 
     Merging happens only where ``current`` still has the modeled object: an owner
-    that removes an object or a list entry removes its unknown fields too. A field
+    that removes an object or a list entry removes its unknown fields too. The
+    result can share unmodified subtrees with both inputs. A field
     ``current`` sets itself always wins.
     """
 
@@ -429,7 +430,9 @@ def preserve_unknown_fields(previous: Any, current: Any, shape: JsonShape) -> An
         }
         for key, item in previous.items():
             if key not in shape.fields and key not in shape.retired and key not in merged:
-                merged[key] = copy.deepcopy(item)
+                # Unknown JSON is passed through untouched. deepcopy can
+                # exhaust the stack well before the JSON decoder's limit.
+                merged[key] = item
         return merged
     if shape.kind == "map":
         if not isinstance(previous, dict) or not isinstance(current, dict):
@@ -443,6 +446,12 @@ def preserve_unknown_fields(previous: Any, current: Any, shape: JsonShape) -> An
             return current
         assert shape.items is not None and shape.key is not None
         earlier, duplicates = _unique_entries(previous, shape.key)
+        # A unique source still has no unambiguous destination when the
+        # writer supplies multiple entries with that identity.
+        if earlier:
+            _, repeated = _unique_entries(current, shape.key)
+            for identity in repeated:
+                earlier.pop(identity, None)
         result = [_preserve_entry(earlier, entry, shape.items, shape.key) for entry in current]
         if duplicates and shape.retains_rejected:
             _merge_retained_duplicates(
@@ -499,7 +508,18 @@ def write_json_document(
                 payload = preserve_unknown_fields(previous, payload, fmt.shape)
                 payload.pop(FORMAT_VERSION_FIELD, None)
         payload = _prepare_document_fields(payload, fmt.shape)
-        text = render_json_document(payload, version=fmt.version, sort_keys=fmt.sort_keys)
+        try:
+            text = render_json_document(payload, version=fmt.version, sort_keys=fmt.sort_keys)
+        except (ValueError, RecursionError) as exc:
+            # A preserved field can exceed the encoder's limits, e.g. a
+            # number parsed as infinity. Owners handle failed writes here.
+            diagnostic = error_diagnostic(
+                "$", "Document exceeds JSON number or nesting limits", code="invalid_json"
+            )
+            raise JsonDocumentWriteError(
+                f"Cannot write {fmt.name} {path}: {diagnostic.message}",
+                diagnostics=(diagnostic,),
+            ) from exc
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(path, text, data_dir=data_dir, mode=mode, owner_only=owner_only)
         return text
@@ -557,7 +577,10 @@ def render_json_document(
     body = _sorted_json(dict(payload)) if sort_keys else dict(payload)
     body.pop(FORMAT_VERSION_FIELD, None)
     document = {FORMAT_VERSION_FIELD: version, **body}
-    return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+    text = json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+    # A JSON escape can represent an unpaired UTF-16 code unit. Preserve
+    # its escape without losing the readable spelling of ordinary Unicode.
+    return text if text.isascii() else text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def snapshot_document_paths(data_dir: Path) -> tuple[str, ...]:
