@@ -1223,8 +1223,16 @@ class SkillRuntime:
         scan_roots = [root.root for root in global_roots]
         environment = self._skill_environment(self._storage.load_environment())
         origin = project_skill_origin(project.display_name)
+        # A configured global folder can also be a Project source. Only
+        # Project-local disables stay in the pool as inactive choices.
+        policy_exclusions = self._disabled_packages(global_roots)
         own = load_project_skill_registry(
-            project.skill_roots, [], environment, project_origin=origin, scan=scan
+            project.skill_roots,
+            [],
+            environment,
+            project_origin=origin,
+            excluded_packages=policy_exclusions,
+            scan=scan,
         )
         registry = load_project_skill_registry(
             project.skill_roots,
@@ -1233,8 +1241,7 @@ class SkillRuntime:
             project_origin=origin,
             bundled_origins=_origin_layers(global_roots),
             bundled_package_sources=[(root.kind, root.location) for root in global_roots],
-            excluded_packages=self._disabled_packages(global_roots)
-            | _disabled_project_packages(project, scan),
+            excluded_packages=policy_exclusions | _disabled_project_packages(project, scan),
             scan=scan,
         )
         facts = UNCHECKED

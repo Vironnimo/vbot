@@ -1233,3 +1233,30 @@ def test_manager_projects_each_projects_skill_pool(runtime: Runtime, tmp_path: P
     }
     runtime.projects.update("a-project", sources=[])
     assert runtime.inspect_skill(previous_id)["content"] == document.read_text(encoding="utf-8")
+
+    # A configured folder may overlap a Project source. Its Skill Policy
+    # disable must not leave a Project grant for the bundled fallback.
+    runtime.storage.save_settings(
+        {**runtime.storage.load_settings(), "skill_directories": [str(external), str(project_root)]}
+    )
+    package = SkillPackageRef("folder", shadowed, str(project_root))
+    runtime.skill_policy.set_package_disabled(package, disabled=True)
+    runtime.reload_skills()
+    assert runtime.skills_for("b-project").get(shadowed).origin == "bundled"
+    assert shadowed not in runtime.project_skill_names("b-project")
+    assert shadowed not in {skill.name for skill in runtime.project_context_skills("b-project")}
+    assert {skill.name for skill in runtime.project_skill_pool("b-project")} == {
+        "project-playbook",
+        "muted",
+    }
+    project = runtime.skill_inventory()["projects"][1]
+    assert {row["name"]: row["active"] for row in project["skills"]} == {
+        "project-playbook": True,
+        "muted": False,
+    }
+    runtime.skill_policy.set_package_disabled(package, disabled=False)
+    runtime.reload_skills()
+    assert shadowed in runtime.project_skill_names("b-project")
+    assert (
+        runtime.skills_for("b-project").get(shadowed).path == project_root / shadowed / "SKILL.md"
+    )
