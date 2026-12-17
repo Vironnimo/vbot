@@ -35,6 +35,7 @@ def test_draft_storage_preserves_addresses_pending_input_and_unknown_fields(
         pending_session_id="ses_example",
         attachments=[{"attachment_id": "att-one", "filename": "file.txt"}],
         mentions=["folder/file.py"],
+        mention_roots={"folder/file.py": "buildbox:/srv/repo" if ssh else "/some/project"},
         overrides={"model": "provider/model"},
         uncertain_submission={
             "text": "Earlier text",
@@ -53,6 +54,7 @@ def test_draft_storage_preserves_addresses_pending_input_and_unknown_fields(
     reopened = DraftStore("http://localhost:8420", directory=tmp_path)
     restored = restore_draft(view.draft_id, reopened.load()[view.draft_id])
     assert draft_record(restored) == record
+    assert restored.mention_roots == view.mention_roots
     if ssh is not None:
         assert restored.params(draft=True, files=True)["ssh_directory"] == ssh
         assert restored.submission("work")["new_session"]["ssh_directory"] == ssh
@@ -202,6 +204,9 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
             if method == "agent.list" and implicit_project:
                 root = "one" if self.fail_send else "two"
                 return {"agents": [{"id": "main", "root_project_id": root}]}
+            if method == "files.list" and implicit_project:
+                listing = await super().rpc(method, params)
+                return {**listing, "root": "/" + params["working_project_id"]}
             if method == "chat.stream":
                 self.calls.append((method, copy.deepcopy(params)))
                 if self.fail_send:
@@ -230,6 +235,9 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
     async with app.run_test(size=(100, 35)) as pilot:
         await pilot.pause()
         text = "Original @first.txt message" if implicit_project else "Original message"
+        if implicit_project:
+            assert app.conversation is not None
+            app.conversation.select_mention("first.txt", "/one")
         app.query_one("#composer", TextArea).load_text(text)
         await app.action_send().wait()
         await app.submissions.persist()
@@ -264,6 +272,7 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
         await worker.wait()
         if recovery not in {"retry", "retired"}:
             assert not any(method == "chat.stream" for method, _ in next_server.calls)
+            assert reopened.conversation.mention_roots == {"first.txt": "/one"}
             if recovery == "edited":
                 reopened.query_one("#composer", TextArea).load_text("Edited message")
                 await pilot.pause()

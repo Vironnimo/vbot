@@ -89,6 +89,7 @@ class Conversation:
     draft: str = ""
     attachments: list[JsonObject] = field(default_factory=list)
     mentions: list[str] = field(default_factory=list)
+    mention_roots: dict[str, str] = field(default_factory=dict)
     overrides: JsonObject = field(default_factory=dict)
     scroll_y: float = 0
     follow_tail: bool = True
@@ -135,6 +136,28 @@ class Conversation:
             self.project_selected,
             self.project if self.project_selected else None,
         )
+
+    @property
+    def uses_default_project(self) -> bool:
+        return (
+            self.session is None
+            and self.ssh_directory is None
+            and not self.project_selected
+            and "@" not in self.agent
+        )
+
+    def select_mention(self, path: str, root: str | None) -> None:
+        """Bind the chosen path to the exact directory the server displayed."""
+        if path not in self.mentions:
+            self.mentions.append(path)
+        if root is not None:
+            self.mention_roots[path] = root
+
+    def keep_mentions(self, paths: list[str]) -> None:
+        self.mentions = paths
+        self.mention_roots = {
+            path: self.mention_roots[path] for path in paths if path in self.mention_roots
+        }
 
     def params(self, *, draft: bool = False, files: bool = False) -> JsonObject:
         result: JsonObject = {"agent_id": self.agent}

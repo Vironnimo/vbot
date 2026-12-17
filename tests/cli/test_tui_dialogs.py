@@ -529,6 +529,7 @@ async def test_file_picker_keeps_local_uploads_separate_from_server_mentions(
         assert app.conversation is not None
         assert app.conversation.attachments == [attachment]
         assert app.conversation.mentions == ["src/server.py"]
+        assert app.conversation.mention_roots == {"src/server.py": "/server/project"}
         assert app.query_one("#composer", TextArea).text == "Read @src/server.py "
         rpc.assert_any_await("files.list", {"agent_id": "main", "session_id": "session-one"})
         await pilot.press("f8")

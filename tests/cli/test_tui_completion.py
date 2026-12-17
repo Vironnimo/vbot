@@ -195,10 +195,14 @@ async def test_choosing_a_command_with_an_argument_completes_the_token_without_s
 @pytest.mark.asyncio
 async def test_an_at_token_offers_server_files_and_enter_mentions_the_path() -> None:
     class BracketedFilename(Server):
+        root = "/old"
+        reads = 0
+
         @override
         async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
             if method == "files.list":
-                return {"files": ["first[bold].txt"]}
+                self.reads += 1
+                return {"root": self.root, "files": ["first[bold].txt"]}
             return await super().rpc(method, params)
 
     server = BracketedFilename()
@@ -225,6 +229,7 @@ async def test_an_at_token_offers_server_files_and_enter_mentions_the_path() -> 
 
         assert editor.text == 'look at @"first[bold].txt" '
         assert app.conversation is not None and app.conversation.mentions == ["first[bold].txt"]
+        assert '/old: @"first[bold].txt"' in str(app.query_one("#draft-info", Static).content)
         assert not server.sent.is_set()
 
         editor.load_text('look at @"old name.txt", please')
@@ -235,6 +240,30 @@ async def test_an_at_token_offers_server_files_and_enter_mentions_the_path() -> 
         assert editor.text == 'look at @"first[bold].txt", please'
         assert editor.cursor_location == (0, len('look at @"first[bold].txt"'))
         assert not _bar(app).has_class("visible")
+
+        # A same-named file in another directory is not the selected one.
+        server.root = "/new"
+        await app.action_send().wait()
+        assert not server.sent.is_set()
+        assert editor.text == 'look at @"first[bold].txt", please'
+        assert "working directory" in app._status_message(app.conversation)[0]
+        editor.move_cursor((0, len('look at @"first')))
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.conversation.mention_roots == {"first[bold].txt": "/new"}
+
+        # Even a selected file becomes plain text in an unfinished code block.
+        reads = server.reads
+        editor.load_text("```\n" + editor.text)
+        editor.move_cursor((1, len('look at @"first')))
+        await pilot.pause()
+        assert not _bar(app).has_class("visible")
+        assert app.conversation.mentions == []
+        await app.action_send().wait()
+        assert server.reads == reads
+        sent = next(params for method, params in server.calls if method == "chat.stream")
+        assert "file_mentions" not in sent
 
 
 @pytest.mark.asyncio
