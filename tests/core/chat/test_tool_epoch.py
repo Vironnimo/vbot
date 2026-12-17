@@ -286,7 +286,7 @@ def test_a_tool_enabled_mid_epoch_is_announced_for_loading_when_the_agent_loads_
 
     changes = view.plan(catalog)
 
-    # load_tools arrives with the first Tool to load, ahead of the notes that name it.
+    # Enabling On-demand adds the loader ahead of the notes that name it.
     assert [(change.change, change.tool, change.definition) for change in changes] == [
         ("added", "load_tools", loader),
         ("on_demand", "search", None),
@@ -310,12 +310,15 @@ def test_the_proxy_joins_an_epoch_once_a_tool_exists_that_the_pin_does_not_list(
     read = _definition("read")
     extra = _definition("extra")
     proxy = _definition("call_tool")
-    loader = _definition("load_tools")
     view = ToolEpochView(pin=_pin(read))
 
-    assert _plan(view, _catalog(read, loader, proxy)) == []
+    assert _plan(view, _catalog(read, proxy)) == []
+    assert _plan(view, _catalog(read, _definition("load_tools"), proxy)) == [
+        ("added", "call_tool", True, False),
+        ("added", "load_tools", True, False),
+    ]
 
-    catalog = _catalog(read, extra, loader, proxy)
+    catalog = _catalog(read, extra, proxy)
     assert _plan(view, catalog) == [
         ("added", "call_tool", True, False),
         ("added", "extra", False, False),
@@ -368,11 +371,10 @@ def test_a_new_epoch_keeps_listing_the_tools_kept_through_compaction() -> None:
     assert pin.names == ("read", "search", "load_tools")
     assert pin.on_demand == (("fetch", "Fetch."),)
 
-    # With every On-demand Tool kept, nothing is left to load: load_tools is neither listed
-    # nor announced later.
+    # Even when Compaction keeps every target, the loader stays pinned.
     pin = ToolEpochPin.start(catalog, keep=frozenset({"search", "fetch"}))
 
-    assert pin.names == ("read", "search", "fetch")
+    assert pin.names == ("read", "search", "fetch", "load_tools")
     assert pin.on_demand == ()
     assert _plan(ToolEpochView(pin=pin), catalog) == []
 

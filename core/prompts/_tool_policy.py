@@ -16,10 +16,10 @@ from core.tools.availability import (
     subagent_allowed_agents,
 )
 from core.tools.on_demand import (
+    CALL_TOOL_NAME,
     LOAD_TOOLS_TOOL_NAME,
     loads_tools_on_demand,
     on_demand_tool_entries,
-    on_demand_tools,
 )
 from core.tools.tools import ToolDefinitionProfileContext
 
@@ -142,16 +142,15 @@ class PromptToolPolicy:
             ready_only=ready_only,
             profile_context=profile_context,
         )
-        return _with_load_tools(
+        return _with_on_demand_transports(
             agent,
             apply_agent_target_tool_visibility(
                 definitions,
                 agent_id=agent.id,
                 allowed_agents=self._subagent_targets(agent),
             ),
-            session_tool_grants,
             lambda: self._registry.provider_definitions(
-                [LOAD_TOOLS_TOOL_NAME],
+                [CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME],
                 include_internal=True,
                 ready_only=ready_only,
                 profile_context=profile_context,
@@ -177,16 +176,17 @@ class PromptToolPolicy:
             session_grants=resolution.session_tool_grants,
             profile_context=profile_context,
         )
-        return _with_load_tools(
+        return _with_on_demand_transports(
             agent,
             apply_agent_target_tool_visibility(
                 definitions,
                 agent_id=agent.id,
                 allowed_agents=self._subagent_targets(agent),
             ),
-            session_tool_grants,
             lambda: self._registry.prompt_definitions(
-                [LOAD_TOOLS_TOOL_NAME], include_internal=True, profile_context=profile_context
+                [CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME],
+                include_internal=True,
+                profile_context=profile_context,
             ),
         )
 
@@ -239,20 +239,13 @@ def _tool_names(
     )
 
 
-def _with_load_tools(
+def _with_on_demand_transports(
     agent: PromptAgent,
     definitions: list[JsonObject],
-    session_tool_grants: Sequence[str],
-    load_tools: Callable[[], list[JsonObject]],
+    transports: Callable[[], list[JsonObject]],
 ) -> list[JsonObject]:
-    """Return *definitions* with ``load_tools`` appended once while one of them is on demand.
-
-    ``load_tools`` belongs to the Agent's Tools exactly while it has a Tool to
-    load, so an Agent whose Tool list keeps every Tool never gets it.
-    """
-    names = [str(definition.get("name")) for definition in definitions]
-    if LOAD_TOOLS_TOOL_NAME in names or not on_demand_tools(
-        agent, names, session_tool_grants=session_tool_grants
-    ):
+    """On-demand always includes both transports, even with no targets to load."""
+    if not loads_tools_on_demand(agent):
         return definitions
-    return [*definitions, *load_tools()]
+    names = {definition["name"] for definition in definitions}
+    return [*definitions, *(tool for tool in transports() if tool["name"] not in names)]

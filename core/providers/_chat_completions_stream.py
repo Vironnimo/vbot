@@ -151,7 +151,13 @@ def _normalize_openai_message_delta(
     )
     if found is not None:
         state.setdefault(_OPENAI_STREAM_REASONING_FIELD_SEEN_STATE_KEY, found[0])
-        normalized_deltas.append({"type": "reasoning_delta", "text": found[1]})
+        reasoning = {"type": "reasoning_delta", "text": found[1]}
+        if found[0] == "reasoning_content" and isinstance(content, str) and content:
+            # DeepSeek defines reasoning_content as preceding the answer. Reversing
+            # them in a shared delta makes Chat recover an already complete answer.
+            normalized_deltas.insert(0, reasoning)
+        else:
+            normalized_deltas.append(reasoning)
 
     # Typed content is emitted as one complete replay payload at finish.
     reasoning_meta = _extract_openai_reasoning_meta(delta, include_content_chunks=False)

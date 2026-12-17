@@ -10,6 +10,7 @@ from core.attachments.images import OriginalImageData, PixelExactImageData, imag
 from core.chat.messages import ChatMessage
 from core.chat.wire_shaping import RequestImageBudget, limit_request_images
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
+from core.providers.errors import ProviderImageLimitError
 
 
 def _resolved_image_result(index: int, encoded: str = "AAAA") -> dict:
@@ -84,6 +85,33 @@ def test_count_limit_makes_room_for_another_step_and_protects_user_images() -> N
     # Attachment resolution restores retired pixels in every rebuild; the budget
     # keeps their notes even without pressure or a limit.
     assert budget.project(expanded) == bounded
+
+
+@pytest.mark.parametrize(
+    ("triggers", "kept"),
+    [
+        ((0,), [1, 2, 3, 4]),  # Same prefix, fewer losses.
+        ((1, 2), [0, 3, 4]),  # Same cost, longer prefix.
+        ((1, 2, 3), [2, 3, 4]),  # A longer prefix cannot cost extra images.
+        ((2, 4), [2, 3, 4]),  # One of the triggers is fresh.
+    ],
+)
+def test_conditional_limit_preserves_fresh_images_and_never_costs_more(
+    triggers: tuple[int, ...], kept: list[int]
+) -> None:
+    data = ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE"]
+    messages = [_resolved_image_result(i, value) for i, value in enumerate(data)]
+    budget = RequestImageBudget()
+    budget.record_delivered(messages[:-1])
+    limit = ProviderImageLimitError(
+        4,
+        "Large images",
+        request_only=True,
+        trigger_digests=tuple(image_payload_digest("image/png", data[i]) for i in triggers),
+    )
+    assert _native_image_calls(budget.project(messages, request_limit=limit)) == [
+        f"call-{i}" for i in kept
+    ]
 
 
 @pytest.mark.parametrize("role", ["user", "tool"])

@@ -21,6 +21,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -69,6 +70,7 @@ if TYPE_CHECKING:
     from core.runs import Run
     from core.sessions import SessionAddress
     from core.skills import SkillRegistry
+    from core.tools.scratch_areas import ScratchFolder
 
 _LOGGER = get_logger("chat.permissions")
 
@@ -434,6 +436,7 @@ class RunPermissions:
     address: SessionAddress
     project_root: Path | None
     inputs: PermissionInputs
+    scratch_folder: ScratchFolder | None = None
 
     async def changed(
         self, dependencies: ChatLoopDependencies, *, metadata: dict[str, Any] | None = None
@@ -490,16 +493,13 @@ async def run_permission_boundary(
             project_root,
             PermissionInputs(sources, stamps, overrides, ssh_work),
         )
-    scratch_root: Path | None = None
+    scratch_folder = None
     scratch = dependencies.scratch_areas
     if scratch is not None and run.run_kind in SCRATCH_RUN_KINDS:
         from core.tools.scratch_areas import ScratchUnavailableError
 
-        try:
-            # The conversation's whole area: a Parent reads its Sub-Agents' folders.
-            scratch_root = (await scratch.folder_for(address)).area
-        except ScratchUnavailableError:
-            scratch_root = None
+        with suppress(ScratchUnavailableError):
+            scratch_folder = await scratch.folder_for(address)
     port = dependencies.server_port() if dependencies.server_port else None
 
     def refuses_approvals() -> bool:
@@ -520,7 +520,7 @@ async def run_permission_boundary(
         data_dir,
         address,
         project_root,
-        scratch_root,
+        scratch_folder,
         skill_registry,
         port,
         dependencies.server_hosts,
@@ -608,7 +608,7 @@ def _build_run_permissions(
     data_dir: Path,
     address: SessionAddress,
     project_root: Path | None,
-    scratch_root: Path | None,
+    scratch_folder: ScratchFolder | None,
     skill_registry: SkillRegistry,
     port: int | None,
     own_hosts: Callable[[], tuple[str, ...]] | None,
@@ -622,14 +622,19 @@ def _build_run_permissions(
         data_dir,
         owner=address,
         generation_id=generation_id,
-        scratch_root=scratch_root,
+        scratch_root=scratch_folder.area if scratch_folder else None,
         skill_dirs=_skill_dirs(skill_registry, permissions.allowed_skills, data_dir),
         loopback_port=port,
         own_hosts=own_hosts,
         refuses_approvals=refuses_approvals(),
     )
     return RunPermissions(
-        boundary, documents, address, project_root, PermissionInputs(sources, stamps, overrides)
+        boundary,
+        documents,
+        address,
+        project_root,
+        PermissionInputs(sources, stamps, overrides),
+        scratch_folder,
     )
 
 
@@ -723,21 +728,58 @@ _PERMISSIONS_DENIED = "Always refused, even inside these folders: {items}."
 _PERMISSIONS_DENIED_ONLY = "Always refused: {items}."
 
 
+def _in_scratch(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + "/")
+
+
+def permission_scratch_root(boundary: PermissionBoundary) -> str | None:
+    """The Scratch Area named by this Run's permission block, if any."""
+    for layer in boundary.layers:
+        root = layer.scratch
+        if root is None:
+            continue
+        if (
+            layer.read != "anywhere"
+            or layer.write != "anywhere"
+            or any(
+                rule.kind in ("Read", "Edit") and _in_scratch(rule.pattern, root)
+                for rule in layer.deny
+            )
+        ):
+            return root
+    return None
+
+
+def _prompt_path(path: str, scratch: str | None) -> str:
+    """Keep the rule's path relative to Scratch without pinning a Session path."""
+    if scratch is not None and _in_scratch(path, scratch):
+        return "{scratch}" + path[len(scratch) :]
+    return path
+
+
 def permissions_block_text(boundary: PermissionBoundary) -> str:
     """The ``core:permissions`` text for *boundary*: its limits, or full access."""
     if not boundary.restricted:
         return "\n\n".join((_PERMISSIONS_HEADING, _PERMISSIONS_FULL, _PERMISSIONS_CARE))
     lines: list[str] = []
     folders = False
+    scratch = permission_scratch_root(boundary)
     for access, listed, nothing in _PERMISSIONS_LINES:
         allowed = boundary.allowed_summary(access)
         if allowed is None:
             continue
-        folders = folders or access in ("read", "write")
-        lines.append(listed.format(items=_items(allowed)) if allowed else nothing)
+        paths = access in ("read", "write")
+        folders = folders or paths
+        items = _items(allowed, scratch=scratch if paths else None)
+        lines.append(listed.format(items=items) if allowed else nothing)
     denied = tuple(
         dict.fromkeys(
-            rule.text for layer in boundary.layers for rule in layer.deny if rule.kind != "Web"
+            replace(rule, pattern=_prompt_path(rule.pattern, scratch)).text
+            if rule.kind in ("Read", "Edit")
+            else rule.text
+            for layer in boundary.layers
+            for rule in layer.deny
+            if rule.kind != "Web"
         )
     )
     if denied:
@@ -787,5 +829,8 @@ def permissions_prompt_block(boundary: PermissionBoundary) -> BlockDefinition:
     )
 
 
-def _items(values: Sequence[str]) -> str:
-    return ", ".join(f"`{value}`" for value in values)
+def _items(values: Sequence[str], *, scratch: str | None = None) -> str:
+    return ", ".join(
+        "your Scratch Area" if value == scratch else f"`{_prompt_path(value, scratch)}`"
+        for value in values
+    )

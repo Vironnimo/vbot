@@ -616,6 +616,10 @@ async def test_images_fit_dimensions_for_the_complete_request(
         with pytest.raises(ProviderImageLimitError) as overflow:
             await sent_payload(adapter, messages)
         assert overflow.value.request_only and overflow.value.max_images == 20
+        assert (
+            overflow.value.trigger_digests
+            == (image_payload_digest("image/png", encoded),) * image_count
+        )
         assert adapter.request_image_limit(MODEL_ID) == limit
     else:
         assert await sent_payload(make_adapter(), messages) == payload

@@ -28,6 +28,7 @@ from core.chat._message_history import (
 from core.chat._plan_followup import settle_plan
 from core.chat._request_history import _assign_session_image_references
 from core.chat._request_targets import _ChainRoute
+from core.chat._run_permissions import permission_scratch_root
 from core.chat._run_state import (
     RequestBuildInputs,
     _SessionSnapshot,
@@ -832,7 +833,7 @@ class RunExecution:
             )
 
     async def _announce_scratch(self, context: _RunExecutionContext) -> bool:
-        """Tell a file-capable Run about its folder before its first Model request."""
+        """Announce the folder before the Model can use it or read about it in its permissions."""
         scratch = self._dependencies.scratch_areas
         state = context.request_state
         if (
@@ -852,12 +853,20 @@ class RunExecution:
         denial = context.request.tool_denial_resolver
         if denial is not None:
             tool_names = {name for name in tool_names if denial(name) is None}
-        if not uses_scratch(context.run.run_kind, tool_names):
+        if (
+            not uses_scratch(context.run.run_kind, tool_names)
+            and permission_scratch_root(context.permissions) is None
+        ):
             return False
         session = context.session
         history = context.session_snapshot.active_lineage
         history_length = len(history)
-        folder = await scratch.folder_for(session.address)
+        # Tell the Agent about the same folder the Permission Boundary covers.
+        folder = context.permission_sources.scratch_folder
+        if folder is None:
+            if context.permissions.restricted:
+                return False
+            folder = await scratch.folder_for(session.address)
         sessions = self._dependencies.sessions
         async with sessions.write_lock(session.address):
             await context.session_snapshot.refresh(session)

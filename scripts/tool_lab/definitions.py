@@ -3,7 +3,7 @@
 The System Prompt is assembled by the production prompt manager for one Agent
 of a fresh Runtime, and the Tool definitions are the ones that Agent's Provider
 request carries. While the Agent loads Tools on demand, its Tool list keeps
-only the always-loaded Tools and ``load_tools``; the On-demand Tools are
+the always-loaded Tools, ``call_tool`` and ``load_tools``. The On-demand Tools are
 counted apart, by the System Prompt block that lists them and by the
 definitions ``load_tools`` returns. ``--all`` adds every registered Tool,
 including internal, opt-in and Session-scoped ones, so a Tool outside the

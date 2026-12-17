@@ -6,6 +6,8 @@ Read when changing how Memory renders into the System Prompt: the `{generated:me
 
 Chat pins the combined rendering with the personal mode and effective Memory Project id. A mode, Project or Project Memory permission change replaces only that snapshot on the next Run; unchanged-selection file edits remain pinned until successful Compaction (`core/prompts/pinned_context.py`, `tests/core/chat/test_chat_prompt.py`).
 
+Compaction pins an empty rendering for an Agent without a Workspace when the Agent loses access to Project Memory. A missing snapshot would read the files again under the Run's original Memory settings.
+
 ## Rendering
 
 The marker expands to rendered entries only: each selected scope under its heading label with `(used/limit chars used)`, counted as the sum of entry content lengths against the mutation budget, then its bullets or an explicit `No entries yet.` placeholder for missing/empty scopes (zero usage and identical framing before/after creation; reading never creates files), `""` when no selected scope renders. Guidance/wrapper live in the declaration; `read_prompt_files` renders personal entries and `read_prompt_scopes` renders Project entries, preceded by their JSON-quoted Project id.

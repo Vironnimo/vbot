@@ -155,8 +155,10 @@ or Run fail. Optional announcement persistence is isolated by Chat too.
 Chat's `_scratch_context.py` owns the persisted Scratch reminder. At Run start,
 after resolving effective callable Tools, Chat calls `folder_for` for Run kinds
 `user`, `session_message`, `channel`, `cron`, `calendar`, `subagent` and `system` with at least one of
-`bash`, `terminal`, `write`, `edit` or `apply_patch`. Background learning kinds and
-`live` are excluded. The live Tool catalog, Run restriction and live denial apply,
+`bash`, `terminal`, `write`, `edit` or `apply_patch`, or when the Run's permission
+block names Scratch. A restricted Run reuses the folder resolved with its
+Permission Boundary, so the announced folder belongs to the authorized area.
+Background learning kinds and `live` are excluded. The live Tool catalog, Run restriction and live denial apply,
 including a Tool enabled since the prompt epoch was pinned. SSH Sessions skip local Scratch creation and its reminder. Request projection also drops a stored local Scratch reminder when the Session moves to SSH. Manual Compaction does
 not enter the Agentic executor.
 
@@ -169,8 +171,9 @@ own paths. The Compaction finalizer identifies the current note by the metadata'
 `note_id` and carries it verbatim after the summary when the projection omitted
 it, preserving it during a Run as well as between Runs. This also preserves older
 announcements without interpreting their text. New notes have no visible type tag.
-Scratch guidance lives entirely in the reminder; the System Prompt has no Scratch
-sentence or path (user decision 2026-10-14).
+Scratch guidance and the concrete path live entirely in the reminder (user
+decisions 2026-10-14 and 2026-12-17). The permission block can list
+`your Scratch Area` and rules relative to `{scratch}` (`permissions/agent-facing-text.md`).
 
 The Shell Tool and Agent Terminal launch call `folder_for` again before starting
 each process. Their environment sets `TEMP`, `TMP`, `TMPDIR` to `tmp` and

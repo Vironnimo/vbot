@@ -332,17 +332,13 @@ class ToolEpochPin:
 
         The On-demand Tools stay out of the Tool list, except those in *keep*
         (the Tools the Agent called in the epoch a Compaction ended).
-        ``load_tools`` is listed only while at least one Tool stays out;
-        ``call_tool`` is listed whenever the catalog offers it, so a Tool
-        enabled later needs no change to the Tool list.
+        Pin both transport Tools whenever offered, even if Compaction kept
+        every target. A later addition then needs no change to the Tool list.
         """
 
         left_out = {name for name in catalog.on_demand if name not in keep}
         offered = [
-            definition
-            for definition in catalog.offered
-            if definition["name"] not in left_out
-            and (left_out or definition["name"] != LOAD_TOOLS_TOOL_NAME)
+            definition for definition in catalog.offered if definition["name"] not in left_out
         ]
         names = {str(definition["name"]) for definition in offered}
         return cls(
@@ -611,14 +607,9 @@ class ToolEpochView:
         its definition in this epoch: then it is added with its definition
         again.
 
-        ``load_tools`` is added only to an epoch that lists or announces an
-        On-demand Tool, ahead of the first ``on_demand`` change that needs it;
-        once known it is removed only when no usable Tool is on demand.
-
-        ``call_tool`` reaches an epoch whose pin lacks it (a Model change to a
-        listed-only route, a Session older than the proxy) ahead of every other
-        note, and only once a Tool exists that the pin does not list. Both
-        transport Tools then join the request's Tool list.
+        Enabling On-demand during an epoch adds any missing transports
+        before the notes that use them. Otherwise an older pin without
+        ``call_tool`` gains it once a Tool is available outside the pin.
         """
 
         known = self._known
@@ -681,24 +672,17 @@ class ToolEpochView:
                 )
                 continue
             additions.append(self._added(name, offered, source, proxy=proxy))
-        announced = [index for index, change in enumerate(planned) if change.change == "on_demand"]
-        if loader and (announced or self._lists_on_demand_tools):
-            at = announced[0] if announced else len(planned)
-            planned[at:at] = loader
         unlisted = any(
             change.change in ("added", "on_demand") and not change.pinned for change in planned
         )
-        if caller and (CALL_TOOL_NAME in known or self.announced_names or unlisted):
-            planned[:0] = caller
-        return tuple(planned)
-
-    @cached_property
-    def _lists_on_demand_tools(self) -> bool:
-        """Whether this epoch's System Prompt or notes named an On-demand Tool."""
-
-        return bool(self.pin.on_demand) or any(
-            change.change == "on_demand" for change in self.changes
-        )
+        if caller and (
+            LOAD_TOOLS_TOOL_NAME in catalog.offered_by_name
+            or CALL_TOOL_NAME in known
+            or self.announced_names
+            or unlisted
+        ):
+            return (*caller, *loader, *planned)
+        return (*loader, *planned)
 
     def _added(
         self, name: str, offered: JsonObject, source: str | None, *, proxy: bool

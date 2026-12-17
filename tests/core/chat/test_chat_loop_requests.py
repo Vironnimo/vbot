@@ -132,7 +132,7 @@ async def test_send_persists_the_exchange_and_sends_the_agent_request(tmp_path: 
     assert persisted_roles(messages) == ["user", "assistant"]
     assert [messages[0].content, messages[1].content] == ["Hi", "Hello"]
     assert runtime.adapter_provider_id == "openrouter"
-    assert runtime.adapter_connection_id == "openrouter:api-key"
+    assert runtime.adapter_connection_id == "openrouter:api-key:default"
     assert adapter.requests[0]["model_id"] == "anthropic/claude-sonnet-4"
     assert adapter.requests[0]["kwargs"] == {
         "temperature": 0.1,

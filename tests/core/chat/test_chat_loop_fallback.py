@@ -55,6 +55,7 @@ from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
     StubModels,
+    StubProviderCredentials,
     StubRuntime,
     StubStorage,
     build_chat_loop,
@@ -272,19 +273,30 @@ async def test_rate_limit_without_a_fallback_fails_the_run_after_same_model_reco
     ids=["auth", "billing", "missing-billing-account", "usage-limit"],
 )
 async def test_account_scoped_failure_advances_only_to_another_connection(
-    tmp_path: Path, failure: ProviderError
+    tmp_path: Path, failure: ProviderError, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     same_connection = "openai/gpt-5.2-mini::api-key"
     primary = StubAdapter([failure])
     fallback = StubAdapter([{"content": "Recovered", "tool_calls": None}])
-    runtime = _fallback_runtime(
-        tmp_path, primary, fallback, fallback_models=[same_connection, FALLBACK]
-    )
+    runtime = _fallback_runtime(tmp_path, primary, fallback_models=[same_connection, FALLBACK])
+    usable = {"openai:api-key", "anthropic:api-key:work"}
+    runtime.provider_credentials = StubProviderCredentials(usable)
+    runtime.adapters_by_connection["anthropic:api-key:work"] = fallback
+    get_adapter = runtime.get_adapter
+
+    def acquire(connection: Any) -> Any:
+        # The fallback chain has been selected. A newly usable default
+        # Account must not take the slot already reserved for work.
+        usable.add("anthropic:api-key")
+        return get_adapter(connection)
+
+    monkeypatch.setattr(runtime, "get_adapter", acquire)
 
     assistant = await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
 
     # The candidate on the failed account is never tried; the other account answers.
     assert assistant.content == "Recovered"
+    assert last_run(runtime).model_reference == f"{FALLBACK}:work"
     assert [request["model_id"] for request in primary.requests] == ["gpt-5.2"]
     assert await _fallback_events(runtime, last_run(runtime)) == [(PRIMARY, FALLBACK)]
 
@@ -1091,8 +1103,8 @@ async def test_the_run_adapter_is_closed_whatever_the_outcome(
     assert fallback.closed is prefetched
     assert fallback_closes == int(prefetched)
     assert acquired_connections == [
-        "openai:api-key",
-        *(["anthropic:api-key"] if prefetched else []),
+        "openai:api-key:default",
+        *(["anthropic:api-key:default"] if prefetched else []),
     ]
     assert fallback.requests == []
 

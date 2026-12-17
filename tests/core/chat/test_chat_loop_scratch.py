@@ -15,6 +15,7 @@ from core.chat import ChatMessage, _run_execution
 from core.chat._message_history import effective_compaction_messages
 from core.chat._scratch_context import SCRATCH_ANNOUNCED_META_KEY
 from core.chat.wire_shaping import _embed_notes_into_request
+from core.permissions import normalize_permission_rules
 from core.runs import RunCancelledError, RunInterruptedError, RunKind, RunStatus
 from core.sessions import ChatSession, SessionAddress
 from core.tools import ToolRegistry, tool_success
@@ -91,6 +92,10 @@ async def test_ssh_scratch_never_creates_or_announces_a_server_folder(tmp_path: 
 @pytest.mark.asyncio
 async def test_scratch_announces_once_and_forks_announce_their_own_folder(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path)
+    runtime.agents._agent = replace(
+        runtime.agents.get("coder"),
+        permission_rules=normalize_permission_rules({"read": "work_area", "write": "scratch"}),
+    )
     session = runtime.chat_sessions.create("coder", session_id="source")
     loop = build_chat_loop(runtime)
     for _ in range(2):
@@ -100,17 +105,15 @@ async def test_scratch_announces_once_and_forks_announce_their_own_folder(tmp_pa
     record = runtime.chat_sessions.metadata_value(session.address, SCRATCH_ANNOUNCED_META_KEY)
     assert record["note_id"] == note.id
     assert record["incarnation"] == "initial"
+    assert len(runtime.scratch_areas.calls) == 2
     assert isinstance(note.content, str)
     assert Path(record["own"]).as_posix() in note.content
-    assert len(runtime.scratch_areas.calls) == 2
-    assert all(
-        Path(record["own"]).as_posix() not in str(request["messages"][0]["content"])
-        for request in runtime.adapter.requests
-    )
-    assert any(
-        note.content in str(message.get("content", ""))
-        for message in runtime.adapter.requests[0]["messages"]
-    )
+    system = runtime.adapter.requests[0]["messages"][0]["content"]
+    assert "your Scratch Area" in system
+    assert runtime.scratch_areas.root.as_posix() not in system
+    for request in runtime.adapter.requests:
+        assert request["messages"][0]["content"] == system
+        assert any(note.content in str(m.get("content")) for m in request["messages"][1:])
     assert "[scratch-area]" not in str(runtime.adapter.requests)
     assert SCRATCH_ANNOUNCED_META_KEY not in str(runtime.adapter.requests)
 
@@ -122,6 +125,17 @@ async def test_scratch_announces_once_and_forks_announce_their_own_folder(tmp_pa
     assert isinstance(fork_note.content, str)
     assert fork.id in fork_note.content
     assert fork_note.id != note.id
+    assert any(
+        fork_note.content in str(m.get("content"))
+        for m in runtime.adapter.requests[-1]["messages"][1:]
+    )
+
+    second = runtime.chat_sessions.create("coder", session_id="second")
+    await loop.send("coder", "Work", session_id=second.id)
+    messages = runtime.adapter.requests[-1]["messages"]
+    assert messages[0]["content"] == system
+    assert (runtime.scratch_areas.root / second.id / second.id).as_posix() in str(messages[1:])
+    assert Path(record["own"]).as_posix() not in str(messages)
 
 
 @pytest.mark.asyncio

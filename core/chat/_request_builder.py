@@ -480,6 +480,7 @@ class RequestBuilder:
         session: ChatSession,
         *,
         inputs: RequestBuildInputs,
+        live_messages: list[JsonObject] | None = None,
     ) -> _RequestState:
         # For a project-born session the Working Project context lands in the system
         # prompt; for an identity session working in its Workspace it is empty. The
@@ -715,6 +716,7 @@ class RequestBuilder:
                 effective_input_modalities,
                 prompt_state,
                 can_read_files=inputs.ssh_directory is None and "read" in allowed_tool_names,
+                live_messages=live_messages,
             ),
             tools,
             allowed_tool_names,
@@ -759,7 +761,9 @@ class RequestBuilder:
         through this path. On a route change only the rebuilt history can
         supply native Reasoning: the live fields belong to the previous route.
         """
-        state = await self.build_request_state(agent, session, inputs=inputs)
+        state = await self.build_request_state(
+            agent, session, inputs=inputs, live_messages=live_messages
+        )
         messages = state.messages
         if live_messages is not None:
             if not route_changed:

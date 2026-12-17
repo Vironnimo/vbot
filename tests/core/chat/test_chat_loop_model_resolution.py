@@ -35,21 +35,26 @@ JsonObject = dict[str, Any]
         (
             "openai/gpt-5.2::subscription",
             None,
-            "openai:subscription",
+            "openai:subscription:default",
             "openai/gpt-5.2::subscription",
         ),
-        ("openrouter/gpt-5.2::api-key", None, "openrouter:api-key", "openrouter/gpt-5.2::api-key"),
-        ("openai/gpt-5.2", {"openai:api-key"}, "openai:api-key", "openai/gpt-5.2::api-key"),
+        (
+            "openrouter/gpt-5.2::api-key",
+            None,
+            "openrouter:api-key:default",
+            "openrouter/gpt-5.2::api-key",
+        ),
+        ("openai/gpt-5.2", {"openai:api-key"}, "openai:api-key:default", "openai/gpt-5.2::api-key"),
         (
             "openai/gpt-5.2",
             {"openai:subscription", "openai:api-key"},
-            "openai:subscription",
+            "openai:subscription:default",
             "openai/gpt-5.2::subscription",
         ),
         (
             "openai/gpt-5.2",
             {"openai:api-key:work"},
-            "openai:api-key",
+            "openai:api-key:work",
             "openai/gpt-5.2::api-key:work",
         ),
     ],
@@ -84,13 +89,19 @@ async def test_model_binding_selects_the_provider_connection_and_reasoning_scope
         data_dir=tmp_path, agent=agent, adapter=adapter, provider_ids={"openai", "openrouter"}
     )
     if usable is not None:
+        usable = set(usable)
         runtime.provider_credentials = StubProviderCredentials(usable)
     get_adapter = runtime.get_adapter
     loop_thread = threading.get_ident()
 
     def prepare_adapter(connection: Any) -> Any:
         assert threading.get_ident() != loop_thread
-        return get_adapter(connection)
+        adapter = get_adapter(connection)
+        # Reconnecting the default Account after acquisition must not retag
+        # the named Account's answer with the new preferred Account's scope.
+        if usable is not None:
+            usable.add("openai:api-key")
+        return adapter
 
     monkeypatch.setattr(runtime, "get_adapter", prepare_adapter)
 

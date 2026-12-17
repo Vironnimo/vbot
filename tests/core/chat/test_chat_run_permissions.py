@@ -112,8 +112,12 @@ async def test_a_restricted_run_checks_tool_accesses_against_its_expanded_bounda
             "read": "work_area",
             "write": "scratch",
             "web": "listed",
-            "allow": ["Web(docs.example)", "Edit({home}/.cache)"],
-            "deny": ["Read({workdir}/secrets/**)", "Web(blocked.example)"],
+            "allow": ["Web(docs.example)", "Edit({home}/.cache)", "Read({scratch}/shared)"],
+            "deny": [
+                "Read({workdir}/secrets/**)",
+                "Web(blocked.example)",
+                "Edit({scratch}/private)",
+            ],
         },
     )
 
@@ -128,6 +132,8 @@ async def test_a_restricted_run_checks_tool_accesses_against_its_expanded_bounda
     # Workspace are writable.
     assert boundary.check_path(workspace / "notes.md", "read") is None
     assert boundary.check_path(scratch / "s1" / "draft.md", "write") is None
+    private = boundary.check_path(scratch / "private" / "draft.md", "write")
+    assert private is not None and private.reason == "deny_rule"
     assert boundary.check_path(workspace / "notes.md", "write") is None
     refused = boundary.check_path(tmp_path / "elsewhere.md", "write")
     assert refused is not None and refused.reason == "not_permitted"
@@ -153,6 +159,12 @@ async def test_a_restricted_run_checks_tool_accesses_against_its_expanded_bounda
     assert "## Permission rules" in prompt
     assert f"`{workspace.as_posix()}`" in prompt
     assert f"`Read({workspace.as_posix()}/secrets/**)`" in prompt
+    assert scratch.as_posix() not in prompt
+    assert prompt.count("your Scratch Area") == 2
+    assert "Edit({scratch}/private)" in prompt and "{scratch}/shared" in prompt
+    # The permissions name Scratch even when no ordinary file Tool is offered.
+    for request in runtime.adapter.requests:
+        assert (scratch / "s1").as_posix() in str(request["messages"][1:])
     assert "`docs.example`" in prompt and "`blocked.example`" in prompt
     assert "Web(" not in prompt
 

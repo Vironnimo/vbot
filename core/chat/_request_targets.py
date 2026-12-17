@@ -16,7 +16,6 @@ from core.chat.model_resolution import (
     _ensure_provider_exists,
     _model_family_for_target,
     _model_input_modalities_for_target,
-    _resolve_agent_connection,
     _resolve_fallback_chain,
     _split_agent_model,
     parse_model_with_connection,
@@ -93,12 +92,12 @@ class _ChainRoute:
     @property
     def connection_scope(self) -> str:
         """The Provider, Connection and account the route's credentials belong to."""
-        return f"{self.provider_id}::{self.reference.partition('::')[2]}"
+        return f"{self.provider_id}::{self.reference.rpartition('::')[2]}"
 
     @property
     def resolved_connection(self) -> ConnectionRef:
         """Pin the selected Account, including the default omitted from its reference."""
-        suffix = self.reference.partition("::")[2]
+        suffix = self.reference.rpartition("::")[2]
         if ":" not in suffix:
             suffix = f"{suffix}:{DEFAULT_ACCOUNT_ID}"
         return ConnectionRef(self.provider_id, f"{self.provider_id}:{suffix}")
@@ -149,11 +148,15 @@ class RequestTargets:
     async def for_agent(self, agent: Any) -> _ModelTarget:
         """Resolve the Agent's Connection and acquire its exact request target offloop."""
 
-        def binding() -> tuple[str, str, str, str]:
-            provider_id, connection_id = _resolve_agent_connection(self._dependencies, agent)
+        def binding() -> _ChainRoute:
+            provider_id, model_id, connection_id = resolve_model_target(
+                self._dependencies, agent.model
+            )
             _ensure_provider_exists(self._dependencies.providers, provider_id)
-            _, model_id = _split_agent_model(agent.model)
-            return provider_id, connection_id, model_id, agent.model
+            reference = _resolved_model_reference(
+                self._dependencies, provider_id, connection_id, model_id
+            )
+            return _ChainRoute(agent.model, provider_id, connection_id, model_id, reference)
 
         return await self._acquire(binding)
 
@@ -174,50 +177,38 @@ class RequestTargets:
 
     async def acquire_fallback(self, route: _ChainRoute, agent: Any) -> _ModelTarget | None:
         """Skip a configured fallback whose Adapter or Account is no longer available."""
+
+        def binding() -> _ChainRoute:
+            # Only the Account checked for quota and cooldown may take this slot.
+            resolver = self._dependencies.provider_credentials
+            exact = route.resolved_connection.connection_id
+            if not resolver.is_usable(route.provider_id, exact) or (
+                route.provider_id in WORKSPACE_CATALOG_PROVIDERS
+                and account_model_routes(resolver, route.provider_id, exact)(route.model_id) is None
+            ):
+                raise ModelAccessError(
+                    f"Model {route.model_id!r} is unavailable on Connection {route.connection_id!r}"
+                )
+            return route
+
         try:
-            return await self.create(
-                route.provider_id, route.connection_id, route.model_id, public_model=route.binding
-            )
+            return await self._acquire(binding)
         except (ConfigError, VBotError, KeyError) as exc:
             _LOGGER.warning(
                 "Skipping fallback candidate %s for agent %s (%s)", route.binding, agent.id, exc
             )
             return None
 
-    async def create(
-        self,
-        provider_id: str,
-        connection_id: str,
-        model_id: str,
-        *,
-        public_model: str,
-    ) -> _ModelTarget:
-        """Acquire an already chosen route without losing an Adapter on cancellation."""
-
-        def binding() -> tuple[str, str, str, str]:
-            route = connection_id
-            if provider_id in WORKSPACE_CATALOG_PROVIDERS:
-                resolver = self._dependencies.provider_credentials
-                allowed = account_model_routes(resolver, provider_id, connection_id)(model_id)
-                if allowed is None or not resolver.is_usable(provider_id, allowed):
-                    raise ModelAccessError(
-                        f"Model {model_id!r} is unavailable on Connection {connection_id!r}"
-                    )
-                route = allowed
-            return provider_id, route, model_id, public_model
-
-        return await self._acquire(binding)
-
-    async def _acquire(self, binding: Callable[[], tuple[str, str, str, str]]) -> _ModelTarget:
+    async def _acquire(self, binding: Callable[[], _ChainRoute]) -> _ModelTarget:
         adapter: Any | None = None
 
         def prepare() -> _ModelTarget:
             nonlocal adapter
-            provider_id, connection_id, model_id, public_model = binding()
-            adapter = self._dependencies.get_adapter(ConnectionRef(provider_id, connection_id))
-            return self._create_model_target(
-                provider_id, connection_id, model_id, public_model=public_model, adapter=adapter
-            )
+            route = binding()
+            # A credential reload cannot switch the Account between opening
+            # the Adapter and recording the exact Reasoning replay scope.
+            adapter = self._dependencies.get_adapter(route.resolved_connection)
+            return self._create_model_target(route, adapter)
 
         try:
             return await _CHAT_TRANSFORM_WORKERS.run(prepare)
@@ -231,26 +222,14 @@ class RequestTargets:
                     _LOGGER.warning("Could not close aborted Chat Adapter setup", exc_info=True)
             raise
 
-    def _create_model_target(
-        self,
-        provider_id: str,
-        connection_id: str,
-        model_id: str,
-        *,
-        public_model: str,
-        adapter: Any,
-    ) -> _ModelTarget:
+    def _create_model_target(self, route: _ChainRoute, adapter: Any) -> _ModelTarget:
+        provider_id, model_id = route.provider_id, route.model_id
         return _ModelTarget(
             provider_id=provider_id,
-            connection_id=connection_id,
+            connection_id=route.connection_id,
             model_id=model_id,
-            model_reference=_resolved_model_reference(
-                self._dependencies,
-                provider_id,
-                connection_id,
-                model_id,
-            ),
-            public_model=public_model,
+            model_reference=route.reference,
+            public_model=route.binding,
             adapter=adapter,
             replay_policy=adapter.reasoning_replay_policy(model_id),
             input_modalities=_model_input_modalities_for_target(
@@ -394,9 +373,9 @@ class RequestTargets:
     ) -> tuple[Any, _ChainRoute | None]:
         """Acquire the exact Summary route, or reuse the active Adapter without a new route.
 
-        A configured summary Model that names the active Model, without another
-        Connection, is the active target: it reuses the active adapter so the
-        summary request keeps the Run's Provider prompt cache.
+        A bare reference to the active Model follows the Run. An explicit
+        Connection reuses the active Adapter when it resolves to the same
+        Account, preserving the Run's Reasoning and prompt cache.
         """
         try:
             provider_id, summary_model_id, connection_suffix = parse_model_with_connection(
@@ -405,16 +384,15 @@ class RequestTargets:
             if (
                 provider_id == active.provider_id
                 and summary_model_id == active.model_id
-                and (
-                    not connection_suffix
-                    or f"{provider_id}:{connection_suffix}" == active.connection_id
-                )
+                and not connection_suffix
             ):
                 return active.adapter, None
             _, _, connection_id = resolve_model_target(self._dependencies, summary_model)
             reference = _resolved_model_reference(
                 self._dependencies, provider_id, connection_id, summary_model_id
             )
+            if reference == active.model_reference:
+                return active.adapter, None
             route = _ChainRoute(
                 summary_model, provider_id, connection_id, summary_model_id, reference
             )

@@ -12,8 +12,8 @@ child dispatch and persistence (`chat/request-building.md`, `tools/registry-disp
 - Internal, catalog-hidden and never on demand. Every Agent whose Tool access
   is not exact pins `call_tool` from the first request of each epoch, including
   when no normal Tool is selected yet or nothing is on demand, so a Tool enabled
-  later needs no change to `tools[]`; `load_tools` is pinned only while a Tool
-  is left out to load (`chat/request-building.md` -> Prompt epoch). Tool access
+  later needs no change to `tools[]`. Enabling On-demand pins `load_tools` too,
+  even when all Tools are already loaded (`chat/request-building.md` -> Prompt epoch). Tool access
   `none` offers neither. App chat profiles with exact Tool selection list
   their eligible Tools directly and get no `call_tool`. The Agent's Tool loading
   choice and always-loaded selection still decide which target definitions are
