@@ -756,14 +756,19 @@ class ChatCompactionHost:
                 on_read=read_paths.append,
             )
 
-        # The new prompt and Tool catalog must see the same Memory scopes.
-        # Keep the Run's other settings and only adopt this Agent on commit.
+        # Select the prompt scope before capturing its layout, blocks and includes.
+        # Adopt the new prompt inputs and Memory scopes together on commit.
+        # Keep the Run's admitted Model, Workspace and Tool access.
         if (
-            agent.memory_prompt_mode != refreshed_agent.memory_prompt_mode
+            agent.name != refreshed_agent.name
+            or agent.custom_system_prompt_enabled != refreshed_agent.custom_system_prompt_enabled
+            or agent.memory_prompt_mode != refreshed_agent.memory_prompt_mode
             or agent.project_memory_enabled != refreshed_agent.project_memory_enabled
         ):
             agent = replace(
                 agent,
+                name=refreshed_agent.name,
+                custom_system_prompt_enabled=refreshed_agent.custom_system_prompt_enabled,
                 memory_prompt_mode=refreshed_agent.memory_prompt_mode,
                 project_memory_enabled=refreshed_agent.project_memory_enabled,
             )
@@ -974,7 +979,9 @@ class ChatCompactionHost:
             self.sessions.prompt_pin, session.address, PINNED_IMAGE_DELIVERY_SLOT
         )
         image_budget = (inputs.image_budget or RequestImageBudget()).new_epoch(
-            delivery_pin, model_reference=inputs.reasoning_scope_model
+            delivery_pin,
+            model_reference=inputs.reasoning_scope_model,
+            temporary_route=inputs.temporary_route,
         )
         # The new epoch lists every Tool offered now and shows every dynamic
         # block as it renders now; the commit persists both pins. On-demand
@@ -1035,18 +1042,11 @@ class ChatCompactionHost:
             public_model=target.public_model,
             model_reference=target.model_reference,
             retention_seconds=retention,
+            temporary_route=context.temporary_route(target),
         )
         context.cache_probe = state.probe
         current_state = context.request_state
         if state.facts is None or current_state is None:
-            return None
-        overrides = context.request.run_overrides
-        if state.facts.reason == "route_changed" and (
-            (overrides is not None and overrides.model is not None)
-            or target is not context.primary_target
-            or target.public_model != context.agent.model
-        ):
-            # A temporary route must not replace the Session's shared prompt epoch.
             return None
         edits = await self.run_transform(
             plan_edits, request_messages, context.image_budget, state.facts

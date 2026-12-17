@@ -44,6 +44,7 @@ from core.providers.errors import (
     ProviderUsageLimitError,
 )
 from core.providers.openai import CODEX_WEBSOCKET_BETA, OpenAIAdapter, ResponsesTransports
+from core.sessions import SessionAddress
 from core.utils.retry import TransportObserver, caller_owns_retries
 from core.utils.tls import shared_ssl_context
 
@@ -67,11 +68,12 @@ MODEL_ID = "gpt-5.6-terra"
 CONVERSATION_ID = "orchestrator:sess-42"
 
 
-def _start_chat(adapter: OpenAIAdapter, *, affinity_id: str = CONVERSATION_ID) -> None:
+def _start_chat(
+    adapter: OpenAIAdapter, *, affinity_id: str = CONVERSATION_ID, project_id: str | None = None
+) -> None:
     adapter.start_chat_transport(
         MODEL_ID,
-        agent_id="orchestrator",
-        session_id="sess-42",
+        address=SessionAddress(project_id, "orchestrator", "sess-42"),
         affinity_id=affinity_id,
         fast_mode=False,
     )
@@ -1300,30 +1302,48 @@ async def test_a_later_run_continues_the_session_socket_with_only_new_input(
 
     transports = ResponsesTransports()
     websocket = FakeCodexWebSocket([_tool_call_turn("resp_1"), _final_turn("resp_2")])
-    connector = FakeCodexWebSocketConnector([websocket])
+    other = FakeCodexWebSocket([_final_turn("resp_other")])
+    connector = FakeCodexWebSocketConnector([websocket, other])
     header = "x-codex-turn-state"
     websocket.response.headers = Headers([(header, "from-upgrade"), (header, "later")])
     make_adapter = codex_adapter if connection == "codex" else platform_adapter
     first_run = make_adapter(responses_websocket_connect=connector, responses_transports=transports)
-    _start_chat(first_run)
+    context = first_run.request_context_kwargs(
+        project_id="repo", agent_id="orchestrator", session_id="sess-42"
+    )
+    _start_chat(first_run, project_id="repo")
     await asyncio.sleep(0)
     assert len(connector.calls) == (1 if connection == "codex" else 0)
     assert not websocket.sent_payloads
-    turn = await _stream(first_run, _screenshot_history(), tools=CODEX_TOOLS, max_tokens=1200)
+    turn = await _stream(
+        first_run, _screenshot_history(), tools=CODEX_TOOLS, max_tokens=1200, **context
+    )
     await first_run.aclose()
     assert websocket.closed is False
 
     next_run = make_adapter(responses_websocket_connect=connector, responses_transports=transports)
-    _start_chat(next_run)
+    # Same Agent and Session names, different addressing Project. Even when
+    # their routing and settings agree, each needs its own continuation.
+    await _stream(
+        next_run,
+        _screenshot_history(),
+        tools=CODEX_TOOLS,
+        max_tokens=1200,
+        **next_run.request_context_kwargs(
+            project_id="other", agent_id="orchestrator", session_id="sess-42"
+        ),
+    )
+    _start_chat(next_run, project_id="repo")
     await _stream(
         next_run,
         _messages_with_tool_result(turn, _screenshot_history()),
         tools=CODEX_TOOLS,
         max_tokens=900,
+        **context,
     )
     await next_run.aclose()
 
-    assert len(connector.calls) == 1
+    assert len(connector.calls) == 2
     assert websocket.sent_payloads[1]["previous_response_id"] == "resp_1"
     assert websocket.sent_payloads[1]["input"] == [_TOOL_OUTPUT]
     url, connect_kwargs = connector.calls[0]
@@ -1336,6 +1356,7 @@ async def test_a_later_run_continues_the_session_socket_with_only_new_input(
         assert url == "wss://api.openai.com/v1/responses"
         assert headers == {"Authorization": f"Bearer {API_KEY}"}
     else:
+        assert connector.headers("session-id") == [CONVERSATION_ID, CONVERSATION_ID]
         assert websocket.sent_payloads[0]["client_metadata"] == {header: "from-upgrade"}
         assert url == "wss://chatgpt.com/backend-api/codex/responses"
         assert headers["chatgpt-account-id"] == ACCOUNT_ID

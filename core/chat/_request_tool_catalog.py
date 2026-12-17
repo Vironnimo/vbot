@@ -223,9 +223,7 @@ class RequestToolCatalog:
         allowed_tool_names = tool_epoch.allowed_names
         loads = tool_loads or {}
         request_tools = (
-            tool_epoch.fallback_request_tools(loads)
-            if list_all and CALL_TOOL_NAME not in allowed_tool_names
-            else tool_epoch.request_tools()
+            tool_epoch.fallback_request_tools(loads) if list_all else tool_epoch.request_tools()
         )
         definitions = [
             *tool_epoch.definitions(),

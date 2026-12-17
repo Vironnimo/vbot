@@ -899,6 +899,7 @@ async def test_notes_and_retryable_run_errors_are_sent_as_quoted_reminders(
         "context_hook",
         "other_writer_during_hook",
         "other_writer_while_answering",
+        "other_writer_detaching_fork",
         "other_writer_between_rounds",
     ],
 )
@@ -908,10 +909,16 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
     note_text = "Background work completed"
     hook_text = "Context hook notice 🎉 \udcff"
 
+    detach = note_source == "other_writer_detaching_fork"
+    during_answer = detach or note_source == "other_writer_while_answering"
+
     async def other_writer_note() -> None:
+        if detach:
+            # Materializing this fork's inherited prefix expires its read cursor.
+            runtime.chat_sessions.delete(SESSION)
         # Another accessor of the Session, such as a Secret or a Channel note.
-        async with runtime.chat_sessions.write_lock(SESSION):
-            other = await runtime.chat_sessions.get_async(SESSION)
+        async with runtime.chat_sessions.write_lock(target):
+            other = await runtime.chat_sessions.get_async(target)
             await other.add_note_async(note_text)
 
     def record_note(context: ToolContext, _arguments: ToolJsonObject) -> ToolJsonObject:
@@ -935,12 +942,12 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
         responses,
         tools=tools,
         allowed_tools=["record_note"],
-        adapter=(
-            _WhileAnsweringAdapter(responses, other_writer_note)
-            if note_source == "other_writer_while_answering"
-            else None
-        ),
+        adapter=(_WhileAnsweringAdapter(responses, other_writer_note) if during_answer else None),
     )
+    target = SESSION
+    if detach:
+        runtime.chat_sessions.get(SESSION).append(ChatMessage.user("Before the fork"))
+        target = (await runtime.chat_sessions.fork(SESSION)).address
     if note_source == "other_writer_between_rounds":
         boundaries = 0
 
@@ -972,9 +979,8 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
     if during_hook:
         reminders.append(_reminder("Context hook notice 🎉 \ufffd"))
     # The late writer arrives when the Model already saw a trailing reminder.
-    during_answer = note_source == "other_writer_while_answering"
     run = await loop.start_run(
-        "coder", "Run tool", session_id="session-one", internal=during_answer
+        "coder", "Run tool", session_id=target.session_id, internal=during_answer
     )
     await run.wait()
 
@@ -983,27 +989,31 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
     assert same_run[1 : len(first)] == first[1:]
     # A note written while the Model answered precedes that answer.
     after_tools = note_source in {"tool", "other_writer_between_rounds"}
-    note_index = 4 if after_tools else 2
-    expected_roles = ["system", "user", "assistant", "tool"]
+    # The Session's own history starts after the System Prompt and any inherited turn.
+    start = 2 if detach else 1
+    note_index = 3 if after_tools else 1
+    expected_roles = ["user", "assistant", "tool"]
     expected_roles[note_index:note_index] = ["user"] * len(reminders)
+    turn = same_run[start:]
     assistant_index = expected_roles.index("assistant")
-    assert [message["role"] for message in same_run] == expected_roles
-    assert same_run[note_index : note_index + len(reminders)] == reminders
+    assert same_run[0]["role"] == "system"
+    assert [message["role"] for message in turn] == expected_roles
+    assert turn[note_index : note_index + len(reminders)] == reminders
     if during_answer:
-        assert first[1:] == [_reminder("Run tool")]
+        assert first[start:] == [_reminder("Run tool")]
     if note_source == "context_hook" or during_hook:
         assert first[2:] == reminders
-    persisted = history(runtime)
+    persisted = history(runtime, target.session_id)
     expected_history = ["note" if during_answer else "user", "assistant", "tool", "assistant"]
-    expected_history[note_index - 1 : note_index - 1] = ["note"] * len(reminders)
+    expected_history[note_index:note_index] = ["note"] * len(reminders)
     assert persisted_roles(persisted) == expected_history
-    assert persisted[note_index - 1].content == note_text
+    assert persisted[note_index].content == note_text
     # Only the other writer's note belongs to no Run.
     assert [message for message in persisted if not message.run_id] == (
-        [persisted[note_index - 1]] if note_source.startswith("other_writer") else []
+        [persisted[note_index]] if note_source.startswith("other_writer") else []
     )
 
-    await loop.send("coder", "Follow up", session_id="session-one")
+    await loop.send("coder", "Follow up", session_id=target.session_id)
 
     next_run = runtime.adapter.requests[2]["messages"]
     assert next_run[0]["content"] == same_run[0]["content"]
@@ -1011,13 +1021,13 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
     sent = [message for request in runtime.adapter.requests for message in request["messages"]]
     assert all("run_id" not in message and message["role"] != "note" for message in sent)
 
-    fork = await runtime.chat_sessions.fork(SESSION)
+    fork = await runtime.chat_sessions.fork(target)
     await loop.send("coder", "Fork follow up", session_id=fork.id)
 
     fork_run = runtime.adapter.requests[3]["messages"]
     assert fork_run[0]["content"] == same_run[0]["content"]
     assert fork_run[1 : len(same_run)] == same_run[1:]
-    assert list(same_run[assistant_index]["tool_calls"][0]["arguments"]) == ["alpha", "zeta"]
+    assert list(turn[assistant_index]["tool_calls"][0]["arguments"]) == ["alpha", "zeta"]
 
 
 @pytest.mark.asyncio

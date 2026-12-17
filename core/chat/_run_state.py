@@ -607,6 +607,19 @@ class _RunExecutionContext:
             return ""
         return target.direct_inputs if configured == resolved else ""
 
+    def temporary_route(self, target: _ModelTarget) -> bool:
+        """Whether this Run is borrowing a route outside the Session's normal Model."""
+        overrides = self.request.run_overrides
+        return (
+            target is not self.primary_target
+            or target.public_model != self.agent.model
+            or (
+                overrides is not None
+                and overrides.model is not None
+                and overrides.model != self.permission_sources.inputs.overrides.model
+            )
+        )
+
     def fallback_lists_all_tools(self, target: _ModelTarget) -> bool:
         """Return whether *target* is a fallback route.
 
@@ -841,19 +854,23 @@ class _SessionSnapshot:
     ) -> None:
         if batch is None:
             replacement = await self.load(session)
+            # Detaching a fork invalidates the cursor but preserves the visible
+            # prefix. Earlier edits can leave gaps in the sequence numbers.
+            arrived: Sequence[ChatMessage] = replacement.active_lineage[len(self.active_lineage) :]
             self.session_usage = replacement.session_usage
             self.cursor = replacement.cursor
             self.active_lineage = replacement.active_lineage
             self._weighed_messages = self._retained_bytes = 0
-            return
-        for message in batch.messages:
-            if message.role == "assistant" and message.usage is not None:
-                self.session_usage = add_session_turn_usage(self.session_usage, message.usage)
-        self.active_lineage.extend(batch.active_messages)
-        self.cursor = batch.cursor
+        else:
+            for message in batch.messages:
+                if message.role == "assistant" and message.usage is not None:
+                    self.session_usage = add_session_turn_usage(self.session_usage, message.usage)
+            arrived = batch.active_messages
+            self.active_lineage.extend(arrived)
+            self.cursor = batch.cursor
         self._arrived_note_ids.update(
             message.id
-            for message in batch.active_messages
+            for message in arrived
             if message.role == "note" and message.id not in written
         )
 
@@ -984,6 +1001,7 @@ class RequestBuildInputs:
     # Request-only message source; ``None`` loads the Session transcript.
     session_messages_override: list[ChatMessage] | None = None
     image_budget: RequestImageBudget | None = None
+    temporary_route: bool = False
     temporary_binding: TemporarySessionBinding | None = None
     # The Session is linked to a Parent Agent: the System Prompt shows the
     # Sub-Agent role and the Session grants the Sub-Agent's own Tools.
@@ -1051,6 +1069,7 @@ class RequestBuildInputs:
             if context.request_state is None
             else None,
             image_budget=context.image_budget,
+            temporary_route=context.temporary_route(target),
             temporary_binding=context.request.temporary_binding,
             subagent_session=context.subagent_session,
             subagent_tool_withheld=context.subagent_tool_withheld,
@@ -1459,8 +1478,7 @@ async def create_run_execution_context(
         if isinstance(target.adapter, ChatTransportPreparer):
             target.adapter.start_chat_transport(
                 target.model_id,
-                agent_id=run.agent_id,
-                session_id=run.session_id,
+                address=session_address,
                 affinity_id=target.adapter.request_cache_affinity(
                     prompt_cache_affinity_id, session_address, working_project_id=working_project_id
                 ),

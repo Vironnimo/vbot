@@ -1132,8 +1132,8 @@ class Runtime(RuntimeServiceGraph):
         )
         return self._provider_runtime
 
-    async def close_session_transports(self, sessions: Iterable[tuple[str, str]]) -> None:
-        """Close the Provider transports kept open for these ``(agent_id, session_id)``.
+    async def close_session_transports(self, sessions: Iterable[SessionAddress]) -> None:
+        """Close the Provider transports kept open for these Session addresses.
 
         A Codex WebSocket outlives its Run for the Session's next one; an
         archived Session no longer needs it.

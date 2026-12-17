@@ -126,6 +126,7 @@ class RequestMedia:
                     prompt_state.pins.get(PINNED_IMAGE_RETIREMENT_SLOT),
                     prompt_state.pins.get(PINNED_IMAGE_DELIVERY_SLOT),
                     model_reference=inputs.reasoning_scope_model,
+                    temporary_route=inputs.temporary_route,
                     history=effective_messages,
                 )
             return limit_request_images(

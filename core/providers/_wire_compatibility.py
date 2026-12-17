@@ -301,9 +301,10 @@ def apply_shape(
                     raise ProviderRequestTooLargeError(
                         image_digest=image_payload_digest(mime, encoded[start:])
                     ) from exc
-                return payload, False
+                # An animation can stay native without undoing earlier repairs.
+                continue
             except ValueError:
-                return payload, False
+                continue
             assert converted is not None
             data, media_type = converted.data, converted.media_type
             if (converted.lossy or converted.resized) and converted.note:
@@ -328,6 +329,15 @@ def apply_shape(
             replacements[parent].insert(index + 1, text)
         return repaired, substituted_webp
     return payload, False
+
+
+def repaired_shape(
+    name: str, protocol: str, previous: dict[str, Any], revised: dict[str, Any]
+) -> bool:
+    """Retry a format rejection only if every image of that format was replaced."""
+    if name in _IMAGE_FORMATS:
+        return not any(_image_parts(revised, protocol, selected=(name,)))
+    return previous != revised
 
 
 def cached_shapes(wire: WireBinding, model_id: str, protocol: str) -> dict[str, int]:

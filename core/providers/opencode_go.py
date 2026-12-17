@@ -383,7 +383,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         )
         if self._responses_socket and request_kind == "chat" and session_generation_id:
             # Forks share cache routing, never a socket. These stay local.
-            context[_GO_CONVERSATION] = responses_conversation_id(agent_id, session_id)
+            context[_GO_CONVERSATION] = responses_conversation_id(agent_id, session_id, project_id)
             context[_GO_GENERATION] = session_generation_id
         return context
 
