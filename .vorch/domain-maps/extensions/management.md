@@ -10,7 +10,7 @@ Each scan root accepts immediate `.py` files and directories with an Extension e
 
 A registration that cancels itself, or an import or registration that calls `sys.exit()`, fails only its Extension. Cancelling a loader waiting for worker admission starts no scan. Cancelling an admitted scan waits for the worker to settle, then closes its unstarted registration coroutines without publishing the registry. During async registration, loader cancellation requests cancellation of its active registration and closes registrations that have not started; later failures from detached registration work remain observable in the Extension log. Runtime's mutation boundary still finishes an admitted reload before propagating its caller's cancellation.
 
-`settings.extension_directories` is the only configurable extra-root list; the bundled root is fixed separately and cannot be removed through that setting. Runtime ignores a non-list value with a warning, skips non-string or empty entries, expands `~`, and preserves configured order before the final bundled root.
+`settings.extension_directories` is the only configurable extra-root list. Settings rejects a malformed list. Runtime and doctor use the same normalized roots, treating `null` as empty, trimming spaces, expanding `~` and preserving configured order before the fixed bundled root. Startup and live changes use the same trimmed, deduplicated disabled names as the Settings catalog.
 
 `ExtensionRecord` retains every discovered result in load order: identity and paths, `status`, load `error`, optional manifest, collected declarations, non-fatal `capability_errors`, and `overridden_by` for shadowed copies. `records()` includes all statuses; `diagnostics()` includes only failed records.
 

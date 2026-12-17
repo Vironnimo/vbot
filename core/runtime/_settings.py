@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING, Any, cast
 from core.debug import SpeechDebugStore
 from core.model_tasks.constants import TASK_SPEECH_TO_TEXT, TASK_TEXT_TO_SPEECH
 from core.prompts import SkillPromptRegistry
-from core.runtime._configuration import _resolve_resources_path
+from core.runtime._configuration import _extension_load_options, _resolve_resources_path
 from core.runtime._recall import text_embedding_binding
 from core.runtime._setup import observe_setup
 from core.runtime._workers import _RUNTIME_WORKERS
 from core.settings import settings_values_equal
-from core.settings.normalizers import normalize_debug_settings
+from core.settings.normalizers import extra_extension_directories, normalize_debug_settings
 from core.settings.settings import effective_timezone_name
 from core.skills._global_scanning import PreparedGlobalSkills
 from core.tools import register_skill_manage_tool, register_skill_tool
@@ -103,15 +103,17 @@ async def apply_settings_change(
         pending.discard(name)
         return True
 
-    newly_enabled = _disabled_names(previous) - _disabled_names(current)
-    newly_disabled = _disabled_names(current) - _disabled_names(previous)
+    old_disabled, old_configs = _extension_load_options(previous)
+    new_disabled, new_configs = _extension_load_options(current)
+    newly_enabled = old_disabled - new_disabled
+    newly_disabled = new_disabled - old_disabled
     # An interrupted Extension transition is repaired from the persisted set.
     # A full rebuild also refreshes Recall, Prompts and Skills.
     rebuild_extensions = (
         retrying("extensions", "extensions.disabled")
         or retrying("extensions", "extensions.directories")
         or bool(newly_enabled)
-        or previous.get("extension_directories") != current.get("extension_directories")
+        or extra_extension_directories(previous) != extra_extension_directories(current)
     )
     refresh_extension_layer = rebuild_extensions or bool(newly_disabled)
     previous_registry = runtime.extensions
@@ -178,8 +180,6 @@ async def apply_settings_change(
     # own failures and wake an unchanged owner on a live config edit.
     registry = runtime.extensions
     if not rebuild_extensions and registry is not None:
-        old_configs = _extension_configs(previous)
-        new_configs = _extension_configs(current)
         for name in sorted(old_configs.keys() | new_configs.keys()):
             if settings_values_equal(old_configs.get(name, {}), new_configs.get(name, {})):
                 continue
@@ -284,23 +284,6 @@ def _debug_enabled(settings: Mapping[str, Any]) -> bool:
 def _binding(settings: Mapping[str, Any], task_type: str) -> Any:
     model_tasks = settings.get("model_tasks")
     return model_tasks.get(task_type) if isinstance(model_tasks, dict) else None
-
-
-def _disabled_names(settings: Mapping[str, Any]) -> set[str]:
-    extensions = settings.get("extensions")
-    disabled = extensions.get("disabled") if isinstance(extensions, dict) else None
-    # Raw Settings accept null as the default empty disabled set.
-    return set(disabled) if isinstance(disabled, list) else set()
-
-
-def _extension_configs(settings: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    extensions = settings.get("extensions")
-    config = extensions.get("config") if isinstance(extensions, dict) else None
-    return (
-        {name: value for name, value in config.items() if isinstance(value, dict)}
-        if isinstance(config, dict)
-        else {}
-    )
 
 
 def reload_skills(runtime: Runtime) -> None:

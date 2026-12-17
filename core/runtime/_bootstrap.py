@@ -103,7 +103,6 @@ from core.runtime._configuration import (
     _SKILLS_DIRNAME,
     _VBOT_ROOT,
     _extension_load_options,
-    _extra_extension_directories,
     _global_agent_defaults,
     _positive_size_setting,
     _provider_connection_enabled_overrides,
@@ -125,6 +124,7 @@ from core.secrets.agent_secrets import AgentSecrets
 from core.secrets.requests import SecretRequests
 from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 from core.sessions.titles import SessionTitleService
+from core.settings.normalizers import extra_extension_directories
 from core.settings.paths import (
     DEFAULT_ATTACHMENT_MAX_SIZE_BYTES,
     DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES,
@@ -548,8 +548,8 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         register_generate_image_tool(runtime._tools, runtime._image)
         register_generate_video_tool(runtime._tools, runtime._video)
         register_generate_music_tool(runtime._tools, runtime._music)
-        extension_dirs = _extra_extension_directories(runtime.logger, settings)
-        disabled_extensions, extension_config = _extension_load_options(runtime.logger, settings)
+        extension_dirs = extra_extension_directories(settings)
+        disabled_extensions, extension_config = _extension_load_options(settings)
         if runtime.safe_startup_mode is None:
             from core.extensions.dependencies import activate as activate_extension_dependencies
 
@@ -580,8 +580,8 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
             get_registry=lambda: runtime._extensions,
             set_registry=runtime._set_extension_registry,
             get_command_dispatcher=lambda: runtime._command_dispatcher,
-            extra_directories=partial(_extra_extension_directories, runtime.logger),
-            load_options=partial(_extension_load_options, runtime.logger),
+            extra_directories=extra_extension_directories,
+            load_options=_extension_load_options,
             live_config=runtime._live_extension_config,
             resolve_credential=runtime.resolve_environment_credential,
             reload_recall=runtime.reload_recall_backend,

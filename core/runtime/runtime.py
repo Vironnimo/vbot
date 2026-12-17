@@ -525,8 +525,8 @@ class Runtime(RuntimeServiceGraph):
 
         Backs ``ExtensionAPI.get_config()``: ``settings.update`` writes the
         ``extensions.config`` section, and the next call here sees it without a
-        restart. Defensive shape checks mirror ``_extension_load_options`` — a
-        malformed section yields ``{}`` rather than raising into extension code.
+        restart. Storage isolates malformed sections and normalizes the usable
+        configuration with the same rules as initial registration.
         """
         if self._storage is None:
             return {}

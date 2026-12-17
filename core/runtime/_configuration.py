@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from core.runtime.interfaces import ConfigProtocol, LoggerProtocol
+from core.settings.normalizers import normalize_extensions_settings
 from core.storage.storage import StorageManager
 from core.utils.config import VBOT_ROOT
 from core.utils.errors import ConfigError, StorageError
@@ -35,65 +36,12 @@ def _positive_size_setting(
     return default
 
 
-def _extra_extension_directories(
-    logger: LoggerProtocol | None, settings: dict[str, object]
-) -> list[Path]:
-    raw_directories = settings.get("extension_directories", [])
-    if not isinstance(raw_directories, list):
-        if logger is not None:
-            cast(Any, logger).warning(
-                "settings.extension_directories must be a list; ignoring value"
-            )
-        return []
-
-    directories: list[Path] = []
-    for raw_directory in raw_directories:
-        if not isinstance(raw_directory, str) or not raw_directory.strip():
-            if logger is not None:
-                cast(Any, logger).warning(
-                    "Ignoring invalid extension directory setting: %r", raw_directory
-                )
-            continue
-        directories.append(Path(raw_directory).expanduser())
-    return directories
-
-
 def _extension_load_options(
-    logger: LoggerProtocol | None, settings: dict[str, object]
-) -> tuple[set[str], dict[str, dict[str, object]]]:
-    """Read the disabled set and per-extension config from ``settings.extensions``.
-
-    Settings are validated before runtime reads them, so this defensive
-    parse mirrors ``_extra_extension_directories`` and normalizes shape
-    without re-validating: malformed pieces are ignored with a warning.
-    """
-    raw = settings.get("extensions")
-    if raw is None:
-        return set(), {}
-    if not isinstance(raw, dict):
-        if logger is not None:
-            cast(Any, logger).warning("settings.extensions must be an object; ignoring value")
-        return set(), {}
-
-    disabled: set[str] = set()
-    raw_disabled = raw.get("disabled", [])
-    if isinstance(raw_disabled, list):
-        for item in raw_disabled:
-            if isinstance(item, str) and item.strip():
-                disabled.add(item)
-    elif logger is not None:
-        cast(Any, logger).warning("settings.extensions.disabled must be a list; ignoring value")
-
-    config: dict[str, dict[str, object]] = {}
-    raw_config = raw.get("config", {})
-    if isinstance(raw_config, dict):
-        for name, value in raw_config.items():
-            if isinstance(name, str) and isinstance(value, dict):
-                config[name] = value
-    elif logger is not None:
-        cast(Any, logger).warning("settings.extensions.config must be an object; ignoring value")
-
-    return disabled, config
+    settings: Mapping[str, object],
+) -> tuple[set[str], dict[str, dict[str, Any]]]:
+    """Project validated Settings for initial load, reload and live changes."""
+    section = normalize_extensions_settings(settings.get("extensions"))
+    return set(section["disabled"]), section["config"]
 
 
 def _global_agent_defaults(storage: StorageManager | None) -> dict[str, Any]:

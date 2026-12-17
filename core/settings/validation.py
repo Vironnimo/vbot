@@ -95,6 +95,7 @@ from core.settings._raw_sections import (
     validate_top_p_diagnostic,
 )
 from core.settings.agent_defaults import INVALID_PERMISSION_RULES
+from core.settings.normalizers import extra_extension_directories
 from core.settings.settings import SettingsValidationError
 from core.utils.file_status import exists_strict
 
@@ -475,8 +476,7 @@ def validate_data_dir_config(data_dir: str | Path) -> tuple[JsonValidationReport
         settings, _diagnostics = load_runtime_settings_json(root / "settings.json")
     except SettingsValidationError:
         settings = {}
-    directories = [Path(path).expanduser() for path in settings.get("extension_directories", [])]
-    reports.extend(validate_extension_documents(root, directories))
+    reports.extend(validate_extension_documents(root, extra_extension_directories(settings)))
     # Credentials outside the live Secret Store: plaintext files vBot ignores, and
     # quarantined copies.
     reports.extend(credential_file_reports(root))

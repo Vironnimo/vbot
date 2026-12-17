@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, cast
 
 from core.fetch_config import parse_web_fetch_settings
@@ -277,7 +277,7 @@ def coerce_skills_update(skills: Any) -> dict[str, Any]:
 
 
 def normalize_skill_directories(directories: Any) -> list[str]:
-    """Return the normalized extra skill directory list."""
+    """Normalize the directory list shared by Skill and Extension Settings."""
 
     if directories is None:
         return []
@@ -295,6 +295,12 @@ def normalize_skill_directories(directories: Any) -> list[str]:
             )
         normalized_directories.append(normalized_directory)
     return normalized_directories
+
+
+def extra_extension_directories(settings: Mapping[str, object]) -> list[Path]:
+    """Use the same extra discovery roots for Runtime and doctor config."""
+    directories = normalize_skill_directories(settings.get("extension_directories"))
+    return [Path(path).expanduser() for path in directories]
 
 
 def normalize_model_favorites(favorites: Any) -> list[str]:
@@ -716,7 +722,7 @@ def _coerce_model_tasks_section(model_tasks: Any) -> dict[str, Any]:
 def normalize_extensions_settings(extensions: Any) -> dict[str, Any]:
     """Return the normalized ``extensions`` section (disabled list + config map).
 
-    Restart-applied: the runtime reads this at ``Runtime.start()``. ``disabled``
+    Used at startup and for live changes. ``disabled``
     is a deduplicated list of non-empty names (order preserved); ``config`` maps
     each extension name to a deep-validated JSON object passed to its
     ``register()``.
@@ -795,6 +801,7 @@ __all__ = [
     "coerce_defaults_section",
     "coerce_defaults_update",
     "coerce_skills_update",
+    "extra_extension_directories",
     "is_absolute_or_home_relative_path",
     "normalize_agent_defaults",
     "normalize_appearance_settings",

@@ -98,6 +98,13 @@ def _extensions(*disabled: str, config: dict[str, Any] | None = None) -> dict[st
     ("previous", "current", "refresh_sections", "expected"),
     [
         pytest.param({}, {}, (), {}, id="unchanged"),
+        pytest.param(
+            {**_extensions(" one ", "one"), "extension_directories": None},
+            {**_extensions("one"), "extension_directories": []},
+            (),
+            {},
+            id="same-effective-extension-settings",
+        ),
         pytest.param({}, {"web_search": {"provider": "searxng"}}, (), {}, id="unrelated"),
         pytest.param(
             {},
@@ -123,7 +130,7 @@ def _extensions(*disabled: str, config: dict[str, Any] | None = None) -> dict[st
         # not an independently changed Recall selection.
         pytest.param(
             {},
-            _extensions("one"),
+            _extensions(" one "),
             (),
             {"disabled_changes": [{"one"}], "commands_changed": True, "skills_changed": True},
             id="disable",

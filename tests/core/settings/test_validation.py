@@ -117,7 +117,7 @@ _SPEECH_ARTIFACT_METADATA: dict[str, object] = {
 # Every durable JSON document the doctor covers, in its pre-Generation-1 form and
 # in a minimal current form.
 _DATA_DIR_DOCUMENTS: dict[str, tuple[str, dict[str, object]]] = {
-    "settings.json": ("{}", {}),
+    "settings.json": ("{}", {"extension_directories": None}),
     "known_tools.json": ("{}", {"known": [], "pending": ["weather"]}),
     "agents/order.json": ("{}", {"revision": 1, "agent_ids": []}),
     "agents/rename-pending.json": ("{}", {"source_id": "main", "target_id": "renamed"}),
@@ -180,7 +180,7 @@ def test_doctor_discovery_reports_unreadable_paths_and_keeps_healthy_documents(
 ) -> None:
     settings = tmp_path / "settings.json"
     settings.write_text(
-        json.dumps({"format_version": 1, "extension_directories": [str(tmp_path / "external")]})
+        json.dumps({"format_version": 1, "extension_directories": [f" {tmp_path / 'external'} "]})
     )
     blocked = tmp_path / target
     if target.endswith(".json"):
