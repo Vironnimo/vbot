@@ -177,7 +177,10 @@ class CronEventBinding:
                     cron._validate_job(job, validate_references=False)
                     if actor == "rpc":
                         job.operator_approval = job.approval_scope()
-                if cron.next_fire_at(job, reference_time=now) is None:
+                # Only this edit validates the draft. The scheduler and readers
+                # must still agree on the committed event until publication.
+                assert cron._calendar is not None
+                if _events.next_due(cron._calendar, event, job, now) is None:
                     raise CronJobValidationError(
                         "The requested reminder time has passed. Choose a future time."
                     )
@@ -355,9 +358,9 @@ class CronEventBinding:
             return None
 
     def _bound_event(self, job: CronJob) -> CalendarEvent | None:
-        """:meth:`_event_of`, with an unreadable calendar treated as no event."""
+        """The committed event, with an unreadable calendar treated as no event."""
         try:
-            return self._event_of(job, include_pending=True)
+            return self._event_of(job)
         except CalendarStorageError:
             return None
 

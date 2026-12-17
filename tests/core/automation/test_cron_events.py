@@ -443,6 +443,39 @@ async def test_event_admission_rechecks_the_occurrence_after_waiting(
 
 
 @pytest.mark.asyncio
+async def test_event_admission_and_preview_ignore_a_pending_reminder_edit(
+    services: _Services,
+) -> None:
+    calendar, cron = services.calendar, services.cron
+    event = calendar.create_event(**_SINGLE)
+    job = await _event_job(services, event.id)
+    due_at = _local(_SINGLE["start"])
+
+    async def reject_change(
+        candidate: calendar_module.CalendarEvent, _prepare: calendar_module.PrepareJobChange
+    ) -> None:
+        assert calendar.get_binding_event(event.id) == candidate
+        assert cron.bound_event(job) == event
+        assert cron.next_fire_at(job) == due_at.isoformat()
+        services.clock.now = due_at
+        # A refusal here would immediately retry the same committed occurrence,
+        # preventing the pending edit from settling on the Event Loop.
+        await cron._scheduler._run_event_job(job)
+        raise CalendarValidationError("Uncommitted reminder change")
+
+    with pytest.raises(CalendarValidationError):
+        await calendar.update_event_fields(
+            event.id,
+            {"start": "2030-01-10T17:00"},
+            actor="rpc",
+            change_reminders=reject_change,
+        )
+    services.trigger.trigger_run.assert_awaited_once()
+    assert cron.get_job(job.id).covered_until == due_at.isoformat()
+    assert calendar.get_event(event.id) == event
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("restart", [False, True])
 async def test_equal_time_occurrences_each_run_once_with_durable_progress(
     services: _Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: bool
@@ -940,6 +973,43 @@ async def test_queued_event_is_revalidated_at_actual_run_start(
         await asyncio.gather(task, return_exceptions=True)
         await runtime.chat_runs.aclose()
         runtime.chat_sessions.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False], ids=["live", "at-startup"])
+async def test_calendar_reminders_follow_an_agent_rename(
+    services: _Services, tmp_path: Path, live: bool
+) -> None:
+    calendar, cron = services.calendar, services.cron
+    event, jobs = await create_with_reminders(
+        calendar,
+        cron,
+        _SINGLE,
+        (30, 60),
+        actor="rpc",
+        job_fields={"agent_id": "agent-one"},
+    )
+    managed, edited = sorted(jobs, key=lambda job: abs(job.event_offset_minutes or 0))
+    await cron.update_job(edited.id, name="Independent notification")
+    for job in jobs:
+        if live:
+            await cron.retarget_agent_async(job.id, "agent-two")
+        else:
+            cron.retarget_agent(job.id, "agent-two")
+
+    restarted, _ = make_service(tmp_path, tz=_ZONE, calendar=calendar)
+    assert restarted.get_job(managed.id).is_calendar_reminder
+    assert not restarted.get_job(edited.id).is_calendar_reminder
+
+    async def keep_offset(
+        candidate: calendar_module.CalendarEvent, prepare: calendar_module.PrepareJobChange
+    ) -> None:
+        await restarted.set_calendar_reminders(
+            candidate, (30,), actor="rpc", agent_id="agent-two", prepare=prepare
+        )
+
+    await calendar.update_event_fields(event.id, {}, actor="rpc", change_reminders=keep_offset)
+    assert {job.id for job in restarted.list_jobs(event_id=event.id)} == {managed.id, edited.id}
 
 
 @pytest.mark.asyncio

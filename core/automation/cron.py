@@ -1760,6 +1760,10 @@ class CronService:
         self._validate_capacity(candidate, replacing_id=job_id)
         if renew_approval:
             candidate.operator_approval = candidate.approval_scope()
+        if rename and job.is_calendar_reminder:
+            # The same Agent still delivers this notification. Rebind only
+            # a verified marker, never adopt a manually edited job.
+            candidate.calendar_reminder = candidate.calendar_reminder_scope()
         restart_task = not _RESTART_FIELDS.isdisjoint(changed_fields)
         return job, candidate, changed_fields, restart_task
 
