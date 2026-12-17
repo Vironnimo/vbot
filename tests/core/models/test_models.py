@@ -348,6 +348,9 @@ def test_load_projects_every_record_fact(tmp_path: Path) -> None:
             capabilities=_capabilities(unlisted_tool_calls=False), reasoning_replay="none"
         ),
         "null-limits": _record(context_window=None, max_output_tokens=None),
+        "null-facts": _record(
+            family=None, metadata=None, capabilities=_capabilities(task_options=None)
+        ),
         "absent-limits": {
             key: value
             for key, value in _record().items()
@@ -398,6 +401,7 @@ def test_load_projects_every_record_fact(tmp_path: Path) -> None:
         ),
         "retired-wire-keys": _model("retired-wire-keys"),
         "null-limits": _model("null-limits", context_window=None, max_output_tokens=None),
+        "null-facts": _model("null-facts"),
         "absent-limits": _model("absent-limits", context_window=None, max_output_tokens=None),
         "sampling-upper-bounds": _model(
             "sampling-upper-bounds", recommended_temperature=2.0, recommended_top_p=1.0
@@ -512,6 +516,17 @@ def test_invalid_optional_facts_are_ignored_without_hiding_the_model(
         ),
         pytest.param(
             {
+                "other.json": {"provider_id": "healthy", "models": {"foreign": _record()}},
+                "other.overrides.json": {
+                    "provider_id": "healthy",
+                    "models": {"model-a": {"name": "Wrong Provider"}},
+                },
+            },
+            ["other.json", "other.overrides.json", "'provider_id' 'healthy'"],
+            id="wrong-provider",
+        ),
+        pytest.param(
+            {
                 "healthy.json": {
                     "provider_id": "healthy",
                     "models": {"model-a": _record("Generated"), "broken": ["not", "an", "object"]},
@@ -526,6 +541,19 @@ def test_invalid_optional_facts_are_ignored_without_hiding_the_model(
                     "provider_id": "healthy",
                     "models": {
                         "model-a": _record("Generated"),
+                        "": _record(),
+                        "bad-name": _record() | {"name": None},
+                        "bad-family": _record(family=["bad"]),
+                        "bad-metadata": _record(metadata=[]),
+                        "bad-options": _record(capabilities=_capabilities(task_options=[])),
+                        "bad-control": _record(
+                            capabilities=_capabilities(reasoning={"supported": True, "control": {}})
+                        ),
+                        "bad-budget": _record(
+                            capabilities=_capabilities(
+                                reasoning={"supported": True, "budget_max": True}
+                            )
+                        ),
                         "bad-tools": _record(capabilities=_capabilities(tools="false")),
                         "bad-reasoning": _record(
                             capabilities=_capabilities(reasoning={"supported": "false"})
@@ -537,6 +565,13 @@ def test_invalid_optional_facts_are_ignored_without_hiding_the_model(
                 },
             },
             [
+                "Model id must be a non-empty string",
+                "'name' must be a non-empty string",
+                "'family' must be a string",
+                "'metadata' must be an object",
+                "'capabilities.task_options' must be an object",
+                "'capabilities.reasoning.control' must be a string",
+                "'capabilities.reasoning.budget_max' must be an integer",
                 "'capabilities.tools' must be a boolean",
                 "'capabilities.reasoning.supported' must be a boolean or null",
                 "'connections' must be a list of strings",

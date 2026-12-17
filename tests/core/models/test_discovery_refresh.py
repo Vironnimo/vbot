@@ -353,7 +353,15 @@ async def test_failed_refresh_raises_and_writes_no_projection(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("damaged", [b"\x80", b"[" * 25000 + b"]" * 25000], ids=["utf8", "depth"])
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        b"\x80",
+        b"[" * 25000 + b"]" * 25000,
+        json.dumps({"provider_id": "other", "models": {"fresh": model_data("Wrong")}}).encode(),
+    ],
+    ids=["utf8", "depth", "wrong-provider"],
+)
 async def test_refresh_rebuilds_a_malformed_catalog(tmp_path: Path, damaged: bytes) -> None:
     config = simple_compatible_config()
     catalog = tmp_path / "models" / "simple.json"
@@ -362,7 +370,9 @@ async def test_refresh_rebuilds_a_malformed_catalog(tmp_path: Path, damaged: byt
 
     await refresh_models(config, API_KEY, tmp_path, raw_models=[{"id": "fresh"}])
 
-    assert ModelRegistry.load(tmp_path).get(config.id, "fresh").model_id == "fresh"
+    fresh = ModelRegistry.load(tmp_path).get(config.id, "fresh")
+    assert fresh.name == "fresh"
+    assert fresh.context_window is None
 
 
 @pytest.mark.asyncio
@@ -436,10 +446,17 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
     primary = api_key_connection("PRIMARY")
     secondary = replace(primary, id="secondary")
     config = simple_compatible_config(connections=[primary, secondary])
+    entry = {"reasoning": False, "modalities": {"input": ["text"], "output": ["embeddings"]}}
     fetched = await fetch_model_catalog(
         config,
         API_KEY,
         credential_connection=primary,
+        models_dev_catalog=ModelsDevCatalog(
+            {
+                "models": {"lab/unrelated": entry},
+                "providers": {config.id: {"models": {"vectors": entry}}},
+            }
+        ),
         raw_models=[
             {"id": "shared", "context_window": 8_000},
             {"id": "vectors"},
@@ -459,12 +476,13 @@ async def test_connection_refresh_preserves_other_memberships_of_unscoped_models
                     "shared": model_data("Shared") | {"context_window": 10_000},
                     "vectors": model_data("Vector Model")
                     | {
+                        "metadata": {config.id: None},
                         "capabilities": model_data()["capabilities"]
                         | {
                             "output_modalities": ["embeddings"],
                             "task_types": ["text_embedding"],
                             "task_options": {"text_embedding": {"parameters": {}}},
-                        }
+                        },
                     },
                     "removed": _existing_model("Removed from primary", []),
                     "unscoped": model_data("Unscoped") | {"connections": None},

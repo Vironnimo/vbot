@@ -41,7 +41,7 @@ from core.models._discovery_projection import (
     _tag_fresh_models,
 )
 from core.models.assembly import load_canonical_layer
-from core.models.database import MODEL_DB_WORKERS, provider_catalog_filename
+from core.models.database import MODEL_DB_WORKERS, provider_catalog_filename, read_provider_catalog
 from core.models.models import (
     Model,
     ModelRegistry,
@@ -147,9 +147,7 @@ def published_catalog_summary(resources_dir: Path, provider_id: str) -> dict[str
     """Report the effective staged catalog when another refresh already published it."""
     path = resources_dir / "models" / provider_catalog_filename(provider_id)
     with _discovery_errors(provider_id):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or not isinstance(data.get("models"), dict):
-            raise ValueError("Expected a Provider catalog with a models object")
+        data = read_provider_catalog(path)
         summary = {"provider_id": provider_id, "model_count": len(data["models"])}
         if isinstance(fetched_at := data.get("fetched_at"), str):
             summary["fetched_at"] = fetched_at

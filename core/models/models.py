@@ -67,7 +67,11 @@ from core.models.assembly import (
     load_canonical_layer,
     log_model_data_issue,
 )
-from core.models.database import OVERRIDES_FILE_SUFFIX, select_model_database_files
+from core.models.database import (
+    OVERRIDES_FILE_SUFFIX,
+    read_provider_catalog,
+    select_model_database_files,
+)
 from core.models.pricing import TokenPricing
 from core.utils.file_status import is_dir_strict
 from core.utils.workers import BoundedWorkerPool
@@ -322,11 +326,12 @@ class ModelRegistry:
 
         for json_file in files.providers:
             try:
-                provider_id, provider_models = cls._read_provider_file(json_file)
+                catalog = read_provider_catalog(json_file)
             except _MODEL_DATA_ERRORS as exc:
                 report(f"Ignoring invalid Model DB provider file '{json_file}': {exc}")
                 continue
-            provider_layers[provider_id] = provider_models
+            provider_id = catalog["provider_id"]
+            provider_layers[provider_id] = catalog["models"]
             provider_sources[provider_id] = json_file
 
         # A provider with no refreshable/static catalog can still be defined by
@@ -467,30 +472,18 @@ class ModelRegistry:
         }
 
     @staticmethod
-    def _read_provider_file(path: Path) -> tuple[str, dict[str, Any]]:
-        """Read and validate one generated Provider layer."""
-
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, Mapping):
-            raise ValueError("the root must be an object")
-        provider_id = data.get("provider_id")
-        if not isinstance(provider_id, str) or not provider_id:
-            raise ValueError("'provider_id' must be a non-empty string")
-        provider_models = data.get("models")
-        if not isinstance(provider_models, dict):
-            raise ValueError("'models' must be an object")
-        return provider_id, provider_models
-
-    @staticmethod
     def _read_override_file(path: Path) -> tuple[str, dict[str, Any], bool]:
         """Read and validate one optional Provider override layer."""
 
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, Mapping):
             raise ValueError("the root must be an object")
-        provider_id = data.get("provider_id") or path.name.removesuffix(OVERRIDES_FILE_SUFFIX)
+        expected = path.name.removesuffix(OVERRIDES_FILE_SUFFIX)
+        provider_id = data.get("provider_id", expected)
         if not isinstance(provider_id, str) or not provider_id:
             raise ValueError("'provider_id' must be a non-empty string")
+        if provider_id != expected:
+            raise ValueError(f"'provider_id' {provider_id!r} does not match the override filename")
         override_models = data.get("models", {})
         if not isinstance(override_models, dict):
             raise ValueError("'models' must be an object")
