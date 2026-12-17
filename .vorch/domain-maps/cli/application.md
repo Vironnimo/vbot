@@ -65,6 +65,8 @@ Saving `application.json` creates a record only when it is absent; an unreadable
 
 ### Deferred update checkpoints
 
+The application selects the source version, controls workers and decides when to retry. Checkpoint inventory, verification evidence and publication belong to `core.database.update_rollback` (see `database/snapshots-and-recovery.md` -> Update rollback).
+
 A running server can take a durable raw checkpoint during an ordinary forward update when both version manifests declare `deferred_update_checkpoint_protocol: 1`. The builders copy the capability from the packaged source's `tool.vbot.package.deferred-update-checkpoint-protocol`. Selected releases, rollbacks, intentionally stopped servers and versions without the capability use the synchronous verified snapshot. The database owner also uses synchronous capture when a nonempty SQLite journal needs it.
 
 The worker holds server-start admission through capture, saves the checkpoint's stable id as `data_snapshot` and checks the live data fence before candidate startup. A failed verification start with changed data requires the original raw capture's hashes to match before compaction. Before restoring, the database lock protects a second check that the post-candidate data did not change during finalization. A lost worker recovers the checkpoint id from the original capture and never replays a restore.

@@ -7,6 +7,7 @@ import sqlite3
 import sys
 from collections.abc import Iterator
 from contextlib import closing
+from dataclasses import replace
 from itertools import count
 from pathlib import Path
 
@@ -33,7 +34,14 @@ from core.database.snapshots import (
     remove_interrupted_staging,
 )
 from core.database.spec import SnapshotFacts
-from core.database.update_rollback import UpdateSnapshot, capture_update_checkpoint
+from core.database.update_rollback import (
+    UpdateSnapshot,
+    capture_update_checkpoint,
+    finalize_update_snapshot,
+    pending_update_checkpoints,
+    update_checkpoint_retries,
+    update_checkpoint_state,
+)
 from tests.core.database.database_test_support import (
     add_note,
     notes_spec,
@@ -95,23 +103,28 @@ def test_finalization_compacts_captured_data_while_live_data_stays_available(
         return compact(source, destination)
 
     monkeypatch.setattr(finalization, "copy_database", compact_during_live_change)
-    verified = finalization.finalize_update_snapshot(
-        data_dir, captured.snapshot_id, specs=(spec,), expected_raw_hashes=captured.member_hashes
+    assert pending_update_checkpoints(data_dir) == [(captured.operation_id, captured.snapshot_id)]
+    assert update_checkpoint_retries(data_dir) == {captured.snapshot_id: "automatic"}
+    rollback = finalize_update_snapshot(data_dir, captured, specs=(spec,))
+    assert not rollback.raw
+    assert rollback.snapshot_id == captured.snapshot_id
+    assert rollback.operation_id == captured.operation_id
+    assert rollback.stamp == captured.stamp
+    assert not pending_update_checkpoints(data_dir)
+    assert (
+        update_checkpoint_state(data_dir, rollback.operation_id, rollback.snapshot_id) == "verified"
     )
-
-    assert verified.snapshot_id == captured.snapshot_id
+    verified = read_verified_manifest(data_dir, output, specs={"notes": spec})
+    assert verified is not None
+    assert rollback.member_hashes == {"notes": verified.members["notes"].sha256}
     assert verified.update_checkpoint
     assert verified.members["notes"].file_size < before_bytes
     assert verified.members["notes"].facts == {"note_count": 1}
     assert (output / "documents" / "settings.json").read_text(encoding="utf-8") == _SETTINGS
-    assert read_verified_manifest(data_dir, output, specs={"notes": spec}) == verified
     assert not raw.exists()
-    assert (
-        finalization.finalize_update_snapshot(
-            data_dir, captured.snapshot_id, expected_raw_hashes=captured.member_hashes
-        )
-        == verified
-    )
+    assert finalize_update_snapshot(data_dir, captured, specs=(spec,)) == rollback
+    with pytest.raises(DatabaseCorruptError):
+        finalize_update_snapshot(data_dir, replace(captured, member_hashes={}), specs=(spec,))
 
 
 @pytest.mark.parametrize("damaged_member", ["database", "documents", "missing", "schema"])
@@ -135,10 +148,11 @@ def test_a_damaged_capture_never_becomes_a_verified_snapshot(
     with pytest.raises(
         DatabaseSchemaMismatchError if damaged_member == "schema" else DatabaseCorruptError
     ):
-        finalization.finalize_update_snapshot(data_dir, captured.snapshot_id, specs=(spec,))
+        finalize_update_snapshot(data_dir, captured.snapshot_id, specs=(spec,))
 
     [pending] = data_store_status(data_dir)["snapshot_health"]["pending_update_checkpoints"]
     assert pending["code"] == "integrity_check_failed"
+    assert update_checkpoint_retries(data_dir) == {captured.snapshot_id: "explicit"}
     assert raw.is_dir()
     assert not (snapshot_root(data_dir) / captured.snapshot_id).exists()
 

@@ -26,7 +26,7 @@ from cli.application.state import (
     safe_id,
     write_json,
 )
-from core.database import DatabaseCorruptError, DatabaseError
+from core.database import DatabaseError
 from core.utils.server_control import process_started
 
 _LOGGER = logging.getLogger("vbot.application.update")
@@ -59,7 +59,7 @@ def _data_dir(install: Installation) -> Path:
 def has_pending(install: Installation) -> bool:
     if not install.owns_server:
         return False
-    from core.database._update_checkpoint import raw_update_checkpoint_ids
+    from core.database.update_rollback import raw_update_checkpoint_ids
 
     try:
         return bool(raw_update_checkpoint_ids(_data_dir(install)))
@@ -94,31 +94,14 @@ def _pending(
     install: Installation, snapshot_ids: set[str] | None = None, *, skip_damaged: bool = False
 ) -> tuple[list[tuple[Operation, str]], bool]:
     """Associate raw captures and report whether any eligible capture still exists."""
-    from core.database._update_checkpoint import (
-        raw_update_checkpoint_ids,
-        read_raw_update_checkpoint,
-    )
-    from core.database.marker import operation_lock
+    from core.database.update_rollback import pending_update_checkpoints
 
-    data_dir = _data_dir(install)
-    if snapshot_ids is None:
-        snapshot_ids = raw_update_checkpoint_ids(data_dir)
-    if not snapshot_ids:
-        return [], False
-    with operation_lock(data_dir):
-        checkpoints = []
-        for snapshot_id in sorted(snapshot_ids):
-            try:
-                record = read_raw_update_checkpoint(data_dir, snapshot_id)
-            except DatabaseCorruptError:
-                if not skip_damaged:
-                    raise
-                continue
-            if record is not None:
-                checkpoints.append(record)
+    checkpoints = pending_update_checkpoints(
+        _data_dir(install), snapshot_ids, skip_damaged=skip_damaged
+    )
     if not checkpoints:
         return [], False
-    raw = {item.operation_id: item.snapshot_id for item in checkpoints}
+    raw = dict(checkpoints)
     if len(raw) != len(checkpoints):
         raise ApplicationError("An update operation has conflicting pending checkpoints")
     records = []
@@ -137,25 +120,9 @@ def snapshot_state(install: Installation, operation: Operation) -> str | None:
     snapshot_id = operation.data_snapshot
     if not install.owns_server or snapshot_id is None:
         return None
-    from core.database._update_checkpoint_health import read_checkpoint_verification_failure
-    from core.database.snapshots import read_manifest, snapshot_root
-    from core.database.update_rollback import has_raw_update_checkpoint
+    from core.database.update_rollback import update_checkpoint_state
 
-    data_dir = _data_dir(install)
-    try:
-        if has_raw_update_checkpoint(data_dir, operation.id, snapshot_id):
-            if read_checkpoint_verification_failure(data_dir, snapshot_id) is not None:
-                return "verification_failed"
-            return "pending_verification"
-        manifest = read_manifest(data_dir, snapshot_root(data_dir) / snapshot_id)
-        if manifest is not None and manifest.update_checkpoint_sha256 is not None:
-            return "verified"
-    except DatabaseError, OSError:
-        return "unavailable"
-    except ValueError:
-        # Older operation records predate the deferred checkpoint id format.
-        return None
-    return None
+    return update_checkpoint_state(_data_dir(install), operation.id, snapshot_id)
 
 
 def _attempt(install: Installation) -> tuple[str | None, int | None, float | None]:
@@ -223,29 +190,18 @@ def resume_pending_checkpoints(install: Installation, retried_legacy: set[str]) 
     """Resume after normal startup and report whether another observation is needed."""
     if not install.owns_server:
         return False
-    from core.database._update_checkpoint import raw_update_checkpoint_ids
-    from core.database._update_checkpoint_health import read_checkpoint_verification_failure
+    from core.database.update_rollback import update_checkpoint_retries
 
-    data_dir = _data_dir(install)
     try:
-        # Check health before opening captured metadata: that metadata can itself
-        # have failed verification. One damaged capture must not block another.
         remaining: set[str] = set()
         legacy: set[str] = set()
-        for snapshot_id in raw_update_checkpoint_ids(data_dir):
-            try:
-                failure = read_checkpoint_verification_failure(data_dir, snapshot_id)
-            except DatabaseCorruptError:
-                # The status is unreadable. Keep this capture for an explicit
-                # attempt and let other captures proceed independently.
+        for snapshot_id, retry in update_checkpoint_retries(_data_dir(install)).items():
+            if retry == "explicit":
                 continue
-            if failure is not None:
-                if failure["retry"] == "explicit":
+            if retry == "once":
+                if snapshot_id in retried_legacy:
                     continue
-                if failure["retry"] == "once":
-                    if snapshot_id in retried_legacy:
-                        continue
-                    legacy.add(snapshot_id)
+                legacy.add(snapshot_id)
             remaining.add(snapshot_id)
         if not remaining:
             return False
@@ -274,8 +230,7 @@ def resume_pending_checkpoints(install: Installation, retried_legacy: set[str]) 
 
 def settle_before_switch(install: Installation) -> None:
     """Publish earlier checkpoints and wait for the source workers to finish."""
-    from core.database._update_checkpoint import raw_update_checkpoint_ids
-    from core.database.update_rollback import has_raw_update_checkpoint
+    from core.database.update_rollback import has_raw_update_checkpoint, raw_update_checkpoint_ids
 
     data_dir = _data_dir(install)
     deadline = time.monotonic() + _SETTLE_TIMEOUT_SECONDS
@@ -349,7 +304,7 @@ def _wait_for_finalizers(install: Installation, deadline: float) -> None:
 
 def finish(install: Installation, operation: Operation) -> None:
     """Verify one checkpoint with the source version that took it."""
-    from core.database._update_finalization import finalize_update_snapshot
+    from core.database.update_rollback import finalize_update_snapshot
     from core.runtime.databases import canonical_database_specs
 
     with exclusive(

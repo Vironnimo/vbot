@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import stat
+import sys
 from contextlib import closing
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -25,11 +27,16 @@ from core.database import (
 from core.database import _snapshot_source as snapshot_source
 from core.database import _update_checkpoint as checkpoint_module
 from core.database._snapshot_retention import retained_snapshot_id
+from core.database._update_checkpoint_health import record_checkpoint_verification_failure
 from core.database.update_rollback import (
     data_changed_since,
     has_raw_update_checkpoint,
+    pending_update_checkpoints,
     update_checkpoint_member_identity,
+    update_checkpoint_retries,
+    update_checkpoint_state,
 )
+from core.utils import atomic
 from tests.core.database.database_test_support import add_note, notes_spec, write_document
 
 
@@ -106,6 +113,62 @@ def test_offline_capture_publishes_only_durable_private_bytes(
     with pytest.raises(DatabaseCorruptError):
         has_raw_update_checkpoint(data_dir, "upd_other", snapshot.snapshot_id)
     assert checkpoint_module.raw_update_checkpoint_ids(data_dir) == {snapshot.snapshot_id}
+    assert (
+        update_checkpoint_state(data_dir, "upd_raw", snapshot.snapshot_id) == "pending_verification"
+    )
+    assert update_checkpoint_state(data_dir, "upd_other", snapshot.snapshot_id) == "unavailable"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows can refuse a read during replace")
+def test_retry_evidence_outlasts_a_windows_replace_before_classifying_checkpoint_damage(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _closed_database(data_dir)
+    snapshot = capture_update_checkpoint(data_dir, operation_id="upd_candidate")
+    assert snapshot is not None and snapshot.raw
+    record_checkpoint_verification_failure(
+        data_dir, snapshot.snapshot_id, DatabaseCorruptError("bad hash")
+    )
+    directory = checkpoint_module.raw_update_checkpoint_path(data_dir, snapshot.snapshot_id)
+    failure_path = directory / "verification.json"
+    open_file = Path.open
+    retries: list[float] = []
+
+    def read(path, *args, **kwargs):
+        if path == failure_path and not retries:
+            raise PermissionError("temporary sharing violation")
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(atomic, "_sleep", retries.append)
+    monkeypatch.setattr(Path, "open", read)
+    assert update_checkpoint_retries(data_dir) == {snapshot.snapshot_id: "explicit"}
+    assert len(retries) == 1
+
+
+def test_snapshot_status_rejects_an_oversized_replacement_of_the_verification_record(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _closed_database(data_dir)
+    snapshot = capture_update_checkpoint(data_dir, operation_id="upd_candidate")
+    assert snapshot is not None and snapshot.raw
+    record_checkpoint_verification_failure(
+        data_dir, snapshot.snapshot_id, DatabaseCorruptError("bad hash")
+    )
+    directory = checkpoint_module.raw_update_checkpoint_path(data_dir, snapshot.snapshot_id)
+    failure_path = directory / "verification.json"
+    oversized_status = failure_path.read_bytes().ljust(1025, b" ")
+    open_file = Path.open
+
+    def read(path, *args, **kwargs):
+        if path == failure_path:
+            return BytesIO(oversized_status)
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", read)
+    assert (
+        update_checkpoint_state(data_dir, snapshot.operation_id, snapshot.snapshot_id)
+        == "unavailable"
+    )
 
 
 @pytest.mark.parametrize("during", ["before stat", "before read"])
@@ -145,6 +208,7 @@ def test_a_checkpoint_retired_during_polling_is_absent(
         monkeypatch.setattr(Path, "read_text", retire_before_read)
 
     assert not has_raw_update_checkpoint(data_dir, snapshot.operation_id, snapshot.snapshot_id)
+    assert not pending_update_checkpoints(data_dir, {snapshot.snapshot_id})
     assert retired.is_dir()
 
 
@@ -179,6 +243,7 @@ def test_ineligible_raw_capture_uses_the_verified_path(
         with closing(sqlite3.connect(verified / "notes.db")) as copy:
             assert copy.execute("SELECT body FROM notes").fetchone() == ("committed before update",)
     assert not checkpoint_module.raw_update_checkpoint_ids(data_dir)
+    assert update_checkpoint_state(data_dir, "upd_eager", snapshot.snapshot_id) is None
 
 
 @pytest.mark.parametrize(
