@@ -104,12 +104,14 @@ def _inserter(
 
 
 @pytest.mark.parametrize(
-    "copied_at", ["never", "while-waiting", "after-paste", "while-opening-for-restore"]
+    "copied_at",
+    ["never", "initially-empty", "while-waiting", "after-paste", "while-opening-for-restore"],
 )
 def test_a_paste_restores_the_previous_text_unless_something_new_was_copied(
     copied_at: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    host, scheduler = FakeHost(modifier_polls=3), Scheduler()
+    previous = "" if copied_at == "initially-empty" else "previous"
+    host, scheduler = FakeHost(modifier_polls=3, clipboard=previous), Scheduler()
     write = host.write_clipboard_text
 
     def copy_during_wait() -> None:
@@ -136,7 +138,9 @@ def test_a_paste_restores_the_previous_text_unless_something_new_was_copied(
         host.write_clipboard_text("copied by the user")
     scheduler.run()
 
-    assert host.clipboard == ("previous" if copied_at == "never" else "copied by the user")
+    assert host.clipboard == (
+        previous if copied_at in {"never", "initially-empty"} else "copied by the user"
+    )
 
 
 @pytest.mark.parametrize(
@@ -217,7 +221,7 @@ def test_a_modifier_pressed_while_publishing_the_transcript_prevents_paste(
     assert scheduler.pending == []
 
 
-@pytest.mark.parametrize("copied_at", ["before-publishing", "after-publishing"])
+@pytest.mark.parametrize("copied_at", ["before-publishing", "after-publishing", "modifier-check"])
 def test_a_copy_around_publication_is_preserved_and_not_pasted(
     copied_at: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -232,7 +236,13 @@ def test_a_copy_around_publication_is_preserved_and_not_pasted(
             write("new copy")
         return sequence
 
+    def modifier_held() -> bool:
+        if copied_at == "modifier-check" and host.sequence > 1:
+            write("new copy")
+        return False
+
     monkeypatch.setattr(host, "write_clipboard_text", publish)
+    monkeypatch.setattr(host, "modifier_held", modifier_held)
     assert (
         _inserter(host, scheduler).insert("transcript", TARGET, cancel=threading.Event())
         == INSERT_FAILED
@@ -250,6 +260,7 @@ def test_a_copy_around_publication_is_preserved_and_not_pasted(
         ("clipboard-read", "previous"),
         ("before-paste", "previous"),
         ("before-paste", ""),
+        ("clipboard-check", "previous"),
         ("new-copy-before-paste", "previous"),
     ],
 )
@@ -269,6 +280,13 @@ def test_cancellation_preserves_the_clipboard_and_never_pastes(
             return host.clipboard, host.sequence
 
         monkeypatch.setattr(host, "read_clipboard_snapshot", read)
+    elif during == "clipboard-check":
+
+        def clipboard_sequence() -> int:
+            cancel.set()
+            return host.sequence
+
+        monkeypatch.setattr(host, "clipboard_sequence", clipboard_sequence)
     else:
 
         def focused() -> int:
