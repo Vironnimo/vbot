@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 from core.attachments.images import (
@@ -12,7 +13,11 @@ from core.attachments.images import (
     PixelExactImageData,
     image_payload_digest,
 )
-from core.providers.errors import ProviderError, ProviderRequestTooLargeError
+from core.providers.errors import (
+    ProviderError,
+    ProviderImageLimitError,
+    ProviderRequestTooLargeError,
+)
 from core.providers.wire_profile import MediaRules
 
 
@@ -38,8 +43,11 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
     target = ImageTarget(
         rules.types, max_output_bytes=rules.image_max_bytes, max_dimension=dimension
     )
+    single_target = replace(target, max_dimension=rules.image_max_dimension)
+    smaller_batch_limit: int | None = None
 
     def prepare_blocks(blocks: Any) -> Any:
+        nonlocal smaller_batch_limit
         if not isinstance(blocks, list):
             return blocks
         prepared_blocks = []
@@ -67,9 +75,12 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
                 continue
             if isinstance(encoded, PixelExactImageData):
                 if not target.fits_inline_dimensions(encoded):
-                    raise ProviderRequestTooLargeError(
-                        image_digest=image_payload_digest(media_type, encoded)
-                    )
+                    # Check all hard limits before retiring any other images.
+                    if not single_target.fits_inline_dimensions(encoded):
+                        raise ProviderRequestTooLargeError(
+                            image_digest=image_payload_digest(media_type, encoded)
+                        )
+                    smaller_batch_limit = rules.many_images_threshold
                 prepared_blocks.append(block)
                 continue
             try:
@@ -116,6 +127,12 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
             prepared = prepare_blocks(content)
             if prepared is not content:
                 updated[index] = {**message, "content": prepared}
+    if smaller_batch_limit is not None:
+        raise ProviderImageLimitError(
+            smaller_batch_limit,
+            f"With images over {dimension} px, send at most {smaller_batch_limit} images.",
+            request_only=True,
+        )
     return updated
 
 

@@ -894,12 +894,19 @@ async def test_notes_and_retryable_run_errors_are_sent_as_quoted_reminders(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "note_source",
-    ["tool", "context_hook", "other_writer_while_answering", "other_writer_between_rounds"],
+    [
+        "tool",
+        "context_hook",
+        "other_writer_during_hook",
+        "other_writer_while_answering",
+        "other_writer_between_rounds",
+    ],
 )
 async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
     tmp_path: Path, note_source: str
 ) -> None:
     note_text = "Background work completed"
+    hook_text = "Context hook notice"
 
     async def other_writer_note() -> None:
         # Another accessor of the Session, such as a Secret or a Channel note.
@@ -944,20 +951,26 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
                 await other_writer_note()
 
         runtime.deliver_background_completions = write_before_second_request
-    if note_source == "context_hook":
+    during_hook = note_source == "other_writer_during_hook"
+    if note_source == "context_hook" or during_hook:
         runtime.extensions = ExtensionRegistry()
         announced = False
 
-        def announce(context: Any, *, messages: list[JsonObject]) -> list[JsonObject]:
+        async def announce(context: Any, *, messages: list[JsonObject]) -> list[JsonObject]:
             nonlocal announced
             if not announced:
                 announced = True
-                context.add_note(note_text)
+                context.add_note(hook_text if during_hook else note_text)
+                if during_hook:
+                    # The hook note is deferred. This write commits first.
+                    await other_writer_note()
             return messages
 
         runtime.extensions.install_handler("probe", "context", announce)
     loop = build_chat_loop(runtime)
-    reminder = _reminder(note_text)
+    reminders = [_reminder(note_text)]
+    if during_hook:
+        reminders.append(_reminder(hook_text))
     # The late writer arrives when the Model already saw a trailing reminder.
     during_answer = note_source == "other_writer_while_answering"
     run = await loop.start_run(
@@ -965,30 +978,25 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
     )
     await run.wait()
 
+    first = runtime.adapter.requests[0]["messages"]
     same_run = runtime.adapter.requests[1]["messages"]
+    assert same_run[1 : len(first)] == first[1:]
     # A note written while the Model answered precedes that answer.
     after_tools = note_source in {"tool", "other_writer_between_rounds"}
     note_index = 4 if after_tools else 2
-    assistant_index = 2 if after_tools else 3
-    expected_roles = (
-        ["system", "user", "assistant", "tool", "user"]
-        if after_tools
-        else ["system", "user", "user", "assistant", "tool"]
-    )
+    expected_roles = ["system", "user", "assistant", "tool"]
+    expected_roles[note_index:note_index] = ["user"] * len(reminders)
+    assistant_index = expected_roles.index("assistant")
     assert [message["role"] for message in same_run] == expected_roles
-    assert same_run[note_index] == reminder
+    assert same_run[note_index : note_index + len(reminders)] == reminders
     if during_answer:
-        first = runtime.adapter.requests[0]["messages"]
         assert first[1:] == [_reminder("Run tool")]
-        assert same_run[1 : len(first)] == first[1:]
-    if note_source == "context_hook":
-        assert runtime.adapter.requests[0]["messages"][-1] == reminder
+    if note_source == "context_hook" or during_hook:
+        assert first[2:] == reminders
     persisted = history(runtime)
-    assert persisted_roles(persisted) == (
-        ["user", "assistant", "tool", "note", "assistant"]
-        if after_tools
-        else ["note" if during_answer else "user", "note", "assistant", "tool", "assistant"]
-    )
+    expected_history = ["note" if during_answer else "user", "assistant", "tool", "assistant"]
+    expected_history[note_index - 1 : note_index - 1] = ["note"] * len(reminders)
+    assert persisted_roles(persisted) == expected_history
     assert persisted[note_index - 1].content == note_text
     # Only the other writer's note belongs to no Run.
     assert [message for message in persisted if not message.run_id] == (

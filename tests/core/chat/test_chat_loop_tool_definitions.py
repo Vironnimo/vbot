@@ -198,7 +198,10 @@ async def test_damaged_unicode_is_refused_before_running_or_forwarding_code(
                 (
                     "forwarded",
                     "call_tool",
-                    {"name": "bash", "arguments": {"command": "echo \ud800"}},
+                    {
+                        "name": "bash",
+                        "arguments": {"command": "echo \ud800", "\ud800": 1, "\uff01": 2},
+                    },
                 ),
                 ("valid", "bash", {"command": "echo \ufffd 🎉"}),
             ),
@@ -214,6 +217,15 @@ async def test_damaged_unicode_is_refused_before_running_or_forwarding_code(
         for call in message.tool_calls or []
         if call.rejection and call.rejection.code == "invalid_arguments"
     ] == ["bad", "bad-code", "forwarded"]
+    # Replacing a key with U+FFFD changes its sort position. The follow-up
+    # request must already use the same order as the stored Tool Calls.
+    live = next(
+        m["tool_calls"] for m in runtime.adapter.requests[-1]["messages"] if m.get("tool_calls")
+    )
+    stored = next(m.tool_calls for m in messages if m.tool_calls)
+    assert json.dumps([call["arguments"] for call in live]) == json.dumps(
+        [call.arguments for call in stored]
+    )
     *refused, accepted = tool_results(messages)
     assert [result["error"]["code"] for result in refused] == ["invalid_arguments"] * 3
     assert accepted["ok"]

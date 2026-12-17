@@ -157,13 +157,14 @@ class ProviderRequestTooLargeError(ProviderError):
 
 
 class ProviderImageLimitError(ProviderError):
-    """A rejected request exceeded the stated image count. Chat limits the next request."""
+    """Image count exceeded for the route, or just for the images in this request."""
 
     failure_class = "rejected"
     code = "provider_image_limit"
 
-    def __init__(self, max_images: int, detail: str) -> None:
+    def __init__(self, max_images: int, detail: str, *, request_only: bool = False) -> None:
         self.max_images = max_images
+        self.request_only = request_only
         super().__init__(detail, retryable=False)
 
 

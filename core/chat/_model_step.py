@@ -59,10 +59,21 @@ if TYPE_CHECKING:
     from core.usage import CacheProbe
 
 
-def _take_cache_probe(context: _RunExecutionContext, target: _ModelTarget) -> CacheProbe | None:
-    """The Run's pending cache probe, once, when this request went to its Provider."""
+def _take_cache_probe(
+    context: _RunExecutionContext, target: _ModelTarget, request_context_usage: JsonObject
+) -> CacheProbe | None:
+    """Learn only when the previous measurement still applies to the sent request."""
     probe, context.cache_probe = context.cache_probe, None
-    return probe if probe is not None and probe.provider == target.provider_id else None
+    # The Context anchor checks route, scope, System Prompt and Tools and ends
+    # at a checkpoint. Image retirement can also rewrite the old prefix.
+    if (
+        probe is None
+        or probe.provider != target.provider_id
+        or probe.prefix_tokens != request_context_usage.get("provider_input_tokens")
+        or context.image_budget.has_unsaved_pins
+    ):
+        return None
+    return probe
 
 
 class ModelStepBoundary:
@@ -183,18 +194,27 @@ class ModelStepBoundary:
                 from core.chat._secret_history import guard_hook_secret_notices
 
                 guard_hook_secret_notices(hook_messages, messages_for_request)
-            # Hook notes were persisted before this Model step. Send them
-            # here too, so replay cannot move them ahead of its reply later.
+            # Another writer can commit before the deferred hook notes. Include
+            # both in Session order now so replay never inserts a note between them.
             hook_notes = session.drain_pending_notes()
+            arrived, _ = await context.session_snapshot.missing_arrived_notes(
+                messages,
+                replay_policy=target.replay_policy,
+                agent_model=target.model_reference,
+                server_files=context.ssh_directory is None,
+                delivering=hook_notes,
+            )
+            notes = [*arrived, *hook_notes]
             for request_view in (
                 [messages] if messages_for_request is messages else [messages, messages_for_request]
             ):
                 extend_request_with_notes(
                     request_view,
-                    hook_notes,
+                    notes,
                     context.session_snapshot.active_messages,
                     server_files=context.ssh_directory is None,
                 )
+            context.session_snapshot.forget_arrived_notes()
 
         if isinstance(target.adapter, ProviderAdapter):
             await target.adapter.refresh_admission_context(target.model_id)
@@ -287,7 +307,7 @@ class ModelStepBoundary:
                 input_estimate=request_estimate.calibration_sample
                 if context.context_usage.calibration is recorder
                 else None,
-                cache_probe=_take_cache_probe(context, target),
+                cache_probe=_take_cache_probe(context, target, request_context_usage),
             )
             assistant_message = replace(assistant_message, usage=usage)
         return assistant_message

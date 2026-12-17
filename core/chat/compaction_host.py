@@ -1000,6 +1000,7 @@ class ChatCompactionHost:
             context.session_snapshot.active_messages,
             provider_id=target.provider_id,
             public_model=target.public_model,
+            model_reference=target.model_reference,
             retention_seconds=retention,
         )
         context.cache_probe = state.probe

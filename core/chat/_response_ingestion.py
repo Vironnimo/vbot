@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Any
 
@@ -177,8 +178,13 @@ def _parse_response_tool_calls(value: Any) -> list[ToolCall] | None:
 def ingest_tool_call(candidate: JsonObject) -> ToolCall:
     """Keep the call storable and remember damaged arguments until name resolution."""
     safe = without_lone_surrogates(candidate)
+    damaged = safe["arguments"] is not candidate["arguments"]
+    if damaged:
+        # A repaired key may sort elsewhere. Keep the live request in the same
+        # recursive key order as the Session's stored JSON.
+        safe["arguments"] = json.loads(json.dumps(safe["arguments"], sort_keys=True))
     return replace(
         ToolCall.from_dict(safe),
         name=registry_tool_name(safe["name"]),
-        arguments_had_lone_surrogates=safe["arguments"] is not candidate["arguments"],
+        arguments_had_lone_surrogates=damaged,
     )

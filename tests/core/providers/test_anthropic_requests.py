@@ -21,7 +21,11 @@ from core.providers.adapter import (
     TOOL_RESULT_CONTENT_BLOCKS_FIELD,
     request_input_budget,
 )
-from core.providers.errors import ProviderError, ProviderRequestTooLargeError
+from core.providers.errors import (
+    ProviderError,
+    ProviderImageLimitError,
+    ProviderRequestTooLargeError,
+)
 from core.providers.http import (
     COMPRESSED_BODY_MIN_BYTES,
     PROVIDER_NON_STREAMING_READ_TIMEOUT_SECONDS,
@@ -601,11 +605,20 @@ async def test_images_fit_dimensions_for_the_complete_request(
     assert sum(block["type"] == "text" for block in blocks) == (
         1 if width == expected_width else image_count + 1
     )
-    if width != expected_width:
-        image["base64"] = PixelExactImageData(encoded)
+    image["base64"] = PixelExactImageData(encoded)
+    if width > 8000:
         with pytest.raises(ProviderRequestTooLargeError) as failure:
             await sent_payload(make_adapter(), messages)
         assert failure.value.image_digest == image_payload_digest("image/png", encoded)
+    elif width != expected_width:
+        adapter = make_adapter()
+        limit = adapter.request_image_limit(MODEL_ID)
+        with pytest.raises(ProviderImageLimitError) as overflow:
+            await sent_payload(adapter, messages)
+        assert overflow.value.request_only and overflow.value.max_images == 20
+        assert adapter.request_image_limit(MODEL_ID) == limit
+    else:
+        assert await sent_payload(make_adapter(), messages) == payload
 
 
 # ---------------------------------------------------------------------------

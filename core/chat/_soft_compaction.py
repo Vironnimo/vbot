@@ -24,7 +24,7 @@ from itertools import groupby
 from typing import Protocol
 
 from core.chat._request_images import RequestImageBudget, _ImageKey
-from core.chat.messages import ChatMessage, JsonObject
+from core.chat.messages import ChatMessage, JsonObject, usage_token_is_estimated
 from core.usage import CacheProbe, last_request_usage, request_token_count
 
 # Without a stated or learned retention, assume a cache lives a day.
@@ -166,6 +166,7 @@ def cache_state(
     *,
     provider_id: str,
     public_model: str,
+    model_reference: str,
     retention_seconds: Callable[[], int],
     now: Callable[[], float] = time.time,
 ) -> CacheState:
@@ -180,18 +181,28 @@ def cache_state(
             break
     if previous is None:
         return CacheState(None, None)
-    if previous.model != public_model:
+    # Reasoning replay records the resolved Connection and Account. An
+    # explicit selection can name the very same route as the implicit one.
+    same_route = (
+        previous.reasoning_scope == model_reference
+        if previous.reasoning_scope
+        else previous.model in (public_model, model_reference)
+    )
+    if not same_route:
         return CacheState(SoftCompactionFacts("route_changed"), None)
     try:
         ended = datetime.fromisoformat(previous.timestamp).timestamp()
     except ValueError:
         return CacheState(None, None)
     pause = max(0.0, now() - ended)
-    prefix = request_token_count(last_request_usage(previous.usage).get("input_tokens"))
+    usage = last_request_usage(previous.usage)
+    prefix = request_token_count(usage.get("input_tokens"))
     # A cold cache whose rules change nothing keeps the prefix: still a probe.
     probe = (
         CacheProbe(provider_id, pause, prefix)
-        if prefix is not None and pause >= _MIN_PROBE_PAUSE_SECONDS
+        if prefix is not None
+        and not usage_token_is_estimated(usage, "input_tokens")
+        and pause >= _MIN_PROBE_PAUSE_SECONDS
         else None
     )
     if pause > retention_seconds():

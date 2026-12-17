@@ -75,10 +75,71 @@ def test_small_tool_images_survive_text_only_runs_and_cache_expiry() -> None:
         [*older, *last, ChatMessage.user("Go on.")],
         provider_id="p",
         public_model="p/m",
+        model_reference="p/m::key",
         retention_seconds=lambda: 3_600,
     )
     assert state.facts is not None and state.facts.reason == "cache_cold"
     assert not plan_edits([*request, *text_only], budget, state.facts)
+
+
+def test_soft_compaction_uses_the_resolved_route_when_known() -> None:
+    ended = datetime(2026, 1, 1, tzinfo=UTC)
+    previous = ChatMessage.assistant(
+        model="p/m",
+        content="Done.",
+        reasoning="Work",
+        reasoning_scope="p/m::key",
+        timestamp=ended,
+        usage={"input_tokens": 9_000},
+    )
+
+    def after_pause(public: str, resolved: str):
+        return cache_state(
+            [previous],
+            provider_id="p",
+            public_model=public,
+            model_reference=resolved,
+            retention_seconds=lambda: 3_600,
+            now=lambda: ended.timestamp() + 600,
+        )
+
+    same = after_pause("p/m::key", "p/m::key")
+    assert same.facts is None and same.probe is not None
+    changed = after_pause("p/m", "p/m::key:other")
+    assert changed.facts is not None and changed.facts.reason == "route_changed"
+    assert changed.probe is None
+
+
+def test_cache_probe_requires_the_final_requests_measured_input() -> None:
+    ended = datetime(2026, 1, 1, tzinfo=UTC)
+    for estimated_field in ("input_tokens", "output_tokens"):
+        previous = ChatMessage.assistant(
+            model="p/m",
+            content="Done.",
+            timestamp=ended,
+            usage={
+                "input_tokens": 15_000,
+                "last_request_usage": {
+                    "input_tokens": 9_000,
+                    "output_tokens": 2,
+                    f"{estimated_field}_estimated": True,
+                    "estimated": True,
+                },
+            },
+        )
+        state = cache_state(
+            [previous],
+            provider_id="p",
+            public_model="p/m",
+            model_reference="p/m::key",
+            retention_seconds=lambda: 600,
+            now=lambda: ended.timestamp() + 1_200,
+        )
+        assert state.facts is not None and state.facts.reason == "cache_cold"
+        if estimated_field == "input_tokens":
+            assert state.probe is None
+        else:
+            assert state.probe is not None and state.probe.prefix_tokens == 9_000
 
 
 def test_soft_compaction_keeps_latest_distinct_screens_user_and_unseen_images() -> None:

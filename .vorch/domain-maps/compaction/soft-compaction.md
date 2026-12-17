@@ -11,7 +11,7 @@ Every request of a prompt epoch resends the same prefix so the Provider cache ho
 `ChatCompactionHost.soft_compact` (`core/chat/compaction_host.py`) is evaluated by `CompactionRunCoordinator.maybe_auto_compact_state(..., allow_soft=True)`, which only the pre-request boundary of the Agentic progression passes, and only on a Run's first request (`run.iteration_count == 0`). It runs when no token Compaction runs, including when automatic Compaction is disabled or the Context window is unknown. Overflow recovery and the end of a Run never soft-compact. A failure logs a warning and keeps the current request.
 
 `cache_state` (`core/chat/_soft_compaction.py`) scans the Session back to the latest checkpoint for the last Assistant message with a Model and Usage:
-- its Model differs from the current route's `public_model`: reason `route_changed` (the other route never cached this prefix);
+- the previous route differs from the current one: reason `route_changed`. Compare the resolved Model, Connection and Account when the previous Assistant recorded its Reasoning scope. Otherwise match its saved Model against the public or resolved Model reference;
 - the pause since it exceeds the route's cache retention: reason `cache_cold`;
 - otherwise nothing changes.
 
@@ -21,7 +21,7 @@ A Compaction checkpoint never applies the rules: it can start in the middle of a
 
 `cache_retention_seconds(fixed, learned)`: a fixed value from the wire profile (`request.prompt_cache_retention_seconds`, `providers/wire-profiles.md`), else the value learned per Provider id by Model Usage (`usage/cache-retention.md`), else 24 h. Ollama Cloud states 1 h. A fixed value is only edited in the repository's wire profiles.
 
-The same scan yields a `CacheProbe` (Provider id, pause, previous measured input) when the pause is at least 5 min and the previous input is known. Chat keeps it on the Run context and hands it to `UsageRecorder.finish(cache_probe=...)` with the Run's first successful request on the same Provider; a soft compaction clears it, since a changed prefix measures nothing.
+The same scan yields a `CacheProbe` (Provider id, pause, previous measured input) when the pause is at least 5 min and the previous physical request has measured input. Chat passes it to `UsageRecorder.finish(cache_probe=...)` only if the answering request still has that measured Context anchor (same route, scope, System Prompt and Tools) and no pending image pin changes. This excludes new epochs and retries that retire images. A soft compaction clears the probe.
 
 ## Rules
 

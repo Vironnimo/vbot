@@ -125,6 +125,16 @@ type _SocketKey = tuple[ResponsesConnectionKey, str]
 """A Connection and a Session's conversation id."""
 
 
+type _PooledRoute = tuple[ResponsesWebSocketRoute, str | None]
+
+
+def _pooled_route(route: ResponsesWebSocketRoute, headers: Mapping[str, str]) -> _PooledRoute:
+    # Codex titles and Extension sampling use the Session's own cache scope,
+    # while Chat uses the lineage or Working Project. A different scope must
+    # not retire Chat's socket as if its credentials had changed.
+    return route, headers.get("session-id")
+
+
 def responses_conversation_id(agent_id: str, session_id: str) -> str:
     """The id that scopes a Session's Responses sockets and continuations."""
     return f"{agent_id}:{session_id}"
@@ -299,7 +309,7 @@ class _PooledSocket:
     """One open socket of one Session on one route, with its continuation."""
 
     key: _SocketKey
-    route: ResponsesWebSocketRoute
+    route: _PooledRoute
     handshake: str
     websocket: Any
     deflate: _PrecompressedDeflate | None
@@ -489,7 +499,7 @@ class ResponsesTransports:
         self,
         key: _SocketKey,
         *,
-        route: ResponsesWebSocketRoute,
+        route: _PooledRoute,
         handshake: str,
         digest: ResponsesRequestDigest,
     ) -> _PooledSocket | None:
@@ -533,7 +543,7 @@ class ResponsesTransports:
         self,
         key: _SocketKey,
         *,
-        route: ResponsesWebSocketRoute,
+        route: _PooledRoute,
         handshake: str,
         connect: Callable[[], Awaitable[Any]],
     ) -> _PooledSocket:
@@ -1161,7 +1171,9 @@ class ResponsesWebSocket:
         pooled = (
             None
             if fresh
-            else self._transports.take(key, route=route, handshake=handshake, digest=digest)
+            else self._transports.take(
+                key, route=_pooled_route(route, headers), handshake=handshake, digest=digest
+            )
         )
         if digest.full_frame_too_big and not (pooled and pooled.saved_items(digest)):
             if pooled is not None:
@@ -1380,7 +1392,7 @@ class ResponsesWebSocket:
 
         try:
             pooled = await self._transports.open(
-                key, route=route, handshake=handshake, connect=connect
+                key, route=_pooled_route(route, headers), handshake=handshake, connect=connect
             )
             if turn is not None:
                 turn.capture(_websocket_response_header_items(pooled.websocket))
