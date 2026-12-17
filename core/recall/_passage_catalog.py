@@ -106,6 +106,7 @@ CREATE TABLE passages (
 CREATE INDEX passages_by_text_hash ON passages (text_hash);
 CREATE INDEX passages_needing_fts_text ON passages (passage_ref) WHERE fts_text IS NULL;
 CREATE INDEX passages_by_ref_hash_length ON passages (passage_ref, text_hash, length(text));
+CREATE INDEX passages_with_nul ON passages (text_hash) WHERE instr(text, char(0)) > 0;
 
 CREATE TABLE passage_views (
   session_ref INTEGER NOT NULL,

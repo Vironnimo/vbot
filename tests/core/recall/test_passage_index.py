@@ -392,12 +392,17 @@ async def test_waiting_texts_are_newest_first_and_skipped_texts_never_wait(
     index.close()
 
 
+@pytest.mark.parametrize("text", ["beta", "abc\0🔍\0β"], ids=["plain", "embedded-nul"])
 async def test_queue_reads_do_not_walk_already_indexed_passages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
     index = PassageIndex(tmp_path)
     await _index(index, {"done": [_passage("alpha")]})
-    await _apply(index, _change("waiting", [_passage("beta")]))
+    await _apply(
+        index,
+        _change("waiting", [_passage(text)]),
+        _change("duplicate", [_passage(text, passage_id="other")]),
+    )
     original_read = index.read
     statements: list[str] = []
 
@@ -412,9 +417,10 @@ async def test_queue_reads_do_not_walk_already_indexed_passages(
         return await original_read(record)
 
     monkeypatch.setattr(index, "read", recording_read)
-    assert await index.pending_texts(limit=1) == [(text_hash("beta"), "beta")]
-    assert (await index.counts()).waiting_texts == 1
-    await index.store_vectors(HEADER, {text_hash("beta"): VECTORS["beta"]})
+    assert await index.pending_texts(limit=1) == [(text_hash(text), text)]
+    counts = await index.counts()
+    assert (counts.waiting_texts, counts.waiting_characters) == (1, len(text))
+    await index.store_vectors(HEADER, {text_hash(text): VECTORS["beta"]})
     assert await index.pending_texts(limit=1) == []
     assert (await index.counts()).waiting_texts == 0
 

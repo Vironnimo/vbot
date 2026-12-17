@@ -1143,6 +1143,18 @@ def _counts(connection: sqlite3.Connection) -> IndexCounts:
         "  SELECT MAX(characters) AS characters FROM waiting GROUP BY text_hash"
         ")"
     ).fetchone()
+    if texts:
+        # SQLite length(TEXT) stops at the first NUL. Only read the distinct
+        # waiting exceptions, leaving ordinary text pages out of this estimate.
+        exceptions = connection.execute(
+            "SELECT p.text FROM passages AS p WHERE p.passage_ref IN ("
+            "  SELECT MAX(n.passage_ref) FROM passages AS n INDEXED BY passages_with_nul "
+            "  CROSS JOIN pending_vectors AS q ON q.passage_ref = n.passage_ref "
+            "  WHERE instr(n.text, char(0)) > 0 "
+            "  AND n.text_hash NOT IN (SELECT text_hash FROM skipped_texts) GROUP BY n.text_hash"
+            ")"
+        )
+        characters += sum(len(text) - text.index("\0") for (text,) in exceptions)
     return IndexCounts(
         indexed=total - pending,
         waiting=pending - skipped,
