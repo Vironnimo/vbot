@@ -353,7 +353,7 @@ def _looks_like_graphic(image: Image.Image) -> bool:
 @dataclass
 class _ImageInfo:
     size: tuple[int, int]
-    maximum_size: tuple[int, int]
+    frame_sizes: frozenset[tuple[int, int]]
     frames: int
     pixels: int
     png_incompressible: bool = False
@@ -523,10 +523,12 @@ class ImageConverter:
         if (
             media_type == "image/png"
             and info.frames == 1
-            and target.accepts(media_type, 0, info.maximum_size)
+            and target.accepts(media_type, 0, info.size)
         ):
             native = self._compress_png(native, digest, info)
-        if target.accepts(media_type, len(native.data), info.maximum_size):
+        # A document can mix portrait and landscape pages. Combining their
+        # widest and tallest edges would charge for a page that doesn't exist.
+        if all(target.accepts(media_type, len(native.data), size) for size in info.frame_sizes):
             return native
         targets = target.output_types
         if not targets:
@@ -729,18 +731,17 @@ class ImageConverter:
                 _verify_raster(data, media_type)
                 with open_raster(data) as image:
                     size = image.size
-                    maximum_width, maximum_height = size
+                    frame_sizes = {size}
                     frames = getattr(image, "n_frames", 1)
                     pixels = 0
                     for frame in range(frames):
                         image.seek(frame)
-                        maximum_width = max(maximum_width, image.width)
-                        maximum_height = max(maximum_height, image.height)
+                        frame_sizes.add(image.size)
                         pixels += image.width * image.height
                         if pixels > _PIXEL_LIMIT:
                             raise ImageConversionError("image_too_large", pixels=pixels)
                         image.load()
-                    info = _ImageInfo(size, (maximum_width, maximum_height), frames, pixels)
+                    info = _ImageInfo(size, frozenset(frame_sizes), frames, pixels)
         except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
             raise ImageConversionError("image_too_large") from exc
         except _DECODE_ERRORS as exc:
@@ -794,17 +795,16 @@ class ImageConverter:
                     grayscale_depth_reduced=grayscale_16
                     and (image.mode != "I;16" or output_type != "image/png"),
                 )
-            if (
-                target._policy == "exact"
-                or max_bytes is None
-                or image.size == (1, 1)
-                or attempt == 8
-            ):
+            if target._policy == "exact" and smallest_overflow is None:
+                # All encoders rejected the dimensions before trying any bytes.
+                raise ImageConversionError("unsupported_target")
+            if target._policy == "exact" or image.size == (1, 1) or attempt == 8:
                 break
             if smallest_overflow is None:
                 # Only encoders with smaller fixed dimensions are available.
                 factor = max(_ENCODER_MAX_EDGE[kind] for kind, _ in encodings) / max(image.size)
             else:
+                assert max_bytes is not None
                 factor = min(0.85, math.sqrt(max_bytes / smallest_overflow) * 0.9)
             size = (max(1, int(image.width * factor)), max(1, int(image.height * factor)))
             if image is original:
