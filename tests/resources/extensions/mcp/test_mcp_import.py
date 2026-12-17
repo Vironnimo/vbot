@@ -409,15 +409,22 @@ def _server_status(result: dict[str, Any], identifier: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("occupied", ["value", "binding", "batch"])
+@pytest.mark.parametrize("occupied", ["value", "binding", "batch", "concurrent"])
 async def test_import_generated_credentials_do_not_share_an_occupied_name(
     host, monkeypatch, occupied
 ):
     monkeypatch.setattr(ConnectionRunner, "start", lambda runner: None)
-    service, _registry = await start_service(host)
+    name = "MCP_TEAM_SERVICE_API_KEY"
+
+    async def write(key, value, *, expected=None):
+        if occupied == "concurrent" and key == name and value:
+            # An equal value arrived after preflight. It must survive rollback.
+            host.set_credential(name, value)
+        return await host.set_credential_async(key, value, expected=expected)
+
+    service, _registry = await start_service(replace(host, set_credential_async=write))
     register_management(service.api, service.management.manage)
     invoke = service.api.operations.invoke
-    name = "MCP_TEAM_SERVICE_API_KEY"
     servers = {"team_service": {"command": "unused", "env": {"API_KEY": "new-secret"}}}
     try:
         if occupied == "value":
@@ -435,11 +442,11 @@ async def test_import_generated_credentials_do_not_share_an_occupied_name(
                     }
                 },
             )
-        else:
+        elif occupied == "batch":
             servers["team"] = {"command": "unused", "env": {"SERVICE_API_KEY": "other-secret"}}
         assert service.store is not None
         before = service.store.load()
-        secret_before = host.resolve_credential(name)
+        secret_before = "new-secret" if occupied == "concurrent" else host.resolve_credential(name)
         with pytest.raises(ValueError):
             await invoke("import", {"source": json.dumps({"mcpServers": servers}), "apply": True})
         assert service.store.load() == before
@@ -477,10 +484,14 @@ async def test_failed_import_cleans_only_uncommitted_unchanged_credentials(
     monkeypatch.setattr(ConnectionRunner, "start", lambda runner: None)
     set_credential = host.set_credential
 
-    async def set_value(name, value):
-        await host.set_credential_async(name, value)
+    async def set_value(name, value, *, expected=None):
+        if failure == "changed" and name == "MCP_RETRY_API_KEY" and not value:
+            # A queued replacement commits just before the rollback's deletion.
+            set_credential(name, "newer-external-value")
+        accepted = await host.set_credential_async(name, value, expected=expected)
         if failure == "credential" and name.endswith("CLIENT_SECRET") and value:
             raise OSError("test-owned credential failure after writing")
+        return accepted
 
     service, _registry = await start_service(replace(host, set_credential_async=set_value))
     source = json.dumps(
@@ -501,8 +512,6 @@ async def test_failed_import_cleans_only_uncommitted_unchanged_credentials(
             # cancellation, leaving the service's in-memory projection behind.
             assert service.store is not None
             service.store.save(records)
-        elif failure == "changed":
-            set_credential("MCP_RETRY_API_KEY", "newer-external-value")
         if failure == "cancelled":
             raise asyncio.CancelledError
         raise OSError("test-owned store failure")

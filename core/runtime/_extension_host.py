@@ -436,13 +436,15 @@ class ExtensionHostFactory:
             ),
         )
 
-    async def _set_credential_async(self, identity: Any, key: str, value: str) -> None:
+    async def _set_credential_async(
+        self, identity: Any, key: str, value: str, *, expected: str | None = None
+    ) -> bool:
         # Serialize writes to one store through live publication. A queued
         # caller can still cancel or lose its registration before admission.
         self._require_registration(identity)
         async with self._credential_writes:
             self._require_registration(identity)
-            await self._host.set_credential_async(key, value)
+            return await self._host.set_credential_async(key, value, expected=expected)
 
     def _guard_host_call[**P, T](self, identity: Any, handler: Callable[P, T]) -> Callable[P, T]:
         """Refuse new service calls from a cached host after its registration retires."""

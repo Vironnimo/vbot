@@ -30,8 +30,11 @@ def host(tmp_path: Path) -> ExtensionHost:
 
     credentials: dict[str, str] = {}
 
-    async def set_credential_async(key: str, value: str) -> None:
+    async def set_credential_async(key: str, value: str, *, expected: str | None = None) -> bool:
+        if expected is not None and credentials.get(key, "") != expected:
+            return False
         credentials[key] = value
+        return True
 
     agent = SimpleNamespace(
         tool_access=ToolAccess(),

@@ -558,11 +558,11 @@ async def test_cancelled_refresh_forgets_refused_tokens_while_waiting_for_the_ho
     waiting = asyncio.Event()
     writer = asyncio.Lock()
 
-    async def blocked_write(key, value):
+    async def blocked_write(key, value, *, expected=None):
         assert (key, value) == (TOKENS, "")
         waiting.set()
         async with writer:
-            await host.set_credential_async(key, value)
+            return await host.set_credential_async(key, value, expected=expected)
 
     blocked = replace(host, set_credential_async=blocked_write)
     async with signed_client(config, blocked, inputs, servers) as client:

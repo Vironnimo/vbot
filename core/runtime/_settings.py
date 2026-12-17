@@ -389,11 +389,16 @@ def publish_skills(runtime: Runtime, prepared: PreparedGlobalSkills, *, generati
         runtime._refresh_prompt_block_definitions()
 
 
-def _store_extension_credential(storage: StorageManager, key: str, value: str) -> None:
+def _store_extension_credential(
+    storage: StorageManager, key: str, value: str, expected: str | None = None
+) -> bool:
+    if expected is not None:
+        return storage.compare_and_set_data_dir_credential(key, expected, value)
     if value:
         storage.set_data_dir_credential(key, value)
     else:
         storage.remove_data_dir_credential(key)
+    return True
 
 
 def set_extension_credential(runtime: Runtime, key: str, value: str) -> None:
@@ -401,11 +406,16 @@ def set_extension_credential(runtime: Runtime, key: str, value: str) -> None:
     runtime.reload_environment_credentials()
 
 
-async def set_extension_credential_async(runtime: Runtime, key: str, value: str) -> None:
+async def set_extension_credential_async(
+    runtime: Runtime, key: str, value: str, *, expected: str | None = None
+) -> bool:
     storage = runtime.storage
 
-    async def write_and_reload() -> None:
-        await _CREDENTIAL_WRITES.run(_store_extension_credential, storage, key, value)
+    async def write_and_reload() -> bool:
+        if not await _CREDENTIAL_WRITES.run(
+            _store_extension_credential, storage, key, value, expected
+        ):
+            return False
         if runtime._started and runtime._storage is storage:
             await runtime.reload_environment_credentials_async()
         # A newer reload can have superseded our read without publishing yet.
@@ -418,8 +428,9 @@ async def set_extension_credential_async(runtime: Runtime, key: str, value: str)
                 await runtime.reload_environment_credentials_async()
             else:
                 await pending.wait()
+        return True
 
-    await settle_before_cancelling(write_and_reload())
+    return await settle_before_cancelling(write_and_reload())
 
 
 @contextmanager

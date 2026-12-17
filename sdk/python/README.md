@@ -62,6 +62,18 @@ API 48 adds `await host.set_credential_async(key, value)` for async callbacks.
 An empty value removes the stored credential. The host writes off the Event Loop
 and refreshes live credentials before propagating cancellation of an admitted
 write. Synchronous callers can still use `host.set_credential(key, value)`.
+Pass `expected=""` to the async call to require a free name in the store and
+process environment. Pass the previous stored value as `expected` to replace
+or remove it only if every stored spelling still matches. The host checks the
+condition in the write transaction and returns `False` on a mismatch or
+`True` on acceptance.
+
+In the same version, `api.register_provider` rejects invalid OAuth Provider
+and Connection id pairs. Use ASCII letters, digits, underscores and hyphens,
+start each id with a letter or digit, avoid `--` and never end a Provider id
+with a hyphen. The pair must leave room for a named Account in the Secret
+Store. Rename pairs that collide with another registration under the original
+hyphenated key, such as `a-b:c` and `a:b-c`.
 
 API 47 adds [operator input in owned Sessions](#operator-input-in-owned-sessions),
 explicit private Tool grants, operator-only management operations and

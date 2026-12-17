@@ -262,24 +262,9 @@ class StorageManager:
         Returns whether the store changed.
         """
 
-        if not ENV_KEY_PATTERN.fullmatch(key):
-            raise StorageError(f"Invalid environment key: {key}")
         if not value:
             raise StorageError("Credential value must not be empty")
-        if "\n" in value or "\r" in value:
-            raise StorageError("Credential value must be a single line")
-
-        self.ensure_directories()
-
-        def change(transaction: SecretTransaction) -> bool:
-            for name in _spellings(transaction, key):
-                if name != key:
-                    transaction.remove(CREDENTIALS, name)
-            transaction.set(CREDENTIALS, key, value)
-            return transaction.changed
-
-        # SecretStoreError is a StorageError: an unavailable store is never written.
-        return self.secrets.update(change)
+        return self._change_data_dir_credential(key, value)
 
     def remove_data_dir_credential(self, key: str) -> bool:
         """Remove one data-directory credential, on Windows every spelling of it.
@@ -289,14 +274,43 @@ class StorageManager:
         environment leaves that credential resolvable.
         """
 
+        return self._change_data_dir_credential(key, "")
+
+    def compare_and_set_data_dir_credential(self, key: str, expected: str, value: str) -> bool:
+        """Return whether the precondition matched and the write was accepted.
+
+        Empty expected requires an unoccupied name, including in the process
+        environment. Otherwise every stored spelling must still hold the
+        expected value. Empty value removes the stored credential.
+        """
+
+        return self._change_data_dir_credential(key, value, expected=expected)
+
+    def _change_data_dir_credential(
+        self, key: str, value: str, *, expected: str | None = None
+    ) -> bool:
         if not ENV_KEY_PATTERN.fullmatch(key):
             raise StorageError(f"Invalid environment key: {key}")
+        if "\n" in value or "\r" in value:
+            raise StorageError("Credential value must be a single line")
+        if value:
+            self.ensure_directories()
 
         def change(transaction: SecretTransaction) -> bool:
             names = _spellings(transaction, key)
+            if expected == "":
+                if names or key in os.environ:
+                    return False
+            elif expected is not None and (
+                not names or any(transaction.get(CREDENTIALS, name) != expected for name in names)
+            ):
+                return False
             for name in names:
-                transaction.remove(CREDENTIALS, name)
-            return bool(names)
+                if not value or name != key:
+                    transaction.remove(CREDENTIALS, name)
+            if value:
+                transaction.set(CREDENTIALS, key, value)
+            return expected is not None or transaction.changed
 
         return self.secrets.update(change)
 

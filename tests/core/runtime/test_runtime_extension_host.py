@@ -743,10 +743,12 @@ async def test_extension_credential_write_settles_off_loop_and_publishes_before_
     monkeypatch.setattr(
         runtime.provider_credentials, "reload_fallback_credentials", publish_on_loop
     )
+    assert await host.set_credential_async(key, "imported", expected="")
     pending = asyncio.ensure_future(host.set_credential_async(key, "test-owned-value"))
     try:
         await asyncio.wait_for(entered.wait(), 2)
-        assert not host.resolve_credential(key)
+        assert host.resolve_credential(key) == "imported"
+        rollback = asyncio.ensure_future(host.set_credential_async(key, "", expected="imported"))
         queued = asyncio.ensure_future(host.set_credential_async(key, ""))
         await asyncio.sleep(0)
         queued.cancel()
@@ -759,7 +761,9 @@ async def test_extension_credential_write_settles_off_loop_and_publishes_before_
         release.set()
         await asyncio.gather(pending, return_exceptions=True)
     assert pending.cancelled()
+    assert not await rollback
     assert host.resolve_credential(key) == "test-owned-value"
+    assert runtime.storage.load_environment()[key] == "test-owned-value"
     await host.set_credential_async(key, "")
     assert not host.resolve_credential(key)
 
