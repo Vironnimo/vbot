@@ -29,6 +29,7 @@ from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool, SharedRefresh, settle_before_cancelling
 
 if TYPE_CHECKING:
+    from core.providers.providers import ProviderRegistry
     from core.runtime.runtime import Runtime
     from core.storage.storage import StorageManager
 
@@ -487,6 +488,20 @@ class CredentialReloads:
                     self._publishing = None
                 self._wake(generation)
 
+    @staticmethod
+    def _changed_accounts(
+        registry: ProviderRegistry, keys: set[str]
+    ) -> Iterator[tuple[str, str, str]]:
+        from core.providers.accounts import account_id_from_credential_key
+
+        for provider_id in registry.list_ids():
+            for connection in registry.get(provider_id).connections:
+                for key in keys:
+                    if account := account_id_from_credential_key(
+                        connection.auth.credential_key, key
+                    ):
+                        yield provider_id, connection.id, account
+
     def publish(
         self, runtime: Runtime, generation: Future[None], credentials: Mapping[str, str]
     ) -> Future[None] | None:
@@ -497,39 +512,33 @@ class CredentialReloads:
             if self._publishing is not None:
                 return self._publishing
             self._publishing = generation
-        self._publish_credentials(runtime, credentials)
-        with self._lock:
-            if self._current is generation:
-                self._current = None
-        return None
-
-    def _publish_credentials(self, runtime: Runtime, credentials: Mapping[str, str]) -> None:
-        # Capture the original consumers before calling any of them. A sync
-        # publisher can still be finishing on a worker during shutdown.
-        resolver = runtime.provider_credentials
-        providers = runtime._provider_operations()
-        secrets = runtime.agent_secrets
-        skills = runtime._skill_operations()
-        previous = runtime._fallback_environment
+            # Capture only references. A synchronous reload may outlive these
+            # services while it looks up the affected Accounts on a worker.
+            registry = runtime.providers
+            resolver = runtime.provider_credentials
+            providers = runtime._provider_runtime
+            skills = runtime._skill_runtime
+            secrets = runtime.agent_secrets
+            previous = runtime._fallback_environment
+            notify = (
+                runtime._account_credential_notifier() if runtime._chat_loop is not None else None
+            )
+        assert providers is not None and skills is not None
         changed_keys = {
             key
             for key in credentials.keys() | previous.keys()
             if credentials.get(key) != previous.get(key)
         }
-        if changed_keys and runtime._chat_loop is not None:
-            from core.providers.accounts import account_id_from_credential_key
-
-            for provider_id in runtime.providers.list_ids():
-                for connection in runtime.providers.get(provider_id).connections:
-                    for key in changed_keys:
-                        if account := account_id_from_credential_key(
-                            connection.auth.credential_key, key
-                        ):
-                            runtime.account_credentials_changed(provider_id, connection.id, account)
+        if changed_keys and notify is not None:
+            for account in self._changed_accounts(registry, changed_keys):
+                with self._lock:
+                    if self._current is not generation or not runtime._started:
+                        return None
+                notify(*account)
         snapshot = dict(credentials)
         with self._lock:
-            if self._closed or not runtime._started:
-                return
+            if self._current is not generation or not runtime._started:
+                return None
             runtime._fallback_environment = snapshot
         resolver.reload_fallback_credentials(credentials)
         providers.retire_http_transports()
@@ -537,6 +546,10 @@ class CredentialReloads:
         skills.reload_environment(dict(credentials))
         if refreshed_keys := changed_keys & credentials.keys():
             providers.start_account_catalog_refresh(changed_keys=refreshed_keys)
+        with self._lock:
+            if self._current is generation:
+                self._current = None
+        return None
 
 
 def reload_environment_credentials(runtime: Runtime) -> None:

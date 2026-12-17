@@ -1060,14 +1060,22 @@ class Runtime(RuntimeServiceGraph):
         self, provider_id: str, local_connection_id: str, account_id: str
     ) -> None:
         """Retire the Account's dispatch limits and its displayed measurements together."""
-        if self._provider_runtime is not None:
-            self._provider_runtime.account_credentials_changed(
-                provider_id, local_connection_id, account_id
-            )
-        self.chat_loop.account_credentials_changed(provider_id, local_connection_id, account_id)
-        self.provider_usage.account_credentials_changed(
-            provider_id, local_connection_id, account_id
-        )
+        notify = self._account_credential_notifier()
+        notify(provider_id, local_connection_id, account_id)
+
+    def _account_credential_notifier(self) -> Callable[[str, str, str], None]:
+        """Bind every recipient to this start, including for a reload on a worker."""
+        providers = self._provider_runtime
+        chat = self.chat_loop
+        usage = self.provider_usage
+
+        def notify(provider_id: str, local_connection_id: str, account_id: str) -> None:
+            if providers is not None:
+                providers.account_credentials_changed(provider_id, local_connection_id, account_id)
+            chat.account_credentials_changed(provider_id, local_connection_id, account_id)
+            usage.account_credentials_changed(provider_id, local_connection_id, account_id)
+
+        return notify
 
     def reload_custom_providers(self) -> None:
         """Reload Settings-owned Provider, Model and wire profile overlays in place."""

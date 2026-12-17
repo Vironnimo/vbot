@@ -313,6 +313,51 @@ async def test_account_catalog_refresh_follows_key_changes_without_blocking_loca
 
 
 @pytest.mark.asyncio
+async def test_worker_publication_cannot_invalidate_accounts_after_restart(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = "OPENROUTER_API_KEY"
+    monkeypatch.delenv(key, raising=False)
+    runtime = Runtime(config, safe_startup_mode="test")
+    runtime.start()
+    runtime.storage.set_data_dir_credential(key, "old")
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    list_ids = runtime.providers.list_ids
+    invalidated = Mock()
+
+    def held_ids() -> list[str]:
+        ids = list_ids()
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return ids
+
+    def watch_accounts() -> None:
+        for owner in (runtime._provider_operations(), runtime.chat_loop, runtime.provider_usage):
+            monkeypatch.setattr(owner, "account_credentials_changed", invalidated)
+
+    watch_accounts()
+    monkeypatch.setattr(runtime.providers, "list_ids", held_ids)
+    pending = asyncio.create_task(asyncio.to_thread(runtime.reload_environment_credentials))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        monkeypatch.setattr(runtime.providers, "list_ids", list_ids)
+        runtime.storage.set_data_dir_credential(key, "new")
+        await runtime.aclose()
+        runtime.start()
+        watch_accounts()
+        release.set()
+        await pending
+        assert runtime.get_provider_credentials("openrouter") == "new"
+        invalidated.assert_not_called()
+    finally:
+        release.set()
+        await asyncio.gather(pending, return_exceptions=True)
+        await runtime.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("replacement", ["reload", "restart"])
 async def test_async_credential_reload_cannot_restore_a_superseded_snapshot(
     config: Config, monkeypatch: pytest.MonkeyPatch, replacement: str
