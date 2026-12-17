@@ -147,14 +147,22 @@ def test_fresh_images_keep_the_first_blocks_and_every_path(role: str) -> None:
     assert pin is not None and len(pin["deferred"]) == 1
     assert delivery is not None and pin["deferred"][0] not in delivery["images"]
     restored = RequestImageBudget()
-    restored.restore(pin, delivery, model_reference=route)
-    assert restored.project(source) == bounded
+    # Even a text-only fallback that upgrades an older pin must keep the
+    # deferred image and the route that imposed its limit.
+    older_pin = {key: value for key, value in pin.items() if key != "read_hints"}
+    restored.restore(older_pin, delivery, model_reference="provider/text::other")
+    text_only = [*bounded[:-1], {**fresh, field: fresh[field][1::2]}]
+    restored.record_delivered(restored.project(text_only, remember=True))
+    upgraded = restored.take_unsaved_pin()
+    assert upgraded == pin
+    restored.restore(upgraded, delivery, model_reference=route)
+    assert restored.project(source, image_limit=2) == bounded
     assert restored.new_epoch(delivery).project(source) == source
 
     # A fallback to a different Connection reconsiders the never-sent block.
     # Only Compaction can also restore the already-retired images above.
     restored.restore(pin, delivery, model_reference="provider/vision::other")
-    assert restored.project(source) == [*bounded[:-1], fresh]
+    assert restored.project(source, remember=True) == [*bounded[:-1], fresh]
     replaced = restored.take_unsaved_pin()
     assert replaced is not None and not replaced["deferred"]
     assert replaced["payloads"] == pin["payloads"]
@@ -184,6 +192,8 @@ def test_body_rejection_uses_known_excess_or_small_batches(
     max_bytes: int | None, kept: list[str]
 ) -> None:
     budget = RequestImageBudget()
+    route = "provider/vision::primary"
+    budget.restore(None, None, model_reference=route)
     messages = [_resolved_image_result(i, "A" * 10) for i in range(9)]
     budget.record_delivered(messages[:-1])
 
@@ -201,7 +211,11 @@ def test_body_rejection_uses_known_excess_or_small_batches(
     pin = budget.take_unsaved_pin()
     assert pin is not None and len(pin["too_large"]) == 1
     restored = RequestImageBudget()
-    restored.restore(pin, budget.take_unsaved_delivery_pin())
+    delivery = budget.take_unsaved_delivery_pin()
+    restored.restore(pin, delivery, model_reference="provider/text::other")
+    restored.record_delivered(restored.project(text_only, remember=True))
+    assert restored.take_unsaved_pin() is None
+    restored.restore(pin, delivery, model_reference=route)
     assert restored.project(messages) == text_only
 
 
@@ -350,6 +364,15 @@ def test_measured_overflow_keeps_a_fresh_prefix_and_only_suggests_available_read
         assert restored.project(source)[:-1] == limited[:-1]
         restored.restore(pin, None, history=history, model_reference="provider/large::api-key")
         assert restored.project(source) == source
+
+        # A text-only hop must not become the source of the legacy image limit.
+        restored.restore(pin, None, history=history, model_reference="provider/text::api-key")
+        restored.project([{"role": "user", "content": "again"}], remember=True)
+        upgraded = restored.take_unsaved_pin()
+        assert upgraded is not None
+        history.append(ChatMessage.assistant(content="Done", model="provider/text"))
+        restored.restore(upgraded, None, history=history, model_reference="provider/small::api-key")
+        assert restored.project(source)[:-1] == limited[:-1]
 
 
 def test_retirements_and_acknowledged_images_persist() -> None:
