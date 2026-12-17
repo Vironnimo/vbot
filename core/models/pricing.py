@@ -72,8 +72,12 @@ class TokenPricing:
         tiers: list[PriceTier] = []
         supported = True
         raw_tiers = cost.get("tiers")
-        if raw_tiers is None and isinstance(cost.get("context_over_200k"), Mapping):
-            raw_tiers = [{**cost["context_over_200k"], "tier": {"type": "context", "size": 200000}}]
+        legacy = cost.get("context_over_200k")
+        if raw_tiers is None and legacy is not None:
+            if isinstance(legacy, Mapping):
+                raw_tiers = [{**legacy, "tier": {"type": "context", "size": 200000}}]
+            else:
+                supported = False
         if raw_tiers is not None:
             if not isinstance(raw_tiers, list):
                 supported = False
@@ -99,7 +103,11 @@ class TokenPricing:
             rates["tiers"] = [
                 {
                     **{
-                        key: value for key, value in asdict(tier.rates).items() if value is not None
+                        # An omitted rate inherits the base. Keep explicit
+                        # unknowns when omission would restore a base rate.
+                        key: value
+                        for key, value in asdict(tier.rates).items()
+                        if value is not None or key in rates
                     },
                     "tier": {"type": "context", "size": tier.above_tokens},
                 }

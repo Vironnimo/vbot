@@ -45,13 +45,17 @@ def test_tiers_apply_per_call_and_use_full_input_including_cache():
         input=1,
         output=2,
         cache_read=0.1,
-        tiers=[{"tier": {"type": "context", "size": 1000}, "input": 3, "output": 6}],
+        tiers=[
+            {"tier": {"type": "context", "size": 1000}, "input": 3, "output": 6},
+            {"tier": {"type": "context", "size": 2000}, "cache_read": None},
+        ],
     )
     small = {"input_tokens": 1000, "output_tokens": 100}
     large = {"input_tokens": 1001, "output_tokens": 100, "cache_read_tokens": 900}
     assert price_usage(small, price)["amount_usd"] == pytest.approx(0.0012)
     assert price_usage(large, price)["amount_usd"] == pytest.approx(0.000993)
     assert TokenPricing.from_dict(price.to_dict()) == price
+    assert price_usage({**large, "input_tokens": 2001}, price)["reason"] == "missing_bucket_price"
     assert (
         price_usage({"input_tokens": 2000, "output_tokens": 200}, price)["amount_usd"]
         != 2 * price_usage(small, price)["amount_usd"]
@@ -115,6 +119,11 @@ def test_invalid_money_is_not_reported_as_real(value):
         (
             {"input_tokens": 2, "output_tokens": 1},
             {"input": 1, "output": 1, "tiers": [{"tier": {"type": "output", "size": 100}}]},
+            "unsupported_tier",
+        ),
+        (
+            {"input_tokens": 250000, "output_tokens": 1},
+            {"input": 1, "output": 1, "context_over_200k": "unknown"},
             "unsupported_tier",
         ),
     ],
