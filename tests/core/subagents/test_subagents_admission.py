@@ -10,7 +10,7 @@ import pytest
 from core.chat import ChatMessage
 from core.runs import Run, RunAdmissionBlockedError
 from core.sessions import SessionAddress
-from core.subagents.links import find_link
+from core.subagents.links import children, find_link, link_session
 from tests.core.subagents.subagents_test_support import SubAgentHarness
 from tests.core.subagents.subagents_test_support import harness as harness
 
@@ -86,6 +86,57 @@ async def test_run_does_not_recreate_a_generation_archived_before_admission(
         assert [message.content for message in harness.sessions.get(address).load()] == [
             "replacement history"
         ]
+
+
+@pytest.mark.parametrize("selector", ["stale-index", "id", "session_id", "both"])
+async def test_send_keeps_the_recipient_selected_before_admission(
+    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch, selector: str
+) -> None:
+    child = await harness.spawn()
+    await harness.settle()
+    address = harness.subagent_session(child["id"])
+    arguments = {"action": "send", "content": "follow-up", "model": "fixture/rejected"}
+    if selector != "session_id":
+        arguments["id"] = child["id"]
+    if selector in {"session_id", "both"}:
+        arguments["session_id"] = address.session_id
+
+    async def replace_child() -> None:
+        async with harness.manager.session_admission_guard(address):
+            await harness.sessions.archive(address)
+            harness.sessions.create(address.agent_id, address.session_id)
+            link_session(
+                harness.sessions,
+                address,
+                subagent_id="sub_other" if selector == "stale-index" else child["id"],
+                parent=harness.parent,
+                run_id="new-run",
+                tool_call_id=None,
+                tool_call_index=None,
+            )
+            harness.resolver.update_session_overrides(address, {"model": "fixture/replacement"})
+
+    if selector == "stale-index":
+        # The id index returned this address just before it was reused.
+        await replace_child()
+        monkeypatch.setattr(harness.sessions, "subagent_session", lambda _id: address)
+    else:
+        invoke = harness.sessions.run_async
+
+        async def replace_after_lookup(operation, *args, **kwargs):
+            result = await invoke(operation, *args, **kwargs)
+            if operation is (find_link if selector == "id" else children):
+                monkeypatch.setattr(harness.sessions, "run_async", invoke)
+                await replace_child()
+            return result
+
+        monkeypatch.setattr(harness.sessions, "run_async", replace_after_lookup)
+
+    result = await harness.call(arguments)
+    assert not result["ok"] and result["error"]["code"] == "subagent_not_found"
+    assert (await harness.resolver.session_overrides_async(address)).model == "fixture/replacement"
+    assert harness.sessions.get(address).load() == []
+    assert len(harness.loop.turns) == 1
 
 
 @pytest.mark.parametrize("replace", [False, True], ids=["archived", "replaced"])

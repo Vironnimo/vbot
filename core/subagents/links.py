@@ -68,7 +68,9 @@ def read_link(
 def find_link(sessions: ChatSessionManager, subagent_id: str) -> SubAgentLink | None:
     """Return the live Sub-Agent Session with public id *subagent_id*."""
     address = sessions.subagent_session(subagent_id)
-    return read_link(sessions, address) if address is not None else None
+    # The address may have been reused between the index and metadata reads.
+    link = read_link(sessions, address) if address is not None else None
+    return link if link is not None and link.id == subagent_id else None
 
 
 def read_links(

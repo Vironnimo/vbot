@@ -298,7 +298,7 @@ class SubAgentCoordinator:
     async def spawn(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
         """Handle one ``subagent`` call."""
         try:
-            await self.validate_selectors(context, arguments)
+            selected = await self.validate_selectors(context, arguments)
             action = arguments.get("action")
             if action is None:
                 implied = _implied_action(
@@ -307,6 +307,8 @@ class SubAgentCoordinator:
                 if not isinstance(implied, str):
                     return implied
                 action = implied
+            if selected is not None and action in ("run", "send"):
+                return await self._send(context, arguments, selected.id, selected)
             if action == "run":
                 return await self._run(context, arguments)
             if action == "send":
@@ -319,8 +321,8 @@ class SubAgentCoordinator:
 
     async def validate_selectors(
         self, context: ToolContext, arguments: JsonObject, *, whole_tree: bool = False
-    ) -> None:
-        """Refuse contradictory public-id and Session selectors before any operation.
+    ) -> SubAgentLink | None:
+        """Check selectors and retain the generation selected by a Session id.
 
         Former status/stop actions use this same check before the Tool forwards
         them to ``background_tasks``. Authorization stays with the operation.
@@ -328,7 +330,7 @@ class SubAgentCoordinator:
         subagent_id = optional_text(arguments, "id")
         session_id = optional_text(arguments, "session_id")
         if not session_id:
-            return
+            return None
         sessions = self._runtime.chat_sessions
         own = await sessions.run_async(
             descendants if whole_tree else children, sessions, _caller(context), strict=True
@@ -343,12 +345,12 @@ class SubAgentCoordinator:
                         session_id=quoted(session_id)
                     )
                 )
-            return
+            return matches[0] if matches else None
         targets = [link for link in own if link.id == subagent_id]
         if not targets and whole_tree:
             targets = [link for link in own if link.session.session_id == subagent_id]
         if len(targets) == 1 and targets[0] in matches:
-            return
+            return targets[0]
         raise ToolContractError(
             SUBAGENT_CONFLICTING_SELECTORS_MESSAGE_TEMPLATE.format(
                 id=quoted(subagent_id), session_id=quoted(session_id)
@@ -548,11 +550,8 @@ class SubAgentCoordinator:
 
         session_id = optional_text(arguments, "session_id")
         if session_id is not None:
-            own = await sessions.run_async(children, sessions, caller)
-            continued = next((link for link in own if link.session.session_id == session_id), None)
-            if continued is not None:
-                return await self._send(context, arguments, continued.id, continued)
             if not reads_as_new_session(session_id):
+                own = await sessions.run_async(children, sessions, caller)
                 return tool_failure(
                     "invalid_arguments",
                     SUBAGENT_SESSION_NOT_SUBAGENT_MESSAGE_TEMPLATE.format(
@@ -853,23 +852,16 @@ class SubAgentCoordinator:
         sessions = self._runtime.chat_sessions
         subagent_id = optional_text(arguments, "id")
         if subagent_id is None:
-            session_id = optional_text(arguments, "session_id")
             own = await sessions.run_async(children, sessions, _caller(context))
-            continued = next(
-                (link for link in own if session_id and link.session.session_id == session_id),
-                None,
-            )
-            if continued is None:
-                return tool_failure(
-                    "invalid_arguments",
-                    SUBAGENT_SEND_WITHOUT_ID_MESSAGE_TEMPLATE.format(
-                        yours=yours_text(own),
-                        next_step=(
-                            SUBAGENT_CHOOSE_RECIPIENT_TEXT if own else SUBAGENT_START_FIRST_TEXT
-                        ),
+            return tool_failure(
+                "invalid_arguments",
+                SUBAGENT_SEND_WITHOUT_ID_MESSAGE_TEMPLATE.format(
+                    yours=yours_text(own),
+                    next_step=(
+                        SUBAGENT_CHOOSE_RECIPIENT_TEXT if own else SUBAGENT_START_FIRST_TEXT
                     ),
-                )
-            return await self._send(context, arguments, continued.id, continued)
+                ),
+            )
         link = await sessions.run_async(find_link, sessions, subagent_id)
         return await self._send(context, arguments, subagent_id, link)
 
@@ -918,6 +910,8 @@ class SubAgentCoordinator:
                 return _not_found(subagent_id, await sessions.run_async(children, sessions, caller))
             generation_id = session.generation_id
             assert generation_id is not None  # get_async returns a generation-bound handle.
+            if generation_id != link.generation_id:
+                return _not_found(subagent_id, await sessions.run_async(children, sessions, caller))
             overrides = _parse_session_overrides(arguments)
             temporary_parent = await self._temporary_parent(
                 context, address.agent_id, address.project_id
