@@ -246,6 +246,12 @@ describe('Subagent rows', () => {
       const { chatState, controller } = setupController({
         operationOverrides: { stopSubAgent, inspectSubAgentWork },
       });
+      if (toolLoaded && status === 'queued') {
+        controller.applySubAgentStatusUpdates({
+          'workRun:sub-work': 'previous',
+          'run:previous': 'running',
+        });
+      }
       const request = {
         ...(toolLoaded
           ? { tool: reloadedRow('sub-work') }
@@ -276,6 +282,11 @@ describe('Subagent rows', () => {
       }
       const key = `worker${toolLoaded ? '' : '@project-one'}::child-session`;
       expect(chatState.subAgentStatuses[`session:${key}`]).toBe(outcome);
+      if (toolLoaded && outcome === 'idle') {
+        expect(
+          subAgentDotStatus(request.tool, chatState.subAgentStatuses),
+        ).toBe('idle');
+      }
       if (outcome === 'queued') {
         expect(chatState.subAgentStatuses['workQueue:sub-work']).toBe('next');
       } else if (outcome === 'running') {

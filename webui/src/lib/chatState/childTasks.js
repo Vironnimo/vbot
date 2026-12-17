@@ -106,6 +106,13 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     if (!workId || !entry.generation_id) return;
     updates[`workGeneration:${workId}`] = entry.generation_id;
     updates[`workQueue:${workId}`] = entry.item_id ?? '';
+    // A missed Run end can leave a reloaded row following an old Run.
+    if (
+      ['queued', 'idle'].includes(entry.status) &&
+      chatState.subAgentStatuses[`workRun:${workId}`]
+    ) {
+      updates[`workRun:${workId}`] = '';
+    }
   }
 
   function applySubAgentInspection(
@@ -301,12 +308,12 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     const status = statuses[`session:${key}`];
     const runId =
       scope === 'turn' &&
+      status !== 'queued' &&
       (plan.kind === 'run'
         ? plan.runId
         : status === 'running' && statuses[`sessionRun:${key}`]);
     const itemId =
       scope === 'turn' &&
-      !runId &&
       status === 'queued' &&
       statuses[`workQueue:${workId}`];
     sessionState.actionError = '';
