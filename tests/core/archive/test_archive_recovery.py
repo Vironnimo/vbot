@@ -333,7 +333,7 @@ def test_an_interrupted_private_group_archive_returns_every_tree(world: ArchiveW
 
 @pytest.mark.asyncio
 async def test_an_orphan_group_payload_is_adopted_with_private_members(world: ArchiveWorld) -> None:
-    world.agents.create("owner")
+    owner = world.agents.create("owner", workspace=world.data_dir / "shared")
     world.agents.create("worker", placement=AgentPlacement("private", "owner"))
     for agent_id, name in (("owner", "agent"), ("worker", "private/worker")):
         payload = world.payload("arc_orphan", name)
@@ -346,7 +346,10 @@ async def test_an_orphan_group_payload_is_adopted_with_private_members(world: Ar
     assert listing.restorable
     assert {tree.role for tree in listing.entry.trees} == {"agent", "private_agent"}
     assert listing.entry.facts["private_agents"][0]["agent_id"] == "worker"
+    assert listing.entry.facts["workspace"]["path"] == "shared"
+    assert (await world.service.show(listing.entry.entry_id)).external_workspace == owner.workspace
     await world.service.restore(listing.entry.entry_id, target_id="renamed")
+    assert world.agents.get("renamed").workspace == owner.workspace
     assert world.agents.resolved_placement(world.agents.get("worker"))["owner_id"] == "renamed"
 
 
