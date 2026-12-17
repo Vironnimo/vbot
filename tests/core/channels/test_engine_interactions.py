@@ -522,8 +522,12 @@ async def test_busy_bound_tap_restores_binding_and_previous_conversation_pointer
     for session_id in (SESSION_ID, "prior-session", "origin-session"):
         sessions.create("assistant", session_id=session_id)
     sessions.set_metadata(_ANCHOR, {"existing": "preserved"})
+    generation = None
     if prior_pointer is not None:
-        storage.point_conversation("tg-assistant", SESSION_ID, "direct", prior_pointer)
+        generation = sessions.get(_address(prior_pointer)).generation_id
+        storage.point_conversation(
+            "tg-assistant", SESSION_ID, "direct", prior_pointer, generation_id=generation
+        )
     event = _bound_tap(storage, "binding-busy", "origin-session")
 
     expected_metadata = {"existing": "preserved"}
@@ -551,7 +555,10 @@ async def test_busy_bound_tap_restores_binding_and_previous_conversation_pointer
 
     assert outcome == "busy"
     assert sessions.get_metadata(_ANCHOR) == expected_metadata
-    assert storage.active_session_id("tg-assistant", SESSION_ID) == expected_pointer
+    assert storage.conversation_selection("tg-assistant", SESSION_ID) == (
+        expected_pointer,
+        generation if expected_pointer == prior_pointer else None,
+    )
     assert _claim_status(storage, "binding-busy") == "claimed"
     trigger_mock.assert_not_awaited()
     assert transport.sent_texts == [engine_module._BUSY_REPLY]
@@ -649,11 +656,11 @@ async def test_aborted_tap_cannot_undo_later_admission_to_same_origin(
     original = engine._routing._point_conversation_at_session
     calls = 0
 
-    def delayed(*args: Any) -> Any:
+    def delayed(*args: Any, **kwargs: Any) -> Any:
         nonlocal calls
         calls += 1
         first = calls == 1
-        result = original(*args)
+        result = original(*args, **kwargs)
         if first:
             entered.set()
             assert release.wait(5)

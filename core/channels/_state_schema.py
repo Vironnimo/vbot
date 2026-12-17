@@ -36,7 +36,10 @@ SCHEMA_SQL = """
 CREATE TABLE channels (
   channel_id TEXT PRIMARY KEY,
   platform TEXT CHECK (platform IS NULL OR length(platform) > 0),
-  self_user_id TEXT CHECK (self_user_id IS NULL OR length(self_user_id) > 0)
+  self_user_id TEXT CHECK (self_user_id IS NULL OR length(self_user_id) > 0),
+  conversation_agent_id TEXT,
+  conversation_agent_identity TEXT,
+  conversation_account TEXT
 ) STRICT, WITHOUT ROWID;
 
 -- Empty access_scope_id denotes the Channel default; non-empty scopes are
@@ -81,8 +84,25 @@ CREATE TABLE channel_conversations (
   conversation_id TEXT NOT NULL,
   conversation_kind TEXT NOT NULL,
   active_session_id TEXT,
+  active_generation_id TEXT,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (channel_id, conversation_id),
+  FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+-- A conversation's selection while a different Agent serves the Channel.
+-- No grants, access roles, delivery targets or history are kept here.
+CREATE TABLE channel_agent_conversations (
+  channel_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_identity TEXT NOT NULL,
+  account TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  conversation_kind TEXT NOT NULL,
+  session_id TEXT,
+  generation_id TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (channel_id, agent_id, agent_identity, account, conversation_id),
   FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 
@@ -333,6 +353,9 @@ def channel_database_spec(path: Path) -> DatabaseSpec:
             Migration("channels.0004_telegram_member_tools"),
             # Older readers cannot enforce the destination of a queued shared relay.
             Migration("channels.0005_telegram_relay_binding", breaks_older=True),
+            # Older versions discard the previous selection and cannot enforce
+            # the owner or Session generation of a resumed conversation.
+            Migration("channels.0006_agent_conversations", breaks_older=True),
         ),
         snapshot_facts=_SNAPSHOT_FACTS,
     )

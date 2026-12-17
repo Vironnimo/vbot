@@ -488,14 +488,16 @@ def test_conversation_pointers_restore_only_their_own_navigation(
     anchor = "ch-tg--100"
     assert store.active_session_id("tg", anchor) is None
 
-    assert store.point_conversation("tg", anchor, "group", "ses_tap") is None
-    store.restore_conversation_pointer("tg", anchor, None, expected_session_id="ses_tap")
+    previous = store.point_conversation("tg", anchor, "group", "ses_tap")
+    assert previous == (None, None)
+    store.restore_conversation_pointer("tg", anchor, previous, expected_session_id="ses_tap")
     assert store.active_session_id("tg", anchor) is None
 
-    assert store.point_conversation("tg", anchor, "group", "ses_new") is None
-    assert store.point_conversation("tg", anchor, "group", "ses_tap") == "ses_new"
-    assert store.point_conversation("tg", anchor, "group", "ses_later") == "ses_tap"
-    store.restore_conversation_pointer("tg", anchor, "ses_new", expected_session_id="ses_tap")
+    assert store.point_conversation("tg", anchor, "group", "ses_new") == (None, None)
+    previous = store.point_conversation("tg", anchor, "group", "ses_tap")
+    assert previous == ("ses_new", None)
+    assert store.point_conversation("tg", anchor, "group", "ses_later") == ("ses_tap", None)
+    store.restore_conversation_pointer("tg", anchor, previous, expected_session_id="ses_tap")
     assert store.active_session_id("tg", anchor) == "ses_later"
 
     with pytest.raises(Exception, match="conversation kind"):

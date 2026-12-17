@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -17,6 +19,11 @@ from core.channels import _delivery
 from core.channels._adapters import create_adapter
 from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
 from core.channels._connections import ChannelConnections
+from core.channels._conversation_routing import (
+    ConversationOwner,
+    ConversationSwitch,
+    channel_session_choices,
+)
 from core.channels._observations import ChannelObservationInbox
 from core.channels._telegram_setup import TelegramSetup
 from core.channels.adapter import (
@@ -70,6 +77,7 @@ if TYPE_CHECKING:
     from core.sessions import ChatSessionManager, SessionAddress
 
 _LOGGER = get_logger("channels")
+_ACCOUNT_SCOPED = frozenset({"slack", "mattermost"})
 _RETENTION_SWEEP_SECONDS = 60 * 60
 _sleep = asyncio.sleep
 
@@ -121,9 +129,13 @@ class ChannelService:
         # not reach channels.db, or a hand-edited config) is reset here.
         self._state = ChannelStateStore.open(Path(data_root))
         try:
-            for reset_id in self._state.adopt(self._storage.platforms()):
+            configs = self._storage.load_all()
+            for reset_id in self._state.adopt(
+                self._storage.platforms(), agents={config.id: config.agent_id for config in configs}
+            ):
                 _LOGGER.info("Channel state reset for a new platform (channel=%s)", reset_id)
-            self._storage.load_all()
+            for config in configs:
+                self._reconcile_conversations(config)
         except BaseException:
             self._state.close()
             raise
@@ -164,7 +176,7 @@ class ChannelService:
             self._connections.adapter,
             self._credential_resolver,
             self.update_channel,
-            self._telegram_agent_identity,
+            self._agent_identity,
             self._state.database,
         )
         self._notify_tool_registration_changed_hook: Callable[[frozenset[str]], None] | None = None
@@ -360,6 +372,7 @@ class ChannelService:
             await self._state.database.run_async(self._validate_agent_exists, config.agent_id)
             self._preflight_adapter_start(config)
 
+            await self._refresh_conversation_owner(config)
             if not config.enabled:
                 return False
 
@@ -779,7 +792,7 @@ class ChannelService:
             self._state.retarget_owed_run_replies(agent_id, new_agent_id, keys)
         identity, _, _ = self._agent_store.current_session_selection(new_agent_id)
         if identity is not None:
-            self._state.retarget_telegram_origins(agent_id, new_agent_id, identity)
+            self._state.retarget_agent_origins(agent_id, new_agent_id, identity)
 
     async def retarget_agent_routes_async(
         self, agent_id: str, new_agent_id: str, keys: Sequence[tuple[str, str]]
@@ -918,6 +931,7 @@ class ChannelService:
             await self._state.database.run_async(self._validate_config_agents, config)
             if config.enabled:
                 # Nothing to persist; (re)start a stopped or failed adapter.
+                await self._refresh_conversation_owner(config)
                 self._connections.start_validated_channel(config)
                 return
             self._platforms.validate(config)
@@ -1024,7 +1038,7 @@ class ChannelService:
             access_registry=self._state,
             tool_catalog=self._tool_catalog,
             telegram_agent_identity=(
-                self._telegram_agent_identity if config.platform == "telegram" else None
+                self._agent_identity if config.platform == "telegram" else None
             ),
             current_engine=partial(self._current_engine, config.id),
             current_config=partial(self._storage.cached, config.id),
@@ -1036,9 +1050,82 @@ class ChannelService:
         except ChannelNotFoundError:
             return None
 
-    def _telegram_agent_identity(self, agent_id: str) -> str | None:
+    def _agent_identity(self, agent_id: str) -> str | None:
         agent = self._agent_store.find(agent_id)
         return agent.incarnation if agent is not None else None
+
+    def _conversation_owner(self, config: ChannelConfig) -> ConversationOwner:
+        # Telegram and Discord ids are global, and WhatsApp already includes
+        # the paired account in its conversation keys. Other platforms must
+        # establish an account boundary before resuming a saved selection.
+        account: str | None
+        if config.platform in {"telegram", "discord", "whatsapp"}:
+            account = config.platform
+        elif config.platform == "email":
+            account = replace(config, agent_id="").mailbox_grant_basis
+        elif config.platform in _ACCOUNT_SCOPED:
+            token = self._credential_resolver(config.token_env_var) if config.token_env_var else ""
+            account = (
+                hashlib.sha256(
+                    json.dumps(
+                        [config.platform, config.server_url, config.settings, token], sort_keys=True
+                    ).encode()
+                ).hexdigest()
+                if token
+                else None
+            )
+        else:
+            # A contributed platform has no verified account contract.
+            account = None
+        return ConversationOwner(config.agent_id, self._agent_identity(config.agent_id), account)
+
+    def _owner_change(
+        self, config: ChannelConfig
+    ) -> tuple[ConversationOwner, ConversationOwner] | None:
+        """A credential or Agent can change in place without any change to channel.json."""
+        previous = self._state.conversation_owner(config.id)
+        if previous is None:
+            if config.platform in _ACCOUNT_SCOPED:
+                self._state.claim_conversations(config.id, self._conversation_owner(config))
+            return None
+        current = self._conversation_owner(config)
+        if current == previous or (
+            current.identity is None and self._agent_store.find(config.agent_id) is None
+        ):
+            # An interrupted Agent rename may not have retargeted the config yet.
+            return None
+        return previous, current
+
+    async def _refresh_conversation_owner(self, config: ChannelConfig) -> None:
+        """Recheck a disabled or restarted Channel before opening its adapter."""
+        change = await self._state.run_async(self._owner_change, config)
+        if change is None:
+            return
+        self.stop_channel(config.id)
+        self._release_config_lease(config.id)
+        stopping = self._connections.stopping(config.id)
+        if stopping is not None:
+            await asyncio.shield(stopping)
+        switch = await self._chat_sessions.run_async(
+            channel_session_choices, self._chat_sessions, config, *change
+        )
+        await self._state.run_async(
+            self._state.clear_agent_routes,
+            config.id,
+            (config.agent_id, *config.telegram_grants),
+            switch=switch,
+        )
+
+    def _reconcile_conversations(self, config: ChannelConfig) -> None:
+        """Recover a switch interrupted between channel.json and channels.db."""
+        change = self._owner_change(config)
+        if change is None:
+            return
+        self._state.clear_agent_routes(
+            config.id,
+            (config.agent_id, *config.telegram_grants),
+            switch=channel_session_choices(self._chat_sessions, config, *change),
+        )
 
     def _create_adapter(self, config: ChannelConfig, *, validation: bool = False) -> ChannelAdapter:
         return self._platforms.create(
@@ -1275,21 +1362,40 @@ class ChannelService:
         channel_id = updated.id
         platform_changed = updated.platform != previous.platform
         agent_changed = updated.agent_id != previous.agent_id and not agent_renamed
+        account_changed = (
+            previous.platform not in {"telegram", "discord", "whatsapp"}
+            and not platform_changed
+            and not agent_renamed
+            and (previous.token_env_var, previous.server_url, previous.settings, previous.email)
+            != (updated.token_env_var, updated.server_url, updated.settings, updated.email)
+        )
+        previous_owner: ConversationOwner | None = None
         persisted = False
         was_supervised = False
         restore_pointers: Callable[[], None] | None = None
 
         def persist() -> None:
-            nonlocal persisted
+            nonlocal persisted, previous_owner, account_changed
+            if not agent_renamed and not platform_changed and updated.enabled:
+                # An external credential update or a previously missing Agent
+                # can change ownership without touching a field in channel.json.
+                account_changed |= self._owner_change(previous) is not None
+            if agent_changed or account_changed:
+                previous_owner = self._state.conversation_owner(channel_id)
+                if previous_owner is None:
+                    previous_owner = self._conversation_owner(previous)
+                    self._state.claim_conversations(channel_id, previous_owner)
             self._storage.save(updated)
             persisted = True
 
-        def clear_routes() -> None:
+        def clear_routes(switch: ConversationSwitch | None) -> None:
             # Keep the compensation even if cancellation arrives while the
             # worker commits. Platform changes retain their own reset policy.
             nonlocal restore_pointers
+            if switch is not None and switch.previous == switch.current:
+                return
             undo = self._state.clear_agent_routes(
-                channel_id, (updated.agent_id, *updated.telegram_grants)
+                channel_id, (updated.agent_id, *updated.telegram_grants), switch=switch
             )
             if not platform_changed:
                 restore_pointers = undo
@@ -1297,11 +1403,19 @@ class ChannelService:
         try:
             await self._state.database.run_async(persist)
             was_supervised = self._connections.supervises(channel_id)
-            if (platform_changed or agent_changed) and previous.platform == "telegram":
+            if (
+                platform_changed or agent_changed or account_changed
+            ) and previous.platform == "telegram":
                 self._rollback_chat_migrations[channel_id] = []
-            if was_supervised or not updated.enabled or platform_changed or agent_changed:
+            if (
+                was_supervised
+                or not updated.enabled
+                or platform_changed
+                or agent_changed
+                or account_changed
+            ):
                 self.stop_channel(channel_id)
-            if platform_changed or agent_changed:
+            if platform_changed or agent_changed or account_changed:
                 # Drained Telegram handlers may be waiting for this lease.
                 # They leave the replacement platform alone while retaining id
                 # rewrites for rollback. Release before waiting for shutdown.
@@ -1310,14 +1424,28 @@ class ChannelService:
                 if stopping is not None:
                     await asyncio.shield(stopping)
                 if platform_changed and await self._state.database.run_async(
-                    self._state.bind_platform, channel_id, updated.platform
+                    self._state.bind_platform, channel_id, updated.platform, updated.agent_id
                 ):
                     _LOGGER.info("Channel state reset for a new platform (channel=%s)", channel_id)
-                if agent_changed:
+                if agent_changed or account_changed:
                     # A drained Telegram handler may have migrated its chat id
                     # after persistence. The replacement needs that allowlist.
                     updated = await self.get_channel(channel_id)
-                    await self._state.database.run_async(clear_routes)
+                    switch = None
+                    if previous_owner is not None and not platform_changed:
+                        current_owner = await self._state.database.run_async(
+                            self._conversation_owner, updated
+                        )
+                        switch = await self._chat_sessions.run_async(
+                            channel_session_choices,
+                            self._chat_sessions,
+                            updated,
+                            previous_owner,
+                            current_owner,
+                        )
+                    await self._state.database.run_async(clear_routes, switch)
+                if platform_changed and updated.platform in _ACCOUNT_SCOPED:
+                    await self._refresh_conversation_owner(updated)
             if updated.enabled:
                 try:
                     await self._start_saved_channel(updated)
@@ -1384,6 +1512,8 @@ class ChannelService:
         try:
             # A new Channel never inherits state rows left behind under its id.
             self._state.reset(config.id, config.platform)
+            if config.platform in _ACCOUNT_SCOPED:
+                self._state.claim_conversations(config.id, self._conversation_owner(config))
         except BaseException:
             self._rollback_created_channel(config.id)
             raise
