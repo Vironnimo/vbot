@@ -183,8 +183,8 @@ class WireRequestRunner:
         session_generation_id: str | None = None,
         chat_origin: ChatOrigin | None = None,
         session_owner_name: str | None = None,
-        before_request: Callable[[], Awaitable[None]] | None = None,
-    ) -> _AssistantStep:
+        before_request: Callable[[], Awaitable[bool]] | None = None,
+    ) -> _AssistantStep | None:
         """Send one Model step; its Assistant messages name ``public_model``.
 
         ``public_model`` is the user-facing Model string of the answering route:
@@ -203,7 +203,8 @@ class WireRequestRunner:
         request; both and the admitted Chat origin are recorded with each
         attempt's Usage. ``before_request``
         admits each physical attempt after retry waiting, before accounting or
-        sending it; its failure stops the step without another paid request. A usable
+        sending it. False returns None so Chat can rebuild a stale request without
+        spending an attempt. A raised refusal still stops the step. A usable
         response goes to ``finish_response`` once, outside the Provider retry budget.
         """
         messages, effort_kwargs = route_effort(
@@ -310,17 +311,19 @@ class WireRequestRunner:
             {"state": "waiting", "model": response_model, "context_usage": request_context_usage},
         )
         budget = recovery if recovery is not None else RecoveryBudget()
-        use_streaming = not (
+        refusal = budget.take_stream_refusal(response_model)
+        use_streaming = refusal is None and not (
             isinstance(adapter, ProviderAdapter)
             and adapter.wire.route_fact(model_id, "stream") == 1
         )
-        learn_plain = False
+        learn_plain = refusal == "route"
         try:
             while True:
                 run.raise_if_cancelled()
-                await budget.begin(response_model, retry_notice)
-                if before_request is not None:
-                    await before_request()
+                if not await budget.begin(response_model, retry_notice, admit=before_request):
+                    if not use_streaming:
+                        budget.defer_plain_request(response_model, route_wide=learn_plain)
+                    return None
                 reasoning = adapter.describe_reasoning_render(
                     model_id,
                     effort_kwargs["thinking_effort"],

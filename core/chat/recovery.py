@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 
 from core.chat.messages import InterruptionCause
 from core.providers.errors import (
@@ -94,6 +95,7 @@ class _RouteRecovery:
     stalls: int = 0
     rate_limited: bool = False
     deadline: float | None = None
+    stream_refusal: Literal["request", "route"] | None = None
 
 
 @dataclass
@@ -109,7 +111,7 @@ class RecoveryBudget:
 
     clock: Callable[[], float] = time.monotonic
     last_error: Exception | None = None
-    failed_target: str | None = None
+    _backoff_target: str | None = None
     _routes: dict[str, _RouteRecovery] = field(default_factory=dict)
     _patience: dict[str, RoutePatience] = field(default_factory=dict)
     _completed: set[str] = field(default_factory=set)
@@ -128,6 +130,18 @@ class RecoveryBudget:
     def deadline(self, target: str) -> float | None:
         route = self._routes.get(target)
         return route.deadline if route is not None else None
+
+    def defer_plain_request(self, target: str, *, route_wide: bool) -> None:
+        """A rebuild before the completed-response fallback must keep the refusal."""
+        self._routes[target].stream_refusal = "route" if route_wide else "request"
+
+    def take_stream_refusal(self, target: str) -> Literal["request", "route"] | None:
+        """Resume only the deferred fallback, never a later continuation."""
+        route = self._routes.get(target)
+        if route is None:
+            return None
+        refusal, route.stream_refusal = route.stream_refusal, None
+        return refusal
 
     def available(self, target: str) -> bool:
         route = self._routes.get(target, _RouteRecovery())
@@ -150,16 +164,23 @@ class RecoveryBudget:
             # this same route budget, even though it cannot replay the stream.
             route.rate_limited = True
         self.last_error = error
-        self.failed_target = target
+        self._backoff_target = target
 
     def exhausted(self, *, result: object = None) -> RunInterruptedError:
         return RunInterruptedError(normalize_interruption_cause(self.last_error), result=result)
 
-    async def begin(self, target: str, notify: Callable[[RetryNotice], None]) -> None:
+    async def begin(
+        self,
+        target: str,
+        notify: Callable[[RetryNotice], None],
+        *,
+        admit: Callable[[], Awaitable[bool]] | None = None,
+    ) -> bool:
+        """Wait for this route, then charge only an attempt admitted for dispatch."""
         if not self.available(target):
             raise self.exhausted() from self.last_error
         route = self._routes.setdefault(target, _RouteRecovery())
-        if self.last_error is not None and self.failed_target == target:
+        if self.last_error is not None and self._backoff_target == target:
             hint = getattr(self.last_error, "retry_after", None)
             delay, _ = compute_retry_delay(
                 max(0, route.attempts - 1),
@@ -175,14 +196,20 @@ class RecoveryBudget:
             if not self.available(target):
                 raise self.exhausted() from self.last_error
             notify(RetryNotice(self.last_error, attempt, max_attempts, 0, False))
+            # One wait per failure, even if a Steer requires a rebuild or
+            # the Provider next refuses streaming and needs a plain request.
+            self._backoff_target = None
+        if admit is not None and not await admit():
+            return False
         route.attempts += 1
+        return True
 
     def complete(self, target: str) -> None:
         """End the step: ``target`` answered, and the next step starts afresh."""
         self._completed.add(target)
         self._routes.clear()
         self.last_error = None
-        self.failed_target = None
+        self._backoff_target = None
 
 
 @dataclass

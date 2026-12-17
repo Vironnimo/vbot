@@ -419,6 +419,15 @@ async def test_automatic_compaction_counts_delivered_steering_before_the_next_re
 
     class SteeringAdapter(RecordingCompactionAdapter):
         @override
+        async def stream(self, messages: list[JsonObject], *, model_id: str, **kwargs: Any) -> Any:
+            async for delta in super().stream(messages, model_id=model_id, **kwargs):
+                if self.events[-1] == "compaction" and delta["type"] == "content_delta":
+                    await loop.queue_run(
+                        "coder", "During Compaction", session_id="one", steering=True
+                    )
+                yield delta
+
+        @override
         async def send(
             self, messages: list[JsonObject], *, model_id: str, **kwargs: Any
         ) -> JsonObject:
@@ -467,6 +476,13 @@ async def test_automatic_compaction_counts_delivered_steering_before_the_next_re
     steered = next(message for message in history if message.content == steering)
     assert steered.run_id == checkpoint.run_id == run.id
     assert history.index(steered) < history.index(checkpoint)
+    # A second Steer while the summary streams leaves it untouched and reaches
+    # the very next Agent request, after the checkpoint, in the same Run.
+    late = [message for message in history if message.content == "During Compaction"]
+    assert len(late) == 1 and late[0].run_id == run.id
+    assert history.index(checkpoint) < history.index(late[0])
+    assert "During Compaction" not in json.dumps(adapter.stream_requests[0]["messages"])
+    assert [m["content"] for m in adapter.requests[1]["messages"]].count("During Compaction") == 1
     if tool_step:
         assert next(
             i for i, message in enumerate(history) if message.role == "tool"
