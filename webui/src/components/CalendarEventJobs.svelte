@@ -42,6 +42,7 @@
     CRON_DELIVERY_APP,
     applySavedCronSession,
     cronSessionFields,
+    renameCronAgent,
     updateCronFormField,
     cronSessionPayload,
     eventTimeFields,
@@ -72,6 +73,7 @@
     serverUnavailable = false,
     // Bumped when the Agents change, such as a new name.
     agentsRefreshToken = 0,
+    subscribeAgentRenames = null,
     onChanged = () => {},
     onOpenSession = null,
   } = $props();
@@ -95,6 +97,7 @@
   let busy = $state(false);
   let saving = $state(false);
   let baseline = $state.raw(null);
+  let submittedJob = null;
   // The job whose deletion waits for confirmation, and why it failed.
   let deleting = $state(null);
   let deleteError = $state('');
@@ -168,7 +171,14 @@
           : '';
     }
     loadTargets();
-    return () => targetCatalog.dispose();
+    const unsubscribe = subscribeAgentRenames?.((oldId, newId) => {
+      baseline = renameCronAgent(editor, baseline, oldId, newId);
+      if (submittedJob?.agent_id === oldId) submittedJob.agent_id = newId;
+    });
+    return () => {
+      unsubscribe?.();
+      targetCatalog.dispose();
+    };
   });
 
   $effect(() => {
@@ -247,6 +257,8 @@
       return false;
     }
     const submitted = { ...editor };
+    const originalAgent = submitted.agent_id;
+    submittedJob = submitted;
     const submittedEventId = eventId;
     const fields = jobChanges(submitted);
     if (submitted.id) saving = true;
@@ -265,6 +277,17 @@
           delivery: { kind: CRON_DELIVERY_APP },
         });
       }
+      // An earlier response must not reintroduce the old Agent address.
+      if (
+        submitted.agent_id !== originalAgent &&
+        cronSessionFields(saved).agent_id === originalAgent
+      ) {
+        saved = {
+          ...saved,
+          agent_id: submitted.agent_id,
+          target: submitted.agent_id,
+        };
+      }
       if (editor?.id === submitted.id && eventId === submittedEventId) {
         if (submitted.id) {
           baseline = {
@@ -279,6 +302,7 @@
       error = e.message ?? String(e);
       return false;
     } finally {
+      submittedJob = null;
       busy = false;
       saving = false;
     }

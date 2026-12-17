@@ -675,6 +675,15 @@ export function cronSessionFields(job) {
   };
 }
 
+// A rename keeps the same Session and location. Move each address
+// independently because the draft may already target another Agent.
+export function renameCronAgent(values, baseline, oldId, newId) {
+  if (values?.agent_id === oldId) values.agent_id = newId;
+  return baseline?.agent_id === oldId
+    ? { ...baseline, agent_id: newId }
+    : baseline;
+}
+
 // Another editor can change the binding during our save. Adopt the server's
 // binding as a unit unless the user has already started choosing another one.
 export function applySavedCronSession(values, submitted, job) {

@@ -555,9 +555,21 @@ it.each([
 
 it('names the Agents anew after an Agent change and keeps the open edit', async () => {
   let name = 'Main';
-  rpcMock.mockImplementation(async (method) => {
-    if (method === 'agent.list') return { agents: [{ id: 'main', name }] };
+  let rename;
+  const pending = Promise.withResolvers();
+  rpcMock.mockImplementation(async (method, params) => {
+    if (method === 'agent.list')
+      return {
+        agents: [
+          { id: 'main', name },
+          { id: 'desk', name: 'Desk' },
+        ],
+      };
     if (method === 'project.list') return { projects: [] };
+    if (method === 'automation.update')
+      return params.session_rule
+        ? job({ ...params, target: params.agent_id })
+        : pending.promise;
     return { sessions: [], next_cursor: null };
   });
   const props = reactiveProps({
@@ -565,7 +577,10 @@ it('names the Agents anew after an Agent change and keeps the open edit', async 
     occurrence: OCCURRENCE,
     timeZone: 'UTC',
     agentsRefreshToken: 0,
-    jobs: [job()],
+    subscribeAgentRenames: (listener) => {
+      rename = listener;
+    },
+    jobs: [job({ working_project_id: null })],
   });
   component = mount(CalendarEventJobs, { target: document.body, props });
   await settle();
@@ -584,4 +599,35 @@ it('names the Agents anew after an Agent change and keeps the open edit', async 
   expect(document.getElementById('calendar-job-prompt').value).toBe(
     'Review the agenda',
   );
+
+  rename('main', 'alias');
+  flushSync();
+  button(t('common.save')).click();
+  await settle();
+  expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
+    id: 'cron-1',
+    prompt: 'Review the agenda',
+  });
+  rename('alias', 'desk');
+  pending.resolve(
+    job({
+      agent_id: 'alias',
+      target: 'alias',
+      working_project_id: null,
+      prompt: 'Review the agenda',
+    }),
+  );
+  await settle();
+  expect(triggerLabel('calendar-job-target')).toBe('Desk');
+  expect(button(t('common.save'))).toBeUndefined();
+  choose('calendar-job-session-mode', t('automation.sameSession'));
+  button(t('calendar.jobs.done')).click();
+  await settle();
+  expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
+    id: 'cron-1',
+    agent_id: 'desk',
+    session_rule: 'same',
+    session_id: null,
+    working_project_id: null,
+  });
 });

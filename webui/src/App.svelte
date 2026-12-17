@@ -1124,6 +1124,7 @@
               {serverUnavailable}
               {calendarRefreshToken}
               {cronRefreshToken}
+              subscribeAgentRenames={selection.subscribeAgentRenames}
               agentsRefreshToken={selection.agentsRefreshToken}
               onOpenCronJob={openCronJobFromCalendar}
               onOpenSession={chatNavigation.navigateToSession}

@@ -53,6 +53,7 @@
     cronRefreshToken = 0,
     // Bumped when the Agents change; Agent jobs name their Agents.
     agentsRefreshToken = 0,
+    subscribeAgentRenames = null,
     onOpenCronJob = null,
     onOpenSession = null,
   } = $props();
@@ -750,6 +751,7 @@
   {controller}
   {serverUnavailable}
   {agentsRefreshToken}
+  {subscribeAgentRenames}
   {onOpenSession}
   {occurrenceJobs}
 />

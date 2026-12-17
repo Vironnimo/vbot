@@ -32,6 +32,7 @@ SettingsView merges each confirmed save into only its submitted sections. A Sett
 ## Concurrent writers
 
 - Automations omit the remaining Run count on unrelated edits. The editor adopts a consumed count on list refresh or save while retaining a newer local edit. Switching to a one-time schedule explicitly sets one Run, and leaving it restores the recurring limit (unlimited by default).
+- The Calendar Agent job dialog and Automations follow Identity Agent renames through App's `subscribeAgentRenames`. Both update the draft and baseline independently (`renameCronAgent`), preserving the Session and location. Only a user change sends the binding (`webui/design.md` -> Calendar).
 
 - While Settings is open, public Settings invalidations and reconnects refresh the mounted editors. A read overtaken by a local save is fetched again if the saved fields differ. `createSettingsEditorDraft` adopts a new projection before the autosave effect reads its fields, using the same leaf merge as a conflict. A running save settles its submitted values first. Clean fields follow the server, unrelated unsaved edits stay in place, and conflicting saved edits produce the ordinary conflict notice.
 

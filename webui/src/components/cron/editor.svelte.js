@@ -17,6 +17,7 @@ import {
   CRON_WATCH_URL,
   applyCronListResponse,
   applySavedCronSession,
+  renameCronAgent,
   canWatch,
   eventTimeText,
   updateCronSchedule,
@@ -288,10 +289,9 @@ export function createCronEditor(context) {
   }
 
   function renameAgent(oldId, newId) {
-    if (formValues.agent_id === oldId) formValues.agent_id = newId;
-    const baseline = JSON.parse(formBaseline);
-    if (baseline.agent_id === oldId)
-      formBaseline = JSON.stringify({ ...baseline, agent_id: newId });
+    formBaseline = JSON.stringify(
+      renameCronAgent(formValues, JSON.parse(formBaseline), oldId, newId),
+    );
     if (context.newJobDraft?.agent_id === oldId)
       context.newJobDraft = { ...context.newJobDraft, agent_id: newId };
   }
