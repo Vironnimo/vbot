@@ -1043,6 +1043,48 @@ def test_compactions_report_distribution_reclaim_strategy_window_and_forks(
     assert {row["session_id"] for row in top[1:]} == {source.id, fork.id}
 
 
+def test_participant_sessions_with_identical_display_ids_stay_distinct_after_rebuild(
+    manager: ChatSessionManager, statistics: StatisticsFactory, index: StatisticsIndex
+) -> None:
+    service = statistics(index=index, clock=_clock)
+    until = BASE + timedelta(hours=1)
+    for participant in ("p2", "p1"):
+        binding = manager.create_bound_temporary_session(
+            SessionAddress(None, f"tmp_{participant}", "ses_shared"),
+            owner_name="swarm",
+            group_id="swr_a",
+            participant_id=participant,
+            config={"name": participant, "model": "chat/m"},
+        )
+        seed_history(
+            manager.get(binding.address),
+            [
+                _assistant(
+                    model="chat/m", at=BASE, usage={"input_tokens": 3000, "cache_read_tokens": 2500}
+                ),
+                _assistant(
+                    model="chat/m", at=BASE, usage={"input_tokens": 3000, "cache_read_tokens": 0}
+                ),
+                _compaction(at=BASE, before=500, after=200),
+                _run_summary(status="completed", at=BASE, duration_ms=10, run_id="shared"),
+            ],
+        )
+        # Index p2 first, before p1 enters the participant listing.
+        if participant == "p2":
+            service.report(since=BASE, until=until)
+
+    report = service.report(since=BASE, until=until)
+    compactions = report["diagnostics"]["compactions"]
+    assert compactions["sessions_with_compactions"] == 2
+    assert compactions["max_per_session"] == 1
+    assert [row["compactions"] for row in compactions["top_sessions"]] == [1, 1]
+    first = service.run_activity(since=BASE, until=until, limit=1)
+    index.discard()
+    second = service.run_activity(since=BASE, until=until, limit=1, offset=1)
+    assert {run.session_title for run in first.runs + second.runs} == {"p1", "p2"}
+    assert service.report(since=BASE, until=until) == report
+
+
 # -- Session scopes -------------------------------------------------------------
 
 

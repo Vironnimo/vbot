@@ -210,7 +210,7 @@ def _top_session(context: ReportContext, sessions: Counter[int]) -> JsonObject |
     listed = [(key, runs) for key, runs in sessions.items() if key in context.by_key]
     if not listed:
         return None
-    key, runs = min(listed, key=lambda item: (-item[1], item[0]))
+    key, runs = min(listed, key=lambda item: (-item[1], context.by_key[item[0]].generation_id))
     session = context.by_key[key]
     return {
         "agent_id": session.display_key,

@@ -127,11 +127,14 @@ CHECKPOINT_SQL = """
 
 
 class CompactionAccumulator:
-    def __init__(self, observations: list[CompactionObservation]) -> None:
-        self.observations = observations
+    def __init__(self, by_generation: dict[str, list[CompactionObservation]]) -> None:
+        # Two Extension participants can display the same Agent and Session
+        # ids. Keep each generation's own checkpoints together in audit order.
+        self.groups = [by_generation[key] for key in sorted(by_generation)]
 
     def build(self) -> CompactionsSection:
-        rows = self.observations
+        groups = self.groups
+        rows = [row for group in groups for row in group]
         paired = [r for r in rows if r.before_tokens is not None and r.after_tokens is not None]
         before = [r.before_tokens for r in paired if r.before_tokens is not None]
         after = sorted(r.after_tokens for r in paired if r.after_tokens is not None)
@@ -143,10 +146,7 @@ class CompactionAccumulator:
         durations = sorted(r.duration_ms for r in rows if r.duration_ms is not None)
         intervals = [r.steps_since_previous for r in rows if r.steps_since_previous is not None]
         next_input = [r.next_input_tokens for r in rows if r.next_input_tokens is not None]
-        groups: dict[tuple[str, str], list[CompactionObservation]] = {}
-        for row in rows:
-            groups.setdefault((row.agent_id, row.session_id), []).append(row)
-        counts = sorted(len(group) for group in groups.values())
+        counts = sorted(len(group) for group in groups)
         strategies = []
         for strategy, count in Counter(r.strategy for r in rows).most_common():
             samples = [r for r in paired if r.strategy == strategy]
@@ -178,8 +178,8 @@ class CompactionAccumulator:
             ),
             top_sessions=[
                 CompactionSessionStat(
-                    key[0],
-                    key[1],
+                    group[0].agent_id,
+                    group[0].session_id,
                     len(group),
                     sum(
                         max(0, r.before_tokens - r.after_tokens)
@@ -188,9 +188,9 @@ class CompactionAccumulator:
                     ),
                     group[-1].timestamp,
                 )
-                for key, group in sorted(groups.items(), key=lambda pair: (-len(pair[1]), pair[0]))[
-                    :20
-                ]
+                for group in sorted(
+                    groups, key=lambda group: (-len(group), group[0].agent_id, group[0].session_id)
+                )[:20]
             ],
             context=CompactionContextStats(
                 len(paired),

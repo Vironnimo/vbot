@@ -220,18 +220,19 @@ def _top_sessions(context: ReportContext, units: str, runs: Counter[int]) -> lis
     )
     ranked = sorted(
         usage.items(),
-        key=lambda item: cost_order(
-            item[1].cost_usd, item[1]["calls"], context.addresses[item[0]][1]
+        key=lambda item: (
+            cost_order(item[1].cost_usd, item[1]["calls"], context.addresses[item[0]].session_id),
+            context.addresses[item[0]].identity,
         ),
     )[:TOP_SESSIONS]
     rows = []
     for address, totals in ranked:
-        actor, session_id, title = context.addresses[address]
+        session = context.addresses[address]
         rows.append(
             {
-                "agent_id": actor,
-                "session_id": session_id,
-                "session_title": title,
+                "agent_id": session.actor,
+                "session_id": session.session_id,
+                "session_title": session.title,
                 "runs": runs.get(address, 0),
                 **totals.json(),
             }
@@ -255,7 +256,7 @@ def _recent_calls(context: ReportContext, units: str) -> list[JsonObject]:
             AND s.generation_id <> ''
         LEFT JOIN stat_run_records rr ON rr.session_key = s.session_key AND rr.run_id = r.run_id
         WHERE {context.instant_condition("r.instant")}
-        ORDER BY r.instant DESC, r.seq DESC
+        ORDER BY r.instant DESC, r.call_id DESC
         LIMIT {RECENT_CALLS}
         """
     )
@@ -278,7 +279,7 @@ def _recent_calls(context: ReportContext, units: str) -> list[JsonObject]:
         failure_class,
         http_status,
     ) in rows:
-        session_id, title = (None, None) if address is None else context.addresses[address][1:]
+        session = context.addresses.get(address)
         calls.append(
             {
                 "timestamp": timestamp,
@@ -287,8 +288,8 @@ def _recent_calls(context: ReportContext, units: str) -> list[JsonObject]:
                 "status": status,
                 "origin": origin,
                 "agent_id": actor,
-                "session_id": session_id,
-                "session_title": title,
+                "session_id": session.session_id if session else None,
+                "session_title": session.title if session else None,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "cache_read_tokens": cache_read_tokens,

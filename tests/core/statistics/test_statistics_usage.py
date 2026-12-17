@@ -15,6 +15,7 @@ import pytest
 from core.chat.messages import ChatMessage
 from core.models.pricing import TokenPricing, price_usage
 from core.sessions import ChatSessionManager, SessionAddress
+from core.statistics.index import StatisticsIndex
 from core.tools import tool_failure
 from core.usage import UsageRecorder
 from tests.core.sessions.history_fixtures import seed_history
@@ -929,7 +930,7 @@ def test_compaction_usage_and_context_are_counted_once(
 
 @pytest.mark.asyncio
 async def test_recent_calls_are_the_newest_fifty(
-    statistics: StatisticsFactory, ledger: UsageRecorder
+    statistics: StatisticsFactory, ledger: UsageRecorder, index: StatisticsIndex
 ) -> None:
     address = SessionAddress(None, "main", "busy")
     for second in range(65):
@@ -937,17 +938,32 @@ async def test_recent_calls_are_the_newest_fifty(
             ledger,
             {"reported_cost_usd": 0.001},
             address=address,
-            at=BASE + timedelta(seconds=second),
+            at=BASE + timedelta(seconds=second - 15),
         )
 
-    usage = _usage(statistics(usage_recorder=ledger, clock=_clock))
+    service = statistics(usage_recorder=ledger, clock=_clock, index=index)
+    usage = _usage(service)
 
     assert usage["totals"]["calls"] == 65
     assert len(usage["recent_calls"]) == 50
-    assert usage["recent_calls"][0]["timestamp"] == "2026-06-01T12:01:04.000000Z"
-    assert usage["recent_calls"][-1]["timestamp"] == "2026-06-01T12:00:15.000000Z"
+    assert usage["recent_calls"][0]["timestamp"] == "2026-06-01T12:00:49.000000Z"
+    assert usage["recent_calls"][-1]["timestamp"] == "2026-06-01T12:00:00.000000Z"
     # A Session no longer listed keeps its requests under its Agent address.
     assert (usage["recent_calls"][0]["agent_id"], usage["recent_calls"][0]["session_id"]) == (
         "main",
         "busy",
     )
+
+    # Concurrent requests can start together and settle in reverse order.
+    # Rebuilding from their latest revisions must preserve both the cutoff
+    # tie and equal-cost Sessions with reused ids under different Agents.
+    paid = {"reported_cost_usd": 1.0}
+    pending = await ledger.start(
+        model="chat/a", kind="chat", agent_id="main", session_id="archived"
+    )
+    await _call(ledger, paid, model="chat/b", address=SessionAddress(None, "aux", "archived"))
+    _usage(service)
+    await ledger.finish(pending, paid)
+    tied = _usage(service)
+    index.discard()
+    assert _usage(service) == tied
