@@ -507,7 +507,8 @@ async def test_watermark_holds_a_mail_until_its_triggers_take_it(harness: Harnes
 
     pending = MailboxWatermark(_ACCOUNT, 1, 1, legacy_receipt=True)
     harness.state.email.save_watermark(_CHANNEL, "INBOX", pending)
-    await harness.deliver(make_mail(sender="stranger@example.com").replace(b"Message-ID", b"X-Id"))
+    anonymous = make_mail(sender="stranger@example.com").replace(b"Message-ID", b"X-Id")
+    await harness.deliver(anonymous)
     assert harness.watermark() == pending
     assert harness.clock.delays[-1] == email_module.RETRY_SECONDS[0]
     # An unreadable trigger inbox must not hold up a different folder's conversation.
@@ -515,10 +516,13 @@ async def test_watermark_holds_a_mail_until_its_triggers_take_it(harness: Harnes
     assert harness.state.email.watermark(_CHANNEL, "Tasks") == MailboxWatermark(_ACCOUNT, 1, 1)
 
     await harness.clock.tick()
-    assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 2)
-    # A retry crossing the upgrade must still match an existing Automation receipt.
+    assert harness.watermark() == replace(pending, last_uid=2)
+    # A restored watermark can trail more than one Automation receipt.
+    await harness.deliver(anonymous)
+    assert harness.watermark() == replace(pending, last_uid=3)
     assert [mail.message_id for mail in harness.sink.mails] == [
-        "<1.2.83ecb521bf32@mail.vbot.invalid>"
+        "<1.2.83ecb521bf32@mail.vbot.invalid>",
+        "<1.3.83ecb521bf32@mail.vbot.invalid>",
     ]
     assert len(harness.engine.inbound) == 1
     # Back to the normal wait once the mail is taken.
@@ -554,8 +558,8 @@ async def test_a_mail_that_starts_with_a_command_reaches_the_conversation_withou
 @pytest.mark.parametrize(
     "previous",
     [
-        MailboxWatermark(_ACCOUNT, 9, 1),
-        MailboxWatermark(_OTHER_PORT, 1, 1),
+        MailboxWatermark(_ACCOUNT, 9, 1, legacy_receipt=True),
+        MailboxWatermark(_OTHER_PORT, 1, 1, legacy_receipt=True),
         MailboxWatermark(_OTHER_PORT, 1, 20),
         MailboxWatermark(None, 1, 1),
         MailboxWatermark(_ACCOUNT, 1, 20, legacy_receipt=True),

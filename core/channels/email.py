@@ -304,7 +304,7 @@ class EmailChannelAdapter(ChannelAdapter):
                 raw, header_only, folder, watermark, uid, selected_validity
             ):
                 return False
-            watermark = watermark.advanced(uid)
+            watermark = replace(watermark, last_uid=uid)
             await database.run_async(
                 self._mail_state.save_watermark, self._config.id, folder, watermark
             )

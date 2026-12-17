@@ -26,7 +26,7 @@ EMAIL_MESSAGE_WINDOW = 4096
 
 
 def bind_legacy_mailboxes(connection: sqlite3.Connection, data_root: Path) -> None:
-    """Bind old folder positions once, before a disabled Channel can change endpoint."""
+    """Bind eligible legacy positions once, before any Channel edits or reconnects."""
     channels = connection.execute(
         "SELECT DISTINCT c.channel_id, c.conversation_account FROM channels AS c "
         "JOIN channel_email_mailboxes AS m ON m.channel_id = c.channel_id "
@@ -36,17 +36,23 @@ def bind_legacy_mailboxes(connection: sqlite3.Connection, data_root: Path) -> No
     for channel_id, owner_account in channels:
         try:
             config = storage.get(channel_id)
+            # A disabled Channel cannot have synced its saved configuration.
+            # Its previous adapter could still have advanced the UID during shutdown.
+            if not config.enabled or config.email is None:
+                continue
+            account = MailboxAccount.from_settings(config.email)
+            # JSON can decode a lone surrogate that sqlite3 cannot bind as TEXT.
+            account.name.encode("utf-8")
             path = data_root / "channels" / config.id / "channel.json"
             modified = format_canonical_timestamp(datetime.fromtimestamp(path.stat().st_mtime, UTC))
         except ChannelError, OSError, ValueError, OverflowError:
             # Missing or unreadable at upgrade: never infer a port from a later config.
             continue
-        if config.email is None or (
+        if (
             owner_account is not None
             and owner_account != replace(config, agent_id="").mailbox_grant_basis
         ):
             continue
-        account = MailboxAccount.from_settings(config.email)
         # A newer config might have changed just the port without ever connecting.
         connection.execute(
             "UPDATE channel_email_mailboxes SET account_key = ?, legacy_receipt = 1 "
@@ -67,14 +73,11 @@ class MailboxWatermark:
     def fallback_message_id(self, channel_id: str, folder: str, uid: int) -> str:
         """A missing Message-ID must not collide across mailboxes sharing a UID range."""
         assert self.account is not None
-        # Only the first outstanding UID could already have a receipt under the
-        # previous scheme, e.g. when one Automation stored it and another failed.
+        # A restore can rewind this folder past several existing Cron receipts.
+        # Keep their namespace for the lifetime of the adopted folder generation.
         scope = folder if self.legacy_receipt else self.account.key + folder
         folder_key = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:12]
         return f"<{self.uid_validity}.{uid}.{folder_key}@{channel_id}.vbot.invalid>"
-
-    def advanced(self, uid: int) -> MailboxWatermark:
-        return replace(self, last_uid=uid, legacy_receipt=False)
 
 
 @dataclass(frozen=True, slots=True)

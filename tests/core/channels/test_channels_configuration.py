@@ -335,7 +335,7 @@ async def test_mailbox_access_follows_the_configured_agent_and_account(tmp_path:
 
 
 @pytest.mark.asyncio
-async def test_upgrade_binds_legacy_mailboxes_before_a_disabled_channel_can_change_port(
+async def test_upgrade_binds_only_trustworthy_legacy_mailboxes_before_a_port_change(
     tmp_path: Path,
 ) -> None:
     spec = channel_database_spec(tmp_path / "channels.db")
@@ -356,12 +356,17 @@ async def test_upgrade_binds_legacy_mailboxes_before_a_disabled_channel_can_chan
         agent_id="assistant",
         token_env_var="MAIL",
         email=settings,
-        enabled=False,
+        enabled=True,
     )
     # Config saved in 2026, between two folders' most recent successful syncs.
-    for channel_id in ("mail", "other-owner"):
-        storage.save(replace(config, id=channel_id))
-        os.utime(tmp_path / "channels" / channel_id / "channel.json", (1767225600, 1767225600))
+    for channel_id in ("mail", "other-owner", "disabled", "bad-login"):
+        storage.save(replace(config, id=channel_id, enabled=channel_id != "disabled"))
+        path = tmp_path / "channels" / channel_id / "channel.json"
+        if channel_id == "bad-login":
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["email"]["username"] = "\ud800"
+            path.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
+        os.utime(path, (1767225600, 1767225600))
     owner = replace(config, agent_id="").mailbox_grant_basis
     before = "2025-12-31T23:59:59.000000Z"
     after = "2026-01-01T00:00:01.000000Z"
@@ -373,7 +378,13 @@ async def test_upgrade_binds_legacy_mailboxes_before_a_disabled_channel_can_chan
                 "INSERT INTO channels "
                 "(channel_id, platform, conversation_agent_id, conversation_account) "
                 "VALUES (?, 'email', 'assistant', ?)",
-                [("mail", owner), ("missing", None), ("other-owner", "a" * 64)],
+                [
+                    ("mail", owner),
+                    ("missing", None),
+                    ("other-owner", "a" * 64),
+                    ("disabled", owner),
+                    ("bad-login", None),
+                ],
             )
         )
         old.write(
@@ -387,6 +398,9 @@ async def test_upgrade_binds_legacy_mailboxes_before_a_disabled_channel_can_chan
                     ("mail", "Old", account, before),
                     ("missing", "INBOX", account, after),
                     ("other-owner", "INBOX", account, after),
+                    # The old adapter's last write can postdate the port edit and disable.
+                    ("disabled", "INBOX", account, after),
+                    ("bad-login", "INBOX", account, after),
                 ],
             )
         )
@@ -395,7 +409,7 @@ async def test_upgrade_binds_legacy_mailboxes_before_a_disabled_channel_can_chan
 
     service = make_service(tmp_path)
     try:
-        await service.update_channel("mail", email={"imap_port": 993})
+        await service.update_channel("mail", enabled=False, email={"imap_port": 993})
     finally:
         service.close()
     storage.save(replace(config, id="missing"))
@@ -411,6 +425,8 @@ async def test_upgrade_binds_legacy_mailboxes_before_a_disabled_channel_can_chan
             ("mail", "Old"),
             ("missing", "INBOX"),
             ("other-owner", "INBOX"),
+            ("disabled", "INBOX"),
+            ("bad-login", "INBOX"),
         ):
             assert state.email.watermark(channel, folder) == MailboxWatermark(None, 1, 7)
     finally:
