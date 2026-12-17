@@ -248,6 +248,7 @@ def write_bootstrap_marker(data_dir: Path) -> DataStoreMarker:
 def register_database(data_dir: Path, name: str, entry: MarkerEntry) -> DataStoreMarker:
     """List one verified canonical database, preserving every other entry."""
     with operation_lock(data_dir):
+        require_no_maintenance(data_dir)
         return register_database_locked(data_dir, name, entry)
 
 

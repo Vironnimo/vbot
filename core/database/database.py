@@ -472,8 +472,11 @@ def _bootstrap_canonical(spec: DatabaseSpec, data_dir: Path) -> Database:
     # Extension database) keeps its id, so later reopens report the same one.
     restore_id = latest_restore_id(data_dir, spec.name)
     with operation_lock(data_dir):
+        require_no_maintenance(data_dir)
         marker = read_marker(data_dir)
-        listed = marker is not None and spec.name in marker.databases
+        if marker is None:
+            raise missing_marker_error(data_dir)
+        listed = spec.name in marker.databases
         created = False
         if not listed and not _has_content(spec.path):
             _create_database_file(spec)

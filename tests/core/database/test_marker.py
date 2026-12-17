@@ -31,12 +31,19 @@ from core.database import (
     write_bootstrap_marker,
 )
 from core.database import marker as marker_module
+from core.database import recovery as recovery_module
 from core.database.marker import (
+    OperationLock,
     acquire_operation_lock,
     operation_lock_path,
     register_database,
 )
-from tests.core.database.database_test_support import add_note, notes_spec, stored_bodies
+from tests.core.database.database_test_support import (
+    add_note,
+    notes_spec,
+    snapshot_with_notes,
+    stored_bodies,
+)
 
 
 def _marker_payload(data_dir: Path) -> dict[str, Any]:
@@ -215,6 +222,35 @@ def test_the_maintenance_guard_blocks_opening_and_snapshots_until_finished(
     finish_maintenance(data_dir, record)
     assert read_maintenance(data_dir) is None
     open_database(notes_spec(data_dir)).close()
+
+
+@pytest.mark.parametrize("stage", ["create", "register", "recover"])
+def test_canonical_open_rechecks_maintenance_after_waiting_for_the_operation_lock(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    spec = notes_spec(data_dir)
+    if stage == "recover":
+        snapshot_with_notes(data_dir, "saved")
+        spec.path.unlink()
+    marker = read_marker(data_dir)
+    module = recovery_module if stage == "recover" else marker_module
+
+    def acquire_after_interruption(
+        root: Path, timeout: float | None = None
+    ) -> OperationLock | None:
+        if stage == "register" and not spec.path.exists():
+            return acquire_operation_lock(root, timeout)
+        # A restore interrupted after this opener's first maintenance check.
+        monkeypatch.setattr(module, "acquire_operation_lock", acquire_operation_lock)
+        begin_maintenance(root, "restore")
+        return acquire_operation_lock(root, timeout)
+
+    monkeypatch.setattr(module, "acquire_operation_lock", acquire_after_interruption)
+    with pytest.raises(DatabaseFormatError):
+        open_database(spec).close()
+    assert read_maintenance(data_dir) is not None
+    assert read_marker(data_dir) == marker
+    assert spec.path.exists() == (stage == "register")
 
 
 @pytest.mark.parametrize("scope", [None, {"files": ["settings.json"]}])
