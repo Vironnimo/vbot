@@ -15,7 +15,7 @@ import pytest
 
 from cli import data_store_management
 from cli._dispatch_agents import dispatch_data_store_command
-from cli._server_target import RpcFailure
+from cli._server_target import RpcFailure, resolve_instance
 from cli.parser import parse_args
 from cli.rpc_client import RpcPayload
 from cli.server_management import CommandResult, HealthProbeResult, ServerInstance, ServerState
@@ -194,8 +194,15 @@ def test_compact_reclaims_legacy_payload_and_search_storage_on_an_incremental_da
         assert len(reopened.search_messages("legacy", project_id=None, agent_id="agent").hits) == 1
 
 
-def test_remote_data_store_commands_never_inspect_local_data(tmp_path: Path, monkeypatch) -> None:
-    instance = replace(_instance(tmp_path), host="remote.example", url="http://remote.example:8420")
+@pytest.mark.parametrize(
+    "target", [{"host": "remote.example"}, {"host": "192.168.1.40"}, {"url": "https://[::]:8430"}]
+)
+def test_remote_data_store_commands_never_inspect_local_data(
+    tmp_path: Path, monkeypatch, target: dict[str, str]
+) -> None:
+    instance = resolve_instance(
+        host=target.get("host", "127.0.0.1"), url=target.get("url"), port=8420, data_dir=tmp_path
+    )
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("remote target must not read or restore local state")
@@ -467,10 +474,11 @@ def _classified(monkeypatch, *states: ServerState) -> None:
     )
 
 
+@pytest.mark.parametrize("host", ["127.0.0.2", "LOCALHOST", "[::1]", "[::]"])
 def test_status_falls_back_to_a_local_read_of_a_damaged_database(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, host: str
 ) -> None:
-    instance = _instance(tmp_path)
+    instance = resolve_instance(host=host, port=8420, data_dir=tmp_path)
     write_bootstrap_marker(tmp_path)
     ChatSessionManager(tmp_path).close()
     (tmp_path / "sessions.db").write_bytes(b"damaged")

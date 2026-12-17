@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from cli._pagination import list_result
+from cli._server_target import is_loopback_target
 from cli.rpc_client import RpcPayload, public_fields, rpc_call
 from cli.server_management import (
     CommandResult,
@@ -21,6 +22,7 @@ from cli.server_management import (
     start_server,
     stop_server,
 )
+from core.access.config import is_loopback_host
 from core.database import (
     ConfigRestore,
     DatabaseError,
@@ -48,12 +50,21 @@ if TYPE_CHECKING:
     from core.database import DatabaseSpec
     from core.storage import StorageManager
 
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0", "::"})
 _LOCAL_ONLY_MESSAGE = (
     "This data-store command reads the local data directory. Run it on the "
     "server machine with a loopback target and the matching --data-dir."
 )
 _FAILED_STATES = frozenset({"unavailable", "maintenance"})
+
+
+def _is_local_data_target(instance: ServerInstance) -> bool:
+    """Allow explicit loopback hosts and wildcard binds probed on loopback, never DNS aliases."""
+
+    # A wildcard bind (--host) connects on loopback. A wildcard in a
+    # server URL names that origin directly and cannot select local data.
+    return is_loopback_target(instance) and (
+        is_loopback_host(instance.host) or instance.host in {"0.0.0.0", "::", "[::]"}
+    )
 
 
 def data_store_status(instance: ServerInstance, *, verify_search: bool = False) -> CommandResult:
@@ -71,7 +82,7 @@ def data_store_status(instance: ServerInstance, *, verify_search: bool = False) 
     if (
         payload.failure is None
         or payload.failure.request_state != "not_sent"
-        or instance.host not in _LOOPBACK_HOSTS
+        or not _is_local_data_target(instance)
     ):
         return payload.to_command_result()
     health = probe_health(instance)
@@ -89,7 +100,7 @@ def data_store_status(instance: ServerInstance, *, verify_search: bool = False) 
 
 def data_store_compact(instance: ServerInstance, name: str, confirm: bool) -> CommandResult:
     """Enable ongoing reclamation on the local, stopped Session database."""
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(
             ok=False,
             message="Run compaction on the server computer with the matching --data-dir.",
@@ -191,7 +202,7 @@ def _stopped_server_health(
     if (
         payload.failure is None
         or payload.failure.request_state != "not_sent"
-        or instance.host not in _LOOPBACK_HOSTS
+        or not _is_local_data_target(instance)
     ):
         return payload.to_command_result()
     health = probe_health(instance)
@@ -231,7 +242,7 @@ def _released_projection(released: UnregisteredDatabase) -> dict[str, Any]:
 
 def data_store_snapshot_list(instance: ServerInstance) -> CommandResult:
     """List verified data snapshots without opening any database."""
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     try:
         summaries = snapshot_summaries(
@@ -246,7 +257,7 @@ def data_store_snapshot_list(instance: ServerInstance) -> CommandResult:
 
 def data_store_snapshot_verify(instance: ServerInstance, snapshot_id: str) -> CommandResult:
     """Verify every database member and JSON document of one data snapshot."""
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     try:
         snapshot = _snapshot_path(instance, snapshot_id)
@@ -284,7 +295,7 @@ def data_store_snapshot_restore(
     moves databases registered after the snapshot to quarantine. A server that
     was running, busy or answering, is stopped first and started again afterwards.
     """
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     selected_databases = sorted(set(databases))
     if complete and (selected_databases or documents):
@@ -351,7 +362,7 @@ def data_store_snapshot_restore(
 
 def data_store_config_backup_list(instance: ServerInstance) -> CommandResult:
     """List the configuration backups, newest first, from the local data directory."""
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     try:
         backups = list_config_backups(instance.data_dir)
@@ -372,7 +383,7 @@ def data_store_config_backup_list(instance: ServerInstance) -> CommandResult:
 
 def data_store_config_backup_show(instance: ServerInstance, backup_id: str) -> CommandResult:
     """Show one configuration backup's files against the current ones."""
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     try:
         described = describe_config_backup(instance.data_dir, backup_id)
@@ -395,7 +406,7 @@ def data_store_config_backup_restore(
     backup. Files created after the backup and files whose folder no longer exists
     or is reached through a link stay as they are. The state before the restore is backed up first.
     """
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     selected = sorted(set(files))
     if complete == bool(selected):
@@ -489,7 +500,7 @@ def _describe_config_restore(restored: ConfigRestore) -> str:
 
 def data_store_secrets_status(instance: ServerInstance) -> CommandResult:
     """Show the Secret Store's state and ignored plaintext credential files; never a value."""
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     from core.secrets import SecretStore, secret_store_health
 
@@ -668,7 +679,7 @@ def data_store_secrets_convert(instance: ServerInstance, confirm: bool) -> Comma
     deleted, and a file that does not match the store stays. The exact target
     is stopped meanwhile and started again if it ran, so it loads the result.
     """
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     if not confirm:
         return CommandResult(
@@ -785,7 +796,7 @@ def data_store_convert(instance: ServerInstance, confirm: bool) -> CommandResult
     update, such as a checkout's. The exact target is stopped meanwhile and
     started again if it ran.
     """
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     if not confirm:
         return CommandResult(
@@ -895,7 +906,7 @@ def data_store_secrets_reset(instance: ServerInstance, confirm: bool) -> Command
     key it would find: the key lookup depends on the environment and account
     of the process.
     """
-    if instance.host not in _LOOPBACK_HOSTS:
+    if not _is_local_data_target(instance):
         return CommandResult(ok=False, message=_LOCAL_ONLY_MESSAGE, instance=instance, refused=True)
     if not confirm:
         return CommandResult(
