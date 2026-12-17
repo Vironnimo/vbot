@@ -841,19 +841,23 @@ class _SessionSnapshot:
     ) -> None:
         if batch is None:
             replacement = await self.load(session)
+            # Detaching a fork invalidates the cursor but preserves the visible
+            # prefix. Earlier edits can leave gaps in the sequence numbers.
+            arrived: Sequence[ChatMessage] = replacement.active_lineage[len(self.active_lineage) :]
             self.session_usage = replacement.session_usage
             self.cursor = replacement.cursor
             self.active_lineage = replacement.active_lineage
             self._weighed_messages = self._retained_bytes = 0
-            return
-        for message in batch.messages:
-            if message.role == "assistant" and message.usage is not None:
-                self.session_usage = add_session_turn_usage(self.session_usage, message.usage)
-        self.active_lineage.extend(batch.active_messages)
-        self.cursor = batch.cursor
+        else:
+            for message in batch.messages:
+                if message.role == "assistant" and message.usage is not None:
+                    self.session_usage = add_session_turn_usage(self.session_usage, message.usage)
+            arrived = batch.active_messages
+            self.active_lineage.extend(arrived)
+            self.cursor = batch.cursor
         self._arrived_note_ids.update(
             message.id
-            for message in batch.active_messages
+            for message in arrived
             if message.role == "note" and message.id not in written
         )
 
