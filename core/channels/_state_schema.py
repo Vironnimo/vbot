@@ -275,11 +275,13 @@ CREATE INDEX channel_telegram_outbound_by_time
 
 -- An email Channel's processed-mail watermark per folder: the last UID it
 -- handled within the folder's UIDVALIDITY, for the mail account it names
--- (account: IMAP host and user name).
+-- (account: IMAP host and user name, account_key also covers the port).
 CREATE TABLE channel_email_mailboxes (
   channel_id TEXT NOT NULL,
   folder TEXT NOT NULL,
   account TEXT NOT NULL,
+  account_key TEXT,
+  legacy_receipt INTEGER NOT NULL DEFAULT 0,
   uid_validity INTEGER NOT NULL CHECK (uid_validity > 0),
   last_uid INTEGER NOT NULL CHECK (last_uid >= 0),
   updated_at TEXT NOT NULL,
@@ -333,6 +335,12 @@ def _reserve_existing_whatsapp_routes(connection: sqlite3.Connection) -> None:
 
 def channel_database_spec(path: Path) -> DatabaseSpec:
     """Declare the canonical Channel state database at ``path`` (``<data-dir>/channels.db``)."""
+
+    def bind_mailboxes(connection: sqlite3.Connection) -> None:
+        from core.channels._email_state import bind_legacy_mailboxes
+
+        bind_legacy_mailboxes(connection, path.parent)
+
     return DatabaseSpec(
         name=DATABASE_NAME,
         path=Path(path),
@@ -361,6 +369,11 @@ def channel_database_spec(path: Path) -> DatabaseSpec:
             # Earlier readers can send pending replies through a different
             # account and recover a replacement Session as the old selection.
             Migration("channels.0007_account_bound_replies", breaks_older=True),
+            # An old UPSERT can move the UID to a different port while leaving
+            # the previous account key in place for the next current reader.
+            Migration(
+                "channels.0008_email_mailbox_accounts", breaks_older=True, apply=bind_mailboxes
+            ),
         ),
         snapshot_facts=_SNAPSHOT_FACTS,
     )

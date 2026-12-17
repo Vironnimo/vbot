@@ -32,7 +32,13 @@ from core.channels.adapter import ConversationFacts, FileData
 from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError, EmailSettings
 from core.channels.email import EmailChannelAdapter
 from core.channels.engine import ChannelConversationEngine
-from core.channels.mail import InboundMail, MailAttachment, MailboxReference, mailbox_account_key
+from core.channels.mail import (
+    InboundMail,
+    MailAttachment,
+    MailboxAccount,
+    MailboxReference,
+    mailbox_account_key,
+)
 from core.channels.state import ChannelStateStore
 from tests.core.channels.channels_test_support import wait_until
 from tests.core.channels.engine_test_support import channel_state
@@ -49,6 +55,8 @@ _SETTINGS = EmailSettings.from_dict(
         "trusted_authserv_ids": ["mx.example.net", "mx"],
     }
 )
+_ACCOUNT = MailboxAccount.from_settings(_SETTINGS)
+_OTHER_PORT = MailboxAccount.from_settings(replace(_SETTINGS, imap_port=1993))
 _PASS = "mx.example.net; dkim=pass header.d=example.com; dmarc=pass header.from=example.com"
 
 
@@ -343,7 +351,7 @@ async def test_mail_routes_to_the_conversation_only_from_an_allowed_authenticate
     assert [entry.chat_id for entry in harness.adapter.denied_chats()] == (
         [sender] if denied else []
     )
-    assert harness.watermark() == MailboxWatermark("imap.example.com/bot@example.com", 1, 2)
+    assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 2)
 
 
 @pytest.mark.asyncio
@@ -381,7 +389,7 @@ async def test_invalid_mail_metadata_does_not_block_later_mail(
     if invalid == "date":
         assert harness.sink.mails[0].sent_at is None
     assert len(harness.engine.inbound) == 1
-    assert harness.watermark() == MailboxWatermark("imap.example.com/bot@example.com", 1, 3)
+    assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 3)
 
 
 @pytest.mark.asyncio
@@ -497,18 +505,21 @@ async def test_watermark_holds_a_mail_until_its_triggers_take_it(harness: Harnes
     other.add(make_mail(message_id="<independent@example.com>"))
     harness.sink.failures = 1
 
-    await harness.deliver(make_mail(sender="stranger@example.com"))
-    assert harness.watermark() == MailboxWatermark("imap.example.com/bot@example.com", 1, 1)
+    pending = MailboxWatermark(_ACCOUNT, 1, 1, legacy_receipt=True)
+    harness.state.email.save_watermark(_CHANNEL, "INBOX", pending)
+    await harness.deliver(make_mail(sender="stranger@example.com").replace(b"Message-ID", b"X-Id"))
+    assert harness.watermark() == pending
     assert harness.clock.delays[-1] == email_module.RETRY_SECONDS[0]
     # An unreadable trigger inbox must not hold up a different folder's conversation.
     assert len(harness.engine.inbound) == 1
-    assert harness.state.email.watermark(_CHANNEL, "Tasks") == MailboxWatermark(
-        "imap.example.com/bot@example.com", 1, 1
-    )
+    assert harness.state.email.watermark(_CHANNEL, "Tasks") == MailboxWatermark(_ACCOUNT, 1, 1)
 
     await harness.clock.tick()
-    assert harness.watermark() == MailboxWatermark("imap.example.com/bot@example.com", 1, 2)
-    assert len(harness.sink.mails) == 1
+    assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 2)
+    # A retry crossing the upgrade must still match an existing Automation receipt.
+    assert [mail.message_id for mail in harness.sink.mails] == [
+        "<1.2.83ecb521bf32@mail.vbot.invalid>"
+    ]
     assert len(harness.engine.inbound) == 1
     # Back to the normal wait once the mail is taken.
     assert harness.clock.delays[-1] == email_module.POLL_SECONDS
@@ -525,7 +536,7 @@ async def test_a_conversation_mail_the_queue_rejects_is_not_handed_over_again(
     await harness.clock.tick()
 
     assert len(harness.engine.inbound) == 1
-    assert harness.watermark() == MailboxWatermark("imap.example.com/bot@example.com", 1, 2)
+    assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 2)
     assert harness.clock.delays[-1] == email_module.POLL_SECONDS
 
 
@@ -540,18 +551,43 @@ async def test_a_mail_that_starts_with_a_command_reaches_the_conversation_withou
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "previous",
+    [
+        MailboxWatermark(_ACCOUNT, 9, 1),
+        MailboxWatermark(_OTHER_PORT, 1, 1),
+        MailboxWatermark(_OTHER_PORT, 1, 20),
+        MailboxWatermark(None, 1, 1),
+        MailboxWatermark(_ACCOUNT, 1, 20, legacy_receipt=True),
+    ],
+    ids=["uidvalidity", "port-behind", "port-ahead", "unbound", "impossible-legacy-position"],
+)
 async def test_a_changed_mailbox_restarts_at_its_newest_mail(
-    harness: Harness, caplog: pytest.LogCaptureFixture
+    harness: Harness, caplog: pytest.LogCaptureFixture, previous: MailboxWatermark
 ) -> None:
-    harness.inbox.uid_validity = 9
-    harness.inbox.add(make_mail(message_id="<renumbered@example.com>"))
+    if previous.account is None:
+        harness.state.database.write(
+            lambda connection: connection.execute(
+                "UPDATE channel_email_mailboxes SET account_key = NULL"
+            )
+        )
+    else:
+        harness.state.email.save_watermark(_CHANNEL, "INBOX", previous)
+    harness.inbox.add(make_mail(sender="outside@example.org"))
 
     with caplog.at_level(logging.WARNING):
         await harness.clock.tick()
 
     assert harness.engine.inbound == []
-    assert harness.watermark() == MailboxWatermark("imap.example.com/bot@example.com", 9, 2)
+    assert harness.sink.mails == []
+    assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 2)
     assert "Email folder restarts at its newest mail" in caplog.text
+    await harness.deliver(make_mail(sender="outside@example.org").replace(b"Message-ID", b"X-Id"))
+    [mail] = harness.sink.mails
+    assert mail.mailbox_reference == MailboxReference(_ACCOUNT.key, 1, 3)
+    assert mail.message_id != MailboxWatermark(_OTHER_PORT, 1, 2).fallback_message_id(
+        _CHANNEL, "INBOX", 3
+    )
     await harness.deliver(make_mail())
     assert len(harness.engine.inbound) == 1
 
@@ -561,7 +597,7 @@ async def test_imap_generation_change_between_status_and_selection_cannot_admit_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     adapter, state, mailbox, engine, sink, _sent = make_adapter(tmp_path)
-    watermark = MailboxWatermark("imap.example.com/bot@example.com", 1, 0)
+    watermark = MailboxWatermark(_ACCOUNT, 1, 0)
     state.email.save_watermark(_CHANNEL, "INBOX", watermark)
     mailbox.folders["INBOX"].add(make_mail(sender="outside@example.org"))
     select = mailbox.select
