@@ -5,6 +5,7 @@ import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -87,10 +88,17 @@ async def test_debug_must_be_enabled_at_admission_and_publication_and_clear_work
     assert capture is not None
     capture.finish("retained text", None)
     record = (await store.list_async())[0]
+    directory = DataDirectoryLayout(tmp_path).debug / "speech"
+    partial = directory / f".{record['recording_id']}.json.{uuid4().hex}.tmp"
+    partial.write_text("partial transcript")
+    unrelated = directory / f".other.json.{uuid4().hex}.tmp"
+    unrelated.write_text("unrelated")
     settings["enabled"] = False
     with pytest.raises(SpeechDebugDisabledError):
         await store.audio_async(record["recording_id"])
     await store.clear_async()
+    assert not partial.exists()
+    assert unrelated.read_text() == "unrelated"
     settings["enabled"] = True
     assert await store.list_async() == []
 
@@ -109,11 +117,12 @@ async def test_retention_removes_oldest_audio_and_results_and_applies_a_smaller_
         capture.finish(str(index), None)
         await store.list_async()
     assert [record["text"] for record in await store.list_async()] == ["2", "1"]
+    directory = DataDirectoryLayout(tmp_path).debug / "speech"
+    (directory / f".stt_unfinished.json.{uuid4().hex}.tmp").write_text("partial transcript")
     settings["speech_recording_limit"] = 1
     await store.prune_async()
     records = await store.list_async()
     assert [record["text"] for record in records] == ["2"]
-    directory = DataDirectoryLayout(tmp_path).debug / "speech"
     assert len(list(directory.iterdir())) == 2
     for recording_id in ("../outside", records[0]["recording_id"].upper()):
         with pytest.raises(ValueError):

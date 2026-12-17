@@ -9,6 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from core.storage.layout import DataDirectoryLayout
+from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.logging import get_logger
 from core.utils.owner_only import OWNER_ONLY_MODE
 
@@ -17,10 +18,20 @@ _PRIVATE_DIRECTORY_MODE = 0o700
 _LOGGER = get_logger("debug")
 
 
+def debug_directory_exists(directory: Path) -> bool:
+    """Distinguish a missing Debug directory from a link or an inaccessible entry."""
+    status = stat_or_none(directory, follow_symlinks=False)
+    if status is None:
+        return False
+    if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+        raise ValueError("Debug storage requires a regular directory")
+    return True
+
+
 def ensure_debug_directory(directory: Path) -> None:
-    """Prepare a Debug child for writing; no data is written through a link on POSIX."""
+    """Prepare a Debug child for writing without accepting linked directories."""
+    root = directory.parent
     if sys.platform != "win32":
-        root = directory.parent
         root.mkdir(mode=_PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
         descriptor = _open_private_directory(root)
         try:
@@ -30,7 +41,10 @@ def ensure_debug_directory(directory: Path) -> None:
         finally:
             os.close(descriptor)
     else:
-        directory.mkdir(parents=True, exist_ok=True)
+        if not debug_directory_exists(root):
+            root.mkdir(parents=True, exist_ok=True)
+        if not debug_directory_exists(directory):
+            directory.mkdir(exist_ok=True)
 
 
 def protect_retained_debug_artifacts(data_dir: str | Path) -> None:
