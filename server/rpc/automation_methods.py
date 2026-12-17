@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from datetime import datetime, time, timedelta, tzinfo
 from typing import Any
 
+from core.agents import AgentNotFoundError
 from core.automation import CronProjection
 from core.automation.cron import (
     CronDelivery,
@@ -74,6 +75,20 @@ def _require_trigger_authority(schedule_type: str) -> None:
 def _check_existing_job(service: Any, job_id: str) -> None:
     if not is_ssh_operator():
         _require_trigger_authority(service.get_job(job_id).schedule_type)
+
+
+async def _check_target_identity(
+    state: Any, params: JsonObject, agent_id: str | None, project_id: str | None
+) -> None:
+    """The reference lock keeps this check and the catalog write together."""
+    if "expected_incarnation" not in params:
+        return
+    if agent_id is None or project_id is not None:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "expected_incarnation requires an Identity Agent")
+    expected = _required_string(params, "expected_incarnation")
+    agent = await state.runtime.chat_sessions.run_async(state.runtime.agents.find, agent_id)
+    if agent is None or agent.incarnation != expected:
+        raise AgentNotFoundError(f"The original Agent at {agent_id} no longer exists")
 
 
 async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
@@ -164,6 +179,7 @@ async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
 
     try:
         async with _agent_reference_lock(state):
+            await _check_target_identity(state, params, agent_id, project_id)
             job = await state.runtime.cron_service.create_job(
                 agent_id=agent_id,
                 name=name,
@@ -500,6 +516,9 @@ async def _cron_update(state: Any, params: JsonObject) -> JsonObject:
     try:
         # Any update may select another Agent, Project or Session.
         async with _agent_reference_lock(state):
+            await _check_target_identity(
+                state, params, updates.get("agent_id"), updates.get("project_id")
+            )
             _check_existing_job(state.runtime.cron_service, job_id)
             job = await state.runtime.cron_service.update_job(
                 job_id,

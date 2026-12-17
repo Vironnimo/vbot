@@ -7,6 +7,7 @@ projects the service's jobs; the services own scheduling and target validation.
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -15,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from core.agents import AgentStore
 from core.automation import CronService
 from core.automation.cron import (
     CronAlert,
@@ -32,6 +34,7 @@ from core.projects import (
     ResolutionAgentNotFoundError,
     ResolutionProjectNotFoundError,
 )
+from core.sessions import ChatSessionManager
 from server.access import bound_principal
 from server.access._principal import HOST
 from server.events import ServerEventBus
@@ -745,6 +748,11 @@ async def test_a_jobs_unread_alert_is_returned_until_acknowledged() -> None:
             {"id": "job-1", "email": {"channel_id": "mail-main", "senders": ["ann"]}},
         ),
         ("automation.create", {**_CRON_PARAMS, "working_project_id": "../invalid"}),
+        (
+            "automation.create",
+            {**_CRON_PARAMS, "agent_id": "main@work", "expected_incarnation": "stamp"},
+        ),
+        ("automation.update", {"id": "job-1", "expected_incarnation": "stamp"}),
         ("automation.update", {"id": "job-1", "run_overrides": {"temperature": 0.2}}),
         ("automation.update", {"id": "job-1", "run_overrides": {"model": ""}}),
         (
@@ -776,6 +784,7 @@ async def test_automation_rpcs_reject_invalid_params_before_the_service(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("current_format_data_directory")
 @pytest.mark.parametrize(
     ("method", "params", "service_call"),
     [
@@ -785,7 +794,7 @@ async def test_automation_rpcs_reject_invalid_params_before_the_service(
     ],
 )
 async def test_job_creates_and_updates_wait_for_the_reference_lock(
-    method: str, params: JsonObject, service_call: tuple[str, str]
+    method: str, params: JsonObject, service_call: tuple[str, str], tmp_path: Path
 ) -> None:
     """A removal that holds the lock ends before a job can select its Agent or Session."""
     state = _cron_state()
@@ -803,6 +812,35 @@ async def test_job_creates_and_updates_wait_for_the_reference_lock(
     await request
 
     change.assert_called_once()
+
+    # A delayed selection must not follow the id onto its new owner, even
+    # for Workspace jobs with no pinned Session to expose the mismatch.
+    with (
+        closing(ChatSessionManager(tmp_path)) as sessions,
+        closing(AgentStore(tmp_path, sessions=sessions)) as agents,
+    ):
+        state.runtime.chat_sessions = sessions
+        state.runtime.agents = agents
+        original = agents.create("main")
+        selected = {
+            **params,
+            "agent_id": "main",
+            "expected_incarnation": original.created_at,
+            "working_project_id": None,
+            "session_rule": "same",
+        }
+        change.reset_mock()
+        async with state.agent_delete_lock:
+            delayed = asyncio.create_task(rpc_error(state, method, **selected))
+            await asyncio.sleep(0)
+            agents.finish_rename(agents.rename("main", "desk").rename)
+            replacement = agents.create("main")
+        assert (await delayed)["code"] == "agent_not_found"
+        change.assert_not_called()
+        selected["expected_incarnation"] = replacement.created_at
+        await rpc_result(state, method, **selected)
+        change.assert_called_once()
+        assert "expected_incarnation" not in change.call_args.kwargs
 
 
 @pytest.mark.asyncio

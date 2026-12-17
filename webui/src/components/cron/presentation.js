@@ -1,4 +1,5 @@
 import { activeLocaleTag, t } from '$lib/i18n.js';
+import { parseAgentAddress } from '$lib/agentAddress.js';
 import {
   CRON_DELIVERY_APP,
   CRON_DELIVERY_CHAT,
@@ -25,6 +26,7 @@ import {
   CRON_WEEKDAYS,
   cronKeepsDefaultProject,
   cronNeedsProjectChoice,
+  cronSessionPayload,
   cronScheduleFields,
   describeCronExpression,
 } from '$lib/cronView.js';
@@ -38,6 +40,13 @@ export function displayValue(value) {
 }
 
 export function cronSessionError(values, baseline) {
+  const target = cronSessionPayload(values, baseline);
+  if (
+    target.agent_id &&
+    !parseAgentAddress(target.agent_id).projectId &&
+    !target.expected_incarnation
+  )
+    return t('cron.form.agentPlaceholder');
   if (values.session_mode === 'existing' && !values.session_id)
     return t('cron.execution.chooseSession');
   if (

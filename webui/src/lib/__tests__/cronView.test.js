@@ -28,15 +28,23 @@ describe('cron form payloads and history projection', () => {
       'working_project_id',
     );
 
-    const form = createCronFormValues({
-      agent_id: 'main',
-      schedule_type: 'webhook',
-      working_project_id: null,
-      run_overrides: { model: 'fake/model', thinking_effort: 'high' },
-    });
+    const agents = [{ id: 'main', created_at: 'main-stamp' }];
+    const form = createCronFormValues(
+      {
+        agent_id: 'main',
+        schedule_type: 'webhook',
+        working_project_id: null,
+        run_overrides: { model: 'fake/model', thinking_effort: 'high' },
+      },
+      'UTC',
+      agents,
+    );
     expect(form.working_project_choice).toBe('workspace');
     expect(cronNeedsProjectChoice(form)).toBe(false);
     const saved = JSON.parse(cronFormFingerprint(form));
+    expect(buildUpdateCronPayload(form, saved)).not.toHaveProperty(
+      'expected_incarnation',
+    );
     expect(buildUpdateCronPayload(form, saved)).not.toHaveProperty(
       'working_project_id',
     );
@@ -56,12 +64,14 @@ describe('cron form payloads and history projection', () => {
     // Changing only the rule still needs the chosen Agent and Workspace.
     expect(buildUpdateCronPayload(form, saved)).toMatchObject({
       agent_id: 'main',
+      expected_incarnation: 'main-stamp',
       working_project_id: null,
       session_id: null,
       session_rule: 'same',
     });
     updateCronFormField(form, 'working_project_choice', 'project:work');
     expect(buildCreateCronPayload(form)).toMatchObject({
+      expected_incarnation: 'main-stamp',
       working_project_id: 'work',
       session_rule: 'same',
       run_overrides: { thinking_effort: 'low' },
@@ -79,7 +89,13 @@ describe('cron form payloads and history projection', () => {
     expect(cronNeedsProjectChoice(form)).toBe(false);
     updateCronFormField(form, 'session_mode', 'new');
     expect(cronNeedsProjectChoice(form)).toBe(true);
-    updateCronFormField(form, 'agent_id', 'builder@work');
+    updateCronFormField(form, 'agent_id', 'main@work', agents);
+    expect(buildCreateCronPayload(form)).not.toHaveProperty(
+      'expected_incarnation',
+    );
+    expect(buildUpdateCronPayload(form, saved)).not.toHaveProperty(
+      'expected_incarnation',
+    );
     expect(cronNeedsProjectChoice(form)).toBe(false);
     expect(buildCreateCronPayload(form)).not.toHaveProperty(
       'working_project_id',

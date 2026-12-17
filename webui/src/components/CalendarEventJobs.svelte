@@ -41,6 +41,7 @@
   import {
     CRON_DELIVERY_APP,
     applySavedCronSession,
+    cronAgentSelection,
     cronSessionFields,
     renameCronAgent,
     trackCronRequest,
@@ -82,10 +83,11 @@
   // The target catalog the options show. An Agent change rereads only the
   // Agents; reads are numbered, and a response older than the shown Agents is
   // dropped, also when a newer read failed.
-  let targetAgents = [];
+  let targetAgents = $state.raw([]);
   let targetTeams = [];
   let agentsRequested = 0;
   let agentsShown = 0;
+  let initialTargets;
   let lastAgentsRefreshToken = null;
   let projects = $state.raw([]);
   // The job in the dialog: null while it is closed, without an id while it
@@ -136,7 +138,7 @@
   }
 
   function updateField(field, value) {
-    updateCronFormField(editor, field, value);
+    updateCronFormField(editor, field, value, targetAgents);
     error = '';
   }
 
@@ -171,7 +173,7 @@
           ? t('calendar.jobs.targetsPartial')
           : '';
     }
-    loadTargets();
+    initialTargets = loadTargets();
     const unsubscribe = subscribeAgentRenames?.((oldId, newId) => {
       baseline = renameCronAgent(editor, baseline, oldId, newId);
       pendingSave?.renameAgent(oldId, newId);
@@ -224,6 +226,12 @@
     });
   }
 
+  async function editJob(id) {
+    // The row can appear before the roster supplies its Identity Agent's stamp.
+    if (!agentsShown) await initialTargets;
+    if (agentsShown) return withJob(id, beginNow);
+  }
+
   // A new job runs 30 minutes before the event starts.
   function beginNow(job) {
     const time = job
@@ -232,10 +240,10 @@
     editor = {
       id: job?.id ?? '',
       prompt: job?.prompt ?? '',
-      ...cronSessionFields(job),
+      ...cronSessionFields(job, targetAgents),
       ...time,
     };
-    if (!job) editor.agent_id = options[0]?.value ?? '';
+    if (!job) updateField('agent_id', options[0]?.value ?? '');
     baseline = job ? { ...editor } : null;
     error = '';
   }
@@ -290,7 +298,7 @@
         if (submitted.id) {
           baseline = {
             ...submitted,
-            ...applySavedCronSession(editor, submitted, saved),
+            ...applySavedCronSession(editor, submitted, saved, targetAgents),
           };
         } else editor = null;
       }
@@ -359,7 +367,7 @@
           label: t('common.edit'),
           group: 'open',
           disabled: blocked,
-          onSelect: () => withJob(job.id, beginNow),
+          onSelect: () => editJob(job.id),
         },
         {
           id: 'delete',
@@ -464,7 +472,7 @@
             class="calendar-job-main"
             use:tooltip={() => jobDetails(job)}
             onclick={() => {
-              if (!busy && !serverUnavailable) withJob(job.id, beginNow);
+              if (!busy && !serverUnavailable) editJob(job.id);
             }}
             oncontextmenu={(event) => openMenu(job, event)}
             onkeydown={(event) => {
@@ -572,7 +580,7 @@
               >
                 <Dropdown
                   id="calendar-job-target"
-                  value={editor.agent_id}
+                  value={cronAgentSelection(editor, targetAgents)}
                   options={targetOptions}
                   placeholder={t('calendar.jobs.chooseAgent')}
                   ariaLabel={t('calendar.jobs.agent')}
