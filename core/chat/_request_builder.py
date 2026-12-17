@@ -685,17 +685,15 @@ class RequestBuilder:
             request_block_definitions=request_block_definitions,
             **render_inputs,
         )
-        # Auto-injected prompt files (SOUL, pinned memory, project auto-load files,
-        # workspace includes) count as read for this session, so the agent can edit
-        # one directly without a redundant read call. Rebuilt every request, so the
-        # stamp always reflects what the model currently sees; a later on-disk change
-        # still trips the stale guard and forces a re-read.
-        await _CHAT_TRANSFORM_WORKERS.run(
-            stamp_prompt_files_read,
-            self._dependencies.file_read_state,
-            session.generation_id,
-            prompt_read_paths,
-        )
+        # A projected Compaction prompt may still be discarded. Keep its file
+        # reads with the projection until the Session accepts the new epoch.
+        if prompt_read_paths and not inputs.fresh_prompt_epoch:
+            await _CHAT_TRANSFORM_WORKERS.run(
+                stamp_prompt_files_read,
+                self._dependencies.file_read_state,
+                session.generation_id,
+                prompt_read_paths,
+            )
         prepared_messages = await _CHAT_TRANSFORM_WORKERS.run(
             _prepare_request_messages,
             system_prompt=with_secret_catalog(
@@ -757,6 +755,7 @@ class RequestBuilder:
             effort,
             model_shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
             startup_catalog=startup_catalog,
+            pending_prompt_reads=tuple(prompt_read_paths) if inputs.fresh_prompt_epoch else (),
         )
 
     @staticmethod

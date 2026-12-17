@@ -694,11 +694,13 @@ async def test_compaction_pins_the_effort_the_runs_requests_use_now(
 @pytest.mark.asyncio
 async def test_workspace_includes_follow_the_epoch_across_runs_forks_and_compaction(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from datetime import UTC, datetime
 
     from core.prompts.blocks import LayoutEntry
     from core.secrets.agent_secrets import AgentSecrets
+    from core.tools.file_state import StaleReason
     from tests.core.prompts.prompts_test_support import StubBlockStore, _agent, _manager
     from tests.core.secrets.secrets_test_support import data_directory, open_store
 
@@ -756,7 +758,18 @@ async def test_workspace_includes_follow_the_epoch_across_runs_forks_and_compact
     context = await build(session, "reload")
     assert context.request_state.messages[0]["content"] == initial
 
+    def fail_estimation(*args: Any, **kwargs: Any) -> int:
+        raise RuntimeError("projection failed")
+
+    check_stale = runtime.file_read_state.check_stale
+    assert check_stale(session.generation_id, included.resolve()) is StaleReason.MODIFIED
+    with monkeypatch.context() as patch:
+        patch.setattr(context.context_usage, "estimate", fail_estimation)
+        assert await compact_context(loop, context) is context.request_state
+    assert check_stale(session.generation_id, included.resolve()) is StaleReason.MODIFIED
+
     refreshed = await compact_context(loop, context)
+    assert check_stale(session.generation_id, included.resolve()) is None
     prompt = refreshed.messages[0]["content"]
     assert prompt.count("second {model}") == 2 and "appeared" in prompt
     assert (await build(session, "next")).request_state.messages[0]["content"] == prompt

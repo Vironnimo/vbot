@@ -176,6 +176,8 @@ class RequestState:
     effort: EffortState | None = None
     # A Compaction projection owns this fresh budget until its checkpoint commits.
     image_budget: RequestImageBudget | None = None
+    # Workspace includes in a projected prompt count as read only after commit.
+    pending_prompt_reads: tuple[FileRead, ...] = ()
     model_shell_name: str | None = None
 
     # Measured for the first Tool pin, a Quick Chat image or the Scratch announcement.
