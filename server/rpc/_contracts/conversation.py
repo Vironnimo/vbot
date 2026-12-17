@@ -1104,6 +1104,7 @@ _CHAT_RPC_ONLY_FIELDS = {
         "Accessor file mentions snapshot files into human input; "
         "Extensions supply explicit content."
     ),
+    "expected_file_root": "Binds a human file selection to its files.list working location.",
     "reply_surface": (
         "Accessor response routing must not turn Extension SYSTEM input "
         "into a human command surface."

@@ -76,6 +76,11 @@ _CHAT_RPC_WORKERS = OwnerWorkerPools[SessionAddress](name="chat-rpc", max_worker
 _LOGGER = get_logger("server.rpc.chat")
 
 
+def _display_mention_root(root: Path | SshDirectory) -> str:
+    """The working location returned by files.list and confirmed at submission."""
+    return f"{root.host}:{root.path}" if isinstance(root, SshDirectory) else str(root)
+
+
 @asynccontextmanager
 async def _mention_root(
     state: Any,
