@@ -95,9 +95,13 @@ describe('DebugView', () => {
   });
 
   it('renders the shared empty state when no traces exist', async () => {
+    debugTraceListMock.mockRejectedValueOnce(new Error('index unavailable'));
     mountedComponent = mountDebugView({ target: document.body });
     flushSync();
 
+    await waitForText('index unavailable');
+    expect(document.querySelector('.debug-view .empty-state')).toBeNull();
+    retryIndexLoad();
     await waitForCondition(() =>
       document.querySelector('.debug-view .empty-state'),
     );
@@ -188,7 +192,8 @@ describe('DebugView', () => {
     });
     debugTraceListMock.mockResolvedValue({ traces: [a, b] });
     debugTraceGetMock.mockResolvedValue({ trace: fullTraceFixture(a) });
-    mountedComponent = mountDebugView({ target: document.body });
+    const props = reactiveProps({ debugTracesRefreshToken: 0 });
+    mountedComponent = mountDebugView({ target: document.body, props });
     await waitForText('claude');
     clickTraceRow('a');
     await switchToDetailTabWhenReady('request');
@@ -236,6 +241,16 @@ describe('DebugView', () => {
     chooseDropdownOption('debug-trace-provider-filter', 'anthropic');
     expect(document.querySelectorAll('.debug-trace')).toHaveLength(1);
     expect(document.querySelector('.debug-trace').dataset.traceId).toBe('b');
+
+    debugTraceListMock.mockResolvedValue({ traces: [a] });
+    props.debugTracesRefreshToken += 1;
+    await waitForCondition(() => document.querySelector('.trace-no-matches'));
+    expect(dropdownTriggerLabel('debug-trace-provider-filter')).toBe(
+      'anthropic',
+    );
+    document.querySelector('.trace-no-matches button').click();
+    flushSync();
+    expect(getSelectedTraceId()).toBe('a');
   });
 
   it('sets Model and Provider ids in Mono but keeps the Model Probe label in Sans', async () => {
@@ -537,42 +552,68 @@ describe('DebugView', () => {
     expect(responseBlock?.textContent).toContain('"delta":" there"');
   });
 
-  it('inspects the trace named by the place and steps through rows and back to the list', async () => {
-    const traceA = traceListEntry({ trace_id: 'trace-a', model_id: 'gpt-5.2' });
-    const traceB = traceListEntry({
-      trace_id: 'trace-b',
-      provider_id: 'anthropic',
-      model_id: 'claude-sonnet-4',
-    });
-    debugTraceListMock.mockResolvedValue({ traces: [traceA, traceB] });
-    debugTraceGetMock.mockImplementation(async (traceId) => ({
-      trace: fullTraceFixture(traceId === 'trace-a' ? traceA : traceB),
-    }));
-    const navigation = createStandaloneNavigation(['trace-b']);
-    mountedComponent = mountDebugView({
-      target: document.body,
-      props: { navigation },
-    });
+  it.each(['reopen', 'invalidation'])(
+    'inspects the newly linked trace during %s and steps back to the list',
+    async (refresh) => {
+      const traceA = traceListEntry({
+        trace_id: 'trace-a',
+        model_id: 'gpt-5.2',
+      });
+      const traceB = traceListEntry({
+        trace_id: 'trace-b',
+        provider_id: 'anthropic',
+        model_id: 'claude-sonnet-4',
+      });
+      debugTraceListMock.mockResolvedValueOnce({ traces: [traceB] });
+      debugTraceGetMock.mockImplementation(async (traceId) => ({
+        trace: fullTraceFixture(traceId === 'trace-a' ? traceA : traceB),
+      }));
+      const navigation = createStandaloneNavigation(['trace-b']);
+      const props = reactiveProps({
+        navigation,
+        active: true,
+        debugTracesRefreshToken: 0,
+      });
+      mountedComponent = mountDebugView({ target: document.body, props });
 
-    await waitForCondition(
-      () =>
-        document.querySelector('.detail-header h3')?.textContent ===
-        'claude-sonnet-4',
-    );
-    expect(getSelectedTraceId()).toBe('trace-b');
+      await waitForCondition(
+        () =>
+          document.querySelector('.detail-header h3')?.textContent ===
+          'claude-sonnet-4',
+      );
+      expect(getSelectedTraceId()).toBe('trace-b');
 
-    clickTraceRow('trace-a');
-    expect(navigation.place).toEqual(['trace-a']);
-    await waitForCondition(
-      () =>
-        document.querySelector('.detail-header h3')?.textContent === 'gpt-5.2',
-    );
+      // The existing list predates the linked trace. Keep the link, but never
+      // show the previous trace under it while refreshing or after a failure.
+      debugTraceListMock.mockRejectedValueOnce(new Error('index unavailable'));
+      if (refresh === 'reopen') props.active = false;
+      else props.debugTracesRefreshToken += 1;
+      flushSync();
+      debugTraceListMock.mockResolvedValue({ traces: [traceA, traceB] });
+      navigation.navigate(['trace-a']);
+      props.active = true;
+      flushSync();
+      expect(navigation.place).toEqual(['trace-a']);
+      expect(document.querySelector('.detail-header')).toBeNull();
+      await waitForText('index unavailable');
+      expect(navigation.place).toEqual(['trace-a']);
+      expect(getSelectedTraceId()).toBeNull();
+      retryIndexLoad();
+      await waitForCondition(
+        () =>
+          document.querySelector('.detail-header h3')?.textContent ===
+          'gpt-5.2',
+      );
+      clickTraceRow('trace-b');
+      expect(navigation.place).toEqual(['trace-b']);
+      await waitForCondition(() => getSelectedTraceId() === 'trace-b');
 
-    document.querySelector('.detail-back button').click();
-    flushSync();
-    expect(navigation.place).toEqual([]);
-    expect(getSelectedTraceId()).toBeNull();
-  });
+      document.querySelector('.detail-back button').click();
+      flushSync();
+      expect(navigation.place).toEqual([]);
+      expect(getSelectedTraceId()).toBeNull();
+    },
+  );
 
   it('keeps the inspected trace across refreshes while it is listed and closes it once it is gone', async () => {
     const navigation = createStandaloneNavigation();
@@ -687,24 +728,38 @@ describe('DebugView', () => {
     expect(debugTraceClearMock).toHaveBeenCalledOnce();
   });
 
-  it('keeps a failed clear visible without dropping the inspected payload', async () => {
+  it('keeps a failed clear visible and accepts an outstanding detail until a successful retry', async () => {
     const entry = traceListEntry();
     debugTraceListMock.mockResolvedValue({ traces: [entry] });
-    debugTraceGetMock.mockResolvedValue({
+    const detail = Promise.withResolvers();
+    debugTraceGetMock.mockReturnValue(detail.promise);
+    debugTraceClearMock.mockRejectedValueOnce(
+      new Error('test-owned-clear-error'),
+    );
+    const props = reactiveProps({ active: true });
+    mountedComponent = mountDebugView({ target: document.body, props });
+    await waitForText(entry.model_id);
+    clickTraceRow(entry.trace_id);
+    await waitForCondition(() => debugTraceGetMock.mock.calls.length === 1);
+    clearAllTraces();
+    await waitForText('test-owned-clear-error');
+    expect(document.querySelector('.detail-header')).toBeNull();
+    detail.resolve({
       trace: fullTraceFixture(entry, {
         request: { body: 'test-owned-retained-body' },
       }),
     });
-    debugTraceClearMock.mockRejectedValueOnce(
-      new Error('test-owned-clear-error'),
+    await waitForBodyText('test-owned-retained-body');
+    expect(document.body.textContent).toContain('test-owned-clear-error');
+    const retry = Promise.withResolvers();
+    debugTraceClearMock.mockReturnValueOnce(retry.promise);
+    storageButton(t('common.confirm')).click();
+    props.active = false;
+    flushSync();
+    retry.resolve({ cleared: true });
+    await waitForCondition(() =>
+      document.querySelector('.debug-view .empty-state'),
     );
-    mountedComponent = mountDebugView({ target: document.body });
-    await waitForText(entry.model_id);
-    clickTraceRow(entry.trace_id);
-    await switchToDetailTabWhenReady('request');
-    clearAllTraces();
-    await waitForText('test-owned-clear-error');
-    expect(getBodyBlockText()).toBe('test-owned-retained-body');
     expect(debugTraceListMock).toHaveBeenCalledOnce();
   });
 
@@ -970,6 +1025,12 @@ function storageButton(label) {
   return [...document.querySelectorAll('.storage-actions button')].find(
     (button) => button.textContent.trim() === label,
   );
+}
+
+function retryIndexLoad() {
+  [...document.querySelectorAll('.debug-view button')]
+    .find((button) => button.textContent.trim() === t('common.retry'))
+    .click();
 }
 
 function clearAllTraces() {

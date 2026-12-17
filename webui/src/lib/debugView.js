@@ -29,8 +29,6 @@ export function applyTraceList(state, result) {
 export function applyTraceDetail(state, result) {
   const trace = isPlainObject(result?.trace) ? result.trace : null;
   state.selectedTrace = trace;
-  state.loading = false;
-  state.error = '';
   return state.selectedTrace;
 }
 
@@ -38,10 +36,9 @@ export function selectTrace(state, traceId) {
   const normalizedId = asOptionalText(traceId);
   const traces = Array.isArray(state?.traces) ? state.traces : [];
   const selectedTrace =
-    normalizedId !== null &&
-    traces.some((trace) => trace.trace_id === normalizedId)
-      ? (traces.find((trace) => trace.trace_id === normalizedId) ?? null)
-      : null;
+    normalizedId === null
+      ? null
+      : (traces.find((trace) => trace.trace_id === normalizedId) ?? null);
 
   state.selectedTrace = selectedTrace;
   return state.selectedTrace;
@@ -64,12 +61,8 @@ export function applyDebugStatus(state, result) {
   };
 }
 
-export function applyModelProbeProviders(state, result) {
-  const providerItems = Array.isArray(result?.providers?.items)
-    ? result.providers.items
-    : [];
-  state.modelProbeProviders = normalizeModelProbeProviders(providerItems);
-  state.error = '';
+export function applyModelProbeProviders(state, providers) {
+  state.modelProbeProviders = providers;
 
   if (
     state.modelProbeProvider &&
@@ -195,42 +188,34 @@ function normalizeTraceEntry(trace) {
   };
 }
 
-function normalizeModelProbeProviders(providers) {
-  return providers
-    .map((provider) => {
-      const id = asOptionalText(provider?.id ?? provider?.provider_id);
-      if (id === null) {
-        return null;
-      }
-
-      const name = asOptionalText(provider?.name);
-      const rawConnections = Array.isArray(provider?.connections)
-        ? provider.connections
-        : [];
-
-      const connections = rawConnections
-        .map((connection) => {
-          const connectionId = asOptionalText(
-            connection?.id ?? connection?.connection_id,
-          );
-          if (connectionId === null) {
-            return null;
-          }
-
-          return {
-            id: connectionId,
-            name: asOptionalText(connection?.name) ?? connectionId,
-          };
-        })
-        .filter((connection) => connection !== null);
-
-      return {
+export function modelProbeProviders(settings) {
+  const providers = settings?.providers?.items;
+  if (!Array.isArray(providers)) return [];
+  const available = [];
+  for (const provider of providers) {
+    const id = asOptionalText(provider?.id);
+    if (!id || !Array.isArray(provider.connections)) continue;
+    const connections = [];
+    for (const connection of provider.connections) {
+      const connectionId = asOptionalText(connection?.id);
+      if (!connectionId) continue;
+      if (!(connection.model_probe_available ?? provider.models_endpoint))
+        continue;
+      connections.push({
+        id: connectionId,
+        name:
+          asOptionalText(connection.name || connection.label) ?? connectionId,
+      });
+    }
+    if (connections.length) {
+      available.push({
         id,
-        name: name ?? id,
+        name: asOptionalText(provider.name) ?? id,
         connections,
-      };
-    })
-    .filter((provider) => provider !== null);
+      });
+    }
+  }
+  return available;
 }
 
 function normalizeProbePreview(normalized) {

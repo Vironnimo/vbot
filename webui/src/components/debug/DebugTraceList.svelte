@@ -17,7 +17,7 @@
   let provider = $state('');
   let visible = $derived(filterTraces(traces, query, status, provider));
   let providers = $derived(
-    [...new Set(traces.map((trace) => trace.provider_id))]
+    [...new Set([provider, ...traces.map((trace) => trace.provider_id)])]
       .filter((item) => typeof item === 'string' && item)
       .sort(),
   );
