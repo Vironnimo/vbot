@@ -415,19 +415,14 @@ async def set_extension_credential_async(
     runtime: Runtime, key: str, value: str, *, expected: str | None = None
 ) -> bool:
     storage = runtime.storage
-    reloads = runtime._credential_reloads
 
     async def write_and_reload() -> bool:
         if not await _CREDENTIAL_WRITES.run(
             _store_extension_credential, storage, key, value, expected
         ):
             return False
-        # A newer reload can have superseded our read without publishing yet.
-        # Follow the winner, retrying from disk if it failed or was cancelled.
-        while runtime._started and runtime._storage is storage:
+        if runtime._started and runtime._storage is storage:
             await runtime.reload_environment_credentials_async()
-            if await reloads.wait_for_publication():
-                break
         return True
 
     return await settle_before_cancelling(write_and_reload())
@@ -563,13 +558,19 @@ def reload_environment_credentials(runtime: Runtime) -> None:
 
 
 async def reload_environment_credentials_async(runtime: Runtime) -> None:
-    """Read credentials off-loop before updating the live resolver and Skill snapshots."""
+    """Wait for a published snapshot at least as recent as this request."""
     runtime._ensure_started()
+    storage = runtime.storage
     reloads = runtime._credential_reloads
-    with reloads.reading() as generation:
-        credentials = await _RUNTIME_WORKERS.run(runtime.storage.load_environment)
-        while active := reloads.publish(runtime, generation, credentials):
-            await asyncio.shield(asyncio.wrap_future(active))
+    while runtime._started and runtime._storage is storage:
+        with reloads.reading() as generation:
+            credentials = await _RUNTIME_WORKERS.run(storage.load_environment)
+            while active := reloads.publish(runtime, generation, credentials):
+                await asyncio.shield(asyncio.wrap_future(active))
+        # A newer read may have superseded ours. Mutations need its published
+        # state before replying or invalidating consumers. Retry on its failure.
+        if await reloads.wait_for_publication():
+            return
 
 
 def reload_custom_providers(runtime: Runtime) -> None:

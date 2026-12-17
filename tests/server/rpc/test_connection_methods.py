@@ -25,6 +25,7 @@ from core.providers.providers import (
     ProviderRegistry,
 )
 from core.providers.reasoning import REASONING_INTENT_ON, ReasoningIntent
+from core.runtime._workers import _RUNTIME_WORKERS
 from core.runtime.runtime import Runtime
 from core.secrets import CREDENTIAL_NAMES_IGNORE_CASE, CREDENTIALS
 from core.storage import StorageError
@@ -405,6 +406,86 @@ async def test_connection_set_enabled_persists_and_reports_local_reachability(
 # ---------------------------------------------------------------------------
 # provider.set_key / provider.unset_key
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove", [False, True], ids=["save-after-failure", "remove"])
+async def test_account_mutation_waits_for_a_superseding_extension_credential_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove: bool
+) -> None:
+    key = "OPENROUTER_API_KEY__WORK"
+    token = "VBOT_MCP_SAMPLE_OAUTH_TOKENS"
+    monkeypatch.delenv(key, raising=False)
+    runtime = Runtime(Config(data_dir=tmp_path / "data"), safe_startup_mode="test")
+    runtime.start()
+    state = SimpleNamespace(runtime=runtime, event_bus=ServerEventBus())
+    host = runtime._extension_host()
+    if remove:
+        host.set_credential(key, "old")
+    run = _RUNTIME_WORKERS.run
+    reload = runtime.reload_environment_credentials_async
+    account_read, release_account = asyncio.Event(), asyncio.Event()
+    token_read, release_token = asyncio.Event(), asyncio.Event()
+    returned = asyncio.Event()
+
+    async def hold_snapshots(function, *args, **kwargs):
+        snapshot = await run(function, *args, **kwargs)
+        if function == runtime.storage.load_environment and not token_read.is_set():
+            if token not in snapshot:
+                account_read.set()
+                await release_account.wait()
+            else:
+                token_read.set()
+                await release_token.wait()
+                if not remove:
+                    # The displaced save must read again when the new reload fails.
+                    raise OSError("test-owned reload failure")
+        return snapshot
+
+    async def observe_reload() -> None:
+        await reload()
+        returned.set()
+
+    monkeypatch.setattr(_RUNTIME_WORKERS, "run", hold_snapshots)
+    monkeypatch.setattr(runtime, "reload_environment_credentials_async", observe_reload)
+    params = {} if remove else {"value": "new"}
+    rpc = asyncio.create_task(
+        rpc_result(
+            state,
+            "provider.unset_key" if remove else "provider.set_key",
+            provider_id="openrouter",
+            account="work",
+            **params,
+        )
+    )
+    refresh = None
+    try:
+        await asyncio.wait_for(account_read.wait(), 2)
+        refresh = asyncio.create_task(host.set_credential_async(token, "token"))
+        await asyncio.wait_for(token_read.wait(), 2)
+        release_account.set()
+        await asyncio.sleep(0)
+        assert not returned.is_set()
+        assert not resource_changes(state)
+        release_token.set()
+        if remove:
+            assert await refresh
+        else:
+            with pytest.raises(OSError, match="test-owned"):
+                await refresh
+        result = await asyncio.wait_for(rpc, 2)
+        assert result["configured"] is (not remove)
+        assert runtime.provider_credentials.is_usable("openrouter", "openrouter:api-key:work") is (
+            not remove
+        )
+        assert resource_changes(state, "providers") == [{"kind": "providers"}]
+    finally:
+        release_account.set()
+        release_token.set()
+        if refresh is not None:
+            await asyncio.gather(refresh, return_exceptions=True)
+        await asyncio.gather(rpc, return_exceptions=True)
+        await runtime.aclose()
 
 
 @pytest.mark.asyncio

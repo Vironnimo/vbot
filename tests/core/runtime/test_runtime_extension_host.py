@@ -778,10 +778,11 @@ async def test_extension_write_waits_for_live_credentials_after_a_superseding_re
     monkeypatch.delenv(key, raising=False)
     loop = asyncio.get_running_loop()
     load = runtime.storage.load_environment
-    reload_credentials = runtime.reload_environment_credentials_async
+    reloads = runtime._credential_reloads
+    wait_for_publication = reloads.wait_for_publication
     first_read = asyncio.Event()
     second_read = asyncio.Event()
-    first_returned = asyncio.Event()
+    waiting_for_publication = asyncio.Event()
     release_first = threading.Event()
     release_second = threading.Event()
     debug = loop.get_debug()
@@ -792,11 +793,11 @@ async def test_extension_write_waits_for_live_credentials_after_a_superseding_re
         assert release.wait(5)
         return snapshot
 
-    async def observe_first_reload() -> None:
-        await reload_credentials()
-        first_returned.set()
+    async def observe_wait() -> bool:
+        waiting_for_publication.set()
+        return await wait_for_publication()
 
-    monkeypatch.setattr(runtime, "reload_environment_credentials_async", observe_first_reload)
+    monkeypatch.setattr(reloads, "wait_for_publication", observe_wait)
     monkeypatch.setattr(
         runtime.storage, "load_environment", lambda: held_read(first_read, release_first)
     )
@@ -812,12 +813,11 @@ async def test_extension_write_waits_for_live_credentials_after_a_superseding_re
             newer = asyncio.create_task(asyncio.to_thread(host.set_credential, key, "newest"))
         else:
             runtime.storage.set_data_dir_credential(key, "newest")
-            newer = asyncio.create_task(reload_credentials())
+            newer = asyncio.create_task(runtime.reload_environment_credentials_async())
         await asyncio.wait_for(second_read.wait(), 2)
         monkeypatch.setattr(runtime.storage, "load_environment", load)
         release_first.set()
-        await asyncio.wait_for(first_returned.wait(), 2)
-        await asyncio.sleep(0)
+        await asyncio.wait_for(waiting_for_publication.wait(), 2)
         assert not write.done()
         assert not host.resolve_credential(key)
         if replacement == "shutdown":

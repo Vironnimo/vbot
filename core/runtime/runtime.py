@@ -1053,7 +1053,7 @@ class Runtime(RuntimeServiceGraph):
         _settings.reload_environment_credentials(self)
 
     async def reload_environment_credentials_async(self) -> None:
-        """Read credentials off-loop before updating the live resolver and Skill snapshots."""
+        """Read off-loop and wait for this or a newer snapshot to reach live consumers."""
         await _settings.reload_environment_credentials_async(self)
 
     def account_credentials_changed(
