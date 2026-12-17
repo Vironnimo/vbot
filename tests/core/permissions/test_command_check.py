@@ -717,10 +717,40 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "literal-list-reads-check-every-file",
                 ),
                 (
+                    "$files = @(\n 'src/a', 'src/b', 'src/c'\n)\n"
+                    "foreach ($f in $files) { if (-not (Test-Path $f)) { $f } }",
+                    None,
+                    "assigned-array-of-literal-paths",
+                ),
+                (
+                    "$files=@('src/a','secrets/b','src/c'); "
+                    "foreach ($f in $files) { Get-Content $f }",
+                    "deny_rule",
+                    "assigned-array-checks-interior-paths",
+                ),
+                *(
+                    (
+                        f"$files=@({items}); foreach ($f in $files) {{ Get-Content $f }}",
+                        "unanalyzable",
+                        f"unproven-array-{label}",
+                    )
+                    for label, items in (
+                        ("dynamic", "'src/a',$other"),
+                        ("additional-output", "'src/a','src/b'; $other"),
+                        ("redirected", "'src/a','src/b' > out"),
+                    )
+                ),
+                (
                     "$files='src/a','src/b'; $copy=$files; "
                     "foreach ($f in $files) { Get-Content $f }",
                     "unanalyzable",
                     "an-aliased-array-is-not-an-immutable-path-list",
+                ),
+                (
+                    "$files=@('src/a','src/b'); $files[0]='other'; "
+                    "foreach ($f in $files) { Get-Content $f }",
+                    "unanalyzable",
+                    "mutated-array-is-not-an-immutable-path-list",
                 ),
                 (
                     "$names='alpha','beta'; "
