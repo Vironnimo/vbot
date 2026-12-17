@@ -333,7 +333,14 @@ def test_the_proxy_joins_an_epoch_once_a_tool_exists_that_the_pin_does_not_list(
     assert view.request_tools() == [read, proxy]
     assert "through call_tool" in render_tool_change(view.changes[-1])
 
-    # Removal and re-enablement change access without changing either wire list.
+    # Revoking all access also disables the proxy. The fallback keeps the
+    # same list, without suddenly naming the revoked target.
+    assert view.fallback_request_tools({}) == [read, proxy]
+    revoked = view.with_changes(view.plan(_catalog()))
+    assert not revoked.allowed_names
+    assert revoked.fallback_request_tools({}) == [read, proxy]
+
+    # If only the proxy is unavailable the fallback still needs a direct call.
     without = view.with_changes(view.plan(_catalog(read, extra)))
     assert without.removed_names == {"call_tool"}
     assert without.definitions() == [read, extra]
@@ -342,7 +349,7 @@ def test_the_proxy_joins_an_epoch_once_a_tool_exists_that_the_pin_does_not_list(
     assert _plan(without, catalog)[0] == ("added", "call_tool", True, False)
     restored = without.with_changes(without.plan(catalog))
     assert restored.request_tools() == [read, proxy]
-    assert restored.fallback_request_tools({}) == [read, proxy, extra]
+    assert restored.fallback_request_tools({}) == [read, proxy]
     assert "call_tool" in restored.allowed_names
 
 

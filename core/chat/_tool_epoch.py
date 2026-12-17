@@ -578,6 +578,12 @@ class ToolEpochView:
 
         tools = self.request_tools()
         listed = {tool["name"] for tool in tools}
+        # Withdrawing all Tool access disables the proxy too. Keep its
+        # original list instead of exposing newly revoked targets directly.
+        if CALL_TOOL_NAME in self.allowed_names or (
+            CALL_TOOL_NAME in listed and not self.allowed_names
+        ):
+            return tools
         first: dict[str, JsonObject] = {}
         for change in self.changes:
             if change.definition is not None:
