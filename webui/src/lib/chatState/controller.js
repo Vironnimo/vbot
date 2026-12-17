@@ -944,6 +944,8 @@ function messageParams(content, options = {}) {
   }
   if (Array.isArray(options.fileMentions) && options.fileMentions.length > 0) {
     params.file_mentions = options.fileMentions;
+    if (options.expectedFileRoot)
+      params.expected_file_root = options.expectedFileRoot;
   }
   return params;
 }

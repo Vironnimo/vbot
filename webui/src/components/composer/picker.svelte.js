@@ -158,8 +158,10 @@ export function createComposerPicker(context) {
     triggerContext?.marker === '@'
       ? mentionCandidates({
           index: mentionIndex,
+          indexRoot: fileRoot,
           directory: mentionDirectory ?? '',
           entries: mentionListing?.entries ?? [],
+          directoryRoot: mentionListing?.root,
           query: autocompleteQuery,
           limit: MAX_FILE_MATCHES,
         })
@@ -629,9 +631,10 @@ export function createComposerPicker(context) {
       if (!suffix) suffix = ' ';
       if (suffix.startsWith(' ')) nextCursorPosition += 1;
     }
-    const root = mentionListing?.root ?? fileRoot;
     context.content = `${prefix}${insertedToken}${suffix}`;
-    context.noteContentEdited(isDirectory ? null : { path, root });
+    context.noteContentEdited(
+      isDirectory ? null : { path, root: row.root ?? null },
+    );
     resetActiveIndex();
     if (isDirectory) {
       triggerContext = {

@@ -128,12 +128,13 @@
     const draft = editDraft;
     const generation = draft.generation;
     const currentEditingId = draft.id;
-    const nextContent = editDraft.content.trim();
+    // Leading whitespace can put a file reference inside indented code.
+    const nextContent = draft.content;
     if (!currentEditingId || editUnavailable) {
       return;
     }
 
-    if (!nextContent) {
+    if (!nextContent.trim()) {
       editDraft.error = t('queue.editError');
       return;
     }
@@ -159,7 +160,7 @@
       draft.error = t('queue.editError');
       return;
     }
-    if (draft.content.trim() === nextContent) {
+    if (draft.content === nextContent) {
       cancelEdit(draft);
     } else {
       draft.original = nextContent;

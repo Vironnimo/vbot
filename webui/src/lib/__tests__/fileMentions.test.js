@@ -32,6 +32,8 @@ describe('extractMentionTokens', () => {
       ['notes/meeting notes.md', 'a "b".txt'],
     ],
     [String.raw`@"dir\\x y"`, [String.raw`dir\x y`]],
+    [String.raw`@"dir\notes.md"`, [String.raw`dir\notes.md`]],
+    [String.raw`@"report\u000A@.env"`, ['report\n@.env']],
     ['unclosed @"notes/meeting notes.md', []],
     ['@"open @hidden\n@visible\nfinish"', ['visible']],
     ['Use "@" in @file.md and @"test file"', ['file.md', 'test file']],
@@ -54,6 +56,8 @@ describe('extractMentionTokens', () => {
 describe('literal file mentions', () => {
   it.each([
     '`@hidden`',
+    'Use `C:\\` and `@hidden` now',
+    'Use ``C:\\`` and ``@hidden`` now',
     '`@"unfinished`',
     '``a ` @hidden ` b``',
     '```@hidden```',
@@ -64,10 +68,14 @@ describe('literal file mentions', () => {
     '- ```js\n  @hidden\n  ```\n',
     '10. ~~~\n    @hidden\n    ~~~\n',
     '- > @hidden\n',
+    '-     @hidden\n\n',
+    '- - > @hidden\n\n',
+    '1. - ~~~\n     @hidden\n     ~~~\n',
     '    @hidden\n\t@hidden\n',
     '  > @hidden\n>> @hidden\n',
     '"@hidden"',
     '"@"',
+    'Ein Zitat "@hidden und @" hier',
     "'don't send @hidden'",
     '‘don’t send @hidden’',
     '“@hidden” „@hidden“ ‚@hidden‘',
@@ -116,6 +124,7 @@ describe('findOpenQuotedMention', () => {
     ['see @"meeting notes/ag', { start: 4, query: 'meeting notes/ag' }],
     ['@"', { start: 0, query: '' }],
     [String.raw`@"a \"b`, { start: 0, query: 'a "b' }],
+    [String.raw`@"report\u000a@.env`, { start: 0, query: 'report\n@.env' }],
     // Closed, interrupted by a line break, or glued to a word: not open.
     ['@"done.md" and more', null],
     ['@"two\nlines', null],
@@ -235,6 +244,9 @@ describe('formatMentionToken', () => {
       '@"notes/meeting notes.md"',
     );
     expect(formatMentionToken('a "b".txt')).toBe('@"a \\"b\\".txt"');
+    expect(formatMentionToken('report\r\n@.env')).toBe(
+      String.raw`@"report\u000d\u000a@.env"`,
+    );
   });
 
   it('round-trips every listed path into a mention', async () => {
@@ -249,6 +261,10 @@ describe('formatMentionToken', () => {
       'notes/@todo `code` „title“.md',
       String.raw`dir\with\backslash.txt`,
       'report (final).md',
+      '.env',
+      'report\n@.env',
+      'a\r\n\v\f\u001c\u001d\u001e\u0085\u2028\u2029@.env',
+      String.raw`report\u000a@.env`,
       'trailing.dot.',
     ];
     for (const file of files) {

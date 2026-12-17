@@ -534,6 +534,7 @@ describe('send and edit admission', () => {
     // carries none.
     const outcome = await controller.sendToNewSession(draft, 'Hello', {
       fileMentions: ['notes.md'],
+      expectedFileRoot: '/work',
       widgetStates: [{ widget_id: 'w1', state: { size: 2 } }],
     });
     expect(startChatRun).toHaveBeenLastCalledWith({
@@ -542,6 +543,7 @@ describe('send and edit admission', () => {
       content: 'Hello',
       input_id: expect.any(String),
       file_mentions: ['notes.md'],
+      expected_file_root: '/work',
     });
     const created = chatState.sessions['builder@vbot::created'];
     expect(onSessionCreated).toHaveBeenCalledWith(created);

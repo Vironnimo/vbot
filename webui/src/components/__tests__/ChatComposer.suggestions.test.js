@@ -365,6 +365,7 @@ describe('ChatComposer suggestions', () => {
       await settle(5);
       expect(onSendMessage).toHaveBeenCalledWith(expect.any(String), {
         fileMentions: [file.path],
+        expectedFileRoot: file.root,
       });
     });
 
@@ -403,7 +404,11 @@ describe('ChatComposer suggestions', () => {
         const onSendMessage = vi.fn().mockResolvedValue(true);
         const onListFiles = vi
           .fn()
-          .mockResolvedValue({ root: '/original', files: ['note.md'] });
+          .mockImplementation(async (request) =>
+            request
+              ? { root, entries: [] }
+              : { root: '/original', files: ['note.md'] },
+          );
         composer.mount({ draftKey: key, onSendMessage, onListFiles });
         typeInComposer('Read @not');
         await settle();
