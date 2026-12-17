@@ -470,6 +470,8 @@ async def test_compaction_calibrates_from_the_final_physical_request(last) -> No
     [
         (["output_truncated"], ["failed"], ["incomplete"]),
         (["cancelled"], ["cancelled"], [None]),
+        (["late-stop"], ["cancelled"], [None]),
+        (["late-drop"], ["cancelled"], [None]),
         (["rejected"], ["failed"], ["provider"]),
         (["overflow"], ["failed"], ["rejected"]),
         (["dropped", "stop"], ["failed", "completed"], ["network", None]),
@@ -481,6 +483,8 @@ async def test_compaction_calibrates_from_the_final_physical_request(last) -> No
     ids=[
         "truncated",
         "cancelled",
+        "stop-swallowed-before-completion",
+        "stop-replaced-with-retryable-error",
         "fatal-provider-error",
         "unreducible-context-overflow",
         "dropped-once",
@@ -505,10 +509,22 @@ async def test_compaction_attempts_retain_usage_and_retry_a_transient_failure_on
     class FlakyAdapter(StubAdapter):
         @override
         async def stream(self, messages, **kwargs):
-            yield {"type": "usage", "input_tokens": 75}
             outcome = remaining.pop(0)
+            if outcome != "late-stop":
+                yield {"type": "usage", "input_tokens": 75}
             if outcome == "cancelled":
                 raise asyncio.CancelledError
+            if outcome.startswith("late-"):
+                task = asyncio.current_task()
+                assert task is not None
+                task.cancel()
+                try:
+                    await asyncio.sleep(0)
+                except asyncio.CancelledError:
+                    if outcome == "late-drop":
+                        raise NetworkError("cancelled transport") from None
+                    yield {"type": "usage", "input_tokens": 75}
+                    outcome = "stop"
             if outcome == "rejected":
                 raise ProviderError("bad request", retryable=False)
             if outcome == "overflow":
@@ -544,9 +560,9 @@ async def test_compaction_attempts_retain_usage_and_retry_a_transient_failure_on
         checkpoint = await operation
         assert checkpoint.usage is not None
         assert checkpoint.usage["model_call"]["usage"]["usage_call_id"] == recorder.calls[-1]["id"]
-    elif outcomes[-1] == "cancelled":
+    elif statuses[-1] == "cancelled":
         with pytest.raises(asyncio.CancelledError):
-            await operation
+            await asyncio.create_task(operation)
     else:
         with pytest.raises(CompactionError) as failure:
             await operation
@@ -1206,6 +1222,7 @@ async def test_compaction_deadline_covers_active_output_and_recovery(
         SimpleNamespace(
             timeout=controlled_timeout,
             CancelledError=asyncio.CancelledError,
+            current_task=asyncio.current_task,
             get_running_loop=asyncio.get_running_loop,
             sleep=asyncio.sleep,
         ),

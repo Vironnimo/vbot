@@ -422,6 +422,7 @@ class CompactionRunCoordinator:
                 accounting=accounting,
             )
             # A Stop during the commit still reports a stored checkpoint as completed.
+            run.raise_if_cancelled()
             committed = await self._host.commit_checkpoint(
                 run,
                 session,
@@ -823,6 +824,7 @@ class CompactionRunCoordinator:
                 except Exception:
                     self._abort_failed_projection(run)
                     return current_state
+                run.raise_if_cancelled()
                 if await self._host.commit_automatic_checkpoint(
                     context,
                     projected,
