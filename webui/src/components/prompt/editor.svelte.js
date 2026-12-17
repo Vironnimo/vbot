@@ -129,7 +129,11 @@ export function createPromptEditor(context) {
   // scope (T5). Inheritance is a text-cascade concept, so it applies only to
   // editable blocks — a data block has no override to inherit or create.
   function isInherited(block) {
-    return block.editable && block.inheritance === 'owner_default';
+    return (
+      block.editable &&
+      (block.inheritance === 'owner_default' ||
+        block.inheritance === 'default_override')
+    );
   }
 
   // -- Edit + autosave ------------------------------------------------------
@@ -202,23 +206,24 @@ export function createPromptEditor(context) {
   }
 
   function saveBlock(blockId) {
-    const scopeKey = context.blocksScopeKey;
-    const saveKey = `${scopeKey}/${blockId}`;
-    const activeSave = blockSavePromises.get(saveKey);
+    const target = context.editTarget;
+    if (target.retired) return Promise.resolve(false);
+    // The map belongs to this visit. A rename keeps its outstanding saves.
+    const activeSave = blockSavePromises.get(blockId);
     if (activeSave) {
       return activeSave.then((saved) => {
         if (!saved) return false;
-        if (context.blocksScopeKey !== scopeKey) return true;
+        if (context.editTarget !== target) return true;
         const block = blocks.find((entry) => entry.id === blockId);
         return block?.isDirty ? saveBlock(blockId) : true;
       });
     }
 
     const operation = persistBlock(blockId);
-    blockSavePromises.set(saveKey, operation);
+    blockSavePromises.set(blockId, operation);
     void operation.finally(() => {
-      if (blockSavePromises.get(saveKey) === operation) {
-        blockSavePromises.delete(saveKey);
+      if (blockSavePromises.get(blockId) === operation) {
+        blockSavePromises.delete(blockId);
       }
     });
     return operation;
@@ -236,7 +241,7 @@ export function createPromptEditor(context) {
     }
 
     const draftContent = block.editedContent;
-    const scopeKey = context.blocksScopeKey;
+    const target = context.editTarget;
     blocks[index].isSaving = true;
 
     try {
@@ -248,7 +253,7 @@ export function createPromptEditor(context) {
 
       const liveIndex = blockIndexById(blockId);
       // Saved; rows listed for another scope meanwhile keep their own text.
-      if (liveIndex === -1 || context.blocksScopeKey !== scopeKey) {
+      if (liveIndex === -1 || context.editTarget !== target) {
         return true;
       }
       const nextSaved =
@@ -269,11 +274,12 @@ export function createPromptEditor(context) {
       context.schedulePreviewRefresh();
       return true;
     } catch {
+      if (context.editTarget !== target) return false;
       context.showToast(t('systemPrompt.error.saveFailed'), 'error');
       return false;
     } finally {
       const liveIndex = blockIndexById(blockId);
-      if (liveIndex !== -1 && context.blocksScopeKey === scopeKey) {
+      if (liveIndex !== -1 && context.editTarget === target) {
         blocks[liveIndex].isSaving = false;
       }
     }
@@ -311,7 +317,7 @@ export function createPromptEditor(context) {
     }
     const block = blocks[index];
 
-    const scopeKey = context.blocksScopeKey;
+    const target = context.editTarget;
     const previousDraft = block.editedContent;
     clearAutoSaveTimer(blockId);
     blocks[index].isBusy = true;
@@ -321,7 +327,7 @@ export function createPromptEditor(context) {
         context.scopedParams({ id: block.id }),
       );
       const liveIndex = blockIndexById(blockId);
-      if (liveIndex === -1 || context.blocksScopeKey !== scopeKey) {
+      if (liveIndex === -1 || context.editTarget !== target) {
         return;
       }
       const restored = typeof result.text === 'string' ? result.text : '';
@@ -337,10 +343,11 @@ export function createPromptEditor(context) {
       }
       context.schedulePreviewRefresh();
     } catch {
+      if (context.editTarget !== target) return;
       context.showToast(t('systemPrompt.error.resetFailed'), 'error');
     } finally {
       const liveIndex = blockIndexById(blockId);
-      if (liveIndex !== -1 && context.blocksScopeKey === scopeKey) {
+      if (liveIndex !== -1 && context.editTarget === target) {
         const liveBlock = blocks[liveIndex];
         liveBlock.isBusy = false;
         if (liveBlock.isDirty && liveBlock.editedContent !== previousDraft) {
@@ -354,6 +361,7 @@ export function createPromptEditor(context) {
   // Build the `[{id, enabled, source}]` layout payload from the current row order
   // and send it to `prompt.set_layout`, which persists immediately (T6).
   async function persistLayout() {
+    const target = context.editTarget;
     try {
       await setPromptLayout(
         context.scopedParams({
@@ -364,12 +372,13 @@ export function createPromptEditor(context) {
           })),
         }),
       );
-      context.schedulePreviewRefresh();
+      if (context.editTarget === target) context.schedulePreviewRefresh();
     } catch {
+      if (context.editTarget !== target) return;
       context.showToast(t('systemPrompt.error.layoutFailed'), 'error');
       // Re-sync from the server so the on-screen order/toggle matches what is
       // actually persisted after a failed write.
-      await context.loadBlocksForScope(context.selectedScopeKey);
+      await context.reloadBlocks();
     }
   }
 
@@ -424,20 +433,21 @@ export function createPromptEditor(context) {
       return;
     }
 
-    const scopeKey = context.blocksScopeKey;
+    const target = context.editTarget;
     newBlockSaving = true;
     try {
       await createPromptBlock(context.scopedParams({ slug: trimmed }));
     } catch {
-      newBlockError = t('systemPrompt.blockList.createFailed');
+      if (context.editTarget === target)
+        newBlockError = t('systemPrompt.blockList.createFailed');
       return;
     } finally {
-      newBlockSaving = false;
+      if (context.editTarget === target) newBlockSaving = false;
     }
+    if (context.editTarget !== target) return;
     newBlockOpen = false;
-    if (context.selectedScopeKey !== scopeKey) return;
-    const loaded = await context.loadBlocksForScope(scopeKey);
-    if (!loaded || context.blocksScopeKey !== scopeKey) return;
+    const loaded = await context.reloadBlocks();
+    if (!loaded || context.editTarget !== target) return;
     const created = blocks.find((block) => block.id === `user:${trimmed}`);
     if (created) {
       created.editorExpanded = true;
@@ -447,7 +457,6 @@ export function createPromptEditor(context) {
         ?.querySelector('textarea')
         ?.focus();
     }
-    context.schedulePreviewRefresh();
   }
 
   function removeCustomBlock(blockId) {
@@ -465,15 +474,15 @@ export function createPromptEditor(context) {
       return;
     }
 
-    const scopeKey = context.blocksScopeKey;
+    const target = context.editTarget;
     clearAutoSaveTimer(blockId);
     try {
       await removePromptBlock(context.scopedParams({ id: blockId }));
-      if (context.selectedScopeKey === scopeKey) {
-        await context.loadBlocksForScope(scopeKey);
-        context.schedulePreviewRefresh();
+      if (context.editTarget === target) {
+        await context.reloadBlocks();
       }
     } catch {
+      if (context.editTarget !== target) return;
       context.showToast(t('systemPrompt.blockList.removeFailed'), 'error');
     }
   }
@@ -489,24 +498,45 @@ export function createPromptEditor(context) {
   async function confirmResetLayout() {
     resetLayoutConfirmOpen = false;
 
-    const scopeKey = context.blocksScopeKey;
+    const target = context.editTarget;
     try {
       await resetPromptLayout(context.scopedParams());
-      if (context.selectedScopeKey === scopeKey) {
-        await context.loadBlocksForScope(scopeKey);
-        context.schedulePreviewRefresh();
+      if (context.editTarget === target) {
+        await context.reloadBlocks();
       }
     } catch {
+      if (context.editTarget !== target) return;
       context.showToast(t('systemPrompt.error.layoutFailed'), 'error');
     }
   }
+
+  function leaveScope({ keepDraft = false } = {}) {
+    clearAutoSaveTimers();
+    blockSavePromises.clear();
+    if (keepDraft) {
+      for (const block of blocks) {
+        block.isBusy = false;
+        if (block.isSaving) block.isDirty = true;
+        block.isSaving = false;
+      }
+    } else {
+      blocks = [];
+    }
+    resetConfirmBlockId = null;
+    removeConfirmBlockId = null;
+    resetLayoutConfirmOpen = false;
+    newBlockOpen = false;
+    newBlockSaving = false;
+  }
+
   function destroy() {
     unregisterPromptAutosave();
-    clearAutoSaveTimers();
+    leaveScope();
   }
 
   return {
     destroy,
+    leaveScope,
     get blocks() {
       return blocks;
     },
@@ -560,9 +590,6 @@ export function createPromptEditor(context) {
     },
     get handleTextareaInput() {
       return handleTextareaInput;
-    },
-    get clearAutoSaveTimers() {
-      return clearAutoSaveTimers;
     },
     get handleManualSaveAll() {
       return handleManualSaveAll;

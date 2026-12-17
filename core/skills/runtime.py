@@ -54,7 +54,6 @@ from core.skills.skills import (
     find_skill_package_dir,
     load_project_skill_registry,
     project_skill_origin,
-    scan_project_skill_names,
 )
 from core.storage import StorageManager
 from core.utils.log_conditions import LoggedConditions
@@ -63,14 +62,29 @@ from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
 _SSH_REQUIREMENTS_RETRY_SECONDS = 15.0
 
 
+def _disabled_project_packages(project: Project, scan: SkillScan) -> frozenset[tuple[Path, str]]:
+    """Apply a Project disable to its own sources before resolving name collisions."""
+    return frozenset(
+        (scan.resolve(root), name)
+        for root in project.skill_roots
+        for name in project.skills_project_disabled
+    )
+
+
 @dataclass(frozen=True)
 class _ProjectSkillBundle:
     registry: SkillRegistry
-    names: frozenset[str]
+    # The manager must retain disabled packages even when their names fall
+    # through to a different source in the runtime registry.
+    own_skills: tuple[SkillMetadata, ...]
     # The Project record the bundle was built from, Sources included.
     project: Project
     ssh_requirements: SshRequirements = UNCHECKED
     retry_ssh_after: float | None = None
+
+    @property
+    def names(self) -> frozenset[str]:
+        return frozenset(skill.name for skill in self.own_skills)
 
     def matches_configuration(self, project: Project) -> bool:
         """Whether the current record still resolves the same Skill roots and grants.
@@ -94,7 +108,7 @@ class _ProjectSkillBundle:
         """Whether ``other`` leaves this bundle and its dependent registries current."""
         return (
             self.project == other.project
-            and self.names == other.names
+            and self.own_skills == other.own_skills
             and self.retry_ssh_after == other.retry_ssh_after
             and self.registry.same_catalog(other.registry)
         )
@@ -715,12 +729,7 @@ class SkillRuntime:
         Project Skills are active unless listed in ``skills_project_disabled``.
         Skills disabled by the Skill Policy are absent.
         """
-        bundle = self._project_skill_bundle(project_id)
-        return self._project_skills_in_bundle(bundle)
-
-    @staticmethod
-    def _project_skills_in_bundle(bundle: _ProjectSkillBundle) -> list[SkillMetadata]:
-        return [skill for skill in bundle.registry.list_all() if skill.name in bundle.names]
+        return list(self._project_skill_bundle(project_id).own_skills)
 
     def project_skill_names(self, project_id: str | None) -> frozenset[str]:
         """Return the names of a project's own scanned skills (empty for identity).
@@ -946,6 +955,8 @@ class SkillRuntime:
             )
             - removed_own_names
         )
+        if project is not None:
+            excluded_packages |= _disabled_project_packages(project, scan)
         registry = SkillRegistry.load(
             roots[0],
             extra_dirs=roots[1:],
@@ -1211,18 +1222,28 @@ class SkillRuntime:
         global_roots = self._global_roots(settings)
         scan_roots = [root.root for root in global_roots]
         environment = self._skill_environment(self._storage.load_environment())
+        origin = project_skill_origin(project.display_name)
+        # A configured global folder can also be a Project source. Only
+        # Project-local disables stay in the pool as inactive choices.
+        policy_exclusions = self._disabled_packages(global_roots)
+        own = load_project_skill_registry(
+            project.skill_roots,
+            [],
+            environment,
+            project_origin=origin,
+            excluded_packages=policy_exclusions,
+            scan=scan,
+        )
         registry = load_project_skill_registry(
             project.skill_roots,
             scan_roots,
             environment,
-            project_origin=project_skill_origin(project.display_name),
+            project_origin=origin,
             bundled_origins=_origin_layers(global_roots),
             bundled_package_sources=[(root.kind, root.location) for root in global_roots],
-            excluded_packages=self._disabled_packages(global_roots),
+            excluded_packages=policy_exclusions | _disabled_project_packages(project, scan),
             scan=scan,
         )
-        # A Project's own Skills are turned off by the Project itself
-        # (``skills_project_disabled``), never by the Skill Policy.
         facts = UNCHECKED
         retry_ssh_after = None
         if project.ssh_directory is not None:
@@ -1247,11 +1268,11 @@ class SkillRuntime:
                     if cached is not None and cached.matches_configuration(project):
                         facts = cached.ssh_requirements
             registry.bind_ssh_resources(project.repository_root(), project.ssh_directory, facts)
-            self._inventory.remember_catalog(project, registry)
-        names = scan_project_skill_names(project.skill_roots, environment, scan=scan)
+            own.bind_ssh_resources(project.repository_root(), project.ssh_directory, facts)
+            self._inventory.remember_catalog(project, own)
         return _ProjectSkillBundle(
             registry=self._scope_mailbox_skill(registry),
-            names=names,
+            own_skills=tuple(own.list_all()),
             project=project,
             ssh_requirements=facts,
             retry_ssh_after=retry_ssh_after,

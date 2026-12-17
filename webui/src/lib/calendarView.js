@@ -433,6 +433,19 @@ export function createCalendarController({ state }) {
     state.showCronLayer = !state.showCronLayer;
   }
 
+  // The dialog can reopen before the independent list request finishes.
+  // Create and update return the same job row as automation.list.
+  function jobChanged(id, job) {
+    const index = state.jobs.findIndex((row) => row.id === id);
+    if (job?.schedule_type === 'event') {
+      if (index < 0) state.jobs.push(job);
+      else state.jobs[index] = job;
+    } else if (index >= 0) {
+      state.jobs.splice(index, 1);
+    }
+    return load({ silent: true });
+  }
+
   async function createEvent(payload) {
     const result = await createCalendarEvent(payload);
     await load({ silent: true });
@@ -458,6 +471,7 @@ export function createCalendarController({ state }) {
     show,
     load,
     toggleJobs,
+    jobChanged,
     createEvent,
     updateEvent,
     deleteEvent,

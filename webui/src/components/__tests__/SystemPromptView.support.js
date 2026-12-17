@@ -56,13 +56,12 @@ function baseBlocks() {
       is_modified: false,
     },
     {
-      id: 'data:soul',
+      id: 'core:soul',
       owner: 'always',
       kind: 'data',
       source: 'core',
       editable: false,
       enabled: true,
-      text: '<file>SOUL</file>',
     },
   ];
 }
@@ -147,7 +146,18 @@ function createRpcMock(options = {}) {
       if (promptPreview) {
         return promptPreview;
       }
-      return { text: 'Preview text', tokens: 500, estimated: true };
+      return {
+        text: 'Preview text\n\n<file>SOUL</file>',
+        tokens: 500,
+        estimated: true,
+        ...(params.include_blocks
+          ? {
+              blocks: [
+                { id: 'core:soul', text: '<file>SOUL</file>', included: true },
+              ],
+            }
+          : {}),
+      };
     }
 
     throw new Error(`Unexpected RPC method: ${method}`);

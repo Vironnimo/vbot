@@ -412,14 +412,13 @@ def provider_usage(
             instance=instance,
         )
     failed = sum(1 for item in providers if isinstance(item, Mapping) and item.get("error"))
-    missing = sorted(
-        set(connections or ())
-        - {
-            item["connection"]
-            for item in providers
-            if isinstance(item, Mapping) and isinstance(item.get("connection"), str)
-        }
-    )
+    missing_ids = set(connections or ())
+    for item in providers:
+        if isinstance(item, Mapping) and isinstance(item.get("connection"), str):
+            connection = item["connection"]
+            missing_ids.discard(connection)
+            missing_ids.discard(f"{connection}:{item.get('account', 'default')}")
+    missing = sorted(missing_ids)
     generated_at = payload.data.get("generated_at")
 
     def render(page: list[Any]) -> str:
@@ -931,7 +930,7 @@ def _format_usage_history(data: Mapping[str, Any]) -> str:
             if not isinstance(provider, dict):
                 lines.append("  - invalid provider entry")
                 continue
-            connection = _string_or_default(provider.get("connection"), "?")
+            connection = _usage_target(provider)
             error = provider.get("error")
             if isinstance(error, str) and error:
                 lines.append(f"  {connection}: error: {error}")
@@ -978,6 +977,12 @@ def _format_connection_rows(connections: Sequence[object], *, details: bool = Tr
     return "\n".join(lines)
 
 
+def _usage_target(provider: Mapping[str, Any]) -> str:
+    connection = _string_or_default(provider.get("connection"), "?")
+    account = _string_or_default(provider.get("account"), "default")
+    return inline_text(connection if account == "default" else f"{connection}:{account}")
+
+
 def _format_usage_report(generated_at: object, providers: Sequence[object]) -> str:
     lines = [
         "provider usage:",
@@ -991,7 +996,7 @@ def _format_usage_report(generated_at: object, providers: Sequence[object]) -> s
         if not isinstance(provider, dict):
             lines.append("- invalid provider usage entry")
             continue
-        connection = _string_or_default(provider.get("connection"), "?")
+        connection = _usage_target(provider)
         display_name = _string_or_default(provider.get("display_name"), connection)
         plan = _string_or_default(provider.get("plan"), "-")
         lines.append(f"- {display_name} ({connection})  plan: {plan}")

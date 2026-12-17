@@ -139,6 +139,7 @@ def oauth_provider_state(tmp_path: Path, provider: ProviderConfig) -> SimpleName
         runtime=SimpleNamespace(
             closed_transports=closed_transports,
             close_connection_transports=close_connection_transports,
+            account_credentials_changed=lambda *_: None,
             providers=_ProviderRegistry(provider),
             token_store=TokenStore(secrets),
             provider_credentials=_ProviderCredentials(

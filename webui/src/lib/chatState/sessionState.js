@@ -186,8 +186,28 @@ export function renameAgentInKeys(entries, oldAgentId, newAgentId) {
 
 // An Identity Agent rename keeps the Agent's Sessions, ids and all, under the
 // new id: its roster entry (with this area's current Session), the selection
-// and every held Session state move to the new address.
-export function renameAgentInState(state, oldAgentId, newAgentId) {
+// and its held Sessions move to the new address.
+export function renameAgentInState(
+  state,
+  oldAgentId,
+  newAgentId,
+  replayActiveRuns = [],
+) {
+  // The server refuses to rename an Agent with an active Run. A later
+  // hello showing work under the old id proves that id was reused. Live
+  // renames have no such snapshot, even if a local Run still looks active.
+  const reusedSessions = new Set(
+    replayActiveRuns
+      .filter(
+        (run) =>
+          run?.agent_id === oldAgentId &&
+          !run.project_id &&
+          run.run_id &&
+          run.session_id,
+      )
+      .map((run) => run.session_id),
+  );
+  const renamed = [];
   state.agents = state.agents.map((agent) =>
     agent.id === oldAgentId ? { ...agent, id: newAgentId } : agent,
   );
@@ -196,15 +216,23 @@ export function renameAgentInState(state, oldAgentId, newAgentId) {
   }
   const sessions = {};
   for (const sessionState of Object.values(state.sessions)) {
-    if (sessionState.agentId === oldAgentId) {
+    if (
+      sessionState.agentId === oldAgentId &&
+      !reusedSessions.has(sessionState.sessionId)
+    ) {
+      const oldKey = sessionState.key;
       sessionState.agentId = newAgentId;
       sessionState.key = sessionKey(newAgentId, sessionState.sessionId);
+      renamed.push([oldKey, sessionState.key]);
     }
     // A moved source can still show reviews owned by the renamed Agent.
     for (const [runId, review] of Object.entries(
       sessionState.reflectionTasks,
     )) {
-      if (review.agentId === oldAgentId) {
+      if (
+        review.agentId === oldAgentId &&
+        !reusedSessions.has(review.sessionId)
+      ) {
         sessionState.reflectionTasks[runId] = {
           ...review,
           agentId: newAgentId,
@@ -214,6 +242,7 @@ export function renameAgentInState(state, oldAgentId, newAgentId) {
     sessions[sessionState.key] = sessionState;
   }
   state.sessions = sessions;
+  return renamed;
 }
 
 // Request versions keyed by Session key, as their latest-request guards read

@@ -1053,7 +1053,9 @@ def test_manager_projects_each_agents_effective_skill_access(
     repo = tmp_path / "repo"
     write_skill(repo / ".opencode" / "skills", "project-playbook", "Project playbook.")
     write_skill(repo / ".opencode" / "skills", "zeta", "Project zeta playbook.")
+    write_skill(repo / ".opencode" / "skills", "beta", "Disabled Project package.")
     runtime.projects.create("p", "P", repo)
+    runtime.projects.update("p", skills_project_disabled=["beta"])
     for name in ("main-private", "main-off", "zeta"):
         write_agent_skill(runtime.storage.data_dir, "main", name, "Main playbook.")
     runtime.agents.update(
@@ -1075,7 +1077,11 @@ def test_manager_projects_each_agents_effective_skill_access(
     inventory = runtime.skill_inventory()
     assert metadata_reads and set(metadata_reads.values()) == {1}
     assert (
-        next(entry for entry in inventory["skills"] if entry["name"] == "beta")["description"]
+        next(
+            entry
+            for entry in inventory["skills"]
+            if entry["name"] == "beta" and entry["project_id"] is None
+        )["description"]
         == "Fresh metadata fixture."
     )
     main, two = inventory["agents"]
@@ -1138,6 +1144,9 @@ def test_manager_projects_each_agents_effective_skill_access(
     assert package_ids["main-private"] == entries[("main-private", "main", None)]
     assert package_ids["project-playbook"] == entries[("project-playbook", None, "p")]
     assert package_ids["alpha"] == entries[("alpha", None, None)]
+    assert package_ids["beta"] == entries[("beta", None, None)]
+    [beta] = [row for row in inventory["projects"][0]["skills"] if row["name"] == "beta"]
+    assert beta == {"name": "beta", "package_id": entries[("beta", None, "p")], "active": False}
 
 
 def test_manager_projects_each_projects_skill_pool(runtime: Runtime, tmp_path: Path) -> None:
@@ -1224,3 +1233,30 @@ def test_manager_projects_each_projects_skill_pool(runtime: Runtime, tmp_path: P
     }
     runtime.projects.update("a-project", sources=[])
     assert runtime.inspect_skill(previous_id)["content"] == document.read_text(encoding="utf-8")
+
+    # A configured folder may overlap a Project source. Its Skill Policy
+    # disable must not leave a Project grant for the bundled fallback.
+    runtime.storage.save_settings(
+        {**runtime.storage.load_settings(), "skill_directories": [str(external), str(project_root)]}
+    )
+    package = SkillPackageRef("folder", shadowed, str(project_root))
+    runtime.skill_policy.set_package_disabled(package, disabled=True)
+    runtime.reload_skills()
+    assert runtime.skills_for("b-project").get(shadowed).origin == "bundled"
+    assert shadowed not in runtime.project_skill_names("b-project")
+    assert shadowed not in {skill.name for skill in runtime.project_context_skills("b-project")}
+    assert {skill.name for skill in runtime.project_skill_pool("b-project")} == {
+        "project-playbook",
+        "muted",
+    }
+    project = runtime.skill_inventory()["projects"][1]
+    assert {row["name"]: row["active"] for row in project["skills"]} == {
+        "project-playbook": True,
+        "muted": False,
+    }
+    runtime.skill_policy.set_package_disabled(package, disabled=False)
+    runtime.reload_skills()
+    assert shadowed in runtime.project_skill_names("b-project")
+    assert (
+        runtime.skills_for("b-project").get(shadowed).path == project_root / shadowed / "SKILL.md"
+    )

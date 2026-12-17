@@ -34,11 +34,13 @@ from core.settings._rules import (
     MAX_LIBRARIAN_DAYS,
     MAX_TRACE_LIMIT,
     MIN_ARCHIVE_RETENTION_DAYS,
+    NOTIFICATION_DESCRIPTIONS,
     OPENROUTER_ROUTING_MODES,
     SUPPORTED_APPEARANCE_CHAT_WIDTHS,
     SUPPORTED_APPEARANCE_CHAT_WORKING_MODES,
     default_timezone_name,
 )
+from core.settings._update_models import parse_openrouter_routing
 from core.settings.agent_defaults import agent_default_catalog, shipped_agent_default
 from core.settings.normalizers import (
     ARCHIVE_SETTING_DEFAULTS,
@@ -58,6 +60,8 @@ DEFAULT_ATTACHMENT_MAX_SIZE_BYTES = 20_971_520
 
 
 DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES = 104_857_600
+
+_OPENROUTER_ROUTING_DEFAULT = parse_openrouter_routing({})["default"]
 
 
 SUBAGENT_SETTING_DEFAULTS = {
@@ -247,7 +251,7 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
         "compaction.trigger.type",
         "string",
         "Compaction Trigger type.",
-        default="context_ratio",
+        default=COMPACTION_SETTING_DEFAULTS["trigger"]["type"],
         allowed_values=("context_ratio", "input_tokens"),
         unsettable=False,
     ),
@@ -255,7 +259,7 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
         "compaction.trigger.threshold",
         "number",
         "Context ratio that triggers Compaction.",
-        default=0.8,
+        default=COMPACTION_SETTING_DEFAULTS["trigger"]["threshold"],
         minimum=0,
         maximum=1,
         exclusive_minimum=True,
@@ -276,7 +280,7 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
         "compaction.strategy.type",
         "string",
         "Compaction Strategy type.",
-        default="summary_tail",
+        default=COMPACTION_SETTING_DEFAULTS["strategy"]["type"],
         allowed_values=("summary_tail", "continuation"),
         unsettable=False,
     ),
@@ -284,14 +288,14 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
         "compaction.strategy.tail_tokens",
         "integer",
         "Tail tokens retained by the summary-tail Strategy.",
-        default=15_000,
+        default=COMPACTION_SETTING_DEFAULTS["strategy"]["tail_tokens"],
         minimum=1,
     ),
     _static(
         "compaction.strategy.summary_model",
         "string",
         "Optional Model binding used to summarize a compacted Session.",
-        default=None,
+        default=COMPACTION_SETTING_DEFAULTS["strategy"]["summary_model"],
         nullable=True,
     ),
     *(
@@ -475,36 +479,7 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
             description,
             default=NOTIFICATION_SETTING_DEFAULTS[field],
         )
-        for field, description in (
-            (
-                "run_completed",
-                "Windows notification from the vBot tray when an Agent Run finishes.",
-            ),
-            ("run_failed", "Windows notification from the vBot tray when an Agent Run fails."),
-            (
-                "automation_failed",
-                "Windows notification from the vBot tray when a Cron job fails.",
-            ),
-            (
-                "update_result",
-                "Windows notification from the vBot tray when an application update "
-                "finishes or fails.",
-            ),
-            (
-                "update_available",
-                "Windows notification from the vBot tray when its update channel publishes "
-                "a newer vBot version.",
-            ),
-            (
-                "server_stopped",
-                "Windows notification from the vBot tray when the local vBot server stops "
-                "unexpectedly.",
-            ),
-            (
-                "extension_notification",
-                "Windows notification from the vBot tray when an Extension requests attention.",
-            ),
-        )
+        for field, description in NOTIFICATION_DESCRIPTIONS.items()
     ),
     _static(
         "extensions.disabled",
@@ -543,26 +518,26 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
         "providers.openrouter.routing.default",
         "object",
         "Default OpenRouter routing policy.",
+        default=_OPENROUTER_ROUTING_DEFAULT,
     ),
     *(
         _static(
             f"providers.openrouter.routing.default.{field}",
             value_type,
             description,
-            default=default,
+            default=_OPENROUTER_ROUTING_DEFAULT[field],
             allowed_values=allowed_values,
         )
-        for field, value_type, description, default, allowed_values in (
+        for field, value_type, description, allowed_values in (
             (
                 "mode",
                 "string",
                 "Default OpenRouter routing mode.",
-                "automatic",
                 tuple(sorted(OPENROUTER_ROUTING_MODES)),
             ),
-            ("providers", "array", "Preferred or allowed OpenRouter provider slugs.", [], ()),
-            ("blocked", "array", "Blocked OpenRouter provider slugs.", [], ()),
-            ("allow_fallbacks", "boolean", "Whether OpenRouter may use fallbacks.", True, ()),
+            ("providers", "array", "Preferred or allowed OpenRouter provider slugs.", ()),
+            ("blocked", "array", "Blocked OpenRouter provider slugs.", ()),
+            ("allow_fallbacks", "boolean", "Whether OpenRouter may use fallbacks.", ()),
         )
     ),
     SettingDefinition(

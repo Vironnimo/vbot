@@ -218,25 +218,24 @@ export function createChatController({
   // An Identity Agent was renamed: its Sessions keep their ids and History
   // under the new address. Their Run streams close (a rename admits no
   // active Run); requests still in flight for the old address are superseded.
-  function renameAgent(oldAgentId, newAgentId) {
+  function renameAgent(oldAgentId, newAgentId, replayActiveRuns) {
     if (!oldAgentId || !newAgentId || oldAgentId === newAgentId) {
       return;
     }
     // Deferred Run events still name the old address.
     applyRunEvents();
-    const renamed = Object.values(chatState.sessions).filter(
-      (sessionState) => sessionState.agentId === oldAgentId,
+    const renamed = renameAgentInState(
+      chatState,
+      oldAgentId,
+      newAgentId,
+      replayActiveRuns,
     );
-    const oldKeys = renamed.map((sessionState) => sessionState.key);
-    for (const key of oldKeys) {
-      runStream.closeSubscriptionFor(key);
+    for (const [oldKey, newKey] of renamed) {
+      runStream.closeSubscriptionFor(oldKey);
+      history.renameSession(oldKey, newKey);
+      queue.renameSession(oldKey, newKey);
+      reflections.renameSession(oldKey, newKey);
     }
-    renameAgentInState(chatState, oldAgentId, newAgentId);
-    renamed.forEach((sessionState, index) => {
-      history.renameSession(oldKeys[index], sessionState.key);
-      queue.renameSession(oldKeys[index], sessionState.key);
-      reflections.renameSession(oldKeys[index], sessionState.key);
-    });
   }
 
   async function loadCurrentHistory() {

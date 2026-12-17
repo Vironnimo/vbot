@@ -172,9 +172,7 @@ describe('Queue projection', () => {
     await controller.syncSessionQueue(sessionState);
     expect(sessionState.queue).toEqual([first, second]);
 
-    await controller.updateQueued(sessionState, 'queue-1', 'Edited', [
-      'notes.md',
-    ]);
+    await controller.updateQueued(sessionState, 'queue-1', 'Edited');
     expect(sessionState.queue[0]).toMatchObject({
       content: 'Edited',
       editable: false,

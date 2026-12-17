@@ -1,3 +1,4 @@
+import { extractMentionTokens, resolveMentionFiles } from '../fileMentions.js';
 import { t } from '../i18n.js';
 import { formatAgentAddress } from '../agentAddress.js';
 import {
@@ -139,26 +140,26 @@ export function createChatQueue({
     return true;
   }
 
-  async function updateQueued(
-    sessionState,
-    queuedMessageId,
-    newContent,
-    fileMentions,
-  ) {
+  async function updateQueued(sessionState, queuedMessageId, newContent) {
     if (!sessionState) {
       return false;
     }
     sessionState.actionError = '';
     try {
-      const normalizedFileMentions = Array.isArray(fileMentions)
-        ? fileMentions
+      const { agentId, sessionId } = sessionState;
+      const tokens = extractMentionTokens(newContent);
+      const fileMentions = tokens.length
+        ? await resolveMentionFiles(tokens, {
+            listFiles: (request) =>
+              operations.listFiles(agentId, { sessionId, ...request }),
+          })
         : [];
       await operations.updateQueueItem(
-        sessionState.agentId,
-        sessionState.sessionId,
+        agentId,
+        sessionId,
         queuedMessageId,
         newContent,
-        { fileMentions: normalizedFileMentions },
+        { fileMentions },
       );
       // Acceptance proves this edit was saved, not that it is still current:
       // another window may have changed or consumed the item before this reply.

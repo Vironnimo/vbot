@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { t } from '../../lib/i18n.js';
 import {
   allAgentsTrigger,
+  closeSubscriptionForMock,
   narrowAgentBar,
   createAgent,
   createChatRpcMock,
@@ -1794,11 +1795,17 @@ describe('ChatView Sessions', () => {
 
   describe('Identity Agent rename', () => {
     it.each([
-      ['the first Agent on an older Session', 'alpha', 'gamma', 'Older'],
-      ['a later Agent on its current Session', 'beta', 'delta', 'Beta'],
+      [
+        'an older Session on replay after id reuse',
+        'alpha',
+        'gamma',
+        'Older',
+        true,
+      ],
+      ['the current Session on a live rename', 'beta', 'delta', 'Beta', false],
     ])(
       'keeps %s with its transcript',
-      async (_case, oldId, newId, shownText) => {
+      async (_case, oldId, newId, shownText, replay) => {
         let agents = [
           createAgent(),
           createAgent({
@@ -1845,9 +1852,18 @@ describe('ChatView Sessions', () => {
         ).current_session_id;
         const oldName = selectedAgentName();
 
+        // A replayed rename predates this snapshot. A live one follows it
+        // and must still move a Session whose Run looks active locally.
+        const activeRuns = [
+          { ...runningRun('other-run'), agent_id: oldId, session_id: 'other' },
+        ];
+        testRunStreamRefs[0].applyConnectionSnapshot({
+          active_runs: activeRuns,
+        });
         // App's order: the rename mapping reaches Chat synchronously, then the
         // shared selection follows and the roster reloads under the new id.
-        for (const listener of renameListeners) listener(oldId, newId);
+        for (const listener of renameListeners)
+          listener(oldId, newId, replay ? activeRuns : undefined);
         agents = agents.map((agent) =>
           agent.id === oldId ? { ...agent, id: newId } : agent,
         );
@@ -1866,7 +1882,17 @@ describe('ChatView Sessions', () => {
             .current_session_id,
         ).toBe(shownSessionId);
         const keys = Object.keys(chatState.sessions);
-        expect(keys.filter((key) => key.startsWith(`${oldId}::`))).toEqual([]);
+        const other = `${oldId}::other`;
+        expect(keys.filter((key) => key.startsWith(`${oldId}::`))).toEqual(
+          replay ? [other] : [],
+        );
+        expect(
+          chatState.sessions[`${replay ? oldId : newId}::other`].currentRun
+            .runId,
+        ).toBe('other-run');
+        if (replay)
+          expect(closeSubscriptionForMock).not.toHaveBeenCalledWith(other);
+        else expect(closeSubscriptionForMock).toHaveBeenCalledWith(other);
         expect(chatState.sessions[`${newId}::${shownSessionId}`].agentId).toBe(
           newId,
         );

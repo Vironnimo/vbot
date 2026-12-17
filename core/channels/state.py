@@ -220,7 +220,9 @@ class ChannelStateStore:
                     )
         return reset
 
-    def clear_agent_routes(self, channel_id: str, keep_agent_ids: Sequence[str] = ()) -> None:
+    def clear_agent_routes(
+        self, channel_id: str, keep_agent_ids: Sequence[str] = ()
+    ) -> Callable[[], None]:
         """Discard Session pointers, buttons and sent-message routes on reassignment.
 
         Buttons and sent-message routes of *keep_agent_ids*, the Agents that still
@@ -228,18 +230,21 @@ class ChannelStateStore:
         followed the old main Agent and go. Platform access, receipts and the
         polling watermark still belong to the same platform account and stay
         intact. Existing owed replies carry their own original Agent and Session,
-        independently of these routes.
+        independently of these routes. The returned rollback restores only the
+        conversation pointers if the previous Agent's config is reinstated.
         """
         normalized_id = _normalize_channel_id(channel_id)
         kept = tuple(sorted(set(keep_agent_ids)))
         # Selects the Agents whose routes go: all of them, or all but the kept ones.
         removed = f"NOT IN ({', '.join('?' * len(kept))})" if kept else "IS NOT NULL"
 
-        def clear(connection: sqlite3.Connection) -> None:
+        def clear(connection: sqlite3.Connection) -> list[tuple[str, str, str | None, str]]:
             _registered_self_user_id(connection, normalized_id)
-            connection.execute(
-                "DELETE FROM channel_conversations WHERE channel_id = ?", (normalized_id,)
-            )
+            pointers = connection.execute(
+                "DELETE FROM channel_conversations WHERE channel_id = ? "
+                "RETURNING conversation_id, conversation_kind, active_session_id, updated_at",
+                (normalized_id,),
+            ).fetchall()
             connection.execute(
                 "DELETE FROM channel_run_buttons WHERE channel_id = ? "
                 f"AND (origin_agent_id IS NULL OR origin_agent_id {removed})",
@@ -251,7 +256,27 @@ class ChannelStateStore:
                 (normalized_id, *kept),
             )
 
-        self._database.write(clear)
+            return pointers
+
+        pointers = self._database.write(clear)
+
+        def restore_pointers() -> None:
+            if not pointers:
+                return
+
+            def restore(connection: sqlite3.Connection) -> None:
+                # Do not replace navigation recorded after the reset.
+                connection.executemany(
+                    "INSERT INTO channel_conversations "
+                    "(channel_id, conversation_id, conversation_kind, active_session_id, "
+                    "updated_at) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (channel_id, conversation_id) DO NOTHING",
+                    ((normalized_id, *row) for row in pointers),
+                )
+
+            self._database.write(restore)
+
+        return restore_pointers
 
     def unregister(self, channel_id: str) -> None:
         """Delete a Channel and every state row it owns in one transaction."""

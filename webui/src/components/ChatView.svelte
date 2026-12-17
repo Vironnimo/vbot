@@ -799,7 +799,7 @@
     }
     // A Session lists the Project it works in; a draft the Project it chose.
     // `request.directory` asks for one directory's entries instead of the index.
-    const scope = sessionSettings.readScope();
+    const scope = sessionSettings.readScope({ pinDefaultProject: true });
     return async (request = {}) =>
       await chatController.listFiles(agentId, { ...scope, ...request });
   });

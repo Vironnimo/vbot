@@ -126,6 +126,7 @@ async def _set_connection_enabled(
                     provider_id, connection.id, recheck_rejected=recheck_rejected and was_enabled
                 )
             else:
+                runtime.account_credentials_changed(provider_id, connection.id, DEFAULT_ACCOUNT_ID)
                 await runtime.close_connection_transports(provider_id, connection.id)
                 external_auth = runtime.external_connection_status(provider_id, connection.id)
         elif enabled and getattr(connection, "auto_refresh", False):
@@ -654,7 +655,7 @@ async def _connect_provider(state: Any, params: JsonObject) -> JsonObject:
             recheck_rejected=True,
         )
         if result["external_auth"].get("status") == "ready":
-            state.runtime.chat_loop.account_credentials_changed(
+            state.runtime.account_credentials_changed(
                 provider_id, connection.id, DEFAULT_ACCOUNT_ID
             )
         return {
@@ -674,6 +675,7 @@ async def _connect_provider(state: Any, params: JsonObject) -> JsonObject:
 
         async def on_complete(*, success: bool) -> None:
             if success:
+                state.runtime.account_credentials_changed(provider_id, connection.id, account_id)
                 # Sockets opened with the account's previous token end here.
                 await state.runtime.close_connection_transports(provider_id, connection.id)
                 if provider_id in WORKSPACE_CATALOG_PROVIDERS:
@@ -689,9 +691,6 @@ async def _connect_provider(state: Any, params: JsonObject) -> JsonObject:
             # also newly enables this provider's models, so signal the generic
             # reload alongside it (only on success — connect-start does not).
             if success:
-                state.runtime.chat_loop.account_credentials_changed(
-                    provider_id, connection.id, account_id
-                )
                 publish_resource_changed(state, RESOURCE_KIND_PROVIDERS)
 
         session = await engine.connect(
@@ -749,6 +748,7 @@ async def _disconnect_provider(state: Any, params: JsonObject) -> JsonObject:
             await _CONNECTION_WORKERS.run(
                 token_store.delete, Account(provider_id, connection.id, account_id)
             )
+            state.runtime.account_credentials_changed(provider_id, connection.id, account_id)
         await state.runtime.close_connection_transports(provider_id, connection.id)
     except Exception as exc:
         raise _map_expected_error(exc) from exc

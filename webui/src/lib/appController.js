@@ -11,9 +11,11 @@ import {
 } from './api.js';
 import { mergeBoundedEntries } from './clientCaches.js';
 import { refreshPermissionProfiles } from './permissionProfiles.js';
+import { clearProviderUsage } from './providerUsage.svelte.js';
 import { noteInvalidation } from './clientMetrics.js';
 import {
   CONNECTION_REPLAY_STATUS_EPOCH_CHANGED,
+  CONNECTION_REPLAY_STATUS_FRESH,
   CONNECTION_REPLAY_STATUS_GAP,
   CONNECTION_STATUS_CONNECTED,
   CONNECTION_STATUS_DISCONNECTED,
@@ -346,6 +348,18 @@ export function createAppController({
     }
   }
 
+  // Replay can follow a newer snapshot. Only ignore a delta when that
+  // specific projection was actually included in the hello.
+  function snapshotCovers(event, rows) {
+    const last = state.connectionSnapshot?.last_sequence;
+    return (
+      Array.isArray(rows) &&
+      Number.isSafeInteger(last) &&
+      Number.isSafeInteger(event.sequence) &&
+      event.sequence <= last
+    );
+  }
+
   async function handleServerEvent(event) {
     if (destroyed) return;
     if (event.type === 'app_error') {
@@ -384,6 +398,7 @@ export function createAppController({
       onSpeechEvent(event);
       invalidateCatalogReads();
       state.connectionSnapshot = event;
+      clearProviderUsage();
       state.providerObservations = Array.isArray(event.provider_usage)
         ? event.provider_usage.filter(validProviderObservation)
         : [];
@@ -419,6 +434,9 @@ export function createAppController({
         refreshOwners.push(loadBackgroundActivity);
       if (!isPlainObject(shell?.application_update))
         refreshOwners.push(loadApplicationUpdate);
+      // The server registers this client before the fresh replay cursor.
+      if (event.replay_status === CONNECTION_REPLAY_STATUS_FRESH)
+        state.clientsRefreshToken += 1;
       if (
         event.replay_status === CONNECTION_REPLAY_STATUS_GAP ||
         event.replay_status === CONNECTION_REPLAY_STATUS_EPOCH_CHANGED
@@ -462,7 +480,13 @@ export function createAppController({
       onSpeechEvent(event);
       if (event.payload?.schedule_id || event.payload?.history === 'replaced')
         onScheduleSessionChange(event.payload);
-      runEvents.append(event);
+      // Retain start times and completions even for a Run that started and
+      // ended offline. Only the hello can say which of these Runs is active.
+      runEvents.append(
+        snapshotCovers(event, state.connectionSnapshot?.active_runs)
+          ? { ...event, snapshotReplay: true }
+          : event,
+      );
       return;
     }
     if (event.type === 'permissions_approvals') {
@@ -511,12 +535,7 @@ export function createAppController({
       return;
     }
     if (event.type === 'session_activity_changed') {
-      if (
-        Array.isArray(state.connectionSnapshot?.session_activity) &&
-        Number.isSafeInteger(state.connectionSnapshot.last_sequence) &&
-        Number.isSafeInteger(event.sequence) &&
-        event.sequence <= state.connectionSnapshot.last_sequence
-      ) {
+      if (snapshotCovers(event, state.connectionSnapshot?.session_activity)) {
         return;
       }
       state.sessionActivity = applySessionActivityChange(
@@ -531,11 +550,7 @@ export function createAppController({
       return;
     }
     if (event.type === 'activity_status') {
-      const snapshot = state.connectionSnapshot;
-      if (
-        Array.isArray(snapshot?.app?.activities) &&
-        event.sequence <= snapshot.last_sequence
-      )
+      if (snapshotCovers(event, state.connectionSnapshot?.app?.activities))
         return;
       activityRevision += 1;
       const activities = event.payload?.activities;
@@ -549,6 +564,11 @@ export function createAppController({
     const kind = event.payload?.kind;
     onPublicResourceChange(kind);
     noteInvalidation(kind);
+    if (
+      kind === 'providers' &&
+      !snapshotCovers(event, state.connectionSnapshot?.provider_usage)
+    )
+      clearProviderUsage();
     if (kind === 'settings') void refreshPermissionProfiles();
     if (kind === 'computers') {
       state.terminalsRefreshToken += 1;
@@ -584,12 +604,21 @@ export function createAppController({
         typeof scope.new_agent_id === 'string' &&
         scope.new_agent_id
       ) {
-        state.sessionActivity = renameSessionActivityAgent(
-          state.sessionActivity,
+        if (
+          !snapshotCovers(event, state.connectionSnapshot?.session_activity)
+        ) {
+          state.sessionActivity = renameSessionActivityAgent(
+            state.sessionActivity,
+            scope.old_agent_id,
+            scope.new_agent_id,
+          );
+        }
+        const activeRuns = state.connectionSnapshot?.active_runs;
+        onAgentIdChanged(
           scope.old_agent_id,
           scope.new_agent_id,
+          snapshotCovers(event, activeRuns) ? activeRuns : undefined,
         );
-        onAgentIdChanged(scope.old_agent_id, scope.new_agent_id);
       }
     }
     const tokenKeys = tokenKeysForKind(kind);

@@ -188,12 +188,20 @@ async def test_exact_tui_retry_recovers_receipt_from_a_moved_session() -> None:
 async def test_restored_submission_retains_its_identity_until_the_input_changes(
     tmp_path: Path, recovery: str
 ) -> None:
+    # A first message with a file uses the displayed Project for both the
+    # lookup and admission. Its default can change before we reopen the draft.
+    implicit_project = recovery in {"restore", "edited"}
+    project_id = None if implicit_project else "one"
+
     class ReceiptServer(Server):
         admitted = False
 
         @override
         async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
             params = params or {}
+            if method == "agent.list" and implicit_project:
+                root = "one" if self.fail_send else "two"
+                return {"agents": [{"id": "main", "root_project_id": root}]}
             if method == "chat.stream":
                 self.calls.append((method, copy.deepcopy(params)))
                 if self.fail_send:
@@ -218,14 +226,19 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
     server = ReceiptServer()
     server.fail_send = True
     store = DraftStore(server.url, directory=tmp_path)
-    app = ConversationApp(server, agent_id="main", project_id="one", draft_store=store)
+    app = ConversationApp(server, agent_id="main", project_id=project_id, draft_store=store)
     async with app.run_test(size=(100, 35)) as pilot:
         await pilot.pause()
-        app.query_one("#composer", TextArea).load_text("Original message")
+        text = "Original @first.txt message" if implicit_project else "Original message"
+        app.query_one("#composer", TextArea).load_text(text)
         await app.action_send().wait()
         await app.submissions.persist()
         original = next(params for method, params in server.calls if method == "chat.stream")
         assert original["input_id"]
+        if implicit_project:
+            assert ("files.list", {"agent_id": "main", "working_project_id": "one"}) in server.calls
+            assert original["new_session"]["working_project_id"] == "one"
+            assert original["file_mentions"] == ["first.txt"]
         await pilot.press("ctrl+q")
         for worker in [worker for worker in app.workers if worker.group == "detach"]:
             await worker.wait()
@@ -235,7 +248,7 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
     reopened = ConversationApp(
         next_server,
         agent_id="main",
-        project_id="one",
+        project_id=project_id,
         draft_store=reopened_store,
         restored_drafts=reopened_store.load(),
     )
@@ -261,6 +274,7 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
             assert sent[0]["input_id"] != original["input_id"]
             assert sent[0]["new_session"]["session_id"] != original["new_session"]["session_id"]
             assert sent[0]["content"] == "Edited message"
+            assert "working_project_id" not in sent[0]["new_session"]
         else:
             assert sent[0] == original
         assert not reopened.conversation.uncertain

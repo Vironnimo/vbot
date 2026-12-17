@@ -59,7 +59,7 @@
     packagePath = '';
   }
 
-  async function runJobs(pending) {
+  async function runJobs(pending, replaceExisting = false) {
     if (busy || !pending.length) return;
     busy = true;
     request = new AbortController();
@@ -70,11 +70,8 @@
         job.error = '';
         const params = { scope, return_choices: true };
         if (job.path) params.path = job.path;
-        if (job.approval) {
-          params.replace = true;
-          params.expected_sha256 = job.approval;
-          job.approval = '';
-        }
+        if (job.digest) params.expected_sha256 = job.digest;
+        if (replaceExisting) params.replace = true;
         try {
           const options = { signal: request.signal };
           const result =
@@ -122,15 +119,25 @@
       decision: null,
       result: null,
       error: '',
-      approval: '',
+      digest: '',
     }));
     void runJobs(jobs);
   }
 
-  function replace(job) {
-    job.approval = job.decision.sha256;
-    job.path = job.decision.package_path;
+  function choosePackage(job, path) {
+    const candidate = job.decision.candidates.find(
+      (item) => item.path === path,
+    );
+    if (!candidate) return;
+    job.path = path;
+    job.digest = candidate.sha256;
     void runJobs([job]);
+  }
+
+  function replace(job) {
+    job.path = job.decision.package_path;
+    job.digest = job.decision.sha256;
+    void runJobs([job], true);
   }
 
   function finish() {
@@ -339,10 +346,7 @@
                         value: candidate.path,
                         label: candidate.name + ' · ' + candidate.path,
                       }))}
-                      onValueChange={(path) => {
-                        job.path = path;
-                        void runJobs([job]);
-                      }}
+                      onValueChange={(path) => choosePackage(job, path)}
                     />
                   {/snippet}
                 </FormField>

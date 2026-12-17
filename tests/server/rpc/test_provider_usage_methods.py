@@ -17,6 +17,7 @@ from core.database import write_bootstrap_marker
 from core.providers.accounts import ConnectionRef
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 from core.providers.usage import ProviderUsageService
+from tests.core.providers.usage_test_support import FakeCredentials
 from tests.server.rpc_test_support import JsonObject, rpc_error, rpc_result
 
 # ---------------------------------------------------------------------------
@@ -47,28 +48,6 @@ class _FakeTransport:
         return _FakeResponse(self._payload)
 
 
-class _FakeCredentials:
-    def __init__(self, usable: set[str]) -> None:
-        self._usable = usable
-
-    def has_credentials(self, provider_id: str, connection_id: str | None = None) -> bool:
-        return connection_id in self._usable
-
-    def is_usable(self, provider_id: str, connection_id: str | None = None) -> bool:
-        return self.has_credentials(provider_id, connection_id)
-
-    def resolve_account_id(
-        self,
-        provider_id: str,
-        local_connection_id: str,
-        account_id: str | None = None,
-    ) -> str:
-        connection_id = f"{provider_id}:{local_connection_id}"
-        if connection_id not in self._usable:
-            raise KeyError(connection_id)
-        return account_id or "default"
-
-
 class _FakeProviders:
     def __init__(self, configs: dict[str, ProviderConfig]) -> None:
         self._configs = configs
@@ -82,7 +61,7 @@ class _FakeRuntime:
         self, *, usable: set[str], extras: dict[str, dict[str, str]] | None = None
     ) -> None:
         self._providers = _FakeProviders({"openai": _openai_provider_config()})
-        self._credentials = _FakeCredentials(usable)
+        self._credentials = FakeCredentials(usable)
         self._extras = extras or {}
         self.provider_usage: ProviderUsageService | None = None
 
@@ -91,7 +70,7 @@ class _FakeRuntime:
         return self._providers
 
     @property
-    def provider_credentials(self) -> _FakeCredentials:
+    def provider_credentials(self) -> FakeCredentials:
         return self._credentials
 
     def get_connection_token_getter(self, connection: ConnectionRef) -> Any:

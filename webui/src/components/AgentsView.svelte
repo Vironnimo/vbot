@@ -1092,6 +1092,7 @@
           {#snippet children(Component)}
             <Component
               navigation={systemPromptNavigation}
+              {subscribeAgentRenames}
               {onToast}
               {agentsRefreshToken}
             />

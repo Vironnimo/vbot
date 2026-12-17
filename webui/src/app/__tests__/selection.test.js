@@ -131,17 +131,20 @@ describe('App selection', () => {
     listAgents.mockResolvedValue({ agents: [] });
     selection.syncAgents([{ id: 'alpha' }]);
     const seen = [];
-    selection.subscribeAgentRenames((oldId, newId) =>
-      seen.push([oldId, newId, selection.selectedAgentId]),
+    selection.subscribeAgentRenames((oldId, newId, runs) =>
+      seen.push([oldId, newId, selection.selectedAgentId, runs]),
     );
     const unsubscribe = selection.subscribeAgentRenames(() =>
       seen.push('unsubscribed'),
     );
     unsubscribe();
 
-    selection.remapIdentityAgentId('alpha', 'gamma');
+    const activeRuns = [
+      { agent_id: 'alpha', session_id: 'one', run_id: 'current' },
+    ];
+    selection.remapIdentityAgentId('alpha', 'gamma', activeRuns);
 
-    expect(seen).toEqual([['alpha', 'gamma', 'alpha']]);
+    expect(seen).toEqual([['alpha', 'gamma', 'alpha', activeRuns]]);
     expect(selection.selectedAgentId).toBe('gamma');
   });
 

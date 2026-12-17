@@ -50,50 +50,6 @@ export function createComposerSubmission(context) {
     };
   }
 
-  // Which @-tokens in the outgoing text are actual files. Decided against the
-  // picker's file list (fetched now if this draft never opened the picker, e.g.
-  // a restored draft), then against the entries of a token's folder, so files
-  // reached by browsing count too while pasted code decorators and handles
-  // never expand.
-  const collectFileMentions = async (snapshot) => {
-    let files = snapshot.fileCandidates;
-    if (files === null && typeof snapshot.listFiles === 'function') {
-      try {
-        const result = await snapshot.listFiles();
-        files = Array.isArray(result?.files) ? result.files : [];
-        if (
-          context.draftKey === snapshot.draftKey &&
-          context.onListFiles === snapshot.listFiles &&
-          picker.fileCandidates === null
-        ) {
-          picker.fileCandidates = files;
-          picker.fileDirectories = Array.isArray(result?.directories)
-            ? result.directories
-            : [];
-          picker.fileListTruncated = Boolean(result?.truncated);
-        }
-      } catch (error) {
-        if (snapshot.requiresFileScope) throw error;
-        files = [];
-      }
-    }
-    const listEntries = async (directory) => {
-      const listed = snapshot.listedEntries?.(directory);
-      if (listed) {
-        return listed;
-      }
-      if (typeof snapshot.listFiles !== 'function') {
-        return [];
-      }
-      const result = await snapshot.listFiles({ directory });
-      return Array.isArray(result?.entries) ? result.entries : [];
-    };
-    return resolveMentionFiles(snapshot.mentionTokens, {
-      files: files ?? [],
-      listEntries,
-    });
-  };
-
   const createSubmitSnapshot = () => ({
     content: context.content,
     recalled: context.recalled,
@@ -106,8 +62,6 @@ export function createComposerSubmission(context) {
       picker.fileCandidates === null ? null : Array.from(picker.fileCandidates),
     listedEntries: picker.listedEntries(),
     listFiles: context.onListFilesForSubmit ?? context.onListFiles,
-    requiresFileScope:
-      !context.onListFiles && Boolean(context.onListFilesForSubmit),
     sendMessage: context.onSendMessage,
     // The changed widget states of the Session this draft writes to, which
     // the send attaches; the controller marks them sent once accepted.
@@ -164,7 +118,11 @@ export function createComposerSubmission(context) {
       const fileMentions =
         snapshot.mentionTokens.length === 0
           ? []
-          : await collectFileMentions(snapshot);
+          : await resolveMentionFiles(snapshot.mentionTokens, {
+              files: snapshot.fileCandidates,
+              listedEntries: snapshot.listedEntries,
+              listFiles: snapshot.listFiles,
+            });
       await finishSubmit(snapshot, fileMentions);
     } catch (error) {
       recordFailure(snapshot, error);

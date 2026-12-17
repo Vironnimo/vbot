@@ -9,6 +9,7 @@ import {
   CONNECTION_STATUS_DISCONNECTED,
 } from '../connectionState.js';
 import { modelFavoriteFields } from '../modelFavorites.svelte.js';
+import { providerUsage } from '../providerUsage.svelte.js';
 import { MAX_SESSION_INVALIDATIONS } from '../sessionInvalidation.js';
 
 const favorites = vi.hoisted(() => ({
@@ -115,6 +116,7 @@ describe('App controller', () => {
       credits: { enabled: true, balance: 0 },
     };
     const other = { ...snapshot, account: 'default' };
+    providerUsage.report = { providers: [snapshot] };
     await controller.handleServerEvent({
       type: 'connection_ready',
       last_sequence: 8,
@@ -125,6 +127,19 @@ describe('App controller', () => {
         other,
       ],
     });
+    expect(providerUsage.report).toBeNull();
+    const report = { providers: [other] };
+    providerUsage.report = report;
+    await controller.handleServerEvent({
+      ...resourceChanged('providers'),
+      sequence: 8,
+    });
+    expect(providerUsage.report).toEqual(report);
+    await controller.handleServerEvent({
+      ...resourceChanged('providers'),
+      sequence: 9,
+    });
+    expect(providerUsage.report).toBeNull();
     await controller.handleServerEvent({
       type: 'provider_usage_observed',
       sequence: 9,
@@ -147,7 +162,11 @@ describe('App controller', () => {
     const onSpeechEvent = vi.fn();
     const { actions, controller, state } = setup({ onSpeechEvent });
     const listed = { run_id: 'run-listed', agent_id: 'alpha' };
-    const hello = { type: 'connection_ready', active_runs: [listed] };
+    const hello = {
+      type: 'connection_ready',
+      replay_status: 'fresh',
+      active_runs: [listed],
+    };
     const started = { type: 'run_started', payload: { run_id: 'run-one' } };
 
     await controller.handleServerEvent(hello);
@@ -160,6 +179,7 @@ describe('App controller', () => {
     );
 
     expect(state.connectionSnapshot).toBe(hello);
+    expect(state.clientsRefreshToken).toBe(1);
     // Run events go to the feed, not into reactive App state.
     expect(controller.runEvents.read(0).events).toEqual([started]);
     expect(controller.runEvents.activeRuns.map((run) => run.run_id)).toEqual([
@@ -179,6 +199,54 @@ describe('App controller', () => {
     });
     await controller.handleServerEvent(resourceChanged('statistics'));
     expect(state.statisticsRefreshToken).toBe(1);
+  });
+
+  it('keeps the active Run on resume while delivering missed completions and later starts', async () => {
+    const { controller } = setup();
+    const run = {
+      agent_id: 'alpha',
+      session_id: 'one',
+      run_id: 'current',
+      controls: { stop: true },
+    };
+    await controller.handleServerEvent({
+      type: 'connection_ready',
+      active_runs: [run],
+      replay_status: 'resumed',
+      last_sequence: 13,
+    });
+    const previous = { ...run, run_id: 'previous' };
+    const done = { type: 'run_completed', sequence: 12, payload: previous };
+    const next = {
+      type: 'run_started',
+      sequence: 14,
+      payload: { ...run, session_id: 'two', run_id: 'next' },
+    };
+    await controller.handleServerEvent({
+      type: 'run_started',
+      sequence: 11,
+      payload: previous,
+    });
+    expect(controller.runEvents.activeRuns).toEqual([run]);
+    await controller.handleServerEvent(done);
+    await controller.handleServerEvent({
+      type: 'run_started',
+      sequence: 13,
+      payload: run,
+    });
+    await controller.handleServerEvent(next);
+    expect(controller.runEvents.read(0).events).toEqual([
+      expect.objectContaining({ sequence: 11, snapshotReplay: true }),
+      { ...done, snapshotReplay: true },
+      expect.objectContaining({ sequence: 13, snapshotReplay: true }),
+      next,
+    ]);
+    expect(controller.runEvents.runStarts).toBe(1);
+    expect(controller.runEvents.lifecycle).toBe(2);
+    expect(controller.runEvents.activeRuns.map((item) => item.run_id)).toEqual([
+      'current',
+      'next',
+    ]);
   });
 
   it('records each sessions invalidation scope without a full refresh', async () => {
@@ -784,6 +852,7 @@ describe('App controller', () => {
     await controller.handleServerEvent({
       type: 'connection_ready',
       active_runs: [],
+      last_sequence: 9,
       session_activity: [
         { agent_id: 'alpha', session_id: 'one', state: 'working' },
       ],
@@ -805,13 +874,30 @@ describe('App controller', () => {
     // The renamed Agent's working Session moves to its new address.
     expect(Object.keys(state.sessionActivity)).toEqual(['analyst::one']);
     expect(state.sessionActivity['analyst::one'].agentAddress).toBe('analyst');
-    expect(onAgentIdChanged).toHaveBeenNthCalledWith(1, 'alpha', 'researcher');
+    expect(onAgentIdChanged).toHaveBeenNthCalledWith(
+      1,
+      'alpha',
+      'researcher',
+      undefined,
+    );
     expect(onAgentIdChanged).toHaveBeenNthCalledWith(
       2,
       'researcher',
       'analyst',
+      undefined,
     );
     expect(actions.onReloadAgents).toHaveBeenCalledTimes(2);
+    // The local rename still applies, but the hello already describes
+    // the Agent now using the same id.
+    await controller.handleServerEvent({
+      ...resourceChanged('agents', {
+        old_agent_id: 'analyst',
+        new_agent_id: 'other',
+      }),
+      sequence: 9,
+    });
+    expect(onAgentIdChanged).toHaveBeenLastCalledWith('analyst', 'other', []);
+    expect(Object.keys(state.sessionActivity)).toEqual(['analyst::one']);
   });
 
   it.each([

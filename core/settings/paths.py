@@ -7,6 +7,7 @@ import math
 import re
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import replace
 from difflib import get_close_matches
 from typing import Any
 
@@ -350,8 +351,9 @@ def setting_details(
     *,
     allow_missing: bool = False,
     effective: JsonObject | None = None,
+    runtime_default: object | None = None,
 ) -> JsonObject:
-    """Return catalog metadata plus effective/configured state for one path."""
+    """Resolve one path, including any default from the live Provider or Extension schema."""
 
     resolved = resolve_setting(raw_path)
     if effective is None:
@@ -366,12 +368,25 @@ def setting_details(
             _MISSING,
         )
 
-    if value is _MISSING and resolved.definition.has_default:
-        value = deepcopy(resolved.definition.default)
+    definition = resolved.definition
+    if runtime_default is not None:
+        definition = replace(definition, default=runtime_default)
+    elif (
+        len(public_values) == 3 and public_values[0] == "compaction" and public_values[2] != "type"
+    ):
+        # Resetting one leaf keeps the selected Trigger or Strategy. Its
+        # defaults can differ from the shipped Policy or omit that leaf.
+        _, part, field = public_values
+        variant = effective["compaction"][part]["type"]
+        defaults = normalize_compaction_settings({part: {"type": variant}})[part]
+        definition = replace(definition, default=defaults.get(field, _MISSING))
+
+    if value is _MISSING and definition.has_default:
+        value = definition.default
     if value is _MISSING and not allow_missing:
         raise SettingsPathError(f"settings path {resolved.canonical_path!r} is not configured")
 
-    details = _definition_payload(resolved.definition)
+    details = _definition_payload(definition)
     details.update(
         {
             "path": resolved.canonical_path,
@@ -437,60 +452,18 @@ def _prepare_structured_patch(
 
     for operation in operations:
         path = operation.resolved.path.values
-        if (
-            operation.operation == "set"
-            and len(path) == 3
-            and path[0] == "model_tasks"
-            and path[2] == "target"
-        ):
+        if operation.operation != "set" or len(path) != 3:
+            continue
+        if path[0] == "model_tasks" and path[2] == "target":
             binding = _lookup(candidate, path[:-1], None)
             if isinstance(binding, dict):
                 previous_target = binding.get("target")
                 if not task_model_targets_equal(previous_target, operation.value):
                     binding.pop("options", None)
-
-    compaction = candidate.get("compaction")
-    if not isinstance(compaction, dict):
-        return
-
-    trigger_operations = [
-        operation
-        for operation in operations
-        if operation.operation == "set"
-        and operation.resolved.path.values[:2] == ("compaction", "trigger")
-    ]
-    strategy_operations = [
-        operation
-        for operation in operations
-        if operation.operation == "set"
-        and operation.resolved.path.values[:2] == ("compaction", "strategy")
-    ]
-    for operation in trigger_operations:
-        if operation.operation == "set" and operation.resolved.path.values == (
-            "compaction",
-            "trigger",
-            "type",
-        ):
-            current = compaction.get("trigger")
-            current_type = (
-                current.get("type", "context_ratio")
-                if isinstance(current, dict)
-                else "context_ratio"
-            )
+        elif path[0] == "compaction" and path[2] == "type":
+            current_type = _lookup(candidate, path, operation.resolved.definition.default)
             if current_type != operation.value:
-                compaction["trigger"] = {}
-    for operation in strategy_operations:
-        if operation.operation == "set" and operation.resolved.path.values == (
-            "compaction",
-            "strategy",
-            "type",
-        ):
-            current = compaction.get("strategy")
-            current_type = (
-                current.get("type", "summary_tail") if isinstance(current, dict) else "summary_tail"
-            )
-            if current_type != operation.value:
-                compaction["strategy"] = {}
+                _set_nested(candidate, path[:-1], {})
 
 
 def _match_definition(

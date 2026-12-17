@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from difflib import get_close_matches
@@ -65,13 +65,29 @@ LOCAL_CATALOG_REFRESH_WAIT_SECONDS = 3.0
 _MODEL_READ_WORKERS = BoundedWorkerPool(name="model-access", max_workers=4)
 
 
+async def _read_catalog[Result](state: Any, project: Callable[[], Result]) -> Result:
+    """Keep Connection Settings stable and retry across a background catalog publication."""
+    async with state_read_lock(state, "_settings_mutation_lock"):
+        while True:
+            revision = state.runtime.models.catalog_revision
+            try:
+                result = await _MODEL_READ_WORKERS.run(project)
+            except RpcError:
+                if state.runtime.models.catalog_revision != revision:
+                    continue
+                raise
+            except Exception as exc:
+                raise _map_expected_error(exc) from exc
+            if state.runtime.models.catalog_revision == revision:
+                return result
+
+
 async def _list_models(state: Any, params: JsonObject) -> JsonObject:
     """List the Models of usable Connections, by Provider and Model id.
 
     ``sort: "usage"`` instead puts the Models of the user's own recent Chat
-    requests first (``_order_by_usage``). Statistics only annotate the list:
-    when they cannot be read, the list stays in name order with
-    ``usage_unavailable``.
+    requests first and offers their preferred Connection. When Statistics
+    cannot be read, use the bare route and name order with ``usage_unavailable``.
     """
     _reject_unsupported(params, rpc_request_fields("model.list"), "model.list")
     compact = _optional_bool(params, "compact", default=False)
@@ -94,50 +110,35 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
     # call serves the last known catalog. The runtime method is throttled and
     # never raises.
     await _await_auto_catalog_refresh(state.runtime)
-    # A Provider mutation publishes Settings, credentials and registries as one read boundary.
-    async with state_read_lock(state, "_settings_mutation_lock"):
+    usage = None
+    if sort == "usage":
+        since = datetime.now(UTC) - timedelta(days=MODEL_USAGE_DAYS)
         try:
-            runtime = state.runtime
-            while True:
-                revision = runtime.models.catalog_revision
-                models, bare_connections = await _MODEL_READ_WORKERS.run(
-                    _project_model_list,
-                    runtime,
-                    model_query,
-                    compact=compact,
-                    usage_order=sort == "usage",
-                )
-                if runtime.models.catalog_revision == revision:
-                    break
+            routes = await statistics_service(state).model_route_usage_async(since=since)
+            usage = await _MODEL_READ_WORKERS.run(_ModelUsage, routes)
         except Exception as exc:
-            raise _map_expected_error(exc) from exc
+            _LOGGER.warning("Model usage is unavailable for model.list: %s", exc)
+
+    models = await _read_catalog(
+        state, lambda: _project_model_list(state.runtime, model_query, compact=compact, usage=usage)
+    )
     if sort == "name":
         return {"models": models}
-    since = datetime.now(UTC) - timedelta(days=MODEL_USAGE_DAYS)
-    try:
-        routes = await statistics_service(state).model_route_usage_async(since=since)
-    except Exception as exc:  # Usage only orders the list.
-        _LOGGER.warning("Model usage is unavailable for model.list: %s", exc)
+    if usage is None:
         return {"models": models, "sort": "name", "usage_unavailable": True}
-    return {
-        "models": await _MODEL_READ_WORKERS.run(
-            _order_by_usage, models, bare_connections, routes, compact=compact
-        ),
-        "sort": "usage",
-        "usage_days": MODEL_USAGE_DAYS,
-    }
+    return {"models": models, "sort": "usage", "usage_days": MODEL_USAGE_DAYS}
 
 
 def _project_model_list(
-    runtime: Any, model_query: ModelQuery, *, compact: bool, usage_order: bool
-) -> tuple[list[JsonObject], dict[str, list[str]]]:
-    selected_models = runtime.models.query(model_query)
+    runtime: Any, model_query: ModelQuery, *, compact: bool, usage: _ModelUsage | None
+) -> list[JsonObject]:
+    # Context is known only after resolving a Connection and local policy.
+    selected_models = runtime.models.query(replace(model_query, min_context_window=None))
     local_context_windows, usable_connections, account_routes = _model_access_snapshot(
         runtime, {provider_id for provider_id, _ in selected_models}
     )
 
     models: list[JsonObject] = []
-    bare_connections: dict[str, list[str]] = {}
     for provider_id, model in selected_models:
         allowed_connections = []
         available_accounts = {}
@@ -152,11 +153,21 @@ def _project_model_list(
                 available_accounts[connection.id] = ids
         if not allowed_connections:
             continue
+        # Select before filtering. A minimum must never move a request from
+        # the user's subscription to another Connection that happens to fit.
+        connections = [connection.id for connection in allowed_connections]
+        bare = connections[0]
+        if usage is not None:
+            preferred = usage.preferred(provider_id, model.model_id, connections)
+            if preferred != bare:
+                connections.remove(preferred)
+                connections.insert(0, preferred)
         response = _model_response(
             provider_id,
             model,
             provider_config=_provider_config_or_none(runtime, provider_id),
             local_context_windows=local_context_windows,
+            connections=connections,
             compact=compact,
         )
         if available_accounts:
@@ -166,90 +177,78 @@ def _project_model_list(
             model,
             runtime,
             provider_id,
-            (conn.id for conn in allowed_connections),
             query=model_query,
             compact=compact,
         ):
             continue
-        if response["wire_profiles"][allowed_connections[0].id].get("fast_mode"):
+        if response["wire_profiles"][connections[0]].get("fast_mode"):
             response["fast_mode"] = True
         reachable = _model_reachability(runtime, provider_id, allowed_connections)
         if reachable is not None:
             response["reachable"] = reachable
+        if usage is not None:
+            usage.annotate(response, bare, connections[0], compact=compact)
         models.append(response)
-        if usage_order:
-            bare_connections[response["id"]] = [connection.id for connection in allowed_connections]
-    models.sort(key=lambda model: (model["provider_id"], model["model_id"]))
-    return models, bare_connections
+    if usage is not None:
+        models.sort(key=usage.order)
+    return models
 
 
-def _order_by_usage(
-    models: list[JsonObject],
-    allowed_connections: dict[str, list[str]],
-    routes: Sequence[ModelRouteUse],
-    *,
-    compact: bool = False,
-) -> list[JsonObject]:
-    """Order name-sorted *models* in three groups and add each one's ``usage``.
+class _ModelUsage:
+    """One read of recent route counts, shared by selection and ordering."""
 
-    ``used`` Models had completed Chat requests and come first, most requests
-    first; ``provider_used`` Models are unused ones of a Provider the user
-    used; ``other`` Models follow. ``usage.routes`` counts the requests per
-    Connection id (requests that recorded no Connection count only in
-    ``calls``). ``preferred_id`` pins the Connection the user used most for
-    the Model, else for its Provider, when a bare id would resolve to another
-    one, the first of *allowed_connections* (``core/chat/model_resolution.py``).
-    """
-    model_calls: dict[str, int] = {}
-    model_routes: dict[str, dict[str, int]] = {}
-    provider_routes: dict[str, dict[str, int]] = {}
-    for route in routes:
-        model_calls[route.model] = model_calls.get(route.model, 0) + route.calls
-        provider_id = route.model.split("/", 1)[0]
-        provider_routes.setdefault(provider_id, {})
-        if not route.connection_id:
-            continue
-        # Usage ranks portable Connection bindings. Requests may record an exact Account.
-        connection_id = route.connection_id.removeprefix(f"{provider_id}:").partition(":")[0]
-        by_model = model_routes.setdefault(route.model, {})
-        by_model[connection_id] = by_model.get(connection_id, 0) + route.calls
-        by_provider = provider_routes[provider_id]
-        by_provider[connection_id] = by_provider.get(connection_id, 0) + route.calls
+    def __init__(self, routes: Sequence[ModelRouteUse]) -> None:
+        self._calls: dict[str, int] = {}
+        self._model_routes: dict[str, dict[str, int]] = {}
+        self._provider_routes: dict[str, dict[str, int]] = {}
+        for route in routes:
+            self._calls[route.model] = self._calls.get(route.model, 0) + route.calls
+            provider_id = route.model.split("/", 1)[0]
+            by_provider = self._provider_routes.setdefault(provider_id, {})
+            if not route.connection_id:
+                continue
+            # Usage ranks portable Connection bindings. Requests may record an exact Account.
+            connection_id = route.connection_id.removeprefix(f"{provider_id}:").partition(":")[0]
+            by_model = self._model_routes.setdefault(route.model, {})
+            by_model[connection_id] = by_model.get(connection_id, 0) + route.calls
+            by_provider[connection_id] = by_provider.get(connection_id, 0) + route.calls
 
-    def most_used(counts: dict[str, int], allowed: list[str]) -> str | None:
-        usable = [connection for connection in counts if connection in allowed]
-        return max(usable, key=lambda connection: counts[connection]) if usable else None
+    def preferred(self, provider: str, model: str, allowed: list[str]) -> str:
+        """Prefer this Model's most used Connection, then its Provider's, else the bare route."""
+        for counts in (
+            self._model_routes.get(f"{provider}/{model}", {}),
+            self._provider_routes.get(provider, {}),
+        ):
+            usable = [connection for connection in counts if connection in allowed]
+            if usable:
+                return max(usable, key=counts.__getitem__)
+        return allowed[0]
 
-    groups: dict[str, list[JsonObject]] = {"used": [], "provider_used": [], "other": []}
-    for model in models:
+    def order(self, model: JsonObject) -> tuple[bool, int]:
+        # Preserve catalog name order for ties, including unused Models.
+        return model["provider_id"] not in self._provider_routes, -self._calls.get(model["id"], 0)
+
+    def annotate(self, model: JsonObject, bare: str, preferred: str, *, compact: bool) -> None:
         model_id = model["id"]
-        calls = model_calls.get(model_id, 0)
-        if calls:
-            group = "used"
-        elif model["provider_id"] in provider_routes:
-            group = "provider_used"
-        else:
-            group = "other"
-        counts = model_routes.get(model_id, {})
-        allowed = allowed_connections[model_id]
-        preferred = most_used(counts, allowed) or most_used(
-            provider_routes.get(model["provider_id"], {}), allowed
-        )
+        calls = self._calls.get(model_id, 0)
         if calls or not compact:
+            if calls:
+                group = "used"
+            elif model["provider_id"] in self._provider_routes:
+                group = "provider_used"
+            else:
+                group = "other"
             usage: JsonObject = {"group": group, "calls": calls}
-            if counts:
+            if counts := self._model_routes.get(model_id):
                 usage["routes"] = [
                     {"connection_id": connection, "calls": count}
                     for connection, count in sorted(counts.items(), key=lambda item: -item[1])
                 ]
             model["usage"] = usage
-        if preferred and preferred != allowed[0]:
+        if preferred != bare:
             model["preferred_id"] = f"{model_id}::{preferred}"
         elif not compact:
             model["preferred_id"] = model_id
-        groups[group].append(model)
-    groups["used"].sort(key=lambda model: -model["usage"]["calls"])
-    return [*groups["used"], *groups["provider_used"], *groups["other"]]
 
 
 def _model_access_snapshot(
@@ -293,7 +292,6 @@ async def _get_model(state: Any, params: JsonObject) -> JsonObject:
     bare_reference, pin_separator, connection_suffix = model_reference.rpartition("::")
     if not pin_separator:
         bare_reference, connection_suffix = model_reference, ""
-    pinned_connection, _, pinned_account = connection_suffix.partition(":")
     provider_id, separator, model_id = bare_reference.partition("/")
     if separator != "/" or not provider_id or not model_id:
         raise RpcError(
@@ -302,65 +300,67 @@ async def _get_model(state: Any, params: JsonObject) -> JsonObject:
         )
 
     await _await_auto_catalog_refresh(state.runtime)
-    # A Provider mutation publishes Settings, credentials and registries as one read boundary.
-    async with state_read_lock(state, "_settings_mutation_lock"):
-        runtime = state.runtime
-        try:
-            model = runtime.models.get(provider_id, model_id)
-        except KeyError as exc:
-            candidates = [
-                f"{candidate_provider}/{candidate_model.model_id}"
-                for candidate_provider, candidate_model in runtime.models.query(ModelQuery())
-            ]
-            suggestions = get_close_matches(bare_reference, candidates, n=3, cutoff=0.35)
-            suffix = f"; did you mean: {', '.join(suggestions)}" if suggestions else ""
-            raise RpcError(
-                RPC_ERROR_INVALID_REQUEST,
-                f"unknown Model {bare_reference!r}{suffix}",
-            ) from exc
+    return await _read_catalog(
+        state,
+        lambda: _project_model_detail(state.runtime, provider_id, model_id, connection_suffix),
+    )
 
-        local_context_windows, usable_connections, account_routes = await _MODEL_READ_WORKERS.run(
-            _model_access_snapshot, runtime, {provider_id}
-        )
-        response = _model_detail_response(
-            provider_id,
-            model,
-            provider_config=_provider_config_or_none(runtime, provider_id),
-            local_context_windows=local_context_windows,
-        )
-        provider = _provider_config_or_none(runtime, provider_id)
-        allowed_connections = [
-            connection
-            for connection in getattr(provider, "connections", ())
-            if model.allows_connection(connection.id)
+
+def _project_model_detail(
+    runtime: Any, provider_id: str, model_id: str, connection_suffix: str
+) -> JsonObject:
+    pinned_connection, _, pinned_account = connection_suffix.partition(":")
+    bare_reference = f"{provider_id}/{model_id}"
+    try:
+        model = runtime.models.get(provider_id, model_id)
+    except KeyError as exc:
+        candidates = [
+            f"{candidate_provider}/{candidate_model.model_id}"
+            for candidate_provider, candidate_model in runtime.models.query(ModelQuery())
         ]
-        response["usable_connections"] = []
-        for connection in allowed_connections:
-            if pinned_connection and connection.id != pinned_connection:
+        suggestions = get_close_matches(bare_reference, candidates, n=3, cutoff=0.35)
+        suffix = f"; did you mean: {', '.join(suggestions)}" if suggestions else ""
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST,
+            f"unknown Model {bare_reference!r}{suffix}",
+        ) from exc
+
+    local_context_windows, usable_connections, account_routes = _model_access_snapshot(
+        runtime, {provider_id}
+    )
+    allowed_connections = []
+    for connection in usable_connections[provider_id]:
+        if pinned_connection and connection.id != pinned_connection:
+            continue
+        if not model.allows_connection(connection.id):
+            continue
+        routes = account_routes[provider_id, connection.id]
+        if routes(model_id) is None:
+            continue
+        if pinned_account:
+            ids = routes.allowed_accounts(model_id)
+            if ids is not None and pinned_account not in ids:
                 continue
-            if connection not in usable_connections[provider_id]:
+            if ids is None and not runtime.provider_credentials.is_usable(
+                provider_id,
+                f"{provider_id}:{connection_suffix}",
+            ):
                 continue
-            routes = account_routes[provider_id, connection.id]
-            if routes(model_id) is None:
-                continue
-            if pinned_account:
-                ids = routes.allowed_accounts(model_id)
-                if ids is not None and pinned_account not in ids:
-                    continue
-                if ids is None and not await _MODEL_READ_WORKERS.run(
-                    runtime.provider_credentials.is_usable,
-                    provider_id,
-                    f"{provider_id}:{connection_suffix}",
-                ):
-                    continue
-            response["usable_connections"].append(connection.id)
-        _attach_model_wires(
-            response, model, runtime, provider_id, response["usable_connections"], detailed=True
-        )
-        reachable = _model_reachability(runtime, provider_id, allowed_connections)
-        if reachable is not None:
-            response["reachable"] = reachable
-        return {"model": response}
+        allowed_connections.append(connection)
+    connections = [connection.id for connection in allowed_connections]
+    response = _model_detail_response(
+        provider_id,
+        model,
+        provider_config=_provider_config_or_none(runtime, provider_id),
+        local_context_windows=local_context_windows,
+        connections=connections,
+    )
+    response["usable_connections"] = connections
+    _attach_model_wires(response, model, runtime, provider_id, detailed=True)
+    reachable = _model_reachability(runtime, provider_id, allowed_connections)
+    if reachable is not None:
+        response["reachable"] = reachable
+    return {"model": response}
 
 
 def _wire_input_capabilities(profile: WireProfile, catalog: Capabilities) -> Capabilities:
@@ -403,7 +403,6 @@ def _attach_model_wires(
     model: Model,
     runtime: Any,
     provider_id: str,
-    connections: Iterable[str],
     *,
     query: ModelQuery | None = None,
     detailed: bool = False,
@@ -413,22 +412,25 @@ def _attach_model_wires(
     model_id = model.model_id
     capabilities = response["capabilities"]
     advertised = model.capabilities
-    profiles: dict[str, JsonObject] = {}
-    for connection_id in connections:
+    profiles: dict[str, JsonObject] = response["wire_profiles"]
+    window = response.get("effective_context_window", model.context_window)
+    for index, (connection_id, wire) in enumerate(profiles.items()):
         profile = runtime.wire_profile(provider_id, connection_id, model_id)
         selected = _wire_input_capabilities(profile, advertised)
         if (
-            not profiles
+            index == 0
             and query is not None
-            and selected is not advertised
-            and not query.matches(replace(model, capabilities=selected))
+            and (selected is not advertised or query.min_context_window is not None)
+            and not query.matches(replace(model, capabilities=selected, context_window=window))
         ):
             return False
         if detailed:
             facts = runtime.learned_wire_facts(provider_id, connection_id, model_id)
-            wire = _wire_profile_detail_response(profile, facts)
+            wire.update(_wire_profile_detail_response(profile, facts))
         else:
-            wire = _wire_status_response(profile.status, profile.verification, compact=compact)
+            wire.update(
+                _wire_status_response(profile.status, profile.verification, compact=compact)
+            )
             if profile.request.fast_mode:
                 wire["fast_mode"] = True
         effective: dict[str, Any] = {
@@ -439,7 +441,7 @@ def _attach_model_wires(
         # A pinned Connection can snap differently, including an explicit
         # empty map when only the bare route remaps levels.
         effort_map = _effort_map(profile)
-        if not profiles:
+        if index == 0:
             if effort_map:
                 capabilities["effort_map"] = effort_map
         elif effort_map != capabilities.get("effort_map", {}):
@@ -448,14 +450,12 @@ def _attach_model_wires(
             effective["supported_parameters"] = list(
                 profile.effective_parameters(advertised.supported_parameters)
             )
-        if not profiles:
+        if index == 0:
             capabilities.update(effective)
         else:
             wire.update(
                 (key, value) for key, value in effective.items() if capabilities[key] != value
             )
-        profiles[connection_id] = wire
-    response["wire_profiles"] = profiles
     return True
 
 

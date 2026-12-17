@@ -15,6 +15,7 @@
     applyTraceList,
     clearTracesApplied,
     createDebugViewState,
+    modelProbeProviders,
     selectTrace,
   } from '../lib/debugView.js';
   import { t } from '../lib/i18n.js';
@@ -38,14 +39,15 @@
   } = $props();
 
   let viewState = $state(createDebugViewState());
-  // Set once the first trace list arrived, so the place can be checked
-  // against it.
-  let tracesLoaded = $state(false);
+  // An old index can still open known rows, but cannot rule out a new link.
+  let indexCurrent = $state(false);
   let status = $state({ enabled: false, traceLimit: 50, traceCount: 0 });
   let showClearConfirm = $state(false);
   let listRequestToken = 0;
   let disposed = false;
   let clearing = $state(false);
+  let clearError = $state('');
+  let refreshPending = false;
   let loadingDetail = $state(false);
   let detailError = $state('');
   let detailRequestToken = $state(0);
@@ -67,68 +69,34 @@
     void debugTracesRefreshToken;
     void enabled;
     if (active) untrack(() => void refreshTraces());
+    else indexCurrent = false;
     return () => {
       listRequestToken += 1;
     };
   });
 
   $effect(() => {
-    const providers = extractProbeProviders(settings);
-    untrack(() =>
-      applyModelProbeProviders(viewState, { providers: { items: providers } }),
-    );
+    const providers = modelProbeProviders(settings);
+    untrack(() => applyModelProbeProviders(viewState, providers));
   });
 
   $effect(() => {
     if (enabled) return;
     untrack(() => {
       clearTracesApplied(viewState);
-      detailRequestToken += 1;
-      loadingDetail = false;
-      detailError = '';
+      resetDetail();
     });
   });
 
-  function extractProbeProviders(settingsResult) {
-    const providerItems = Array.isArray(settingsResult?.providers?.items)
-      ? settingsResult.providers.items
-      : [];
-    return providerItems
-      .filter(
-        (provider) =>
-          typeof provider?.id === 'string' && provider.id.length > 0,
-      )
-      .map((provider) => ({
-        id: provider.id,
-        name:
-          typeof provider.name === 'string' && provider.name.length > 0
-            ? provider.name
-            : provider.id,
-        provider_id: provider.id,
-        connections: (Array.isArray(provider.connections)
-          ? provider.connections
-          : []
-        )
-          .filter(
-            (connection) =>
-              typeof connection?.id === 'string' &&
-              connection.id.length > 0 &&
-              (connection.model_probe_available ??
-                Boolean(provider.models_endpoint)),
-          )
-          .map((connection) => ({
-            id: connection.id,
-            connection_id: connection.id,
-            name: connection.name || connection.label || connection.id,
-          })),
-      }))
-      .filter((provider) => provider.connections.length > 0);
-  }
-
   async function refreshTraces() {
-    if (clearing) return;
+    indexCurrent = false;
+    if (clearing) {
+      refreshPending = true;
+      return;
+    }
+    refreshPending = false;
     const token = ++listRequestToken;
-    if (!tracesLoaded) viewState.loading = true;
+    if (!hasTraces) viewState.loading = true;
     viewState.error = '';
     try {
       const [result, statusResult] = await Promise.all([
@@ -137,13 +105,9 @@
       ]);
       if (disposed || token !== listRequestToken) return;
       applyTraceList(viewState, result);
-      if (!viewState.selectedTrace) {
-        detailRequestToken += 1;
-        loadingDetail = false;
-        detailError = '';
-      }
+      if (!viewState.selectedTrace) resetDetail();
       status = applyDebugStatus(viewState, statusResult);
-      tracesLoaded = true;
+      indexCurrent = true;
     } catch (error) {
       if (disposed || token !== listRequestToken) return;
       viewState.error = errorMessageText(error, t('errors.generic'));
@@ -152,11 +116,11 @@
     }
   }
 
-  // Place -> inspected trace. An empty place closes it; a trace that is not
-  // listed keeps what is shown and corrects the entry.
+  // Place -> inspected trace. A new link waits for a current index without
+  // exposing the previous trace under the new id, even if the refresh fails.
   $effect(() => {
     const traceId = navigation.place[0] ?? '';
-    if (!active || !tracesLoaded) return;
+    if (!active || (!indexCurrent && !hasTraces)) return;
     untrack(() => {
       const shownId = viewState.selectedTrace?.trace_id ?? '';
       if (traceId === shownId) return;
@@ -164,8 +128,10 @@
         void closeTrace(shownId);
       } else if (viewState.traces.some((trace) => trace.trace_id === traceId)) {
         void loadTrace(traceId);
-      } else {
+      } else if (indexCurrent) {
         showTraceInPlace();
+      } else if (shownId) {
+        resetDetail();
       }
     });
   });
@@ -173,7 +139,7 @@
   // Inspected trace -> place: a refresh or Clear all dropped it.
   $effect(() => {
     void viewState.selectedTrace?.trace_id;
-    if (!active || !tracesLoaded) return;
+    if (!active || !indexCurrent) return;
     untrack(showTraceInPlace);
   });
 
@@ -185,7 +151,6 @@
   }
 
   async function loadTrace(traceId) {
-    viewState.error = '';
     detailError = '';
 
     const selected = selectTrace(viewState, traceId);
@@ -224,34 +189,38 @@
   }
 
   async function handleClearTraces() {
-    let cleared = false;
-    showClearConfirm = false;
-    viewState.error = '';
+    if (clearing) return;
+    clearError = '';
     clearing = true;
-    listRequestToken += 1;
-    detailRequestToken += 1;
-    loadingDetail = false;
-    detailError = '';
 
     try {
       await debugTraceClear();
       if (disposed) return;
+      // Only a successful clear retires the inspected payload and pending reads.
+      listRequestToken += 1;
       clearTracesApplied(viewState);
-      cleared = true;
+      resetDetail();
+      if (active) showTraceInPlace();
+      showClearConfirm = false;
       status = { ...status, traceCount: 0 };
+      refreshPending = true;
     } catch (error) {
-      viewState.error = errorMessageText(error, t('errors.generic'));
+      if (!disposed) clearError = errorMessageText(error, t('errors.generic'));
     } finally {
       clearing = false;
-      if (cleared && !disposed) await refreshTraces();
+      if (refreshPending && !disposed && active) await refreshTraces();
     }
   }
 
-  async function closeTrace(previousId) {
+  function resetDetail() {
     viewState.selectedTrace = null;
     detailRequestToken += 1;
     loadingDetail = false;
     detailError = '';
+  }
+
+  async function closeTrace(previousId) {
+    resetDetail();
     await tick();
     // Focus left with the replaced detail panel (its Back control); return it
     // to the row that was inspected.
@@ -313,8 +282,10 @@
       <Button
         variant="tertiary"
         disabled={(!hasTraces && status.traceCount === 0) || clearing}
-        onClick={() => (showClearConfirm = !showClearConfirm)}
-        >{t('debug.clearAll')}</Button
+        onClick={() => {
+          clearError = '';
+          showClearConfirm = !showClearConfirm;
+        }}>{t('debug.clearAll')}</Button
       >
     </div>
   </div>
@@ -322,11 +293,16 @@
     <p>
       {t('debug.clearConfirm')}
     </p>
+    {#if clearError}
+      <Banner variant="error" aria-live="polite">{clearError}</Banner>
+    {/if}
     <div class="storage-actions">
       <Button variant="danger" disabled={clearing} onClick={handleClearTraces}
         >{t('common.confirm')}</Button
-      ><Button variant="secondary" onClick={() => (showClearConfirm = false)}
-        >{t('common.cancel')}</Button
+      ><Button
+        variant="secondary"
+        disabled={clearing}
+        onClick={() => (showClearConfirm = false)}>{t('common.cancel')}</Button
       >
     </div>
   {/if}
@@ -348,13 +324,13 @@
       title={t('debug.captureDisabled')}
       description={t('debug.captureDisabledHint')}
     />
-  {:else if !hasTraces}
+  {:else if !hasTraces && !viewState.error}
     <EmptyState
       density="compact"
       title={t('debug.emptyHeader')}
       description={t('debug.emptyState')}
     />
-  {:else}
+  {:else if hasTraces}
     <div
       class="debug-view__main"
       class:debug-view__main--selected={hasSelection}

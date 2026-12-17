@@ -199,6 +199,7 @@ def list_index(root: SshDirectory, draft: bool, deadline: float) -> MentionIndex
                         while parent and parent not in directories:
                             directories.add(parent)
                             parent = posixpath.dirname(parent)
+        _remaining(deadline)
     except TimeoutError:
         truncated = True
     except SshError:
@@ -236,9 +237,9 @@ def list_entries(
         rules = _rules(client, path, relative, None if truncated else entries, rules)
         result: list[MentionEntry] = []
         for name, mode in entries:
-            if time.monotonic() >= deadline:
-                truncated = True
-                break
+            # Direct entries also confirm typed mentions. A timeout cannot
+            # stand in for a directory in which a file was not found.
+            _remaining(deadline)
             if stat.S_ISLNK(mode):
                 target = posixpath.join(path, name)
                 try:
@@ -260,6 +261,8 @@ def list_entries(
                     ignored_parent or _ignored(item, directory=directory_entry, rules=rules),
                 )
             )
+    # An empty directory has no loop iteration to check the elapsed time.
+    _remaining(deadline)
     return MentionDirectory(
         tuple(
             sorted(result, key=lambda entry: (entry.kind != "directory", *_name_order(entry.name)))

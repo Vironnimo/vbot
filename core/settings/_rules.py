@@ -118,18 +118,27 @@ WEB_SEARCH_SEARXNG_FIELDS = frozenset({"base_url"})
 MAX_TRACE_LIMIT = 500
 
 
-# Desktop notification kinds the Windows tray application shows. Each field is
-# an independent boolean switch; defaults live in ``normalizers.py``.
-NOTIFICATION_FIELDS = (
-    "approval_required",
-    "run_completed",
-    "run_failed",
-    "automation_failed",
-    "update_result",
-    "update_available",
-    "server_stopped",
-    "extension_notification",
-)
+# Each switch has one public path and one section field.
+NOTIFICATION_DESCRIPTIONS = {
+    "approval_required": "Windows notification from the vBot tray about approval requests.",
+    "run_completed": "Windows notification from the vBot tray when an Agent Run finishes.",
+    "run_failed": "Windows notification from the vBot tray when an Agent Run fails.",
+    "automation_failed": "Windows notification from the vBot tray when a Cron job fails.",
+    "update_result": (
+        "Windows notification from the vBot tray when an application update finishes or fails."
+    ),
+    "update_available": (
+        "Windows notification from the vBot tray when its update channel publishes "
+        "a newer vBot version."
+    ),
+    "server_stopped": (
+        "Windows notification from the vBot tray when the local vBot server stops unexpectedly."
+    ),
+    "extension_notification": (
+        "Windows notification from the vBot tray when an Extension requests attention."
+    ),
+}
+NOTIFICATION_FIELDS = tuple(NOTIFICATION_DESCRIPTIONS)
 
 
 OPENROUTER_ROUTING_MODES = frozenset({"automatic", "allowed", "ordered"})

@@ -9,6 +9,7 @@ import {
   isMentionTokenChar,
   mentionCandidates,
   mentionQueryParts,
+  mentionReplacementEnd,
 } from '$lib/fileMentions.js';
 import {
   buildModelSelectOptions,
@@ -209,14 +210,34 @@ export function createComposerPicker(context) {
     }).filter((option) => option.value !== '');
   });
 
-  let modelOptions = $derived(
+  let visibleModelOptions = $derived(
     filterModelSelectOptions(allModelOptions, { showAll: showAllModels }),
   );
+
+  let modelOptions = $derived.by(() => {
+    const typed = autocompleteQuery.trim();
+    const model = typed && modelCatalog?.models.find((row) => row.id === typed);
+    if (
+      !model ||
+      !visibleModelOptions.some((option) =>
+        option.value.startsWith(`${typed}::`),
+      )
+    ) {
+      return visibleModelOptions;
+    }
+    // The automatic route may have a smaller window than every visible pin.
+    // Keep an exact reference first with the Session picker's own warning.
+    const [, automatic] = buildModelSelectOptions({
+      models: [model],
+      modelOnly: true,
+    });
+    return [automatic, ...visibleModelOptions];
+  });
 
   let modelFilterFooter = $derived(
     modelFilterFooterLabel({
       showAll: showAllModels,
-      hiddenCount: allModelOptions.length - modelOptions.length,
+      hiddenCount: allModelOptions.length - visibleModelOptions.length,
     }),
   );
 
@@ -326,12 +347,9 @@ export function createComposerPicker(context) {
 
   const refreshFileCandidates = async () => {
     resetDirectoryEntries();
-    if (typeof context.onListFiles !== 'function') {
-      fileCandidates = [];
-      fileDirectories = [];
-      fileListTruncated = false;
-      return;
-    }
+    // Specialist drafts only acquire a file scope at submission. An absent
+    // index must remain distinguishable from a successful empty listing.
+    if (typeof context.onListFiles !== 'function') return;
     if (triggerContext?.marker === '@') {
       requestEntries(triggerDirectory(triggerContext), { immediate: true });
     }
@@ -346,12 +364,7 @@ export function createComposerPicker(context) {
       }
       applyFileIndex(result);
     } catch {
-      if (fetchToken !== _fileFetchToken) {
-        return;
-      }
-      // Keep whatever list we had; a picker without data simply shows nothing.
-      fileCandidates = fileCandidates ?? [];
-      fileListTruncated = false;
+      // Keep any previous index. With no index the send retries the lookup.
     } finally {
       if (fetchToken === _fileFetchToken) {
         fileListLoading = false;
@@ -372,7 +385,11 @@ export function createComposerPicker(context) {
   // picker opens or a folder is chosen, otherwise after typing pauses (a
   // directory typed past is never listed). A null directory lists nothing.
   function requestEntries(directory, { immediate = false } = {}) {
-    if (directory === null || listingOf(directoryEntries, directory)) {
+    if (
+      typeof context.onListFiles !== 'function' ||
+      directory === null ||
+      listingOf(directoryEntries, directory)
+    ) {
       cancelPendingEntries();
       return;
     }
@@ -590,15 +607,23 @@ export function createComposerPicker(context) {
     }
 
     const prefix = context.content.slice(0, triggerContext.start);
-    const suffix = context.content.slice(triggerContext.end);
     const isDirectory = row.kind === 'directory';
-    // The trailing space ends the mention token, so typing continues normally.
-    // Paths outside the bare token grammar are inserted in quoted form, a
-    // folder's left open for the rest of the path.
-    const insertedToken = isDirectory
-      ? formatMentionToken(`${path}/`, { open: true })
-      : `${formatMentionToken(path)} `;
-    const nextCursorPosition = prefix.length + insertedToken.length;
+    const end = mentionReplacementEnd(
+      context.content,
+      triggerContext.start,
+      triggerContext.end,
+    );
+    let suffix = context.content.slice(end);
+    const insertedToken = formatMentionToken(isDirectory ? `${path}/` : path);
+    // Keep a folder's closing quote around the caret so a later mention
+    // cannot become part of this one when the user chooses the next entry.
+    let nextCursorPosition = prefix.length + insertedToken.length;
+    if (isDirectory) {
+      if (insertedToken.endsWith('"')) nextCursorPosition -= 1;
+    } else {
+      if (!suffix) suffix = ' ';
+      if (suffix.startsWith(' ')) nextCursorPosition += 1;
+    }
     context.content = `${prefix}${insertedToken}${suffix}`;
     context.noteContentEdited();
     resetActiveIndex();
@@ -726,15 +751,6 @@ export function createComposerPicker(context) {
     get fileCandidates() {
       return fileCandidates;
     },
-    set fileCandidates(value) {
-      fileCandidates = value;
-    },
-    get fileDirectories() {
-      return fileDirectories;
-    },
-    set fileDirectories(value) {
-      fileDirectories = value;
-    },
     listedEntries,
     get fileRows() {
       return fileRows;
@@ -744,18 +760,6 @@ export function createComposerPicker(context) {
     },
     get fileRowsTruncated() {
       return fileRowsTruncated;
-    },
-    get fileListTruncated() {
-      return fileListTruncated;
-    },
-    set fileListTruncated(value) {
-      fileListTruncated = value;
-    },
-    get fileListLoading() {
-      return fileListLoading;
-    },
-    set fileListLoading(value) {
-      fileListLoading = value;
     },
     get modelCatalogLoading() {
       return modelCatalogLoading;

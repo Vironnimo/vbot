@@ -279,6 +279,7 @@ async def test_external_login_enrollment_and_probe_never_manage_the_program_cred
             refresh_external_connection=refresh,
             external_connection_status=lambda *_: dict(auth),
             close_connection_transports=close,
+            account_credentials_changed=lambda *_: None,
             connection_reachability=lambda _: None,
         ),
         event_bus=ServerEventBus(),

@@ -94,24 +94,27 @@ describe('SystemPromptView scope and preview', () => {
       createRpcMock({
         agentBlocks: baseBlocks().map((block) => ({
           ...block,
-          is_modified: false,
-          inheritance: 'owner_default',
+          is_modified: block.id === 'core:intro',
+          inheritance:
+            block.id === 'core:intro' ? 'default_override' : 'owner_default',
         })),
         promptPreview: { text: 'Agent scoped preview', tokens: 77 },
       }),
     );
-    const navigation = createStandaloneNavigation();
+    const navigation = createStandaloneNavigation(['prompt', 'default']);
     const navigate = vi.spyOn(navigation, 'navigate');
     mountView({ navigation });
     await waitForDefaultScope();
-    // The empty place shows the Prompt tab and the default scope previewed
-    // with the first Agent, and records that place.
+    // Choosing Default explicitly still previews the shared configuration.
     expect(navigation.place).toEqual(['prompt', 'default', 'agent:agent-1']);
     await waitForCondition(() => lastCall('prompt.preview'), 100);
     expect(lastCall('prompt.preview')[1]).toMatchObject({
       agent_id: 'agent-1',
       scope: { type: 'default' },
     });
+    expect(document.body.textContent).toContain(
+      t('systemPrompt.preview.defaultOverride'),
+    );
 
     // Only the scopes the server offers (default and enabled Agents) appear.
     expect(scopeOptionLabels()).toEqual([DEFAULT_SCOPE(), 'Alpha']);
@@ -135,6 +138,12 @@ describe('SystemPromptView scope and preview', () => {
 
     await waitForCondition(() => inheritedBadges().length > 0, 100);
     expect(inheritedBadges()).toHaveLength(3);
+    expect(document.body.textContent).not.toContain(
+      t('systemPrompt.preview.defaultOverride'),
+    );
+    expect(blockElement('core:intro').textContent).not.toContain(
+      t('systemPrompt.fragmentEditor.reset'),
+    );
     expect(inheritedBadges()[0].textContent.trim()).toBe(
       t('systemPrompt.blockList.inheritedBadge'),
     );
@@ -177,52 +186,148 @@ describe('SystemPromptView scope and preview', () => {
   });
 
   // Leaving while a save runs lets it finish in the background.
-  it('keeps a block save that settles after a scope switch in its own scope', async () => {
-    const defaultSave = deferred();
-    const baseRpc = createRpcMock();
+  it.each([false, true])(
+    'ignores a block save from a previous scope visit (back to that scope: %s)',
+    async (returnToDefault) => {
+      const defaultSave = deferred();
+      const baseRpc = createRpcMock();
+      rpcMock.mockImplementation((method, params) =>
+        method === 'prompt.update' && !params?.scope
+          ? defaultSave.promise
+          : baseRpc(method, params),
+      );
+      mountView({
+        navigation: createStandaloneNavigation(['edit', 'default']),
+      });
+      await waitForDefaultScope();
+
+      vi.useFakeTimers();
+      typeBlock('core:intro', 'default draft');
+      await vi.advanceTimersByTimeAsync(800);
+      vi.useRealTimers();
+      expect(lastCall('prompt.update')[1]).toEqual({
+        id: 'core:intro',
+        content: 'default draft',
+      });
+
+      selectPromptScope('Alpha');
+      await waitForCondition(
+        () => hasCall('prompt.list', (params) => params.scope) && !isLoading(),
+        100,
+      );
+      expect(blockText('core:intro')).toBe('# Intro');
+      expect(blockIsDirty('core:intro')).toBe(false);
+
+      vi.useFakeTimers();
+      typeBlock('core:intro', 'agent draft');
+      await vi.advanceTimersByTimeAsync(800);
+      vi.useRealTimers();
+      expect(lastCall('prompt.update')[1]).toEqual({
+        id: 'core:intro',
+        content: 'agent draft',
+        scope: AGENT_SCOPE,
+      });
+
+      if (returnToDefault) {
+        selectPromptScope(DEFAULT_SCOPE());
+        await waitForCondition(
+          () =>
+            !isLoading() &&
+            scopeTrigger().textContent.includes(DEFAULT_SCOPE()),
+          100,
+        );
+      }
+      defaultSave.resolve({
+        id: 'core:intro',
+        text: 'default draft',
+        is_modified: true,
+      });
+      await waitForCondition(() => true);
+      expect(blockText('core:intro')).toBe(
+        returnToDefault ? '# Intro' : 'agent draft',
+      );
+      expect(blockIsDirty('core:intro')).toBe(false);
+    },
+  );
+
+  it('keeps the old blocks out of reach when the new scope fails to load and retries that scope', async () => {
+    let failing = true;
+    const base = createRpcMock();
     rpcMock.mockImplementation((method, params) =>
-      method === 'prompt.update' && !params?.scope
-        ? defaultSave.promise
-        : baseRpc(method, params),
+      method === 'prompt.list' && params?.scope && failing
+        ? Promise.reject(new Error('test outage'))
+        : base(method, params),
     );
-    mountView();
+    mountView({ navigation: createStandaloneNavigation(['edit', 'default']) });
     await waitForDefaultScope();
-
-    vi.useFakeTimers();
-    typeBlock('core:intro', 'default draft');
-    await vi.advanceTimersByTimeAsync(800);
-    vi.useRealTimers();
-    expect(lastCall('prompt.update')[1]).toEqual({
-      id: 'core:intro',
-      content: 'default draft',
-    });
-
+    expect(blockIds()).toContain('core:intro');
     selectPromptScope('Alpha');
+    await waitForCondition(() => buttonByText(t('common.retry')), 100);
+    expect(scopeTrigger().textContent).toContain('Alpha');
+    expect(blockIds()).toEqual([]);
+    expect(buttonByText(t('systemPrompt.blockList.newBlock'))).toBeNull();
+    expect(buttonByText(t('systemPrompt.blockList.resetLayout'))).toBeNull();
+    expect(
+      hasCall('prompt.preview', (params) => params.scope?.type === 'agent'),
+    ).toBe(false);
+    failing = false;
+    buttonByText(t('common.retry')).click();
+    await waitForCondition(() => !isLoading(), 100);
+    expect(lastCall('prompt.list')[1]).toEqual({ scope: AGENT_SCOPE });
+    expect(lastCall('prompt.preview')[1].scope).toEqual(AGENT_SCOPE);
+    vi.useFakeTimers();
+    typeBlock('core:intro', 'agent edit');
+    await vi.advanceTimersByTimeAsync(800);
+    expect(lastCall('prompt.update')[1].scope).toEqual(AGENT_SCOPE);
+  });
+
+  it('does not start a follow-up save after the editor has been closed', async () => {
+    const { unmount } = await import('svelte');
+    const save = deferred();
+    const base = createRpcMock();
+    rpcMock.mockImplementation((method, params) =>
+      method === 'prompt.update' ? save.promise : base(method, params),
+    );
+    mountView({ navigation: createStandaloneNavigation(['edit', 'default']) });
+    await waitForDefaultScope();
+    vi.useFakeTimers();
+    typeBlock('core:intro', 'submitted');
+    await vi.advanceTimersByTimeAsync(800);
+    typeBlock('core:intro', 'discarded');
+    await unmount(suite.mountedComponent);
+    suite.mountedComponent = null;
+    save.resolve({ text: 'submitted', is_modified: true });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(lastCall('prompt.update')[1].content).toBe('submitted');
+  });
+
+  it('keeps a draft with its Agent when App remaps the Agent id during an edit', async () => {
+    let rename;
+    const navigation = createStandaloneNavigation(['edit', 'agent:agent-1']);
+    rpcMock.mockImplementation(createRpcMock());
+    mountView({
+      navigation,
+      subscribeAgentRenames: (fn) => {
+        rename = fn;
+      },
+    });
     await waitForCondition(
-      () => hasCall('prompt.list', (params) => params.scope) && !isLoading(),
+      () => scopeTrigger()?.textContent.includes('Alpha') && !isLoading(),
       100,
     );
-    expect(blockText('core:intro')).toBe('# Intro');
-    expect(blockIsDirty('core:intro')).toBe(false);
-
     vi.useFakeTimers();
-    typeBlock('core:intro', 'agent draft');
+    typeBlock('core:intro', 'retained');
+    rename('agent-1', 'renamed');
+    navigation.replace(['edit', 'agent:renamed']);
+    flushSync();
+    expect(blockText('core:intro')).toBe('retained');
     await vi.advanceTimersByTimeAsync(800);
-    vi.useRealTimers();
     expect(lastCall('prompt.update')[1]).toEqual({
+      scope: { type: 'agent', agent_id: 'renamed' },
       id: 'core:intro',
-      content: 'agent draft',
-      scope: AGENT_SCOPE,
+      content: 'retained',
     });
-
-    defaultSave.resolve({
-      id: 'core:intro',
-      text: 'default draft',
-      is_modified: true,
-    });
-    await waitForCondition(() => true);
-    expect(blockText('core:intro')).toBe('agent draft');
-    expect(blockIsDirty('core:intro')).toBe(false);
+    expect(lastCall('prompt.preview')[1].agent_id).toBe('renamed');
   });
 
   it('keeps the newest scope when an older prompt list settles late', async () => {
@@ -234,7 +339,7 @@ describe('SystemPromptView scope and preview', () => {
       }
       return baseRpc(method, params);
     });
-    mountView();
+    mountView({ navigation: createStandaloneNavigation(['edit', 'default']) });
     await waitForDefaultScope();
 
     selectPromptScope('Alpha');
@@ -281,8 +386,7 @@ describe('SystemPromptView scope and preview', () => {
   it.each([
     ['agent-1', 'Alpha', 'Alpha', ['edit', 'agent:agent-1']],
     // An Agent without a prompt scope opens the default scope previewed with
-    // that Agent; an unknown Agent previews the first Agent. Neither requests
-    // a scoped prompt list, and the place records what is shown.
+    // that Agent. A dead link never opens a different Agent's private editor.
     ['agent-2', null, 'Beta', ['edit', 'default', 'agent:agent-2']],
     ['ghost', null, 'Alpha', ['edit', 'default', 'agent:agent-1']],
   ])(
@@ -297,7 +401,10 @@ describe('SystemPromptView scope and preview', () => {
       mountView({ navigation });
 
       const scopedList = () =>
-        hasCall('prompt.list', (params) => params.scope?.agent_id === agentId);
+        hasCall(
+          'prompt.list',
+          (params) => params.scope?.agent_id === 'agent-1',
+        );
       await waitForCondition(
         () =>
           scopeTrigger()?.textContent.includes(scopeLabel ?? DEFAULT_SCOPE()) &&
@@ -349,6 +456,7 @@ describe('SystemPromptView scope and preview', () => {
       );
       expect(lastCall('prompt.preview')[1]).toMatchObject({
         agent_id: 'agent-1',
+        scope: AGENT_SCOPE,
       });
       expect(document.body.textContent).toContain(
         t('systemPrompt.preview.heading'),
@@ -407,13 +515,17 @@ describe('SystemPromptView scope and preview', () => {
     );
   });
 
-  it('names the Agents anew after an Agent change and keeps the shown scope and blocks', async () => {
+  it('refreshes available Agent scopes without replacing an explicit Default selection', async () => {
     const agents = [
       { id: 'agent-1', name: 'Alpha', custom_system_prompt_enabled: true },
       { id: 'agent-2', name: 'Beta', custom_system_prompt_enabled: false },
     ];
-    rpcMock.mockImplementation(createRpcMock({ agents }));
-    const props = reactiveProps({ agentsRefreshToken: 0 });
+    const scopes = [{ type: 'default' }, AGENT_SCOPE];
+    rpcMock.mockImplementation(createRpcMock({ agents, scopes }));
+    const props = reactiveProps({
+      agentsRefreshToken: 0,
+      navigation: createStandaloneNavigation(['prompt', 'default']),
+    });
     mountView(props);
     await waitForDefaultScope();
     await waitForCondition(
@@ -425,6 +537,8 @@ describe('SystemPromptView scope and preview', () => {
     const listedBefore = promptLists();
 
     agents[0] = { ...agents[0], name: 'Alpha Prime' };
+    agents[1] = { ...agents[1], custom_system_prompt_enabled: true };
+    scopes.push({ type: 'agent', agent_id: 'agent-2' });
     props.agentsRefreshToken += 1;
     flushSync();
     await waitForCondition(
@@ -432,9 +546,72 @@ describe('SystemPromptView scope and preview', () => {
       100,
     );
 
-    expect(scopeOptionLabels()).toEqual([DEFAULT_SCOPE(), 'Alpha Prime']);
+    expect(scopeOptionLabels()).toEqual([
+      DEFAULT_SCOPE(),
+      'Alpha Prime',
+      'Beta',
+    ]);
     expect(scopeTrigger().textContent).toContain(DEFAULT_SCOPE());
     expect(promptLists()).toBe(listedBefore);
+
+    selectPreviewAgent('Beta');
+    await waitForCondition(
+      () => !isLoading() && scopeTrigger().textContent.includes('Beta'),
+    );
+    expect(lastCall('prompt.list')[1].scope).toEqual({
+      type: 'agent',
+      agent_id: 'agent-2',
+    });
+    agents[1] = { ...agents[1], custom_system_prompt_enabled: false };
+    scopes.pop();
+    props.agentsRefreshToken += 1;
+    await waitForDefaultScope();
+    expect(agentTrigger().textContent).toContain('Beta');
+    expect(lastCall('prompt.list')[1]?.scope).toBeUndefined();
+  });
+
+  it('keeps an Agent draft editable through a partial roster and safe to copy after removal', async () => {
+    const base = createRpcMock();
+    let roster = null;
+    rpcMock.mockImplementation((method, params) =>
+      method === 'agent.list' && roster
+        ? Promise.resolve(roster)
+        : base(method, params),
+    );
+    const navigation = createStandaloneNavigation(['edit', 'agent:agent-1']);
+    const props = reactiveProps({ agentsRefreshToken: 0, navigation });
+    mountView(props);
+    await waitForCondition(
+      () => scopeTrigger()?.textContent.includes('Alpha') && !isLoading(),
+    );
+
+    vi.useFakeTimers();
+    typeBlock('core:intro', 'pending text');
+    roster = { agents: [], complete: false };
+    props.agentsRefreshToken += 1;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scopeTrigger().textContent).toContain('Alpha');
+    expect(blockText('core:intro')).toBe('pending text');
+    expect(blockElement('core:intro').querySelector('textarea').readOnly).toBe(
+      false,
+    );
+    roster = null;
+    buttonByText(t('common.retry')).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(buttonByText(t('common.retry'))).toBeNull();
+
+    roster = { agents: [{ id: 'agent-2', name: 'Beta' }] };
+    props.agentsRefreshToken += 1;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(navigation.place).toEqual(['edit', 'agent:agent-1']);
+    expect(blockText('core:intro')).toBe('pending text');
+    expect(blockElement('core:intro').querySelector('textarea').readOnly).toBe(
+      true,
+    );
+    expect(hasCall('prompt.update')).toBe(false);
+    expect(buttonByText(t('systemPrompt.blockList.resetLayout'))).toBeNull();
   });
 
   it('reloads the preview for a newly selected Agent and ignores the older one that finishes late', async () => {
@@ -444,7 +621,12 @@ describe('SystemPromptView scope and preview', () => {
       if (method !== 'prompt.preview') return base(method, params);
       return params.agent_id === 'agent-1'
         ? old.promise
-        : Promise.resolve({ text: 'NEW-AGENT', tools: [], tokens: 5 });
+        : Promise.resolve({
+            text: 'NEW-AGENT',
+            tools: [],
+            tokens: 5,
+            blocks: [{ id: 'core:soul', text: 'NEW-AGENT' }],
+          });
     });
     const navigation = createStandaloneNavigation();
     const navigate = vi.spyOn(navigation, 'navigate');
@@ -469,6 +651,7 @@ describe('SystemPromptView scope and preview', () => {
 
     old.resolve({
       text: 'STALE-AGENT',
+      blocks: [{ id: 'core:soul', text: 'STALE-AGENT' }],
       tools: [{ definition: { name: 'stale', parameters: {} }, tokens: 5 }],
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -481,6 +664,13 @@ describe('SystemPromptView scope and preview', () => {
       'agent:agent-2',
     ]);
     expect(document.querySelector('.tool-detail')).toBeNull();
+    clickTab(t('systemPrompt.tabs.edit'));
+    const block = blockElement('core:soul');
+    block.querySelector('.sp-data-toggle').click();
+    flushSync();
+    expect(block.querySelector('.sp-data-preview').textContent).toBe(
+      'NEW-AGENT',
+    );
   });
 
   it('opens in document view and copies the exact original prompt', async () => {

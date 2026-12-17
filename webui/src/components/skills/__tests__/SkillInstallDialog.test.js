@@ -172,14 +172,16 @@ describe('Skill installation dialog', () => {
     expect(installSkill).toHaveBeenCalledTimes(5);
   });
 
-  it('asks for a package only when the source contains multiple candidates', async () => {
+  it('keeps the selected package digest across installation attempts', async () => {
+    const digest = 'b'.repeat(64);
     installSkill.mockResolvedValueOnce({
       operation: 'candidates',
       candidates: [
-        { name: 'one', path: 'skills/one' },
-        { name: 'two', path: 'skills/two' },
+        { name: 'one', path: 'skills/one', sha256: 'a'.repeat(64) },
+        { name: 'two', path: 'skills/two', sha256: digest },
       ],
     });
+    installSkill.mockRejectedValueOnce(new Error('source unavailable'));
     render();
     input('skill-install-source', 'https://example.test/repo');
     click(button(t('skills.install.action')));
@@ -188,10 +190,18 @@ describe('Skill installation dialog', () => {
     await settle();
     click([...document.querySelectorAll('[role="option"]')][1]);
     await settle();
-    expect(installSkill).toHaveBeenLastCalledWith(
-      expect.objectContaining({ path: 'skills/two', return_choices: true }),
-      expect.any(Object),
-    );
+    expect(onInstalled).not.toHaveBeenCalled();
+    click(button(t('common.retry')));
+    await settle();
+    expect(installSkill).toHaveBeenCalledTimes(3);
+    for (const [params] of installSkill.mock.calls.slice(1)) {
+      expect(params).toMatchObject({
+        path: 'skills/two',
+        return_choices: true,
+        expected_sha256: digest,
+      });
+      expect(params.replace).toBeUndefined();
+    }
     expect(onInstalled).toHaveBeenCalledOnce();
   });
 

@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from core.extensions import SettingsFieldDeclaration
 from core.secrets import CREDENTIALS
 from core.settings.agent_defaults import effective_agent_defaults
 from core.settings.paths import (
@@ -509,8 +510,16 @@ async def test_settings_get_raw_returns_raw_settings_payload(tmp_path: Path) -> 
 @pytest.mark.asyncio
 async def test_settings_catalog_exposes_public_paths_and_lifecycle(tmp_path: Path) -> None:
     state = make_state(tmp_path, StubAdapter())
+    await rpc_result(
+        state,
+        "settings.patch",
+        operations=[
+            {"op": "set", "path": "compaction.trigger.type", "value": "input_tokens"},
+            {"op": "set", "path": "notifications.approval_required", "value": False},
+        ],
+    )
 
-    result = await rpc_result(state, "settings.catalog", prefix="web_search")
+    result = await rpc_result(state, "settings.catalog")
 
     entries = {entry["path"]: entry for entry in result["settings"]}
     provider = entries["web_search.provider"]
@@ -527,6 +536,16 @@ async def test_settings_catalog_exposes_public_paths_and_lifecycle(tmp_path: Pat
         "tavily",
     ]
     assert provider["application"] == "live"
+    assert entries["notifications.approval_required"]["value"] is False
+    assert "value" not in entries["compaction.trigger.threshold"]
+    assert "default" not in entries["compaction.trigger.threshold"]
+    assert entries["compaction.trigger.tokens"]["default"] == 100_000
+    assert entries['model_tasks["text_to_speech"].fallbacks']["value"] == []
+    assert 'model_tasks["text_embedding"].fallbacks' not in entries
+    routing = entries["providers.openrouter.routing.default"]
+    assert routing["default"] == routing["value"]
+    for field, value in routing["default"].items():
+        assert entries[f"providers.openrouter.routing.default.{field}"]["default"] == value
 
 
 @pytest.mark.asyncio
@@ -604,6 +623,52 @@ async def test_settings_get_path_returns_effective_value_and_details(tmp_path: P
     ]
     assert setting["restart_required"] is True
     assert setting["pending_value"] == DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES
+    catalog = await rpc_result(state, "settings.catalog", prefix="speech.upload_max_size_bytes")
+    assert catalog["settings"] == [setting]
+
+
+@pytest.mark.asyncio
+async def test_settings_resolve_runtime_defaults_before_requiring_a_value(tmp_path: Path) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    schema = [
+        SettingsFieldDeclaration("enabled", "toggle", "Enabled", default=False),
+        SettingsFieldDeclaration("description", "textarea", "Description"),
+        SettingsFieldDeclaration("token", "secret", "Token", env_key="EXAMPLE_TOKEN"),
+    ]
+    record = SimpleNamespace(name="example", declarations=SimpleNamespace(settings_schema=schema))
+    state.runtime.extensions = SimpleNamespace(records=lambda: [record])
+    state.runtime.providers.get("ollama").connections.append(
+        SimpleNamespace(id="local", type="none")
+    )
+    catalog = await rpc_result(state, "settings.catalog")
+    entries = {entry["path"]: entry for entry in catalog["settings"]}
+    for path, default, source in (
+        ('providers.connections["openai:api-key"]', True, "provider_default"),
+        ('providers.connections["ollama:local"]', False, "provider_default"),
+        ('extensions.config["example"]["enabled"]', False, "default"),
+    ):
+        setting = (await rpc_result(state, "settings.get_path", path=path))["setting"]
+        assert setting == entries[path]
+        assert setting["value"] is setting["default"] is default
+        assert setting["configured"] is False
+        assert setting["source"] == source
+
+    state.runtime.storage.save_settings({"providers": {"connections": {"ollama:local": True}}})
+    overridden = await rpc_result(
+        state, "settings.get_path", path='providers.connections["ollama:local"]'
+    )
+    assert overridden["setting"]["value"] is True
+    assert overridden["setting"]["default"] is False
+    assert overridden["setting"]["source"] == "configured"
+
+    text = 'extensions.config["example"]["description"]'
+    assert entries[text]["type"] == "string"
+    assert "value" not in entries[text]
+    token = 'extensions.config["example"]["token"]'
+    assert token not in entries
+    for path in (text, token):
+        error = await rpc_error(state, "settings.get_path", path=path)
+        assert error["code"] == "invalid_request"
 
 
 @pytest.mark.asyncio
@@ -612,6 +677,7 @@ async def test_settings_get_path_returns_effective_value_and_details(tmp_path: P
     [
         ("settings.get", {"extra": True}, "extra"),
         ("settings.catalog", {"prefix": 5}, "prefix"),
+        ("settings.get_path", {"path": "providers.connections"}, "providers.connections"),
         (
             "settings.get_path",
             {"path": "web_search.provider", "allow_missing": "yes"},

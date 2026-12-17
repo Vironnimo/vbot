@@ -271,9 +271,6 @@ export default Object.freeze({
   'calendar.jobs.runs': 'Runs',
   'calendar.jobs.agent': 'Agent',
   'calendar.jobs.chooseAgent': 'Choose an agent',
-  'calendar.jobs.session': 'Session',
-  'calendar.jobs.newSession': 'New Session for each Run',
-  'calendar.jobs.moreSessions': 'Load more Sessions',
   'calendar.jobs.instruction': 'Instruction',
   'calendar.jobs.instructionPlaceholder': 'What should the agent do?',
   'calendar.jobs.required':

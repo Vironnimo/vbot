@@ -235,6 +235,7 @@ class StubAgents:
 
     def personal_roster(self) -> Any:
         roster = self.list_with_order()
+        roster.complete = True
         roster.agents = tuple(agent for agent in roster.agents if agent.extension_owner is None)
         return roster
 

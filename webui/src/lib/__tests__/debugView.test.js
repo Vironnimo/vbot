@@ -18,6 +18,7 @@ import {
   inspectDebugBody,
   modelProbeCanProbe,
   modelProbeConnectionOptions,
+  modelProbeProviders,
   rawBodyText,
   selectModelProbeConnection,
   selectModelProbeProvider,
@@ -121,10 +122,9 @@ describe('debugView trace state', () => {
     }
   });
 
-  it('applies a trace detail as the selection and clears transient flags', () => {
+  it('selects the fetched detail without masking a trace list failure', () => {
     const state = createDebugViewState();
-    state.loading = true;
-    state.error = 'stale';
+    state.error = 'list-failure';
     const trace = {
       trace_id: 't-1',
       request: { method: 'POST', body: '{"x":1}' },
@@ -133,8 +133,7 @@ describe('debugView trace state', () => {
 
     expect(applyTraceDetail(state, { trace })).toBe(trace);
     expect(state.selectedTrace).toBe(trace);
-    expect(state.loading).toBe(false);
-    expect(state.error).toBe('');
+    expect(state.error).toBe('list-failure');
 
     expect(applyTraceDetail(state, { trace: null })).toBeNull();
     expect(state.selectedTrace).toBeNull();
@@ -375,20 +374,22 @@ describe('debugView body projections', () => {
 });
 
 describe('debugView model probe', () => {
-  it('normalizes probe Providers and resets a selection whose Provider disappears', () => {
+  it('offers probeable connections and resets a selection whose Provider disappears', () => {
     const state = createDebugViewState();
-    state.error = 'stale';
+    state.error = 'list-failure';
 
-    const providers = applyModelProbeProviders(state, {
+    const providers = modelProbeProviders({
       providers: {
         items: [
           { connections: [{ id: 'orphan' }] },
           {
             id: 'openai',
             name: 'OpenAI',
+            models_endpoint: '/models',
             connections: [
-              { id: 'default', name: 'Default' },
+              { id: 'default', label: 'Default' },
               { id: 'oauth', name: '' },
+              { id: 'blocked', model_probe_available: false },
             ],
           },
           { id: 'local' },
@@ -396,7 +397,7 @@ describe('debugView model probe', () => {
       },
     });
 
-    expect(providers).toBe(state.modelProbeProviders);
+    applyModelProbeProviders(state, providers);
     expect(providers).toEqual([
       {
         id: 'openai',
@@ -406,13 +407,12 @@ describe('debugView model probe', () => {
           { id: 'oauth', name: 'oauth' },
         ],
       },
-      { id: 'local', name: 'local', connections: [] },
     ]);
-    expect(state.error).toBe('');
+    expect(state.error).toBe('list-failure');
 
     selectModelProbeProvider(state, 'openai');
     selectModelProbeConnection(state, 'default');
-    applyModelProbeProviders(state, { providers: { items: [] } });
+    applyModelProbeProviders(state, []);
 
     expect(state.modelProbeProvider).toBe('');
     expect(state.modelProbeConnection).toBe('');
@@ -420,20 +420,16 @@ describe('debugView model probe', () => {
 
   it('enables probing only for a selected Provider with one of its connections', () => {
     const state = createDebugViewState();
-    applyModelProbeProviders(state, {
-      providers: {
-        items: [
-          {
-            id: 'openai',
-            name: 'OpenAI',
-            connections: [
-              { id: 'default', name: 'Default' },
-              { id: 'oauth', name: 'OAuth' },
-            ],
-          },
+    applyModelProbeProviders(state, [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connections: [
+          { id: 'default', name: 'Default' },
+          { id: 'oauth', name: 'OAuth' },
         ],
       },
-    });
+    ]);
     expect(modelProbeConnectionOptions(state)).toEqual([]);
     expect(modelProbeCanProbe(state)).toBe(false);
 

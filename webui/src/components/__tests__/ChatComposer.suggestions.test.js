@@ -264,6 +264,30 @@ describe('ChatComposer suggestions', () => {
       pressKey('Enter');
       await settle();
       expect(onSendMessage).toHaveBeenLastCalledWith('/model openai/gpt-5.2');
+
+      const catalog = modelCatalogFixture();
+      catalog.models[0].effective_context_window = 16384;
+      catalog.models[0].wire_profiles = {
+        subscription: {},
+        'api-key': { effective_context_window: 128000 },
+      };
+      catalog.connections.unshift({
+        id: 'openai:subscription',
+        provider_id: 'openai',
+        label: 'Subscription',
+        usable: true,
+      });
+      onLoadModelCatalog.mockResolvedValueOnce(catalog);
+      typeInComposer('/model openai/gpt-5.2');
+      await settle();
+      const rows = suggestionOptions('model').map(
+        (option) => option.textContent,
+      );
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toContain('Automatic connection');
+      expect(rows[0]).toContain('below 32k context');
+      expect(rows[1]).toContain('API Key');
+      expect(rows[1]).not.toContain('below 32k context');
     });
 
     it('does not open the model popup for other slash text', async () => {
@@ -310,14 +334,22 @@ describe('ChatComposer suggestions', () => {
   );
 
   describe('file mentions', () => {
-    it('opens the file picker on @ and inserts the chosen path', async () => {
+    it.each([
+      ['look at @search', 'look at @src/session_search.py '],
+      ['look at @searchOld.py now', 'look at @src/session_search.py now'],
+      ['look at @"search old.py" now', 'look at @src/session_search.py now'],
+      ['see **@searchOld.py**.', 'see **@src/session_search.py**.'],
+      ['see @searchOld.py.', 'see @src/session_search.py.'],
+      ['@"search\nkeep "this"', '@src/session_search.py\nkeep "this"'],
+      ['@"search and "more"', '@src/session_search.py and "more"'],
+    ])('completes the full file token in %s', async (text, expected) => {
       const onListFiles = vi.fn().mockResolvedValue({
         files: ['docs/guide.md', 'src/session_search.py'],
         truncated: false,
       });
       composer.mount({ onListFiles });
 
-      typeInComposer('look at @search');
+      typeInComposer(text, text.indexOf('search') + 'search'.length);
       await settle();
       // One open asks for the index and for the entries of the typed folder.
       expect(onListFiles.mock.calls).toEqual([[{ directory: '' }], []]);
@@ -326,7 +358,27 @@ describe('ChatComposer suggestions', () => {
       ).toEqual([expect.stringContaining('session_search.py')]);
 
       await chooseSuggestion('file');
-      expect(composerInput().value).toBe('look at @src/session_search.py ');
+      expect(composerInput().value).toBe(expected);
+    });
+
+    it('keeps the following mention intact when browsing a quoted folder', async () => {
+      const onListFiles = vi.fn(async ({ directory } = {}) => ({
+        files: [],
+        entries:
+          directory === ''
+            ? [{ name: 'my docs', kind: 'directory' }]
+            : [{ name: 'new.md', kind: 'file' }],
+      }));
+      composer.mount({ onListFiles });
+      typeInComposer('@my and @"old file.txt"', 3);
+      await settle();
+      await chooseSuggestion('file');
+      expect(composerInput().value).toBe('@"my docs/" and @"old file.txt"');
+      expect(composerInput().selectionStart).toBe('@"my docs/'.length);
+      await chooseSuggestion('file');
+      expect(composerInput().value).toBe(
+        '@"my docs/new.md" and @"old file.txt"',
+      );
     });
 
     it('browses into folders and sends files reached there, ignored ones too', async () => {
@@ -387,6 +439,38 @@ describe('ChatComposer suggestions', () => {
       );
       // The send reused the picker's listing of that folder.
       expect(onListFiles).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps a restored draft when its file lookup times out, then retries', async () => {
+      const key = 'agent::one';
+      const text = 'Read @build/out.log now';
+      const onSendMessage = vi.fn().mockResolvedValue(true);
+      const onListFiles = vi
+        .fn()
+        .mockResolvedValueOnce({ files: [] })
+        .mockRejectedValueOnce(
+          Object.assign(new Error('test timeout'), {
+            details: { data: { reason: 'timeout' } },
+          }),
+        )
+        .mockResolvedValueOnce({ files: [] })
+        .mockResolvedValueOnce({
+          entries: [{ name: 'out.log', kind: 'file', ignored: true }],
+        });
+      setDraft(key, text);
+      composer.mount({ draftKey: key, onSendMessage, onListFiles });
+      submitComposer();
+      await settle(5);
+      expect(onSendMessage).not.toHaveBeenCalled();
+      expect(getDraft(key)).toBe(text);
+      expect(document.querySelector('[role="alert"]').textContent).toContain(
+        'test timeout',
+      );
+      submitComposer();
+      await settle(5);
+      expect(onSendMessage).toHaveBeenCalledWith(text, {
+        fileMentions: ['build/out.log'],
+      });
     });
 
     it('lists a typed folder once typing pauses, quoted paths included', async () => {
@@ -532,6 +616,22 @@ describe('ChatComposer suggestions', () => {
         expect(onSendMessage).toHaveBeenCalledWith(typed, ...options),
       );
       await vi.waitFor(() => expect(composerInput().value).toBe(''));
+    });
+
+    it('uses the index at send when the draft cannot browse files yet', async () => {
+      const onSendMessage = vi.fn().mockResolvedValue(true);
+      const onListFilesForSubmit = vi.fn(async (request) =>
+        request ? { entries: [], truncated: true } : { files: ['src/last.py'] },
+      );
+      composer.mount({ onSendMessage, onListFilesForSubmit });
+      typeInComposer('read @src/last.py');
+      await settle();
+      expect(onListFilesForSubmit).not.toHaveBeenCalled();
+      submitComposer();
+      await settle();
+      expect(onSendMessage).toHaveBeenCalledWith('read @src/last.py', {
+        fileMentions: ['src/last.py'],
+      });
     });
 
     it('serializes mention submits and sends the original snapshot', async () => {

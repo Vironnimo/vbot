@@ -19,8 +19,8 @@ from core.skills._packages import (
     MAX_SKILL_DOCUMENT_BYTES,
     PackageError,
     PackageFile,
+    collect_packages,
     package_path,
-    package_roots,
     read_archive,
     read_directory,
     unwrap_archive,
@@ -28,6 +28,7 @@ from core.skills._packages import (
 from core.skills._sources import SkillSource, load_source
 from core.skills.requirements import RequirementParseError, parse_vbot_requirements
 from core.skills.skill_validator import (
+    metadata_field_text,
     normalize_and_validate_skill_metadata,
     parse_skill_front_matter,
     split_skill_document,
@@ -57,7 +58,7 @@ class SkillInstallResult:
 
 
 def _candidate(files: dict[str, PackageFile], path: str, fallback: str) -> dict[str, Any]:
-    entry = files[f"{path}/SKILL.md" if path else "SKILL.md"].content
+    entry = files["SKILL.md"].content
     if len(entry) > MAX_SKILL_DOCUMENT_BYTES:
         raise PackageError("SKILL.md exceeds the 1 MiB document limit.")
     try:
@@ -68,13 +69,7 @@ def _candidate(files: dict[str, PackageFile], path: str, fallback: str) -> dict[
     fields, parse_warnings = parse_skill_front_matter(front)
     # The installed directory takes the declared name, not an archive/download basename.
     declared_name = fields.get("name") if isinstance(fields, dict) else None
-    directory_name = (
-        declared_name.strip()
-        if isinstance(declared_name, str) and declared_name.strip()
-        else Path(path).name
-        if path
-        else fallback
-    )
+    directory_name = metadata_field_text(declared_name) or (Path(path).name if path else fallback)
     fields, validation = normalize_and_validate_skill_metadata(
         fields,
         directory_name=directory_name,
@@ -88,9 +83,9 @@ def _candidate(files: dict[str, PackageFile], path: str, fallback: str) -> dict[
     except RequirementParseError as error:
         raise PackageError(str(error)) from error
     return {
-        "name": fields["name"],
+        "name": metadata_field_text(fields["name"]),
         "path": path or ".",
-        "description": fields["description"],
+        "description": metadata_field_text(fields["description"]),
         "warnings": validation.warnings,
     }
 
@@ -140,26 +135,27 @@ def install_package(
         selection = ""
     elif selection is not None:
         selection = package_path(selection)
-    roots = [selection] if selection is not None else package_roots(bundle.files)
-    if not roots:
+    packages = collect_packages(bundle.files, selection)
+    if not packages:
         raise PackageError(
             "Source contains no SKILL.md. Use a Skill package or a repository containing Skills."
         )
     candidates = []
-    for root in roots:
-        document_path = f"{root}/SKILL.md" if root else "SKILL.md"
-        if document_path not in bundle.files:
+    for root, files in sorted(packages.items()):
+        if "SKILL.md" not in files:
             raise PackageError(
                 "Selected directory has no SKILL.md. Use --dry-run without --path to list "
                 "packages; for a GitHub branch containing '/', pass its complete --ref."
             )
-        candidate = _candidate(bundle.files, root, bundle.fallback_name)
+        candidate = _candidate(files, root, bundle.fallback_name)
         if bundle.name is None or candidate["name"] == bundle.name:
             candidates.append(candidate)
     if len(candidates) != 1:
         if not candidates:
             raise PackageError("The linked Skill name was not found in its source repository.")
         if dry_run or return_choices:
+            for candidate in candidates:
+                candidate["sha256"] = _digest(packages[candidate["path"]])
             return SkillInstallResult("candidates", bundle.source, candidates=candidates)
         paths = ", ".join(f"{item['path']} ({item['name']})" for item in candidates)
         raise PackageError(f"Source contains multiple Skills. Select one with --path: {paths}")
@@ -167,12 +163,7 @@ def install_package(
     name = selected["name"]
     package_path(name)  # Reserved Windows basenames must also be rejected on Linux.
     selected_path = selected["path"]
-    prefix = "" if selected_path == "." else selected_path + "/"
-    files = {
-        file_path[len(prefix) :]: value
-        for file_path, value in bundle.files.items()
-        if file_path.startswith(prefix)
-    }
+    files = packages["" if selected_path == "." else selected_path]
     sha256 = _digest(files)
     if expected_sha256 is not None and sha256 != expected_sha256:
         raise PackageError(

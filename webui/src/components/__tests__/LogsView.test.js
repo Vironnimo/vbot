@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 
 import { init, t } from '../../lib/i18n.js';
+import { LOGS_WINDOW_MAX_ENTRIES } from '../../lib/logsView.js';
 import { createStandaloneNavigation } from '../../lib/navigation.svelte.js';
 
 const listLogsMock = vi.fn();
@@ -213,6 +214,7 @@ describe('LogsView', () => {
     flushSync();
 
     await waitForCondition(() => buttonByText(t('common.retry')) !== null);
+    expect(document.querySelector('.logs-view .empty-state')).toBeNull();
     expect(buttonByText(t('common.refresh'))).toBeNull();
 
     buttonByText(t('common.retry')).click();
@@ -275,6 +277,27 @@ describe('LogsView', () => {
     expect(streamConnections[0].close).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(logEntryMessages()).toEqual(['next.log']);
+
+    // Retention can also replace the selected file directly with a file
+    // that disappears before its first read.
+    streamConnections[1].emitOpen();
+    readLogFileMock.mockRejectedValueOnce(new Error('missing'));
+    listLogsMock.mockResolvedValueOnce({
+      files: ['latest.log'],
+      default_file: 'latest.log',
+    });
+    streamConnections[1].emitEvent({
+      type: 'catalog',
+      file: 'next.log',
+      files: ['gone.log'],
+      default_file: 'gone.log',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logEntryMessages()).toEqual([]);
+    expect(streamConnections[1].close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(logEntryMessages()).toEqual(['latest.log']);
+    expect(streamConnections[2].file).toBe('latest.log');
   });
 
   it('filters and sorts entries locally through simple dropdown controls', async () => {
@@ -582,11 +605,14 @@ describe('LogsView', () => {
       files: ['2026-05-11', '2026-05-10'],
       default_file: '2026-05-11',
     });
-    readLogFileMock.mockImplementation(async (file) => ({
-      file,
-      entries: [entry({ message: `Loaded ${file}` })],
-      cursor: `cursor-${file}`,
-    }));
+    const pending = Promise.withResolvers();
+    readLogFileMock
+      .mockReturnValueOnce(pending.promise)
+      .mockImplementation(async (file) => ({
+        file,
+        entries: [entry({ message: `Loaded ${file}` })],
+        cursor: `cursor-${file}`,
+      }));
     const navigation = createStandaloneNavigation(['2026-05-10']);
 
     mountedComponent = mount(LogsView, {
@@ -594,13 +620,22 @@ describe('LogsView', () => {
       props: { navigation },
     });
     flushSync();
-    await waitForCondition(() => logEntryMessages()[0] === 'Loaded 2026-05-10');
+    await waitForCondition(() => readLogFileMock.mock.calls.length === 1);
+    expect(readLogFileMock).toHaveBeenCalledWith('2026-05-10');
     expect(readLogFileMock).not.toHaveBeenCalledWith('2026-05-11');
 
-    // The empty place (the view's start page) shows the default file.
+    // The empty place shows the default file even if the opening read is stuck.
     navigation.navigate([]);
     await waitForCondition(() => logEntryMessages()[0] === 'Loaded 2026-05-11');
+    pending.resolve({
+      file: '2026-05-10',
+      entries: [entry({ message: 'stale' })],
+    });
+    await pending.promise;
+    flushSync();
     expect(navigation.place).toEqual(['2026-05-11']);
+    expect(logEntryMessages()).toEqual(['Loaded 2026-05-11']);
+    expect(streamConnections).toHaveLength(1);
 
     openSimpleDropdown('logs-file');
     selectSimpleOption('logs-file', '2026-05-10');
@@ -762,6 +797,21 @@ describe('LogsView', () => {
     // The file start is shown: nothing older to load, no error left.
     expect(buttonByText(t('logs.loadOlder'))).toBeNull();
     expect(buttonByText(t('common.retry'))).toBeNull();
+
+    // A search with no hits still explains when older rows cannot be loaded.
+    setSearch('never matches');
+    streamConnections[0].emitEvent({
+      file: '2026-05-11',
+      type: 'reset',
+      next_before: 1,
+      entries: Array.from({ length: LOGS_WINDOW_MAX_ENTRIES }, (_, i) => ({
+        offset: i + 1,
+      })),
+    });
+    flushSync();
+    expect(
+      document.querySelector('.empty-state .logs-view__older-note'),
+    ).toBeTruthy();
   });
 
   it('reconnects with backoff after the live stream closes, also across a failed attempt', async () => {
@@ -849,7 +899,7 @@ describe('LogsView', () => {
     expect(streamConnections).toHaveLength(2);
   });
 
-  it('ignores a reconnect catalog reply after a different file was selected', async () => {
+  it('retires pending or failed recovery when another file is selected', async () => {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const [first, second] = ['2026-05-11', '2026-05-10'];
@@ -882,6 +932,25 @@ describe('LogsView', () => {
     expect(streamConnections[1].close).not.toHaveBeenCalled();
     expect(readLogFileMock.mock.calls).toEqual([[first], [second]]);
     expect(navigation.place).toEqual([second]);
+
+    // A previous reconnect error must not offer a second Retry for a
+    // different selection, even if the new file cannot be read either.
+    listLogsMock.mockRejectedValueOnce(new Error('catalog unavailable'));
+    streamConnections[1].emitOpen();
+    streamConnections[1].emitClose();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(document.body.textContent).toContain('catalog unavailable');
+    readLogFileMock.mockRejectedValueOnce(new Error('file unavailable'));
+    navigation.navigate([first]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.body.textContent).toContain('file unavailable');
+    expect(document.body.textContent).not.toContain('catalog unavailable');
+    listLogsMock.mockResolvedValueOnce(catalog);
+    buttonByText(t('common.retry')).click();
+    flushSync();
+    expect(buttonByText(t('common.retry'))).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logEntryMessages()).toEqual([first]);
   });
 });
 

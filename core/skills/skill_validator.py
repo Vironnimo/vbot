@@ -198,13 +198,13 @@ def normalize_and_validate_skill_metadata(
         if isinstance(value := normalized.get(key), str):
             normalized[key] = replace_lone_surrogates(value)
 
-    name = _field_to_string(normalized.get("name"))
+    name = metadata_field_text(normalized.get("name"))
     if not name:
         name = directory_name
         normalized["name"] = name
         warnings.append(f"Skill metadata missing name; using directory name '{directory_name}'.")
 
-    description = _field_to_string(normalized.get("description"))
+    description = metadata_field_text(normalized.get("description"))
     if not description:
         description = _infer_description(body)
         normalized["description"] = description
@@ -302,9 +302,6 @@ def _repair_colon_scalar_line(line: str) -> str:
     return f"{match.group('key')}:{match.group('space')}{json.dumps(value)}"
 
 
-def _field_to_string(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value.strip()
-    return str(value).strip()
+def metadata_field_text(value: Any) -> str:
+    """Read YAML metadata as text without rewriting the source fields."""
+    return "" if value is None else str(value).strip()

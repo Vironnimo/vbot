@@ -8,6 +8,7 @@
   } from '$lib/defaultChoice.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
   import { listModels, listConnections } from '$lib/api.js';
+  import { sshLocation } from '$lib/computers.svelte.js';
   import {
     reasoningForModelValue,
     effortOptionsForReasoning,
@@ -30,6 +31,7 @@
   import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SegmentedControl from '../ui/SegmentedControl.svelte';
+  import { sessionModeOptions } from './presentation.js';
 
   let {
     editor,
@@ -256,7 +258,8 @@
                     : t('cron.execution.unavailableProject', {
                         project: fixedProject,
                       })
-                  : t('cron.execution.workspace')}</span
+                  : sshLocation(session?.ssh_directory) ||
+                    t('cron.execution.workspace')}</span
             >
           {:else}
             <SearchableDropdown
@@ -289,14 +292,7 @@
             id="cron-session-mode"
             disabled={busy}
             value={values.session_mode}
-            options={[
-              { value: 'new', label: t('cron.execution.newSession') },
-              { value: 'same', label: t('automation.sameSession') },
-              {
-                value: 'existing',
-                label: t('sessionPicker.choice'),
-              },
-            ]}
+            options={sessionModeOptions()}
             ariaLabel={t('cron.execution.sessionMode')}
             onValueChange={(value) =>
               editor.updateFormField('session_mode', value)}

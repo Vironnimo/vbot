@@ -57,11 +57,20 @@ def mention_at_cursor(line: str, column: int) -> tuple[int, int, str] | None:
             closing = _closing_quote(line, index + 1)
             index = min(closing + 1, len(line))
             if column <= closing:
-                return start, index, _unescape(line[start + 2 : column])
+                # The rest of the line can be prose, including the opening
+                # quote of the next word or another @"file name".
+                opens_word = (
+                    closing > column
+                    and (line[closing - 1].isspace() or line[closing - 1] == "@")
+                    and line[closing + 1 : closing + 2].isalnum()
+                )
+                end = column if closing == len(line) or opens_word else index
+                return start, end, _unescape(line[start + 2 : column])
         else:
             index = _bare_mention_end(line, index)
             if column <= index:
-                return start, index, line[start + 1 : column]
+                end = column + len(line[column:index].rstrip("."))
+                return start, end, line[start + 1 : column]
     return None
 
 
@@ -128,8 +137,15 @@ async def resolve_mentions(client: TerminalClient, params: dict[str, Any], text:
     async def entries(directory: str) -> None:
         try:
             response = await client.rpc("files.list", {**params, "directory": directory})
-        except ClientError:
-            return
+        except ClientError as error:
+            # A missing folder can just be a handle in the text. An incomplete
+            # lookup must leave the message unsent and available for retry.
+            if error.code == "invalid_request" or error.data.get("reason") in (
+                "not_found",
+                "not_a_directory",
+            ):
+                return
+            raise
         directories[directory] = {
             entry["name"] for entry in response.get("entries", []) if entry.get("kind") == "file"
         }

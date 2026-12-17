@@ -293,8 +293,8 @@ export function usageHistorySummary(samples) {
       targets.add(providerUsageTargetKey(snapshot));
       if (
         snapshot?.error ||
-        !Array.isArray(snapshot?.windows) ||
-        snapshot.windows.length === 0
+        (!snapshot?.credits?.enabled &&
+          (!Array.isArray(snapshot?.windows) || snapshot.windows.length === 0))
       ) {
         unavailable += 1;
       }

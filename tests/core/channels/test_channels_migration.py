@@ -170,6 +170,7 @@ async def test_migration_waits_for_an_in_flight_disable_and_keeps_it_disabled(
     [
         "restart",
         "agent-change",
+        "failed-agent-change",
         "platform-change",
         "failed-platform-change",
         "cancelled-platform-change",
@@ -196,6 +197,10 @@ async def test_adapter_replacement_drains_migration_before_loading_current_confi
         async def stop(self) -> None:
             stopping.set()
             await release.wait()
+            # The engine bridges the current Session before publishing the group id.
+            service._state.point_conversation(
+                config.id, f"ch-{config.id}--100500", "group", "ses_after_new"
+            )
             await asyncio.to_thread(service.record_chat_id_migration, config.id, "-500", "-100500")
             migrated.set()
             if replacement == "cancelled-platform-change":
@@ -203,7 +208,9 @@ async def test_adapter_replacement_drains_migration_before_loading_current_confi
             await super().stop()
 
     def create_adapter(current: ChannelConfig) -> ChannelAdapter:
-        if replacement == "failed-platform-change" and current.platform == "discord":
+        if (replacement == "failed-platform-change" and current.platform == "discord") or (
+            replacement == "failed-agent-change" and current.agent_id == "other"
+        ):
             raise ChannelConfigError("replacement unavailable")
         built_from.append(current)
         adapters.append(BlockingAdapter() if adapters else MigratingAdapter())
@@ -218,7 +225,7 @@ async def test_adapter_replacement_drains_migration_before_loading_current_confi
         fields: dict[str, Any] = (
             {"platform": "discord"} if change_platform else {"response_mode": "all"}
         )
-        if replacement == "agent-change":
+        if replacement.endswith("agent-change"):
             fields = {"agent_id": "other"}
         updating = asyncio.create_task(service.update_channel(config.id, **fields))
         await asyncio.wait_for(stopping.wait(), timeout=5)
@@ -236,7 +243,7 @@ async def test_adapter_replacement_drains_migration_before_loading_current_confi
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(updating, timeout=5)
             drain_release.set()
-        elif replacement == "failed-platform-change":
+        elif replacement.startswith("failed-"):
             with pytest.raises(ChannelConfigError):
                 await asyncio.wait_for(updating, timeout=5)
         else:
@@ -246,13 +253,18 @@ async def test_adapter_replacement_drains_migration_before_loading_current_confi
 
         saved = storage.get(config.id)
         assert built_from[1].to_dict() == saved.to_dict()
-        if replacement in {"failed-platform-change", "cancelled-platform-change"}:
+        if replacement.startswith(("failed-", "cancelled-")):
             assert saved.platform == "telegram"
+            assert saved.agent_id == config.agent_id
             assert saved.allowed_chat_ids == ["-100500"]
             assert saved.response_mode == config.response_mode
-            if replacement == "cancelled-platform-change":
+            if replacement != "failed-platform-change":
                 assert service._state.role_for(config.id, "-500", "owner") == "admin"
                 assert service._state.role_for(config.id, "-100500", "owner") == "admin"
+                assert (
+                    service._state.active_session_id(config.id, f"ch-{config.id}--100500")
+                    == "ses_after_new"
+                )
         elif change_platform:
             assert saved.platform == "discord"
             assert saved.allowed_chat_ids == ["-500"]

@@ -437,9 +437,7 @@ def publish_credentials(
                     if account := account_id_from_credential_key(
                         connection.auth.credential_key, key
                     ):
-                        runtime._chat_loop.account_credentials_changed(
-                            provider_id, connection.id, account
-                        )
+                        runtime.account_credentials_changed(provider_id, connection.id, account)
     runtime._fallback_environment = dict(credentials)
     runtime.provider_credentials.reload_fallback_credentials(credentials)
     runtime._provider_operations().retire_http_transports()

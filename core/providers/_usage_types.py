@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from core.providers.accounts import (
     DEFAULT_ACCOUNT_ID,
     ConnectionRef,
+    ProviderAccount,
     compose_connection_id,
 )
 from core.providers.token_getter import (
@@ -174,12 +175,9 @@ class _ProviderLookupProtocol(Protocol):
 class _ProviderCredentialsProtocol(Protocol):
     def is_usable(self, provider_id: str, connection_id: str | None = None) -> bool: ...
 
-    def resolve_account_id(
-        self,
-        provider_id: str,
-        local_connection_id: str,
-        account_id: str | None = None,
-    ) -> str: ...
+    def list_accounts(
+        self, provider_id: str, local_connection_id: str
+    ) -> list[ProviderAccount]: ...
 
 
 class UsageProbeRuntime(Protocol):

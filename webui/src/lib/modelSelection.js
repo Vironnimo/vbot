@@ -86,15 +86,20 @@ export function createModelCatalogLoader({
   };
 }
 
-function modelSuitability(model) {
+function modelSuitability(model, localId) {
   const reasons = [];
 
   if (model?.capabilities?.tools !== true) {
     reasons.push(SUITABILITY_REASON_NO_TOOLS);
   }
 
+  const wire = model?.wire_profiles?.[localId];
+  // An explicit null means this Connection's window is unknown even if the
+  // automatic choice has a known limit.
   const effectiveWindow =
-    model?.effective_context_window ?? model?.context_window ?? null;
+    wire && 'effective_context_window' in wire
+      ? wire.effective_context_window
+      : (model?.effective_context_window ?? model?.context_window ?? null);
 
   if (effectiveWindow === null || effectiveWindow === undefined) {
     // Unknown context remains selectable with an honest badge; missing catalog
@@ -174,9 +179,9 @@ function suitabilityBadgeLabel(reasons) {
 // (model.list `wire_profiles`), a quiet "verified" check naming the latest
 // verification date. Inferred and configured Models carry no marker. The
 // favorite fields make every Model picker offer the star.
-function modelOptionFields(model) {
+function modelOptionFields(model, localId = '') {
   return {
-    ...suitabilityFields(model),
+    ...suitabilityFields(model, localId),
     ...wireProfileFields(model),
     ...modelFavoriteFields(model?.id),
   };
@@ -209,8 +214,8 @@ function wireProfileFields(model) {
   };
 }
 
-function suitabilityFields(model) {
-  const { suitable, reasons } = modelSuitability(model);
+function suitabilityFields(model, localId) {
+  const { suitable, reasons } = modelSuitability(model, localId);
   // A known-down local endpoint (model.list `reachable: false`, e.g. Ollama
   // not running) badges the option but never hides it — the model stays
   // selectable so agents can be configured ahead of starting the service.
@@ -304,7 +309,9 @@ export function buildModelSelectOptions({
         return [option];
       return [
         {
-          ...option,
+          ...modelOptionFields(model, localId),
+          labelLead: option.labelLead,
+          isUnavailable: false,
           value: selectedValue,
           label: `${model.id} (${connectionDisplayLabel(selectedConnectionId, connections)})`,
         },
@@ -543,7 +550,7 @@ function connectionModelOptions(
     label: modelOptionLabel(model, connection, showConnectionLabel),
     labelLead: modelIdLead(model.id),
     isUnavailable: false,
-    ...modelOptionFields(model),
+    ...modelOptionFields(model, localId),
   };
 
   if (model.available_accounts && usableAccounts.length === 1) {

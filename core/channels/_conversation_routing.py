@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from types import EllipsisType
+from typing import TYPE_CHECKING, Any, Literal
 
 from core.channels.adapter import (
     ConversationFacts,
@@ -32,7 +34,7 @@ from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from core.channels.config import ChannelConfig
-    from core.sessions import ChatSessionManager
+    from core.sessions import ChatSession, ChatSessionManager
 
 _LOGGER = get_logger("channels.routing")
 
@@ -88,6 +90,36 @@ def _session_address(agent_id: str, session_id: str) -> SessionAddress:
     return SessionAddress(project_id=None, agent_id=agent_id, session_id=session_id)
 
 
+def _owns_anchor(owner: str, session_id: str, metadata: dict[str, Any]) -> bool:
+    """Distinguish another Channel's anchor from a deliberate pointer to this Session."""
+    platform = metadata.get("platform")
+    target = metadata.get("last_reply_target")
+    chat_id = metadata.get("platform_conv_id")
+    if platform == "whatsapp" and isinstance(target, dict):
+        chat_id = target.get("platform_target")
+    if session_id in {
+        _anchor_session_id(_conversation_anchor(owner, str(chat_id))),
+        _anchor_session_id(main_conversation_id(owner)),
+    }:
+        return True
+    # Sessions store the chat id but no user id. Recognize both peer
+    # scopes by their stable prefix, including platforms where chat != user.
+    for prefix in (f"ch-{owner}-u", f"ch-{owner}-{_anchor_part(chat_id)}-u"):
+        if session_id.startswith(prefix):
+            user = session_id[len(prefix) :]
+            if user and (platform != "telegram" or user.isdecimal()):
+                return True
+    # A Telegram group upgrade changes the chat id in metadata, but the
+    # original negative numeric anchor still belongs to this Channel.
+    prefix = f"ch-{owner}--"
+    return (
+        platform == "telegram"
+        and str(chat_id).startswith("-")
+        and session_id.startswith(prefix)
+        and session_id[len(prefix) :].isdecimal()
+    )
+
+
 class ChannelSessionRouting:
     """Own Channel conversation anchors, active Session pointers and metadata."""
 
@@ -103,6 +135,11 @@ class ChannelSessionRouting:
         self._chat_sessions = chat_sessions
         self._pointers = pointers
         self._telegram_agent_identity = telegram_agent_identity
+        # A migration may arrive while earlier work is still in the old chat's
+        # FIFO. Only that engine needs the redirect. Serialize publishing it
+        # with navigation on the pointer workers, never on the Event Loop.
+        self._navigation_lock = threading.Lock()
+        self._migrated_groups: dict[str, str] = {}
 
     async def _prepare_inbound_route_async(
         self,
@@ -189,9 +226,7 @@ class ChannelSessionRouting:
             # Another Channel of this Agent derives the same anchor id for one of its own
             # conversations (channel tg with chat -100, channel tg- with chat 100). That
             # Channel keeps the Session; this conversation moves to its own one.
-            session_id = await self._pointers.run_async(
-                self._leave_foreign_anchor, conversation, route.session_id
-            )
+            session_id = await self._pointers.run_async(self._leave_foreign_anchor, conversation)
             route = RouteFacts(agent_id=self._config.agent_id, session_id=session_id)
             await self._chat_sessions.run_async(
                 self._update_session_metadata,
@@ -221,28 +256,25 @@ class ChannelSessionRouting:
         )
         return route, active is None
 
-    def _leave_foreign_anchor(self, conversation: ConversationFacts, anchor: str) -> str:
+    async def existing_session(self, route: RouteFacts, *, anchored: bool) -> ChatSession | None:
+        """Only an explicit pointer may lead to another Channel's existing Session."""
+        try:
+            session, metadata = await self._chat_sessions.get_with_metadata_async(
+                _session_address(route.agent_id, route.session_id)
+            )
+        except SessionNotFoundError:
+            return None
+        if anchored and metadata.get("source_channel_id") != self._config.id:
+            return None
+        return session
+
+    def _leave_foreign_anchor(self, conversation: ConversationFacts) -> str:
         """Point the conversation at a Session of its own, unless it already moved."""
-        conversation_key = self._derive_session_id(conversation)
-        active = self._pointers.active_session_id(self._config.id, conversation_key)
-        if active is not None and active != anchor:
-            return active
         session_id = new_session_id()
-        self._pointers.point_conversation(
-            self._config.id, conversation_key, conversation.kind, session_id
+        previous = self._point_conversation_at_session(
+            conversation, session_id, expected_previous=None
         )
-        return session_id
-
-    def _resolve_active_session_id(self, conversation_key: str) -> str:
-        """Follow a conversation anchor's pointer to its currently active session.
-
-        With no pointer the anchor *is* the session. Single hop: the pointer
-        always names the newest session directly. A deleted target is fine --
-        routing re-creates it empty downstream, keeping the current conversation
-        fresh rather than reviving old history.
-        """
-        active = self._pointers.active_session_id(self._config.id, conversation_key)
-        return active or _anchor_session_id(conversation_key)
+        return previous or session_id
 
     async def migrate_group_conversation(self, old_chat_id: str, new_chat_id: str) -> bool:
         """Repoint a group conversation anchor after a platform chat-id migration.
@@ -254,53 +286,79 @@ class ChannelSessionRouting:
         target the live chat), and a note tells the model.
         Returns False when the old conversation has no session to bridge.
         """
-        agent_id = self._config.agent_id
-        active_session_id = await self._pointers.run_async(
-            self._resolve_active_session_id, self._group_conversation_key(old_chat_id)
-        )
-        address = _session_address(agent_id, active_session_id)
-        if not await self._chat_sessions.run_async(self._chat_sessions.exists, address):
-            return False
-
-        await self._pointers.run_async(
-            self._pointers.point_conversation,
-            self._config.id,
-            self._group_conversation_key(new_chat_id),
-            "group",
-            active_session_id,
-        )
         conversation = ConversationFacts(
             platform=self._config.platform,
             channel_id=self._config.id,
-            chat_id=new_chat_id,
-            user_id=new_chat_id,
-            access_scope_id=new_chat_id,
+            chat_id=old_chat_id,
+            user_id=old_chat_id,
+            access_scope_id=old_chat_id,
             kind="group",
         )
-        await self._chat_sessions.run_async(
-            self._update_session_metadata,
-            RouteFacts(agent_id=agent_id, session_id=active_session_id),
-            conversation,
-            ReplyPlanFacts(channel_id=self._config.id, platform_target=new_chat_id),
-        )
-        async with self._chat_sessions.write_lock(address):
-            await self._chat_sessions.run_async(
-                self._append_session_note,
-                agent_id,
-                active_session_id,
-                f"This group chat was migrated by the platform to a new chat id "
-                f"(old: {old_chat_id}, new: {new_chat_id}). The conversation continues here.",
-            )
-        return True
+        while True:
+            route, anchored = await self._pointers.run_async(self._route_facts, conversation)
+            address = _session_address(route.agent_id, route.session_id)
+            async with self._chat_sessions.write_lock(address):
+                session = await self.existing_session(route, anchored=anchored)
+                result = await self._pointers.run_async(
+                    self._bridge_group,
+                    conversation,
+                    new_chat_id,
+                    route,
+                    anchored,
+                    session is not None,
+                )
+                if result == "retry":
+                    continue
+                if result == "skipped" or session is None:
+                    return False
+                await self._chat_sessions.run_async(
+                    self._update_session_metadata,
+                    route,
+                    replace(conversation, chat_id=new_chat_id),
+                    ReplyPlanFacts(channel_id=self._config.id, platform_target=new_chat_id),
+                )
+                await session.add_note_async(
+                    f"This group chat was migrated by the platform to a new chat id "
+                    f"(old: {old_chat_id}, new: {new_chat_id}). The conversation continues here.",
+                )
+                return True
 
-    def _append_session_note(self, agent_id: str, session_id: str, note: str) -> None:
-        session = self._chat_sessions.get_or_create(_session_address(agent_id, session_id))
-        session.add_note(note)
+    def _bridge_group(
+        self,
+        conversation: ConversationFacts,
+        new_chat_id: str,
+        route: RouteFacts,
+        anchored: bool,
+        existing: bool,
+    ) -> Literal["retry", "skipped", "bridged"]:
+        """Publish the new target only while the locked Session is still current."""
+        with self._navigation_lock:
+            if conversation.chat_id in self._migrated_groups:
+                return "skipped"
+            if self._route_facts(conversation) != (route, anchored):
+                # Navigation won while we waited for the Session write lock.
+                return "retry"
+            bridged = False
+            # /new points at an as-yet uncreated Session. Carry that selection
+            # too, but never claim an absent anchor or another Channel's DM.
+            if existing or not anchored:
+                previous = self._pointers.point_conversation(
+                    self._config.id,
+                    self._group_conversation_key(new_chat_id),
+                    "group",
+                    route.session_id,
+                    expected_previous=None,
+                )
+                bridged = previous is None or previous == route.session_id
+            self._migrated_groups[conversation.chat_id] = new_chat_id
+            return "bridged" if bridged else "skipped"
 
     def _derive_session_id(self, conversation: ConversationFacts) -> str:
         # Group conversations share one session keyed by chat id and ignore dm_scope.
         if conversation.kind == "group":
-            return self._group_conversation_key(conversation.chat_id)
+            return self._group_conversation_key(
+                self._migrated_groups.get(conversation.chat_id, conversation.chat_id)
+            )
 
         # WhatsApp self chats belong to the paired account, even in main DM scope.
         # The original 'self' route keeps its anchor for installations that adopt it.
@@ -337,6 +395,11 @@ class ChannelSessionRouting:
         ``ch-<channel>-<chat>`` does not show where the channel id ends.
         """
         address = _session_address(route.agent_id, route.session_id)
+        if conversation.kind == "group":
+            migrated = self._migrated_groups.get(conversation.chat_id)
+            if migrated is not None:
+                conversation = replace(conversation, chat_id=migrated)
+                reply_plan = replace(reply_plan, platform_target=migrated)
         last_reply_target: dict[str, Any] = {
             "channel_id": reply_plan.channel_id,
             "platform_target": reply_plan.platform_target,
@@ -348,15 +411,11 @@ class ChannelSessionRouting:
 
         def update(metadata: dict[str, Any]) -> None:
             owner = metadata.get("source_channel_id")
-            target = metadata.get("last_reply_target")
-            old_chat = metadata.get("platform_conv_id")
-            if metadata.get("platform") == "whatsapp" and isinstance(target, dict):
-                old_chat = target.get("platform_target")
             if (
                 own_anchor
                 and isinstance(owner, str)
                 and owner != self._config.id
-                and _conversation_anchor(owner, str(old_chat)) == route.session_id
+                and _owns_anchor(owner, route.session_id, metadata)
             ):
                 raise _ForeignAnchorError(route.session_id)
             metadata.update(
@@ -391,47 +450,39 @@ class ChannelSessionRouting:
         route: RouteFacts,
         conversation: ConversationFacts,
         reply_plan: ReplyPlanFacts,
-        conversation_key: str,
     ) -> None:
         await self._chat_sessions.run_async(
             self._update_session_metadata, route, conversation, reply_plan
         )
         await self._pointers.run_async(
-            self._pointers.point_conversation,
-            self._config.id,
-            conversation_key,
-            conversation.kind,
-            route.session_id,
+            self._point_conversation_at_session, conversation, route.session_id
         )
 
-    async def _move_to_new_session_async(
-        self, conversation: ConversationFacts, conversation_key: str
-    ) -> None:
+    async def _move_to_new_session_async(self, conversation: ConversationFacts) -> None:
         """Point the conversation at a Session that does not exist yet.
 
-        No Session is created now: routing creates it, with its channel context,
-        from the conversation's next message (see :meth:`_resolve_active_session_id`).
+        Routing creates it with its channel context on the conversation's next message.
         """
         await self._pointers.run_async(
-            self._pointers.point_conversation,
-            self._config.id,
-            conversation_key,
-            conversation.kind,
-            new_session_id(),
+            self._point_conversation_at_session, conversation, new_session_id()
         )
 
     def _point_conversation_at_session(
         self,
         conversation: ConversationFacts,
         session_id: str,
+        *,
+        expected_previous: str | None | EllipsisType = ...,
     ) -> str | None:
         """Persist a new active Session and return the pointer it replaced."""
-        return self._pointers.point_conversation(
-            self._config.id,
-            self._derive_session_id(conversation),
-            conversation.kind,
-            session_id,
-        )
+        with self._navigation_lock:
+            return self._pointers.point_conversation(
+                self._config.id,
+                self._derive_session_id(conversation),
+                conversation.kind,
+                session_id,
+                expected_previous=expected_previous,
+            )
 
     def _restore_conversation_pointer(
         self,

@@ -1204,15 +1204,22 @@ describe('Queue', () => {
   });
 
   it('returns whether a Queue edit was saved and preserves failed edits', async () => {
+    const listFiles = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('listing unavailable'))
+      .mockResolvedValueOnce({ files: ['notes.md'] });
     const updateQueueItem = vi
       .fn()
       .mockResolvedValueOnce({ ok: true })
       .mockRejectedValueOnce(new Error('offline'));
     const { chatState, controller } = setupController({
       operationOverrides: {
+        listFiles,
         updateQueueItem,
         listQueue: vi.fn().mockResolvedValue({
-          items: [{ id: 'queued-one', content: 'With file', editable: false }],
+          items: [
+            { id: 'queued-one', content: 'With @notes.md', editable: false },
+          ],
         }),
       },
     });
@@ -1222,19 +1229,41 @@ describe('Queue', () => {
     ];
 
     expect(
-      await controller.updateQueued(sessionState, 'queued-one', 'With file', [
-        'notes.md',
-      ]),
+      await controller.updateQueued(
+        sessionState,
+        'queued-one',
+        'With @notes.md',
+      ),
+    ).toBe(false);
+    expect(updateQueueItem).not.toHaveBeenCalled();
+    expect(sessionState.queue[0].content).toBe('Original');
+    expect(sessionState.actionError).toContain('listing unavailable');
+    expect(
+      await controller.updateQueued(
+        sessionState,
+        'queued-one',
+        'With @notes.md',
+      ),
     ).toBe(true);
+    expect(listFiles).toHaveBeenCalledWith('alpha', {
+      sessionId: 'session-one',
+    });
+    expect(updateQueueItem).toHaveBeenCalledWith(
+      'alpha',
+      'session-one',
+      'queued-one',
+      'With @notes.md',
+      { fileMentions: ['notes.md'] },
+    );
     expect(sessionState.queue[0]).toMatchObject({
-      content: 'With file',
+      content: 'With @notes.md',
       editable: false,
     });
 
     expect(
-      await controller.updateQueued(sessionState, 'queued-one', 'Unsaved', []),
+      await controller.updateQueued(sessionState, 'queued-one', 'Unsaved'),
     ).toBe(false);
-    expect(sessionState.queue[0].content).toBe('With file');
+    expect(sessionState.queue[0].content).toBe('With @notes.md');
     expect(sessionState.actionError).toBe(`${t('queue.editError')} offline`);
   });
 

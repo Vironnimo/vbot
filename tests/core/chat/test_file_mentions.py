@@ -237,6 +237,21 @@ async def test_remote_mentions_browse_and_snapshot_the_operator_selected_tree(mo
         assert await list_mention_files(directory) == MentionIndex(("one", "two"), (), False)
         client.scandir.return_value = ([("one", regular), ("two", regular)], True)
         assert (await list_mention_files(directory)).truncated
+        # A partial index is usable, but a directory lookup interrupted
+        # after reading the entries cannot establish a file's absence.
+        clock = Mock(return_value=0)
+        small_index.setattr(_ssh_file_picker, "time", SimpleNamespace(monotonic=clock))
+
+        def delayed_scan(path, *, limit):
+            clock.return_value = float("inf")
+            return [], False
+
+        client.scandir.side_effect = delayed_scan
+        assert (await list_mention_files(directory)).truncated
+        clock.return_value = 0
+        with pytest.raises(DirectoryListingError) as timeout_error:
+            await list_mention_directory(directory, "")
+        assert timeout_error.value.reason == "timeout"
     client.scandir.side_effect = OSError("SSH disconnected")
     with pytest.raises(ChatError):
         await list_mention_files(directory)

@@ -162,8 +162,7 @@ def config_patch(instance: ServerInstance, operations: list[dict[str, Any]]) -> 
             continue
         path = str(item.get("path", "<unknown>"))
         status = "updated" if path in changed_paths else "unchanged"
-        value = _json_value(item.get("value"))
-        lines.append(f"{status}: {path} = {value}")
+        lines.append(f"{status}: {path}{_value_suffix(item)}")
         if path in rule_sets:
             checked = permission_notes(instance, rule_sets[path])
             lines.extend(checked)
@@ -203,8 +202,11 @@ def _format_catalog_entry(entry: dict[str, Any]) -> str:
     metadata = [str(entry.get("type", "unknown")), str(entry.get("application", "unknown"))]
     if "source" in entry:
         metadata.append(f"source={entry['source']}")
-    value = f" = {_json_value(entry['value'])}" if "value" in entry else ""
-    return f"{path}{value} ({', '.join(metadata)})"
+    return f"{path}{_value_suffix(entry)} ({', '.join(metadata)})"
+
+
+def _value_suffix(entry: dict[str, Any]) -> str:
+    return f" = {_json_value(entry['value'])}" if "value" in entry else ""
 
 
 def _format_setting_details(setting: dict[str, Any]) -> str:

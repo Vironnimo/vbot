@@ -130,7 +130,9 @@ function change(id, value) {
 function triggerLabel(id) {
   return document
     .getElementById(id)
-    .querySelector('.dropdown-primitive__trigger-label')
+    .querySelector(
+      '.dropdown-primitive__trigger-label, .searchable-dropdown__trigger-label',
+    )
     .textContent.trim();
 }
 function openChoices(id) {
@@ -152,7 +154,9 @@ function choose(id, label) {
   const option = openChoices(id).find(
     (item) =>
       item
-        .querySelector('.dropdown-primitive__option-label')
+        .querySelector(
+          '.dropdown-primitive__option-label, .searchable-dropdown__option-label',
+        )
         .textContent.trim() === label,
   );
   expect(option).toBeTruthy();
@@ -163,15 +167,19 @@ function catalogRpc({ agents = [{ id: 'main', name: 'Main' }] } = {}) {
   return async (method, params) => {
     if (method === 'agent.list') return { agents };
     if (method === 'project.list') return { projects: [] };
-    if (method === 'session.list')
-      return {
-        sessions:
-          params.agent_id === 'helper'
-            ? [{ id: 'helper-s1', title: 'Helper thread' }]
-            : [{ id: 'existing', title: 'Existing discussion' }],
-        next_cursor: null,
-      };
-    return { job: { id: 'cron-new' } };
+    if (method === 'session.list' || method === 'session.get') {
+      const session =
+        params.agent_id === 'helper'
+          ? { id: 'helper-s1', title: 'Helper thread' }
+          : { id: 'existing', title: 'Existing discussion' };
+      return method === 'session.get'
+        ? { session }
+        : { sessions: [session], next_cursor: null };
+    }
+    if (method === 'automation.create')
+      return job({ id: 'cron-new', ...params });
+    if (method === 'automation.update') return job(params);
+    return {};
   };
 }
 
@@ -252,7 +260,7 @@ it('shows when each job of the event runs, for which Agent, and how it went', as
   button(t('common.delete'), confirm).click();
   await settle();
   expect(rpcMock).toHaveBeenCalledWith('automation.delete', { id: 'cron-1' });
-  expect(onChanged).toHaveBeenCalledOnce();
+  expect(onChanged).toHaveBeenCalledExactlyOnceWith('cron-1', null);
   expect(document.querySelector('[aria-modal="true"]')).toBeNull();
 });
 
@@ -265,8 +273,8 @@ it('adds a job 30 minutes before the start in a new Session, keeping the edit af
   button(t('calendar.jobs.add')).click();
   await settle();
   expect(triggerLabel('calendar-job-target')).toBe('Main');
-  expect(triggerLabel('calendar-job-session')).toBe(
-    t('calendar.jobs.newSession'),
+  expect(triggerLabel('calendar-job-session-mode')).toBe(
+    t('cron.execution.newSession'),
   );
   expect(triggerLabel('calendar-job-direction')).toBe(
     t('cron.eventTime.before'),
@@ -291,7 +299,10 @@ it('adds a job 30 minutes before the start in a new Session, keeping the edit af
     event_id: 'event1',
     delivery: { kind: 'app' },
   });
-  expect(onChanged).toHaveBeenCalledOnce();
+  expect(onChanged).toHaveBeenCalledExactlyOnceWith(
+    'cron-new',
+    expect.objectContaining({ id: 'cron-new', prompt: 'Prepare meeting' }),
+  );
   expect(document.querySelector('.calendar-job-editor')).toBeNull();
 });
 
@@ -314,8 +325,16 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
   // lists the new Agent's Sessions.
   choose('calendar-job-target', 'Helper');
   await settle();
-  expect(triggerLabel('calendar-job-session')).toBe(
-    t('calendar.jobs.newSession'),
+  expect(triggerLabel('calendar-job-session-mode')).toBe(
+    t('cron.execution.newSession'),
+  );
+  choose('calendar-job-session-mode', t('sessionPicker.choice'));
+  await settle();
+  button(t('common.save')).click();
+  await settle();
+  expect(rpcMock).not.toHaveBeenCalledWith(
+    'automation.update',
+    expect.anything(),
   );
   choose('calendar-job-session', 'Helper thread');
 
@@ -333,9 +352,17 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
   expect(rpcMock).toHaveBeenCalledWith('automation.update', {
     id: 'cron-1',
     agent_id: 'helper',
-    prompt: 'Prepare the agenda',
     event_time: 'end + 2h',
     session_id: 'helper-s1',
+  });
+
+  choose('calendar-job-session-mode', t('automation.sameSession'));
+  button(t('common.save')).click();
+  await settle();
+  expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
+    id: 'cron-1',
+    session_rule: 'same',
+    session_id: null,
   });
 });
 
@@ -354,7 +381,6 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
         updates += 1;
         if (updates === 1) await first;
         if (updates === 2) throw new Error('test-update-refused');
-        return {};
       }
       return backend(method, params);
     });
@@ -366,13 +392,16 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
         componentProps: {
           eventId: 'event1',
           occurrence: OCCURRENCE,
-          jobs: [job()],
+          jobs: [job({ session_rule: 'same' })],
         },
       },
     });
     await settle();
     editJob();
     await settle();
+    expect(triggerLabel('calendar-job-session-mode')).toBe(
+      t('automation.sameSession'),
+    );
     const prompt = document.getElementById('calendar-job-prompt');
     change('calendar-job-prompt', 'First edit');
     await vi.advanceTimersByTimeAsync(800);
@@ -391,10 +420,10 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
     button(t('calendar.jobs.done')).click();
     await settle();
     expect(updates).toBe(3);
-    expect(rpcMock).toHaveBeenCalledWith(
-      'automation.update',
-      expect.objectContaining({ prompt: 'Latest edit' }),
-    );
+    expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
+      id: 'cron-1',
+      prompt: 'Latest edit',
+    });
     expect(document.querySelector('.calendar-job-editor')).toBeNull();
     expect(coordinator.hasPending()).toBe(false);
   } finally {

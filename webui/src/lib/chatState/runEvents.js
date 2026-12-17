@@ -58,7 +58,7 @@ export function startRun(sessionState, run) {
   return sessionState.currentRun;
 }
 
-export function appendRunEvent(sessionState, event) {
+export function appendRunEvent(sessionState, event, snapshotReplay = false) {
   const normalizedEvent = normalizeRunEvent(event);
   if (!normalizedEvent) {
     return null;
@@ -92,7 +92,7 @@ export function appendRunEvent(sessionState, event) {
     normalizedEvent.payload,
   );
   if (normalizedEvent.type === 'run_started') {
-    beginRunFromEvent(sessionState, normalizedEvent);
+    beginRunFromEvent(sessionState, normalizedEvent, snapshotReplay);
   }
   if (normalizedEvent.type === 'run_controls_changed') {
     applyRunControls(sessionState, {
@@ -222,8 +222,9 @@ function appendRunEvents(sessionState, events) {
   return sessionState.runEvents;
 }
 
-function beginRunFromEvent(sessionState, event) {
+function beginRunFromEvent(sessionState, event, snapshotReplay) {
   if (
+    (snapshotReplay && sessionState.status === CHAT_STATUS_RUNNING) ||
     isReleasedRun(sessionState, event.run_id) ||
     sessionState.runEvents.some(
       (existing) =>
@@ -234,6 +235,9 @@ function beginRunFromEvent(sessionState, event) {
   const currentRun = sessionState.currentRun;
   const isSameRun = currentRun?.runId === event.run_id;
   const currentSseUrl = isSameRun ? currentRun.sseUrl : '';
+  // Keep the identity for the following terminal, without advertising an
+  // offline Run as active or replacing one the hello already attached.
+  const status = snapshotReplay ? CHAT_STATUS_IDLE : CHAT_STATUS_RUNNING;
   sessionState.retryRunId = null;
   sessionState.currentRun = {
     runId: event.run_id,
@@ -242,7 +246,7 @@ function beginRunFromEvent(sessionState, event) {
     tokenUsageSequence: isSameRun ? currentRun.tokenUsageSequence : 0,
     contextUsageSequence: isSameRun ? currentRun.contextUsageSequence : 0,
     sseUrl: currentSseUrl,
-    status: CHAT_STATUS_RUNNING,
+    status,
     startedAt:
       event.timestamp ?? (isSameRun ? currentRun?.startedAt : null) ?? null,
     iterationCount:
@@ -253,18 +257,21 @@ function beginRunFromEvent(sessionState, event) {
       ? { contributesToAgentActivity: false }
       : {}),
   };
-  sessionState.status = CHAT_STATUS_RUNNING;
+  sessionState.status = status;
   sessionState.error = null;
-  sessionState.streamStatus = CHAT_STATUS_RUNNING;
-  if (isSameRun) {
-    return;
-  }
+  sessionState.streamStatus = status;
 }
 
 function finishRun(sessionState, event) {
   const type = event?.type;
   const status = event?.payload?.status;
   const completedRunId = event?.run_id ?? '';
+  // Completion activity is revisioned per Session, independently of which
+  // Run currently owns the controls.
+  applySessionCompletionActivity(
+    sessionState,
+    event?.payload?.notification_activity,
+  );
   if (
     sessionState.currentRun &&
     sessionState.currentRun.runId !== completedRunId
@@ -291,10 +298,6 @@ function finishRun(sessionState, event) {
     completedRunId,
     event.sequence,
     event.payload,
-  );
-  applySessionCompletionActivity(
-    sessionState,
-    event?.payload?.notification_activity,
   );
   return sessionState;
 }

@@ -230,7 +230,7 @@ def test_config_patch_coerces_json_values_and_reports_a_pending_restart(
     rpc.reply(
         "settings.patch",
         {
-            "changed": ["server.port"],
+            "changed": ["server.port", "defaults.agent.temperature", "compaction.trigger.tokens"],
             "changes": [
                 {
                     "path": "server.port",
@@ -239,7 +239,9 @@ def test_config_patch_coerces_json_values_and_reports_a_pending_restart(
                     "configured_value": 9000,
                     "pending_value": 9000,
                     "application": "restart",
-                }
+                },
+                {"path": "defaults.agent.temperature", "value": None, "application": "live"},
+                {"path": "compaction.trigger.tokens", "application": "live"},
             ],
             "restart_required": True,
         },
@@ -252,6 +254,7 @@ def test_config_patch_coerces_json_values_and_reports_a_pending_restart(
         "--set", "web_search.searxng", '{"a":1}',
         "--set", "web_search.searxng.base_url", "https://search.example",
         "--unset", "defaults.agent.temperature",
+        "--unset", "compaction.trigger.tokens",
     )  # fmt: skip
 
     assert code == 0
@@ -262,10 +265,13 @@ def test_config_patch_coerces_json_values_and_reports_a_pending_restart(
             {"op": "set", "path": "web_search.searxng", "value": {"a": 1}},
             {"op": "set", "path": "web_search.searxng.base_url", "value": "https://search.example"},
             {"op": "unset", "path": "defaults.agent.temperature"},
+            {"op": "unset", "path": "compaction.trigger.tokens"},
         ]
     }
     for text in ("pending: 9000", "application: restart", "restart_required: yes"):
         assert text in out
+    assert "updated: defaults.agent.temperature = null" in out.splitlines()
+    assert "updated: compaction.trigger.tokens" in out.splitlines()
     assert "Settings saved; restart required for pending values" in err
 
 

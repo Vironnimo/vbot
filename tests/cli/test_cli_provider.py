@@ -212,10 +212,11 @@ def test_provider_status_shows_the_provider_connections(
             id="provider-error",
         ),
         pytest.param(
-            (),
-            {},
+            ("--connection", "openrouter:api-key:work"),
+            {"connections": ["openrouter:api-key:work"]},
             {
                 "connection": "openrouter:api-key",
+                "account": "work",
                 "display_name": "OpenRouter",
                 "plan": None,
                 "credits": {"enabled": True, "balance": 4.7312, "unit": "USD"},
@@ -232,7 +233,7 @@ def test_provider_status_shows_the_provider_connections(
                 "error": None,
             },
             [
-                "- OpenRouter (openrouter:api-key)  plan: -",
+                "- OpenRouter (openrouter:api-key:work)  plan: -",
                 "  credits: 4.73 USD",
                 "  - API key spending cap: used=25% remaining=75% reset_at=- units=2.5/10 USD",
             ],
@@ -364,6 +365,7 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                     "providers": [
                         {
                             "connection": "openai:subscription",
+                            "account": "work",
                             "windows": [{"label": "5h", "used_percent": 42.0, "reset_at": "-"}],
                         },
                         {"connection": "broken:api-key", "error": "timeout"},
@@ -372,7 +374,7 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
             ],
             [
                 "- 2026-08-01T10:00:00+00:00",
-                "  openai:subscription: - 5h: used=42% remaining=58% reset_at=-",
+                "  openai:subscription:work: - 5h: used=42% remaining=58% reset_at=-",
                 "  broken:api-key: error: timeout",
             ],
             id="samples",

@@ -106,11 +106,11 @@ export function createChatViewLifecycle(context) {
   // keeps showing the same Session, with its History, drafts and Session
   // settings, under the new id. A History read in flight for the old id is
   // superseded, so the shown Session is read again.
-  function renameAgent(oldAgentId, newAgentId) {
+  function renameAgent(oldAgentId, newAgentId, replayActiveRuns) {
     if (!oldAgentId || !newAgentId || oldAgentId === newAgentId) {
       return;
     }
-    chatController.renameAgent(oldAgentId, newAgentId);
+    chatController.renameAgent(oldAgentId, newAgentId, replayActiveRuns);
     navigation.renameAgent(oldAgentId, newAgentId);
     sessionSettings.renameAgent(oldAgentId, newAgentId);
     actions.renameAgent(oldAgentId, newAgentId);

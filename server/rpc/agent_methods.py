@@ -100,7 +100,12 @@ async def _list_agents(state: Any, params: JsonObject) -> JsonObject:
 
     def read() -> JsonObject:
         # Agent reads load agent.json and may repair a current Session pointer.
-        return _agent_list_response(state, state.runtime.agents.personal_roster(), compact=compact)
+        roster = state.runtime.agents.personal_roster()
+        result = _agent_list_response(state, roster, compact=compact)
+        if not roster.complete:
+            # Editors must not interpret an unreadable Agent as a removal.
+            result["complete"] = False
+        return result
 
     return await _run_agent_operation(state, read)
 

@@ -91,13 +91,13 @@
         {/if}
       </div>
     </div>
-    {#if snapshot.error || snapshot.windows.length === 0}
+    {#if snapshot.error || (!snapshot.windows.length && !credits)}
       <p class="stats-limit-card__unavailable">
         {snapshot.error ?? t('statistics.limits.unavailable')}
       </p>
-    {:else}
+    {:else if snapshot.windows.length}
       <ul class="stats-limit-windows">
-        {#each snapshot.windows as window (window.label)}
+        {#each snapshot.windows as window, index (index)}
           {@render limitWindow(window)}
         {/each}
       </ul>
@@ -118,9 +118,9 @@
         </p>
       </div>
 
-      {#if providerUsage.error}
+      {#if providerUsage.error !== null}
         <Banner variant="error" aria-live="polite">
-          <span>{providerUsage.error}</span>
+          <span>{providerUsage.error || t('statistics.limits.loadError')}</span>
           <Button variant="secondary" onClick={loadProviderUsage}>
             {t('common.retry')}
           </Button>

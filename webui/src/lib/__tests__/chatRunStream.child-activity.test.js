@@ -13,6 +13,7 @@ import {
   activeRun,
   makeStreamHarness,
   serverRunEvent,
+  timelineSnapshot,
 } from './chatRunStream.support.js';
 
 describe('Sub-Agent row statuses', () => {
@@ -30,6 +31,92 @@ describe('Sub-Agent row statuses', () => {
         tool_call: { id: `call-${sequence}`, index: 0, name, arguments: {} },
       },
     });
+
+  it.each(['running', 'completed'])(
+    'replays a previous completion without taking over its %s successor',
+    (status) => {
+      const harness = makeStreamHarness({
+        displayedAgentId: child.agent_id,
+        displayedSessionId: child.session_id,
+      });
+      const current = activeRun('current', {
+        agent_id: child.agent_id,
+        session_id: child.session_id,
+        controls: { stop: true },
+        controls_sequence: 4,
+      });
+      harness.stream.applyConnectionSnapshot({ active_runs: [current] });
+      if (status === 'completed')
+        harness.sse(timelineSnapshot('current', 10, { status }));
+      const session = harness.displayedSession();
+      const old = (type, sequence, fields = {}) => ({
+        ...serverRunEvent(type, sequence, { ...child, ...fields }),
+        snapshotReplay: true,
+      });
+      harness.ws(
+        old('run_started', 1),
+        { ...toolStarted('bash', 2), snapshotReplay: true },
+        old('run_completed', 3, {
+          timing: { duration_ms: 500 },
+          notification_activity: {
+            notification_revision: 2,
+            latest_completion_run_id: child.run_id,
+          },
+        }),
+      );
+      harness.ws({
+        ...serverRunEvent('run_started', 1, current),
+        snapshotReplay: true,
+      });
+      if (status === 'completed')
+        harness.ws(serverRunEvent('run_completed', 10, { ...current, status }));
+      expect(harness.subscriptions).toHaveLength(1);
+      expect(session.currentRun).toMatchObject({
+        runId: 'current',
+        status,
+        controls: current.controls,
+      });
+      expect(session.latestCompletionRunId).toBe(child.run_id);
+      expect(harness.subAgentRunStatuses).toMatchObject({
+        [`run:${child.run_id}`]: 'completed',
+        [`runDuration:${child.run_id}`]: 500,
+        [runTool]: 'bash',
+        [sessionTool]: '',
+        'session:child-agent::session-child': status,
+        'sessionRun:child-agent::session-child': 'current',
+      });
+    },
+  );
+
+  it('retains the failure of a Run completed entirely offline without streaming it', () => {
+    const harness = makeStreamHarness();
+    const run = activeRun('previous');
+    harness.ws(
+      serverRunEvent('run_started', 1, run),
+      serverRunEvent('run_completed', 2, { ...run, status: 'completed' }),
+    );
+    harness.stream.applyConnectionSnapshot({ active_runs: [] });
+    const before = harness.subscriptions.length;
+    const offline = activeRun('offline');
+    harness.ws({
+      ...serverRunEvent('run_started', 1, offline),
+      snapshotReplay: true,
+    });
+    expect(harness.displayedSession().status).toBe('idle');
+    harness.ws({
+      ...serverRunEvent('run_failed', 2, {
+        ...offline,
+        status: 'failed',
+        error: 'disconnected',
+      }),
+      snapshotReplay: true,
+    });
+    expect(harness.subscriptions).toHaveLength(before);
+    expect(harness.displayedSession()).toMatchObject({
+      currentRun: { runId: 'offline', status: 'failed' },
+      error: 'disconnected',
+    });
+  });
 
   it('tracks the latest named Tool of a child Run and clears the Session entry when a new Run starts', () => {
     const harness = makeStreamHarness();

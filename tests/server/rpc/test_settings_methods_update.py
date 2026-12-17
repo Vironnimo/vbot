@@ -546,6 +546,35 @@ async def test_settings_patch_reports_each_change_with_its_effective_value(
 
 
 @pytest.mark.asyncio
+async def test_settings_patch_reports_a_connection_withdrawn_by_the_same_patch(
+    tmp_path: Path,
+) -> None:
+    state = _stored_state(tmp_path)
+    connections = state.runtime.providers.get("ollama").connections
+    connection = SimpleNamespace(id="legacy", type="none")
+    connections.append(connection)
+
+    async def disable(names: set[str]) -> None:
+        if "legacy" in names:
+            connections.remove(connection)
+
+    state.runtime.apply_extension_disabled_change = disable
+    path = 'providers.connections["ollama:legacy"]'
+    result = await rpc_result(
+        state,
+        "settings.patch",
+        **_patch(_set("extensions.disabled", ["legacy"]), _set(path, True)),
+    )
+
+    assert connection not in connections
+    change = result["changes"][1]
+    assert change["value"] is True
+    assert change["default"] is False
+    assert state.runtime.storage.load_settings()["providers"]["connections"]["ollama:legacy"]
+    assert (await rpc_error(state, "settings.get_path", path=path))["code"] == "invalid_request"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["settings.patch", "settings.update"])
 async def test_settings_change_accepts_raw_null_defaults_and_extension_disabled_set(
     tmp_path: Path, method: str

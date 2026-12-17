@@ -25,6 +25,7 @@
   import { portal } from '$lib/dropdownPanel.js';
   import { tooltip } from '$lib/tooltip.js';
   import Dropdown from './Dropdown.svelte';
+  import SessionPicker from './sessions/SessionPicker.svelte';
   import { t, activeLocaleTag } from '$lib/i18n.js';
   import {
     createCronJob,
@@ -32,7 +33,6 @@
     deleteCronJob,
     listAgents,
     listProjects,
-    listSessions,
   } from '$lib/api.js';
   import {
     buildAgentTargetOptions,
@@ -40,6 +40,8 @@
   } from '$lib/agentTargetOptions.js';
   import {
     CRON_DELIVERY_APP,
+    cronSessionFields,
+    cronSessionPayload,
     eventTimeFields,
     eventTimeText,
   } from '$lib/cronView.js';
@@ -51,6 +53,7 @@
     eventTimeLabel,
     eventUnitOptions,
     outcomeLabel,
+    sessionModeOptions,
     statusChipVariant,
     statusLabel,
   } from './cron/presentation.js';
@@ -79,10 +82,7 @@
   let agentsRequested = 0;
   let agentsShown = 0;
   let lastAgentsRefreshToken = null;
-  let sessions = $state([]);
-  let sessionCursor = $state(null);
-  let sessionsLoading = $state(false);
-  let sessionRequest = 0;
+  let projects = $state.raw([]);
   // The job in the dialog: null while it is closed, without an id while it
   // is being added.
   let editor = $state(null);
@@ -92,7 +92,7 @@
   let error = $state('');
   let busy = $state(false);
   let saving = $state(false);
-  let baseline = $state('');
+  let baseline = $state.raw(null);
   // The job whose deletion waits for confirmation, and why it failed.
   let deleting = $state(null);
   let deleteError = $state('');
@@ -101,7 +101,8 @@
   const autosaveContext = useAutosaveContext();
   const autosave = createDebouncedAutosave({
     getSnapshot: () => ({ eventId, ...editor }),
-    hasChanges: () => Boolean(editor?.id) && fingerprint(editor) !== baseline,
+    hasChanges: () =>
+      Boolean(editor?.id) && Object.keys(jobChanges(editor)).length > 0,
     save,
   });
   const unregister = autosaveContext.register(autosave.participant);
@@ -116,40 +117,35 @@
     autosave.cancelPendingTimer();
   });
 
-  function fingerprint(values) {
-    return JSON.stringify(
-      values && {
-        id: values.id,
-        target: values.target,
-        prompt: values.prompt.trim(),
-        session: values.session || '',
-        event_time: eventTimeText(values),
-      },
-    );
+  // Only submit what the user edited. In particular, resending a blank
+  // Session id by itself would tell Cron to start fresh on every Run.
+  function jobChanges(values) {
+    const changes = {};
+    const targetChanged = !baseline || values.target !== baseline.target;
+    if (targetChanged) changes.agent_id = values.target;
+    const prompt = values.prompt.trim();
+    if (!baseline || prompt !== baseline.prompt.trim()) changes.prompt = prompt;
+    const time = eventTimeText(values);
+    if (!baseline || time !== eventTimeText(baseline))
+      changes.event_time = time;
+    if (
+      targetChanged ||
+      values.session_mode !== baseline.session_mode ||
+      values.session_id !== baseline.session_id
+    ) {
+      Object.assign(changes, cronSessionPayload(values, Boolean(values.id)));
+    }
+    return changes;
   }
 
   let shownJobs = $derived(eventJobs(jobs, eventId));
-  // A stored target or Session that is no longer listed stays selectable under
-  // its raw id, so opening an older job never silently changes it.
+  // Keep the stored Agent address when the target catalog is incomplete.
   let targetOptions = $derived(
     editor?.target && !options.some((option) => option.value === editor.target)
       ? [{ value: editor.target, label: editor.target }, ...options]
       : options,
   );
-  let sessionOptions = $derived([
-    {
-      value: '',
-      label: t('calendar.jobs.newSession'),
-    },
-    ...(editor?.session &&
-    !sessions.some((session) => session.id === editor.session)
-      ? [{ value: editor.session, label: editor.session }]
-      : []),
-    ...sessions.map((session) => ({
-      value: session.id,
-      label: session.title || session.auto_title || session.id,
-    })),
-  ]);
+  const sessionOptions = sessionModeOptions();
   const directionOptions = eventDirectionOptions();
   const unitOptions = eventUnitOptions();
   const edgeOptions = eventEdgeOptions();
@@ -163,6 +159,7 @@
       const agentsRequest = ++agentsRequested;
       const catalog = await targetCatalog.load();
       if (!catalog) return;
+      projects = catalog.projects;
       targetTeams = catalog.projectTeams;
       showTargets(agentsRequest, catalog.agents);
       const failure = catalog.agentError ?? catalog.projectError;
@@ -173,10 +170,7 @@
           : '';
     }
     loadTargets();
-    return () => {
-      targetCatalog.dispose();
-      sessionRequest += 1;
-    };
+    return () => targetCatalog.dispose();
   });
 
   $effect(() => {
@@ -226,12 +220,11 @@
       id: job?.id ?? '',
       target: job?.target ?? options[0]?.value ?? '',
       prompt: job?.prompt ?? '',
-      session: job?.session_id ?? '',
+      ...cronSessionFields(job),
       ...time,
     };
-    baseline = fingerprint(editor);
+    baseline = job ? { ...editor } : null;
     error = '';
-    loadSessions();
   }
 
   // Closing the dialog keeps an existing job's last edit: the pending save
@@ -240,43 +233,7 @@
     return autosaveContext.requestTransition(() => {
       editor = null;
       error = '';
-      sessionRequest += 1;
     });
-  }
-
-  async function loadSessions(append = false) {
-    const target = editor?.target;
-    const request = ++sessionRequest;
-    if (!append) {
-      sessions = [];
-      sessionCursor = null;
-    }
-    if (!target) return;
-    sessionsLoading = true;
-    try {
-      const result = await listSessions(target, {
-        limit: 50,
-        ...(append && sessionCursor ? { cursor: sessionCursor } : {}),
-        ...(editor.session
-          ? { requiredSession: { agentId: target, sessionId: editor.session } }
-          : {}),
-      });
-      if (request !== sessionRequest) return;
-      const rows = result.sessions ?? [];
-      sessions = append
-        ? [
-            ...sessions,
-            ...rows.filter(
-              (row) => !sessions.some((item) => item.id === row.id),
-            ),
-          ]
-        : rows;
-      sessionCursor = result.next_cursor ?? null;
-    } catch (e) {
-      if (request === sessionRequest) error = e.message ?? String(e);
-    } finally {
-      if (request === sessionRequest) sessionsLoading = false;
-    }
   }
 
   async function save() {
@@ -286,39 +243,34 @@
       error = t('calendar.jobs.required');
       return false;
     }
+    if (editor.session_mode === 'existing' && !editor.session_id) {
+      error = t('cron.execution.chooseSession');
+      return false;
+    }
     const submitted = { ...editor };
     const submittedEventId = eventId;
-    const fields = {
-      agent_id: editor.target,
-      prompt: editor.prompt.trim(),
-      event_time: eventTime,
-    };
+    const fields = jobChanges(submitted);
     if (submitted.id) saving = true;
     else busy = true;
     error = '';
     try {
+      let saved;
       if (submitted.id) {
-        await updateCronJob({
-          id: submitted.id,
-          ...fields,
-          session_id: submitted.session || null,
-        });
+        saved = await updateCronJob({ id: submitted.id, ...fields });
       } else {
-        // Like a job made under Schedules, its answers reach vBot; Schedules
-        // changes where they go.
-        await createCronJob({
+        // Automations can change where answers go.
+        saved = await createCronJob({
           ...fields,
           schedule_type: 'event',
           event_id: submittedEventId,
-          ...(submitted.session ? { session_id: submitted.session } : {}),
           delivery: { kind: CRON_DELIVERY_APP },
         });
       }
       if (editor?.id === submitted.id && eventId === submittedEventId) {
-        if (submitted.id) baseline = fingerprint(submitted);
+        if (submitted.id) baseline = submitted;
         else editor = null;
       }
-      await onChanged();
+      await onChanged(saved.id, saved);
       return true;
     } catch (e) {
       error = e.message ?? String(e);
@@ -345,7 +297,7 @@
       await deleteCronJob(id);
       deleting = null;
       if (editor?.id === id) editor = null;
-      await onChanged();
+      await onChanged(id, null);
     } catch (e) {
       deleteError = e.message ?? String(e);
     } finally {
@@ -575,6 +527,7 @@
           : t('calendar.jobs.lead', { title: occurrence?.title ?? '' })}
         size="md"
         class="calendar-job-dialog"
+        closeDisabled={busy}
         onClose={close}
       >
         {#snippet body()}
@@ -601,34 +554,53 @@
                   onValueChange={(next) => {
                     if (next === editor.target) return;
                     editor.target = next;
-                    editor.session = '';
-                    loadSessions();
+                    editor.session_id = '';
+                    editor.session_mode = 'new';
                   }}
                 />
               </FormField>
               <FormField
-                label={t('calendar.jobs.session')}
-                controlId="calendar-job-session"
+                label={t('cron.execution.sessionMode')}
+                controlId="calendar-job-session-mode"
+                help={editor.session_mode === 'same'
+                  ? t('automation.sameSessionHelp')
+                  : ''}
               >
-                <Dropdown
-                  id="calendar-job-session"
-                  value={editor.session}
-                  options={sessionOptions}
-                  ariaLabel={t('calendar.jobs.session')}
-                  disabled={busy || sessionsLoading}
-                  onValueChange={(next) => (editor.session = next)}
-                />
-                {#snippet actions()}
-                  {#if sessionCursor}
-                    <Button
-                      variant="tertiary"
-                      disabled={sessionsLoading}
-                      onClick={() => loadSessions(true)}
-                      >{t('calendar.jobs.moreSessions')}</Button
-                    >
-                  {/if}
+                {#snippet children({ controlId, labelId, describedBy })}
+                  <Dropdown
+                    id={controlId}
+                    value={editor.session_mode}
+                    options={sessionOptions}
+                    ariaLabelledby={labelId}
+                    ariaDescribedby={describedBy}
+                    disabled={busy}
+                    onValueChange={(next) => {
+                      if (next === editor.session_mode) return;
+                      editor.session_mode = next;
+                      editor.session_id = '';
+                      error = '';
+                    }}
+                  />
                 {/snippet}
               </FormField>
+              {#if editor.session_mode === 'existing'}
+                <FormField
+                  label={t('sessionPicker.label')}
+                  controlId="calendar-job-session"
+                >
+                  <SessionPicker
+                    id="calendar-job-session"
+                    agentId={editor.target}
+                    value={editor.session_id || null}
+                    disabled={busy}
+                    {projects}
+                    onValueChange={(next) => {
+                      editor.session_id = next;
+                      error = '';
+                    }}
+                  />
+                </FormField>
+              {/if}
               <div class="calendar-job-timing">
                 <FormField
                   label={t('cron.eventTime.when')}
@@ -686,6 +658,7 @@
                 controlId="calendar-job-prompt"
                 ><TextArea
                   id="calendar-job-prompt"
+                  disabled={busy}
                   value={editor.prompt}
                   onInput={(value) => (editor.prompt = value)}
                   rows={4}

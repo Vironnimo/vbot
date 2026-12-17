@@ -16,18 +16,15 @@ export function modelAutocompleteRows(items, query) {
   // Enter accepts the first suggestion. Preserve a complete Model reference
   // even when a favorite or a longer Model id also matches the query.
   const exact = options.find((option) => option.value === typed);
-  if (exact) return [exact, ...matches.filter((option) => option !== exact)];
-  const pinned = matches.find((option) =>
-    option.value.startsWith(`${typed}::`),
-  );
-  if (!pinned) return matches;
+  if (!exact) return matches;
+  const others = matches.filter((option) => option !== exact);
+  if (typed.includes('::')) return [exact, ...others];
   return [
     {
-      ...pinned,
-      value: typed,
+      ...exact,
       label: `${typed} (${t('chat.sessionSettings.automaticConnection')})`,
     },
-    ...matches.map((option) =>
+    ...others.map((option) =>
       option.label === typed ? { ...option, label: option.value } : option,
     ),
   ];

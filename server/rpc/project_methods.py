@@ -44,7 +44,6 @@ from core.computers.ssh import SshDirectory, SshError, SshSetupError
 from core.permissions import normalize_permission_rules, permission_rules_to_dict
 from core.projects import (
     Project,
-    cwd_exists,
     main_instruction_file,
     normalize_cwd,
     slugify_project_id,
@@ -74,6 +73,7 @@ from core.tools.availability import normalize_tool_access
 from core.tools.shell import check_ssh_workdir
 from core.tools.tool_loading import normalize_tool_loading
 from core.utils.context_commands import NEW_PROJECT_CONTEXT_COMMANDS, normalize_context_commands
+from core.utils.file_status import is_dir_strict
 from core.utils.ids import is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import (
@@ -185,12 +185,8 @@ def _add_project_record(state: Any, params: JsonObject) -> Project:
     _reject_unsupported(params, rpc_request_fields("project.add"), "project.add")
 
     remote = _checked_ssh_directory(params)
-    cwd = remote.path if remote else _required_string(params, "cwd")
-    if remote is None and not cwd_exists(cwd):
-        raise RpcError(
-            RPC_ERROR_INVALID_REQUEST,
-            f"params.cwd is not an existing directory: {cwd}",
-        )
+    location = remote.path if remote else _required_string(params, "cwd")
+    cwd = location if remote else _required_local_cwd(location)
 
     display_name = _optional_string(params, "display_name")
     default_agent = _optional_string(params, "default_agent")
@@ -228,7 +224,9 @@ def _add_project_record(state: Any, params: JsonObject) -> Project:
         else {}
     )
     resolved_display_name = display_name or (
-        PurePosixPath(cwd).name or remote.host if remote else _display_name_from_cwd(cwd)
+        PurePosixPath(cwd).name or remote.host
+        if remote
+        else _display_name_from_cwd(location, resolved=cwd)
     )
     project_id = _slug_from_display_name(resolved_display_name)
 
@@ -464,12 +462,6 @@ def _update_project_record(
     if not changes and "ssh_directory" not in params:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST, "project.set requires at least one field to change"
-        )
-
-    if "cwd" in changes and not cwd_exists(changes["cwd"]):
-        raise RpcError(
-            RPC_ERROR_INVALID_REQUEST,
-            f"params.cwd is not an existing directory: {changes['cwd']}",
         )
 
     try:
@@ -850,7 +842,7 @@ def _project_skill_pool(state: Any, project_id: str) -> list[JsonObject]:
 def _set_changes(params: JsonObject) -> JsonObject:
     changes: JsonObject = {}
     if "cwd" in params:
-        changes["cwd"] = _required_string(params, "cwd")
+        changes["cwd"] = _required_local_cwd(_required_string(params, "cwd"))
     if "display_name" in params:
         display_name = params["display_name"]
         if display_name is not None and not isinstance(display_name, str):
@@ -968,6 +960,8 @@ def _validated_sources(
         if root is not None:
             sources = adopt_folder_sources(root, sources, known=known or set())
         return [item.to_dict() for item in sources]
+    except OSError as error:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"Cannot check Skill folder: {error}") from error
     except ValueError as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
 
@@ -1060,16 +1054,40 @@ def _detect_ssh_sources(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, f"SSH Project inputs: {error}") from error
 
 
-def _detect_project_sources(cwd: str | None) -> JsonObject:
-    if not cwd or not cwd_exists(cwd):
+def _local_repository(cwd: str) -> Path | None:
+    """Validate and scan the same server directory, including home-relative input."""
+    try:
+        root = normalize_cwd(cwd)
+        return root if is_dir_strict(root) else None
+    except ValueError:
+        return None
+    except OSError as error:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"Cannot check params.cwd: {error}") from error
+
+
+def _required_local_cwd(cwd: str) -> str:
+    root = _local_repository(cwd)
+    if root is None:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST,
+            f"params.cwd is not an existing directory: {cwd}",
+        )
+    return str(root)
+
+
+def _detect_project_sources(cwd: str) -> JsonObject:
+    root = _local_repository(cwd)
+    if root is None:
         return {"cwd_exists": False, "sources": []}
-    return {"cwd_exists": True, "sources": [item.to_dict() for item in detect_sources(Path(cwd))]}
+    return {"cwd_exists": True, "sources": [item.to_dict() for item in detect_sources(root)]}
 
 
-def _display_name_from_cwd(cwd: str) -> str:
-    """Derive a display name from the repo folder basename when none is given."""
-    name = Path(cwd).name
-    return name or cwd
+def _display_name_from_cwd(cwd: str, *, resolved: str | None = None) -> str:
+    """Keep a chosen folder's name, including aliases. Only the worker resolves shortcuts."""
+    location = Path(cwd.strip())
+    if resolved and (location in (Path("~"), Path(".")) or location.name == ".."):
+        location = Path(resolved)
+    return location.name or cwd
 
 
 def _slug_from_display_name(display_name: str) -> str:
