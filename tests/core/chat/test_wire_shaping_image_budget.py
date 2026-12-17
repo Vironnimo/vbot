@@ -335,10 +335,14 @@ def test_measured_overflow_keeps_a_fresh_prefix_and_only_suggests_available_read
         assert "read" not in notes[1]
         pin = budget.take_unsaved_pin()
         assert pin is not None and len(pin["deferred"]) == 1
-        restored = RequestImageBudget(can_read_files=can_read)
+        # A later grant or withdrawal changes new notices, never the existing prefix.
+        restored = RequestImageBudget(can_read_files=not can_read)
         restored.restore(pin, None)
         assert restored.project(source)[:-1] == limited[:-1]
         assert restored.project(source)[-1] == source[-1]
+        more = restored.project(source, image_limit=1, remember=True)
+        assert ("read" in more[1][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["text"]) is not can_read
+        assert more[3] == limited[3]
 
         # A pin without a recorded route can still follow a Model switch.
         history = [ChatMessage.assistant(content="Done", model="provider/small")]

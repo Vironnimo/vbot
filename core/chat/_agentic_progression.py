@@ -442,6 +442,10 @@ class AgenticProgression:
                         )
                         context.request_state = state
                         tools = state.tools
+                        # Only future image omissions use the new Tool availability.
+                        context.image_budget.can_read_files = (
+                            context.ssh_directory is None and "read" in state.allowed_tool_names
+                        )
                     if state.effort is not None and live_effort is not None:
                         effort_change = state.effort.plan(
                             live_effort, within_run=run.iteration_count > 0

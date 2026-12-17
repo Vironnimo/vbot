@@ -385,6 +385,7 @@ class RequestImageBudget:
     _delivered: set[_ImageKey] = field(default_factory=set)
     _omissions: dict[_ImageKey, _Omission] = field(default_factory=dict)
     can_read_files: bool = False
+    _read_hints: set[_ImageKey] = field(default_factory=set)
     _restored: bool = False
     _model_reference: str | None = None
     _unsaved: bool = False
@@ -411,6 +412,7 @@ class RequestImageBudget:
         self._unsaved = self._unsaved_delivery = False
         self._delivered = _image_keys(delivery_pin)
         self._omissions.clear()
+        self._read_hints.clear()
         if retirement_pin is None:
             return
         retry_unseen = (
@@ -435,6 +437,13 @@ class RequestImageBudget:
             )
             if addresses:
                 self._unsaved = True
+        if "read_hints" in retirement_pin:
+            self._read_hints = _image_keys(retirement_pin, "read_hints") & self._omissions.keys()
+        elif self._omissions:
+            # Older pins chose the hint at render time. Freeze their current wording.
+            if self.can_read_files:
+                self._read_hints.update(self._omissions)
+            self._unsaved = True
 
     def new_epoch(
         self, delivery_pin: JsonObject | None, *, model_reference: str | None = None
@@ -459,6 +468,7 @@ class RequestImageBudget:
         }
         pin: JsonObject = {
             "images": [list(address) for address in sorted(retired)],
+            "read_hints": [list(key) for key in sorted(self._read_hints)],
             **{
                 reason.value: [
                     list(key) for key in sorted(self._omissions) if self._omissions[key] is reason
@@ -494,13 +504,20 @@ class RequestImageBudget:
     def is_retired(self, key: _ImageKey) -> bool:
         return self._omissions.get(key) is _Omission.DELIVERED
 
+    def _remember_omission(self, key: _ImageKey, reason: _Omission) -> None:
+        # A later Tool-change note must not rewrite earlier image notices.
+        self._omissions[key] = reason
+        if self.can_read_files and reason is not _Omission.TOO_LARGE:
+            self._read_hints.add(key)
+        self._unsaved = True
+
     def retire(self, keys: list[_ImageKey]) -> bool:
         """Retire delivered images for this epoch; whether any was not retired yet."""
         changed = False
         for key in keys:
             if key in self._delivered and key not in self._omissions:
-                self._omissions[key] = _Omission.DELIVERED
-                changed = self._unsaved = True
+                self._remember_omission(key, _Omission.DELIVERED)
+                changed = True
         return changed
 
     def can_retire(self, messages: list[JsonObject]) -> bool:
@@ -599,8 +616,7 @@ class RequestImageBudget:
             if remember:
                 for image, selected_reason in selected.items():
                     if image.key is not None:
-                        self._omissions[image.key] = selected_reason
-                        self._unsaved = True
+                        self._remember_omission(image.key, selected_reason)
 
         repeats = {slot: item.slots[0] for item in visible for slot in item.slots[1:]}
         result = list(messages)
@@ -616,8 +632,13 @@ class RequestImageBudget:
             if reason is not None:
                 # A hook's image need not be file-backed. SSH cannot access server files.
                 following = image.block_index + 1
+                suggest_read = (
+                    image.key in self._read_hints
+                    if image.key is not None and image.key in self._omissions
+                    else self.can_read_files
+                )
                 can_read = (
-                    self.can_read_files
+                    suggest_read
                     and following < len(blocks)
                     and isinstance(blocks[following], dict)
                     and "Path: " in str(blocks[following].get("text", ""))
