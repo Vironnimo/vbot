@@ -976,7 +976,7 @@ def get_status(instance: ServerInstance) -> CommandResult:
 
     health = probe_health_patiently(instance)
     if health.is_vbot:
-        if classify_server(instance, health=health) != "running":
+        if not is_local_target(instance) or classify_server(instance, health=health) != "running":
             return CommandResult(
                 ok=False,
                 message=UNRECORDED_SERVER_MESSAGE,
@@ -999,6 +999,16 @@ def get_status(instance: ServerInstance) -> CommandResult:
             instance=instance,
             health=health,
             webui=WebUIProbeResult(available=False),
+            log_path=instance.log_path,
+        )
+    # A recorded server can still be opening its listener or draining
+    # its databases after closing it. Status must not report it stopped.
+    if is_local_target(instance) and classify_server(instance, health=health) == "unresponsive":
+        return CommandResult(
+            ok=False,
+            message=UNRESPONSIVE_SERVER_MESSAGE,
+            instance=instance,
+            health=health,
             log_path=instance.log_path,
         )
     if health.unresponsive:

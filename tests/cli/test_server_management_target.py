@@ -19,6 +19,7 @@ from cli import _server_target, server_management
 from cli.server_management import (
     UNRECORDED_SERVER_MESSAGE,
     UNRESPONSIVE_LISTENER_MESSAGE,
+    UNRESPONSIVE_SERVER_MESSAGE,
     HealthProbeResult,
     ServerInstance,
     WebUIProbeResult,
@@ -578,10 +579,11 @@ def test_probes_request_the_wildcard_target_directly_on_loopback_without_proxies
 
 
 @pytest.mark.parametrize(
-    ("health", "recorded", "ok", "message", "webui"),
+    ("health", "local", "recorded", "ok", "message", "webui"),
     [
         pytest.param(
             HealthProbeResult(reachable=True, is_vbot=True, status_code=200),
+            True,
             True,
             True,
             "running",
@@ -590,6 +592,7 @@ def test_probes_request_the_wildcard_target_directly_on_loopback_without_proxies
         ),
         pytest.param(
             HealthProbeResult(reachable=True, is_vbot=True, status_code=200),
+            True,
             False,
             False,
             UNRECORDED_SERVER_MESSAGE,
@@ -597,7 +600,17 @@ def test_probes_request_the_wildcard_target_directly_on_loopback_without_proxies
             id="another-data-directory",
         ),
         pytest.param(
+            HealthProbeResult(reachable=True, is_vbot=True, status_code=200),
+            False,
+            True,
+            False,
+            UNRECORDED_SERVER_MESSAGE,
+            WebUIProbeResult(False),
+            id="remote-server-on-same-port-as-local-server",
+        ),
+        pytest.param(
             HealthProbeResult(reachable=True, is_vbot=False, status_code=200),
+            True,
             False,
             False,
             "port occupied by non-vBot process",
@@ -606,11 +619,21 @@ def test_probes_request_the_wildcard_target_directly_on_loopback_without_proxies
         ),
         pytest.param(
             HealthProbeResult(reachable=False, is_vbot=False, error="ConnectError"),
+            True,
             False,
             True,
             "not running",
             WebUIProbeResult(False),
             id="not-running",
+        ),
+        pytest.param(
+            HealthProbeResult(reachable=False, is_vbot=False, error="ConnectError"),
+            True,
+            True,
+            False,
+            UNRESPONSIVE_SERVER_MESSAGE,
+            None,
+            id="starting-or-draining",
         ),
         pytest.param(
             HealthProbeResult(
@@ -620,6 +643,7 @@ def test_probes_request_the_wildcard_target_directly_on_loopback_without_proxies
                 timed_out=True,
                 unresponsive=True,
             ),
+            True,
             False,
             False,
             UNRESPONSIVE_LISTENER_MESSAGE,
@@ -632,11 +656,15 @@ def test_get_status_reports_health_and_probes_the_webui_only_for_vbot(
     instance: ServerInstance,
     monkeypatch: pytest.MonkeyPatch,
     health: HealthProbeResult,
+    local: bool,
     recorded: bool,
     ok: bool,
     message: str,
     webui: WebUIProbeResult | None,
 ) -> None:
+    if not local:
+        instance = replace(instance, host="192.0.2.40", url=f"http://192.0.2.40:{instance.port}")
+        monkeypatch.setattr(server_management.psutil, "net_if_addrs", lambda: {})
     monkeypatch.setattr(server_management, "probe_health_patiently", lambda _instance: health)
     monkeypatch.setattr(
         server_management,
@@ -654,5 +682,5 @@ def test_get_status_reports_health_and_probes_the_webui_only_for_vbot(
     result = get_status(instance)
 
     assert (result.ok, result.message, result.health, result.webui) == (ok, message, health, webui)
-    assert probes == ([instance] if recorded else [])
+    assert probes == ([instance] if ok and health.is_vbot else [])
     assert result.log_path == (None if message == UNRECORDED_SERVER_MESSAGE else instance.log_path)
