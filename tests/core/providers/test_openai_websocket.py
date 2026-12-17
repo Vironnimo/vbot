@@ -1502,6 +1502,13 @@ async def test_two_longer_histories_do_not_displace_every_new_short_continuation
             {"token_getter": jwt_with_account() + "x"}, {}, {}, True, id="credentials-changed"
         ),
         pytest.param(
+            {"token_getter": jwt_with_account() + "x", "responses_account": "other"},
+            {},
+            {},
+            False,
+            id="account-changed",
+        ),
+        pytest.param(
             {"responses_connection": ("openai", "other")}, {}, {}, False, id="connection-changed"
         ),
         pytest.param({}, {}, {"text": "Hello there"}, False, id="earlier-item-changed"),

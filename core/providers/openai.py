@@ -198,6 +198,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         responses_websocket_connect: ResponsesWebSocketConnector | None = None,
         responses_transports: ResponsesTransports | None = None,
         responses_connection: ResponsesConnectionKey | None = None,
+        responses_account: str | None = None,
     ) -> None:
         """``responses_transports`` keeps Responses sockets and Connection facts
         beyond this Adapter (the Runtime passes its own, keyed by
@@ -244,6 +245,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             debug_recorder=self._debug_recorder,
             transports=self._responses_transports,
             connection=self._responses_connection,
+            account_id=responses_account,
             turn_state_for=self._turn_state_for,
         )
 

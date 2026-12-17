@@ -125,14 +125,7 @@ type _SocketKey = tuple[ResponsesConnectionKey, str]
 """A Connection and a Session's conversation id."""
 
 
-type _PooledRoute = tuple[ResponsesWebSocketRoute, str | None]
-
-
-def _pooled_route(route: ResponsesWebSocketRoute, headers: Mapping[str, str]) -> _PooledRoute:
-    # Codex titles and Extension sampling use the Session's own cache scope,
-    # while Chat uses the lineage or Working Project. A different scope must
-    # not retire Chat's socket as if its credentials had changed.
-    return route, headers.get("session-id")
+type _PooledRoute = tuple[ResponsesWebSocketRoute, str | None, str | None]
 
 
 def responses_conversation_id(agent_id: str, session_id: str, project_id: str | None = None) -> str:
@@ -1015,6 +1008,7 @@ class ResponsesWebSocket:
         debug_recorder: ProviderDebugRecorder | None,
         transports: ResponsesTransports,
         connection: ResponsesConnectionKey,
+        account_id: str | None,
         turn_state_for: Callable[[str, str], CodexTurnState | None],
         opencode_go: bool = False,
     ) -> None:
@@ -1026,8 +1020,16 @@ class ResponsesWebSocket:
         self._debug_recorder = debug_recorder
         self._transports = transports
         self._connection = connection
+        self._account_id = account_id
         self._preconnect: asyncio.Task[_PooledSocket | None] | None = None
         self._preconnect_identity: tuple[ResponsesWebSocketRoute, str] | None = None
+
+    def _pooled_route(
+        self, route: ResponsesWebSocketRoute, headers: Mapping[str, str]
+    ) -> _PooledRoute:
+        # A different Account or Codex cache scope is another route. Only a
+        # changed handshake within that route indicates replaced credentials.
+        return route, self._account_id, headers.get("session-id")
 
     def start_preconnect(
         self,
@@ -1194,7 +1196,7 @@ class ResponsesWebSocket:
             None
             if fresh
             else self._transports.take(
-                key, route=_pooled_route(route, headers), handshake=handshake, digest=digest
+                key, route=self._pooled_route(route, headers), handshake=handshake, digest=digest
             )
         )
         if digest.full_frame_too_big and not (pooled and pooled.saved_items(digest)):
@@ -1414,7 +1416,7 @@ class ResponsesWebSocket:
 
         try:
             pooled = await self._transports.open(
-                key, route=_pooled_route(route, headers), handshake=handshake, connect=connect
+                key, route=self._pooled_route(route, headers), handshake=handshake, connect=connect
             )
             if turn is not None:
                 turn.capture(_websocket_response_header_items(pooled.websocket))

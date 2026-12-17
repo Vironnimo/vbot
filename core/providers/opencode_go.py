@@ -277,6 +277,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         http_transport: ProviderHTTPTransportScope | None = None,
         responses_transports: ResponsesTransports | None = None,
         responses_connection: ResponsesConnectionKey | None = None,
+        responses_account: str | None = None,
         responses_websocket_connect: ResponsesWebSocketConnector | None = None,
     ) -> None:
         # ``connection_mode`` is accepted for parity with the unified
@@ -313,6 +314,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
                 debug_recorder=self._debug_recorder,
                 transports=responses_transports,
                 connection=self._responses_connection,
+                account_id=responses_account,
                 turn_state_for=lambda _conversation, _generation: None,
                 opencode_go=True,
             )
