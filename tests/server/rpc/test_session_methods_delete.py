@@ -124,6 +124,7 @@ async def test_delete_project_session_lands_without_a_current_pointer(
     result = await rpc_result(state, "session.delete", agent_id="builder@vbot", session_id="s1")
 
     assert result["next_session_id"] == landing
+    assert sessions.listed == [("builder", "vbot")]
     assert sessions.archived == [("builder", "s1", "vbot")]
     # The landing never creates a Session: without one the accessor opens a new conversation.
     assert sessions.created == []
@@ -251,26 +252,43 @@ async def test_a_refused_delete_is_a_domain_error_without_a_refresh(
 
 
 @pytest.mark.asyncio
-async def test_delete_permanent_leaves_no_session_or_entry(tmp_path: Path) -> None:
+@pytest.mark.parametrize("project_id", [None, "vbot"], ids=["identity", "failed-project-landing"])
+async def test_delete_permanent_leaves_no_session_or_entry(
+    tmp_path: Path, project_id: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # The real stores: the permanent delete archives the Session, then purges its entry.
     state = _make_state(tmp_path)
-    state.runtime.agents.create("builder")
-    state.runtime.sessions.create("builder", session_id="s1")
+    if project_id is None:
+        state.runtime.agents.create("builder")
+    else:
+        repo = tmp_path / "repo"
+        _write_agent(repo, "builder.md")
+        state.runtime.projects.create(project_id, "vBot", repo)
+
+        def unavailable(*_args: object) -> None:
+            raise OSError("landing unavailable")
+
+        monkeypatch.setattr(state.runtime.sessions, "newest_session_id", unavailable)
+    state.runtime.sessions.create("builder", session_id="s1", project_id=project_id)
 
     result = await rpc_result(
-        state, "session.delete", agent_id="builder", session_id="s1", permanent=True
+        state,
+        "session.delete",
+        agent_id="builder@vbot" if project_id else "builder",
+        session_id="s1",
+        permanent=True,
     )
 
     assert result == {
         "agent_id": "builder",
         "session_id": "s1",
-        # The Agent has no current Session left, and none is created to land on.
         "next_session_id": None,
         "archive_entry_id": result["archive_entry_id"],
         "purged": True,
         "purge_pending": False,
         "purge_reason": None,
     }
+    assert resource_changes(state)[0]["scope"]["next_session_id"] == result["next_session_id"]
     assert not state.runtime.sessions.archive_ledger.page(ArchiveEntryFilter()).entries
     with sqlite3.connect(tmp_path / "data" / "sessions.db") as connection:
         rows = connection.execute("SELECT 1 FROM sessions WHERE session_id = 's1'").fetchall()

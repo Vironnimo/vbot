@@ -10,6 +10,7 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Any, cast
 
 import pytest
@@ -610,6 +611,21 @@ def test_import_creates_history_atomically_and_reuses_the_same_snapshot(manager)
     assert saved[0].external_history["raw"] == {"name": "old_shell"}
     assert saved[0].tool_calls is None
     assert saved[0].role == "assistant"
+
+    project_import = partial(
+        manager.create,
+        "coder",
+        working_project_id="alpha",
+        initial_messages=source.messages(),
+        metadata=metadata,
+    )
+    original = project_import().address
+    ledger = manager.archive_ledger
+    entry = ledger.begin(ARCHIVE_KIND_PROJECT, subject_id="alpha", project_id="alpha")
+    ledger.commit_scope(entry.entry_key, ArchiveScope(project_id="alpha"))
+    replacement = project_import().address
+    assert replacement != original
+    assert project_import().address == replacement
 
     other_owner = asyncio.run(manager.fork(first.address, target_agent_id="other"))
     other_owner.append(ChatMessage.user("independent work"))

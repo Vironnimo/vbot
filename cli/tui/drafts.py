@@ -232,7 +232,6 @@ def saved_input_record(value: JsonObject) -> JsonObject:
 
 def readdress_saved_inputs(
     saved: list[JsonObject],
-    recovered: dict[str, JsonObject],
     source: str,
     destination: str,
     *,
@@ -240,7 +239,7 @@ def readdress_saved_inputs(
 ) -> bool:
     """Move local recovery routing; retain original uncertain request envelopes."""
     changed = False
-    for record in [*saved, *recovered.values()]:
+    for record in saved:
         if record["agent"] == source and (session is None or record.get("session") == session):
             record["agent"] = destination
             changed = True

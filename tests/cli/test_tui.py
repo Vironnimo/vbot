@@ -22,7 +22,6 @@ from cli._server_target import resolve_instance
 from cli.tui import _timers
 from cli.tui.app import ConversationApp
 from cli.tui.dialogs import Picker, TextDialog
-from cli.tui.drafts import draft_record
 from cli.tui.rendering import file_links, tool_detail
 from cli.tui.state import Conversation
 from cli.tui.transport import ClientError, TerminalClient
@@ -215,7 +214,11 @@ class Server(TerminalClient):
             if self.fail_send:
                 raise ClientError("Unknown test outcome", state="unknown")
             self.active = True
-            return {"session_id": params.get("session_id", "new-session"), "run_id": "run-one"}
+            return {
+                "agent_id": params["agent_id"].partition("@")[0],
+                "session_id": params.get("session_id", "new-session"),
+                "run_id": "run-one",
+            }
         if method == "chat.queue_update":
             self.queued[0]["content"] = params["content"]
             return {"item": self.queued[0]}
@@ -1248,10 +1251,10 @@ async def test_catch_up_drains_all_pages_before_completion_is_acknowledged(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reopen_empty_draft", [False, True])
+@pytest.mark.parametrize("scenario", ["initial", "reopen", "move"])
 async def test_lost_first_response_recovers_exact_session_without_resending(
     monkeypatch: pytest.MonkeyPatch,
-    reopen_empty_draft: bool,
+    scenario: str,
 ) -> None:
     checkpoints: list[JsonObject] = []
 
@@ -1276,8 +1279,11 @@ async def test_lost_first_response_recovers_exact_session_without_resending(
                 )
                 self.calls.append((method, copy.deepcopy(params)))
                 self.admitted = params["new_session"]["session_id"]
+                self.sent.set()
+                await self.release_send.wait()
                 raise ClientError("Lost response", state="unknown")
             if method == "chat.timeline" and params.get("session_id") == self.admitted:
+                assert params["agent_id"] == ("moved@work" if scenario == "move" else "main")
                 if not self.reveal:
                     raise ClientError("Not found yet", code="session_not_found")
                 return {"items": [], "runs": [{"run_id": "accepted", "complete": True}]}
@@ -1296,13 +1302,29 @@ async def test_lost_first_response_recovers_exact_session_without_resending(
         await pilot.pause()
         editor = app.query_one("#composer", TextArea)
         editor.load_text("First request")
+        if scenario == "move":
+            server.release_send.clear()
         worker = app.action_send()
+        if scenario == "move":
+            await server.sent.wait()
+            await app.navigation.resource_changed(
+                {
+                    "kind": "sessions",
+                    "scope": {
+                        "agent_id": "main",
+                        "session_id": server.admitted,
+                        "moved_to_agent_id": "moved@work",
+                    },
+                }
+            )
+            server.release_send.set()
         await worker.wait()
         view = app.conversation
         assert view is not None and view.uncertain and view.session is None
         assert view.pending_session_id == server.admitted
+        assert view.uncertain_submission and view.uncertain_submission["request"] == checkpoints[-1]
         assert checkpoints[-1]["new_session"]["working_project_id"] == "project-one"
-        if reopen_empty_draft:
+        if scenario == "reopen":
             editor.load_text("")
             await pilot.pause()
             assert view.draft == ""
@@ -1374,13 +1396,10 @@ async def test_scoped_rename_move_and_deletion_keep_local_drafts() -> None:
         assert view is not None
         app.query_one("#composer", TextArea).load_text("Unsent context")
         await pilot.pause()
-        displaced = draft_record(view)
-        assert displaced is not None
-        app.submissions.recovered_drafts["displaced"] = displaced
-        app.submissions.recovered_drafts["other-session"] = {
-            **displaced,
-            "session": "other-session",
-        }
+        displaced = Conversation("main", session="session-one", draft="Other draft")
+        other = Conversation("main", session="other-session", draft="Another Session")
+        app.submissions.keep_displaced(displaced)
+        app.submissions.keep_displaced(other)
         saved_edit = {
             **app.submissions.snapshot(view),
             "operation": "chat.edit",
@@ -1394,7 +1413,7 @@ async def test_scoped_rename_move_and_deletion_keep_local_drafts() -> None:
             {"kind": "agents", "scope": {"old_agent_id": "main", "new_agent_id": "renamed"}}
         )
         assert view.agent == "renamed" and old_key not in app.navigation.views
-        assert displaced["agent"] == saved_edit["agent"] == "renamed"
+        assert displaced.agent == saved_edit["agent"] == "renamed"
         await app.navigation.resource_changed(
             {
                 "kind": "sessions",
@@ -1407,8 +1426,8 @@ async def test_scoped_rename_move_and_deletion_keep_local_drafts() -> None:
         )
         assert app.conversation is view and view.agent == "worker@project"
         assert view.draft == "Unsent context"
-        assert displaced["agent"] == saved_edit["agent"] == "worker@project"
-        assert app.submissions.recovered_drafts["other-session"]["agent"] == "renamed"
+        assert displaced.agent == saved_edit["agent"] == "worker@project"
+        assert other.agent == "renamed"
         assert saved_edit["request"]["agent_id"] == "main"
         await app.navigation.resource_changed(
             {

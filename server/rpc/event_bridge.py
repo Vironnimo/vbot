@@ -365,10 +365,10 @@ async def publish_archived_sessions(
     addresses: Sequence[SessionAddress],
     *,
     landings: Mapping[tuple[str | None, str], str | None] | None = None,
-) -> None:
-    """Release archived Sessions in every window using each owner's own landing."""
+) -> Mapping[tuple[str | None, str], str | None]:
+    """Release archived Sessions and return the same landing per owner to the caller."""
     if not addresses:
-        return
+        return {}
 
     def resolve_landings() -> dict[tuple[str | None, str], str | None]:
         resolved = dict(landings or {})
@@ -402,7 +402,13 @@ async def publish_archived_sessions(
                     resolved[scope] = None
         return resolved
 
-    resolved = await state.runtime.chat_sessions.run_async(resolve_landings)
+    resolved: dict[tuple[str | None, str], str | None]
+    try:
+        resolved = await state.runtime.chat_sessions.run_async(resolve_landings)
+    except Exception:
+        # A failed worker handoff after the archive must not block permanent deletion.
+        _LOGGER.exception("Could not resolve archived Session landings")
+        resolved = dict(landings or {})
     for address in addresses:
         publish_resource_changed(
             state,
@@ -411,9 +417,10 @@ async def publish_archived_sessions(
                 "agent_id": address.agent_id,
                 "project_id": address.project_id,
                 "deleted_session_id": address.session_id,
-                "next_session_id": resolved[(address.project_id, address.agent_id)],
+                "next_session_id": resolved.get((address.project_id, address.agent_id)),
             },
         )
+    return resolved
 
 
 def session_resource_scope(address: SessionAddress, **identifiers: str) -> JsonObject:

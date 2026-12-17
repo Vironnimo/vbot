@@ -152,6 +152,9 @@ class SessionReplay:
 
     async def run(self) -> list[dict[str, Any]]:
         for index, call in enumerate(self._calls):
+            if call.own and index and not self._calls[index - 1].own:
+                # Inherit the simulated files without counting the ancestor's diagnostics again.
+                self.stats = SessionStats()
             if call.name == "read":
                 self._read(call)
             elif call.name == "apply_patch" or (call.name == "write" and call.ok is False):
@@ -239,7 +242,7 @@ class SessionReplay:
     # apply_patch -----------------------------------------------------------------
 
     async def _patch(self, index: int, call: HistoryCall) -> None:
-        admitted = call.name == "apply_patch" and self._admit(call)
+        admitted = call.own and call.name == "apply_patch" and self._admit(call)
         if admitted:
             self.stats.calls += 1
         arguments = call.arguments()

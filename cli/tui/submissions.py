@@ -53,7 +53,7 @@ class SubmissionController:
         self.draft_store = store
         self._draft_lock = asyncio.Lock()
         self._draft_save_scheduled = False
-        self.recovered_drafts: dict[str, JsonObject] = {}
+        self.recovered_drafts: dict[str, Conversation] = {}
         for identifier, record in (restored or {}).items():
             if recovery := record.get("edit_recovery"):
                 self.saved_drafts.append(
@@ -82,12 +82,24 @@ class SubmissionController:
                 continue
             view = restore_draft(identifier, record)
             if view.key in self.app.navigation.views:
-                self.recovered_drafts[identifier] = record
+                self.recovered_drafts[identifier] = view
             else:
                 self.app.navigation.views[view.key] = view
 
+    def draft_views(self) -> list[Conversation]:
+        return [*self.app.navigation.views.values(), *self.recovered_drafts.values()]
+
+    def keep_displaced(self, view: Conversation) -> None:
+        """A pending send can still change this draft after another view takes its key."""
+        if id(view) in self.pending or view.uncertain or view.draft or view.attachments:
+            self.recovered_drafts[view.draft_id] = view
+        else:
+            self.recovered_drafts.pop(view.draft_id, None)
+
     def changed(self, view: Conversation | None) -> None:
         """Schedule a local draft checkpoint; neither this nor restore sends input."""
+        if view is not None and self.recovered_drafts.get(view.draft_id) is view:
+            self.keep_displaced(view)
         if self.draft_store is not None and not self._draft_save_scheduled:
             self._draft_save_scheduled = True
             call_after(self.app, 0.75, self.save_later)
@@ -102,22 +114,17 @@ class SubmissionController:
         from core.utils.workers import finish_despite_cancel
 
         async with self._draft_lock:
-            records = copy.deepcopy(self.recovered_drafts)
-            for saved in self.saved_drafts:
-                records[saved["draft_id"]] = saved_input_record(saved)
-            for view in self.app.navigation.views.values():
+            records = {saved["draft_id"]: saved_input_record(saved) for saved in self.saved_drafts}
+            for view in self.draft_views():
                 record = draft_record(view)
                 if record is not None:
                     records[view.draft_id] = record
             remapped = await finish_despite_cancel(self.draft_store.save_async(records))
-            for view in self.app.navigation.views.values():
+            for view in self.draft_views():
                 view.draft_id = remapped.get(view.draft_id, view.draft_id)
             for saved in self.saved_drafts:
                 saved["draft_id"] = remapped.get(saved["draft_id"], saved["draft_id"])
-            self.recovered_drafts = {
-                remapped.get(identifier, identifier): record
-                for identifier, record in self.recovered_drafts.items()
-            }
+            self.recovered_drafts = {view.draft_id: view for view in self.recovered_drafts.values()}
 
     async def restore(self) -> None:
         self.app.navigation.save_view()
@@ -137,23 +144,13 @@ class SubmissionController:
             parts.append(record["draft"][:100])
             return " · ".join(parts)
 
-        for view in self.app.navigation.views.values():
+        for view in self.draft_views():
             if record := draft_record(view):
                 choices.append((label(record), ("view", view.draft_id)))
-        records = dict(self.recovered_drafts)
-        records.update(
-            {
-                value["draft_id"]: saved_input_record(value)
-                for value in self.saved_drafts
-                if value.get("operation") != "chat.edit"
-            }
-        )
         choices.extend(
-            (
-                label(record),
-                ("saved", identifier),
-            )
-            for identifier, record in records.items()
+            (label(saved_input_record(value)), ("saved", value["draft_id"]))
+            for value in self.saved_drafts
+            if value.get("operation") != "chat.edit"
         )
         if not choices:
             self.app._notice("No saved drafts on this server.")
@@ -166,38 +163,21 @@ class SubmissionController:
         kind, identifier = selection
         if kind == "view":
             selected_view = next(
-                (
-                    value
-                    for value in self.app.navigation.views.values()
-                    if value.draft_id == identifier
-                ),
+                (value for value in self.draft_views() if value.draft_id == identifier),
                 None,
             )
             if selected_view is None:
                 return
             view = selected_view
         else:
-            current_record = self.recovered_drafts.get(identifier)
-            if current_record is None:
-                saved = next(
-                    (value for value in self.saved_drafts if value["draft_id"] == identifier), None
-                )
-                if saved is None:
-                    return
-                current_record = saved_input_record(saved)
-            record = current_record
-            view = restore_draft(identifier, record)
-            previous = self.app.navigation.views.get(view.key)
-            if previous is not None and previous is not view:
-                self.app.navigation.save_view()
-                previous_record = draft_record(previous)
-                if previous_record is not None:
-                    self.recovered_drafts[previous.draft_id] = previous_record
-            self.recovered_drafts.pop(identifier, None)
-            self.saved_drafts = [
-                value for value in self.saved_drafts if value["draft_id"] != identifier
-            ]
-            self.app.navigation.views[view.key] = view
+            saved = next(
+                (value for value in self.saved_drafts if value["draft_id"] == identifier), None
+            )
+            if saved is None:
+                return
+            view = restore_draft(identifier, saved_input_record(saved))
+            self.saved_drafts.remove(saved)
+        self.app.navigation.replace_view(view)
         await self.app.navigation.open(view)
         self.changed(view)
 
@@ -550,6 +530,7 @@ class SubmissionController:
                 )
                 return
             try:
+                sent_to = view.submission_address
                 result = await self.app.client.rpc("chat.stream", submitted["request"])
             except ClientError as exc:
                 view.uncertain = earlier_unknown or exc.state == "unknown"
@@ -590,7 +571,7 @@ class SubmissionController:
             self.app.navigation.invalidate_roster()
             self.app.navigation.schedule_refresh()
         self.accept(view, submitted)
-        await self._admitted(view, result)
+        await self._admitted(view, result, sent_to)
 
     async def send_secret_command(self, view: Conversation, text: str, argument: str) -> None:
         """Send `/secret NAME ... VALUE` alone and keep no copy of its text.
@@ -604,6 +585,7 @@ class SubmissionController:
         request = view.submission(f"/secret {argument}", attachments=False)
         self.pending.add(id(view))
         try:
+            sent_to = view.submission_address
             result = await self.app.client.rpc("chat.stream", request)
         except ClientError as exc:
             self.app._notice(
@@ -617,9 +599,11 @@ class SubmissionController:
         composer = self.app._composer()
         if self.app.conversation is view and composer is not None and composer.text == text:
             composer.load_text("")
-        await self._admitted(view, result)
+        await self._admitted(view, result, sent_to)
 
-    async def _admitted(self, view: Conversation, result: JsonObject) -> None:
+    async def _admitted(
+        self, view: Conversation, result: JsonObject, sent_to: tuple[str, str | None]
+    ) -> None:
         """Follow an accepted submission: its new Session, Command result and history."""
         if result.get("accepted") and result.get("session_available") is False:
             view.pending_session_id = None
@@ -628,29 +612,30 @@ class SubmissionController:
             self.changed(view)
             self.app._notice("Earlier message was accepted; its Session is no longer available.")
             return
+        # A Run names the bare Agent. Even a canonical receipt may predate
+        # a rename or move delivered while the request was in flight.
+        same_address = view.submission_address == sent_to
         if result.get("session_moved") is True:
             generation = result["generation_id"]
             if view.generation_id not in (None, generation):
                 self.changed(view)
                 return
-            self.app.navigation.move_view(view, result["agent_id"], result["session_id"])
-            view.generation_id = generation
-            view.pending_session_id = None
+            if same_address:
+                self.app.navigation.move_view(view, result["agent_id"], result["session_id"])
+                view.generation_id = generation
+                view.pending_session_id = None
         if not view.available:
             self.changed(view)
             return
+        receipt_agent = result.get("agent_id") if result.get("accepted") and same_address else None
         if result.get("session_id") and view.session is None:
-            self.app.navigation.move_view(
-                view, result.get("agent_id") or view.agent, result["session_id"]
-            )
+            self.app.navigation.move_view(view, receipt_agent or view.agent, result["session_id"])
             view.pending_session_id = None
             if self.app.conversation is view:
                 async with self.app._render_lock:
                     await self.app.transcript.clear()
-        elif (
-            result.get("session_id") and result.get("agent_id") and result["agent_id"] != view.agent
-        ):
-            self.app.navigation.move_view(view, result["agent_id"], result["session_id"])
+        elif result.get("session_id") and receipt_agent and receipt_agent != view.agent:
+            self.app.navigation.move_view(view, receipt_agent, result["session_id"])
         elif view.session is None:
             view.pending_session_id = None
         self.changed(view)

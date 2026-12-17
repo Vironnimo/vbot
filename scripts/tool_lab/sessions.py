@@ -43,6 +43,10 @@ _QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"|“[^”]*”|„[^“]*“")
 _PATH = re.compile(r"(?<![\w.])(?:[A-Za-z]:)?[\\/][^\s,;:'\"]+")
 _NUMBER = re.compile(r"\d+")
 
+# The declaring Assistant entry owns the call. A fork can store copies of
+# earlier entries locally even when it no longer has a parent.
+OWN_CALL_SQL = "e.seq >= COALESCE(s.fork_point_seq, 0)"
+
 _CALLS_SQL = """
 SELECT c.call_key, c.name, c.status, c.result_ok, c.error_code, c.rejection_code,
        p.arguments_json, {arguments_zstd} AS arguments_zstd,
@@ -57,7 +61,7 @@ JOIN sessions AS s ON s.session_key = e.session_key
 JOIN tool_call_payloads AS p ON p.call_key = c.call_key
 LEFT JOIN runs AS r ON r.run_key = e.run_key
 LEFT JOIN entry_text AS rt ON rt.entry_key = c.result_entry_key
-WHERE e.created_at >= ? AND e.created_at < ?
+WHERE {own_call} AND e.created_at >= ? AND e.created_at < ?
 ORDER BY e.session_key, e.seq, c.ordinal
 """
 
@@ -211,6 +215,7 @@ def load_calls(
     connection.row_factory = sqlite3.Row
     try:
         query = _CALLS_SQL.format(
+            own_call=OWN_CALL_SQL,
             arguments_zstd=compressed_column(
                 connection, "tool_call_payloads", "p", "arguments_json"
             ),

@@ -166,8 +166,8 @@ def _patch(*lines: str) -> str:
     return "\n".join(("*** Begin Patch", *lines, "*** End Patch"))
 
 
-def _update(old: str) -> str:
-    return _patch("*** Update File: src/app.py", "@@", f"-{old}", "+    value = 2")
+def _update(old: str, new: str = "    value = 2") -> str:
+    return _patch("*** Update File: src/app.py", "@@", f"-{old}", f"+{new}")
 
 
 @pytest.mark.asyncio
@@ -184,8 +184,9 @@ async def test_replay_exports_session_edits_and_classifies_their_replay(tmp_path
         "+#" + "a" * 12_000,
     )
     created = {"content": "Created src/app.py (4 lines).", "evidence": "b" * 12_000}
+    source = manager.create("main", session_id="s1")
     seed_history(
-        manager.create("main", session_id="s1"),
+        source,
         [
             ChatMessage.user("change the value"),
             *_patch_call(1, add, {"ok": True, "data": created}),
@@ -212,11 +213,20 @@ async def test_replay_exports_session_edits_and_classifies_their_replay(tmp_path
             ),
         ],
     )
+    # A fork shares the settled prefix. Side Chat copies the fork's running
+    # tail locally. Each later patch needs both the prefix and its own edits.
+    fork = await manager.fork(source.address)
+    updated = {"ok": True, "data": {"content": "Updated src/app.py (line 2)."}}
+    seed_history(fork, _patch_call(4, _update("    value = 2", "    value = 3"), updated))
+    await manager.fork(fork.address, side_chat_note="No patches of my own")
+    side = await manager.fork(fork.address, side_chat_note="Continue the edit")
+    seed_history(side, _patch_call(5, _update("    value = 3"), updated))
     manager.close()
     corpus = tmp_path / "work" / replay.CORPUS_NAME
+    assert len(sessions.load_calls(live / "sessions.db")) == 5
 
     async with replay.replay_dispatcher() as dispatch:
-        stats, sessions = await replay.export_corpus(
+        stats, session_count = await replay.export_corpus(
             live / "sessions.db", corpus, dispatch=dispatch, admit=Filters()
         )
         # A historical context-only hunk is invalid now, but must remain one
@@ -234,9 +244,17 @@ async def test_replay_exports_session_edits_and_classifies_their_replay(tmp_path
             )
         ]
 
-    assert (sessions, stats.calls, stats.cases) == (1, 3, 3)
-    assert [result.case["target"]["label"] for result in results] == ["self", "eventual", "self"]
-    assert [result.label for result in results] == ["same", "fixed", "same"]
+    assert (session_count, stats.calls, stats.cases) == (3, 5, 5)
+    assert [result.case["target"]["label"] for result in results] == [
+        "self",
+        "eventual",
+        "self",
+        "self",
+        "self",
+    ]
+    assert [result.label for result in results] == ["same", "fixed", "same", "same", "same"]
+    assert [result.case["session"] for result in results[-2:]] == [fork.id, side.id]
+    assert "value = 3" in results[-1].case["files"][0]["content"]
 
 
 @pytest.mark.asyncio
