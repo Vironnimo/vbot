@@ -127,9 +127,9 @@ describe('Subagent rows', () => {
     });
   });
 
-  it.each([false, true])(
-    'keeps a terminal Subagent Run when inspection arrives late: %s',
-    async (late) => {
+  it.each(['none', 'run', 'session', 'both', 'terminal'])(
+    'preserves newer Subagent updates during inspection (%s)',
+    async (update) => {
       const pending = deferred();
       const inspectSubAgentWork = vi.fn().mockReturnValue(pending.promise);
       const inspection = {
@@ -148,17 +148,26 @@ describe('Subagent rows', () => {
       const items = [{ type: 'assistant_run', items: [tool] }];
 
       controller.reconcileSubAgentRows(items);
-      if (late) {
+      if (update === 'terminal') {
         controller.applySubAgentStatusUpdates({
           'run:child-run': 'completed',
           'runDuration:child-run': 4200,
           'runTool:child-run': 'write',
         });
+      } else {
+        controller.applySubAgentStatusUpdates({
+          ...(['run', 'both'].includes(update) && {
+            'runTool:child-run': 'write',
+          }),
+          ...(['session', 'both'].includes(update) && {
+            'sessionTool:worker::child-session': 'write',
+          }),
+        });
       }
       pending.resolve(inspection);
       await vi.waitFor(() =>
         expect(chatState.subAgentStatuses).toMatchObject({
-          'run:child-run': late ? 'completed' : 'running',
+          'run:child-run': update === 'terminal' ? 'completed' : 'running',
           'workRun:sub-live-work': 'child-run',
         }),
       );
@@ -170,10 +179,21 @@ describe('Subagent rows', () => {
         'success',
       );
       expect(inspectSubAgentWork).toHaveBeenCalledOnce();
-      if (late) {
+      if (update === 'terminal') {
         expect(chatState.subAgentStatuses).toMatchObject({
           'runDuration:child-run': 4200,
           'runTool:child-run': 'write',
+        });
+      } else {
+        expect(chatState.subAgentStatuses).toMatchObject({
+          'runTool:child-run': ['run', 'both'].includes(update)
+            ? 'write'
+            : 'read',
+          'sessionTool:worker::child-session': ['session', 'both'].includes(
+            update,
+          )
+            ? 'write'
+            : 'read',
         });
       }
     },

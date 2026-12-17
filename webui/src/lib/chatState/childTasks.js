@@ -136,10 +136,17 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     }
     const toolName = trimmedString(inspection?.tool_name);
     if (!stale && toolName) {
-      if (inspectedRunId) {
-        updates[`runTool:${inspectedRunId}`] = toolName;
+      // A Tool event can advance either projection without changing status.
+      const runTool = `runTool:${inspectedRunId}`;
+      const sessionTool = `sessionTool:${sessionKey}`;
+      const unchanged = (key) =>
+        chatState.subAgentStatuses[key] === previousStatuses[key];
+      if (inspectedRunId && unchanged(runTool)) {
+        updates[runTool] = toolName;
       }
-      if (sessionCurrent) updates[`sessionTool:${sessionKey}`] = toolName;
+      if (sessionCurrent && unchanged(sessionTool)) {
+        updates[sessionTool] = toolName;
+      }
     }
     if (Object.keys(updates).length > 0) {
       applySubAgentStatusUpdates(updates);
