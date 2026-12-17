@@ -451,6 +451,43 @@ async def test_provider_media_overflow_defers_fresh_images_until_reopened(
 
 
 @pytest.mark.asyncio
+async def test_conditional_image_limit_expires_after_the_affected_request(
+    start_runtime: StartRuntime,
+) -> None:
+    attempts: list[list[str]] = []
+
+    class LimitedAdapter(FakeAdapter):
+        @override
+        async def send(self, messages: list[dict], *, model_id: str, **kwargs: Any) -> dict:
+            visible = [
+                message["tool_call_id"]
+                for message in messages
+                if message["role"] == "tool"
+                and any(
+                    part["type"] == "media"
+                    for part in message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD, ())
+                )
+            ]
+            attempts.append(visible)
+            if "large" in visible and len(visible) > 1:
+                raise ProviderImageLimitError(1, "Large image in batch", request_only=True)
+            return await super().send(messages, model_id=model_id, **kwargs)
+
+    def read(name: str) -> JsonObject:
+        return {"tool_calls": [{"id": name, "name": "read", "arguments": {"path": name + ".png"}}]}
+
+    adapter = LimitedAdapter([read("large"), read("a"), read("b"), {"content": "done"}])
+    with start_runtime(adapter) as runtime:
+        agent = runtime.agents.create(
+            "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
+        )
+        for name in ("large", "a", "b"):
+            Path(agent.workspace, name + ".png").write_bytes(_PNG_BYTES)
+        await runtime.chat_loop.send("coder", "Inspect", session_id="conditional")
+        assert attempts == [[], ["large"], ["large", "a"], ["a"], ["a", "b"]]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("first_outcome", ["success", "failed", "cancelled"])
 async def test_prior_images_are_retired_only_after_an_accepted_response(
     resources_dir: Path, start_runtime: StartRuntime, first_outcome: str

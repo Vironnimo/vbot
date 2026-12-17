@@ -746,17 +746,14 @@ class AgenticProgression:
                     break
                 except (ProviderRequestTooLargeError, ProviderImageLimitError) as exc:
                     if isinstance(exc, ProviderImageLimitError):
-                        target = replace(
-                            target,
-                            max_request_images=min(
-                                target.max_request_images or exc.max_images, exc.max_images
-                            ),
-                        )
+                        limit = min(target.max_request_images or exc.max_images, exc.max_images)
+                        if not exc.request_only:
+                            target = replace(target, max_request_images=limit)
                         smaller = await _CHAT_TRANSFORM_WORKERS.run(
                             partial(
                                 context.image_budget.project,
                                 messages_for_request,
-                                image_limit=target.max_request_images,
+                                image_limit=limit,
                                 remember=True,
                             )
                         )
