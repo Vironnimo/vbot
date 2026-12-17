@@ -335,10 +335,11 @@ def _load_sqlite_vec(connection: sqlite3.Connection) -> None:
         connection.enable_load_extension(False)
 
 
-def _prepare_fts(connection: sqlite3.Connection) -> None:
-    """Create missing FTS tables and triggers; a new table indexes existing rows."""
+def _prepare_indexes(connection: sqlite3.Connection) -> None:
+    """Repair missing FTS and vector objects without discarding valid embeddings."""
     source = "passages_fts_source"
-    names = [source, *_FTS_TABLES, *_FTS_TRIGGERS]
+    fts_names = [source, *_FTS_TABLES, *_FTS_TRIGGERS]
+    names = [*fts_names, _VECTOR_TABLE, _VECTOR_TRIGGER]
     present = {
         str(row[0])
         for row in connection.execute(
@@ -352,10 +353,26 @@ def _prepare_fts(connection: sqlite3.Connection) -> None:
     has_revision = connection.execute(
         "SELECT 1 FROM passage_rank_revision WHERE singleton = 1"
     ).fetchone()
-    if present.issuperset(names) and not pending and has_revision:
+    fts_ready = present.issuperset(fts_names) and not pending and has_revision is not None
+    repair_vectors = _VECTOR_TABLE in present and _VECTOR_TRIGGER not in present
+    if fts_ready and not repair_vectors:
         return
     connection.execute("BEGIN IMMEDIATE")
     try:
+        if repair_vectors:
+            # A deleted Passage's rowid can already belong to a new one
+            # waiting for its own embedding. Discard both kinds of stale row.
+            removed = connection.execute(
+                f"DELETE FROM {_VECTOR_TABLE} "
+                "WHERE rowid NOT IN (SELECT passage_ref FROM passages) "
+                "OR rowid IN (SELECT passage_ref FROM pending_vectors)"
+            ).rowcount
+            if removed:
+                # The ranking changed even though the pending count did not.
+                connection.execute(
+                    "UPDATE store_header SET generation = lower(hex(randomblob(16)))"
+                )
+            _create_vector_trigger(connection)
         # A missing trigger leaves both tables with unknown gaps or stale
         # postings. Recreating the trigger alone would only fix future writes.
         if source not in present or pending or not _FTS_TRIGGERS.keys() <= present:
@@ -383,11 +400,12 @@ def _prepare_fts(connection: sqlite3.Connection) -> None:
             if name not in present:
                 connection.execute(sql)
         # A rebuild can change BM25 scores without changing any Passage row.
-        connection.execute(
-            "INSERT INTO passage_rank_revision (singleton, revision) "
-            "VALUES (1, lower(hex(randomblob(16)))) "
-            "ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision"
-        )
+        if not fts_ready:
+            connection.execute(
+                "INSERT INTO passage_rank_revision (singleton, revision) "
+                "VALUES (1, lower(hex(randomblob(16)))) "
+                "ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision"
+            )
         connection.execute("COMMIT")
     except BaseException:
         if connection.in_transaction:
@@ -405,7 +423,7 @@ def passage_index_database_spec(path: Path) -> DatabaseSpec:
         format_generation=1,
         schema_sql=CATALOG_SCHEMA + _INDEX_SCHEMA,
         projection_version=projection_version(_LAYOUT_VERSION),
-        after_open=_prepare_fts,
+        after_open=_prepare_indexes,
         connection_setup=_load_sqlite_vec,
     )
 
@@ -1083,6 +1101,11 @@ def _use_space(connection: sqlite3.Connection, header: VectorHeader) -> bool:
         )
         """
     )
+    _create_vector_trigger(connection)
+    return True
+
+
+def _create_vector_trigger(connection: sqlite3.Connection) -> None:
     # vec0 resolves only ``rowid = ?`` as a point lookup.
     connection.execute(
         f"""
@@ -1091,7 +1114,6 @@ def _use_space(connection: sqlite3.Connection, header: VectorHeader) -> bool:
         END
         """
     )
-    return True
 
 
 def _insert_vectors(

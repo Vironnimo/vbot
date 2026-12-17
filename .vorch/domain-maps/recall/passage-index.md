@@ -34,6 +34,8 @@ An Embedding space is the provider, configured model, binding fingerprint (`Embe
 
 Every Passage insertion, deletion or FTS rebuild advances the shared literal FTS corpus revision. A missing FTS trigger requires rebuilding both tables because either can have missing or stale postings. A missing revision alone gets a new value on open. Both Passage keyword rankings bind this revision from the same read transaction as their hits, including a Vector keyword fallback.
 
+When the vector deletion trigger is missing on open, Recall restores it and removes vectors whose Passage is gone or whose rowid now belongs to a queued Passage. Removing stale vectors advances the pin generation for pagination and preserves the other embeddings.
+
 Waiting character estimates use the expression index for ordinary text. SQLite counts only up to the first NUL in a text value, so a partial index identifies the exceptional rows. The estimate reads their remaining characters once per distinct waiting text.
 
 FTS5 ends a MATCH expression at an embedded NUL. For such queries SQLite filters the eligible Passages for NUL before ranking, then the shared literal check verifies the full query. With `any_term`, ordinary terms still use both applicable FTS indexes. NUL-only candidates tie on score and sort newest first.

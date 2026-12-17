@@ -284,6 +284,38 @@ async def test_pinned_space_without_its_vector_table_is_damage(tmp_path: Path) -
     index.close()
 
 
+async def test_missing_vector_trigger_repairs_orphaned_and_reused_rows(tmp_path: Path) -> None:
+    with closing(PassageIndex(tmp_path)) as index:
+        await _index(
+            index, {"keep": [_passage("alpha")], "old": [_passage("beta"), _passage("delta")]}
+        )
+        before = await index.read_header()
+        assert before is not None
+        await index.write(
+            lambda connection: connection.execute("DROP TRIGGER passages_drop_vector")
+        )
+        await _apply(index, pruned=["old"])
+        # One stale vector now points at a queued Passage. The other has no Passage.
+        await _apply(index, _change("new", [_passage("gamma")]))
+
+    with closing(PassageIndex(tmp_path)) as reopened:
+        after = await reopened.read_header()
+        assert after is not None and after == before
+        assert after.generation != before.generation
+        assert await _nearest(reopened, VECTORS["beta"], _candidates("keep", "new")) == [
+            ("keep", "alpha")
+        ]
+        assert await _embed_waiting(reopened) == ["gamma"]
+        # Copying an existing embedding can immediately reuse the remaining rowid.
+        await _apply(reopened, _change("copy", [_passage("alpha", passage_id="other")]))
+        assert await _nearest(reopened, VECTORS["alpha"], _candidates("copy")) == [
+            ("copy", "alpha")
+        ]
+        await _apply(reopened, pruned=["copy"])
+        await _apply(reopened, _change("last", [_passage("delta")]))
+        assert await _embed_waiting(reopened) == ["delta"]
+
+
 # ---------------------------------------------------------------------------
 # Embedding space, the embedding queue and skipped texts
 # ---------------------------------------------------------------------------
