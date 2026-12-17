@@ -12,7 +12,7 @@ from core.external_history.errors import ExternalHistoryError
 from core.external_history.records import (
     ExternalEntry,
     ExternalSession,
-    _assistant_parts,
+    _message_parts,
     conversation_entry,
     text,
     timestamp,
@@ -137,18 +137,36 @@ def _require_linear_openclaw(records: list[dict[str, Any]]) -> None:
 
 
 def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
+    declared_id: str | None = None
+
+    def select_session(identity: Any) -> None:
+        nonlocal declared_id
+        if identity is None:
+            return
+        selected = str(identity)
+        if declared_id is not None and declared_id != selected:
+            raise ExternalHistoryError(
+                "The transcript contains multiple Session ids. Use a complete export "
+                "of the selected conversation. Nothing was imported."
+            )
+        declared_id = result.id = selected
+
     has_codex_items = any(row.get("type") == "response_item" for row in records)
     for row in records:
         kind = row.get("type")
         if result.source == "codex":
-            payload = row.get("payload", {})
+            payload = row.get("payload")
             if not isinstance(payload, dict):
+                if kind in {"session_meta", "response_item", "compacted"}:
+                    raise ExternalHistoryError("The transcript contains a non-object message.")
                 continue
             if kind == "session_meta":
-                result.id = str(payload.get("id", result.id))
+                select_session(payload.get("id"))
                 result.cwd = str(payload.get("cwd", ""))
             elif kind == "response_item":
                 item_kind = payload.get("type")
+                if not isinstance(item_kind, str) or not item_kind:
+                    raise ExternalHistoryError("The transcript contains an invalid response item.")
                 when = timestamp(row.get("timestamp"), result.updated_at)
                 if item_kind == "message":
                     entry = conversation_entry({**payload, "timestamp": when}, when)
@@ -173,7 +191,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                         result.entries.append(
                             ExternalEntry("assistant", text(readable), when, row, "reasoning")
                         )
-                elif item_kind:
+                else:
                     result.entries.append(
                         ExternalEntry("assistant", text(payload), when, row, "source_record")
                     )
@@ -204,23 +222,22 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
             continue
         if result.source == "claude-code":
             if row.get("sessionId"):
-                result.id = str(row["sessionId"])
+                select_session(row["sessionId"])
             result.cwd = str(row.get("cwd", result.cwd))
             if kind == "custom-title":
                 result.title = str(row.get("customTitle", result.title))
-            if (
-                kind in {"user", "assistant"}
-                and isinstance(row.get("message"), dict)
-                or kind == "system"
-                and row.get("content")
-            ):
+            if kind in {"user", "assistant"} and not isinstance(row.get("message"), dict):
+                raise ExternalHistoryError("The transcript contains a non-object message.")
+            if kind in {"user", "assistant"} or kind == "system" and row.get("content"):
                 result.entries.append(conversation_entry(row, result.updated_at))
             continue
         if result.source == "openclaw":
             if kind == "session":
-                result.id = str(row.get("id", result.id))
+                select_session(row.get("id"))
                 result.cwd = str(row.get("cwd", ""))
-            elif kind == "message" and isinstance(row.get("message"), dict):
+            elif kind == "message":
+                if not isinstance(row.get("message"), dict):
+                    raise ExternalHistoryError("The transcript contains a non-object message.")
                 result.entries.append(conversation_entry(row, result.updated_at))
             elif kind in {"compaction", "branch_summary", "custom_message"}:
                 result.entries.append(
@@ -292,6 +309,6 @@ def _opencode(result: ExternalSession, data: Any) -> None:
                 when,
                 row,
                 kind,
-                _assistant_parts(role, kind, part_kinds, fragments),
+                _message_parts(role, kind, part_kinds, fragments),
             )
         )

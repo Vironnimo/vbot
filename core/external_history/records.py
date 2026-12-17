@@ -9,6 +9,7 @@ from itertools import groupby
 from typing import Any, Literal
 
 from core.chat.messages import ChatMessage
+from core.external_history.errors import ExternalHistoryError
 from core.utils.ids import new_id
 from core.utils.surrogates import replace_lone_surrogates
 from core.utils.timestamps import format_canonical_timestamp
@@ -52,9 +53,9 @@ class ExternalEntry:
     timestamp: str
     raw: dict[str, Any]
     kind: str = "message"
-    # A source can store authored text and activity in the same Assistant row.
+    # A source can store authored text and activity in the same User or Assistant row.
     # The preview and source digest still describe that row as it was exported.
-    parts: tuple[tuple[str, str], ...] = ()
+    parts: tuple[tuple[str, str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -121,9 +122,9 @@ class ExternalSession:
                 messages.append(entry.message(self.source, self.id, ordinal))
                 continue
             first_id = None
-            for kind, group in groupby(entry.parts, key=lambda part: part[0]):
-                segment = "\n\n".join(value for _, value in group)
-                part = replace(entry, kind=kind, content=segment)
+            for (role, kind), group in groupby(entry.parts, key=lambda part: part[:2]):
+                segment = "\n\n".join(value for _, _, value in group)
+                part = replace(entry, role=role, kind=kind, content=segment)
                 message = part.message(self.source, self.id, ordinal)
                 if first_id is None:
                     first_id = message.id
@@ -140,6 +141,8 @@ def conversation_entry(raw: dict[str, Any], fallback: str) -> ExternalEntry:
     """Read the common role/content envelope used by Claude, Hermes and OpenClaw."""
     nested = raw.get("message")
     message = nested if isinstance(nested, dict) else raw
+    if "content" not in message and not message.get("tool_calls"):
+        raise ExternalHistoryError("The transcript contains a message without content.")
     role = str(message.get("role", raw.get("type", "assistant")))
     content = message.get("content", "")
     fragments: list[str] = []
@@ -188,14 +191,15 @@ def conversation_entry(raw: dict[str, Any], fallback: str) -> ExternalEntry:
             + text(message.get("name", message.get("tool_name", message.get("toolName", "")))),
         )
         role = "tool"
-    # Claude puts tool results in user envelopes. They are foreign observations,
-    # not a new human instruction in the continuing conversation.
-    if role == "user" and "tool_result" in kinds:
-        role = "tool"
     kind = "tool_activity" if kinds else "message"
     if role not in {"user", "assistant", "tool"}:
         kind = "context"
-    parts = _assistant_parts(role, kind, part_kinds, fragments)
+    parts = _message_parts(role, kind, part_kinds, fragments)
+    # Claude puts Tool Results in User envelopes. Preserve the source row's
+    # historical classification for previews and imports, even when a separate
+    # text part in that row is an actual User follow-up.
+    if role == "user" and "tool_result" in kinds:
+        role = "tool"
     return ExternalEntry(
         role,
         "\n\n".join(fragments),
@@ -206,9 +210,13 @@ def conversation_entry(raw: dict[str, Any], fallback: str) -> ExternalEntry:
     )
 
 
-def _assistant_parts(
+def _message_parts(
     role: str, kind: str, part_kinds: list[str], fragments: list[str]
-) -> tuple[tuple[str, str], ...]:
-    if role != "assistant" or all(part_kind == kind for part_kind in part_kinds):
+) -> tuple[tuple[str, str, str], ...]:
+    if role not in {"user", "assistant"} or all(part_kind == kind for part_kind in part_kinds):
         return ()
-    return tuple((typ, value) for typ, value in zip(part_kinds, fragments, strict=True) if value)
+    return tuple(
+        ("tool" if role == "user" and typ == "tool_activity" else role, typ, value)
+        for typ, value in zip(part_kinds, fragments, strict=True)
+        if value
+    )
