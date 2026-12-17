@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from core.chat._effort_epoch import EffortState, thinking_effort
 from core.chat._message_history import effective_compaction_messages
 from core.chat._prompt_block_epoch import PromptBlockPin
-from core.chat._quick_chat import FrameSource, frame_binder
+from core.chat._quick_chat import FrameSource
 from core.chat._run_permissions import (
     PermissionInputs,
     RunPermissions,
@@ -1026,7 +1026,7 @@ class RequestBuildInputs:
         admitted_effort = thinking_effort(context.agent)
         return cls(
             replay_policy=target.replay_policy,
-            quick_chat=partial(frame_binder, context),
+            quick_chat=FrameSource.from_context(context),
             reasoning_scope_model=target.model_reference,
             readable_replay=lambda _current: target.supports_readable_replay(admitted_effort),
             input_modalities=target.input_modalities,
@@ -1078,6 +1078,13 @@ class RequestBuildInputs:
             soul_context=refresh.soul_context,
             memory_files_context=refresh.memory_files_context,
             permissions=refresh.permission_sources.boundary,
+            quick_chat=replace(
+                self.quick_chat,
+                agent=refresh.run_agent,
+                permissions=refresh.permission_sources.boundary,
+            )
+            if self.quick_chat is not None
+            else None,
             skill_registry=refresh.skill_registry,
             skill_catalog=refresh.skill_catalog,
         )

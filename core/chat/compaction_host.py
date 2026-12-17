@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from core.agents import skill_subject_id
 from core.chat._boundaries import _finish_visible_boundary
+from core.chat._quick_chat import FrameSource
 from core.chat._request_builder import (
     RequestBuilder,
 )
@@ -47,6 +48,7 @@ from core.chat.usage import RequestContextUsage
 from core.chat.wire_shaping import PINNED_IMAGE_RETIREMENT_SLOT, RequestImageBudget
 from core.compaction.errors import CompactionPromptChangedError
 from core.compaction.run_coordination import SummaryTarget
+from core.computers.policy import working_directory_execution
 from core.projects import resolve_prompt_project, resolve_skill_scope, runtime_agent_body
 from core.prompts.pinned_context import (
     PINNED_DYNAMIC_BLOCKS_SLOT,
@@ -369,7 +371,22 @@ class ChatCompactionHost:
                 prompt_context,
                 run.project_id,
             )
+            quick_chat = None
+            if (
+                ssh_directory is None
+                and temporary_binding is None
+                and "image" in target.input_modalities
+            ):
+                execution = await self.sessions.metadata_value_async(session.address, "execution")
+                quick_chat = FrameSource(
+                    run,
+                    session,
+                    agent,
+                    permissions.boundary,
+                    working_directory_execution(execution, None),
+                )
             inputs = RequestBuildInputs(
+                quick_chat=quick_chat,
                 ssh_directory=ssh_directory,
                 replay_policy=target.replay_policy,
                 reasoning_scope_model=target.model_reference,

@@ -80,6 +80,14 @@ async def test_quick_chat_pairs_window_data_and_only_verified_coordinates_with_e
         "receipt": receipt,
     }
     adapter = FakeAdapter({"content": "done"})
+
+    def user_images() -> list[JsonObject]:
+        return next(
+            m["content"]
+            for m in adapter.requests[-1].messages
+            if m["role"] == "user" and isinstance(m["content"], list)
+        )
+
     with start_runtime(adapter) as runtime:
         assert runtime.extensions is not None
         runtime.extensions._records.append(  # noqa: SLF001 - real owner with in-memory desktop
@@ -116,11 +124,7 @@ async def test_quick_chat_pairs_window_data_and_only_verified_coordinates_with_e
                 await runtime.chat_loop.send(agent, "first", session_id=agent)
                 runtime.agents.update(agent, tool_access={"mode": "all"})
             await runtime.chat_loop.send(agent, content, session_id=agent)
-            parts = next(
-                m["content"]
-                for m in adapter.requests[-1].messages
-                if m["role"] == "user" and isinstance(m["content"], list)
-            )
+            parts = user_images()
             notes = [part["text"] for part in parts if part["type"] == "text"]
             assert len(notes) == 2 and "outside" in notes[0] and "second" in notes[1]
             assert "<system-reminder>" not in notes[0]
@@ -167,7 +171,24 @@ async def test_quick_chat_pairs_window_data_and_only_verified_coordinates_with_e
             assert image.size == screenshot.size == (1568, 24)
             assert image.convert("RGB").tobytes() == screenshot.convert("RGB").tobytes()
 
+        # A manual summary must reuse the exact verified image and note, even
+        # after the desktop has discarded the receipt. Keep the original Session
+        # intact to check revocation and expiry below.
+        runtime.agents.update(
+            "operator",
+            compaction_policy={
+                "enabled": False,
+                "trigger": {"type": "context_ratio", "threshold": 0.8},
+                "strategy": {"type": "summary_tail", "tail_tokens": 1},
+            },
+        )
+        await runtime.chat_loop.send("operator", [capture], session_id="manual")
+        before = user_images()
+        assert "screenshot_id" in str(before)
         computer.target.quick_chat.clear()
+        assert await runtime.chat_loop.compact_session("operator", "manual") == "Context compacted."
+        assert user_images() == before
+
         await runtime.chat_loop.send("operator", "again", session_id="operator")
         assert data.screenshot_id in str(adapter.requests[-1].messages)
         runtime.agents.update("operator", tool_access={"mode": "none"})
