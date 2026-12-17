@@ -129,6 +129,7 @@
   let refreshingSettings = false;
   let settingsRefreshPending = false;
   let latestSettingsInvalidation = 0;
+  const serviceKeyCommits = Object.create(null);
   let disposed = false;
   let providerRefreshGeneration = 0;
   let providerRefreshPending = false;
@@ -314,6 +315,9 @@
   }
 
   function commitSettings(nextSettings, sections, response = nextSettings) {
+    // Released saves can finish after this view has lost ownership of the
+    // App's preferences. The server invalidation reaches the current owner.
+    if (disposed) return;
     // A save owns only these sections or bindings; unrelated response values
     // may predate another editor's completed save.
     const merged = { ...settings };
@@ -337,7 +341,55 @@
     );
   }
 
+  function commitWebSettings(nextSettings, section, variable) {
+    if (!variable) {
+      // Autosave and explicit key writes are independent, even within a panel.
+      const fields =
+        section === 'web_search'
+          ? ['provider', 'fallback_provider', 'default_count', 'searxng']
+          : ['provider', 'mode', 'browser'];
+      commitSettings(
+        nextSettings,
+        fields.map((field) => `${section}.${field}`),
+      );
+      return;
+    }
+
+    // Both panels can save the same key. If their requests overlapped, only
+    // a fresh read establishes their order, even when no push arrived.
+    const previousCommit = serviceKeyCommits[variable];
+    serviceKeyCommits[variable] = settingsInvalidationOrder();
+    if (
+      previousCommit &&
+      predatesSettingsInvalidation(nextSettings, previousCommit)
+    ) {
+      requestSettingsRefresh();
+      return;
+    }
+
+    // A single key can appear in both panels. Other services may already
+    // have newer credentials by the time this response arrives.
+    const changes = {};
+    for (const key of ['web_search', 'web_fetch']) {
+      const updated = nextSettings[key]?.services?.find(
+        (service) => service.api_key_env === variable,
+      );
+      if (!updated || !settings[key]?.services) continue;
+      changes[key] = {
+        services: settings[key].services.map((service) =>
+          service.api_key_env === variable ? updated : service,
+        ),
+      };
+    }
+    commitSettings(
+      changes,
+      Object.keys(changes).map((key) => `${key}.services`),
+      nextSettings,
+    );
+  }
+
   function commitProviderSettings(nextSettings, response = nextSettings) {
+    if (disposed) return;
     const refreshAfterCommit = providerRefreshPending;
     providerRefreshGeneration += 1;
     settings = {
@@ -587,16 +639,16 @@
   {:else if panelId === 'web_fetch'}
     <Panel
       {settings}
-      onCommit={(next) =>
-        commitSettings(next, ['web_fetch', 'web_search.services'])}
+      onCommit={(next, variable) =>
+        commitWebSettings(next, 'web_fetch', variable)}
       {onToast}
       onError={(message) => reportSettingsError(message)}
     />
   {:else if panelId === 'web_search'}
     <Panel
       {settings}
-      onCommit={(next) =>
-        commitSettings(next, ['web_search', 'web_fetch.services'])}
+      onCommit={(next, variable) =>
+        commitWebSettings(next, 'web_search', variable)}
       {onToast}
       onError={(message) => reportSettingsError(message)}
     />
