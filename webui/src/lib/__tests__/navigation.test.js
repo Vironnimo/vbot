@@ -316,7 +316,8 @@ describe('createNavigator', () => {
   });
 
   it('closes the topmost layer on Back or Forward and stays at the current place', async () => {
-    const { navigator, browser } = setup();
+    const storage = createStorage();
+    const { navigator, browser } = setup({ storage });
     navigator.navigate('agents', ['alpha']);
     const below = vi.fn();
     const top = vi.fn();
@@ -343,6 +344,18 @@ describe('createNavigator', () => {
     navigator.back();
     await settle();
     expect(shown(navigator).view).toBe('chat');
+
+    // A linked hash replaces the old forward entry even if a layer
+    // dismisses the move. A reload must preserve that replacement.
+    const release = navigator.registerLayer({ close: () => release() });
+    browser.history.pushState(null, '', '/#skills/all');
+    browser.dispatch('popstate', { state: null });
+    await settle();
+    expect(browser.location.hash).toBe('#chat');
+    const next = setup({ storage, browser: browser.reloaded() });
+    next.navigator.forward();
+    await settle();
+    expect(next.browser.location.hash).toBe('#skills/all');
   });
 
   it('runs every navigation through the gate and applies Back once it opens', async () => {
@@ -401,7 +414,62 @@ describe('createNavigator', () => {
     expect(shown(navigator).place).toEqual(['voice']);
     expect(navigator.cancelPendingMove()).toBe(false);
     expect(gate).toHaveBeenCalledTimes(4);
+
+    // Back and Forward can both arrive before a save fails. Staying on
+    // that entry must re-enable corrections without requesting a reload.
+    browser.history.back();
+    await settle();
+    browser.history.forward();
+    await settle();
+    expect(navigator.cancelPendingMove()).toBe(true);
+    expect(navigator.view('settings').replace(['tools'])).toBe(true);
+    expect(browser.location.hash).toBe('#settings/tools');
   });
+
+  it.each([
+    [true, 1],
+    [false, 2],
+  ])(
+    'keeps the right place when a hash replaces the displayed entry while saving (saved: %s, steps back: %s)',
+    async (saved, steps) => {
+      let hold = false;
+      let apply;
+      const { navigator, browser } = setup({
+        gate: (action) => {
+          if (!hold) return action();
+          apply = action;
+          return false;
+        },
+      });
+      navigator.navigate('skills', ['all']);
+      navigator.navigate('chat', ['alpha'], { extra: { subAgent: true } });
+      hold = true;
+      browser.history.go(-steps);
+      await settle();
+      browser.history.pushState(null, '', '/#skills/shared');
+      browser.dispatch('popstate', { state: null });
+      navigator.remapAll((location) =>
+        location.view === 'chat' && location.place[0] === 'alpha'
+          ? { ...location, place: ['beta'] }
+          : location,
+      );
+      expect(shown(navigator).place).toEqual(['beta']);
+      if (saved) apply();
+      else navigator.cancelPendingMove();
+      await settle();
+      expect(browser.location.hash).toBe(
+        saved ? '#skills/shared' : '#chat/beta',
+      );
+      expect(browser.history.state.extra).toEqual(
+        saved ? null : { subAgent: true },
+      );
+      expect(navigator.forward()).toBe(false);
+      hold = false;
+      navigator.back();
+      await settle();
+      expect(shown(navigator).view).toBe(steps === 1 ? 'skills' : 'chat');
+    },
+  );
 
   it('keeps a renamed displayed place when dropping a pending Back', async () => {
     let hold = false;
