@@ -63,6 +63,7 @@ from core.compaction.errors import (
 )
 from core.models.pricing import TokenPricing, price_usage
 from core.providers.adapter import request_input_budget, session_request_context
+from core.providers.effort_updates import is_effort_update
 from core.providers.errors import ProviderUsageLimitError
 from core.providers.providers import RequestInput
 from core.providers.reasoning import REASONING_REPLAY_NONE, ReasoningReplayPolicy
@@ -301,6 +302,14 @@ class SummarizationStrategy:
             context.request_messages,
             tail_plan.request_start,
         )
+        # Keep the active request's effort transitions without its Tail content.
+        # The Adapter folds adjacent updates while preserving the original base
+        # effort. route_effort removes them for other targets and unsupported routes.
+        tail_updates = (
+            message
+            for message in context.request_messages[len(request_prefix) :]
+            if is_effort_update(message)
+        )
         uncovered = _notes_outside_request(head, request_prefix, server_files=context.server_files)
         prompt = _build_compaction_instruction(
             context.storage.read_prompt_fragment("compaction.md"),
@@ -311,6 +320,7 @@ class SummarizationStrategy:
         return CompactionPlan(
             model_messages=(
                 *request_prefix,
+                *tail_updates,
                 system_reminder_request_message(prompt),
             ),
             model_target="summary",

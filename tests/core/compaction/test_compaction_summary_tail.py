@@ -8,6 +8,7 @@ from dataclasses import replace
 import pytest
 
 from core.chat import ChatMessage
+from core.chat._effort_epoch import EffortPin, EffortState
 from core.chat._message_history import effective_compaction_messages
 from core.chat.messages import COMPACTION_SUMMARY_NOTE_PREFIX
 from core.chat.wire_shaping import _embed_notes_into_request
@@ -17,6 +18,7 @@ from core.compaction import (
     CompactionSettings,
 )
 from core.compaction.compaction import COMPACTION_REFERENCE_PREFIX, COMPACTION_SUMMARY_END_MARKER
+from core.providers.effort_updates import EFFORT_BASE_KWARG, effort_update_message
 from tests.core.compaction.compaction_test_support import (
     StubAdapter,
     _tail_token_span,
@@ -126,13 +128,18 @@ async def test_summary_discards_only_copied_outer_system_reminder_tags(
 @pytest.mark.parametrize("same_target", [True, False], ids=["active-target", "other-target"])
 async def test_summary_prefix_keeps_provider_reasoning_only_for_the_active_target(
     same_target: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     active_adapter = StubAdapter("NEW SUMMARY")
     summary_adapter = active_adapter if same_target else StubAdapter("NEW SUMMARY")
+    monkeypatch.setattr(summary_adapter, "effort_updates", lambda model_id: True)
     messages = _old_and_recent_turns()
     request = provider_request(messages)
     request[2]["reasoning"] = "provider-readable"
     request[2]["reasoning_meta"] = {"signature": "provider-opaque"}
+    # The only change of effort is between the two recent messages in the Tail.
+    update = effort_update_message("high")
+    request.insert(-1, update)
 
     await compact(
         messages,
@@ -142,12 +149,16 @@ async def test_summary_prefix_keeps_provider_reasoning_only_for_the_active_targe
         request_messages=request,
         active_adapter=active_adapter,
         active_model_id="gpt-5",
+        active_effort=EffortState(EffortPin.start("low"), "high"),
     )
 
-    sent = summary_adapter.requests[0]["messages"]
+    [summary] = summary_adapter.requests
+    assert summary.get(EFFORT_BASE_KWARG) == ("low" if same_target else None)
+    assert summary["thinking_effort"] == ("high" if same_target else "")
+    sent = summary["messages"]
     stripped = {key: value for key, value in request[2].items() if not key.startswith("reason")}
     stripped["content"] = f"provider-readable\n\n{request[2]['content']}"
-    assert sent[:-1] == (request[:3] if same_target else [*request[:2], stripped])
+    assert sent[:-1] == ([*request[:3], update] if same_target else [*request[:2], stripped])
     assert "recent request" not in str(sent)
     assert "recent response" not in str(sent)
 
