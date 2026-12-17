@@ -1001,6 +1001,7 @@ class RequestBuildInputs:
     # Request-only message source; ``None`` loads the Session transcript.
     session_messages_override: list[ChatMessage] | None = None
     image_budget: RequestImageBudget | None = None
+    temporary_route: bool = False
     temporary_binding: TemporarySessionBinding | None = None
     # The Session is linked to a Parent Agent: the System Prompt shows the
     # Sub-Agent role and the Session grants the Sub-Agent's own Tools.
@@ -1068,6 +1069,7 @@ class RequestBuildInputs:
             if context.request_state is None
             else None,
             image_budget=context.image_budget,
+            temporary_route=context.temporary_route(target),
             temporary_binding=context.request.temporary_binding,
             subagent_session=context.subagent_session,
             subagent_tool_withheld=context.subagent_tool_withheld,

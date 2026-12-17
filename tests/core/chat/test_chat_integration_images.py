@@ -31,6 +31,7 @@ from core.chat._run_state import (
     RequestBuildInputs,
 )
 from core.chat.content_blocks import ContentBlock, MediaBlock
+from core.projects import AgentOverrides
 from core.providers.adapter import (
     IMAGE_WIRE_MEDIA_TYPES,
     TOOL_RESULT_CONTENT_BLOCKS_FIELD,
@@ -260,12 +261,12 @@ async def test_known_image_limit_keeps_the_first_images_and_all_tool_results(
     resources_dir: Path, start_runtime: StartRuntime, source: str, groups: list[int]
 ) -> None:
     count = sum(groups)
-    _isolate_from_compaction(resources_dir)
+    _isolate_from_compaction(resources_dir, second_model=source == "user")
 
     class LimitedAdapter(FakeAdapter):
         @override
         def request_image_limit(self, model_id: str) -> int | None:
-            return 3
+            return 1 if model_id == "other-vision" else 3
 
     responses: list[JsonObject] = [{"content": "done", "tool_calls": None}]
     if source == "tool":
@@ -350,6 +351,24 @@ async def test_known_image_limit_keeps_the_first_images_and_all_tool_results(
                 assert isinstance(message.content, str)
                 artifact_count += len(json.loads(message.content)["artifacts"])
             assert artifact_count == count
+        else:
+            # The temporary Model takes the first deferred upload. That choice
+            # must survive acknowledgement without retiring the first three
+            # images for the Session's normal Model.
+            adapter.response = {"content": "done"}
+            for _ in range(2):
+                run = await runtime.chat_loop.start_run(
+                    "coder",
+                    "Scheduled",
+                    session_id="image-budget",
+                    run_overrides=AgentOverrides(model="fake-provider/other-vision"),
+                )
+                await run.wait()
+            smaller = _image_parts(adapter.requests[-2].messages)
+            assert [i for i, block in enumerate(smaller[::2]) if block["type"] == "media"] == [3]
+            assert _image_parts(adapter.requests[-1].messages) == smaller
+            await runtime.chat_loop.send("coder", "Continue", session_id="image-budget")
+            assert _image_parts(adapter.requests[-1].messages) == parts
 
 
 @pytest.mark.asyncio

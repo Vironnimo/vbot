@@ -366,7 +366,13 @@ def test_measured_overflow_keeps_a_fresh_prefix_and_only_suggests_available_read
         assert restored.project(source) == source
 
         # A text-only hop must not become the source of the legacy image limit.
-        restored.restore(pin, None, history=history, model_reference="provider/text::api-key")
+        restored.restore(
+            pin,
+            None,
+            history=history,
+            model_reference="provider/text::api-key",
+            temporary_route=True,
+        )
         restored.project([{"role": "user", "content": "again"}], remember=True)
         upgraded = restored.take_unsaved_pin()
         assert upgraded is not None

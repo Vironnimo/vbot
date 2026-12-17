@@ -390,6 +390,10 @@ class RequestImageBudget:
     _restored: bool = False
     _model_reference: str | None = None
     _deferred_route: str | None = None
+    # A temporary Model can need a stricter limit or fit images the primary
+    # deferred. Retain its own view without changing the Session's default.
+    _primary_pin: JsonObject | None = None
+    _temporary_routes: dict[str, JsonObject] = field(default_factory=dict)
     _unsaved: bool = False
     _unsaved_delivery: bool = False
     _digests: dict[tuple[str, str], str] = field(default_factory=dict, repr=False, compare=False)
@@ -406,6 +410,7 @@ class RequestImageBudget:
         delivery_pin: JsonObject | None,
         *,
         model_reference: str | None = None,
+        temporary_route: bool = False,
         history: Sequence[ChatMessage] = (),
     ) -> None:
         """Start from committed evidence, discarding speculative limits on fallback."""
@@ -416,6 +421,16 @@ class RequestImageBudget:
         self._delivered = _image_keys(delivery_pin)
         self._omissions.clear()
         self._read_hints.clear()
+        routes = retirement_pin.get("temporary_routes") if retirement_pin else None
+        self._temporary_routes = (
+            {ref: pin for ref, pin in routes.items() if isinstance(pin, dict)}
+            if isinstance(routes, dict)
+            else {}
+        )
+        self._primary_pin = None
+        if temporary_route and model_reference:
+            self._primary_pin = retirement_pin or {}
+            retirement_pin = self._temporary_routes.get(model_reference, retirement_pin)
         if retirement_pin is None:
             return
         if retirement_pin.get("deferred") or retirement_pin.get("too_large"):
@@ -444,12 +459,23 @@ class RequestImageBudget:
                 self._read_hints.update(self._omissions)
             self._unsaved = True
 
+        if self._primary_pin is retirement_pin and self._unsaved:
+            # Upgrade a legacy Session view before a temporary reply can
+            # replace the Assistant that identified its route.
+            self._primary_pin = self._encode_omissions()
+
     def new_epoch(
-        self, delivery_pin: JsonObject | None, *, model_reference: str | None = None
+        self,
+        delivery_pin: JsonObject | None,
+        *,
+        model_reference: str | None = None,
+        temporary_route: bool = False,
     ) -> RequestImageBudget:
         """Project a fresh epoch without changing this epoch's retirement state."""
         budget = RequestImageBudget(can_read_files=self.can_read_files)
-        budget.restore(None, delivery_pin, model_reference=model_reference)
+        budget.restore(
+            None, delivery_pin, model_reference=model_reference, temporary_route=temporary_route
+        )
         budget._delivered.update(self._delivered)
         return budget
 
@@ -462,6 +488,15 @@ class RequestImageBudget:
         if not self._unsaved:
             return None
         self._unsaved = False
+        pin = self._encode_omissions()
+        if self._primary_pin is not None and self._model_reference:
+            self._temporary_routes[self._model_reference] = pin
+            pin = dict(self._primary_pin)
+        if self._temporary_routes:
+            pin["temporary_routes"] = dict(self._temporary_routes)
+        return pin
+
+    def _encode_omissions(self) -> JsonObject:
         retired = {
             key[:3] for key, reason in self._omissions.items() if reason is _Omission.DELIVERED
         }
@@ -534,6 +569,13 @@ class RequestImageBudget:
                 delivered.add(image.key)
         if not delivered and not self._delivered:
             return
+        if (
+            delivered
+            and self._primary_pin is not None
+            and self._model_reference not in self._temporary_routes
+        ):
+            # Even an unrestricted view must survive the primary retiring images later.
+            self._unsaved = True
         retained = retain_delivery_pin({"images": [list(key) for key in self._delivered]}, messages)
         # A hook or conversion can change pixels at one address. Only its latest
         # delivered payload needs evidence, so repeated changes cannot grow the pin.
