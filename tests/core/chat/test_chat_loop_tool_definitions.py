@@ -166,6 +166,57 @@ async def test_ssh_shell_wire_name_and_history_follow_the_working_host(
 
 
 @pytest.mark.asyncio
+async def test_ssh_keeps_local_only_tools_hidden_until_reenabled(tmp_path: Path) -> None:
+    from core.computers.ssh import SshDirectory
+
+    allowed = ["probe", "revoked", "ordinary"]
+    tools, dispatched = _name_recording_tools(*allowed)
+    runtime = tool_runtime(tmp_path, tools, [final("done")] * 7, allowed_tools=allowed)
+    runtime.chat_sessions.create(
+        "coder",
+        session_id="session-one",
+        working_project_id=None,
+        ssh_directory=SshDirectory("test-host", "/srv/repo", "linux"),
+    )
+    loop = build_chat_loop(runtime)
+
+    async def expect_tools(*names: str) -> None:
+        await loop.send("coder", "continue", session_id="session-one")
+        # A normal removal leaves the definition in the pinned list.
+        assert _offered(runtime.adapter.requests[-1]) == {"ordinary", *names}
+
+    await expect_tools("probe", "revoked")
+    allowed.remove("revoked")
+    tools.unregister("ordinary")
+    await expect_tools("probe", "revoked")
+    for name in ("probe", "revoked"):
+        tools.unregister(name)
+        tools.register(
+            name,
+            "Local.",
+            {"type": "object"},
+            _recording_handler(dispatched),
+            constraints=("local_working_directory",),
+        )
+    await expect_tools()
+    await expect_tools()
+    for name in ("probe", "revoked"):
+        tools.unregister(name)
+    await expect_tools()
+    assert _reminders(runtime.adapter.requests[-1]).count("<system-reminder>") == 3
+    for name in ("probe", "revoked"):
+        tools.register(name, "Back.", {"type": "object"}, _recording_handler(dispatched))
+    await expect_tools("probe")
+    allowed.append("revoked")
+    tools.unregister("probe")
+    await expect_tools("probe", "revoked")
+
+    assert _tools_sent(runtime)[-1] == _tools_sent(runtime)[0]
+    hidden = [name for kind, name in _announced(runtime) if kind == "ssh_hidden"]
+    assert sorted(hidden) == ["probe", "revoked"]
+
+
+@pytest.mark.asyncio
 async def test_damaged_unicode_is_refused_before_running_or_forwarding_code(
     tmp_path: Path,
 ) -> None:

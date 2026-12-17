@@ -1093,7 +1093,7 @@ def note_request_messages(
         if not note.content and note.role != "run_summary":
             continue
         if is_tool_change_note(note) and (
-            (tool_change := tool_change_from_note(note)) is None or tool_change.change == "loaded"
+            (tool_change := tool_change_from_note(note)) is None or tool_change.silent
         ):
             continue
         if is_prompt_block_change_note(note):
