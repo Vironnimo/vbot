@@ -184,6 +184,23 @@ def test_only_approved_snapshot_can_leave_desktop_even_across_hide_and_navigatio
         api.quickChatImage(three)
 
 
+def test_server_change_during_window_creation_discards_the_capture(
+    desktop: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed = threading.Event()
+
+    def switch_server(form: Any, on_remove: Callable[[str], None]) -> _Strip:
+        form.Visible = False
+        form.FormClosed += closed.set
+        desktop.target = QuickChatTarget("https://next.example", "alex", "ephemeral", "")
+        return _Strip(form, on_remove)
+
+    monkeypatch.setattr(preview, "PreviewStrip", switch_server)
+    desktop.show(b"for the previous server")
+    assert closed.is_set()
+    assert not desktop.windows[0].native.Visible
+
+
 def test_close_discards_in_flight_window_capture(
     desktop: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
