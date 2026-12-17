@@ -229,17 +229,13 @@ class _TraceCapture:
         request_body_bytes: int,
     ) -> dict[str, Any]:
         received = b"".join(body_chunks)
-        body_text = (
-            _decode_body(
-                _decode_content(received, content_encoding)
-                if len(received) == body_bytes
-                else received
+        if len(received) == body_bytes:
+            # A complete compressed response may expand past the capture limit.
+            body_text = (
+                self._body_text(_decode_content(received, content_encoding)) if received else None
             )
-            if body_chunks
-            else None
-        )
-        if body_text is not None:
-            body_text += _omitted_note(body_bytes - len(received))
+        else:
+            body_text = (_decode_body(received) or "") + _omitted_note(body_bytes - len(received))
 
         # The complete aggregate body — including every byte of an SSE
         # stream — lives in response.body. We never split it into per-frame
@@ -278,6 +274,10 @@ class _TraceCapture:
         if body:
             # A compressed request body reads as the payload the Adapter built.
             body = _decode_request_content(body, self._request_encoding)
+        return self._body_text(body)
+
+    def _body_text(self, body: bytes) -> str | None:
+        """Bound a complete request or response after undoing its Content-Encoding."""
         if not body or self._body_limit is None or len(body) <= self._body_limit:
             return _decode_body(body)
         text = _decode_body(body[: self._body_limit]) or ""
