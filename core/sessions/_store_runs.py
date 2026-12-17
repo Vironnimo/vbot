@@ -26,6 +26,7 @@ from core.sessions._metadata import _RUN_KIND_VALUES, _completion_activity_from_
 from core.sessions._types import (
     BOOTSTRAP_WORK_ID_PREFIX,
     BootstrapRunReceipt,
+    DeliveryReceiptWrite,
     JsonObject,
     RecoveredRun,
     SessionAddress,
@@ -194,7 +195,7 @@ def admit_run(
             generation_id=owner[3],
             owner_name=owner[0],
             messages=[message],
-            receipts=[(0, admission.input_id, digest, kind, message.role)],
+            receipts=[DeliveryReceiptWrite(0, admission.input_id, digest, kind, message.role)],
             deduplicate_carrier=True,
         )
         state = _store_values._require_live(connection, address)

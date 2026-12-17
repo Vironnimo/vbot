@@ -688,7 +688,8 @@ async def test_bound_session_capability_delivers_once_and_ends_after_tool_batch(
         context.request_turn_end()
         return tool_success({"sentinel": True})
 
-    async def sibling(_context, _arguments):
+    async def sibling(context, _arguments):
+        context.record_delivery_receipt("sibling-receipt", "sibling-hash", "inbox")
         return tool_success({"sibling": True})
 
     async def program(context, _arguments):
@@ -706,7 +707,7 @@ async def test_bound_session_capability_delivers_once_and_ends_after_tool_batch(
             if programmatic
             else ("private-call", "sibling-call")
         )
-        assert len(receipts) == 2
+        assert len(receipts) == 3
         return ToolBatchDecision(
             end=not continue_after_batch,
             continuation=PreparedSessionDelivery(
@@ -834,12 +835,6 @@ async def test_bound_session_capability_delivers_once_and_ends_after_tool_batch(
         )
         is not None
     )
-    assert (
-        await runtime.chat_sessions.lookup_delivery_receipt(
-            binding.address, binding.generation_id, binding.owner_name, "tool-receipt"
-        )
-        is not None
-    )
     assert finished == ["error" if finalization_failure == "summary" else "success"]
     if finalization_failure == "callback":
         assert run.events[-1].payload["completion_notification_errors"] == ["callback-fixture"]
@@ -850,16 +845,17 @@ async def test_bound_session_capability_delivers_once_and_ends_after_tool_batch(
         *(["program-call"] if programmatic else []),
         "sibling-call",
     }
-    receipts = [
-        await runtime.chat_sessions.lookup_delivery_receipt(
-            binding.address,
-            binding.generation_id,
-            binding.owner_name,
-            receipt_id,
+    for receipt_id, call_id in (
+        ("tool-receipt", private_call_ids[0]),
+        ("second-receipt", private_call_ids[0]),
+        ("sibling-receipt", "sibling-call"),
+    ):
+        receipt = await runtime.chat_sessions.lookup_delivery_receipt(
+            binding.address, binding.generation_id, binding.owner_name, receipt_id
         )
-        for receipt_id in ("tool-receipt", "second-receipt")
-    ]
-    assert receipts[0].carrier_location == receipts[1].carrier_location
+        assert receipt is not None
+        assert receipt.carrier_location["kind"] == "tool"
+        assert history[receipt.carrier_location["sequence"]].tool_call_id == call_id
     notes = runtime.chat_sessions.get(binding.address).load_active()
     assert sum(message.content == "deferred-tool-note" for message in notes) == 1
     if continue_after_batch:

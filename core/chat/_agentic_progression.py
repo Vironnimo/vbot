@@ -87,6 +87,7 @@ from core.runs import (
 )
 from core.sessions import (
     SESSION_GOAL_META_KEY,
+    DeliveryReceiptWrite,
     SessionAddress,
     SessionWriteLeaseScope,
 )
@@ -390,7 +391,7 @@ class AgenticProgression:
                                 messages=[delivery_note],
                                 deduplicate_carrier=True,
                                 receipts=[
-                                    (
+                                    DeliveryReceiptWrite(
                                         0,
                                         delivery.delivery_id,
                                         delivery.content_hash,
@@ -1180,7 +1181,7 @@ class AgenticProgression:
                                 messages=[continuation_note],
                                 deduplicate_carrier=True,
                                 receipts=[
-                                    (
+                                    DeliveryReceiptWrite(
                                         0,
                                         continuation.delivery_id,
                                         continuation.content_hash,

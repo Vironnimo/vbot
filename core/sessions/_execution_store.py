@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from core.sessions._types import (
         BootstrapRunReceipt,
         DeliveryReceipt,
+        DeliveryReceiptFields,
         OwnedSessionSummary,
         SessionAddress,
         SessionReadBatch,
@@ -468,7 +469,7 @@ class SessionExecutionStore:
         generation_id: str,
         owner_name: str,
         messages: Sequence[ChatMessage],
-        receipts: Sequence[tuple[int, str, str, str, str]],
+        receipts: Sequence[DeliveryReceiptFields],
         deduplicate_carrier: bool = False,
         run_id: str | None = None,
         assistant_message_id: str | None = None,

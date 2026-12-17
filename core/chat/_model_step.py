@@ -45,6 +45,7 @@ from core.runs import (
     Run,
 )
 from core.sessions import (
+    DeliveryReceiptWrite,
     SessionAddress,
     SessionReadBatch,
     SessionReadCursor,
@@ -459,7 +460,7 @@ class ModelStepBoundary:
         assistant_message_id: str,
         messages: list[ChatMessage],
         facts: Mapping[str, ToolResultFacts],
-        receipts: Sequence[tuple[int, str, str, str, str]],
+        receipts: Sequence[DeliveryReceiptWrite],
         media: list[JsonObject],
     ) -> None:
         """Keep script activity and receipts durable without admitting a Model turn."""

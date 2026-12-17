@@ -356,6 +356,20 @@ class OwnedSessionSummary:
     summary: JsonObject
 
 
+# The append API also accepts plain tuples from existing callers.
+type DeliveryReceiptFields = tuple[int, str, str, str, str]
+
+
+class DeliveryReceiptWrite(NamedTuple):
+    """A delivery linked to a carrier by its index within this append."""
+
+    carrier_index: int
+    receipt_id: str
+    content_hash: str
+    effect_kind: str
+    carrier_kind: str
+
+
 @dataclass(frozen=True)
 class DeliveryReceipt:
     receipt_id: str

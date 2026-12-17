@@ -80,23 +80,7 @@ class ToolResultPersistence:
         persist_started = time.perf_counter()
         binding = context.request.temporary_binding
         result_facts = tool_dispatch_context.with_result_payloads(tool_result_facts(tool_messages))
-        result_indexes = {
-            message.tool_call_id: index
-            for index, message in enumerate(batch_messages)
-            if message.role == "tool"
-        }
-        # A receipt counts only with its call's persisted Result; a call a Run
-        # cancel stopped has none.
-        owned_receipts = [
-            (result_indexes[tool_call_id], receipt_id, content_hash, effect_kind, "tool")
-            for (
-                tool_call_id,
-                receipt_id,
-                content_hash,
-                effect_kind,
-            ) in tool_dispatch_context.delivery_receipts
-            if tool_call_id in result_indexes
-        ]
+        owned_receipts = tool_dispatch_context.receipts_for(batch_messages)
         if binding is not None and owned_receipts:
             # The binding addresses this Run's own Session.
             await context.session_snapshot.commit(
