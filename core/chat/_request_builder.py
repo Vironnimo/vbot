@@ -540,10 +540,13 @@ class RequestBuilder:
         catalog_revision = self._dependencies.tools.revision
         proposed_epoch: str | None = None
         catalog: LiveToolCatalog | None = None
-        if pin is None or inputs.temporary_binding is not None:
+
+        async def measure_catalog(
+            *, known: Collection[str] = (), told: Collection[str] = ()
+        ) -> LiveToolCatalog:
             # Measured on the Run's primary route, like every Tool announcement,
             # even while a fallback target serves this request.
-            catalog = await self.tool_catalog._live_tool_catalog(
+            return await self.tool_catalog._live_tool_catalog(
                 agent,
                 session_tool_grants=live_tool_grants,
                 withheld_tools=_withheld_session_tools(
@@ -565,8 +568,12 @@ class RequestBuilder:
                     else inputs.tool_route_model_family
                 ),
                 ssh_directory=inputs.ssh_directory,
-                told=pin.names if pin is not None else (),
+                known=known,
+                told=told,
             )
+
+        if pin is None or inputs.temporary_binding is not None:
+            catalog = await measure_catalog(told=pin.names if pin is not None else ())
         if pin is None:
             assert catalog is not None
             started_pin, payload = await _CHAT_TRANSFORM_WORKERS.run(
@@ -707,6 +714,27 @@ class RequestBuilder:
 
         session.drain_pending_notes()
 
+        startup_catalog = (
+            (catalog_revision, inputs.goal_session, catalog)
+            if catalog is not None and pin.epoch == proposed_epoch and not tool_epoch.changes
+            else None
+        )
+        quick_chat = None
+        if (
+            inputs.quick_chat
+            and prepared_messages.has_quick_chat
+            and "image" in effective_input_modalities
+        ):
+            # The next boundary announces Tool changes after media preparation.
+            # Bind the image with that same live catalog, even on an older pin.
+            if startup_catalog is None:
+                revision = self._dependencies.tools.revision
+                live = await measure_catalog(
+                    known=tool_epoch.allowed_names, told=tool_epoch.known_names
+                )
+                startup_catalog = (revision, inputs.goal_session, live)
+            quick_chat = inputs.quick_chat(self._dependencies, startup_catalog[2].offered_by_name)
+
         return _RequestState(
             await self.media.resolve_history(
                 request_messages,
@@ -716,9 +744,7 @@ class RequestBuilder:
                 effective_input_modalities,
                 prompt_state,
                 can_read_files=inputs.ssh_directory is None and "read" in allowed_tool_names,
-                quick_chat=inputs.quick_chat(self._dependencies, allowed_tool_names)
-                if inputs.quick_chat
-                else None,
+                quick_chat=quick_chat,
                 live_messages=live_messages,
             ),
             tools,
@@ -730,9 +756,7 @@ class RequestBuilder:
             tool_loads,
             effort,
             model_shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
-            startup_catalog=(catalog_revision, inputs.goal_session, catalog)
-            if catalog is not None and pin.epoch == proposed_epoch and not tool_epoch.changes
-            else None,
+            startup_catalog=startup_catalog,
         )
 
     @staticmethod

@@ -94,11 +94,16 @@ async def test_quick_chat_pairs_window_data_and_only_verified_coordinates_with_e
         for agent, model, access in (
             ("reader", "fake-model-vision", "none"),
             ("writer", "fake-model-v1", "all"),
-            ("operator", "fake-model-vision", "all"),
+            ("operator", "fake-model-vision", "none"),
         ):
             runtime.agents.create(
                 agent, agent, model=f"fake-provider/{model}", tool_access={"mode": access}
             )
+            if agent == "operator":
+                # The earlier Tool pin lacks Computer Use. The new image must
+                # be actionable on the very request that announces the grant.
+                await runtime.chat_loop.send(agent, "first", session_id=agent)
+                runtime.agents.update(agent, tool_access={"mode": "all"})
             await runtime.chat_loop.send(agent, content, session_id=agent)
             parts = next(
                 m["content"]
@@ -136,6 +141,10 @@ async def test_quick_chat_pairs_window_data_and_only_verified_coordinates_with_e
         computer.target.quick_chat.clear()
         await runtime.chat_loop.send("operator", "again", session_id="operator")
         assert data.screenshot_id in str(adapter.requests[-1].messages)
+        runtime.agents.update("operator", tool_access={"mode": "none"})
+        await runtime.chat_loop.send("operator", "revoked", session_id="operator")
+        assert data.screenshot_id not in str(adapter.requests[-1].messages)
+        runtime.agents.update("operator", tool_access={"mode": "all"})
         computer.service.sessions.clear()
         await runtime.chat_loop.send("operator", "again", session_id="operator")
         assert data.screenshot_id not in str(adapter.requests[-1].messages)
