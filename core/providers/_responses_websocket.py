@@ -157,6 +157,8 @@ class ResponsesRequestDigest:
     items: tuple[bytes, ...] | None
     # A full frame can exceed a learned limit while its continuation fits.
     full_frame_too_big: bool = False
+    # Local only: utility jobs can have the same headers, settings and prompt as Chat.
+    utility: bool = False
 
 
 class ResponsesStringDigests:
@@ -198,6 +200,7 @@ def responses_request_digest(
     string_digests: ResponsesStringDigests | None = None,
     *,
     message_limit: int | None = None,
+    utility: bool = False,
 ) -> ResponsesRequestDigest:
     """Digest one request in its preparation hop, off the Event Loop.
 
@@ -214,13 +217,13 @@ def responses_request_digest(
         _minimum_json_bytes({"type": "response.create", **payload}) >= message_limit
     )
     if not isinstance(items, list):
-        return ResponsesRequestDigest(fields, None, too_big)
+        return ResponsesRequestDigest(fields, None, too_big, utility)
     item_digests = tuple(json_digest(item, cached_digest) for item in items)
     if item_digests and isinstance(items[0], Mapping) and items[0].get("role") == "developer":
         # Chat and auxiliary requests can have identical tools and options.
         # Keep their sockets separate when input carries the standing prompt.
         fields += item_digests[0]
-    return ResponsesRequestDigest(fields, item_digests, too_big)
+    return ResponsesRequestDigest(fields, item_digests, too_big, utility)
 
 
 def _minimum_json_bytes(value: Any) -> int:
@@ -287,6 +290,7 @@ class _ResponsesContinuation:
     fields: bytes
     items: tuple[bytes, ...]
     response_id: str
+    utility: bool
 
     def matches(self, digest: ResponsesRequestDigest) -> bool:
         return (
@@ -321,6 +325,9 @@ class _PooledSocket:
 
     def is_open(self) -> bool:
         return getattr(self.websocket, "state", State.OPEN) is State.OPEN
+
+    def has_chat_continuation(self) -> bool:
+        return self.continuation is not None and not self.continuation.utility
 
     def saved_items(self, digest: ResponsesRequestDigest | None = None) -> int:
         """Length of the reusable prefix, optionally for a specific request."""
@@ -519,7 +526,9 @@ class ResponsesTransports:
         now = self._clock()
         usable: list[_PooledSocket] = []
         for pooled in list(idle):
-            same_route = pooled.route == route
+            same_route = pooled.route == route and (
+                pooled.continuation is None or pooled.continuation.utility == digest.utility
+            )
             if not self._usable(pooled, now) or (same_route and pooled.handshake != handshake):
                 self._retire(pooled)
             elif same_route:
@@ -581,9 +590,13 @@ class ResponsesTransports:
             self._idle_seconds, self._expire, pooled
         )
         if len(sockets) > RESPONSES_MAX_IDLE_SOCKETS_PER_CONVERSATION:
-            # A fresh prompt epoch starts small. Two long, older continuations
-            # must not evict each new reply before its very next Tool Result.
-            candidates = sockets[:-1] if pooled.saved_items() else sockets
+            # A fresh Chat starts small. Keep its newest continuation even
+            # when longer utility jobs finish before the next Tool Result.
+            protected = next(
+                (idle for idle in reversed(sockets) if idle.has_chat_continuation()),
+                pooled if pooled.saved_items() else None,
+            )
+            candidates = (idle for idle in sockets if idle is not protected)
             self._retire(min(candidates, key=lambda idle: (idle.saved_items(), idle.idle_since)))
         self._evict_idle(self._max_sockets)
 
@@ -659,7 +672,9 @@ class ResponsesTransports:
         )
         excess = len(self._in_use) + len(idle) - limit
         for pooled in idle[: max(excess, 0)]:
-            self._retire(pooled)
+            # The oldest idle socket selects the Session. Within it, free a
+            # utility socket first, even when opening at the global limit.
+            self._retire(min(self._idle[pooled.key], key=_PooledSocket.has_chat_continuation))
 
     def _expire(self, pooled: _PooledSocket) -> None:
         pooled.idle_timer = None
@@ -974,6 +989,7 @@ def _completed_continuation(
         fields=digest.fields,
         items=digest.items + tuple(json_digest(item) for item in response_items),
         response_id=response_id,
+        utility=digest.utility,
     )
 
 
