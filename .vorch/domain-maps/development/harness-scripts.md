@@ -10,6 +10,8 @@ Worktree creation and listing stay in `scripts/worktree.py`; merge landing, roll
 
 Load-scenario defaults, validation and result serialization belong to `scripts/perf_load_suite/config.py`; `runner.py` owns orchestration. Tool lab replay keeps recorded-history decoding in `_replay_evidence.py`, Session path identity and rewriting in `_replay_paths.py`, and forward simulation in `_replay_history.py`.
 
+Tool lab reads a Session database copy in read-only mode. `sessions.py` uses the declaring entry's sequence from the fork point onward for both call counts and replay candidates. Replay simulates the visible inherited prefix, including materialized Side Chat entries, only to reconstruct file state (`sessions/lineage.md`).
+
 The exact reasoning replay probe binds Adapter, Model, effort and sampling in `_reasoning_probe_wire.ReplayTarget`, which owns payload rendering and sending with common request settings. Scenario histories and replay-policy experiments stay in `probe_reasoning_replay_exact.py`; the Responses roundtrip keeps its fixed high effort and omitted temperature.
 
 Smaller Worktree helpers: `_worktree_args.py` (command grammar), `_worktree_lock.py` (merge locks and the repair-window keeper), `_worktree_ports.py` (server and fake-Provider port pairs), `_worktree_records.py` (marker values and read-only Git status), `_worktree_seed.py` (seeds a new checkout's ignored dependencies from another checkout). `scripts/tool_lab/_lab_runtime.py` builds the throwaway Runtime the Tool lab inspects; `probe_terminal_snapshot_modes.py` checks that terminal snapshots re-emit the alternate screen and terminal modes.

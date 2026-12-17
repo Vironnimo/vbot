@@ -12,13 +12,30 @@ from typing import Any
 
 from core.providers.adapter import tool_result_text
 from core.sessions._store_compression import decode_payload
+from core.sessions._store_lineage import own_current, segment_admits
 from core.tools._patch_report import edit_outcome
 from core.tools.arguments import split_text_lines
-from scripts.tool_lab.sessions import compressed_column
+from scripts.tool_lab.sessions import OWN_CALL_SQL, compressed_column
 
 _HISTORY_SQL = """
-SELECT e.session_key, s.session_id, s.agent_id, r.run_id, e.seq, c.ordinal, e.created_at, e.model,
-       c.name, c.result_ok, COALESCE(c.error_code, c.rejection_code) AS error_code,
+WITH candidates AS (
+    SELECT DISTINCT e.session_key, s.fork_point_seq
+    FROM tool_calls AS c
+    JOIN entries AS e ON e.entry_key = c.entry_key
+    JOIN sessions AS s ON s.session_key = e.session_key
+    WHERE c.name = 'apply_patch' AND {own_call}
+), history AS (
+    SELECT s.session_key AS target_key, {own_call} AS own, e.*
+    FROM candidates AS s JOIN entries AS e ON e.session_key = s.session_key
+    WHERE {own_call} OR {own_current}
+    UNION ALL
+    SELECT l.session_key, 0, e.*
+    FROM candidates AS s CROSS JOIN session_lineage AS l ON l.session_key = s.session_key
+    JOIN entries AS e ON {segment_admits}
+)
+SELECT s.session_key, e.own, s.session_id, s.agent_id, r.run_id, e.seq, c.ordinal,
+       e.created_at, e.model, c.name, c.result_ok,
+       COALESCE(c.error_code, c.rejection_code) AS error_code,
        CASE WHEN c.name IN ('read', 'apply_patch', 'edit', 'write') THEN p.arguments_json END
          AS arguments_json,
        CASE WHEN c.name IN ('read', 'apply_patch', 'edit', 'write') THEN {arguments_zstd} END
@@ -27,17 +44,13 @@ SELECT e.session_key, s.session_id, s.agent_id, r.run_id, e.seq, c.ordinal, e.cr
          AS result,
        CASE WHEN c.name IN ('read', 'apply_patch', 'edit', 'write') THEN {result_zstd} END
          AS result_zstd
-FROM tool_calls AS c
-JOIN entries AS e ON e.entry_key = c.entry_key
-JOIN sessions AS s ON s.session_key = e.session_key
+FROM history AS e
+JOIN sessions AS s ON s.session_key = e.target_key
+JOIN tool_calls AS c ON c.entry_key = e.entry_key
 JOIN tool_call_payloads AS p ON p.call_key = c.call_key
 LEFT JOIN runs AS r ON r.run_key = e.run_key
 LEFT JOIN entry_text AS rt ON rt.entry_key = c.result_entry_key
-WHERE e.session_key IN (
-    SELECT DISTINCT e2.session_key FROM tool_calls AS c2
-    JOIN entries AS e2 ON e2.entry_key = c2.entry_key
-    WHERE c2.name = 'apply_patch')
-ORDER BY e.session_key, e.seq, c.ordinal
+ORDER BY s.session_key, e.seq, c.ordinal
 """
 
 _GUTTER = re.compile(r"(\d+)(?::(\d+))?\| (.*)", re.DOTALL)
@@ -72,6 +85,7 @@ class HistoryCall:
     """One Tool call of a Session, with what the replay needs of it."""
 
     session_key: int
+    own: bool
     session_id: str
     agent_id: str
     run_id: str | None
@@ -100,11 +114,14 @@ class HistoryCall:
 
 
 def session_histories(database: Path) -> Iterator[list[HistoryCall]]:
-    """Yield, per Session with an apply_patch call, all its Tool calls in order."""
+    """Yield each patch author's own audit preceded by its visible inherited context."""
     connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     try:
         query = _HISTORY_SQL.format(
+            own_call=OWN_CALL_SQL,
+            own_current=own_current(),
+            segment_admits=segment_admits(),
             arguments_zstd=compressed_column(
                 connection, "tool_call_payloads", "p", "arguments_json"
             ),
@@ -114,6 +131,7 @@ def session_histories(database: Path) -> Iterator[list[HistoryCall]]:
         for row in connection.execute(query):
             call = HistoryCall(
                 session_key=row["session_key"],
+                own=bool(row["own"]),
                 session_id=row["session_id"],
                 agent_id=row["agent_id"],
                 run_id=row["run_id"],
