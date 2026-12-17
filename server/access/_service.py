@@ -565,21 +565,26 @@ class AccessService:
             return None
         current = None if principal is None else principal.device
         if current is not None and current.kind == "browser":
+
+            def rebind() -> bool:
+                # Another redemption may already have changed the issuer since
+                # the request read its principal. Compare in write order.
+                before = store.get(current.id)
+                rebound = store.rebind_ticket_browser(current.id, redeemed.issued_by)
+                return before is not None and rebound.approved_by != before.approved_by
+
             try:
-                rebound = await _DEVICE_WRITES.call_async(
-                    lambda: store.rebind_ticket_browser(current.id, redeemed.issued_by)
-                )
+                changed = await self._write_device(rebind, changed=bool)
             except DeviceNotFoundError, ValueError:
                 return None
             except (DeviceStoreUnavailableError, OSError) as exc:
                 raise _store_failure(exc) from None
-            if rebound.approved_by != current.approved_by:
+            if changed:
                 _LOGGER.info(
                     "Browser sign-in renewed (device=%s approved_by=%s)",
-                    rebound.id,
-                    rebound.approved_by,
+                    current.id,
+                    redeemed.issued_by,
                 )
-                self._changed()
             _LOGGER.debug(
                 "Login ticket redeemed by a signed-in browser; it keeps its device (device=%s)",
                 current.id,
@@ -613,7 +618,7 @@ class AccessService:
             raise AccessError(INVALID_REQUEST, "id must be a device id")
         try:
             normalize_device_name(name)
-            device = await _DEVICE_WRITES.call_async(lambda: store.rename(device_id, name))
+            device = await self._write_device(lambda: store.rename(device_id, name))
         except ValueError as exc:
             raise AccessError(INVALID_REQUEST, str(exc)) from None
         except DeviceNotFoundError:
@@ -621,7 +626,6 @@ class AccessService:
         except (DeviceStoreUnavailableError, OSError) as exc:
             raise _store_failure(exc) from None
         _LOGGER.info("Device renamed (device=%s actor=%s)", device.id, principal.actor)
-        self._changed()
         return {"device": device.describe()}
 
     async def revoke_devices(
@@ -734,7 +738,7 @@ class AccessService:
             via=via,
         )
         try:
-            await _DEVICE_WRITES.call_async(lambda: store.add(device))
+            await self._write_device(lambda: store.add(device))
         except DeviceNotFoundError:
             _LOGGER.info(
                 "Device not paired: its approver was revoked (approved_by=%s via=%s)",
@@ -751,8 +755,21 @@ class AccessService:
             approved_by,
             via,
         )
-        self._changed()
         return device, token
+
+    async def _write_device[T](
+        self, write: Callable[[], T], *, changed: Callable[[T], bool] | None = None
+    ) -> T:
+        """Publish committed Device changes even if the request stopped waiting."""
+        loop = asyncio.get_running_loop()
+
+        def commit() -> T:
+            result = write()
+            if changed is None or changed(result):
+                loop.call_soon_threadsafe(self._changed)
+            return result
+
+        return await _DEVICE_WRITES.call_async(commit)
 
     async def _expire(self, devices: list[Device]) -> None:
         store = self._store
