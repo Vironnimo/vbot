@@ -5,10 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
-import time
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import Any
 
 from core.chat._programmatic_tools import ProgrammaticTools
@@ -29,13 +27,13 @@ from core.chat._tool_context import (
     _runtime_allowed_tools as _runtime_allowed_tools,
 )
 from core.chat._tool_registry import TOOL_REMOVED_ERROR_CODE as TOOL_REMOVED_ERROR_CODE
-from core.chat._tool_registry import _EmittingToolRegistry, _leaving_call, _safe_schema_fingerprint
+from core.chat._tool_registry import _EmittingToolRegistry, _leaving_call
 from core.chat._tool_result_projection import (
     _read_media_outputs,
     _tool_display_payload,
 )
 from core.chat.errors import ChatError
-from core.chat.events import _emit_tool_context_event, _timing_payload
+from core.chat.events import _emit_tool_context_event
 from core.chat.messages import ChatMessage, JsonObject, ToolCall, ToolCallRejection
 from core.permissions import (
     ApprovalRequirement,
@@ -45,7 +43,7 @@ from core.permissions import (
     run_permission_decision,
     suggest_session_grants,
 )
-from core.runs import TOOL_CALL_DELTA_EVENT, TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT
+from core.runs import TOOL_CALL_DELTA_EVENT
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.sessions.history import skill_tool_activation_name
 from core.skills.policy import SkillPackageRef
@@ -55,20 +53,11 @@ from core.tools import (
     ToolExecutionConfig,
     ToolExecutor,
     ToolNotAllowedError,
-    tool_failure,
 )
-from core.tools.availability import (
-    MEMORY_TOOL_NAME,
-    agent_tool_settings,
-)
-from core.tools.memory import is_memory_read_action
+from core.tools.availability import agent_tool_settings
 from core.utils.logging import get_logger
-from core.utils.timestamps import format_canonical_timestamp
-from core.utils.workers import settle_before_cancelling
 
 _LOGGER = get_logger("chat")
-
-# How long tool_result hooks of a finished call may still run after a Run cancel.
 
 
 async def _session_grant_suggestion(
@@ -497,68 +486,42 @@ async def _fail_tool_calls_without_dispatch(
     boundary.
     """
 
+    registry = _EmittingToolRegistry(
+        context.registry,
+        context.run,
+        assistant_message_id=context.session.assistant_message_id,
+        result_payloads=context,
+    )
     tool_messages: list[ChatMessage] = []
     for index, tool_call in enumerate(tool_calls, start=start_index):
-        started_at = datetime.now(UTC)
-        started_perf = time.perf_counter()
-        contract = context.tool_contracts.get(tool_call.name)
-        fingerprint = (
-            contract.schema_fingerprint
-            if contract is not None
-            else _safe_schema_fingerprint(context.registry, tool_call.name)
+        # Supply only the identity and policy used for event projection. No
+        # executor, callbacks, approval or Secret substitution on this path.
+        recipient = ToolContext(
+            agent_id=context.run.agent_id,
+            session_id=context.run.session_id,
+            session_generation_id=context.session.generation_id,
+            run_id=context.run.id,
+            project_id=context.project_id,
+            subagent_session=context.subagent_session,
+            tool_call_id=tool_call.id,
+            tool_name=tool_call.name,
+            tool_call_index=index,
+            input_contract=context.tool_contracts.get(tool_call.name),
+            workspace=_agent_workspace(context.agent, context.data_root),
+            data_root=context.data_root,
+            vbot_root=context.vbot_root,
+            permissions=context.permissions,
         )
-        display = await _tool_display_payload(
-            context.registry,
-            tool_call.name,
-            tool_call.arguments,
-        )
-
-        async def admitted(call: ToolCall = tool_call, began: datetime = started_at) -> None:
-            await context.record_tool_started(call.id, call.name, format_canonical_timestamp(began))
-            context.run.record_tool_call(call.name)
-            if call.name == MEMORY_TOOL_NAME and not is_memory_read_action(call.arguments):
-                context.run.memory_write_called = True
-
-        await settle_before_cancelling(admitted())
-        context.run.emit(
-            TOOL_CALL_STARTED_EVENT,
-            {
-                "assistant_message_id": context.session.assistant_message_id,
-                "tool_call": {
-                    "id": tool_call.id,
-                    "index": index,
-                    "name": tool_call.name,
-                    "arguments": tool_call.arguments,
-                },
-                "display": display,
-                "schema_fingerprint": fingerprint,
-            },
-        )
-        result = tool_failure(code, message, retryable=retryable)
-        timing = _timing_payload(context.run, tool_call.id, started_at, started_perf)
-        context.run.emit(
-            TOOL_CALL_RESULT_EVENT,
-            {
-                "assistant_message_id": context.session.assistant_message_id,
-                "tool_call": {
-                    "id": tool_call.id,
-                    "index": index,
-                    "name": tool_call.name,
-                },
-                "result": result,
-                "display": display,
-                "timing": timing,
-                "schema_fingerprint": fingerprint,
-                "error_code": code,
-            },
+        result = await registry.reject(
+            recipient, tool_call.arguments, code=code, message=message, retryable=retryable
         )
         tool_messages.append(
             ChatMessage.tool(
                 tool_call_id=tool_call.id,
                 name=tool_call.name,
                 content=json.dumps(result, ensure_ascii=False, separators=(",", ":")),
-                timing=timing,
-                tool_display=display,
+                timing=registry.timing_for_call(tool_call.id),
+                tool_display=registry.display_for_completed_call(tool_call.id),
             )
         )
     return tool_messages

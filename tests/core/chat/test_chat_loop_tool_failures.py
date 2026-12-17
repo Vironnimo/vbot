@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +20,20 @@ from core.chat._step_outcomes import (
     tool_result_facts,
 )
 from core.chat.messages import ToolCall, ToolCallRejection
+from core.extensions import ExtensionRegistry
 from core.providers.adapter import build_tool_call_rejection
 from core.providers.errors import ProviderStreamingUnsupportedError
-from core.runs import TOOL_CALL_RESULT_EVENT, RunStatus
+from core.runs import TOOL_CALL_RESULT_EVENT, TOOL_CALL_STARTED_EVENT, RunStatus
+from core.secrets.agent_secrets import AgentSecrets
 from core.sessions import ToolResultFacts
-from core.tools import ToolContext, ToolContractError, ToolRegistry, tool_failure, tool_success
+from core.tools import (
+    ToolContext,
+    ToolContractError,
+    ToolDisplay,
+    ToolRegistry,
+    tool_failure,
+    tool_success,
+)
 from core.utils.errors import ProviderError
 from tests.core.chat.chat_loop_streaming_test_support import answer
 from tests.core.chat.chat_loop_support import (
@@ -41,6 +51,7 @@ from tests.core.chat.chat_loop_tools_test_support import (
     tool_turn,
 )
 from tests.core.providers.adapter_test_support import response_deltas
+from tests.core.secrets.secrets_test_support import data_directory, open_store
 
 _VALUE_SCHEMA = {
     "type": "object",
@@ -307,15 +318,58 @@ async def test_malformed_tool_calls_container_becomes_rejected_call(tmp_path: Pa
 async def test_iteration_limit_finalizes_with_pinned_tools_and_rejects_further_calls(
     tmp_path: Path,
 ) -> None:
-    invocations: list[JsonObject] = []
+    invocations: list[str] = []
+    rendered: list[JsonObject] = []
+    secret = "protected-fixture-value"
+    arguments = {"value": secret, secret: "{{secret:HIDDEN}}"}
+    safe = {"value": "{{secret:API}}", "{{secret:API}}": "[redacted]"}
+    secrets = AgentSecrets(
+        open_store(tmp_path, data_directory(tmp_path)), clock=lambda: datetime.now(UTC)
+    )
+    secrets.create(
+        name="API",
+        kind="token",
+        values={"value": secret},
+        actor="user",
+        agents=["coder"],
+        lifetime="session",
+        session_id="session-one",
+    )
+
+    def summary(fields: JsonObject) -> str:
+        rendered.append(fields)
+        # A builder can itself contribute protected text.
+        return f"{fields['value']} {secret}"
+
+    def handler(_context: ToolContext, _arguments: JsonObject) -> JsonObject:
+        invocations.append("handler")
+        return tool_success({})
+
+    tools = ToolRegistry()
+    tools.set_secrets(secrets)
+    tools.register(
+        "probe",
+        "Probe.",
+        {"type": "object"},
+        handler,
+        display=ToolDisplay(summary_builder=summary),
+    )
     runtime = tool_runtime(
         tmp_path,
-        _counting_tool(invocations),
+        tools,
         [
-            tool_turn(("call_first", "probe")),
-            tool_turn(("call_ignored", "probe")),
+            tool_turn(("call_first", "probe", arguments)),
+            tool_turn(("call_ignored", "probe", arguments)),
             final("I received the disabled-Tool Result and will answer without Tools."),
         ],
+    )
+    runtime.agent_secrets = secrets
+    runtime.extensions = ExtensionRegistry()
+    runtime.extensions.install_handler(
+        "observer", "tool_call", lambda *_a, **_kw: invocations.append("call")
+    )
+    runtime.extensions.install_handler(
+        "observer", "tool_result", lambda *_a, **_kw: invocations.append("result")
     )
 
     result = await build_chat_loop(runtime, max_tool_iterations=0).send(
@@ -325,6 +379,21 @@ async def test_iteration_limit_finalizes_with_pinned_tools_and_rejects_further_c
     messages = history(runtime)
     assert result.content == "I received the disabled-Tool Result and will answer without Tools."
     assert invocations == []
+    assert rendered == [safe, safe]
+    events = await runtime.timelines.events(last_run(runtime))
+    starts = [event.payload for event in events if event.type == TOOL_CALL_STARTED_EVENT]
+    results = [event.payload for event in events if event.type == TOOL_CALL_RESULT_EVENT]
+    assert [event["tool_call"]["arguments"] for event in starts] == [safe, safe]
+    displays = [m.tool_display for m in messages if m.role == "tool"]
+    assert all(
+        display and display["summary"] == "{{secret:API}} {{secret:API}}" for display in displays
+    )
+    assert (
+        [event["display"] for event in starts]
+        == [event["display"] for event in results]
+        == displays
+    )
+    assert secret not in json.dumps([starts, results, displays])
     requests = runtime.adapter.requests
     assert len(requests) == 3
     _assert_requests_keep_pinned_tools(requests)
