@@ -619,18 +619,17 @@ class SubmissionController:
         if not view.available:
             self.changed(view)
             return
+        # A Run names the bare Agent at admission. Only a receipt supplies
+        # a canonical address that can replace the view's current routing.
+        receipt_agent = result.get("agent_id") if result.get("accepted") else None
         if result.get("session_id") and view.session is None:
-            self.app.navigation.move_view(
-                view, result.get("agent_id") or view.agent, result["session_id"]
-            )
+            self.app.navigation.move_view(view, receipt_agent or view.agent, result["session_id"])
             view.pending_session_id = None
             if self.app.conversation is view:
                 async with self.app._render_lock:
                     await self.app.transcript.clear()
-        elif (
-            result.get("session_id") and result.get("agent_id") and result["agent_id"] != view.agent
-        ):
-            self.app.navigation.move_view(view, result["agent_id"], result["session_id"])
+        elif result.get("session_id") and receipt_agent and receipt_agent != view.agent:
+            self.app.navigation.move_view(view, receipt_agent, result["session_id"])
         elif view.session is None:
             view.pending_session_id = None
         self.changed(view)

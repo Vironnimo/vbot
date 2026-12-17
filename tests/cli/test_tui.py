@@ -214,7 +214,11 @@ class Server(TerminalClient):
             if self.fail_send:
                 raise ClientError("Unknown test outcome", state="unknown")
             self.active = True
-            return {"session_id": params.get("session_id", "new-session"), "run_id": "run-one"}
+            return {
+                "agent_id": params["agent_id"].partition("@")[0],
+                "session_id": params.get("session_id", "new-session"),
+                "run_id": "run-one",
+            }
         if method == "chat.queue_update":
             self.queued[0]["content"] = params["content"]
             return {"item": self.queued[0]}

@@ -13,6 +13,7 @@ from textual.widgets import TextArea
 
 from cli.tui import _timers, run_tui
 from cli.tui.app import ConversationApp
+from cli.tui.dialogs import Picker
 from cli.tui.drafts import DraftStore, draft_record, restore_draft, saved_input_record
 from cli.tui.state import Conversation, JsonObject
 from cli.tui.transport import ClientError
@@ -599,6 +600,9 @@ async def test_displaced_pending_draft_tracks_the_original_submission(
             await app.navigation.resource_changed(
                 {"kind": "agents", "scope": {"old_agent_id": "old", "new_agent_id": "main"}}
             )
+            await app.navigation.resource_changed(
+                {"kind": "agents", "scope": {"old_agent_id": "main", "new_agent_id": "renamed"}}
+            )
         else:
             new = Conversation("main")
             await app.navigation.open(new)
@@ -616,6 +620,9 @@ async def test_displaced_pending_draft_tracks_the_original_submission(
             assert settled == saved
         else:
             assert settled["draft"] == "Later draft"
+            assert settled["agent"] == "renamed"
+            histories = [params for method, params in server.calls if method == "chat.timeline"]
+            assert histories[-1]["agent_id"] == "renamed"
             assert not settled["uncertain"] and settled["uncertain_submission"] is None
         restoring = app._start(app.submissions.restore)
         await pilot.pause()
@@ -623,3 +630,45 @@ async def test_displaced_pending_draft_tracks_the_original_submission(
         await restoring.wait()
         assert app.conversation is pending and pending.uncertain == server.fail_send
         assert sum(method == "chat.stream" for method, _ in server.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_back_reclaims_a_displaced_first_send_after_session_assignment() -> None:
+    server = Server()
+    server.release_send.clear()
+    first = draft_record(Conversation("builder@work", draft="First input"))
+    second = draft_record(Conversation("builder@work", draft="Other draft"))
+    assert first and second
+    app = ConversationApp(
+        server, agent_id="builder@work", restored_drafts={"first": first, "second": second}
+    )
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        send = app.action_send()
+        await server.sent.wait()
+        editor = app.query_one("#composer", TextArea)
+        editor.load_text("Later draft")
+        await app.navigation.open(Conversation("main", session="other"))
+        restore = app._start(app.submissions.restore)
+        await pilot.pause()
+        await pilot.press("down", "enter")
+        await restore.wait()
+        server.release_send.set()
+        await send.wait()
+        assert editor.text == "Other draft"
+        histories = [params for method, params in server.calls if method == "chat.timeline"]
+        assert histories[-1]["agent_id"] == "builder@work"
+
+        await app.action_previous_conversation().wait()
+        await app.action_previous_conversation().wait()
+        assert editor.text == "Later draft"
+        assert app.conversation is not None and app.conversation.agent == "builder@work"
+        picker = app._start(app.submissions.restore)
+        await pilot.pause()
+        assert isinstance(app.screen, Picker)
+        assert sorted(value for _, value in app.screen.choices) == [
+            ("view", "first"),
+            ("view", "second"),
+        ]
+        await pilot.press("escape")
+        await picker.wait()

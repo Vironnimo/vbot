@@ -181,7 +181,12 @@ class ConversationController:
         if self.stream:
             self.stream.cancel()
         self.stream, self.stream_path = None, None
-        view = self.views.setdefault(view.key, view)
+        # A draft on the backstack may have gained its own address since
+        # another draft displaced it. Reclaim it through the same path as F11.
+        if known := self.views.get(view.key):
+            view = known
+        else:
+            self.replace_view(view)
         self.cache_history(view)
         async with self.app._render_lock:
             self.app.conversation = view
