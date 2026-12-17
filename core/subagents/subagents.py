@@ -12,7 +12,7 @@ through :meth:`SubAgentCoordinator.subagents`, ``running_work`` and
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, cast
 
@@ -114,7 +114,7 @@ from core.subagents._interpretation import (
     yours_text,
 )
 from core.subagents._tree import SubAgentTreeControl
-from core.subagents._types import SubAgentState, SubAgentStopOutcome
+from core.subagents._types import SubAgentState, SubAgentStop, SubAgentStopOutcome
 from core.subagents._types import SubAgentStatus as SubAgentStatus
 from core.subagents._types import SubAgentTree as SubAgentTree
 from core.subagents.catalog import SubAgentPromptTarget, build_subagent_prompt_targets
@@ -458,6 +458,16 @@ class SubAgentCoordinator:
         initiator: str = "user_stop_all",
     ) -> int:
         return await self._tree.stop_tree(address, reason=reason, initiator=initiator)
+
+    async def stop_work(
+        self,
+        target: SubAgentStop,
+        *,
+        stop_all: Callable[[SessionAddress], Awaitable[tuple[int, bool]]] | None = None,
+        on_withdraw: Callable[[SessionAddress], None] | None = None,
+    ) -> int:
+        """Stop the selected turn, optionally including the Session's background work."""
+        return await self._tree.stop_work(target, stop_all=stop_all, on_withdraw=on_withdraw)
 
     async def work_snapshot(
         self, address: SessionAddress, *, include_entries: bool = False
@@ -1199,4 +1209,10 @@ def _log_message_delivery(delivery: asyncio.Future[None]) -> None:
     _LOGGER.warning("Sub-Agent message to its Parent failed: %s", delivery.exception())
 
 
-__all__ = ["SubAgentCoordinator", "SubAgentState", "SubAgentStatus", "SubAgentStopOutcome"]
+__all__ = [
+    "SubAgentCoordinator",
+    "SubAgentState",
+    "SubAgentStatus",
+    "SubAgentStop",
+    "SubAgentStopOutcome",
+]

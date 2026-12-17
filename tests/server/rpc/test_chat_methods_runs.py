@@ -22,12 +22,14 @@ from core.runs import (
     RunExecutionOwner,
     RunInterruptedError,
     RunKind,
+    RunNotFoundError,
 )
 from core.sessions import ChatSession, ChatSessionManager, SessionAddress
 from core.subagents.links import link_session
 from core.tools import ToolContext, tool_success
 from core.tools.process_tree import RunningProcess
 from server.access import Principal, bound_principal
+from server.events import ServerEventBus
 from server.extension_services import bind_application_services
 from server.file_delivery import FileDelivery
 from server.rpc.errors import (
@@ -46,7 +48,7 @@ from tests.core.tools.command_manager_helpers import (
     format_report,
     turns,
 )
-from tests.server.rpc.chat_methods_test_support import call
+from tests.server.rpc.chat_methods_test_support import call, resource_changes
 from tests.server.rpc_test_support import JsonObject, StubAdapter, make_state
 
 ADDRESS = SessionAddress(project_id=None, agent_id="coder", session_id="session-one")
@@ -366,6 +368,94 @@ async def test_stop_all_stops_the_session_tree_and_reports_how_much_it_stopped(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scope", "failure"),
+    [("turn", None), ("tree", None), ("tree", RunNotFoundError), ("tree", asyncio.CancelledError)],
+)
+async def test_subagent_stop_withdraws_only_the_listed_send_and_protects_its_successor(
+    tmp_path: Path, scope: str, failure: type[BaseException] | None
+) -> None:
+    harness = SubAgentHarness(tmp_path)
+    manager = harness.manager
+    goals: Any = SimpleNamespace(pause_for_stop=AsyncMock(return_value=False))
+    state = SimpleNamespace(
+        runtime=SimpleNamespace(subagents=harness.coordinator),
+        command_dispatcher=CommandDispatcher(
+            manager, stop_all=harness.coordinator.stop_tree, goals=goals
+        ),
+        event_bus=ServerEventBus(),
+    )
+    try:
+        child = await harness.spawn()
+        await harness.settle()
+        address = harness.subagent_session(child["id"])
+        generation = harness.sessions.get(address).generation_id
+        target = {"agent_id": address.agent_id, "session_id": address.session_id, "id": child["id"]}
+        params = {**target, "expected_generation_id": generation, "scope": scope}
+        async with manager.pause_queue(address):
+            human = await manager.enqueue(address, _hold_until_cancelled)
+            for content in ("selected", "successor"):
+                sent = await harness.call({"action": "send", "id": child["id"], "content": content})
+                assert sent["ok"]
+            _, selected, successor = manager.list_queued(
+                address.agent_id, address.session_id, project_id=address.project_id
+            )
+            inspection = (await call(state, "subagent.inspect", **target))["result"]
+            assert inspection["generation_id"] == generation
+            assert inspection["status"] == "queued"
+            assert inspection["item_id"] == selected.item_id
+            request = {**params, "item_id": selected.item_id}
+            with bound_principal(Principal("host"), agent_cli=True):
+                refused = await call(state, "subagent.stop", **request)
+                assert refused["error"]["code"] == "access_denied"
+            with bound_principal(Principal("host")):
+                for stale in ({"expected_generation_id": "other"}, {"id": "other"}):
+                    refused = await call(state, "subagent.stop", **{**request, **stale})
+                    assert refused["error"]["code"] == RPC_ERROR_RUN_NOT_FOUND
+                assert not selected.future.done()
+                assert not resource_changes(state, "queue")
+                goals.pause_for_stop.side_effect = failure
+                if failure is asyncio.CancelledError:
+                    with pytest.raises(asyncio.CancelledError):
+                        await call(state, "subagent.stop", **request)
+                elif failure:
+                    failed = await call(state, "subagent.stop", **request)
+                    assert failed["error"]["code"] == RPC_ERROR_RUN_NOT_FOUND
+                else:
+                    assert (await call(state, "subagent.stop", **request))["result"]["stopped"] == 1
+                goals.pause_for_stop.side_effect = None
+                assert selected.future.cancelled()
+                assert (await call(state, "subagent.stop", **request))["result"]["stopped"] == 0
+                assert resource_changes(state, "queue") == [
+                    {
+                        "kind": "queue",
+                        "scope": {
+                            "project_id": address.project_id,
+                            "agent_id": address.agent_id,
+                            "session_id": address.session_id,
+                        },
+                    }
+                ]
+                assert not human.future.done() and not successor.future.done()
+                inspection = (await call(state, "subagent.inspect", **target))["result"]
+                assert inspection["item_id"] == successor.item_id
+                assert goals.pause_for_stop.await_count == int(scope == "tree")
+
+        run = await human.future
+        await run.wait_admitted()
+        with bound_principal(Principal("host")):
+            assert (await call(state, "subagent.stop", **request))["result"]["stopped"] == 0
+            assert not run.cancel_requested
+            assert (await call(state, "subagent.stop", **params, run_id=run.id))["result"][
+                "stopped"
+            ] == 1
+            assert run.cancel_reason == "user"
+            assert (await successor.future).id != run.id
+    finally:
+        await harness.close()
+
+
+@pytest.mark.asyncio
 async def test_extension_cannot_cancel_an_owned_user_run_through_stop_all() -> None:
     state, run = await _held_run()
     run.execution_owner = RunExecutionOwner("fixture", "group", "one", "generation", "epoch")
@@ -466,6 +556,8 @@ async def test_work_lists_descendant_and_command_addresses_without_timeline_page
                 "subagent_id": "sub-deep",
                 "parent_id": "sub-child",
                 "run_id": active.id,
+                "generation_id": harness.sessions.get(deep).generation_id,
+                "item_id": None,
                 "reply_target": "parent",
                 "tool_name": None,
             }

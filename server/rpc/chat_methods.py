@@ -23,6 +23,7 @@ from core.sessions import (
     new_session_id,
 )
 from core.sessions.errors import SessionNotFoundError
+from core.subagents import SubAgentStop
 from core.tools import builtin_payload_owner
 from core.tools.command_manager import (
     COMMAND_RECENT_LINES,
@@ -683,6 +684,38 @@ async def _stop_all_chat(state: Any, params: JsonObject) -> JsonObject:
     return {"ok": True, "stopped": stopped}
 
 
+async def _subagent_stop(state: Any, params: JsonObject) -> JsonObject:
+    """Apply the operator's selection, including Stop all only when explicit."""
+    _reject_unsupported(
+        params,
+        {"agent_id", "session_id", "id", "expected_generation_id", "scope", "run_id", "item_id"},
+        "subagent.stop",
+    )
+    if not is_ssh_operator():
+        raise RpcError("access_denied", "Only the user can stop Sub-Agent work.")
+    scope = _required_string(params, "scope")
+    target = SubAgentStop(
+        session=_required_session_address(params),
+        id=_required_string(params, "id"),
+        generation_id=_required_string(params, "expected_generation_id"),
+        run_id=_optional_string(params, "run_id"),
+        item_id=_optional_string(params, "item_id"),
+    )
+    if scope not in {"turn", "tree"} or (target.run_id and target.item_id):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "Invalid Sub-Agent stop selection.")
+    if scope == "turn" and not (target.run_id or target.item_id):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "Select a Run or a Queue item.")
+    try:
+        stopped = await state.runtime.subagents.stop_work(
+            target,
+            stop_all=state.command_dispatcher.stop_all if scope == "tree" else None,
+            on_withdraw=lambda address: _publish_queue_changed(state, address),
+        )
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
+    return {"stopped": stopped}
+
+
 def _session_command(state: Any, params: JsonObject, method: str) -> CommandReport:
     """The background command ``command_id`` of the Session ``session_id``.
 
@@ -821,5 +854,6 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "chat.queue_remove": _chat_queue_remove,
         "chat.queue_update": _chat_queue_update,
         "subagent.inspect": _subagent_inspect,
+        "subagent.stop": _subagent_stop,
         "subagent.tree": _subagent_tree,
     }

@@ -24,8 +24,16 @@ export function createRunActivityProjection({
   updateSubAgentRunStatuses,
   onReflectionFinished = () => {},
 }) {
-  function hasOtherActiveRun(address, sessionId, runId, replayActiveIds) {
-    const session = chatState.sessions[sessionKey(address, sessionId)];
+  function hasOtherSelection(address, sessionId, runId, replayActiveIds) {
+    const key = sessionKey(address, sessionId);
+    // A Sub-Agent need never have been opened as a Chat. Its confirmed
+    // selection can also be newer than that Chat's last streamed Run.
+    const statuses = chatState.subAgentStatuses;
+    const selected = statuses[`sessionRun:${key}`];
+    if (runId && statuses[`session:${key}`] && selected != null) {
+      return selected !== runId;
+    }
+    const session = chatState.sessions[key];
     const currentId = session?.currentRun?.runId;
     return (
       currentId &&
@@ -37,13 +45,14 @@ export function createRunActivityProjection({
   function trackSubAgentRunStatus(event, replayActiveIds) {
     const updates = {};
     trackExplicitSubAgentStatus(event, updates, replayActiveIds);
-    // A Session can already be running a successor when the previous
-    // Run's last Tool and terminal arrive. Keep those facts on that Run.
+    // A successor can already be queued, running or finished when the
+    // previous Run's last Tool and terminal arrive. A live start advances
+    // the selection. Older facts stay on the Run they name.
     const address =
       typeof event.agent_id === 'string' ? event.agent_id.trim() : '';
     const statusAddress =
       (replayActiveIds || event.type !== 'run_started') &&
-      hasOtherActiveRun(
+      hasOtherSelection(
         address,
         event.session_id,
         event.run_id,
@@ -138,7 +147,7 @@ export function createRunActivityProjection({
       typeof data?.run_id === 'string' ? data.run_id.trim() : '';
     const updateSession = !(
       (replayActiveIds || childRunId) &&
-      hasOtherActiveRun(
+      hasOtherSelection(
         childAddress,
         childSessionId,
         childRunId,

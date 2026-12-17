@@ -458,10 +458,11 @@ export function createChatViewActions(context) {
     });
   };
 
-  const handleStopSubAgentWork = async ({ tool, target } = {}) => {
+  const handleStopSubAgentWork = async ({ tool, target, subAgentId } = {}) => {
     await context.chatController.stopSubAgentWork({
       tool,
       target,
+      subAgentId,
       sessionState: context.target.activeSessionState,
       projectId: context.target.displayedSessionProjectId(),
     });

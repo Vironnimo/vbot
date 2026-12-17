@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from core.runs import (
     Run,
+    RunKind,
+    RunNotFoundError,
     RunStatus,
     is_silent_answer,
 )
@@ -29,6 +33,7 @@ from core.subagents.forwarding import (
     running_entries,
 )
 from core.subagents.links import (
+    SubAgentLink,
     descendants,
     read_link,
 )
@@ -43,7 +48,7 @@ if TYPE_CHECKING:
     from core.runtime.interfaces import RuntimeServices
 
 from core.subagents._delegation import _emit, _event_data, _latest_tool_name, _run_end
-from core.subagents._types import SubAgentState, SubAgentStatus, SubAgentStopOutcome
+from core.subagents._types import SubAgentState, SubAgentStatus, SubAgentStop, SubAgentStopOutcome
 
 # The WebUI's names for the kinds of running work `inspect` reports.
 _INSPECTED_WORK_KINDS = {
@@ -51,6 +56,17 @@ _INSPECTED_WORK_KINDS = {
     "background command": "command",
     "terminal": "terminal",
 }
+
+
+@dataclass(frozen=True)
+class _CurrentTurn:
+    status: SubAgentStatus
+    run: Run | None = None
+    item_id: str | None = None
+
+    @property
+    def run_id(self) -> str | None:
+        return self.run.id if self.run is not None else None
 
 
 class SubAgentTreeControl:
@@ -72,6 +88,32 @@ class SubAgentTreeControl:
         self._suppress_wakes = suppress_wakes
         self._pending_wakes = pending_wakes
 
+    def _current_turn(self, link: SubAgentLink) -> _CurrentTurn:
+        """One selection rule for the displayed work and the stop precondition."""
+        address = link.session
+        manager = self._runtime.chat_run_manager
+        run = manager.active_run(
+            agent_id=address.agent_id, session_id=address.session_id, project_id=address.project_id
+        )
+        if run is not None:
+            return _CurrentTurn("working", run=run)
+        queue = manager.list_queued(
+            address.agent_id, address.session_id, project_id=address.project_id
+        )
+        # The Session can also hold human input and other producers' work.
+        # Only a transient Parent send belongs to this Sub-Agent control.
+        for item in queue:
+            admission = item.admission
+            if (
+                admission.run_kind == RunKind.SUBAGENT
+                and admission.work_id == link.id
+                and admission.expected_session_generation_id == link.generation_id
+                and admission.accessor_input_id is None
+                and not item.internal
+            ):
+                return _CurrentTurn("queued", item_id=item.item_id)
+        return _CurrentTurn("queued" if queue else "idle")
+
     async def inspect(
         self,
         agent_id: str,
@@ -88,9 +130,9 @@ class SubAgentTreeControl:
         address = SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id)
         sessions = self._runtime.chat_sessions
         session = await sessions.get_async(address)
-        manager = self._runtime.chat_run_manager
         projection: JsonObject = {
             "id": subagent_id,
+            "generation_id": session.generation_id,
             "agent_id": agent_id,
             "session_id": session_id,
             "running": [
@@ -104,7 +146,8 @@ class SubAgentTreeControl:
         link = await sessions.run_async(read_link, sessions, address, strict=True)
         if link is None or link.id != subagent_id or link.generation_id != session.generation_id:
             return None
-        active = manager.active_run(agent_id=agent_id, session_id=session_id, project_id=project_id)
+        turn = self._current_turn(link)
+        active = turn.run
         if active is not None:
             return {
                 **projection,
@@ -116,11 +159,17 @@ class SubAgentTreeControl:
                 "started_at": active.created_at,
                 "tool_name": _latest_tool_name(active),
             }
-        if manager.list_queued(agent_id, session_id, project_id=project_id):
-            return {**projection, "run_id": None, "status": "queued", "result": None}
+        if turn.status == "queued":
+            return {
+                **projection,
+                "run_id": None,
+                "status": "queued",
+                "item_id": turn.item_id,
+                "result": None,
+            }
         result = await session.load_run_result_async()
         if result is None or result.summary.run_id is None or result.summary.status is None:
-            return None
+            return {**projection, "run_id": None, "status": "idle", "result": None}
         assistant, summary = result.assistant, result.summary
         content = assistant.content if assistant is not None else None
         return {
@@ -230,12 +279,9 @@ class SubAgentTreeControl:
             running: list[JsonObject] = []
             for link in links:
                 child = link.session
-                active = runtime.chat_run_manager.active_run(
-                    agent_id=child.agent_id,
-                    session_id=child.session_id,
-                    project_id=child.project_id,
-                )
-                if active is None and not is_working(runtime, child):
+                turn = self._current_turn(link)
+                active = turn.run
+                if turn.status == "idle":
                     continue
                 running.append(
                     {
@@ -245,7 +291,9 @@ class SubAgentTreeControl:
                         "status": "running" if active is not None else "queued",
                         **owner_fields(child),
                         "parent_id": ids.get(link.parent),
-                        "run_id": active.id if active is not None else None,
+                        "generation_id": link.generation_id,
+                        "run_id": turn.run_id,
+                        "item_id": turn.item_id,
                         "reply_target": link.reply_target,
                         "tool_name": _latest_tool_name(active) if active is not None else None,
                     }
@@ -310,19 +358,7 @@ class SubAgentTreeControl:
         states: list[SubAgentState] = []
         for link in tree:
             address = link.session
-            run = runtime.chat_run_manager.active_run(
-                agent_id=address.agent_id,
-                session_id=address.session_id,
-                project_id=address.project_id,
-            )
-            last_tool: str | None = None
-            status: SubAgentStatus
-            if run is not None:
-                status, last_tool = "working", _latest_tool_name(run)
-            elif is_working(runtime, address):
-                status = "queued"
-            else:
-                status = "idle"
+            turn = self._current_turn(link)
             states.append(
                 SubAgentState(
                     id=link.id,
@@ -330,8 +366,10 @@ class SubAgentTreeControl:
                     agent_id=subagent_address(link),
                     session=address,
                     parent_id=ids.get(link.parent) if link.parent != caller else None,
-                    status=status,
-                    last_tool=last_tool,
+                    status=turn.status,
+                    run_id=turn.run_id,
+                    item_id=turn.item_id,
+                    last_tool=_latest_tool_name(turn.run) if turn.run is not None else None,
                     activity_file=activity_paths.get(address),
                     reply_target=link.reply_target,
                     last_run_status=link.last_run_status,
@@ -350,6 +388,66 @@ class SubAgentTreeControl:
             entry.describe() for entry in await running_entries(self._runtime, subagent.session)
         ]
 
+    @asynccontextmanager
+    async def _stop_target(
+        self, target: SubAgentState | SubAgentStop
+    ) -> AsyncIterator[SubAgentLink | None]:
+        # A Session can be archived and its address reused between listing
+        # and stopping. Keep the checked generation stable through cleanup.
+        address = target.session
+        sessions = self._runtime.chat_sessions
+        async with self._runtime.chat_run_manager.prepare_admission(
+            address.agent_id, project_id=address.project_id, session_id=address.session_id
+        ):
+            link = await sessions.run_async(read_link, sessions, address, strict=True)
+            if link is None or link.id != target.id or link.generation_id != target.generation_id:
+                yield None
+            else:
+                yield link
+
+    async def stop_work(
+        self,
+        target: SubAgentStop,
+        *,
+        stop_all: Callable[[SessionAddress], Awaitable[tuple[int, bool]]] | None,
+        on_withdraw: Callable[[SessionAddress], None] | None,
+    ) -> int:
+        """Stop an operator's exact selection. A successor is never a substitute."""
+        address = target.session
+        manager = self._runtime.chat_run_manager
+        async with self._stop_target(target) as link:
+            if link is None:
+                raise RunNotFoundError("The selected Sub-Agent is no longer available.")
+            # Keep successors out of tree cleanup. Wait for any Parent send to
+            # finish admission, but release the tree lock before awaiting a Run.
+            async with manager.pause_queue(address):
+                async with self._admission_lock:
+                    turn = self._current_turn(link)
+                    if (turn.run_id, turn.item_id) != (target.run_id, target.item_id):
+                        return 0
+                    withdrawn = 0
+                    if turn.item_id is not None:
+                        if not manager.remove_queued(
+                            address.agent_id,
+                            address.session_id,
+                            turn.item_id,
+                            project_id=address.project_id,
+                        ):
+                            return 0
+                        withdrawn = 1
+                        # Withdrawal is final even if Stop all fails or is cancelled.
+                        if on_withdraw is not None:
+                            on_withdraw(address)
+                if stop_all is not None:
+                    stopped, paused = await stop_all(address)
+                    return withdrawn + stopped + int(paused)
+                if turn.run_id is not None:
+                    run = await manager.cancel(
+                        turn.run_id, reason=USER_CANCEL_REASON, initiator="rpc"
+                    )
+                    return int(run.status == RunStatus.CANCELLED)
+                return withdrawn
+
     async def stop_subagent(
         self, context: ToolContext, subagent: SubAgentState
     ) -> SubAgentStopOutcome:
@@ -359,19 +457,9 @@ class SubAgentTreeControl:
         Sub-Agent's stopped turn is not forwarded to it; a deeper one's is
         forwarded to its own Parent when its answer is addressed there.
         """
-        # A Session can be archived and its address reused between listing
-        # and stopping. Keep the checked generation stable through cleanup.
         address = subagent.session
-        sessions = self._runtime.chat_sessions
-        async with self._runtime.chat_run_manager.prepare_admission(
-            address.agent_id, project_id=address.project_id, session_id=address.session_id
-        ):
-            link = await sessions.run_async(read_link, sessions, address, strict=True)
-            if (
-                link is None
-                or link.id != subagent.id
-                or link.generation_id != subagent.generation_id
-            ):
+        async with self._stop_target(subagent) as link:
+            if link is None:
                 return "idle"
             stopped = await settle_before_cancelling(
                 self._stop_subtree(

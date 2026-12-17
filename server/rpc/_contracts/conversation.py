@@ -1171,6 +1171,7 @@ SERVICE_EXCLUSIONS = {
     "chat.retry": "Only the operator can manually resume an unfinished turn.",
     "chat.queue_update": "Edits human content while retaining human provenance; accessor-only.",
     "chat.stop_command": "Records a user stop and delivers a user-stop notice; accessor-only.",
+    "subagent.stop": "Stops the operator's selected Sub-Agent work with user authority.",
     "agent.apply_access_defaults": (
         "Applying shared Tool and Skill defaults across Agents is an operator-only action."
     ),

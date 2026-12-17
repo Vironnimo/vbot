@@ -102,6 +102,15 @@ export function inspectSubAgentWork(params = {}, options = {}) {
   return rpc('subagent.inspect', params, options);
 }
 
+export function stopSubAgent(params, options = {}) {
+  requirePlainObject(
+    params,
+    'Sub-agent stop request must be an object',
+    'subagent.stop',
+  );
+  return rpc('subagent.stop', params, options);
+}
+
 export function startChatRun(params = {}, options = {}) {
   requirePlainObject(params, 'Chat request must be an object', 'chat.stream');
   return rpc('chat.stream', params, options);

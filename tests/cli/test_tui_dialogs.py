@@ -430,9 +430,22 @@ async def test_activity_inspects_and_stops_the_selected_child_not_its_parent(
 
     async def respond(method: str, params: JsonObject | None = None) -> JsonObject:
         if method == "chat.work" and source == "live":
-            return {"running": [{"kind": "subagent", "label": "Investigate the bug", **child}]}
+            return {
+                "running": [
+                    {
+                        "kind": "subagent",
+                        "label": "Investigate the bug",
+                        **child,
+                        "generation_id": "child-generation",
+                        "status": "queued",
+                        "item_id": "queued",
+                    }
+                ]
+            }
         if method == "subagent.inspect":
-            return child
+            return {**child, "generation_id": "child-generation", "run_id": "current"}
+        if method == "subagent.stop":
+            return {"stopped": 0}
         return await original_rpc(method, params)
 
     rpc = AsyncMock(side_effect=respond)
@@ -456,20 +469,26 @@ async def test_activity_inspects_and_stops_the_selected_child_not_its_parent(
         calls = [
             entry
             for entry in rpc.await_args_list
-            if entry.args[0] in {"subagent.inspect", "chat.stop_all"}
+            if entry.args[0] in {"subagent.inspect", "subagent.stop", "chat.stop_all"}
         ]
+        target = {
+            "agent_id": "worker@project-one",
+            "session_id": "child-session",
+            "id": "child-task",
+        }
         assert calls == [
+            call("subagent.inspect", target),
             call(
-                "subagent.inspect",
+                "subagent.stop",
                 {
-                    "agent_id": "worker@project-one",
-                    "session_id": "child-session",
-                    "id": "child-task",
+                    **target,
+                    "expected_generation_id": "child-generation",
+                    "scope": "tree",
+                    "run_id": "current" if source == "history" else None,
+                    "item_id": "queued" if source == "live" else None,
                 },
             ),
-            call(
-                "chat.stop_all", {"agent_id": "worker@project-one", "session_id": "child-session"}
-            ),
+            call("subagent.inspect", target),
         ]
         assert app.conversation is not None
         assert (app.conversation.agent, app.conversation.session) == ("main", "session-one")

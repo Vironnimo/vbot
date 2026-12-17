@@ -937,6 +937,9 @@ async def _subagent_tree(state: Any, params: JsonObject) -> JsonObject:
                 "session_id": subagent.session.session_id,
                 "parent_id": subagent.parent_id,
                 "status": subagent.status,
+                "generation_id": subagent.generation_id,
+                "run_id": subagent.run_id,
+                "item_id": subagent.item_id,
             }
             for subagent in subagents
         ]

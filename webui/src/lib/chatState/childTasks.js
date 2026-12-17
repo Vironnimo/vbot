@@ -36,14 +36,39 @@ const RPC_ERROR_COMMAND_NOT_FOUND = 'command_not_found';
 export function createChatChildTasks({ chatState, operations, errorMessage }) {
   const subAgentStatusVerificationKeys = new Set();
   const subAgentStatusInflightKeys = new Set();
-  const subAgentWorkInflightIds = new Set();
+  const subAgentInspections = new Map();
+  // Consecutive calls can have the same Tool name. Track writes, bounded
+  // by the same eviction as the status cache.
+  const toolRevisions = new Map();
+  let toolRevision = 0;
 
   function trimmedString(value) {
     return typeof value === 'string' ? value.trim() : '';
   }
 
+  // Both the stream and inspection can move the Session to its next Run.
+  // Carry only that Run's details across the switch. A Tool event may
+  // already have reached its Run while the Session still followed another.
+  function projectSelectedRunDetails(updates) {
+    const statuses = chatState.subAgentStatuses;
+    for (const [key, runId] of Object.entries(updates)) {
+      if (!key.startsWith('sessionRun:') || statuses[key] === runId) continue;
+      // Initial resolution can have live Session details but no known Run.
+      if (runId && statuses[key] == null) continue;
+      const sessionKey = key.slice('sessionRun:'.length);
+      for (const field of ['Tool', 'Started', 'Duration']) {
+        const runKey = `run${field}:${runId}`;
+        const sessionField = `session${field}:${sessionKey}`;
+        const value = runId ? (updates[runKey] ?? statuses[runKey]) : undefined;
+        if (value != null || statuses[sessionField] != null)
+          updates[sessionField] = value ?? (field === 'Duration' ? null : '');
+      }
+    }
+  }
+
   function applySubAgentStatusUpdates(updates, { replaceActive = false } = {}) {
     if (replaceActive) subAgentStatusVerificationKeys.clear();
+    projectSelectedRunDetails(updates);
     const { entries, evictedKeys } = replaceActive
       ? replaceActiveSubAgentStatuses(
           chatState.subAgentStatuses,
@@ -56,6 +81,12 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
           SUBAGENT_STATUS_CACHE_LIMIT,
         );
     chatState.subAgentStatuses = entries;
+    for (const key of Object.keys(updates)) {
+      if (key.startsWith('runTool:') || key.startsWith('sessionTool:')) {
+        toolRevisions.set(key, ++toolRevision);
+      }
+    }
+    for (const key of evictedKeys) toolRevisions.delete(key);
     for (const guardKey of subAgentGuardKeysForEvictedStatuses(evictedKeys)) {
       subAgentStatusVerificationKeys.delete(guardKey);
     }
@@ -78,16 +109,52 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     if (status === 'running') {
       return 'running';
     }
+    if (status === 'idle') return 'idle';
     return 'completed';
+  }
+
+  function selectionCurrent(sessionKey, workId, previous) {
+    return [
+      `session:${sessionKey}`,
+      `sessionStarted:${sessionKey}`,
+      `sessionRun:${sessionKey}`,
+      `workGeneration:${workId}`,
+      `workQueue:${workId}`,
+      `workRun:${workId}`,
+    ].every((key) => chatState.subAgentStatuses[key] === previous[key]);
+  }
+
+  function recordSelection(updates, sessionKey, workId, entry, runId) {
+    if (workId && entry.generation_id) {
+      updates[`workGeneration:${workId}`] = entry.generation_id;
+      updates[`workQueue:${workId}`] = entry.item_id ?? '';
+    }
+    // An idle tree snapshot doesn't identify the last finished Run.
+    // Only an exact idle inspection or a queued send clears the selection.
+    if (runId == null) return;
+    updates[`sessionRun:${sessionKey}`] = runId;
+    if (workId) updates[`workRun:${workId}`] = runId;
+  }
+
+  // Repeated snapshots must not wake subscribers to the status cache.
+  // Live events still record Tool writes even when the name repeats.
+  function applySnapshot(updates) {
+    for (const key of Object.keys(updates)) {
+      if (chatState.subAgentStatuses[key] === updates[key]) delete updates[key];
+    }
+    if (Object.keys(updates).length) applySubAgentStatusUpdates(updates);
   }
 
   function applySubAgentInspection(
     { agentId, sessionId, runId = '', workId = '' },
     inspection,
-    previousStatuses = chatState.subAgentStatuses,
+    previousStatuses,
+    previousToolRevision,
   ) {
     let status = normalizedSubAgentStatus(inspection?.status);
-    const inspectedRunId = trimmedString(inspection?.run_id) || runId;
+    const inspectedRunId =
+      trimmedString(inspection?.run_id) ||
+      (['queued', 'idle'].includes(status) ? '' : runId || null);
     const knownStatus = chatState.subAgentStatuses[`run:${inspectedRunId}`];
     const stale =
       inspectedRunId &&
@@ -99,24 +166,16 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     const updates = {};
     if (inspectedRunId) {
       updates[`run:${inspectedRunId}`] = status;
-      if (workId) {
-        updates[`workRun:${workId}`] = inspectedRunId;
-      }
     }
     // Session-scoped keys use the requesting row's address — the child's
     // outside address the row itself reads (`chatRunStream/activity.js`).
     const address = trimmedString(agentId);
     const sessionKey = `${address}::${sessionId}`;
     const sessionCurrent =
-      address &&
-      ['session', 'sessionStarted', 'sessionRun'].every(
-        (kind) =>
-          chatState.subAgentStatuses[`${kind}:${sessionKey}`] ===
-          previousStatuses[`${kind}:${sessionKey}`],
-      );
+      address && selectionCurrent(sessionKey, workId, previousStatuses);
     if (sessionCurrent) {
+      recordSelection(updates, sessionKey, workId, inspection, inspectedRunId);
       updates[`session:${sessionKey}`] = status;
-      if (inspectedRunId) updates[`sessionRun:${sessionKey}`] = inspectedRunId;
     }
 
     const startedAt =
@@ -136,28 +195,28 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     }
     const toolName = trimmedString(inspection?.tool_name);
     if (!stale && toolName) {
-      if (inspectedRunId) {
-        updates[`runTool:${inspectedRunId}`] = toolName;
+      // A Tool event can advance either projection without changing status.
+      const runTool = `runTool:${inspectedRunId}`;
+      const sessionTool = `sessionTool:${sessionKey}`;
+      const unchanged = (key) =>
+        (toolRevisions.get(key) ?? 0) <= previousToolRevision &&
+        chatState.subAgentStatuses[key] === previousStatuses[key];
+      if (inspectedRunId && unchanged(runTool)) {
+        updates[runTool] = toolName;
       }
-      if (sessionCurrent) updates[`sessionTool:${sessionKey}`] = toolName;
+      if (sessionCurrent && unchanged(sessionTool)) {
+        updates[sessionTool] = toolName;
+      }
     }
-    if (Object.keys(updates).length > 0) {
-      applySubAgentStatusUpdates(updates);
-    }
-    return { status, runId: inspectedRunId };
+    applySnapshot(updates);
   }
 
-  async function inspectExactSubAgentWork({
-    workId,
-    agentId,
-    sessionId,
-    projectId = '',
-  }) {
-    return operations.inspectSubAgentWork({
+  function workAddress({ workId, agentId, sessionId, projectId = '' }) {
+    return {
       id: workId,
       agent_id: qualifyAgentAddress(agentId, projectId),
       session_id: sessionId,
-    });
+    };
   }
 
   // Rows from before Sub-Agent ids carry only the child Session: its History
@@ -195,12 +254,64 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     return { run_id: runId || null, status: 'completed' };
   }
 
-  function resolveSubAgentInspection(target) {
+  async function refreshSubAgent(target, { afterStop = false } = {}) {
     // A missing public id can mean the Session address now belongs to
     // different work. Only rows that never had an id may rely on History.
-    return target.workId
-      ? inspectExactSubAgentWork(target)
-      : legacySubAgentInspection(target);
+    const { workId } = target;
+    if (!workId) {
+      const previous = chatState.subAgentStatuses;
+      const previousToolRevision = toolRevision;
+      const inspection = await legacySubAgentInspection(target);
+      applySubAgentInspection(
+        target,
+        inspection,
+        previous,
+        previousToolRevision,
+      );
+      return inspection;
+    }
+
+    // Share ordinary reads. A stop needs a fresh snapshot and supersedes
+    // pending reads for both the row and its list of background work.
+    const pending = subAgentInspections.get(workId);
+    if (pending && !afterStop) return pending;
+    const current = inspect();
+    subAgentInspections.set(workId, current);
+    try {
+      return await current;
+    } finally {
+      if (subAgentInspections.get(workId) === current)
+        subAgentInspections.delete(workId);
+    }
+
+    async function inspect() {
+      const key = `${target.agentId}::${target.sessionId}`;
+      for (;;) {
+        const previous = chatState.subAgentStatuses;
+        const previousToolRevision = toolRevision;
+        const inspection = await operations.inspectSubAgentWork(
+          workAddress(target),
+        );
+        if (subAgentInspections.get(workId) !== current) return null;
+        // A delayed end event can describe the old Run while a successor
+        // is already queued. Read again before committing either projection.
+        if (!selectionCurrent(key, workId, previous)) continue;
+        applySubAgentInspection(
+          target,
+          inspection,
+          previous,
+          previousToolRevision,
+        );
+        if (Array.isArray(inspection.running)) {
+          chatState.subAgentWork = mergeBoundedEntries(
+            chatState.subAgentWork,
+            { [workId]: inspectedWork(inspection) },
+            SUBAGENT_WORK_CACHE_LIMIT,
+          ).entries;
+        }
+        return inspection;
+      }
+    }
   }
 
   async function verifySubAgentStatus({
@@ -222,19 +333,14 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     }
     subAgentStatusInflightKeys.add(guardKey);
     try {
-      const previousStatuses = chatState.subAgentStatuses;
-      const inspection = await resolveSubAgentInspection({
+      const inspection = await refreshSubAgent({
         agentId,
         sessionId,
         runId,
         workId,
         projectId,
       });
-      applySubAgentInspection(
-        { agentId, sessionId, runId, workId },
-        inspection,
-        previousStatuses,
-      );
+      if (!inspection) return false;
       subAgentStatusVerificationKeys.add(guardKey);
       return true;
     } catch {
@@ -244,100 +350,75 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     }
   }
 
-  // Cancels the Sub-Agent's current Run: the followed Run while the row knows
-  // it is current, else the Run inspection finds active (for example one a
-  // later message started). A Sub-Agent with nothing running is left alone.
-  async function cancelSubAgent({
-    tool,
-    target,
-    subAgentId = '',
-    sessionState,
-    projectId = '',
-  } = {}) {
-    if ((!tool && !target) || !sessionState) {
-      return false;
-    }
+  // Keep the selection the operator saw. A refresh may discover a successor,
+  // but must never turn that discovery into a second cancellation target.
+  async function stopSelectedSubAgent(
+    scope,
+    { tool, target, subAgentId = '', sessionState, projectId = '' } = {},
+  ) {
+    const statuses = chatState.subAgentStatuses;
     const plan = target
       ? { kind: 'inspect', ...target, workId: subAgentId }
-      : resolveSubAgentCancelPlan(tool, chatState.subAgentStatuses);
-    if (!plan) {
-      return false;
-    }
+      : resolveSubAgentCancelPlan(tool, statuses);
+    if (!plan || !sessionState) return false;
+    const row = plan.kind === 'run' ? subAgentNavigationTarget(tool) : plan;
+    if (!row) return false;
+    const workId = plan.workId ?? trimmedString(subAgentResultData(tool).id);
+    const request = { ...row, workId, projectId: target ? '' : projectId };
+    const key = `${row.agentId}::${row.sessionId}`;
+    const status = statuses[`session:${key}`];
+    const runId =
+      scope === 'turn' &&
+      status !== 'queued' &&
+      (plan.kind === 'run'
+        ? plan.runId
+        : status === 'running' && statuses[`sessionRun:${key}`]);
+    const itemId =
+      scope === 'turn' &&
+      status === 'queued' &&
+      statuses[`workQueue:${workId}`];
     sessionState.actionError = '';
     try {
-      let runId = plan.kind === 'run' ? plan.runId : '';
-      if (!runId) {
-        const request = {
-          agentId: plan.agentId,
-          sessionId: plan.sessionId,
-          workId: plan.workId,
-          projectId: target ? '' : projectId,
-        };
-        const previousStatuses = chatState.subAgentStatuses;
-        const inspection = await resolveSubAgentInspection(request);
-        const projection = applySubAgentInspection(
-          request,
-          inspection,
-          previousStatuses,
-        );
-        if (projection.status === 'queued') {
-          await operations.stopAll(
-            target
-              ? plan.agentId
-              : qualifyAgentAddress(plan.agentId, projectId),
-            plan.sessionId,
-          );
-          applySubAgentStatusUpdates({
-            [`session:${request.agentId}::${request.sessionId}`]: 'cancelled',
-          });
-          return true;
+      // Legacy rows may cancel only their own explicitly identified Run.
+      if (!workId && scope === 'turn' && plan.kind === 'run') {
+        const run = await operations.cancelRun(plan.runId, { reason: 'user' });
+        if (run.status) {
+          applySubAgentStatusUpdates({ [`run:${plan.runId}`]: run.status });
         }
-        if (projection.status !== 'running' || !projection.runId) {
-          return true;
-        }
-        runId = projection.runId;
+        return run.status === 'cancelled';
       }
-      await operations.cancelRun(runId, { reason: 'user' });
-      applySubAgentStatusUpdates({
-        [`run:${runId}`]: 'cancelled',
-        ...(target &&
-        chatState.subAgentStatuses[
-          `sessionRun:${target.agentId}::${target.sessionId}`
-        ] === runId
-          ? { [`session:${target.agentId}::${target.sessionId}`]: 'cancelled' }
-          : {}),
-      });
-      return true;
+      if (!workId || (scope === 'turn' && !runId && !itemId)) {
+        await refreshSubAgent(request);
+        return false;
+      }
+      const generationId =
+        statuses[`workGeneration:${workId}`] ||
+        (await refreshSubAgent(request))?.generation_id;
+      if (!generationId) return false;
+      try {
+        const result = await operations.stopSubAgent({
+          ...workAddress(request),
+          expected_generation_id: generationId,
+          scope,
+          ...(runId && { run_id: runId }),
+          ...(itemId && { item_id: itemId }),
+        });
+        return result.stopped > 0;
+      } finally {
+        // The Run may have finished or another task may be waiting, even
+        // when the response to the stop was lost.
+        await refreshSubAgent(request, { afterStop: true });
+      }
     } catch (error) {
-      sessionState.actionError = `${t('chat.cancelError')} ${errorMessage(error)}`;
+      const prefix =
+        scope === 'turn' ? t('chat.cancelError') : t('chat.stopAllError');
+      sessionState.actionError = `${prefix} ${errorMessage(error)}`;
       return false;
     }
   }
 
-  // Stops everything a Sub-Agent still runs once its Run ended: the
-  // background commands, terminals and Sub-Agents below it (Stop all of its
-  // Session). The stopped commands' ends arrive as live statuses.
-  async function stopSubAgentWork({
-    tool,
-    target = tool ? subAgentNavigationTarget(tool) : null,
-    sessionState,
-    projectId = '',
-  } = {}) {
-    if (!target || !sessionState) {
-      return false;
-    }
-    sessionState.actionError = '';
-    try {
-      await operations.stopAll(
-        tool ? qualifyAgentAddress(target.agentId, projectId) : target.agentId,
-        target.sessionId,
-      );
-      return true;
-    } catch (error) {
-      sessionState.actionError = `${t('chat.stopAllError')} ${errorMessage(error)}`;
-      return false;
-    }
-  }
+  const cancelSubAgent = (request) => stopSelectedSubAgent('turn', request);
+  const stopSubAgentWork = (request) => stopSelectedSubAgent('tree', request);
 
   function inspectedWork(inspection) {
     return (Array.isArray(inspection?.running) ? inspection.running : [])
@@ -365,10 +446,9 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     projectId = '',
   } = {}) {
     const workId = subAgentId || trimmedString(subAgentResultData(tool).id);
-    if (!target || !workId || subAgentWorkInflightIds.has(workId)) {
+    if (!target || !workId || subAgentInspections.has(workId)) {
       return false;
     }
-    subAgentWorkInflightIds.add(workId);
     try {
       const request = {
         agentId: target.agentId,
@@ -379,19 +459,9 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
         workId,
         projectId: tool ? projectId : '',
       };
-      const previousStatuses = chatState.subAgentStatuses;
-      const inspection = await inspectExactSubAgentWork(request);
-      applySubAgentInspection(request, inspection, previousStatuses);
-      chatState.subAgentWork = mergeBoundedEntries(
-        chatState.subAgentWork,
-        { [workId]: inspectedWork(inspection) },
-        SUBAGENT_WORK_CACHE_LIMIT,
-      ).entries;
-      return true;
+      return Boolean(await refreshSubAgent(request));
     } catch {
       return false;
-    } finally {
-      subAgentWorkInflightIds.delete(workId);
     }
   }
 
@@ -568,14 +638,9 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
       )
         continue;
       const key = `${entry.agent_id}::${entry.session_id}`;
-      if (
-        !['session', 'sessionStarted', 'sessionRun'].every(
-          (kind) =>
-            chatState.subAgentStatuses[`${kind}:${key}`] ===
-            previousStatuses[`${kind}:${key}`],
-        )
-      )
-        continue;
+      if (!selectionCurrent(key, entry.id, previousStatuses)) continue;
+      const runId = entry.status === 'queued' ? '' : entry.run_id || null;
+      recordSelection(updates, key, entry.id, entry, runId);
       const known = chatState.subAgentStatuses[`session:${key}`];
       const status =
         entry.status === 'working'
@@ -587,7 +652,11 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
                 )
               ? known
               : 'idle';
-      if (known !== status) {
+      if (
+        known !== status ||
+        (runId != null &&
+          chatState.subAgentStatuses[`sessionRun:${key}`] !== runId)
+      ) {
         updates[`session:${key}`] = status;
         subAgentStatusVerificationKeys.delete(key);
       }
@@ -597,7 +666,7 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
         workId: entry.id,
       });
     }
-    if (Object.keys(updates).length) applySubAgentStatusUpdates(updates);
+    applySnapshot(updates);
     for (const target of inspect) void verifySubAgentStatus(target);
   }
 
@@ -627,7 +696,8 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     stopCommand,
     stopSubAgentWork,
     dispose() {
-      subAgentWorkInflightIds.clear();
+      subAgentInspections.clear();
+      toolRevisions.clear();
       subAgentStatusInflightKeys.clear();
       subAgentStatusVerificationKeys.clear();
     },
