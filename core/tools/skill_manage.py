@@ -22,6 +22,7 @@ from core.skills.authoring import (
     SkillWriter,
     SkillWriteResult,
 )
+from core.skills.policy import SkillPolicyError, SkillPolicyPreflightError
 from core.skills.requirements import RequirementParseError
 from core.skills.skill_validator import MALFORMED_YAML_FALLBACK_WARNING
 from core.skills.skills import (
@@ -159,6 +160,10 @@ SKILL_MANAGE_ABSORBED_INTO_SELF = (
 SKILL_MANAGE_ABSORBED_INTO_UNKNOWN = (
     "absorbed_into names '{target}', which is not one of your own Skills; nothing changed. "
     "Name one of your own Skills that now holds the instructions of '{name}'."
+)
+SKILL_MANAGE_POLICY_REFUSAL = (
+    "Nothing was changed. The Skill Policy could not be read or is invalid. "
+    "Ask the user to check the Skill Policy before retrying."
 )
 SKILL_MANAGE_MERGE_ACCESS_REFUSAL = (
     "Nothing was changed. Skill '{target}' cannot replace '{name}' for {blocked}. "
@@ -531,7 +536,7 @@ def _after(timestamp: str, moment: datetime) -> bool:
         return False
 
 
-def _write_failure(arguments: JsonObject, error: OSError) -> str:
+def _write_failure(arguments: JsonObject, error: OSError | SkillPolicyError) -> str:
     name = arguments.get("name")
     if getattr(error, "winerror", None) in (32, 33):
         detail = "A Skill file is locked. Close the program using it."
@@ -824,7 +829,21 @@ def register_skill_manage_tool(
 
     async def offloaded_handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
         global_changes: list[bool] = []
-        result = await dispatch(context, arguments, global_changes)
+        try:
+            result = await dispatch(context, arguments, global_changes)
+        except SkillPolicyPreflightError:
+            return tool_failure(
+                "skill_write_rejected", SKILL_MANAGE_POLICY_REFUSAL, retryable=False
+            )
+        except SkillPolicyError as error:
+            if arguments.get("action") != "publish":
+                raise
+            # A policy write can fail after publication. Refresh the actual
+            # package state and never promise the source stayed untouched.
+            global_changes.append(True)
+            if on_changed is not None:
+                on_changed()
+            result = tool_failure("skill_write_error", _write_failure(arguments, error))
         if any(global_changes) and refresh_global_skills is not None:
             await refresh_global_skills()
         return result

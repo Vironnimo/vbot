@@ -243,7 +243,7 @@ def _archive_services(runtime: Runtime) -> ArchiveServices:
         remove_session_secrets=remove_session_secrets,
         move_agent_secrets=move_agent_secrets,
         release_agent_secrets=release_agent_secrets,
-        restore_skill_shares=policy.restore_shares,
+        skill_policy=policy,
     )
 
 

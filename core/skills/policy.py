@@ -87,6 +87,10 @@ class SkillPolicyError(VBotError):
     """Raised when the Skill Policy cannot be persisted."""
 
 
+class SkillPolicyPreflightError(SkillPolicyError):
+    """The stored policy was unusable before a dependent mutation began."""
+
+
 @dataclass(frozen=True, order=True)
 class SkillPackageRef:
     """One Skill package: the source it loads from, that source's root, and its name.
@@ -378,6 +382,19 @@ class SkillPolicyService:
         policy, _ = self._read_policy()
         return policy.for_agents(self._agents)
 
+    def load_for_update(self) -> SkillPolicy:
+        """Check the stored document before a change that must also update policy.
+
+        Hold exclusive() from this check through the dependent mutation.
+        Read-only previews can use the same strict check without reserving it.
+        """
+        with self._lock:
+            try:
+                stored = self._read_stored()
+            except SkillPolicyError as error:
+                raise SkillPolicyPreflightError(str(error)) from error
+        return stored.effective().for_agents(self._agents)
+
     @contextmanager
     def shared_read_guard(self, grant: ShareBinding) -> Iterator[None]:
         """A registry can outlive an archive, restore, rename or revocation."""
@@ -390,7 +407,7 @@ class SkillPolicyService:
 
     @contextmanager
     def exclusive(self) -> Iterator[None]:
-        """Keep a merge's access check and deletion ahead of policy changes.
+        """Keep dependent checks and writes together across policy changes.
 
         Use only for synchronous worker operations, after the Agent lifecycle
         and Skill authoring guards; never hold this lock across an await.

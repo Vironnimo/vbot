@@ -79,6 +79,7 @@ if TYPE_CHECKING:
     from core.projects import AgentResolver, ProjectStore
     from core.runs import ChatRunManager
     from core.sessions import ChatSessionManager
+    from core.skills import SkillPolicyService
     from core.tools.command_manager import CommandManager
     from core.tools.scratch_areas import ScratchAreas
     from core.tools.terminal_manager import TerminalManager
@@ -169,7 +170,7 @@ class ArchiveServices:
     )
     move_agent_secrets: Callable[[str, str], object] = _keep_agent_secrets
     release_agent_secrets: Callable[[str], object] = _keep_agent_secrets
-    restore_skill_shares: Callable[[str, str, str], None] | None = None
+    skill_policy: SkillPolicyService | None = None
     session_secrets_cleanup_lock: threading.Lock = field(default_factory=threading.Lock)
 
 

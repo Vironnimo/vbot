@@ -22,6 +22,8 @@ An Agent archive includes its verified Private Agents in the same entry. `AgentA
 
 ## Restore checks and outcomes
 
+Restoring an Agent under a different id must be able to retarget confirmed Skill shares. A malformed or unreadable Skill Policy produces the `skill_policy_unavailable` blocker even when no share is visible. The restore rechecks under the lifecycle and policy locks before cleanup or `begin_restore`. Restoring under the same id needs no share move. An absent policy and valid id-only declarations are supported (`skills/policy.md`).
+
 Restoring an SSH Project or an Identity Agent group with an SSH Default Project requires the same authority as assigning that location. The restore checks every retained Default Project, including those of Private Agents, before committing the group.
 
 Every private member payload, Workspace and default Project is checked like the owner's. `private_agent_id_taken` blocks the whole restore even with another owner id; members cannot be renamed during a restore. A new owner id retargets private placement but leaves the members' own ids, Sessions and Agent Secret grants in place. Channel routing is stripped only from Sessions whose addresses actually change. `SessionArchiveLedger.agent_entry_ids` finds both standalone Agent entries and group entries holding an Agent tree, so a separately archived member Session points to its group when its Agent is missing.

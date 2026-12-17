@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 import core.skills.skills as skill_module
+from core.archive import ArchiveNotRestorableError
 from core.permissions import PermissionBoundary
 from core.runs import RunKind
 from core.runtime.runtime import Runtime
@@ -875,8 +876,61 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
 
 
 @pytest.mark.asyncio
-async def test_skill_manage_publishes_into_and_changes_only_the_global_home(
+async def test_invalid_share_policy_blocks_retargeting_before_any_package_or_agent_move(
     config: Config, tmp_path: Path
+) -> None:
+    config._data["RESOURCES_PATH"] = str(tmp_path / "resources")
+    runtime = Runtime(config, safe_startup_mode="test")
+    runtime.start()
+    try:
+        runtime.agents.create("archived")
+        entry = await runtime.archive.archive_agent("archived")
+        path = runtime.skill_policy.policy_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"format_version":1,"share_bindings":[[]]}', encoding="utf-8")
+        before = path.read_bytes()
+        home = runtime.agent_skills_dir("main")
+        source = write_agent_skill(config.data_dir, "main", "deploy", "Private.")
+        write_agent_skill(config.data_dir, "main", "target", "Successor.")
+        document = source / "SKILL.md"
+        original = document.read_bytes()
+        for args in (
+            {"action": "publish", "name": "deploy"},
+            {"action": "delete", "name": "deploy", "absorbed_into": "target"},
+        ):
+            context = tool_context("skill_manage", config.data_dir, agent_id="main")
+            result = await runtime.tools.dispatch(context, args, ["skill_manage"])
+            assert result["error"]["code"] == "skill_write_rejected"
+            assert result["error"]["retryable"] is False
+            assert document.read_bytes() == original
+            assert runtime.skill_authoring.archived(home) == []
+            assert not (runtime.global_skills_dir / "deploy").exists()
+
+        assert (await runtime.archive.restore_check(entry.entry_id)).possible
+        check = await runtime.archive.restore_check(entry.entry_id, target_id="returned")
+        assert [item.code for item in check.blockers] == ["skill_policy_unavailable"]
+        with pytest.raises(ArchiveNotRestorableError) as refused:
+            await runtime.archive.restore(entry.entry_id, target_id="returned")
+        assert refused.value.blockers == check.blockers
+        assert not runtime.agents.exists("returned")
+        assert path.read_bytes() == before
+
+        # A valid legacy declaration is unconfirmed, not a malformed policy.
+        path.write_text(
+            '{"format_version":1,"shared":{"main":{"deploy":["archived"]}}}',
+            encoding="utf-8",
+        )
+        assert (await runtime.archive.restore_check(entry.entry_id, target_id="returned")).possible
+        await runtime.archive.restore(entry.entry_id, target_id="returned")
+        assert runtime.agents.exists("returned")
+        assert not runtime.shared_skill_receivers("main")
+    finally:
+        await runtime.aclose()
+
+
+@pytest.mark.asyncio
+async def test_skill_manage_publishes_into_and_changes_only_the_global_home(
+    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runtime = Runtime(config, safe_startup_mode="test")
     runtime.start()
@@ -964,6 +1018,17 @@ async def test_skill_manage_publishes_into_and_changes_only_the_global_home(
         assert restored.get("published").origin == SKILL_ORIGIN_GLOBAL
         assert "absorbed" not in _names(restored)
         assert restored.get("successor").origin == SKILL_ORIGIN_AGENT
+
+        # A failed policy write after the package moved has a different outcome
+        # from a refusal before publication. Readers must see the actual package.
+        def fail_policy_write(*_args: Any, **_kwargs: Any) -> None:
+            raise OSError("fixture disk full")
+
+        with monkeypatch.context() as blocked:
+            blocked.setattr("core.skills.policy.write_json_document", fail_policy_write)
+            failed = await call({"action": "publish", "name": "successor"})
+        assert failed["error"]["code"] == "skill_write_error"
+        assert runtime.skills_for(None, "returned").get("successor").origin == SKILL_ORIGIN_GLOBAL
     finally:
         runtime.stop()
 

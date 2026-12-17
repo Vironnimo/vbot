@@ -24,6 +24,8 @@ Policy mutations strictly load the existing document and reject malformed files 
 
 An unavailable policy produces read diagnostics and blocks mutations and Agent-reference checks. Only a missing file supplies an empty stored policy. Reads share the bounded Windows retry for atomic replacements.
 
+`SkillPolicyService.load_for_update` checks the stored document strictly before a dependent change. Publish and merge check under the Agent lifecycle, Skill authoring and policy locks before moving a package. Restoring an Agent under a different id checks during planning and again under the mutation guards before moving files or Sessions (`archive/operations.md`). Valid id-only declarations remain unconfirmed and do not block these operations. A preflight refusal is distinct from a later write failure.
+
 Runtime reads reopen and read the complete policy file. A successful read can reuse one service-local parsed policy and its validation diagnostics for an exact match on up to 262,144 characters. Callers receive independent maps. Strict reads for mutations and Agent references still validate the current document.
 
 ## Surfaces

@@ -395,7 +395,7 @@ class SkillRuntime:
             except KeyError:
                 # The authoring Tool reports an absent source or invalid target.
                 return ()
-            policy = self._policy.load()
+            policy = self._policy.load_for_update()
             owner_shares = dict(policy.shared.get(owner_id, {}))
             receivers = owner_shares.pop(name, frozenset())
             owner_shares[target] = owner_shares.get(target, frozenset()) | receivers
@@ -1129,22 +1129,25 @@ class SkillRuntime:
         """
         if self._authoring is None:
             raise RuntimeError("Skill authoring is not configured")
-        result = self._authoring.publish(
-            self.agent_skills_dir(agent_id), self.global_skills_dir, name, writer=writer
-        )
-        policy = self._policy.load()
-        private = SkillPackageRef("agent", name, agent_id)
-        if private in policy.disabled_packages:
-            self._policy.set_package_disabled(SkillPackageRef("home", name), disabled=True)
-            self._policy.set_package_disabled(private, disabled=False)
-        # A receiver can be archived during publication. End the stored
-        # grants as well, before another private package can reuse the name.
-        self._policy.move_shared(agent_id, name, None)
-        allowed = self._agents.get(agent_id).allowed_skills
-        if allowed is not None and "*" not in allowed and name not in allowed:
-            self._agents.update(agent_id, allowed_skills=[*allowed, name])
-        self.invalidate_agent_skills(None)
-        return result
+        with self._agents.lifecycle_guard(), self._authoring.exclusive(), self._policy.exclusive():
+            policy = self._policy.load_for_update()
+            result = self._authoring.publish(
+                self.agent_skills_dir(agent_id), self.global_skills_dir, name, writer=writer
+            )
+            try:
+                private = SkillPackageRef("agent", name, agent_id)
+                if private in policy.disabled_packages:
+                    self._policy.set_package_disabled(SkillPackageRef("home", name), disabled=True)
+                    self._policy.set_package_disabled(private, disabled=False)
+                # End stored grants even when all receivers are archived.
+                self._policy.move_shared(agent_id, name, None)
+                allowed = self._agents.get(agent_id).allowed_skills
+                if allowed is not None and "*" not in allowed and name not in allowed:
+                    self._agents.update(agent_id, allowed_skills=[*allowed, name])
+                return result
+            finally:
+                # The package moved even if a later policy or selection write failed.
+                self.invalidate_agent_skills(None)
 
     def _shared_package_dirs(
         self,
