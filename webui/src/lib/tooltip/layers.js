@@ -39,6 +39,8 @@ export function tabbablesIn(root) {
   return [...root.querySelectorAll(TABBABLE_SELECTOR)].filter(
     (element) =>
       element.tabIndex >= 0 &&
+      !element.matches(':disabled, input[type="hidden"]') &&
+      element.checkVisibility?.({ visibilityProperty: true }) !== false &&
       !element.closest('[inert], [hidden], [data-floating-open="false"]'),
   );
 }

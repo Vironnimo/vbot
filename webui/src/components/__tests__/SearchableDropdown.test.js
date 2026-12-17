@@ -41,9 +41,11 @@ describe('SearchableDropdown', () => {
         favorite: { active: false, toggle: () => {} },
       }));
       const onValueChange = vi.fn();
+      const onGroupToggle = vi.fn();
       const props = reactiveProps({
         options,
         onValueChange,
+        onGroupToggle,
         value: '187',
         collapsibleGroups: tree,
         groups: [{ id: 'example', label: 'Provider' }],
@@ -81,6 +83,24 @@ describe('SearchableDropdown', () => {
       expect(previous.nextElementSibling.getAttribute('aria-pressed')).toBe(
         'true',
       );
+      if (tree) {
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+        );
+        flushSync();
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'ArrowLeft',
+            altKey: true,
+            bubbles: true,
+          }),
+        );
+        expect(onGroupToggle).not.toHaveBeenCalled();
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+        );
+        expect(onGroupToggle).toHaveBeenCalledWith('example', false);
+      }
       input.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'End', bubbles: true }),
       );

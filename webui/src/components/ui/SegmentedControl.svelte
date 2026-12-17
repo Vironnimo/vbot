@@ -42,6 +42,7 @@
   }
 
   function onKeydown(event) {
+    if (event.altKey) return;
     const keys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'];
     if (![...keys, 'Home', 'End'].includes(event.key)) return;
     if (enabledOptions.length === 0) return;

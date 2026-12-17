@@ -237,11 +237,16 @@ describe('AppShell sidebar', () => {
     mountShell({ activeViewId: 'chat', items: [CHAT] });
     const separator = () =>
       document.querySelector('.app-shell__sidebar-resize');
-    const press = (key, shiftKey = false) => {
-      separator().dispatchEvent(
-        new KeyboardEvent('keydown', { key, shiftKey, bubbles: true }),
-      );
+    const press = (key, modifiers = {}) => {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        ...modifiers,
+        bubbles: true,
+        cancelable: true,
+      });
+      separator().dispatchEvent(event);
       flushSync();
+      return event;
     };
 
     expect(separator().getAttribute('role')).toBe('separator');
@@ -250,7 +255,9 @@ describe('AppShell sidebar', () => {
     );
     expect(shell().style.getPropertyValue('--main-menu-width')).toBe('300px');
 
-    press('ArrowRight', true);
+    expect(press('ArrowLeft', { altKey: true }).defaultPrevented).toBe(false);
+    expect(localStorage.getItem('vbot.mainMenu.width')).toBe('300');
+    press('ArrowRight', { shiftKey: true });
     expect(shell().style.getPropertyValue('--main-menu-width')).toBe('340px');
     expect(localStorage.getItem('vbot.mainMenu.width')).toBe('340');
 

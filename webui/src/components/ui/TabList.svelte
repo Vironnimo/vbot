@@ -30,6 +30,11 @@
   );
   let densityClass = $derived(DENSITIES.has(density) ? density : 'default');
   let resolvedIdPrefix = $derived(idPrefix || generatedId);
+  let focusId = $derived(
+    items.some((item) => item.id === value && !item.disabled)
+      ? value
+      : items.find((item) => !item.disabled)?.id,
+  );
   let tabListClass = $derived(
     [
       'tab-list',
@@ -60,6 +65,7 @@
   }
 
   function handleKeydown(event) {
+    if (event.altKey) return;
     const tabs = Array.from(
       event.currentTarget
         .closest('[role="tablist"]')
@@ -113,7 +119,7 @@
       aria-selected={item.id === value}
       aria-label={item.icon ? item.label : undefined}
       use:tooltip={item.icon ? item.tooltip || item.label : ''}
-      tabindex={item.id === value ? 0 : -1}
+      tabindex={item.id === focusId ? 0 : -1}
       disabled={item.disabled || undefined}
       onclick={() => select(item)}
       onkeydown={handleKeydown}

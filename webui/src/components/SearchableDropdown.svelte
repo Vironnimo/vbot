@@ -594,6 +594,7 @@
     }
     if (
       collapsibleGroups &&
+      !event.altKey &&
       (event.key === 'ArrowRight' || event.key === 'ArrowLeft') &&
       (await handleTreeArrow(event.key))
     ) {

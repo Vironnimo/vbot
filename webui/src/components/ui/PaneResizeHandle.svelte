@@ -40,6 +40,7 @@
   };
 
   const resizeWithKeyboard = (event) => {
+    if (event.altKey) return;
     const step = event.shiftKey ? 40 : 8;
     const next = {
       ArrowLeft: width.value - step,
