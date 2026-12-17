@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from core.debug.store import DebugTraceStore
 from core.extensions import SettingsFieldDeclaration, validate_extension_config
 from core.fetch_config import WEB_FETCH_CREDENTIALS, WEB_FETCH_PRICING, WEB_FETCH_PROVIDERS
-from core.model_tasks import SUPPORTED_TASK_TYPES
+from core.model_tasks import SUPPORTED_TASK_TYPES, TASK_TEXT_EMBEDDING
 from core.providers import connection_default_enabled
 from core.recall.recall import FIRST_PARTY_RECALL_BACKENDS
 from core.search_config import FIRST_PARTY_WEB_SEARCH_PROVIDERS, WEB_SEARCH_CREDENTIALS
@@ -156,10 +156,31 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
 
     storage = state.runtime.storage
+    validated_defaults: dict[str, bool] = {}
 
     def validate_candidate(previous: JsonObject, candidate: JsonObject) -> None:
-        _validate_public_settings_candidate(state.runtime, previous, candidate, operations)
+        validated_defaults.update(
+            _validate_public_settings_candidate(state.runtime, previous, candidate, operations)
+        )
         _preserve_shared_access(state.runtime, previous, candidate)
+
+    def project_changes() -> list[JsonObject]:
+        effective = build_effective_settings(saved)
+        # A patch can disable the Extension that supplied a validated Connection.
+        # Prefer live defaults and retain the validated ones for withdrawn entries.
+        if validated_defaults:
+            validated_defaults.update(_connection_defaults(state.runtime))
+        return [
+            _runtime_setting_details(
+                state,
+                saved,
+                operation.resolved.canonical_path,
+                True,
+                effective=effective,
+                connection_defaults=validated_defaults,
+            )
+            for operation in operations
+        ]
 
     try:
         previous, saved, changed_paths = await SETTINGS_RPC_WORKERS.run(
@@ -175,12 +196,7 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
                 ".".join(operation.resolved.path.values[:2]) for operation in operations
             },
         )
-        changes = [
-            await SETTINGS_RPC_WORKERS.run(
-                _runtime_setting_details, state, saved, operation.resolved.canonical_path, True
-            )
-            for operation in operations
-        ]
+        changes = await SETTINGS_RPC_WORKERS.run(project_changes)
     except SettingsPathError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     except Exception as exc:
@@ -355,8 +371,8 @@ def _validate_public_settings_candidate(
     previous: JsonObject,
     candidate: JsonObject,
     operations: list[SettingsPatchOperation],
-) -> None:
-    """Apply runtime-aware validation before a public path patch is persisted."""
+) -> dict[str, bool]:
+    """Validate a patch and retain the defaults of the Connections it touches."""
 
     for operation in operations:
         _public_extension_field(
@@ -405,12 +421,15 @@ def _validate_public_settings_candidate(
             for field in ("options", "fallbacks"):
                 if field in raw_binding:
                     raw_binding[field] = binding[field]
-    if "providers" in changed_roots:
-        defaults = _connection_defaults(runtime)
-        for operation in operations:
-            values = operation.resolved.path.values
-            if values[:2] == ("providers", "connections"):
-                _connection_default(defaults, values[2])
+    keys = [
+        operation.resolved.path.values[2]
+        for operation in operations
+        if operation.resolved.path.values[:2] == ("providers", "connections")
+    ]
+    if not keys:
+        return {}
+    defaults = _connection_defaults(runtime)
+    return {key: _connection_default(defaults, key) for key in keys}
 
 
 def _connection_defaults(runtime: Any) -> dict[str, bool]:
@@ -550,7 +569,8 @@ def _dynamic_catalog_entries(
         encoded_task = json.dumps(task, ensure_ascii=False)
         paths.add(f"model_tasks[{encoded_task}].target")
         paths.add(f"model_tasks[{encoded_task}].options")
-        paths.add(f"model_tasks[{encoded_task}].fallbacks")
+        if task != TASK_TEXT_EMBEDDING:
+            paths.add(f"model_tasks[{encoded_task}].fallbacks")
     for model in effective["providers"]["openrouter"]["routing"]["models"]:
         paths.add(f"providers.openrouter.routing.models[{json.dumps(model, ensure_ascii=False)}]")
 

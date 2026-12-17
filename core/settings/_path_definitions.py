@@ -40,6 +40,7 @@ from core.settings._rules import (
     SUPPORTED_APPEARANCE_CHAT_WORKING_MODES,
     default_timezone_name,
 )
+from core.settings._update_models import parse_openrouter_routing
 from core.settings.agent_defaults import agent_default_catalog, shipped_agent_default
 from core.settings.normalizers import (
     ARCHIVE_SETTING_DEFAULTS,
@@ -59,6 +60,8 @@ DEFAULT_ATTACHMENT_MAX_SIZE_BYTES = 20_971_520
 
 
 DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES = 104_857_600
+
+_OPENROUTER_ROUTING_DEFAULT = parse_openrouter_routing({})["default"]
 
 
 SUBAGENT_SETTING_DEFAULTS = {
@@ -515,26 +518,26 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
         "providers.openrouter.routing.default",
         "object",
         "Default OpenRouter routing policy.",
+        default=_OPENROUTER_ROUTING_DEFAULT,
     ),
     *(
         _static(
             f"providers.openrouter.routing.default.{field}",
             value_type,
             description,
-            default=default,
+            default=_OPENROUTER_ROUTING_DEFAULT[field],
             allowed_values=allowed_values,
         )
-        for field, value_type, description, default, allowed_values in (
+        for field, value_type, description, allowed_values in (
             (
                 "mode",
                 "string",
                 "Default OpenRouter routing mode.",
-                "automatic",
                 tuple(sorted(OPENROUTER_ROUTING_MODES)),
             ),
-            ("providers", "array", "Preferred or allowed OpenRouter provider slugs.", [], ()),
-            ("blocked", "array", "Blocked OpenRouter provider slugs.", [], ()),
-            ("allow_fallbacks", "boolean", "Whether OpenRouter may use fallbacks.", True, ()),
+            ("providers", "array", "Preferred or allowed OpenRouter provider slugs.", ()),
+            ("blocked", "array", "Blocked OpenRouter provider slugs.", ()),
+            ("allow_fallbacks", "boolean", "Whether OpenRouter may use fallbacks.", ()),
         )
     ),
     SettingDefinition(

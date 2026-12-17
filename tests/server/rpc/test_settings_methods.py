@@ -541,6 +541,11 @@ async def test_settings_catalog_exposes_public_paths_and_lifecycle(tmp_path: Pat
     assert "default" not in entries["compaction.trigger.threshold"]
     assert entries["compaction.trigger.tokens"]["default"] == 100_000
     assert entries['model_tasks["text_to_speech"].fallbacks']["value"] == []
+    assert 'model_tasks["text_embedding"].fallbacks' not in entries
+    routing = entries["providers.openrouter.routing.default"]
+    assert routing["default"] == routing["value"]
+    for field, value in routing["default"].items():
+        assert entries[f"providers.openrouter.routing.default.{field}"]["default"] == value
 
 
 @pytest.mark.asyncio
