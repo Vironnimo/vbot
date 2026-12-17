@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import logging
 import threading
@@ -373,48 +374,121 @@ async def test_ensure_channel_session_follows_pointer_after_new(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("migration", ["none", "group-first", "direct-first"])
+@pytest.mark.parametrize("order", ["waiting-for-session", "queued-command", "destination-new"])
+async def test_group_migration_respects_concurrent_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    dispatcher = make_new_only_dispatcher()
+    engine, sessions, _, _ = make_engine(
+        tmp_path, admin_user_ids=["50"], command_dispatcher=dispatcher
+    )
+    old = make_conversation(chat_id=-500, kind="group")
+    new = make_conversation(chat_id=-100500, kind="group")
+    state = channel_state(tmp_path)
+    old_route = await engine.ensure_channel_session(old)
+    try:
+        if order == "queued-command":
+            # The migration finishes while the old FIFO is still running /new.
+            execute = dispatcher.execute
+
+            async def migrate_then_finish(*args: Any) -> Any:
+                await engine.migrate_group_conversation(old.chat_id, new.chat_id)
+                return await execute(*args)
+
+            dispatcher.execute = migrate_then_finish
+            assert await engine.handle_inbound_text(old, "/new")
+            await drain(engine, old.chat_id)
+        else:
+            waiting = asyncio.Event()
+            write_lock = sessions.write_lock
+
+            def signal_waiter(address: SessionAddress) -> Any:
+                waiting.set()
+                return write_lock(address)
+
+            async with write_lock(replace(_ADDRESS, session_id=old_route.session_id)):
+                monkeypatch.setattr(sessions, "write_lock", signal_waiter)
+                migrating = asyncio.create_task(
+                    engine.migrate_group_conversation(old.chat_id, new.chat_id),
+                    # The Telegram handler does not inherit the writer's reentrant lease.
+                    context=contextvars.Context(),
+                )
+                await asyncio.wait_for(waiting.wait(), timeout=QUEUE_DRAIN_TIMEOUT_SECONDS)
+                target = new if order == "destination-new" else old
+                assert await engine.handle_inbound_text(target, "/new")
+                await drain(engine, target.chat_id)
+                selected = state.active_session_id(
+                    "tg-assistant", f"ch-tg-assistant-{target.chat_id}"
+                )
+            assert not await migrating
+            assert state.active_session_id("tg-assistant", "ch-tg-assistant--100500") == selected
+
+        fresh = state.active_session_id("tg-assistant", "ch-tg-assistant--100500")
+        assert fresh is not None and fresh.startswith("ses_")
+        assert not sessions.exists(replace(_ADDRESS, session_id=fresh))
+        assert (await engine.ensure_channel_session(new)).session_id == fresh
+    finally:
+        await engine.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "migration", ["none", "group-first", "direct-first", "account-first", "peer-first"]
+)
 async def test_channels_whose_anchor_ids_collide_keep_separate_sessions(
     tmp_path: Path, migration: str
 ) -> None:
-    # ch-tg + "-" + -100123 and ch-tg- + "-" + 100123 derive the same anchor id.
-    pointers = channel_state(tmp_path, "tg", "tg-")
+    peers = migration in {"account-first", "peer-first"}
+    other = "tg-100123" if peers else "tg-"
+    pointers = channel_state(tmp_path, "tg", other)
     sessions = ChatSessionManager(tmp_path)
-    group = ChannelSessionRouting(replace(make_config(), id="tg"), sessions, pointers)
-    direct = ChannelSessionRouting(replace(make_config(), id="tg-"), sessions, pointers)
-
-    def conversation(channel_id: str, chat_id: int, kind: str) -> Any:
-        return replace(make_conversation(chat_id=chat_id, kind=kind), channel_id=channel_id)
-
-    group_id = -100123
-    if migration == "direct-first":
-        await direct.ensure_channel_session(conversation("tg-", 100123, "direct"))
-        # A migration without an earlier group conversation cannot take the DM.
-        assert not await group.migrate_group_conversation("-100123", "-100456")
-        group_id = -100456
-    group_route = await group.ensure_channel_session(conversation("tg", group_id, "group"))
+    left = ChannelSessionRouting(
+        replace(
+            make_config(),
+            id="tg",
+            dm_scope="per_account_channel_peer" if peers else "per_conversation",
+        ),
+        sessions,
+        pointers,
+    )
+    right = ChannelSessionRouting(
+        replace(make_config(), id=other, dm_scope="per_peer" if peers else "per_conversation"),
+        sessions,
+        pointers,
+    )
+    dm = make_conversation(chat_id=100123, user_id=100123)
+    first_chat = replace(
+        dm if peers else make_conversation(chat_id=-100123, kind="group"), channel_id="tg"
+    )
+    second_chat = replace(dm, channel_id=other)
+    right_first = migration in {"direct-first", "peer-first"}
+    if right_first:
+        await right.ensure_channel_session(second_chat)
+        if not peers:
+            # A migration without an earlier group conversation cannot take the DM.
+            assert not await left.migrate_group_conversation("-100123", "-100456")
+            first_chat = replace(first_chat, chat_id="-100456")
+    left_route = await left.ensure_channel_session(first_chat)
     if migration == "group-first":
         # The old group Session remains reserved after its chat id changed.
-        assert await group.migrate_group_conversation("-100123", "-100456")
-        group_id = -100456
-    direct_route = await direct.ensure_channel_session(conversation("tg-", 100123, "direct"))
+        assert await left.migrate_group_conversation("-100123", "-100456")
+        first_chat = replace(first_chat, chat_id="-100456")
+    right_route = await right.ensure_channel_session(second_chat)
 
-    first = direct_route if migration == "direct-first" else group_route
-    assert first.session_id == "ch-tg--100123"
-    assert direct_route.session_id != group_route.session_id
-    for routing, chat_id, kind, route in (
-        (group, group_id, "group", group_route),
-        (direct, 100123, "direct", direct_route),
+    first = right_route if right_first else left_route
+    assert first.session_id == ("ch-tg-100123-u100123" if peers else "ch-tg--100123")
+    assert right_route.session_id != left_route.session_id
+    for routing, chat, route in (
+        (left, first_chat, left_route),
+        (right, second_chat, right_route),
     ):
-        again, _plan = await routing._prepare_inbound_route_async(
-            conversation(routing._config.id, chat_id, kind)
-        )
+        again, _plan = await routing._prepare_inbound_route_async(chat)
         assert again == route
         metadata = sessions.get_metadata(
             SessionAddress(project_id=None, agent_id="assistant", session_id=route.session_id)
         )
         assert metadata["source_channel_id"] == routing._config.id
-        assert metadata["last_reply_target"]["platform_target"] == str(chat_id)
+        assert metadata["last_reply_target"]["platform_target"] == chat.chat_id
     sessions.close()
 
 

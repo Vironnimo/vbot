@@ -337,7 +337,6 @@ class ChannelConversationEngine:
                     conversation,
                     route,
                     reply_plan,
-                    self._routing._derive_session_id(conversation),
                     from_ingress=True,
                 )
                 await self._replies.settle_admitted(pending)
@@ -761,10 +760,8 @@ class ChannelConversationEngine:
                 return
             if not self._routing.origin_agent_matches_now(route):
                 return
-            self._conversation_pointers.point_conversation(
-                self._config.id,
-                anchor,
-                conversation.kind,
+            self._routing._point_conversation_at_session(
+                conversation,
                 route.session_id,
                 expected_previous=previous,
             )
@@ -1067,7 +1064,6 @@ class ChannelConversationEngine:
                 queued.conversation,
                 route,
                 reply_plan,
-                self._routing._derive_session_id(queued.conversation),
                 from_ingress=False,
             )
             return
@@ -1398,7 +1394,6 @@ class ChannelConversationEngine:
         conversation: ConversationFacts,
         route: RouteFacts,
         reply_plan: ReplyPlanFacts,
-        conversation_key: str,
         *,
         from_ingress: bool,
     ) -> None:
@@ -1431,7 +1426,6 @@ class ChannelConversationEngine:
                 outcome,
                 conversation,
                 reply_plan,
-                conversation_key,
                 from_ingress=from_ingress,
             )
         except Exception as error:
@@ -1445,7 +1439,6 @@ class ChannelConversationEngine:
         outcome: CommandOutcome,
         conversation: ConversationFacts,
         reply_plan: ReplyPlanFacts,
-        conversation_key: str,
         *,
         from_ingress: bool,
     ) -> None:
@@ -1459,14 +1452,13 @@ class ChannelConversationEngine:
                 )
             if navigation.kind == "new_session":
                 # The conversation's next message creates the Session (``/new``).
-                await self._routing._move_to_new_session_async(conversation, conversation_key)
+                await self._routing._move_to_new_session_async(conversation)
             else:
                 route = RouteFacts(agent_id=navigation.agent_id, session_id=navigation.session_id)
                 await self._routing._apply_continuation_navigation_async(
                     route,
                     conversation,
                     reply_plan,
-                    conversation_key,
                 )
             await send(reply_plan, _NEW_SESSION_STARTED_REPLY)
             continued = True
