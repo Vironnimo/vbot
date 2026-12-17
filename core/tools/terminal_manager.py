@@ -46,7 +46,7 @@ from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.processes import process_tree_runs
 from core.utils.timestamps import format_canonical_timestamp
-from core.utils.workers import settle_before_cancelling
+from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
 from ._terminal_catalog import (
     TERMINAL_CALL_NAMES,
@@ -764,11 +764,7 @@ class TerminalManager:
             # A worker cannot be cancelled once process creation has started. Keep
             # its result owned until it has either failed or been stopped, even if
             # the caller receives repeated cancellation requests during cleanup.
-            cleanup = asyncio.create_task(self._discard_cancelled_spawn(task))
-            while not cleanup.done():
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(cleanup)
-            cleanup.result()
+            await finish_despite_cancel(self._discard_cancelled_spawn(task))
             raise
         finally:
             self._pending_spawns.pop(task, None)

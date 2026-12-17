@@ -15,7 +15,7 @@ from core.storage.temp_files import TemporaryFileLease, TemporaryFileManager
 from core.utils.file_status import is_dir_strict
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
-from core.utils.workers import OwnerWorkerPools
+from core.utils.workers import OwnerWorkerPools, finish_despite_cancel
 
 from ._command_output import CommandOutput, open_log
 from ._command_record import BlockingRunner, CommandRecord, CommandServices
@@ -161,11 +161,7 @@ async def await_started(task: asyncio.Task[CommandRecord]) -> CommandRecord:
     except asyncio.CancelledError:
         # Process creation cannot be cancelled once it started; keep its
         # result owned until it failed or was stopped.
-        cleanup = asyncio.create_task(_discard_cancelled_launch(task))
-        while not cleanup.done():
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.shield(cleanup)
-        cleanup.result()
+        await finish_despite_cancel(_discard_cancelled_launch(task))
         raise
 
 

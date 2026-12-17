@@ -685,12 +685,19 @@ async def test_a_cancelled_launch_stops_its_command_or_keeps_survivors_visible(
     harness.launcher.gate = asyncio.Event()
     launching = asyncio.ensure_future(harness.launch())
     await turns()
-    launching.cancel()
+    launching.cancel("original")
     await turns()
-    harness.launcher.gate.set()
+    launching.cancel("repeated")
+    await turns()
+    try:
+        assert not launching.done()
+        assert harness.manager.busy_addresses() == {OWNER}
+    finally:
+        harness.launcher.gate.set()
 
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(asyncio.CancelledError) as cancelled:
         await launching
+    assert cancelled.value.args == ("original",)
 
     [process] = harness.launcher.processes
     assert process.tree.terminations == 1
@@ -705,6 +712,7 @@ async def test_a_cancelled_launch_stops_its_command_or_keeps_survivors_visible(
         monkeypatch.setattr(FakeTree, "terminate", terminate)
         await harness.manager.stop(survivor.command_id, "user")
         assert process.tree.terminations == 2 and process.released
+    assert not harness.manager.busy_addresses()
 
 
 @pytest.mark.asyncio

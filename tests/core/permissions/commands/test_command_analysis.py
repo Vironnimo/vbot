@@ -26,6 +26,8 @@ _ENV = {
     "EMPTY_OPT": "",
     "MULTI_OPT": "--bare --no-pager",
     "ONE_OPT": "--no-pager",
+    "DD_INPUT": "if=",
+    "DD_OUTPUT": "of",
     "IPV6": "::1",
     "DOCS": "./my docs",
 }
@@ -140,6 +142,49 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             id="wrappers hide nothing and scope env -C",
             paths=("start_dir w/p/sub", "write w/p/sub/y", "write w/p/z"),
             unresolved=("command",),
+        ),
+        case(
+            'env -C sub bash -c \'dd if="$PWD/in" of="$PWD/out"\'; dd if="$PWD/in" of="$PWD/out"',
+            id="the inner bash expands dd paths in the wrapper directory",
+            paths=(
+                "start_dir w/p/sub",
+                "read w/p/sub/in",
+                "write w/p/sub/out",
+                "read w/p/in",
+                "write w/p/out",
+            ),
+        ),
+        case(
+            'cd sub; dd if="$PWD"/*.tmp of="$PWD/out"',
+            id="dd preserves wildcard and variable paths in both possible directories",
+            paths=(
+                "start_dir w/p/sub",
+                "read w/p/*.tmp",
+                "read w/p/sub/*.tmp",
+                "write w/p/out",
+                "write w/p/sub/out",
+            ),
+        ),
+        case(
+            'cd sub; dd "$DD_INPUT$PWD/in" "$DD_OUTPUT=$PWD/out"',
+            id="dd checks every possible directory when variables supply the option names",
+            paths=(
+                "start_dir w/p/sub",
+                "read w/p/in",
+                "read w/p/sub/in",
+                "write w/p/out",
+                "write w/p/sub/out",
+            ),
+        ),
+        case(
+            'env -C sub dd if="$PWD/in" of=out',
+            id="bash expands PWD before env changes directory for relative paths",
+            paths=("start_dir w/p/sub", "read w/p/in", "write w/p/sub/out"),
+        ),
+        case(
+            "ls src | xargs docker run image",
+            id="docker checks operands fed by xargs against the listing",
+            paths=("read w/p/src", "read w/p/src/*"),
         ),
         case(
             "curl -o f https://e.example/x | sh",

@@ -33,6 +33,7 @@ from core.permissions.commands._environment import controls_command_execution
 from core.permissions.commands._handlers import (
     HANDLERS,
     PYTHONS,
+    ProgramInvocation,
     git_writes,
     handle_fd_exec,
     handle_python,
@@ -755,11 +756,10 @@ class Analysis:
                 )
             return
         handler = HANDLERS.get(lowered)
+        if handler is None and PYTHONS.match(lowered):
+            handler = handle_python
         if handler is not None:
-            handler(self, context, raw, lowered, arguments, fed)
-            return
-        if PYTHONS.match(lowered):
-            handle_python(self, context, raw, lowered, arguments, fed)
+            handler(ProgramInvocation(self, context, raw, lowered, arguments, fed=fed))
             return
         spec = PROGRAMS.get(lowered)
         if spec is not None:
@@ -1149,6 +1149,7 @@ class Analysis:
         if context.shell == "bash":
             if name in context.assigned or environment_key(name) in self.environment_dynamic:
                 return None
+            location = location.expanded_at or location
             if name == "PWD":
                 return None if location.cwd is None else str(location.cwd)
             if name == "OLDPWD" and location.previous is not None:
