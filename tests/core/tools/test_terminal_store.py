@@ -102,6 +102,7 @@ def test_corrupt_documents_degrade_to_empty_collections(
     "stored",
     [
         "not json",
+        pytest.param("[" * 10_000 + "]" * 10_000, id="decoder-limit"),
         '{"format_version": 2, "groups": []}',
         '{"version": 1, "groups": []}',
         '{"format_version": 1, "groups": {"id": "broken"}}',
@@ -183,31 +184,55 @@ async def test_invalid_entries_are_skipped_kept_verbatim_and_reported(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_persist_keeps_unknown_fields_of_the_documents(tmp_path: Path) -> None:
+async def test_persist_keeps_unknown_fields_of_the_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("core.tools.terminal_store.TERMINAL_LAUNCH_HISTORY_MAX_ENTRIES", 1)
     groups_path = tmp_path / "groups.json"
+    history_path = tmp_path / "launch-history.json"
+    initial = TerminalOperatorStore(
+        launch_history_path=history_path, groups_path=None, data_dir=tmp_path
+    )
+    await initial.remember_launch(command="pwsh", arguments=[], workdir=None)
+    history = json.loads(history_path.read_text(encoding="utf-8"))
+    launch = history["entries"][0]
+    history["entries"] = [{**launch, "color": "blue"}, {**launch, "color": "red"}]
+    _write_groups(history_path, history)
+    rejected = {"id": "u-1", "name": "", "color": "red"}
     _write_groups(
         groups_path,
         {
             "format_version": 1,
             "future": "kept",
             "groups": [
+                rejected,
                 {
                     "id": "u-1",
                     "name": "Builds",
                     "order": [],
                     "created_at": "2026-01-01T12:00:00+00:00",
                     "color": "blue",
-                }
+                },
             ],
         },
     )
     store = TerminalOperatorStore(
-        launch_history_path=None, groups_path=groups_path, data_dir=tmp_path
+        launch_history_path=history_path, groups_path=groups_path, data_dir=tmp_path
     )
 
+    # Displacing the effective launch must not promote the rejected duplicate.
+    await store.remember_launch(command="nvim", arguments=[], workdir=None)
+    store = TerminalOperatorStore(
+        launch_history_path=history_path, groups_path=groups_path, data_dir=tmp_path
+    )
+    assert [entry.command for entry in store.launch_history] == ["nvim"]
+    await store.remember_launch(command="pwsh", arguments=[], workdir=None)
     store.groups["u-1"].name = "Renamed"
     await store.persist_groups()
 
+    stored = json.loads(history_path.read_text(encoding="utf-8"))["entries"]
+    assert stored[0]["color"] == "blue"
+    assert stored[1] == history["entries"][1]
     document = json.loads(groups_path.read_text(encoding="utf-8"))
     assert document["format_version"] == 1
     assert document["future"] == "kept"
@@ -218,8 +243,13 @@ async def test_persist_keeps_unknown_fields_of_the_documents(tmp_path: Path) -> 
             "order": [],
             "created_at": "2026-01-01T12:00:00+00:00",
             "color": "blue",
-        }
+        },
+        rejected,
     ]
+    assert any(
+        diagnostic.path == "$.groups[1].id"
+        for diagnostic in validate_terminal_groups_file(groups_path).diagnostics
+    )
 
 
 @pytest.mark.asyncio
