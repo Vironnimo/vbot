@@ -174,5 +174,5 @@
   location,
 )}
 {#if cronKeepsDefaultProject(values, baseline)}
-  <Banner variant="warning">{t('cron.execution.legacyProject')}</Banner>
+  <Banner variant="warn">{t('cron.execution.legacyProject')}</Banner>
 {/if}

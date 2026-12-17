@@ -50,8 +50,16 @@ describe('cron form payloads and history projection', () => {
       model: null,
       thinking_effort: 'low',
     });
-    updateCronFormField(form, 'working_project_choice', 'project:work');
     updateCronFormField(form, 'session_mode', 'same');
+    // Calendar may have pinned another Session since this form opened.
+    // Changing only the rule still needs the chosen Agent and Workspace.
+    expect(buildUpdateCronPayload(form, saved)).toMatchObject({
+      agent_id: 'main',
+      working_project_id: null,
+      session_id: null,
+      session_rule: 'same',
+    });
+    updateCronFormField(form, 'working_project_choice', 'project:work');
     expect(buildCreateCronPayload(form)).toMatchObject({
       working_project_id: 'work',
       session_rule: 'same',
@@ -407,6 +415,7 @@ describe('cron form payloads and history projection', () => {
       prompt: 'Triage the issue',
       schedule_type: 'webhook',
       session_id: null,
+      session_rule: 'new',
       notification_policy: 'all',
       delivery: { kind: 'none' },
       watch: null,
