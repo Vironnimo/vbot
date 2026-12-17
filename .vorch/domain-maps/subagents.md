@@ -76,6 +76,6 @@ Read these only when your task matches - not by default.
 
 - Changing `run` or `send` admission, Sub-Agent Session creation and titles, settings capture, cancellation admission, the active limits or target authorization -> `subagents/delegation.md`
 - Changing how answers reach the Parent, reply-target switching and its migration, `message_parent`, delivery notices or the activity file -> `subagents/forwarding.md`
-- Changing `background_tasks` list, status or stop for Sub-Agents, Stop all, `chat.work` entries, strict link reads, `inspect`, `subagent.tree` or the Sub-Agent events -> `subagents/tree-control.md`
+- Changing `background_tasks` list, status or stop for Sub-Agents, Stop all, `subagent.stop`, `chat.work` entries, strict link reads, `inspect`, `subagent.tree` or the Sub-Agent events -> `subagents/tree-control.md`
 - Changing the `subagent` or `message_parent` definitions, call syntax, display or the `tool:subagent` block -> `tools/subagent.md`
 - Changing how deliveries coalesce, wake or persist -> `automation.md`

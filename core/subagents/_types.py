@@ -22,6 +22,17 @@ SubAgentStopOutcome = Literal["stopped", "idle"]
 
 
 @dataclass(frozen=True)
+class SubAgentStop:
+    """The exact Sub-Agent and turn the operator saw before requesting a stop."""
+
+    session: SessionAddress
+    id: str
+    generation_id: str
+    run_id: str | None = None
+    item_id: str | None = None
+
+
+@dataclass(frozen=True)
 class SubAgentState:
     """One Sub-Agent below a caller, as it is now.
 
@@ -43,6 +54,8 @@ class SubAgentState:
     last_run_status: str | None = None
     last_run_reason: str | None = None
     generation_id: str | None = None
+    run_id: str | None = None
+    item_id: str | None = None
 
     @property
     def answer_pending(self) -> bool:

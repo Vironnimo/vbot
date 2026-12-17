@@ -348,6 +348,12 @@ describe('RPC wrappers', () => {
     agent_id: 'worker@project-one',
     session_id: 'child-session',
   };
+  const stopTarget = {
+    ...subAgentWork,
+    scope: 'turn',
+    expected_generation_id: 'generation',
+    item_id: 'selected',
+  };
   const wakePhrases = ['Okay Nabu', 'Hey Jarvis'];
 
   it.each([
@@ -513,6 +519,7 @@ describe('RPC wrappers', () => {
       (o) => api.inspectSubAgentWork(subAgentWork, o),
       subAgentWork,
     ],
+    ['subagent.stop', (o) => api.stopSubAgent(stopTarget, o), stopTarget],
     [
       'learning.changes',
       (o) => api.loadLearningChanges('coder', 'run-review', o),

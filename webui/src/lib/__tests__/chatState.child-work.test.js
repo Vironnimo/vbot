@@ -147,6 +147,12 @@ describe('Subagent rows', () => {
       const tool = reloadedRow('sub-live-work');
       const items = [{ type: 'assistant_run', items: [tool] }];
 
+      // The next live event may name the same Tool that ran before the
+      // inspection. A value comparison alone cannot see that update.
+      controller.applySubAgentStatusUpdates({
+        'runTool:child-run': 'write',
+        'sessionTool:worker::child-session': 'write',
+      });
       controller.reconcileSubAgentRows(items);
       if (update === 'terminal') {
         controller.applySubAgentStatusUpdates({
@@ -201,95 +207,118 @@ describe('Subagent rows', () => {
 
   it.each(
     [true, false].flatMap((toolLoaded) => [
-      ['cancels the Run it finds working', 'running', true, toolLoaded],
-      ['stops queued work', 'queued', false, toolLoaded],
-      [
-        'leaves a Sub-Agent with nothing running alone',
-        'completed',
-        false,
-        toolLoaded,
-      ],
+      ['running', 'cancelled', 1, toolLoaded],
+      ['running', 'completed', 0, toolLoaded],
+      ['queued', 'queued', 1, toolLoaded],
+      ['queued', 'running', 0, toolLoaded],
+      ['queued', 'idle', 1, toolLoaded],
+      ['completed', 'completed', 0, toolLoaded],
     ]),
   )(
-    'inspects a Subagent and %s (status: %s, cancels Run: %s, Tool loaded: %s)',
-    async (_label, status, cancels, toolLoaded) => {
-      const inspectSubAgentWork = vi.fn().mockResolvedValue({
-        id: 'sub-work',
-        agent_id: 'worker',
-        project_id: 'project-one',
-        session_id: 'child-session',
-        run_id: status === 'queued' ? null : 'child-run',
-        status,
-      });
-      const cancelRun = vi.fn().mockResolvedValue({ status: 'cancelled' });
-      const stopAll = vi.fn().mockResolvedValue({ ok: true, stopped: 1 });
-      const { chatState, controller } = setupController({
-        operationOverrides: { cancelRun, stopAll, inspectSubAgentWork },
-      });
-      const sessionState = ensureSessionState(
-        chatState,
-        'parent',
-        'parent-session',
-      );
-
-      await expect(
-        controller.cancelSubAgent({
-          ...(toolLoaded
-            ? { tool: reloadedRow('sub-work') }
-            : {
-                target: {
-                  agentId: 'worker@project-one',
-                  sessionId: 'child-session',
-                },
-                subAgentId: 'sub-work',
-              }),
-          sessionState,
-          projectId: 'project-one',
-        }),
-      ).resolves.toBe(true);
-
-      expect(inspectSubAgentWork).toHaveBeenCalledWith({
+    'stops selected work and reads the outcome (%s -> %s, stopped: %s, Tool loaded: %s)',
+    async (status, outcome, stopped, toolLoaded) => {
+      const address = {
         id: 'sub-work',
         agent_id: 'worker@project-one',
         session_id: 'child-session',
+      };
+      const selected =
+        status === 'queued' ? { item_id: 'selected' } : { run_id: 'child-run' };
+      const inspectSubAgentWork = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ...address,
+          generation_id: 'generation',
+          status,
+          ...selected,
+        })
+        .mockResolvedValue({
+          ...address,
+          generation_id: 'generation',
+          status: outcome,
+          ...(outcome === 'queued'
+            ? { item_id: 'next' }
+            : outcome === 'idle'
+              ? {}
+              : { run_id: outcome === 'running' ? 'successor' : 'child-run' }),
+        });
+      const stopSubAgent = vi.fn().mockResolvedValue({ stopped });
+      const { chatState, controller } = setupController({
+        operationOverrides: { stopSubAgent, inspectSubAgentWork },
       });
-      expect(cancelRun.mock.calls).toEqual(
-        cancels ? [['child-run', { reason: 'user' }]] : [],
+      const request = {
+        ...(toolLoaded
+          ? { tool: reloadedRow('sub-work') }
+          : {
+              target: {
+                agentId: address.agent_id,
+                sessionId: address.session_id,
+              },
+              subAgentId: address.id,
+            }),
+        sessionState: ensureSessionState(chatState, 'parent', 'parent-session'),
+        projectId: 'project-one',
+      };
+      await controller.loadSubAgentWork(request);
+      await expect(controller.cancelSubAgent(request)).resolves.toBe(
+        stopped > 0,
       );
-      expect(stopAll.mock.calls).toEqual(
-        status === 'queued' ? [['worker@project-one', 'child-session']] : [],
-      );
-      if (status === 'queued') {
-        expect(Object.entries(chatState.subAgentStatuses)).toContainEqual([
-          `session:worker${toolLoaded ? '' : '@project-one'}::child-session`,
-          'cancelled',
-        ]);
+      expect(inspectSubAgentWork.mock.calls).toEqual([[address], [address]]);
+      if (status === 'completed') {
+        expect(stopSubAgent).not.toHaveBeenCalled();
       } else {
-        expect(chatState.subAgentStatuses).toMatchObject({
-          'run:child-run': cancels ? 'cancelled' : 'completed',
-          'workRun:sub-work': 'child-run',
+        expect(stopSubAgent).toHaveBeenCalledExactlyOnceWith({
+          ...address,
+          ...selected,
+          scope: 'turn',
+          expected_generation_id: 'generation',
         });
       }
-      expect(sessionState.actionError).toBe('');
+      const key = `worker${toolLoaded ? '' : '@project-one'}::child-session`;
+      expect(chatState.subAgentStatuses[`session:${key}`]).toBe(outcome);
+      if (outcome === 'queued') {
+        expect(chatState.subAgentStatuses['workQueue:sub-work']).toBe('next');
+      } else if (outcome === 'running') {
+        expect(chatState.subAgentStatuses[`sessionRun:${key}`]).toBe(
+          'successor',
+        );
+      }
+      expect(request.sessionState.actionError).toBe('');
     },
   );
 
-  it.each(['stale', 'legacy'])(
-    'limits cancellation by History to rows without a Sub-Agent id (%s)',
+  it.each(['stale', 'legacy', 'legacy-run', 'unconfirmed'])(
+    'never redirects a stop to another task at the same address (%s)',
     async (row) => {
-      const inspectSubAgentWork = vi
-        .fn()
-        .mockRejectedValue(new ApiClientError('run_not_found', 'Missing work'));
+      const inspectSubAgentWork = vi.fn();
+      if (row === 'stale') {
+        inspectSubAgentWork.mockRejectedValue(
+          new ApiClientError('run_not_found', 'Missing work'),
+        );
+      } else {
+        inspectSubAgentWork.mockResolvedValue({
+          status: 'queued',
+          item_id: 'new',
+          generation_id: 'generation',
+        });
+      }
       const loadChatHistory = vi.fn().mockResolvedValue({
         active_run: { run_id: 'current' },
       });
-      const cancelRun = vi.fn();
+      const cancelRun = vi.fn().mockResolvedValue({ status: 'completed' });
+      const stopSubAgent = vi.fn();
       const { chatState, controller } = setupController({
-        operationOverrides: { inspectSubAgentWork, loadChatHistory, cancelRun },
+        operationOverrides: {
+          inspectSubAgentWork,
+          loadChatHistory,
+          cancelRun,
+          stopSubAgent,
+        },
       });
       const tool = reloadedRow('old-work');
-      const legacy = row === 'legacy';
+      const legacy = row.startsWith('legacy');
       if (legacy) delete tool.result.data.id;
+      if (row === 'legacy-run') tool.result.data.run_id = 'earlier';
       const sessionState = ensureSessionState(
         chatState,
         'parent',
@@ -297,12 +326,15 @@ describe('Subagent rows', () => {
       );
       await expect(
         controller.cancelSubAgent({ tool, sessionState }),
-      ).resolves.toBe(legacy);
+      ).resolves.toBe(false);
       expect(inspectSubAgentWork).toHaveBeenCalledTimes(legacy ? 0 : 1);
-      expect(loadChatHistory).toHaveBeenCalledTimes(legacy ? 1 : 0);
+      expect(loadChatHistory).toHaveBeenCalledTimes(row === 'legacy' ? 1 : 0);
+      expect(stopSubAgent).not.toHaveBeenCalled();
       expect(cancelRun.mock.calls).toEqual(
-        legacy ? [['current', { reason: 'user' }]] : [],
+        row === 'legacy-run' ? [['earlier', { reason: 'user' }]] : [],
       );
+      if (row === 'legacy-run')
+        expect(chatState.subAgentStatuses['run:earlier']).toBe('completed');
     },
   );
 
@@ -424,9 +456,14 @@ describe('Sub-Agent work', () => {
   it.each([true, false])(
     'stops all Sub-Agent work (Tool row loaded: %s)',
     async (toolLoaded) => {
-      const stopAll = vi.fn().mockResolvedValue({ ok: true, stopped: 2 });
+      const stopSubAgent = vi.fn().mockResolvedValue({ stopped: 2 });
+      const inspectSubAgentWork = vi.fn().mockResolvedValue({
+        status: 'completed',
+        generation_id: 'generation',
+        running: [],
+      });
       const { chatState, controller } = setupController({
-        operationOverrides: { stopAll },
+        operationOverrides: { stopSubAgent, inspectSubAgentWork },
       });
       const parent = ensureSessionState(chatState, 'alpha', 'parent');
       const stop = () =>
@@ -434,6 +471,7 @@ describe('Sub-Agent work', () => {
           ...(toolLoaded
             ? { tool: reloadedRow('sub-work') }
             : {
+                subAgentId: 'sub-work',
                 target: {
                   agentId: 'worker@project-one',
                   sessionId: 'child-session',
@@ -444,12 +482,18 @@ describe('Sub-Agent work', () => {
         });
 
       await expect(stop()).resolves.toBe(true);
-      expect(stopAll).toHaveBeenCalledWith(
-        'worker@project-one',
-        'child-session',
-      );
+      expect(stopSubAgent).toHaveBeenCalledWith({
+        agent_id: 'worker@project-one',
+        session_id: 'child-session',
+        id: 'sub-work',
+        expected_generation_id: 'generation',
+        scope: 'tree',
+      });
+      expect(inspectSubAgentWork).toHaveBeenCalledTimes(2);
 
-      stopAll.mockRejectedValueOnce(new ApiClientError('internal', 'Offline'));
+      stopSubAgent.mockRejectedValueOnce(
+        new ApiClientError('internal', 'Offline'),
+      );
       await expect(stop()).resolves.toBe(false);
       expect(parent.actionError).toContain('Offline');
     },

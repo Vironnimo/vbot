@@ -20,6 +20,15 @@ The retained root Queue resumes after resource cleanup and, for user commands an
 
 `stop_tree` accepts explicit `reason` and `initiator` from its application ingress. Extension service `chat.stop_all` uses `extension_cancelled` / `extension_stop_all`, so forwarded outcomes do not claim that a person stopped the work. Service `chat.cancel` likewise records initiator `extension` and refuses the reserved `user` and `parent_agent` reasons; ordinary accessor semantics remain unchanged.
 
+## Operator stop of one Sub-Agent
+
+`subagent.tree`, `chat.work` and `subagent.inspect` identify the child generation (`generation_id`) and the current Run (`run_id`) or selected Queue item (`item_id`). Without an active Run, the selection is the first transient Parent send in Queue order for that exact Sub-Agent id and generation. A Session queued only for other work has no selected item. An idle inspection can report the latest settled Run id for display.
+
+The operator-only `subagent.stop` RPC takes the child address, public `id`, `expected_generation_id`, `scope` and the selected Run or item id. `SubAgentCoordinator.stop_work` verifies the Parent link under an admission preparation reservation and checks the selection while the Queue is paused. A replaced child fails with `run_not_found`. A changed selection stops nothing. Accessors inspect again to learn the outcome.
+
+- `turn` cancels the named Run with user provenance through the Run manager or withdraws only the named send. Other Queue items, commands in the background and descendants remain.
+- `tree` also applies the user's Stop all through `CommandDispatcher.stop_all`, including the Goal pause. Without either id this action targets remaining background work only when there is no active Run or selected send. Ordinary `chat.stop_all` retains its entire root Queue.
+
 ## Live work entries
 
 `work_snapshot(address, include_entries=False)` is the live control projection served by `chat.work`: `run_active` for the root and `background_work_running` for stoppable commands, Terminal ownership/attachments and descendant Runs/Queues. It reads durable links on the Sessions worker independently of loaded History, includes pending resource launches, and excludes the root Queue that Stop all retains. Tree reads for this projection and stopping are strict: an unavailable descendant cannot be mistaken for an idle or complete subtree.
@@ -32,7 +41,7 @@ The retained root Queue resumes after resource cleanup and, for user commands an
 
 ## inspect
 
-`inspect` matches the public Sub-Agent id against the live Parent link of the addressed child generation. A mismatch returns no inspection. A Silent answer has a null result and retains its Run status, timing and Usage.
+`inspect` matches the public Sub-Agent id against the live Parent link of the addressed child generation. A mismatch returns no inspection. A matching Session without work or a settled Run reports `idle`. A Silent answer has a null result and retains its Run status, timing and Usage.
 
 `inspect(agent_id, session_id, subagent_id, project_id=None)` returns the WebUI projection of one Sub-Agent Session (active Run, queued, or its latest persisted Run result) plus `running`, what it still runs besides its own Run, from `running_entries`: `{kind, id, label}` with kind `subagent` (working; label its title), `command` or `terminal` (label its name or command line); `chat_methods.py` serves it.
 

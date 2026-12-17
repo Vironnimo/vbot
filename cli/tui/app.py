@@ -1077,17 +1077,19 @@ class ConversationApp(App[int]):
             child = data["agent_id"]
             if data.get("project_id") and "@" not in child:
                 child += "@" + data["project_id"]
-            result = await self.client.rpc(
-                "subagent.inspect",
-                {"agent_id": child, "session_id": data["session_id"], "id": data["id"]},
-            )
+            work = {"agent_id": child, "session_id": data["session_id"], "id": data["id"]}
+            result = await self.client.rpc("subagent.inspect", work)
             if self.conversation is not view or view.key != key or not view.available:
                 return
             choices = [
                 ("Open Sub-Agent Session", "open"),
                 ("Inspect work and outcome", "detail"),
-                ("Stop this Sub-Agent and its background work", "stop"),
             ]
+            # Live rows name the selection from before the picker opened.
+            # History rows need the exact inspection to identify today's work.
+            selection = data if data.get("generation_id") else result
+            if selection.get("generation_id"):
+                choices.append(("Stop this Sub-Agent and its background work", "stop"))
             action = await self.push_screen_wait(Picker("Sub-Agent", choices))
             if self.conversation is not view or view.key != key or not view.available:
                 return
@@ -1105,8 +1107,21 @@ class ConversationApp(App[int]):
                     )
                 )
             elif action == "stop":
-                await self.client.rpc("chat.stop_all", {"agent_id": target, "session_id": session})
-                self._notice("Sub-Agent tree stop requested.")
+                await self.client.rpc(
+                    "subagent.stop",
+                    {
+                        **work,
+                        "expected_generation_id": selection["generation_id"],
+                        "scope": "tree",
+                        "run_id": selection.get("run_id")
+                        if selection.get("status") == "running"
+                        else None,
+                        "item_id": selection.get("item_id"),
+                    },
+                )
+                current = await self.client.rpc("subagent.inspect", work)
+                if self.conversation is view and view.key == key and view.available:
+                    self._notice(f"Sub-Agent status is {terminal_label(current['status'])}.")
             elif action == "detail":
                 await self.push_screen_wait(
                     TextDialog("Sub-Agent activity", pretty(result), read_only=True)

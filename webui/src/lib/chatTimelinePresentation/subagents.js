@@ -179,7 +179,9 @@ function subAgentStatusScope(tool, statuses) {
     session &&
     TERMINAL_CHILD_STATUSES.has(own) &&
     statuses[`sessionRun:${session}`] !== runId &&
-    trimmedString(statuses[`session:${session}`]).toLowerCase() === 'running'
+    ['running', 'queued'].includes(
+      trimmedString(statuses[`session:${session}`]).toLowerCase(),
+    )
   ) {
     return { runId: '', session };
   }
@@ -421,8 +423,8 @@ export const subAgentEffectiveRunId = (tool, subAgentStatuses = {}) => {
 };
 
 // How a spawn row's cancel button acts. The followed Run is cancelled when it
-// is known and still the Sub-Agent's current work; otherwise the controller
-// inspects the Sub-Agent first and cancels the Run it finds running. `null`
+// is known and still the Sub-Agent's current work. Otherwise the controller
+// uses the Session selection from the tree or inspection. `null`
 // means the row addresses nothing cancellable.
 export const resolveSubAgentCancelPlan = (tool, subAgentStatuses = {}) => {
   if (!isPlainObject(tool)) {
@@ -430,7 +432,10 @@ export const resolveSubAgentCancelPlan = (tool, subAgentStatuses = {}) => {
   }
   const statuses = isPlainObject(subAgentStatuses) ? subAgentStatuses : {};
   const scope = subAgentStatusScope(tool, statuses);
-  if (scope.runId) {
+  if (
+    scope.runId &&
+    !TERMINAL_CHILD_STATUSES.has(statuses[`run:${scope.runId}`])
+  ) {
     return { kind: 'run', runId: scope.runId };
   }
   const target = subAgentNavigationTarget(tool);
@@ -588,6 +593,7 @@ export function subAgentToolLabel(toolName, args) {
 }
 
 function subAgentStatusToDotStatus(status) {
+  if (status === 'idle') return 'idle';
   if (['running', 'queued'].includes(status)) {
     return 'running';
   }

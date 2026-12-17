@@ -255,6 +255,7 @@ export {
   undoLearningChanges,
   undoLearningSkills,
   inspectSubAgentWork,
+  stopSubAgent,
   startChatRun,
   retryChatRun,
   createAppChat,

@@ -6,6 +6,7 @@ from core.subagents.subagents import (
     SubAgentCoordinator,
     SubAgentState,
     SubAgentStatus,
+    SubAgentStop,
     SubAgentStopOutcome,
     SubAgentTree,
 )
@@ -17,6 +18,7 @@ __all__ = [
     "SubAgentPromptTarget",
     "SubAgentState",
     "SubAgentStatus",
+    "SubAgentStop",
     "SubAgentStopOutcome",
     "SubAgentTree",
     "build_subagent_prompt_targets",

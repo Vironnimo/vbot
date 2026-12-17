@@ -1921,6 +1921,8 @@ async def test_subagent_tree_lists_every_depth_with_its_session() -> None:
                     status="working",
                     last_tool="read",
                     activity_file=None,
+                    generation_id="generation-one",
+                    run_id="run-one",
                 ),
                 SubAgentState(
                     id="sub-grandchild",
@@ -1950,6 +1952,9 @@ async def test_subagent_tree_lists_every_depth_with_its_session() -> None:
                 "session_id": "child-session",
                 "parent_id": None,
                 "status": "working",
+                "generation_id": "generation-one",
+                "run_id": "run-one",
+                "item_id": None,
             },
             {
                 "id": "sub-grandchild",
@@ -1958,6 +1963,9 @@ async def test_subagent_tree_lists_every_depth_with_its_session() -> None:
                 "session_id": "grandchild-session",
                 "parent_id": "sub-child",
                 "status": "idle",
+                "generation_id": None,
+                "run_id": None,
+                "item_id": None,
             },
         ]
     }
