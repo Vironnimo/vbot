@@ -6,6 +6,7 @@ import bisect
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
+from itertools import pairwise
 
 from core.permissions import PermissionBoundary
 
@@ -600,6 +601,46 @@ def without_closed_pipes(command: str, failed_programs: Sequence[str]) -> tuple[
 
 # A redirection that discards a program's error stream.
 _DISCARDED_ERRORS = re.compile(r"(?<![\w>&])[2*]>[ \t]*+\$null\b", re.IGNORECASE)
+
+
+_NAME_LISTING = re.compile(
+    r"(?:get-childitem|gci|ls|dir)\b[^|;&(){}]*\|\s*(?:select-object|select)\s+"
+    r"(?:-property\s+)?(?P<columns>\w+(?:\s*,\s*\w+)*)",
+    re.I,
+)
+
+
+def _hint_combined_listings(command: str, output: str) -> str | None:
+    """PowerShell can format successive projected directory listings as one table."""
+    if not _common._POWERSHELL or command.count("|") < 2 or "name" not in command.lower():
+        return None
+    lines = output.strip().splitlines()
+    if len(lines) < 4:
+        return None
+    header, rule, *rows = lines
+    columns = header.lower().split()
+    if (
+        "name" not in columns
+        or {"fullname", "directory", "directoryname", "psparentpath", "pspath", "path"}
+        & set(columns)
+        or rule.split() != ["-" * len(c) for c in columns]
+        or any(line.split() == rule.split() for line in rows)
+    ):
+        return None
+    flat = _powershell_code(command).flat
+    statements = _top_level_statements(flat)
+    if len(statements) < 2 or any(
+        command[end:start].strip(" \r\n\t;") for (_, end), (start, _) in pairwise(statements)
+    ):
+        return None
+    for start, end in statements:
+        match = _NAME_LISTING.fullmatch(flat[start:end].strip())
+        if not match or [c.strip().lower() for c in match["columns"].split(",")] != columns:
+            return None
+    return (
+        "PowerShell can combine these listings under one Name header. To see which folder "
+        "each entry belongs to, use `Select-Object -ExpandProperty FullName` on each listing."
+    )
 
 
 def _hint_discarded_errors(

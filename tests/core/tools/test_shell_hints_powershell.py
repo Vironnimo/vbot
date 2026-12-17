@@ -19,6 +19,24 @@ _BASH_SYNTAX = (
     "This is bash syntax: in PowerShell write `if (cond) { ... }`, "
     "`foreach ($f in Get-ChildItem *.md) { ... }`, and `Test-Path` for file tests."
 )
+
+
+def test_projected_directory_listings_can_share_one_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+    listing = "Get-ChildItem -Force | Select-Object Mode,Name"
+    nested = "Get-ChildItem -Force src -ErrorAction SilentlyContinue | Select-Object Mode,Name"
+    command = f"{listing}; {nested}"
+    output = "\nMode  Name\n----  ----\nd---- src\n-a--- main.py\n"
+    assert "Select-Object -ExpandProperty FullName" in (annotate_failure(command, 0, output) or "")
+    assert annotate_failure(listing, 0, output) is None
+    assert annotate_failure(f"{listing}; '---'; {nested}", 0, output) is None
+    assert annotate_failure(command, 0, output + output) is None
+    assert annotate_failure(command.replace("Name", "FullName"), 0, output) is None
+    assert annotate_failure(command, 0, "") is None
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", False)
+    assert annotate_failure(command, 0, output) is None
+
+
 _UNASSIGNED = (
     "ParserError: \nLine |\n   1 |  {command}\n     | The variable '${name}' cannot be "
     "retrieved because it has not been set."

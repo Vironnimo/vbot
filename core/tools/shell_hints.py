@@ -23,6 +23,7 @@ from ._shell_hint_guards import (
     _hint_unassigned_variable,
 )
 from ._shell_hint_pipeline import (
+    _hint_combined_listings,
     _hint_discarded_errors,
     _hint_first_stage,
     _hint_hidden_failure,
@@ -176,6 +177,11 @@ def annotate_failure(
         lambda: _hint_discarded_errors(command, exit_code, output, failed_programs),
         lambda: _hint_python_interpolation(command, exit_code),
         lambda: _hint_waiting_for_background(command),
+        lambda: (
+            _hint_combined_listings(command, output)
+            if exit_code == 0 and not failed_programs and not powershell_error
+            else None
+        ),
     ):
         try:
             hint = late()
