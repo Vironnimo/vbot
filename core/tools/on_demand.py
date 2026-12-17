@@ -72,7 +72,7 @@ def on_demand_tools(
 
     *tool_names* are registry names of the Tools *agent* may use. The Tool list
     keeps every Tool when *agent* does not load Tools on demand
-    (:func:`loads_tools_on_demand`), and always keeps ``load_tools``, the Tools
+    (:func:`loads_tools_on_demand`), and always keeps both transport Tools, the Tools
     the Session grants (*session_tool_grants*) and the always-loaded Tools.
     """
 

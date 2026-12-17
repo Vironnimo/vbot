@@ -1192,28 +1192,12 @@ async def test_a_fully_listed_epoch_without_call_tool_keeps_its_tool_list(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("allowed_tools", "pinned", "announced"),
-    [
-        (
-            ["read", "search", "fetch", "extra"],
-            ["read", "call_tool", "load_tools"],
-            [("on_demand", "extra"), ("loaded", "extra")],
-        ),
-        # Nothing was on demand when the epoch started: load_tools arrives with the first Tool
-        # to load.
-        (
-            ["read", "extra"],
-            ["read", "call_tool"],
-            [("added", "load_tools"), ("on_demand", "extra"), ("loaded", "extra")],
-        ),
-    ],
-    ids=["load-tools-listed", "first-on-demand-tool"],
+    "allowed_tools",
+    [["read", "search", "fetch", "extra"], ["read", "extra"]],
+    ids=["other-on-demand-tools", "first-on-demand-tool"],
 )
 async def test_a_tool_enabled_mid_session_is_announced_for_loading(
-    tmp_path: Path,
-    allowed_tools: list[str],
-    pinned: list[str],
-    announced: list[tuple[str, str]],
+    tmp_path: Path, allowed_tools: list[str]
 ) -> None:
     tools, dispatched = _on_demand_tools()
     runtime = tool_runtime(
@@ -1235,19 +1219,16 @@ async def test_a_tool_enabled_mid_session_is_announced_for_loading(
     await loop.send("coder", "Use the new Tool", session_id="session-one")
 
     requests = runtime.adapter.requests
-    assert [tool["name"] for tool in _tools_sent(runtime)[0]] == pinned
+    sent = _tools_sent(runtime)
+    assert [tool["name"] for tool in sent[0]] == ["read", "call_tool", "load_tools"]
+    assert sent == [sent[0]] * len(requests)
     assert dispatched == ["extra"]
-    assert _announced(runtime) == announced
+    assert _announced(runtime) == [("on_demand", "extra"), ("loaded", "extra")]
     assert _reminders(requests[1]).count("Tool extra is now available") == 1
     assert (
         "Tool extra is now available: Extra Tool. Load its definition with `load_tools`, "
         "then call it through `call_tool`." in _reminders(requests[1])
     )
-    # The System Prompt stays as pinned; the Tool list grows only by load_tools, when the
-    # epoch started without it.
-    sent = _tools_sent(runtime)
-    assert sent[1:] == [sent[1]] * 3
-    assert [tool["name"] for tool in sent[1]] == list(dict.fromkeys([*pinned, "load_tools"]))
     assert requests[1]["messages"][0]["content"] == requests[0]["messages"][0]["content"]
     assert "extra" not in requests[0]["messages"][0]["content"]
 

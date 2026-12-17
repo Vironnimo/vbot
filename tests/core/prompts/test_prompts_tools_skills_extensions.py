@@ -17,6 +17,7 @@ from core.projects import ProjectStore
 from core.prompts.blocks import BlockDefinition, LayoutEntry
 from core.subagents import SubAgentPromptTarget
 from core.tools import ToolAccess, ToolRegistry, model_names, tool_success
+from core.tools.call_tool import register_call_tool
 from core.tools.command_manager import CommandManager
 from core.tools.file_state import FileReadState
 from core.tools.load_tools import register_load_tools_tool
@@ -553,6 +554,7 @@ def test_on_demand_tools_are_listed_in_their_block_instead_of_the_tool_list(
 ) -> None:
     registry = ToolRegistry()
     prompt_blocks = ToolPromptBlockRegistry()
+    register_call_tool(registry)
     register_load_tools_tool(registry, prompt_blocks)
     for name, description in (
         ("read", "Read a file."),
@@ -577,8 +579,9 @@ def test_on_demand_tools_are_listed_in_their_block_instead_of_the_tool_list(
     definitions = manager.provider_tool_definitions(agent)
     live = manager.build_system_prompt(agent)
 
-    # The Run pins from every definition; load_tools joins them while a Tool is on demand.
+    # On-demand includes both transports in the definitions used to build the pin.
     assert sorted(str(definition["name"]) for definition in definitions) == [
+        "call_tool",
         "fetch",
         "load_tools",
         "read",
@@ -596,7 +599,9 @@ def test_on_demand_tools_are_listed_in_their_block_instead_of_the_tool_list(
 
     # A pinned epoch lists its pinned entries; with none left the block renders nothing.
     kept = [
-        definition for definition in definitions if definition["name"] in ("read", "load_tools")
+        definition
+        for definition in definitions
+        if definition["name"] in ("read", "call_tool", "load_tools")
     ]
     pinned = manager.build_system_prompt(
         agent, effective_tool_definitions=kept, on_demand_tools=(("zip", "Pack files."),)
@@ -612,17 +617,17 @@ def test_on_demand_tools_are_listed_in_their_block_instead_of_the_tool_list(
     assert "load_tools" not in switched_off
     assert "- zip: Pack files. Keeps modes." in switched_off
 
-    # With nothing left to load, load_tools is not offered.
+    # Only the list disappears when there is nothing to load.
     keeps_all = replace(
         agent, tool_loading={"on_demand": True, "always_loaded": ["read", "zip", "fetch"]}
     )
     no_tools = replace(agent, tool_access=ToolAccess(mode="none"))
     assert sorted(
         str(definition["name"]) for definition in manager.provider_tool_definitions(keeps_all)
-    ) == ["fetch", "read", "zip"]
+    ) == ["call_tool", "fetch", "load_tools", "read", "zip"]
+    assert "## Tools Loaded on Demand" not in manager.build_system_prompt(keeps_all)
     assert manager.provider_tool_definitions(no_tools) == []
-    for nothing_to_load in (keeps_all, no_tools):
-        assert "load_tools" not in manager.build_system_prompt(nothing_to_load)
+    assert "load_tools" not in manager.build_system_prompt(no_tools)
 
 
 @pytest.mark.parametrize(

@@ -35,7 +35,7 @@ from core.tools import (
 from core.tools.availability import ToolAccess
 from core.tools.change_tracker import ChangeTracker
 from core.tools.file_state import FileRead, FileReadState
-from core.tools.on_demand import LOAD_TOOLS_TOOL_NAME, on_demand_tools
+from core.tools.on_demand import CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME, loads_tools_on_demand
 from tests.core.chat.chat_loop_adapter_support import (
     BlockingReasoningStreamingStubAdapter,
     BlockingStreamingStubAdapter,
@@ -675,14 +675,13 @@ class StubPrompts:
                 "parameters": {"type": "object"},
             }
             definitions = [weather, *definitions]
-        names = [str(definition["name"]) for definition in definitions]
-        if self.tool_registry is not None and on_demand_tools(
-            agent, names, session_tool_grants=session_tool_grants
-        ):
+        if self.tool_registry is not None and loads_tools_on_demand(agent):
             definitions = [
                 *definitions,
                 *self.tool_registry.provider_definitions(
-                    [LOAD_TOOLS_TOOL_NAME], include_internal=True, ready_only=ready_only
+                    [CALL_TOOL_NAME, LOAD_TOOLS_TOOL_NAME],
+                    include_internal=True,
+                    ready_only=ready_only,
                 ),
             ]
         return list({str(definition["name"]): definition for definition in definitions}.values())

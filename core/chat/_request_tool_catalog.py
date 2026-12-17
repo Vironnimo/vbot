@@ -44,8 +44,8 @@ from core.tools.image import SSH_ANALYSIS_IMAGES_DESCRIPTION
 from core.tools.on_demand import (
     CALL_TOOL_NAME,
     LOAD_TOOLS_TOOL_NAME,
+    loads_tools_on_demand,
     on_demand_tool_entries,
-    on_demand_tools,
 )
 from core.tools.terminal import project_terminal_tool_definitions
 from core.utils.errors import VBotError
@@ -327,15 +327,22 @@ class RequestToolCatalog:
             and not await self._dependencies.image_understanding_available()
         ):
             usable.discard(ANALYZE_IMAGE_TOOL_NAME)
-        proxy = not agent.tool_access.exact
-        if proxy and agent.tool_access.mode != TOOL_ACCESS_MODE_NONE:
-            controls = self._dependencies.tools.provider_definitions(
-                [LOAD_TOOLS_TOOL_NAME, CALL_TOOL_NAME], include_internal=True
-            )
-            control_names = {str(d["name"]) for d in controls}
-            offered = [d for d in offered if d["name"] not in control_names] + controls
-            usable.update(str(definition["name"]) for definition in controls)
-            sources.update({str(d["name"]): definition_source(d) for d in controls})
+        # On-demand already supplies both transports. Other Agents still use
+        # call_tool for mid-epoch additions and keep a previously pinned loader.
+        if (
+            not agent.tool_access.exact
+            and agent.tool_access.mode != TOOL_ACCESS_MODE_NONE
+            and not loads_tools_on_demand(agent)
+        ):
+            if CALL_TOOL_NAME not in usable:
+                for control in self._dependencies.tools.provider_definitions(
+                    [CALL_TOOL_NAME], include_internal=True
+                ):
+                    offered.append(control)
+                    usable.add(CALL_TOOL_NAME)
+                    sources[CALL_TOOL_NAME] = definition_source(control)
+            if LOAD_TOOLS_TOOL_NAME in known and self._registered_tool(LOAD_TOOLS_TOOL_NAME):
+                usable.add(LOAD_TOOLS_TOOL_NAME)
         on_demand = await _CHAT_TRANSFORM_WORKERS.run(
             partial(
                 on_demand_tool_entries,
@@ -345,20 +352,6 @@ class RequestToolCatalog:
                 session_tool_grants=session_tool_grants,
             )
         )
-        # load_tools is offered while a Tool is there to load. It stays usable
-        # with call_tool, and otherwise while any usable Tool is on demand:
-        # readiness and route gates alone never remove it from a prompt epoch
-        # that knows it.
-        if not on_demand:
-            offered = [
-                definition
-                for definition in offered
-                if definition.get("name") != LOAD_TOOLS_TOOL_NAME
-            ]
-        if not proxy and not on_demand_tools(
-            agent, usable, session_tool_grants=session_tool_grants
-        ):
-            usable.discard(LOAD_TOOLS_TOOL_NAME)
         return LiveToolCatalog(
             usable=frozenset(usable),
             offered=tuple(offered),
