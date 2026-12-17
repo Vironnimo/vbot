@@ -1039,29 +1039,42 @@ async def test_literal_short_tokens_keep_message_boundaries_in_overlapping_passa
     assert not page.has_more
 
 
-async def test_literal_index_upgrade_keeps_existing_vectors(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "repair", ["upgrade", "missing-trigger", "missing-table", "missing-revision"]
+)
+async def test_literal_index_repair_keeps_existing_vectors(tmp_path: Path, repair: str) -> None:
     index = PassageIndex(tmp_path)
     await index.use_space(HEADER)
-    await _apply(index, _change("one", [_passage("Straße")]))
-    await index.store_vectors(HEADER, {text_hash("Straße"): VECTORS["alpha"]})
+    if repair == "missing-trigger":
+        await index.write(lambda connection: connection.execute("DROP TRIGGER passages_fts_insert"))
+    text = "Straße AI"
+    await _apply(index, _change("one", [_passage(text)]))
+    await index.store_vectors(HEADER, {text_hash(text): VECTORS["alpha"]})
+    query = request("STRASSE AI")
+    literal = passage_index_module.literal_query(query)
+    assert literal is not None
+    _, before = await index.literal_search(query, _candidates("one"), literal, 5)
     path = index.path
     index.close()
     with closing(connect_store(path)) as connection, connection:
-        connection.execute("DROP VIEW passages_fts_source")
-        connection.execute("DROP TRIGGER passages_fts_insert")
-        connection.execute("DROP TRIGGER passages_fts_delete")
-        connection.execute("DROP INDEX passages_needing_fts_text")
-        connection.execute("ALTER TABLE passages DROP COLUMN fts_text")
-        connection.execute("ALTER TABLE passages DROP COLUMN starts_inside_word")
-        connection.execute("ALTER TABLE passages DROP COLUMN ends_inside_word")
+        if repair == "missing-table":
+            connection.execute("DROP TABLE passages_fts_tokens")
+        elif repair == "missing-revision":
+            connection.execute("DELETE FROM passage_rank_revision")
+        elif repair == "upgrade":
+            connection.execute("DROP VIEW passages_fts_source")
+            connection.execute("DROP TRIGGER passages_fts_insert")
+            connection.execute("DROP TRIGGER passages_fts_delete")
+            connection.execute("DROP INDEX passages_needing_fts_text")
+            connection.execute("ALTER TABLE passages DROP COLUMN fts_text")
+            connection.execute("ALTER TABLE passages DROP COLUMN starts_inside_word")
+            connection.execute("ALTER TABLE passages DROP COLUMN ends_inside_word")
     reopened = PassageIndex(tmp_path)
     try:
-        query = request("STRASSE")
-        literal = passage_index_module.literal_query(query)
-        assert literal is not None
-        rows, _ = await reopened.literal_search(query, _candidates("one"), literal, 5)
-        assert [(item.text, session) for item, session, _ in rows] == [("Straße", "one")]
-        assert await _nearest(reopened, VECTORS["alpha"], _candidates("one")) == [("one", "Straße")]
+        rows, after = await reopened.literal_search(query, _candidates("one"), literal, 5)
+        assert after not in {before, "initial"}
+        assert [(item.text, session) for item, session, _ in rows] == [(text, "one")]
+        assert await _nearest(reopened, VECTORS["alpha"], _candidates("one")) == [("one", text)]
         assert await reopened.pending_texts(limit=1) == []
     finally:
         reopened.close()

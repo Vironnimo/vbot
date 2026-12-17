@@ -349,11 +349,16 @@ def _prepare_fts(connection: sqlite3.Connection) -> None:
     # Old writers can still insert Passages. Their NULL marker makes this
     # upgrade idempotent after a downgrade; it never invalidates existing vectors.
     pending = connection.execute("SELECT 1 FROM passages WHERE fts_text IS NULL LIMIT 1").fetchone()
-    if present.issuperset(names) and not pending:
+    has_revision = connection.execute(
+        "SELECT 1 FROM passage_rank_revision WHERE singleton = 1"
+    ).fetchone()
+    if present.issuperset(names) and not pending and has_revision:
         return
     connection.execute("BEGIN IMMEDIATE")
     try:
-        if source not in present or pending:
+        # A missing trigger leaves both tables with unknown gaps or stale
+        # postings. Recreating the trigger alone would only fix future writes.
+        if source not in present or pending or not _FTS_TRIGGERS.keys() <= present:
             for trigger in _FTS_TRIGGERS:
                 connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
             for table in _FTS_TABLES:
@@ -369,9 +374,6 @@ def _prepare_fts(connection: sqlite3.Connection) -> None:
                     "UPDATE passages SET fts_text = ? WHERE passage_ref = ?",
                     ((folded_index_override(text) or "", ref) for ref, text in rows),
                 )
-            connection.execute(
-                "UPDATE passage_rank_revision SET revision = lower(hex(randomblob(16)))"
-            )
             present.difference_update((*_FTS_TABLES, *_FTS_TRIGGERS))
         for name, sql in _FTS_TABLES.items():
             if name not in present:
@@ -380,6 +382,12 @@ def _prepare_fts(connection: sqlite3.Connection) -> None:
         for name, sql in _FTS_TRIGGERS.items():
             if name not in present:
                 connection.execute(sql)
+        # A rebuild can change BM25 scores without changing any Passage row.
+        connection.execute(
+            "INSERT INTO passage_rank_revision (singleton, revision) "
+            "VALUES (1, lower(hex(randomblob(16)))) "
+            "ON CONFLICT (singleton) DO UPDATE SET revision = excluded.revision"
+        )
         connection.execute("COMMIT")
     except BaseException:
         if connection.in_transaction:
