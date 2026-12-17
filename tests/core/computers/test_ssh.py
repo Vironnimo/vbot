@@ -330,21 +330,39 @@ def test_sftp_process_exits_on_eof_and_aborts_promptly_on_failure(monkeypatch, e
     assert process.stdout.closed and process.stderr.closed
 
 
-@pytest.mark.parametrize("failure", ["pipe", sftp.SFTP_CONNECTION_LOST, sftp.SFTP_NO_CONNECTION])
-def test_interrupted_wire_write_preserves_uncertain_outcome_without_cleanup(
-    monkeypatch, failure
-) -> None:
-    version = _packet(sftp.CMD_VERSION, Message().add_int(3))
-    opened = _packet(sftp.CMD_HANDLE, Message().add_int(1).add_string("opened"))
-    status = (
-        b""
-        if failure == "pipe"
-        else _packet(
-            sftp.CMD_STATUS,
-            Message().add_int(2).add_int(failure).add_string("remote detail").add_string(""),
-        )
+def _status(request: int, code: int) -> bytes:
+    return _packet(
+        sftp.CMD_STATUS,
+        Message().add_int(request).add_int(code).add_string("status").add_string(""),
     )
-    process = _ssh_process_double(monkeypatch, version + opened + status)
+
+
+@pytest.mark.parametrize(
+    "operation, failure",
+    [
+        (sftp.CMD_WRITE, "pipe"),
+        (sftp.CMD_WRITE, _status(2, sftp.SFTP_CONNECTION_LOST)),
+        (sftp.CMD_WRITE, _status(2, sftp.SFTP_NO_CONNECTION)),
+        (sftp.CMD_WRITE, _packet(sftp.CMD_HANDLE, Message().add_int(2))),
+        (sftp.CMD_CLOSE, _packet(sftp.CMD_STATUS, Message().add_int(3))),
+        (sftp.CMD_EXTENDED, _packet(sftp.CMD_NAME, Message().add_int(1))),
+    ],
+    ids=["pipe", "lost", "no-connection", "invalid-write", "missing-close-code", "invalid-rename"],
+)
+def test_interrupted_wire_mutation_preserves_uncertain_outcome_without_cleanup(
+    monkeypatch, operation, failure
+) -> None:
+    packets = _packet(sftp.CMD_VERSION, Message().add_int(3))
+    expected = [sftp.CMD_INIT]
+    if operation != sftp.CMD_EXTENDED:
+        packets += _packet(sftp.CMD_HANDLE, Message().add_int(1).add_string("opened"))
+        expected.append(sftp.CMD_OPEN)
+    if operation == sftp.CMD_CLOSE:
+        packets += _status(2, sftp.SFTP_OK)
+        expected.append(sftp.CMD_WRITE)
+    if failure != "pipe":
+        packets += failure
+    process = _ssh_process_double(monkeypatch, packets)
     sent = []
 
     def write(packet):
@@ -355,9 +373,15 @@ def test_interrupted_wire_write_preserves_uncertain_outcome_without_cleanup(
 
     process.stdin.write.side_effect = write
     process.stdin.close.side_effect = OSError(errno.EINVAL, "closed Windows CRT pipe")
-    with open_sftp(["ssh"]) as files, pytest.raises(SshOutcomeUnknown):
-        files.write_bytes("/temporary", b"data", exclusive=True)
-    assert sent == [sftp.CMD_INIT, sftp.CMD_OPEN, sftp.CMD_WRITE]
+    with open_sftp(["ssh"]) as files:
+        with pytest.raises(SshOutcomeUnknown):
+            if operation == sftp.CMD_EXTENDED:
+                files.replace("/temporary", "/target")
+            else:
+                files.write_bytes("/temporary", b"data", exclusive=True)
+        with pytest.raises(SshError):
+            files.stat("/target")
+    assert sent == [*expected, operation]
 
 
 def _reply(*values: str) -> Message:
@@ -436,12 +460,6 @@ def test_sftp_bounded_directory_read_closes_partial_listing() -> None:
 def test_sftp_read_reports_first_failure_and_closes_once(monkeypatch, mode, read_status) -> None:
     from core.tools._ssh_files import SshFile, SshFiles
 
-    def status(request, code):
-        return _packet(
-            sftp.CMD_STATUS,
-            Message().add_int(request).add_int(code).add_string("status").add_string(""),
-        )
-
     packets = _packet(sftp.CMD_VERSION, Message().add_int(3))
     packets += _packet(sftp.CMD_HANDLE, Message().add_int(1).add_string("file"))
     read_id = 2
@@ -453,7 +471,7 @@ def test_sftp_read_reports_first_failure_and_closes_once(monkeypatch, mode, read
         attrs._pack(reply)  # type: ignore[attr-defined]
         packets += _packet(sftp.CMD_ATTRS, reply)
         read_id += 1
-    packets += status(read_id, read_status) + status(read_id + 1, sftp.SFTP_NO_SUCH_FILE)
+    packets += _status(read_id, read_status) + _status(read_id + 1, sftp.SFTP_NO_SUCH_FILE)
     process = _ssh_process_double(monkeypatch, packets)
     expected = PermissionError if read_status == sftp.SFTP_PERMISSION_DENIED else FileNotFoundError
     with pytest.raises(expected), open_sftp(["ssh"]) as files:

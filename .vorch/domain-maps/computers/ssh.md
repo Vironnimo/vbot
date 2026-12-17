@@ -48,7 +48,8 @@ on the SSH host. vBot installs nothing there.
   the binary SFTP protocol over system SSH stdin/stdout, including seekable read
   handles, bounded listings with metadata, exclusive creates and OpenSSH POSIX rename
   for overwrite. Windows CRT pipe errors and SFTP connection-loss statuses are
-  transport failures. Each write and its handle close require a success reply. A dropped
+  transport failures. Each write, handle close and namespace or permission change
+  requires a STATUS reply with an explicit success code. A dropped
   mutation raises `SshOutcomeUnknown`; reconnecting never replays it. No operation
   falls back to a server-side path or process. Setup and SFTP each have bounded waits.
   File and directory reads report a handle-close failure after a successful read.

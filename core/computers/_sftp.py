@@ -20,6 +20,16 @@ from .ssh import SshError, SshOutcomeUnknown
 
 _MAX_LIST_ENTRIES = 100_000
 _CHUNK = 32 * 1024
+_STATUS_REQUESTS = frozenset(
+    {
+        sftp.CMD_WRITE,
+        sftp.CMD_CLOSE,
+        sftp.CMD_REMOVE,
+        sftp.CMD_MKDIR,
+        sftp.CMD_RENAME,
+        sftp.CMD_SETSTAT,
+    }
+)
 _LINK_FAILURES = (
     SshError,
     paramiko.SSHException,
@@ -31,11 +41,26 @@ _LINK_FAILURES = (
 
 
 class _WireClient(paramiko.SFTPClient):
+    def _request(self, opcode: int, *args: Any) -> tuple[int, Message]:
+        # Paramiko raises for an error STATUS but also returns unrelated reply
+        # types to callers that expect only a status acknowledgement.
+        kind, reply = super()._request(opcode, *args)  # type: ignore[misc]
+        needs_status = opcode in _STATUS_REQUESTS or (
+            opcode == sftp.CMD_EXTENDED and args[0] == "posix-rename@openssh.com"
+        )
+        if needs_status and kind != sftp.CMD_STATUS:
+            raise paramiko.SFTPError("Expected an SFTP status reply")
+        return kind, reply
+
     def _convert_status(self, msg: Message) -> None:
         # Paramiko maps both wire-level connection failures to unclassified
         # OSError(text), the same exception as a remote file-operation refusal.
         # Peek at the numeric status before that distinction is lost.
-        status = int.from_bytes(msg.get_remainder()[:4])
+        code = msg.get_remainder()[:4]
+        # Message.get_int() pads short fields with zeros, including SFTP_OK.
+        if len(code) < 4:
+            raise paramiko.SFTPError("Missing SFTP status code")
+        status = int.from_bytes(code)
         if status in {sftp.SFTP_NO_CONNECTION, sftp.SFTP_CONNECTION_LOST}:
             raise SshError("The SFTP connection did not complete the operation.")
         super()._convert_status(msg)  # type: ignore[misc]
