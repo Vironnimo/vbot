@@ -325,17 +325,22 @@ async def test_start_of_a_program_that_exits_at_once_shows_its_end_and_output(
             adapter.finish(2)
             return adapter
 
+    # Only the exit should end the startup wait. Keep the quiet timer frozen
+    # while the reader drains the output and confirms the process ended.
+    clock = FakeClock()
     exiting = TerminalManager(
         adapter_factory=ExitingFactory("usage: fake-tui [options]\r\n"),
         render_host=TerminalRenderHost.in_process(),
         sweep_interval_seconds=3600,
-        activity_quiet_seconds=0.03,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
     )
     exiting.start()
     try:
-        result = await call(
-            exiting, make_context(tmp_path), {"action": "start", "command": "fake-tui"}
-        )
+        async with asyncio.timeout(2):
+            result = await call(
+                exiting, make_context(tmp_path), {"action": "start", "command": "fake-tui"}
+            )
     finally:
         await exiting.aclose()
 
