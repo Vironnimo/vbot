@@ -68,7 +68,8 @@ class RequestMedia:
                     for index, block in enumerate(content):
                         if isinstance(block, dict) and (source := block.get("quick_chat")):
                             content[index] = {"type": "text", "text": capture_note(source)}
-            return request_messages
+            if not live_messages:
+                return request_messages
         started = time.perf_counter()
         current_user_message, read_media_outputs = await _CHAT_TRANSFORM_WORKERS.run(
             _request_content_resolution_inputs,
@@ -76,14 +77,18 @@ class RequestMedia:
             request_messages,
             live_messages,
         )
+        if self._attachment_resolver is None and not read_media_outputs:
+            return request_messages
         delivery_id = None
-        if current_user_message is not None or read_media_outputs:
+        if self._attachment_resolver is not None and (
+            current_user_message is not None or read_media_outputs
+        ):
             delivery_id = await session.attachment_delivery_id(
                 full_access=inputs.permissions is not None and not inputs.permissions.restricted
             )
         # Use the most recently appended user turn as the current-turn marker.
         # If that turn is plain text, all user content blocks resolve as historical.
-        if current_user_message is not None:
+        if current_user_message is not None and self._attachment_resolver is not None:
             request_messages = await self._attachment_resolver.resolve_messages(
                 request_messages,
                 quick_chat=quick_chat,
@@ -231,7 +236,6 @@ class RequestMedia:
             )
             if not matching:
                 continue
-            has_stored = any("attachment_id" in media for media in matching)
             content: list[JsonObject] = []
             # Keep the Tool's order. In the usual all-stored case this is
             # one resolver call with one message for the whole Result.
@@ -247,8 +251,7 @@ class RequestMedia:
                             image_resolution=image_resolution,
                             server_files=server_files,
                         )
-                        if has_stored:
-                            blocks[-1] = _RunOnlyImageNote(blocks[-1], index, media)
+                        blocks[-1] = _RunOnlyImageNote(blocks[-1], index, media)
                         content.extend(blocks)
                     continue
                 if self._attachment_resolver is None:
