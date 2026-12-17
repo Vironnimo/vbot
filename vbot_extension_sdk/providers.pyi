@@ -486,7 +486,14 @@ class ProviderRequestTooLargeError(ProviderError):
     ) -> None: ...
 
 class ProviderImageLimitError(ProviderError):
-    def __init__(self, max_images: int, detail: str) -> None: ...
+    def __init__(
+        self,
+        max_images: int,
+        detail: str,
+        *,
+        request_only: bool = False,
+        trigger_digests: tuple[str, ...] = (),
+    ) -> None: ...
 
 class ProviderContextOverflowError(ProviderError):
     def __init__(self, message: str = "") -> None: ...
