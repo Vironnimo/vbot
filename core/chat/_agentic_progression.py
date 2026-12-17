@@ -235,6 +235,10 @@ class AgenticProgression:
             )
 
         while True:
+            # The previous turn has left its Session write lock, even on a
+            # retry or Steer. Retire its tasks before preparing another one.
+            # The enclosing exit stack also drains the last or aborted turn.
+            await tool_rounds.aclose()
             # Step 1 began before the Run assembled its initial request state.
             build_started = context.request_build_started or time.perf_counter()
             context.request_build_started = None

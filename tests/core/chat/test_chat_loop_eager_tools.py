@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import weakref
 from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
 from datetime import datetime
@@ -340,8 +341,12 @@ async def test_a_started_tool_call_writes_to_its_session_while_its_turn_is_persi
 ) -> None:
     started: list[str] = []
     address = session_address("coder", SESSION_ID)
+    tasks: list[weakref.ReferenceType[asyncio.Task[Any]]] = []
 
     async def write_note(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        task = asyncio.current_task()
+        assert task is not None
+        tasks.append(weakref.ref(task))
         # Wait until Chat holds the Session lock to persist this turn and waits
         # for this call, then write under the same lock (as channel_send does).
         await _until(lambda: any(message.tool_calls for message in history(runtime)))
@@ -359,6 +364,9 @@ async def test_a_started_tool_call_writes_to_its_session_while_its_turn_is_persi
         yield {"type": "finish", "reason": "tool_calls"}
 
     async def final_turn() -> AsyncIterator[JsonObject]:
+        # The next request must not retain the completed task and its result.
+        [finished] = tasks
+        assert finished() is None
         for delta in answer("Done"):
             yield delta
 
