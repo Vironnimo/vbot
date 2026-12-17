@@ -143,6 +143,12 @@ SECOND = "@@\n beta\n-two\n+second\n omega"
             "*** Move File: file.txt -> file.txt",
             "file.txt already has that name. No file was changed.",
         ),
+        (
+            b"hi\n",
+            [],
+            "*** Move File: file.txt -> temp.txt\n*** Move File: temp.txt -> file.txt",
+            "The changes to file.txt cancel each other out, so it is the same as before.",
+        ),
         # Retried hunks are not applied twice.
         (
             b"alpha\none\nbeta\ntwo\nomega\n",
@@ -169,6 +175,48 @@ def test_changes_already_made_leave_the_file_untouched(tmp_path, before, earlier
     if "cancel each other out" not in text(result):
         assert path.stat().st_mtime_ns == current[1]
     assert [entry.name for entry in tmp_path.iterdir()] == ["file.txt"]
+
+
+@pytest.mark.parametrize(
+    ("before", "patch", "reports"),
+    [
+        (
+            ["a", "b"],
+            "*** Move File: b -> c\n*** Move File: a -> b",
+            ["Moved b to c.", "Moved a to b."],
+        ),
+        (
+            ["a"],
+            "*** Move File: a -> b\n*** Move File: b -> c\n*** Add File: b\n+new",
+            ["Moved a to c.", "Created b (1 line)."],
+        ),
+        (
+            ["a"],
+            "*** Move File: a -> b\n*** Add File: a\n+new\n*** Move File: a -> c",
+            ["Moved a to b.", "Created c (1 line)."],
+        ),
+        (
+            ["a", "b"],
+            "*** Delete File: b\n*** Move File: a -> b\n*** Move File: b -> c",
+            ["Deleted b.", "Moved a to c."],
+        ),
+        (
+            [],
+            "*** Add File: a\n+new\n*** Move File: a -> b\n*** Delete File: b",
+            ["The changes to a cancel each other out, so it is the same as before."],
+        ),
+    ],
+)
+def test_moves_report_each_original_file_once_when_names_are_reused(
+    tmp_path, before, patch, reports
+):
+    for name in before:
+        (tmp_path / name).write_bytes(f"{name}\n".encode())
+
+    result = apply(tmp_path, patch)
+
+    assert result["ok"], result
+    assert sorted(text(result).splitlines()) == sorted(reports)
 
 
 MATCH = "The unchanged lines match file.txt line 2:\n1| start();\n2| summary();\n"

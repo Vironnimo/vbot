@@ -103,8 +103,12 @@ Every parsed source and destination is preflighted together before the first ope
   file there and never writes through the old link, and a later Update of a
   moved link's new name edits its target. A path that resolves outside the
   paths locked at the start (a link changed by someone else meanwhile) fails
-  that step with `path_redirected`. A completed move whose source name gets a
-  new file reads as `Moved A to B.` plus `Created A`.
+  that step with `path_redirected`. Reports pair changed entries by following
+  their moves in execution order. Moving A to B then B to C reports A to C.
+  Moving B to C then A to B reports both moves when both original files have
+  different content. A different new file at the source of a completed move
+  reads as `Moved A to B.` plus `Created A`. Moving a file away and back
+  unchanged reports cancellation, omitting temporary names.
 - The complete patch structure is parsed before mutation; unparseable framing or
   operation syntax rejects the call without writes. Once parsed, each Update
   hunk and each Add/Delete/Move is attempted in order against actual current

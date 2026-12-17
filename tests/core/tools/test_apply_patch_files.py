@@ -761,11 +761,10 @@ async def test_current_content_stamps_stats_and_notes_an_external_change(
     assert result["ok"]
     after = f"external = True\n{new}\n".encode()
     assert path.read_bytes() == after
+    run_key = (SessionAddress(ctx.project_id, ctx.agent_id, ctx.session_id), ctx.run_id)
     if written:
         assert "Note: file.py changed after this Session last read it" in text(result)
-        stats = tracker.peek_run_stats(
-            (SessionAddress(ctx.project_id, ctx.agent_id, ctx.session_id), ctx.run_id)
-        )
+        stats = tracker.peek_run_stats(run_key)
         assert stats["added"] == 1 and stats["removed"] == 1
     if destination is not None:
         moved = await tools.dispatch(
@@ -775,6 +774,10 @@ async def test_current_content_stamps_stats_and_notes_an_external_change(
         assert moved["ok"], moved
         path = tmp_path / destination
         assert path.read_bytes() == after
+        stats = tracker.peek_run_stats(run_key)
+        assert {
+            entry["path"]: (entry["added"], entry["removed"]) for entry in stats["file_stats"]
+        } == {str(tmp_path / "file.py"): (0, 2), str(path): (2, 0)}
     # The Session has still not read the external line: replacing the whole file
     # waits for a read even after a move or a case-only rename.
     add = f"*** Begin Patch\n*** Add File: {path.name}\n+x = 0\n*** End Patch"
