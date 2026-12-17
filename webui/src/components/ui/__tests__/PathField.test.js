@@ -286,6 +286,29 @@ describe('PathField', () => {
     },
   );
 
+  it('uses the new listing source after Escape at the same path', async () => {
+    const onSelect = vi.fn();
+    const input = render({
+      value: '/dr/',
+      mode: 'file',
+      listDirectory: fakeServer({ '/dr': { entries: [file('old.txt')] } }),
+      onSelect,
+    });
+    input.focus();
+    press(input, 'ArrowDown');
+    await settle();
+    expect(suggestions()).toEqual(['old.txt']);
+    press(input, 'Escape');
+
+    props.listDirectory = fakeServer({ '/dr': { entries: [file('new.txt')] } });
+    flushSync();
+    press(input, 'ArrowDown');
+    await settle();
+    expect(suggestions()).toEqual(['new.txt']);
+    press(input, 'Tab');
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('/dr/new.txt');
+  });
+
   it.each(['root', 'disabled'])(
     'retires a browser and its pending listing when %s changes',
     async (change) => {

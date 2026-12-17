@@ -85,14 +85,16 @@
     ...rest
   } = $props();
 
-  // Read at call time, so a test or page that never lists needs no API.
-  function readDirectory(params) {
+  // The cache belongs to one filesystem even when Escape has dismissed
+  // the suggestions and there is no active search to invalidate.
+  const readDirectory = $derived.by(() => {
     const read = listDirectory ?? host?.listDirectory;
-    if (typeof read !== 'function')
+    if (typeof read === 'function') return read;
+    return () => {
       throw new Error(t('pathPicker.failure.failed'));
-    return read(params);
-  }
-  const listings = createListingCache(readDirectory);
+    };
+  });
+  const listings = $derived(createListingCache(readDirectory));
 
   let rootElement = $state();
   let panelElement = $state();
@@ -120,7 +122,7 @@
       root,
       mode,
       startPath,
-      listDirectory,
+      readDirectory,
       createDirectory,
       createFile,
       rememberLocation,
