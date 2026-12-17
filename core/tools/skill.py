@@ -18,7 +18,6 @@ from core.skills.policy import SkillPackageRef
 from core.skills.requirements import environment_requirement_names
 from core.skills.skills import (
     SKILL_ORIGIN_AGENT,
-    SKILL_ORIGIN_PROJECT_PREFIX,
     SkillCatalogEntry,
     SkillRegistry,
     format_skill_catalog_entries,
@@ -835,14 +834,8 @@ def _current_registry(
     resolve_registry: SkillRegistryResolver, context: ToolContext
 ) -> SkillRegistry:
     registry = resolve_registry(context.skill_project_id, _identity_agent_id(context))
-    if context.project_id is not None:
-        # A Team member's admitted names can outlive a Project disable. Never
-        # transfer them to a global package that now wins the same name.
-        registry = registry.restricted_to(
-            skill.name
-            for skill in registry.list_all()
-            if skill.name != "*" and (skill.origin or "").startswith(SKILL_ORIGIN_PROJECT_PREFIX)
-        )
+    if context.project_id is not None and not context.temporary_agent:
+        registry = registry.for_project_team()
     if context.skill_ceiling is not None:
         registry = registry.restricted_to(context.skill_ceiling)
     return registry
@@ -886,7 +879,11 @@ def _identity_agent_id(context: ToolContext) -> str | None:
     # Identity runs only (``project_id is None``): a config agent's project-local
     # slug must not resolve a same-named identity agent's private skill home
     # (those skills bypass the project whitelist as always-allowed for their owner).
-    return context.skill_subject_id if context.project_id is None else None
+    return (
+        context.skill_subject_id
+        if context.project_id is None and not context.temporary_agent
+        else None
+    )
 
 
 def _is_skill_allowed(

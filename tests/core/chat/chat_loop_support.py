@@ -708,6 +708,9 @@ class StubSkills:
     def __init__(self, skills: list[StubSkill]) -> None:
         self._skills = {skill.name: skill for skill in skills}
 
+    def for_project_team(self) -> StubSkills:
+        return self
+
     def restricted_to(self, names) -> StubSkills:
         if "*" in names:
             return self

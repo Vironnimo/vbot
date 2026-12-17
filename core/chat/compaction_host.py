@@ -293,6 +293,8 @@ class ChatCompactionHost:
                 if temporary_binding is not None and temporary_binding.address == session.address
                 else None
             )
+            if run.project_id is not None and temporary_binding is None:
+                skill_registry = skill_registry.for_project_team()
             skill_registry = owned_skill_registry(skill_registry, own_binding)
             skill_catalog = await self.run_transform(
                 pinned_skill_catalog,
@@ -693,6 +695,9 @@ class ChatCompactionHost:
                 permissions.address,
             )
 
+        if project_id is not None and not is_temporary:
+            prompt_skill_registry = prompt_skill_registry.for_project_team()
+            activation_skill_registry = activation_skill_registry.for_project_team()
         if skill_ceiling is not None:
             prompt_skill_registry = prompt_skill_registry.restricted_to(skill_ceiling)
             activation_skill_registry = activation_skill_registry.restricted_to(skill_ceiling)

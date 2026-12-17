@@ -1471,6 +1471,8 @@ async def create_run_execution_context(
         else:
             skill_registry = await registry_work
             memory_workspace = folder_instructions = None
+        if project_id is not None and temporary_source is None:
+            skill_registry = skill_registry.for_project_team()
         skill_registry = owned_skill_registry(skill_registry, owner_binding)
         subagent_session = isinstance(metadata.get(SUBAGENT_PARENT_META_KEY), dict)
         subagent_tool_withheld = subagent_session and await _CHAT_TRANSFORM_WORKERS.run(

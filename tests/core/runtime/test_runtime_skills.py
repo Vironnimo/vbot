@@ -158,6 +158,8 @@ def test_project_skills_layer_between_the_agent_and_the_bundled_pool(
     assert asyncio.run(runtime.tools.dispatch(team, {}, ["skill"]))["data"]["count"] == 0
     identity = replace(team, project_id=None, agent_id="main")
     assert asyncio.run(skill_loadable(runtime.skills_for, identity, overridden))
+    temporary = replace(team, temporary_agent=True)
+    assert asyncio.run(skill_loadable(runtime.skills_for, temporary, overridden))
 
 
 def test_project_context_grants_its_active_project_skills(runtime: Runtime, tmp_path: Path) -> None:

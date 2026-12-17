@@ -4,6 +4,8 @@ How Skill packages are scanned, parsed and checked: `SkillRegistry.load` and its
 
 ## Scans and registry caches
 
+`SkillRegistry.for_project_team()` returns a view containing only packages from current Project sources. Chat uses it at Run start, for a Steer and for manual or automatic Compaction. The `skill` Tool scopes its live lookup the same way. Disabling a Project package cannot hand its admitted name to a global or bundled replacement. The view stays separate from an owned Session's selection ceiling. Identity Agents and Temporary Agents keep the mixed pool even in a Project.
+
 `runtime.py` retains scoped registries, cache publication and sharing. `_global_scanning.py` owns global root ordering, policy exclusions and scans; `_inventory.py` owns manager inventory, package selection/disable and access projections, using the same runtime registry builders.
 
 Non-obvious `SkillRegistry.load` behaviors: a scan root whose own path contains `SKILL.md` is a **package root** contributing exactly that package (how shared layers insert without scanning an owner's home); missing roots contribute nothing and one root's enumeration failure degrades to diagnostics without blocking startup; `environment` snapshots requirement-check inputs (defaults `os.environ`); `excluded_packages` (resolved Skill home, name) pairs skip exactly those packages before they claim their name, so a later root's same-named package loads, and keep them readable via `excluded_skills()` - runtime passes the Skill Policy's turned-off packages, editor loads omit them; `allowlist_exclusions` (Agent Skill Exclusions) instead keeps packages loaded and only narrows the allowlist grant.

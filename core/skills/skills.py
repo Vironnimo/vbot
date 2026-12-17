@@ -392,6 +392,21 @@ class SkillRegistry:
         """An owned-execution ceiling, independent of private/Project grants."""
         return self._selection_ceiling
 
+    def for_project_team(self) -> SkillRegistry:
+        """Only a live Project source may satisfy a Team member's admitted name.
+
+        This view follows the current scan. Keep it separate from an owned
+        Session's permanent ceiling, which a later scan must still respect.
+        """
+        view = copy.copy(self)
+        view._skills = {
+            name: skill
+            for name, skill in self._skills.items()
+            if (skill.origin or "").startswith(SKILL_ORIGIN_PROJECT_PREFIX)
+        }
+        view._environment_source = self._environment_source or self
+        return view
+
     def restricted_to(self, names: Iterable[str]) -> SkillRegistry:
         """Return a scoped view; never mutate the shared registry or widen a ceiling."""
         selected = frozenset(names)
