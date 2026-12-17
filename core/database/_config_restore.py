@@ -162,7 +162,9 @@ def _restore_config_backup_locked(
     if explicit and not selected:
         raise ValueError("name at least one file to restore")
     scope = {"files": selected, "all": not explicit}
-    interrupted, replaced = _pending_restore(data_dir, operation, scope, complete=not explicit)
+    interrupted, replaced, previous = _pending_restore(
+        data_dir, operation, scope, complete=not explicit
+    )
     current = _current_files(data_dir)
     root = config_backup_root(data_dir)
     restored: dict[str, tuple[bytes, ConfigFile]] = {}
@@ -203,7 +205,7 @@ def _restore_config_backup_locked(
     if check_only or not (restored or interrupted or replaced):
         return plan
     # A replaced restore left a half-restored state: it is backed up like any other.
-    before = _before_restore_backup(data_dir, backup_id, interrupted=interrupted, now=now)
+    before = _before_restore_backup(data_dir, plan, previous=previous, now=now)
     # An interrupted attempt may have written every file already: entering and
     # leaving the guard finishes it, and taking over a replaced restore's guard ends it.
     with maintenance_locked(
@@ -212,6 +214,7 @@ def _restore_config_backup_locked(
         resume=True,
         replaces=None if replaced is None else _restore_operation(replaced),
         scope=scope,
+        before_restore=before,
     ):
         for path, (content, item) in restored.items():
             _install_config_file(_data_path(data_dir, path), item, content, current.get(path))
@@ -258,8 +261,8 @@ def _read_restorable(data_dir: Path, backup_id: str) -> ConfigBackup:
 
 def _pending_restore(
     data_dir: Path, operation: str, scope: Mapping[str, object], *, complete: bool
-) -> tuple[bool, str | None]:
-    """Whether a restore of this backup is incomplete, and which unfinished one it replaces.
+) -> tuple[bool, str | None, str | None]:
+    """Whether this is a retry, the restore it replaces and the previous undo point.
 
     Only a restore of every file (``complete``) replaces the unfinished restore of
     another backup: it leaves every file that backup holds in one known state.
@@ -267,7 +270,7 @@ def _pending_restore(
     """
     guard = read_maintenance(data_dir)
     if guard is None:
-        return False, None
+        return False, None, None
     if guard.operation == operation:
         if guard.scope is None:
             raise DatabaseFormatError(
@@ -277,13 +280,13 @@ def _pending_restore(
                 "of another backup (--all)"
             )
         require_maintenance_scope(data_dir, operation, scope)
-        return True, None
+        return True, None, guard.before_restore
     pending = guard.operation.removeprefix(f"{CONFIG_RESTORE_OPERATION} ")
     if pending == guard.operation:
         require_no_maintenance(data_dir)
-        return False, None
+        return False, None, None
     if complete:
-        return False, pending
+        return False, pending, guard.before_restore
     raise DatabaseFormatError(
         f"the restore of configuration backup {pending} did not finish; repeat that "
         "restore, or replace it by restoring every file of another backup (--all)"
@@ -372,21 +375,27 @@ def _verified_object(root: Path, backup_id: str, item: ConfigFile) -> bytes:
 
 
 def _before_restore_backup(
-    data_dir: Path, backup_id: str, *, interrupted: bool, now: datetime | None
+    data_dir: Path, plan: ConfigRestore, *, previous: str | None, now: datetime | None
 ) -> str | None:
     """The backup of the state a restore replaces; taken once, also across a repeated restore.
 
     Its retention keeps the backup being restored, which an interrupted restore needs
     to be repeated: only that ends its maintenance guard.
     """
-    if not interrupted:
+    if plan.interrupted and previous is not None:
+        return previous
+    if not plan.interrupted:
+        # A failed takeover leaves the original guard in force. Its restore
+        # must still be repeatable and its undo point must still exist.
+        keep = frozenset(
+            item for item in (plan.backup_id, plan.replaced, previous) if item is not None
+        )
         taken = _capture_config_backup_locked(
-            data_dir, reason=f"before restore {backup_id}", now=now, keep=frozenset({backup_id})
+            data_dir, reason=f"before restore {plan.backup_id}", now=now, keep=keep
         )
         if taken is not None:
             return taken.backup_id
-    # The newest backup holds the replaced state: the current state equals it, or,
-    # for a repeated restore, the interrupted attempt took it or found the state
-    # equal to it, and no backup is created while that attempt's guard stands.
+    # The current state matched the newest backup, or the interrupted
+    # operation left no recorded undo point.
     newest = list_config_backups(data_dir)
     return newest[0].backup_id if newest else None

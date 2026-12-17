@@ -102,6 +102,8 @@ class MaintenanceOperation:
     #: The exact request an interrupted restore can safely resume.
     scope: Mapping[str, Any] | None = None
     unknown_fields: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    #: The backup holding the original files of a configuration restore.
+    before_restore: str | None = None
 
 
 def marker_path(data_dir: Path) -> Path:
@@ -371,6 +373,7 @@ def read_maintenance(data_dir: Path) -> MaintenanceOperation | None:
         or not isinstance(payload.get("started_at"), str)
         or not isinstance(payload.get("pid"), int)
         or ("scope" in payload and not isinstance(payload["scope"], dict))
+        or ("before_restore" in payload and not isinstance(payload["before_restore"], str))
     ):
         return MaintenanceOperation("", "unknown", "", 0, damaged=True)
     return MaintenanceOperation(
@@ -379,8 +382,11 @@ def read_maintenance(data_dir: Path) -> MaintenanceOperation | None:
         str(payload["started_at"]),
         int(payload["pid"]),
         scope=payload.get("scope"),
+        before_restore=payload.get("before_restore"),
         unknown_fields={
-            key: value for key, value in payload.items() if key not in _MAINTENANCE_KEYS | {"scope"}
+            key: value
+            for key, value in payload.items()
+            if key not in _MAINTENANCE_KEYS | {"scope", "before_restore"}
         },
     )
 
@@ -475,6 +481,7 @@ def _begin_maintenance_locked(
     resume: bool,
     replaces: str | None = None,
     scope: Mapping[str, Any] | None = None,
+    before_restore: str | None = None,
 ) -> MaintenanceOperation:
     current = read_maintenance(data_dir)
     if current is not None and not (
@@ -489,12 +496,14 @@ def _begin_maintenance_locked(
         )
     if current is not None and current.operation == operation and resume:
         _require_same_scope(data_dir, current, scope)
+        before_restore = current.before_restore or before_restore
     record = MaintenanceOperation(
         uuid.uuid4().hex,
         operation,
         utc_now_timestamp(),
         os.getpid(),
         scope=scope,
+        before_restore=before_restore,
         unknown_fields={} if current is None else current.unknown_fields,
     )
     payload = {
@@ -506,6 +515,8 @@ def _begin_maintenance_locked(
     }
     if scope is not None:
         payload["scope"] = dict(scope)
+    if before_restore is not None:
+        payload["before_restore"] = before_restore
     path = maintenance_guard_path(data_dir)
     try:
         atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
@@ -559,6 +570,7 @@ def maintenance_locked(
     resume: bool = False,
     replaces: str | None = None,
     scope: Mapping[str, Any] | None = None,
+    before_restore: str | None = None,
 ) -> Iterator[MaintenanceOperation]:
     """Hold the durable guard while the caller continuously holds the operation lock.
 
@@ -568,7 +580,12 @@ def maintenance_locked(
     if not operation or not operation.strip():
         raise ValueError("maintenance operation must be named")
     record = _begin_maintenance_locked(
-        data_dir, operation, resume=resume, replaces=replaces, scope=scope
+        data_dir,
+        operation,
+        resume=resume,
+        replaces=replaces,
+        scope=scope,
+        before_restore=before_restore,
     )
     yield record
     _finish_maintenance_locked(data_dir, record)

@@ -147,6 +147,8 @@ class ConfigBackup:
     vbot_version: str
     files: Mapping[str, ConfigFile]
     other_objects: frozenset[str] = frozenset()
+    #: A sort key only when the clock did not advance since the previous capture.
+    ordered_at: str | None = None
 
     def objects(self) -> frozenset[str]:
         """Every stored content the manifest references."""
@@ -154,6 +156,9 @@ class ConfigBackup:
 
     def created_instant(self) -> datetime:
         return parse_canonical_timestamp(self.created_at)
+
+    def _order_time(self) -> str:
+        return self.ordered_at or self.created_at
 
     def damaged(self) -> tuple[str, ...]:
         return tuple(sorted(path for path, item in self.files.items() if item.damaged))
@@ -277,6 +282,7 @@ def _manifest_payload(backup: ConfigBackup) -> dict[str, Any]:
         "manifest_version": CONFIG_BACKUP_MANIFEST_VERSION,
         "backup_id": backup.backup_id,
         "created_at": backup.created_at,
+        **({"ordered_at": backup.ordered_at} if backup.ordered_at is not None else {}),
         "reason": backup.reason,
         "vbot_version": backup.vbot_version,
         "files": {
@@ -304,7 +310,8 @@ def _parse_manifest(raw: bytes, backup_id: str) -> tuple[ConfigBackup, dict[str,
         raise DatabaseCorruptError(f"configuration backup {backup_id} is not valid JSON") from exc
     if not isinstance(payload, dict) or not set(payload) >= _MANIFEST_KEYS:
         raise DatabaseCorruptError(f"configuration backup {backup_id} has an unexpected shape")
-    if payload["manifest_version"] != CONFIG_BACKUP_MANIFEST_VERSION:
+    manifest_version = payload["manifest_version"]
+    if not _is_count(manifest_version) or manifest_version != CONFIG_BACKUP_MANIFEST_VERSION:
         raise DatabaseCorruptError(
             f"configuration backup {backup_id} has manifest version {payload['manifest_version']!r}"
         )
@@ -313,6 +320,13 @@ def _parse_manifest(raw: bytes, backup_id: str) -> tuple[ConfigBackup, dict[str,
     created_at, reason, version = payload["created_at"], payload["reason"], payload["vbot_version"]
     if not isinstance(created_at, str) or not is_canonical_timestamp(created_at):
         raise DatabaseCorruptError(f"configuration backup {backup_id} has an invalid created_at")
+    ordered_at = payload.get("ordered_at")
+    if "ordered_at" in payload and (
+        not isinstance(ordered_at, str)
+        or not is_canonical_timestamp(ordered_at)
+        or ordered_at < created_at
+    ):
+        raise DatabaseCorruptError(f"configuration backup {backup_id} has an invalid ordered_at")
     if not isinstance(reason, str) or not isinstance(version, str):
         raise DatabaseCorruptError(f"configuration backup {backup_id} has an unexpected shape")
     entries = payload["files"]
@@ -338,7 +352,9 @@ def _parse_manifest(raw: bytes, backup_id: str) -> tuple[ConfigBackup, dict[str,
             files[path] = ConfigFile(path, digest, size, mode, damaged)
         else:
             other_objects.add(digest)
-    backup = ConfigBackup(backup_id, created_at, reason, version, files, frozenset(other_objects))
+    backup = ConfigBackup(
+        backup_id, created_at, reason, version, files, frozenset(other_objects), ordered_at
+    )
     return backup, payload
 
 
@@ -372,7 +388,7 @@ def _scan(data_dir: Path) -> tuple[list[ConfigBackup], int]:
                 _LOGGER.warning("Configuration backup cannot be read; it is left alone: %s", exc)
             continue
         _UNREADABLE_MANIFESTS.ended((directory / name).as_posix())
-    backups.sort(key=lambda backup: (backup.created_at, backup.backup_id), reverse=True)
+    backups.sort(key=lambda backup: (backup._order_time(), backup.backup_id), reverse=True)
     return backups, unreadable
 
 
@@ -511,9 +527,20 @@ def _capture_config_backup_locked(
         # A previous capture may have published its manifest before retention failed.
         _prune(root, backups, unreadable=unreadable, now=moment, keep=keep)
         return None
+    # Retention and deduplication follow capture order even after a clock
+    # correction. The actual capture time still determines the calendar buckets.
+    ordered_at = None
+    created_at = format_canonical_timestamp(moment)
+    if backups and created_at <= backups[0]._order_time():
+        last = parse_canonical_timestamp(backups[0]._order_time())
+        try:
+            ordered_at = format_canonical_timestamp(last + datetime.resolution)
+        except OverflowError as exc:
+            raise DatabaseUnavailableError("configuration backup time is out of range") from exc
     backup = ConfigBackup(
         backup_id=f"{moment.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}",
-        created_at=format_canonical_timestamp(moment),
+        created_at=created_at,
+        ordered_at=ordered_at,
         reason=reason,
         vbot_version=detect_vbot_version(),
         files=files,
@@ -658,9 +685,7 @@ def _prune(
     reservation cannot be read, and objects are kept while any manifest cannot
     be read, since either may name them.
     """
-    backups = sorted(
-        backups, key=lambda backup: (backup.created_at, backup.backup_id), reverse=True
-    )
+    # Both callers supply the inventory in descending capture order.
     reserved = _reserved(root, now)
     if reserved is None:
         return
