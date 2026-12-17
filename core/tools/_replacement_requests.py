@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from core.tools._patch_syntax import _Hunk, _Operation, _Replacement
+from core.tools._patch_syntax import _EditRef, _Hunk, _Operation, _Replacement
 from core.tools.call_syntax import SpellingAliases, spelling
 from core.tools.tools import JsonObject
 from core.utils.line_endings import dominant_line_ending
@@ -60,9 +60,7 @@ def replacement_fields(
     return edit
 
 
-def content_operation(
-    path: str, content: str, *, only_if_empty: bool = False, label: str = ""
-) -> _Operation:
+def content_operation(path: str, content: str, *, creation: _EditRef | None = None) -> _Operation:
     """Create or replace a file, preserving its final break and the content's style."""
     text = content.replace("\r\n", "\n").replace("\r", "\n")
     newline = dominant_line_ending(content) or "\n"
@@ -77,19 +75,18 @@ def content_operation(
         "add",
         path,
         hunks=hunks,
-        only_if_empty=only_if_empty,
         newline=newline,
-        label=label,
+        creation=creation,
         keeps_final_break=True,
     )
 
 
 def replacement_operation(
-    path: str, edit: Mapping[str, Any], *, label: str = "", precise_only: bool = False
+    path: str, edit: Mapping[str, Any], *, ref: _EditRef, precise_only: bool = False
 ) -> _Operation:
     """Build one replacement or empty-file creation; callers own batching and failures."""
     if edit["old_string"] == "":
-        return content_operation(path, edit["new_string"], only_if_empty=True, label=label)
+        return content_operation(path, edit["new_string"], creation=ref)
     return _Operation(
         "update",
         path,
@@ -98,7 +95,7 @@ def replacement_operation(
                 replacement=_Replacement(
                     edit["old_string"], edit["new_string"], edit.get("replace_all", False)
                 ),
-                label=label,
+                edit=ref,
                 precise_only=precise_only,
             )
         ],

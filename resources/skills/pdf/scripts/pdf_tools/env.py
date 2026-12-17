@@ -65,7 +65,7 @@ def use_private_environment(script: Path) -> None:
 
 def setup(install: bool, install_browser: bool) -> list[str]:
     if install or install_browser:
-        with _environment_lock():
+        with cache_lock("setup.lock"):
             _install_packages()
             if install_browser:
                 _install_playwright_browser()
@@ -83,14 +83,14 @@ def setup(install: bool, install_browser: bool) -> list[str]:
 
 
 @contextmanager
-def _environment_lock() -> Iterator[None]:
-    """Serialize setup across processes; the OS releases the lock if one exits."""
+def cache_lock(name: str) -> Iterator[None]:
+    """Serialize a PDF command's critical section across processes sharing this cache."""
     cache = environment_root().parent
     cache.mkdir(parents=True, exist_ok=True)
     # Keep this file outside the environment, including when a failed creation removes it.
     # Never unlink it: waiters must continue locking the same file.
-    with (cache / "setup.lock").open("a+b") as handle:
-        while not _try_environment_lock(handle):
+    with (cache / name).open("a+b") as handle:
+        while not _try_cache_lock(handle):
             time.sleep(0.1)
         try:
             yield
@@ -106,7 +106,7 @@ def _environment_lock() -> Iterator[None]:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _try_environment_lock(handle: BinaryIO) -> bool:
+def _try_cache_lock(handle: BinaryIO) -> bool:
     handle.seek(0)
     try:
         if sys.platform == "win32":

@@ -22,6 +22,12 @@ canonical one-file call as one step that writes the file once (`run_operations(.
 one_write=True)`; its text changes that fail are skipped and reported, the others
 written, `tools/edit.md` -> Semantics; explicit multi-file calls run one step per
 item), `write` one Add.
+Each replacement request keeps its original one-based position (`_EditRef`),
+including a creation, a refusal or a single unlabelled edit. `ChangeBatch.results`
+holds one `_StepResult` per write step. A step keeps its edits and their
+individual failures and no-ops separate from the write's own outcome. Labels
+are for display only. Repeated uses of the same invalid path share a lookup
+but receive separate error details.
 Shared failure messages are worded per Tool through `ChangeBatch.templates`
 (`change_batch(context, templates)`) over `apply_patch`'s defaults (`_patch_syntax._MESSAGES`).
 

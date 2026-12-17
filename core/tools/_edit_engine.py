@@ -46,7 +46,7 @@ from core.tools._edit_locations import EditSpan, PlacedEdit
 from core.tools._edit_locations import file_excerpt as file_excerpt
 from core.tools._edit_locations import line_ending as line_ending
 from core.tools._edit_replacement import _apply_replacement
-from core.tools._patch_syntax import _Hunk, _PatchError, _Replacement
+from core.tools._patch_syntax import _EditRef, _Hunk, _PatchError, _Replacement
 from core.tools.arguments import count_line_breaks, text_line_start
 from core.tools.fuzzy_match import (
     replace_fuzzy,
@@ -60,7 +60,7 @@ def apply_hunks(
     previous: int | None = None,
     *,
     failures: list[_PatchError] | None = None,
-    unchanged: dict[str, str] | None = None,
+    unchanged: dict[_EditRef, str] | None = None,
 ) -> tuple[str, list[str], int | None]:
     """Apply one file's hunks in order and return the text, the notes and the change end.
 
@@ -74,15 +74,15 @@ def apply_hunks(
     errors): the text they expect can be text the failed one would have written.
     A hunk that fails after others applied carries ``written`` in its error
     details: the lines of the text it saw that each earlier hunk wrote, as
-    ``{label, first, last}``, and ``replaced_by``, the label of the earlier hunk
-    that replaced its old text. With ``unchanged``, the labels of text
+    ``(edit, first, last)``, and ``replaced_by``, the earlier edit
+    that replaced its old text. With ``unchanged``, the identities of text
     replacements that changed nothing go there, each with the reason when its
     new text already stood in the file (``AlreadyApplied``), else "".
     """
     notes: list[str] = []
-    written: list[tuple[str, int, int]] = []
+    written: list[tuple[_EditRef, int, int]] = []
     # The text each hunk that changed it saw, in order.
-    seen: list[tuple[str, str]] = []
+    seen: list[tuple[_EditRef, str]] = []
     for number, hunk in enumerate(hunks, 1):
         if failures:
             hunk = replace(hunk, precise_only=True)
@@ -93,10 +93,9 @@ def apply_hunks(
                 # Only binary files hold it; the call's other changes still apply.
                 raise _PatchError("binary_file", template="nul_text", path=path, label=hunk.label)
         except _PatchError as error:
+            error.edit = hunk.edit
             if written:
-                error.details["written"] = [
-                    {"label": label, "first": first, "last": last} for label, first, last in written
-                ]
+                error.details["written"] = written
             replaced_by = _replaced_by(seen, hunk) if error.code == "text_not_found" else None
             if replaced_by is not None:
                 error.details["replaced_by"] = replaced_by
@@ -109,15 +108,15 @@ def apply_hunks(
         span = (
             placement.span.changed_region(content, edited) if placement.span is not None else None
         )
-        if span is None and unchanged is not None and hunk.replacement is not None:
-            unchanged[hunk.label] = applied[0] if applied else ""
+        if span is None and unchanged is not None and hunk.edit is not None:
+            unchanged[hunk.edit] = applied[0] if applied else ""
         if span is not None:
             end = max(span.start, span.new_end - 1)
             previous = text_line_start(edited, end)
-            if number < len(hunks):
+            if number < len(hunks) and hunk.edit is not None:
                 # Only a later failure in this step can report these ranges.
-                seen.append((hunk.label, content))
-                written = _track_written(written, content, edited, span, hunk.label)
+                seen.append((hunk.edit, content))
+                written = _track_written(written, content, edited, span, hunk.edit)
         content = edited
         notes.extend(placed)
     return content, notes, previous
@@ -202,7 +201,7 @@ def with_literal_readings(hunks: list[_Hunk], literals: Mapping[str, str]) -> li
     return changed
 
 
-def _replaced_by(seen: list[tuple[str, str]], hunk: _Hunk) -> str | None:
+def _replaced_by(seen: list[tuple[_EditRef, str]], hunk: _Hunk) -> _EditRef | None:
     """Name the earlier hunk that replaced the old text ``hunk`` replaces, if one did.
 
     That is the last hunk whose text held it, matched precisely: the hunks after
@@ -211,18 +210,22 @@ def _replaced_by(seen: list[tuple[str, str]], hunk: _Hunk) -> str | None:
     old = hunk.replacement.old if hunk.replacement is not None else ""
     if not old:
         return None
-    for label, before in reversed(seen):
+    for edit, before in reversed(seen):
         if replace_fuzzy(before, old, old, replace_all=False, typographic=True) is not None:
-            return label
+            return edit
     return None
 
 
 def _track_written(
-    written: list[tuple[str, int, int]], before: str, after: str, span: EditSpan, label: str
-) -> list[tuple[str, int, int]]:
+    written: list[tuple[_EditRef, int, int]],
+    before: str,
+    after: str,
+    span: EditSpan,
+    edit: _EditRef,
+) -> list[tuple[_EditRef, int, int]]:
     """Move earlier hunks' written lines past the change from ``before`` to ``after``.
 
-    The change's own lines are added under ``label``; lines it replaced drop out
+    The change's own lines are added under ``edit``; lines it replaced drop out
     of the earlier ranges.
     """
     prefix, old_end, new_end = span
@@ -238,12 +241,12 @@ def _track_written(
     delta = count_line_breaks(after, left, new_end + 1) - count_line_breaks(
         before, left, old_end + 1
     )
-    moved: list[tuple[str, int, int]] = []
+    moved: list[tuple[_EditRef, int, int]] = []
     for name, start, end in written:
         if start < first:
             moved.append((name, start, min(end, first - 1)))
         if end > last:
             moved.append((name, max(start, last + 1) + delta, end + delta))
     if new_end > prefix:
-        moved.append((label, first, count_line_breaks(after, 0, new_end - 1) + 1))
+        moved.append((edit, first, count_line_breaks(after, 0, new_end - 1) + 1))
     return moved

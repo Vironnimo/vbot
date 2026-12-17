@@ -98,15 +98,20 @@ def _operation(client: SftpClient | None = None, *, mutation: bool = False) -> I
 
 
 @contextmanager
-def _closing_handle(close: Callable[[], object]) -> Iterator[None]:
+def _close_on_error(close: Callable[[], object]) -> Iterator[None]:
     try:
         yield
     except BaseException:
         with suppress(Exception):
             close()
         raise
-    else:
-        close()
+
+
+@contextmanager
+def _closing_handle(close: Callable[[], object]) -> Iterator[None]:
+    with _close_on_error(close):
+        yield
+    close()
 
 
 def _exit_read(
@@ -123,12 +128,24 @@ def _exit_read(
             stream.close()
 
 
-class SftpBufferedReader(io.BufferedReader):
+class _SftpBufferedReader(io.BufferedReader):
     __exit__ = _exit_read
 
 
-class SftpTextReader(io.TextIOWrapper):
+class _SftpTextReader(io.TextIOWrapper):
     __exit__ = _exit_read
+
+
+def buffer_sftp_read(raw: io.RawIOBase | io.BytesIO, *, buffer_size: int) -> io.BufferedReader:
+    """Take ownership of an already checked handle, preserving read errors on close."""
+    with _close_on_error(raw.close):
+        return _SftpBufferedReader(raw, buffer_size=buffer_size)
+
+
+def decode_sftp_read(stream: io.BufferedReader | io.BytesIO, **options: Any) -> io.TextIOWrapper:
+    """Decode a buffered handle or byte snapshot and close it with the same error priority."""
+    with _close_on_error(stream.close):
+        return _SftpTextReader(stream, **options)
 
 
 class SftpReadFile(io.RawIOBase):
@@ -267,7 +284,7 @@ class SftpClient:
         with self.open_read(path) as raw:
             if raw.stat().size > limit:
                 raise ValueError(f"The remote file exceeds the {limit}-byte read limit.")
-            with SftpBufferedReader(raw, buffer_size=_CHUNK) as buffered:
+            with buffer_sftp_read(raw, buffer_size=_CHUNK) as buffered:
                 data = buffered.read(limit + 1)
                 if len(data) > limit:
                     raise ValueError(f"The remote file exceeds the {limit}-byte read limit.")

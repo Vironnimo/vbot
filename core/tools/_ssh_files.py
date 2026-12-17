@@ -20,8 +20,7 @@ from typing import IO, TYPE_CHECKING, Any, Literal, Self, overload, override
 from core.computers.ssh import SshOutcomeUnknown
 
 if TYPE_CHECKING:
-    from core.computers._sftp import SftpClient, SftpStat
-    from core.computers.ssh import SshDirectory
+    from core.computers.ssh import SftpClient, SftpStat, SshDirectory
     from core.tools._tool_context import PathResolveAccess, ToolContext
 
 # A mutation keeps original, planned and verified bytes. Bound each SFTP transfer.
@@ -290,12 +289,12 @@ class SshFile(PurePosixPath):
     def open(self, mode: Literal["r"], **options: Any) -> IO[str]: ...
 
     def open(self, mode: str, **options: Any) -> IO[Any]:
-        from core.computers._sftp import SftpBufferedReader, SftpTextReader
+        from core.computers.ssh import buffer_sftp_read, decode_sftp_read
 
         if self.read_snapshot is not None:
-            raw: IO[bytes] = io.BytesIO(self.read_snapshot)
+            stream: io.BytesIO | io.BufferedReader = io.BytesIO(self.read_snapshot)
         else:
-            raw = SftpBufferedReader(self.files.client.open_read(str(self)), buffer_size=64 * 1024)
+            stream = buffer_sftp_read(self.files.client.open_read(str(self)), buffer_size=64 * 1024)
         if mode == "rb":
-            return raw
-        return SftpTextReader(raw, **options)
+            return stream
+        return decode_sftp_read(stream, **options)

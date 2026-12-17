@@ -52,6 +52,10 @@ on the SSH host. vBot installs nothing there.
   requires a STATUS reply with an explicit success code. A dropped
   mutation raises `SshOutcomeUnknown`; reconnecting never replays it. No operation
   falls back to a server-side path or process. Setup and SFTP each have bounded waits.
+  `core.computers.ssh.buffer_sftp_read` wraps an open handle after any required
+  handle stat and path checks. `decode_sftp_read` accepts its result or a byte
+  snapshot. Callers choose buffer size and decoding options. Each wrapper owns
+  the underlying stream, including when wrapper construction fails.
   File and directory reads report a handle-close failure after a successful read.
   If the read already failed, its original error survives cleanup. A broken pipe or
   invalid protocol response retires the connection and its open handles locally.

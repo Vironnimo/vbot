@@ -18,7 +18,7 @@ import os
 from functools import cache
 from typing import Any
 
-from core.tools._patch_syntax import _Operation, _parse, _PatchError, _same_path
+from core.tools._patch_syntax import _EditRef, _Operation, _parse, _PatchError, _same_path
 from core.tools._replacement_requests import (
     REPLACEMENT_FIELD_NAMES,
     content_operation,
@@ -265,8 +265,8 @@ def _edit_operations(path: str, edits: list[Any], *, windows: bool) -> list[_Ope
                     "Use the same path or omit the root path and give every edit its own path."
                 ),
             )
-        label = f"edit {number}" if len(edits) > 1 else ""
-        operation = replacement_operation(target, edit, label=label)
+        ref = _EditRef(number, len(edits), "apply_patch")
+        operation = replacement_operation(target, edit, ref=ref)
         last = operations[-1] if operations else None
         if last is not None and last.action == operation.action == "update" and last.path == target:
             last.hunks.extend(operation.hunks)

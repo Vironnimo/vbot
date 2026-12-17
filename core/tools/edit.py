@@ -39,9 +39,9 @@ from core.tools._edit_arguments import WRITE_TOOL_NAME as WRITE_TOOL_NAME
 from core.tools._edit_arguments import WRITE_TOOL_PARAMETERS as WRITE_TOOL_PARAMETERS
 from core.tools._file_changes import cancelled_paths, change_batch, file_reports, run_operations
 from core.tools._patch_entries import _resolve
-from core.tools._patch_report import EQUAL_TEXT, failure_text, patch_result
+from core.tools._patch_report import EQUAL_TEXT, _StepResult, failure_text, patch_result
 from core.tools._patch_requests import APPLY_PATCH_TOOL_NAME
-from core.tools._patch_syntax import _Operation, _PatchError
+from core.tools._patch_syntax import _EditRef, _Operation, _PatchError
 from core.tools._permission_preflight import authorize_paths
 from core.tools._replacement_requests import content_operation, replacement_operation
 from core.tools._ssh_files import FileTarget, SshFiles, file_access
@@ -177,14 +177,15 @@ def _edit_operations(
     *,
     ssh: SshFiles | None = None,
     combine: bool = True,
-) -> list[_Operation]:
+) -> tuple[list[_Operation], list[_StepResult]]:
     """Return creations and replacements, combining one-file calls into a single write.
 
-    A refused edit has none; the replacements after it match precisely only,
+    A refused edit gets its own result. Replacements after it match precisely only,
     as after any failed edit (see ``apply_hunks``).
     """
     total = len(edits)
     operations: list[_Operation] = []
+    refusals: list[_StepResult] = []
     refused: set[FileTarget | str] = set()
     identities: dict[str, FileTarget | str] = {}
     for number, edit in enumerate(edits, 1):
@@ -196,24 +197,26 @@ def _edit_operations(
                 # The pipeline reports an invalid path; it cannot alias a valid one.
                 identities[target] = target
         identity = identities[target]
-        label = f"edit {number} of {total}" if total > 1 else ""
+        ref = _EditRef(number, total)
         if _REFUSED in edit:
             refused.add(identity)
+            shown = edit.get("path", "")
+            refusals.append(
+                _StepResult(
+                    "update",
+                    shown,
+                    shown,
+                    (ref,),
+                    error={"code": "invalid_arguments", "message": edit[_REFUSED]},
+                )
+            )
             continue
-        operation = replacement_operation(
-            target, edit, label=label, precise_only=identity in refused
-        )
+        operation = replacement_operation(target, edit, ref=ref, precise_only=identity in refused)
         if combine and operations and operations[-1].action == operation.action == "update":
             operations[-1].hunks.extend(operation.hunks)
         else:
             operations.append(operation)
-    return operations
-
-
-def _edit_number(error: JsonObject, total: int) -> int | None:
-    """Return the number of the edit a failure is about, ``None`` for the whole call."""
-    label = error.get("label", "")
-    return next((n for n in range(1, total + 1) if label == f"edit {n} of {total}"), None)
+    return operations, refusals
 
 
 def _edit_numbers(numbers: Sequence[int]) -> str:
@@ -232,9 +235,7 @@ def _edit_numbers(numbers: Sequence[int]) -> str:
     return "edits " + (", ".join(parts[:-1]) + f" and {parts[-1]}" if len(parts) > 1 else parts[0])
 
 
-def _failed_edit(
-    error: JsonObject, idle: Collection[int], total: int, *, written: bool
-) -> JsonObject:
+def _failed_edit(entry: _StepResult, idle: Collection[int], *, written: bool) -> None:
     """Prepare a failed edit's report: it saw the text the earlier applied edits left.
 
     ``idle`` holds the edits that left the text as it was: the failed ones and
@@ -242,39 +243,30 @@ def _failed_edit(
     call's other edits were written, so an earlier edit that replaced this
     one's old text stays applied.
     """
+    error = entry.error
+    edit = entry.single_edit
     if error.get("content_from_earlier_edit"):
-        where = f"{error['path_label']}, {error['label']}"
-        error = {
-            **error,
-            "message": (
-                f"{where}: old_string is empty, which creates a file, but an earlier edit "
-                "in this call already supplies its content. For later changes, use a "
-                "nonempty old_string containing the current text to replace."
-            ),
-        }
-    number = _edit_number(error, total)
-    earlier = [n for n in range(1, number or 1) if n not in idle]
-    if not earlier:
-        return error
-
-    def short(label: object) -> str:
-        return str(label).split(" of ")[0]
-
-    prepared = {
-        **error,
-        "after": _edit_numbers(earlier),
-        "written": [{**item, "label": short(item["label"])} for item in error.get("written") or []],
-    }
-    if error.get("replaced_by"):
-        prepared.update(replaced_by=short(error["replaced_by"]), replaced_kept=written)
-    return prepared
+        where = f"{error['path_label']}, {edit.label}"
+        error["message"] = (
+            f"{where}: old_string is empty, which creates a file, but an earlier edit "
+            "in this call already supplies its content. For later changes, use a "
+            "nonempty old_string containing the current text to replace."
+        )
+    earlier = [n for n in range(1, edit.number) if n not in idle]
+    if earlier:
+        error["after"] = _edit_numbers(earlier)
+        if error.get("replaced_by"):
+            error["replaced_kept"] = written
 
 
 def _edit_failure(
     context: ToolContext,
-    errors: Sequence[JsonObject],
+    failed: Sequence[_StepResult],
     total: int,
     in_place: Mapping[int, str] | None = None,
+    *,
+    whole: JsonObject | None = None,
+    statuses: Sequence[str] = (),
 ) -> JsonObject:
     """Say that no edit was applied, why each failed edit failed, and which to correct.
 
@@ -282,21 +274,25 @@ def _edit_failure(
     they need no other call.
     """
     in_place = in_place or {}
-    numbers = [n for n in (_edit_number(error, total) for error in errors) if n is not None]
+    numbers = [entry.single_edit.number for entry in failed]
+    idle = {*numbers, *in_place}
+    errors = [whole] if whole is not None else []
+    for entry in failed:
+        _failed_edit(entry, idle, written=False)
+        errors.append(entry.error)
     failures = []
     for error in errors:
-        prepared = _failed_edit(error, {*numbers, *in_place}, total, written=False)
-        context.add_display_notice("error", str(prepared["message"]))
-        failures.append(failure_text(prepared))
+        context.add_display_notice("error", str(error["message"]))
+        failures.append(failure_text(error))
     if total == 1:
-        lines = ["No file was changed.", *failures]
+        lines = ["No file was changed.", *statuses, *failures]
     else:
         none, every = (
             ("Neither edit was", "both edits")
             if total == 2
             else (f"None of the {total} edits were", f"all {total} edits")
         )
-        lines = [f"{none} applied; no file was changed.", *failures, *in_place.values()]
+        lines = [f"{none} applied; no file was changed.", *statuses, *failures, *in_place.values()]
         if len(numbers) == total:
             lines.append(f"Send {every} again, each corrected or left out.")
         elif numbers and len(numbers) + len(in_place) == total:
@@ -314,14 +310,11 @@ def _edit_failure(
     )
 
 
-def _partial_lead(
-    failed: Sequence[int], total: int, unchanged: Collection[int], *, confirmed: bool = True
-) -> str:
+def _partial_lead(failed: Sequence[int], applied: Sequence[int], *, confirmed: bool = True) -> str:
     """Name the written edits and the failed ones, requesting retries only after confirmation.
 
-    Edits in ``unchanged`` matched but changed nothing; their own notes say so.
+    Edits that matched but changed nothing have their own notes.
     """
-    applied = [n for n in range(1, total + 1) if n not in failed and n not in unchanged]
     done = _edit_numbers(applied).capitalize()
     verb = "was" if len(applied) == 1 else "were"
     if not confirmed:
@@ -349,72 +342,52 @@ def _execute_edit(
     result = "these edits would leave it" if total > 1 else "this edit would leave it"
     already = {"already_applied": f"{{where}} already reads as {result}."}
     batch = change_batch(context, {**_EDIT_TEMPLATES, **already}, ssh=ssh)
-    operations = _edit_operations(context, arguments["path"], edits, ssh=ssh)
+    operations, refusals = _edit_operations(context, arguments["path"], edits, ssh=ssh)
     interrupted = run_operations(context, state, batch, operations, one_write=True)
     if interrupted is not None:
         return interrupted
     [outcome] = batch.results
-    refused: list[JsonObject] = [
-        {"code": "invalid_arguments", "message": edit[_REFUSED], "label": f"edit {n} of {total}"}
-        for n, edit in enumerate(edits, 1)
-        if _REFUSED in edit
-    ]
-    skipped = outcome.get("failures") or []
-    # Edits that changed nothing, each with why when its new text already stood there.
-    unchanged: dict[int, str] = {}
-    for label, reason in (outcome.get("unchanged") or {}).items():
-        # The edit of a one-edit call has no label.
-        number = 1 if total == 1 else _edit_number({"label": label}, total)
-        if number is not None:
-            unchanged[number] = reason
-    applied = total - len(refused) - len(skipped) - len(unchanged)
-    files = file_reports(context, batch, edits=applied)
-    if outcome["status"] == "failed" and not skipped:
+    applied = outcome.written_edits
+    files = file_reports(context, batch, edits=len(applied))
+    if outcome.status == "failed" and not outcome.failures:
         # A problem of the whole call, such as a missing file.
-        return _edit_failure(context, [outcome["error"], *refused], total)
-    errors = sorted([*refused, *skipped], key=lambda error: _edit_number(error, total) or 0)
-
-    def where(n: int) -> str:
-        return str(outcome["where"]) if total == 1 else f"{outcome['where']}, edit {n} of {total}"
-
-    in_place = {n: f"{where(n)}: {reason or EQUAL_TEXT}" for n, reason in sorted(unchanged.items())}
-    if outcome["status"] == "already_applied" and len(unchanged) == total:
+        return _edit_failure(context, refusals, total, whole=outcome.error)
+    failures = [
+        _StepResult("update", outcome.path, outcome.where, (ref,), error=error)
+        for ref, error in outcome.failures.items()
+    ]
+    failures.extend(refusals)
+    failures.sort(key=lambda entry: entry.single_edit.number)
+    in_place: dict[int, str] = {}
+    no_ops: list[_StepResult] = []
+    for ref, reason in outcome.unchanged.items():
+        where = f"{outcome.where}, {ref.label}" if ref.label else outcome.where
+        note = f"{where}: {reason or EQUAL_TEXT}"
+        in_place[ref.number] = note
+        if outcome.status in {"applied", "partial"}:
+            no_ops.append(
+                _StepResult("update", outcome.path, where, (ref,), status="unchanged", note=note)
+            )
+    if outcome.status == "already_applied" and len(in_place) == total:
         # Nothing to write: say why for each edit, naming where new text already stood.
-        outcome["note"] = " ".join(in_place.values())
-    no_ops: list[JsonObject] = [
-        {
-            "status": "unchanged",
-            "action": "update",
-            "path": outcome["path"],
-            "where": where(n),
-            "note": in_place[n],
-        }
-        for n in sorted(unchanged)
-        if outcome["status"] in {"applied", "partial"}
-    ]
-    for error in errors[1:]:
+        outcome.note = " ".join(in_place.values())
+    for entry in failures[1:]:
         # Matched precisely only, so that no other text stands in for a failed edit's.
-        if error["code"] == "text_not_found":
-            error["message"] = f"{error['message']} {_PRECISE_AFTER_FAILURE}"
-    if not errors and outcome["status"] != "partial":
-        return patch_result(context, files, [*batch.results, *no_ops], cancelled_paths(batch))
-    if outcome["status"] not in {"applied", "partial"}:
+        if entry.error["code"] == "text_not_found":
+            entry.error["message"] += " " + _PRECISE_AFTER_FAILURE
+    if not failures and outcome.status != "partial":
+        return patch_result(context, files, [outcome, *no_ops], cancelled_paths(batch))
+    if outcome.status not in {"applied", "partial"}:
         # The edits that did not fail left the file as it was.
-        return _edit_failure(context, errors, total, in_place)
-    failed = [n for n in (_edit_number(error, total) for error in errors) if n is not None]
-    entries = [
-        outcome,
-        *no_ops,
-        *(
-            {
-                "status": "failed",
-                "error": _failed_edit(error, {*failed, *unchanged}, total, written=True),
-            }
-            for error in errors
-        ),
-    ]
-    lead = _partial_lead(failed, total, unchanged, confirmed=outcome["status"] == "applied")
-    return patch_result(context, files, entries, cancelled_paths(batch), lead=lead)
+        return _edit_failure(context, failures, total, in_place)
+    failed = [entry.single_edit.number for entry in failures]
+    idle = {*failed, *in_place}
+    for entry in failures:
+        _failed_edit(entry, idle, written=True)
+    lead = _partial_lead(failed, applied, confirmed=outcome.status == "applied")
+    return patch_result(
+        context, files, [outcome, *no_ops, *failures], cancelled_paths(batch), lead=lead
+    )
 
 
 def _execute_multi_edit(
@@ -431,82 +404,49 @@ def _execute_multi_edit(
         },
         ssh=ssh,
     )
-    operations = _edit_operations(context, arguments["path"], edits, ssh=ssh, combine=False)
+    operations, refusals = _edit_operations(
+        context, arguments["path"], edits, ssh=ssh, combine=False
+    )
     interrupted = run_operations(context, state, batch, operations)
     if interrupted is not None:
         return interrupted
-    outcomes = iter(zip(batch.results, operations, strict=True))
-    entries: list[JsonObject] = []
-    statuses: list[str] = []
-    failed: list[int] = []
-    unchanged: list[int] = []
-    for number, edit in enumerate(edits, 1):
-        label = f"edit {number} of {total}"
-        entry: JsonObject
-        operation = None
-        if _REFUSED in edit:
-            entry = {
-                "status": "failed",
-                "error": {"code": "invalid_arguments", "message": edit[_REFUSED]},
-            }
-        else:
-            entry, operation = next(outcomes)
-            entry["where"] = f"{entry['path']}, {label}"
-        error = entry.get("error")
-        if error is not None and not error.get("label"):
-            error["message"] = f"{label[:1].upper()}{label[1:]}: {error['message']}"
-            error["label"] = label
-        if (
-            error is not None
-            and error["code"] == "text_not_found"
-            and operation is not None
-            and any(hunk.precise_only for hunk in operation.hunks)
+    for entry, operation in zip(batch.results, operations, strict=True):
+        entry.where = f"{entry.path}, {entry.single_edit.label}"
+        if entry.error.get("code") == "text_not_found" and any(
+            hunk.precise_only for hunk in operation.hunks
         ):
-            error["message"] += " " + _PRECISE_AFTER_FAILURE
-        status = entry["status"]
-        if status in {"failed", "skipped", "partial"}:
-            failed.append(number)
-            effect = "written but not confirmed" if status == "partial" else "not applied"
-        elif status in {"unchanged", "already_applied"}:
-            unchanged.append(number)
+            entry.error["message"] += " " + _PRECISE_AFTER_FAILURE
+
+    entries = sorted([*batch.results, *refusals], key=lambda entry: entry.single_edit.number)
+    statuses: list[str] = []
+    failed: list[_StepResult] = []
+    unchanged: dict[int, str] = {}
+    applied: list[int] = []
+    for entry in entries:
+        ref = entry.single_edit
+        if entry.failed:
+            if not entry.error.get("label"):
+                entry.error["message"] = f"{ref.label.capitalize()}: {entry.error['message']}"
+            failed.append(entry)
+            effect = "written but not confirmed" if entry.status == "partial" else "not applied"
+        elif entry.status in {"unchanged", "already_applied"}:
+            unchanged[ref.number] = f"{entry.where}: {EQUAL_TEXT}"
             effect = "nothing to change"
         else:
+            applied.append(ref.number)
             effect = "applied"
-        path = entry.get("path", edit.get("path"))
-        target = f" ({path})" if path is not None else ""
-        statuses.append(f"Edit {number} of {total}{target}: {effect}.")
-        entries.append(entry)
-    applied = total - len(failed) - len(unchanged)
-    files = file_reports(context, batch, edits=applied)
-    lead = (
-        _partial_lead(failed, total, unchanged)
-        if failed and applied and not any(entry["status"] == "partial" for entry in entries)
-        else None
+        target = f" ({entry.path})" if entry.path else ""
+        statuses.append(f"{ref.label.capitalize()}{target}: {effect}.")
+    files = file_reports(context, batch, edits=len(applied))
+    lead = None
+    if failed and not any(entry.status == "partial" for entry in failed):
+        if applied:
+            lead = _partial_lead([entry.single_edit.number for entry in failed], applied)
+        elif not files:
+            return _edit_failure(context, failed, total, unchanged, statuses=statuses)
+    return patch_result(
+        context, files, entries, cancelled_paths(batch), lead=lead, statuses=statuses
     )
-    if (
-        failed
-        and not applied
-        and not files
-        and all(entry["status"] != "partial" for entry in entries)
-    ):
-        in_place = {number: f"{entries[number - 1]['where']}: {EQUAL_TEXT}" for number in unchanged}
-        result = _edit_failure(
-            context, [entry["error"] for entry in entries if "error" in entry], total, in_place
-        )
-    else:
-        result = patch_result(context, files, entries, cancelled_paths(batch), lead=lead)
-    if result["ok"]:
-        content = result["data"]["content"]
-        # Keep the partial-result lead first, as in the canonical one-file dialect.
-        if failed:
-            first, _, rest = content.partition("\n")
-            result["data"]["content"] = "\n".join([first, *statuses, rest]).rstrip()
-        else:
-            result["data"]["content"] = "\n".join([*statuses, content])
-    else:
-        first, _, rest = result["error"]["message"].partition("\n")
-        result["error"]["message"] = "\n".join([first, *statuses, rest]).rstrip()
-    return result
 
 
 def _execute_write(

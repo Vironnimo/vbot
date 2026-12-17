@@ -10,8 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.computers._sftp import SftpClient, SftpStat
-from core.computers.ssh import SshDirectory, SshError, SshOutcomeUnknown
+from core.computers.ssh import SftpClient, SftpStat, SshDirectory, SshError, SshOutcomeUnknown
 from core.permissions import (
     BoundaryContext,
     PermissionBoundary,
@@ -203,6 +202,7 @@ async def test_ssh_file_tools_share_remote_content_and_host_scoped_read_authorit
     spelling = path.lower() if platform == "windows" else "example.txt"
     assert "1| on host" in text(await invoke("read", {"path": spelling, "pattern": "on host"}))
     assert "1| on host" in text(await invoke("read", {"path": "missing/../example.txt"}))
+    client.open_read.assert_not_called()  # The probe and the text decoder share the snapshot.
     write = {"path": "example.txt", "content": "replaced\n"}
     other = await invoke("write", write, SshDirectory("another", directory.path, platform=platform))
     assert other["error"]["code"] == "file_not_read"

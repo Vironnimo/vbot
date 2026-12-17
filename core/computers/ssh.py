@@ -23,10 +23,12 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     from ._sftp import SftpClient as SftpClient
     from ._sftp import SftpStat as SftpStat
+    from ._sftp import buffer_sftp_read as buffer_sftp_read
+    from ._sftp import decode_sftp_read as decode_sftp_read
 
 
 def __getattr__(name: str) -> Any:
-    if name in {"SftpClient", "SftpStat"}:
+    if name in {"SftpClient", "SftpStat", "buffer_sftp_read", "decode_sftp_read"}:
         from . import _sftp
 
         return getattr(_sftp, name)
