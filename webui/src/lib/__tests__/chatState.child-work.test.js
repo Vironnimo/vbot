@@ -208,6 +208,7 @@ describe('Subagent rows', () => {
   it.each(
     [true, false].flatMap((toolLoaded) => [
       ['running', 'cancelled', 1, toolLoaded],
+      ['running', 'running', 1, toolLoaded],
       ['running', 'completed', 0, toolLoaded],
       ['queued', 'queued', 1, toolLoaded],
       ['queued', 'running', 0, toolLoaded],
@@ -240,7 +241,12 @@ describe('Subagent rows', () => {
             ? { item_id: 'next' }
             : outcome === 'idle'
               ? {}
-              : { run_id: outcome === 'running' ? 'successor' : 'child-run' }),
+              : {
+                  run_id:
+                    outcome === 'cancelled' || status === 'completed'
+                      ? 'child-run'
+                      : 'successor',
+                }),
         });
       const stopSubAgent = vi.fn().mockResolvedValue({ stopped });
       const { chatState, controller } = setupController({
@@ -265,6 +271,9 @@ describe('Subagent rows', () => {
         sessionState: ensureSessionState(chatState, 'parent', 'parent-session'),
         projectId: 'project-one',
       };
+      if (toolLoaded && status === 'running') {
+        request.tool.subAgentSession = { run_id: 'child-run' };
+      }
       await controller.loadSubAgentWork(request);
       await expect(controller.cancelSubAgent(request)).resolves.toBe(
         stopped > 0,
@@ -289,14 +298,79 @@ describe('Subagent rows', () => {
       }
       if (outcome === 'queued') {
         expect(chatState.subAgentStatuses['workQueue:sub-work']).toBe('next');
+      } else if (toolLoaded && outcome === 'completed') {
+        expect(
+          subAgentDotStatus(request.tool, chatState.subAgentStatuses),
+        ).toBe('success');
       } else if (outcome === 'running') {
         expect(chatState.subAgentStatuses[`sessionRun:${key}`]).toBe(
           'successor',
         );
+        await controller.cancelSubAgent(request);
+        expect(stopSubAgent).toHaveBeenLastCalledWith({
+          ...address,
+          run_id: 'successor',
+          scope: 'turn',
+          expected_generation_id: 'generation',
+        });
       }
       expect(request.sessionState.actionError).toBe('');
     },
   );
+
+  it('confirms the next Queue item across a delayed Run end and an older hover response', async () => {
+    const hover = deferred();
+    const confirmation = deferred();
+    const running = {
+      status: 'running',
+      run_id: 'original',
+      generation_id: 'generation',
+      running: [{ kind: 'command', id: 'old', label: 'old' }],
+    };
+    const queued = {
+      status: 'queued',
+      item_id: 'next',
+      generation_id: 'generation',
+      running: [],
+    };
+    const inspectSubAgentWork = vi
+      .fn()
+      .mockResolvedValueOnce(running)
+      .mockReturnValueOnce(hover.promise)
+      .mockReturnValueOnce(confirmation.promise)
+      .mockResolvedValue(queued);
+    const stopSubAgent = vi.fn().mockResolvedValue({ stopped: 1 });
+    const { chatState, controller } = setupController({
+      operationOverrides: { stopSubAgent, inspectSubAgentWork },
+    });
+    const request = {
+      tool: reloadedRow('sub-work'),
+      sessionState: ensureSessionState(chatState, 'parent', 'parent-session'),
+    };
+    await controller.loadSubAgentWork(request);
+    const hovering = controller.loadSubAgentWork(request);
+    const stopping = controller.cancelSubAgent(request);
+    await vi.waitFor(() =>
+      expect(inspectSubAgentWork).toHaveBeenCalledTimes(3),
+    );
+    controller.applySubAgentStatusUpdates({
+      'run:original': 'cancelled',
+      'session:worker::child-session': 'cancelled',
+    });
+    confirmation.resolve(queued);
+    await stopping;
+    hover.resolve(running);
+    await hovering;
+    expect(inspectSubAgentWork).toHaveBeenCalledTimes(4);
+    expect(stopSubAgent).toHaveBeenCalledOnce();
+    expect(chatState.subAgentStatuses).toMatchObject({
+      'run:original': 'cancelled',
+      'session:worker::child-session': 'queued',
+      'workQueue:sub-work': 'next',
+      'workRun:sub-work': '',
+    });
+    expect(chatState.subAgentWork['sub-work']).toEqual([]);
+  });
 
   it.each(['stale', 'legacy', 'legacy-run', 'unconfirmed'])(
     'never redirects a stop to another task at the same address (%s)',
@@ -354,8 +428,14 @@ describe('Subagent rows', () => {
     const inspectSubAgentWork = vi
       .fn()
       .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({
+        run_id: 'latest',
+        status: 'failed',
+        generation_id: 'generation',
+      })
       .mockResolvedValue({
         run_id: 'next',
+        generation_id: 'generation',
         status: 'failed',
         timing: { started_at: '2026-11-03T10:00:00Z', duration_ms: 4200 },
       });
@@ -365,21 +445,27 @@ describe('Subagent rows', () => {
     const tree = [
       {
         id: 'sub-old',
+        generation_id: 'generation',
         agent_id: 'worker@other',
         session_id: 'child',
         parent_id: null,
         status: 'working',
+        run_id: 'original',
       },
     ];
     controller.reconcileSubAgentTree(tree, chatState.subAgentStatuses);
+    const working = chatState.subAgentStatuses;
+    controller.reconcileSubAgentTree(tree, working);
+    expect(chatState.subAgentStatuses).toBe(working);
     expect(chatState.subAgentStatuses['session:worker@other::child']).toBe(
       'running',
     );
     controller.applySubAgentStatusUpdates({
       'session:worker@other::child': 'failed',
+      'sessionRun:worker@other::child': 'latest',
       'run:latest': 'failed',
     });
-    pending.resolve({ run_id: 'latest', status: 'running' });
+    pending.resolve({ run_id: 'original', status: 'running' });
     await vi.waitFor(() =>
       expect(chatState.subAgentStatuses['workRun:sub-old']).toBe('latest'),
     );
@@ -399,7 +485,10 @@ describe('Subagent rows', () => {
       'failed',
     );
     // A later tree snapshot can start another Run of the same Session.
-    controller.reconcileSubAgentTree(tree, chatState.subAgentStatuses);
+    controller.reconcileSubAgentTree(
+      [{ ...tree[0], run_id: 'next' }],
+      chatState.subAgentStatuses,
+    );
     await vi.waitFor(() =>
       expect(chatState.subAgentStatuses).toMatchObject({
         'session:worker@other::child': 'failed',
@@ -407,6 +496,13 @@ describe('Subagent rows', () => {
         'sessionDuration:worker@other::child': 4200,
       }),
     );
+    const settled = chatState.subAgentStatuses;
+    controller.reconcileSubAgentTree(
+      [{ ...tree[0], status: 'idle', run_id: null }],
+      settled,
+    );
+    expect(chatState.subAgentStatuses).toBe(settled);
+    expect(settled['workRun:sub-old']).toBe('next');
   });
 });
 

@@ -409,17 +409,15 @@ const subAgentTargetAddress = (tool) => {
   return trimmedString(args.agent_id);
 };
 
-// The Sub-Agent Run a spawn row follows: the Run its start event (or a
-// historical result) names, else the Run inspection found for the row's
-// Sub-Agent id.
+// An exact selection for the same public Sub-Agent supersedes the Run
+// named at spawn, even if its end event was missed. An empty selection
+// means the Sub-Agent has no current Run (for example, a queued send).
 export const subAgentEffectiveRunId = (tool, subAgentStatuses = {}) => {
-  const runId = trimmedString(subAgentResultData(tool).run_id);
-  if (runId) {
-    return runId;
-  }
   const statuses = isPlainObject(subAgentStatuses) ? subAgentStatuses : {};
-  const workId = trimmedString(subAgentResultData(tool).id);
-  return workId ? trimmedString(statuses[`workRun:${workId}`]) : '';
+  const data = subAgentResultData(tool);
+  const workId = trimmedString(data.id);
+  const selected = workId ? statuses[`workRun:${workId}`] : undefined;
+  return trimmedString(selected ?? data.run_id);
 };
 
 // How a spawn row's cancel button acts. The followed Run is cancelled when it
