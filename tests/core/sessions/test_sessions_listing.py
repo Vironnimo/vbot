@@ -15,8 +15,10 @@ from core.chat.messages import MessageSender
 from core.prompts.pinned_context import PINNED_MEMORY_FILES_SLOT, PINNED_SKILL_CATALOG_SLOT
 from core.runs import Run, RunKind
 from core.sessions import (
+    ARCHIVE_KIND_PROJECT,
     SUBAGENT_PARENT_META_KEY,
     SUBAGENT_SESSION_META_KEY,
+    ArchiveScope,
     SessionAddress,
     SessionListFilters,
     SessionListPage,
@@ -223,6 +225,10 @@ def test_project_groups_list_every_agents_sessions_by_working_project(manager) -
         )
         _classify(manager, address, {"run_kinds": ["user"]})
 
+    create(_address("writer", "original-alpha"), 0, "alpha")
+    ledger = manager.archive_ledger
+    entry = ledger.begin(ARCHIVE_KIND_PROJECT, subject_id="alpha", project_id="alpha")
+    ledger.commit_scope(entry.entry_key, ArchiveScope(project_id="alpha"))
     create(_address("coder", "alpha-old"), 1, "alpha")
     create(_address("writer", "alpha-new"), 5, "alpha")
     # A Team member's Session works in its address Project.
@@ -245,7 +251,12 @@ def test_project_groups_list_every_agents_sessions_by_working_project(manager) -
     assert groups["alpha"].total_count == 3
     assert groups["beta"] == SessionListPage(sessions=(), next_cursor=None, total_count=0)
     assert [summary["id"] for summary in groups[None].sessions] == ["unregistered", "workspace"]
-    assert groups[None].next_cursor is None
+    assert groups[None].total_count == 3
+    unbound = manager.list_project_page(
+        grouping, None, limit=5, cursor=groups[None].next_cursor, filters=filters
+    )
+    assert [summary["id"] for summary in unbound.sessions] == ["original-alpha"]
+    assert unbound.sessions[0]["working_project_id"] == "alpha"
     rest = manager.list_project_page(
         grouping, "alpha", limit=5, cursor=groups["alpha"].next_cursor, filters=filters
     )

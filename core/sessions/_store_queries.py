@@ -30,6 +30,9 @@ if TYPE_CHECKING:
     from core.sessions._types import SessionListFilters, SessionRecallVisibility
 
 _LIST_FROM = f"FROM sessions AS s {_store_values._SESSION_LIST_JOINS}"
+ARCHIVED_WORKING_PROJECT = (
+    "EXISTS(SELECT 1 FROM session_working_project_archives a WHERE a.session_key = s.session_key)"
+)
 # Pinned Sessions one split list reads per group; pins are chosen by hand, so few exist.
 _PINNED_READ_LIMIT = 200
 
@@ -70,8 +73,7 @@ def working_project(
     """Read the Working Project and its archive binding in one live snapshot."""
     row = connection.execute(
         "SELECT s.project_id, s.working_project_id, s.ssh_directory_json, s.generation_id, "
-        "EXISTS(SELECT 1 FROM session_working_project_archives a "
-        "WHERE a.session_key = s.session_key) AS archived FROM sessions s "
+        f"{ARCHIVED_WORKING_PROJECT} AS archived FROM sessions s "
         "WHERE s.project_id = ? AND s.agent_id = ? AND s.session_id = ? AND s.state = 'live'",
         _store_values._scope(address),
     ).fetchone()
@@ -724,7 +726,7 @@ def _project_group_sql(grouping: SessionProjectGrouping) -> tuple[str, str, list
     working_project = "CASE WHEN s.project_id <> '' THEN s.project_id ELSE s.working_project_id END"
     group = (
         f"CASE WHEN {working_project} IN (SELECT value FROM json_each(?)) "
-        f"THEN {working_project} ELSE '' END"
+        f"AND NOT {ARCHIVED_WORKING_PROJECT} THEN {working_project} ELSE '' END"
     )
     listed = (
         "s.state = 'live' AND NOT (s.project_id = '' AND "
@@ -852,7 +854,7 @@ def list_project_page(
         if project_id not in grouping.project_ids:
             return lambda: SessionListPage(sessions=(), next_cursor=None, total_count=0)
         where = (
-            f"{listed_sql} AND s.session_key IN ("
+            f"{listed_sql} AND NOT {ARCHIVED_WORKING_PROJECT} AND s.session_key IN ("
             "SELECT session_key FROM sessions WHERE state = 'live' AND project_id = ? "
             "UNION ALL SELECT session_key FROM sessions INDEXED BY sessions_by_working_project "
             "WHERE working_project_id = ? AND project_id = '' AND state = 'live')"

@@ -282,9 +282,10 @@ class SessionStore:
             provenance = (metadata or {}).get("external_import")
             if initial_messages and isinstance(provenance, dict):
                 existing = connection.execute(
-                    "SELECT session_id, generation_id FROM sessions "
+                    "SELECT session_id, generation_id FROM sessions AS s "
                     "WHERE state = 'live' AND forked_at IS NULL "
                     "AND project_id = ? AND agent_id = ? AND working_project_id IS ? "
+                    f"AND NOT {_store_queries.ARCHIVED_WORKING_PROJECT} "
                     "AND json_extract(metadata_json, '$.external_import.source') = ? "
                     "AND json_extract(metadata_json, '$.external_import.session_id') = ? "
                     "AND json_extract(metadata_json, '$.external_import.digest') = ?",
