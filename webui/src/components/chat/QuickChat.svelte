@@ -30,8 +30,6 @@
   // The native window owns one conversation and the removable previews. Its
   // private bridge publishes handles only. Reads happen during explicit Send.
   let api;
-  const captures = createQuickChatCaptures(() => api);
-  setContext('quickChatCaptures', captures);
   let native = $state.raw(null);
   let agentId = $state('');
   let sessionId = $state('');
@@ -57,6 +55,8 @@
   const windowId =
     new URLSearchParams(location.search).get('desktop_session') ||
     newLaunch().id;
+  const captures = createQuickChatCaptures(() => api, windowId);
+  setContext('quickChatCaptures', captures);
   const draftKey = `~quick:${windowId}`;
   setContext('quickChatEphemeralDraft', () =>
     native?.mode === 'ephemeral' ? draftKey : '',
@@ -175,14 +175,17 @@
   onMount(() => {
     const receive = (event) => applyState(event.detail);
     const visibility = () => handleVisibilityChange(state.connectionState);
+    let retry;
     async function ready() {
-      if (api || !window.pywebview?.api?.quickChatReady) return;
-      api = window.pywebview.api;
-      try {
-        applyState(await api.quickChatReady());
-      } catch {
-        if (!disposed) missingBridge = true;
+      if (disposed || api) return;
+      clearTimeout(retry);
+      if (window.pywebview?.api?.quickChatReady) {
+        api = window.pywebview.api;
+        applyState(await api.quickChatReady().catch(() => null));
+        // A push can establish the initial state before the read settles.
+        if (!native) api = null;
       }
+      if (!disposed && !native) retry = setTimeout(ready, 1000);
     }
     const timeout = setTimeout(() => {
       if (!native) missingBridge = true;
@@ -194,6 +197,7 @@
     return () => {
       disposed = true;
       clearTimeout(timeout);
+      clearTimeout(retry);
       window.removeEventListener('pywebviewready', ready);
       window.removeEventListener('vbot-quick-chat', receive);
       document.removeEventListener('visibilitychange', visibility);

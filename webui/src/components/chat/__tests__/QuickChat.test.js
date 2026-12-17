@@ -177,7 +177,56 @@ describe('Desktop Quick Chat', () => {
     expect(rpcCalls('chat.stream')).toHaveLength(1);
   });
 
+  it('retries an unacknowledged screenshot send after reload with its original input id', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/?quick_chat=1&desktop_session=retry',
+    );
+    const api = bridge();
+    uploadAttachmentMock.mockImplementation(async () => ({
+      attachment_id: `saved-${uploadAttachmentMock.mock.calls.length}`,
+      filename: 'screenshot.png',
+      media_type: 'image/png',
+    }));
+    const streamHandler = vi
+      .fn()
+      .mockRejectedValueOnce({ code: 'network_error' })
+      .mockRejectedValueOnce({ code: 'network_error' })
+      .mockResolvedValue({ accepted: true, session_id: 'session-1' });
+    rpcMock.mockImplementation(createChatRpcMock({ streamHandler }));
+    chat.mount({ target: document.body }, QuickChat);
+    await waitForCondition(() => input());
+    sendComposerMessage('Question');
+    await waitForCondition(() => document.querySelector('[role=alert]'));
+    expect(api.quickChatSent).not.toHaveBeenCalled();
+    await chat.unmount();
+
+    chat.mount({ target: document.body }, QuickChat);
+    await waitForCondition(() => input());
+    expect(input().value).toBe('Question');
+    expect(streamHandler).toHaveBeenCalledTimes(2);
+    sendComposerMessage('Question');
+    await waitForText('Hello');
+    expect(uploadAttachmentMock).toHaveBeenCalledOnce();
+    expect(api.quickChatApprove).toHaveBeenCalledOnce();
+    const requests = rpcCalls('chat.stream');
+    expect(requests[0].input_id).toBeTruthy();
+    expect(requests[2]).toEqual(requests[0]);
+    expect(api.quickChatSent).toHaveBeenCalledWith(['first']);
+
+    // The preview may outlive its acknowledgement. Don't send it twice.
+    await chat.unmount();
+    chat.mount({ target: document.body }, QuickChat);
+    await waitForText('Hello');
+    expect(document.body.textContent).toContain(t('quickChat.previewStale'));
+    sendComposerMessage('Follow up');
+    await waitForCondition(() => streamHandler.mock.calls.length === 4);
+    expect(rpcCalls('chat.stream')[3].content).toBe('Follow up');
+  });
+
   it('waits for the native bridge and opens a fixed Session on a failed capture', async () => {
+    vi.useFakeTimers();
     rpcMock.mockImplementation(createChatRpcMock());
     chat.mount({ target: document.body }, QuickChat);
     flushSync();
@@ -188,7 +237,11 @@ describe('Desktop Quick Chat', () => {
       error: true,
       captures: [],
     });
+    api.quickChatReady.mockRejectedValueOnce(new Error('temporary'));
     window.dispatchEvent(new Event('pywebviewready'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(api.quickChatReady).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
     await waitForText('Hello');
     expect(document.querySelector('[role=alert]')).toBeTruthy();
     expect(rpcCalls('chat.stream')).toEqual([]);

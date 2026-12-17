@@ -21,24 +21,67 @@ function pngFile(encoded) {
 
 // The native popup owns screenshots and their previews. Keep only handles here
 // until the user sends, independently of the composer's shared draft storage.
-export function createQuickChatCaptures(getApi) {
+export function createQuickChatCaptures(getApi, windowId) {
   let entries = $state.raw([]);
   let focusRequest = $state(0);
   const pending = $derived(entries.filter((entry) => !entry.sent));
+  const storageKey = `vbot.quickChat.uploads.${windowId}`;
+  let destroyed = false;
 
+  // A fresh upload gets a different attachment id and would turn an unchanged
+  // retry after reload into a second message. Keep only the upload receipts
+  // for ids still present in this popup. The native window owns the PNGs.
+  function rememberUploads() {
+    if (!windowId || destroyed) return;
+    const uploads = entries
+      .filter((entry) => entry.attachment)
+      .map(({ id, attachment, sent }) => ({ id, attachment, sent }));
+    try {
+      if (uploads.length)
+        sessionStorage.setItem(storageKey, JSON.stringify(uploads));
+      else sessionStorage.removeItem(storageKey);
+    } catch {
+      // Storage disabled. This mount still retains the upload receipts.
+    }
+  }
+
+  function restoreUploads() {
+    if (!windowId) return [];
+    try {
+      const uploads = JSON.parse(sessionStorage.getItem(storageKey));
+      return Array.isArray(uploads) ? uploads : [];
+    } catch {
+      return [];
+    }
+  }
+
+  let restored = restoreUploads();
   function update(ids) {
     for (const entry of entries) {
       if (ids.includes(entry.id)) continue;
       entry.abort.abort();
       entry.transfer?.cancel();
     }
-    entries = ids.map(
-      (id) =>
-        entries.find((entry) => entry.id === id) ?? {
-          id,
-          abort: new AbortController(),
-        },
-    );
+    entries = ids.map((id) => {
+      const current = entries.find((entry) => entry.id === id);
+      if (current) return current;
+      const entry = { id, abort: new AbortController() };
+      const saved = restored.find((upload) => upload?.id === id);
+      const attachment = saved?.attachment;
+      if (
+        typeof attachment?.attachment_id === 'string' &&
+        attachment.attachment_id &&
+        typeof attachment.filename === 'string' &&
+        attachment.media_type === 'image/png'
+      ) {
+        entry.attachment = attachment;
+        if (saved.sent === true)
+          entry.sent = entry.acknowledgementFailed = true;
+      }
+      return entry;
+    });
+    restored = [];
+    rememberUploads();
   }
 
   async function approve(batch) {
@@ -79,6 +122,7 @@ export function createQuickChatCaptures(getApi) {
           transfer: entry.transfer,
           signal,
         });
+        if (!signal.aborted) rememberUploads();
       } catch (error) {
         if (!interruptedTransfer(error)) {
           entry.transfer.cancel();
@@ -98,6 +142,7 @@ export function createQuickChatCaptures(getApi) {
     // these ids suppressed while the popup still lists them.
     for (const entry of batch) entry.sent = true;
     entries = [...entries];
+    rememberUploads();
     try {
       await getApi().quickChatSent(batch.map((entry) => entry.id));
     } catch {
@@ -124,6 +169,7 @@ export function createQuickChatCaptures(getApi) {
       return focusRequest;
     },
     destroy() {
+      destroyed = true;
       update([]);
     },
   };
