@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.chat.recovery import RecoveryBudget, RouteHealth, RoutePatience
-from core.providers.errors import ProviderRateLimitError, ProviderTimeoutError
+from core.providers.errors import NetworkError, ProviderRateLimitError, ProviderTimeoutError
 from core.runs import RunInterruptedError
 
 
@@ -75,7 +75,7 @@ async def test_route_patience_sets_attempts(
     notices = []
     for _ in range(attempts):
         await budget.begin("current", notices.append)
-        budget.failed(ProviderRateLimitError("limited"), "current")
+        budget.failed(NetworkError("unavailable"), "current")
     with pytest.raises(RunInterruptedError):
         await budget.begin("current", notices.append)
     assert [(notice.attempt, notice.max_attempts, notice.waiting) for notice in notices] == [

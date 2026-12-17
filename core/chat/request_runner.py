@@ -57,7 +57,6 @@ from core.providers.adapter import (
 from core.providers.errors import (
     NetworkError,
     ProviderError,
-    ProviderRateLimitError,
     ProviderRouteStreamingUnsupportedError,
     ProviderTimeoutError,
 )
@@ -413,10 +412,6 @@ class WireRequestRunner:
                     if (
                         (not use_streaming or isinstance(exc, IncompleteResponseError))
                         and getattr(exc, "retryable", False)
-                        and not (
-                            isinstance(exc, ProviderRateLimitError)
-                            and budget.patience(response_model).fallback_follows
-                        )
                         and budget.available(response_model)
                     ):
                         continue

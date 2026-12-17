@@ -329,20 +329,66 @@ async def test_restarts_and_partial_continuations_share_the_same_budget(tmp_path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("partial", [False, True])
-async def test_in_band_rate_limit_honors_delay_before_retry_or_continuation(
-    tmp_path, recovery_waits, partial
+@pytest.mark.parametrize(
+    ("partial", "fallback"),
+    [("none", False), ("answer", False), ("answer", True), ("tool", True)],
+)
+async def test_in_band_rate_limit_waits_only_on_last_route(
+    tmp_path, recovery_waits, partial, fallback
 ):
     error = ProviderRateLimitError("limited")
     error.retry_after = 60
-    first = [{"type": "content_delta", "text": "Partial"}, error] if partial else error
-    adapter = StubAdapter([], stream_responses=[first, stream()])
-    runtime: Any = StubRuntime(
-        data_dir=tmp_path, agent=StubAgent(id="coder", model="openai/test"), adapter=adapter
+    output = [{"type": "content_delta", "text": "Partial"}] if partial != "none" else []
+    tools = ToolRegistry()
+    calls = []
+    if partial == "tool":
+        tools.register(
+            "probe",
+            "Probe",
+            {"type": "object"},
+            lambda context, args: calls.append(args) or tool_success({}),
+        )
+        output.extend(
+            [
+                {
+                    "type": "tool_call_delta",
+                    "id": "call",
+                    "name_delta": "probe",
+                    "arguments_delta": "{}",
+                },
+                {"type": "tool_call_done", "id": "call"},
+            ]
+        )
+    adapter = StubAdapter([], stream_responses=[[*output, error], stream()])
+    backup = StubAdapter([], stream_responses=[stream("Recovered")])
+    agent = StubAgent(
+        id="coder",
+        model="openai/test",
+        fallback_models=["anthropic/backup::api-key"] if fallback else [],
+        allowed_tools=["probe"],
     )
-    await build_chat_loop(runtime).send("coder", "Work", session_id="test")
-    assert len(recovery_waits) == 1
-    assert recovery_waits[0] >= 60
+    runtime: Any = StubRuntime(
+        data_dir=tmp_path,
+        agent=agent,
+        adapter=adapter,
+        tools=tools,
+        adapters_by_connection={"openai:api-key": adapter, "anthropic:api-key": backup},
+        provider_ids={"openai", "anthropic"},
+    )
+    result = await build_chat_loop(runtime).send("coder", "Work", session_id="test")
+    if fallback:
+        assert not recovery_waits
+        assert result.content == "Recovered"
+        assert len(adapter.stream_requests) == len(backup.stream_requests) == 1
+        messages = backup.stream_requests[0]["messages"]
+        assert [m["content"] for m in messages if m["role"] == "assistant"] == ["Partial"]
+        if partial == "tool":
+            assert calls == [{}]
+            assert [m["tool_call_id"] for m in messages if m["role"] == "tool"] == ["call"]
+    else:
+        assert result.content == "Done"
+        assert len(recovery_waits) == 1
+        assert recovery_waits[0] >= 60
 
 
 @pytest.mark.asyncio
