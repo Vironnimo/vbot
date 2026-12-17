@@ -247,6 +247,10 @@ def test_live_voice_update_validates_backend_against_the_same_choices() -> None:
         )
         assert service.binding_is_usable(TASK_LIVE_VOICE) is usable
         assert service.binding_for(TASK_LIVE_VOICE).options == stale
+        details = service.option_details(TASK_LIVE_VOICE)
+        assert details["configured_options"] == stale
+        assert "openai_backend_model" in {field["name"] for field in details["fields"]}
+        assert ("openai_backend_model" in details["effective_options"]) is (backend == "openai")
 
 
 def test_live_voice_patch_sets_and_unsets_the_backend() -> None:

@@ -159,6 +159,40 @@ export function normalizeTargets(result) {
     .filter((target) => target.id.length > 0);
 }
 
+// Task Model ids accept an optional Provider prefix on the Connection.
+// Only that prefix is redundant. A trailing Account is part of the key.
+function targetKey(id) {
+  const separator = id.indexOf('::');
+  const slash = id.indexOf('/');
+  if (slash < 1 || separator <= slash || id.startsWith('local/')) return id;
+  const prefix = id.slice(0, slash) + ':';
+  const connection = separator + 2;
+  return id.startsWith(prefix, connection)
+    ? id.slice(0, connection) + id.slice(connection + prefix.length)
+    : id;
+}
+
+// Give every picker and fallback row one descriptor per route. Use the
+// draft's spelling as its value, keeping the catalog id for favorites.
+export function targetsForBinding(targets, binding) {
+  const saved = new Map(
+    [binding, ...(binding.fallbacks ?? [])].map(({ target }) => [
+      targetKey(target),
+      target,
+    ]),
+  );
+  const choices = new Map();
+  for (const target of targets) {
+    const key = targetKey(target.id);
+    const id = saved.get(key);
+    choices.set(
+      key,
+      id && id !== target.id ? { ...target, id, catalogId: target.id } : target,
+    );
+  }
+  return [...choices.values()];
+}
+
 // Only the selected Decision target's published facts, without inferred
 // limits, prices, or a recommendation among Models.
 export function describeDecisionModel(target) {

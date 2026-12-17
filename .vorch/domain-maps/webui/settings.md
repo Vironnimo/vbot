@@ -6,6 +6,8 @@ Read this reference only for WebUI Settings, Provider, Extension, Skill, Agent, 
 
 Task Model editors include a `SortableList` of fallback targets with independent option controls and local setup. The same autosave participant saves the primary and list as one binding; reorder, removal and edits retain target-owned options. Embedding Settings keep a single Model, since Recall falls back to keyword search.
 
+`targetsForBinding` in `taskModelSettings.js` matches the catalog to the primary and fallbacks for every Task Model picker, including Recall. Equivalent Connection spellings share one choice with the draft's spelling and the catalog's favorite id. Account pins stay distinct. The fallback picker excludes every route already used by the binding.
+
 ## Settings shell
 
 Initial Settings replies and save responses belong to the mounted editor. Leaving the view retires their App-wide preference updates, including timezone and appearance, even when a released save finishes in the background. A snapshot supplied by a mounted editor also supersedes the App setup's pending Settings read.

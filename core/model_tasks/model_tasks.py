@@ -543,14 +543,20 @@ class TaskModelService:
     def binding_for(self, task_type: str) -> TaskModelBinding:
         """Return the configured binding for *task_type*."""
 
+        binding = self._configured_binding(task_type)
+        if binding is None:
+            raise TaskModelError(f"No task model configured for {task_type}")
+        return binding
+
+    def _configured_binding(self, task_type: str) -> TaskModelBinding | None:
         normalized_task_type = validate_task_type(task_type)
         settings = self.settings()
         binding = settings.get(normalized_task_type)
         if not isinstance(binding, Mapping):
-            raise TaskModelError(f"No task model configured for {normalized_task_type}")
+            return None
         target = binding.get("target")
         if not isinstance(target, str) or not target:
-            raise TaskModelError(f"No task model configured for {normalized_task_type}")
+            return None
         options = binding.get("options")
         return TaskModelBinding(
             task_type=normalized_task_type,
@@ -733,17 +739,36 @@ class TaskModelService:
         except KeyError:
             return None
 
-    def options_with_defaults(self, binding: TaskModelBinding) -> JsonObject:
-        """Return binding options merged over schema defaults."""
+    def option_details(self, task_type: str, target: str | None = None) -> JsonObject:
+        """Show the full editable schema and preview even a binding that needs repair."""
 
-        schema = self.options(binding.task_type, binding.target).for_execution(binding.options)
-        # A stored option the current schema no longer offers (its Model or
-        # wire dropped it) is inert: it never reaches a request.
-        names = {field.name for field in schema.fields}
-        stored = {name: value for name, value in binding.options.items() if name in names}
-        resolved = schema.resolve_voice_spelling(stored)
-        _validate_binding_options(schema, resolved)
-        return {**schema.default_options(), **resolved}
+        if target is None:
+            binding = self.binding_for(task_type)
+            target = binding.target
+            configured = dict(binding.options)
+        else:
+            primary = self._configured_binding(task_type)
+            configured = {}
+            if primary is not None:
+                for entry in (primary, *primary.fallbacks):
+                    if task_model_targets_equal(entry.target, target):
+                        configured = dict(entry.options)
+                        break
+        schema = self.options(task_type, target)
+        _, effective = _effective_options(schema, configured)
+        return {
+            **schema.to_dict(),
+            "configured_options": configured,
+            "effective_options": effective,
+        }
+
+    def options_with_defaults(self, binding: TaskModelBinding) -> JsonObject:
+        """Return validated execution options merged over schema defaults."""
+
+        schema = self.options(binding.task_type, binding.target)
+        active, effective = _effective_options(schema, binding.options)
+        _validate_binding_options(active, effective)
+        return effective
 
     def _provider_targets(self, task_type: str) -> list[TaskModelTarget]:
         """Return provider targets for *task_type*, filtered by capability and credentials.
@@ -860,6 +885,15 @@ class TaskModelService:
             )
             for descriptor in self._local_targets.list_for_task(task_type)
         ]
+
+
+def _effective_options(
+    schema: TaskModelOptionSchema, configured: Mapping[str, Any]
+) -> tuple[TaskModelOptionSchema, JsonObject]:
+    """Omit hidden and retired fields before resolving saved spellings and defaults."""
+    active = schema.for_execution(configured)
+    stored = {f.name: configured[f.name] for f in active.fields if f.name in configured}
+    return active, {**active.default_options(), **active.resolve_voice_spelling(stored)}
 
 
 def _validate_binding_options(schema: TaskModelOptionSchema, options: Mapping[str, Any]) -> None:
