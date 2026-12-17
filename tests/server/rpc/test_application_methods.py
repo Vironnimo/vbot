@@ -16,6 +16,8 @@ from server.rpc.errors import RpcError
 class BootstrapStub:
     def __init__(self) -> None:
         self.jobs: list[SimpleNamespace] = []
+        self.followed: list[str] = []
+        self.startup = SimpleNamespace(follow_system_job=self.followed.append)
 
     def reference_jobs(self):
         return list(self.jobs)
@@ -255,6 +257,7 @@ async def test_update_continuation_is_unique_across_receipt_retry(tmp_path: Path
         "created": False,
     }
     assert len(bootstrap.jobs) == 1
+    assert bootstrap.followed == ["boot-one"]
 
 
 @pytest.mark.asyncio

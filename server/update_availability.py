@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from cli.application import availability, preparation
 from cli.application.state import ApplicationError, Installation, discover
@@ -14,9 +15,13 @@ from core.utils import changelog
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
 
+if TYPE_CHECKING:
+    from core.automation.cron import CronJob
+
 _LOGGER = get_logger("server.update_availability")
 _WORKERS = BoundedWorkerPool(name="update-availability", max_workers=1)
 _CHECKPOINT_WORKERS = BoundedWorkerPool(name="update-checkpoint-recovery", max_workers=1)
+_RESULT_WORKERS = BoundedWorkerPool(name="update-results", max_workers=1)
 
 #: How often the server looks at the stored answer; the channel itself is asked
 #: only when that answer is due (``availability.CHECK_INTERVAL``).
@@ -48,6 +53,52 @@ def owning_installation(data_dir: Path) -> Installation | None:
 async def bundled_changelog() -> list[changelog.Release]:
     """Stable release notes shipped with this running server, also available offline."""
     return await _WORKERS.run(changelog.bundled)
+
+
+async def continuation_prompt(install: Installation, job: CronJob) -> str:
+    """Resolve the exact saved operation without running recovery or blocking startup."""
+    from cli.application.operations import worker_alive
+    from cli.application.state import load_operation
+    from cli.application.update_report import agent_report
+
+    match = re.fullmatch(r"Update continuation ([a-zA-Z0-9_-]{1,100})", job.name)
+    if not match:
+        return job.prompt
+    operation_id = match[1]
+    missing_since: float | None = None
+    clock = asyncio.get_running_loop().time
+    while True:
+        unavailable = False
+        try:
+            operation = await _RESULT_WORKERS.run(load_operation, install, operation_id)
+            if operation.terminal:
+                report = await _RESULT_WORKERS.run(agent_report, install, operation)
+                return (
+                    f"{report}\nReport the outcome, the changes that matter to the user and any "
+                    "action needed. Continue any remaining task without repeating the update "
+                    "or earlier Tool actions."
+                )
+            alive = await _RESULT_WORKERS.run(worker_alive, operation)
+        except ApplicationError, OSError, ValueError:
+            unavailable = True
+            alive = False
+        # Allow the same grace period as the CLI waiter for a worker handover.
+        if alive:
+            missing_since = None
+        elif missing_since is None:
+            missing_since = clock()
+        elif clock() - missing_since >= 10:
+            if unavailable:
+                return (
+                    "The saved update result is unavailable. Report the unknown outcome and "
+                    f"give the user `vbot update status {operation_id}`. Do not repeat the update."
+                )
+            return (
+                "The updater exited without a confirmed outcome. Give the user "
+                f"`vbot update resume {operation_id}` to run in their own terminal. "
+                "Do not repeat the update."
+            )
+        await asyncio.sleep(0.5)
 
 
 class UpdateAvailabilityWatch:

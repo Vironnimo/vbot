@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -36,6 +37,29 @@ class StartupTriggers:
         self._activation_task: asyncio.Task[None] | None = None
         self._running_job_ids: set[str] = set()
         self._active_runs: dict[str, Any] = {}
+        self._system_continuation: Callable[[CronJob], Awaitable[str]] | None = None
+        self._armed_tasks: dict[str, asyncio.Task[None]] = {}
+
+    def bind_system_continuation(self, resolve: Callable[[CronJob], Awaitable[str]]) -> None:
+        """Resolve application work before claiming its once Run, across server restarts."""
+        self._system_continuation = resolve
+
+    def follow_system_job(self, job_id: str) -> None:
+        """A newly armed operation can finish without ever restarting this server."""
+        job = self._owner._jobs.get(job_id)
+        if (
+            self._system_continuation is None
+            or job is None
+            or not job.system_owned
+            or job.startup_mode != "once"
+            or job.armed_after_startup_id != self.startup_id
+            or job_id in self._armed_tasks
+        ):
+            return
+        task = asyncio.create_task(self._run_job(job_id, newly_armed=True))
+        self._armed_tasks[job_id] = task
+        task.add_done_callback(lambda done: self._armed_tasks.pop(job_id, None))
+        task.add_done_callback(self._log_activation_failure)
 
     def require_idle(self, job_id: str) -> None:
         if job_id in self._running_job_ids:
@@ -50,6 +74,8 @@ class StartupTriggers:
             self._activation_task.add_done_callback(self._log_activation_failure)
 
     def stop(self) -> None:
+        for task in self._armed_tasks.values():
+            task.cancel()
         for run in tuple(self._active_runs.values()):
             request_cancel = getattr(run, "request_cancel", None)
             if callable(request_cancel):
@@ -59,7 +85,10 @@ class StartupTriggers:
 
     async def aclose(self) -> None:
         task = self._activation_task
+        armed = list(self._armed_tasks.values())
         self.stop()
+        if armed:
+            await asyncio.gather(*armed, return_exceptions=True)
         if task is not None and not task.done():
             await asyncio.gather(task, return_exceptions=True)
         self._activation_task = None
@@ -68,6 +97,8 @@ class StartupTriggers:
         task = self._activation_task
         if task is not None:
             await asyncio.shield(task)
+        if self._armed_tasks:
+            await asyncio.shield(asyncio.gather(*self._armed_tasks.values()))
 
     async def _activate_jobs(self) -> None:
         await self._owner.wait_for_startup_catalog()
@@ -81,7 +112,6 @@ class StartupTriggers:
             session = job.session_id or job.same_session_id
             key = (job.project_id or "", job.agent_id, session) if session else (job.id,)
             groups.setdefault(key, []).append(job.id)
-        slots = self._owner._run_slots
 
         async def run_group(job_ids: list[str]) -> None:
             # A different job in this group can claim the same fixed Session.
@@ -96,8 +126,7 @@ class StartupTriggers:
                         or not self._eligible(job)
                     ):
                         continue
-                    async with slots:
-                        await self._run_job(job_id)
+                    await self._run_job(job_id)
                 except Exception:
                     _LOGGER.exception("Bootstrap execution failed unexpectedly (job=%s)", job_id)
 
@@ -108,12 +137,13 @@ class StartupTriggers:
             )
         )
 
-    def _eligible(self, job: CronJob) -> bool:
+    def _eligible(self, job: CronJob, *, newly_armed: bool = False) -> bool:
+        armed_here = job.armed_after_startup_id == self.startup_id
         return (
             job.schedule_type == "startup"
             and job.status == "active"
             and job.remaining_runs != 0
-            and job.armed_after_startup_id != self.startup_id
+            and armed_here == newly_armed
             and job.last_started_startup_id != self.startup_id
         )
 
@@ -136,21 +166,31 @@ class StartupTriggers:
         await self._owner._save_jobs_async()
         self._owner._notify_changed()
 
-    async def _run_job(self, job_id: str) -> None:
-        async with self._owner._edits:
-            job = self._owner._jobs.get(job_id)
-            if job is None or not self._eligible(job):
-                return
-            self._running_job_ids.add(job_id)
-        try:
-            # A manual retry may have started while this group waited for a slot.
-            await self._owner._scheduler.wait_for_resumes(job_id)
-            await self._fire(job)
-        finally:
-            self._active_runs.pop(job_id, None)
-            self._running_job_ids.discard(job_id)
+    async def _run_job(self, job_id: str, *, newly_armed: bool = False) -> None:
+        job = self._owner._jobs.get(job_id)
+        if job is None or not self._eligible(job, newly_armed=newly_armed):
+            return
+        # A shutdown during preparation leaves the durable job unclaimed for
+        # the next startup. Neither the edit lock nor a Run slot is held here.
+        prompt = job.prompt
+        if job.system_owned and self._system_continuation is not None:
+            prompt = await self._system_continuation(job)
+        async with self._owner._run_slots:
+            async with self._owner._edits:
+                if self._owner._jobs.get(job_id) is not job or not self._eligible(
+                    job, newly_armed=newly_armed
+                ):
+                    return
+                self._running_job_ids.add(job_id)
+            try:
+                # A manual retry may have started while this group waited for a slot.
+                await self._owner._scheduler.wait_for_resumes(job_id)
+                await self._fire(job, prompt)
+            finally:
+                self._active_runs.pop(job_id, None)
+                self._running_job_ids.discard(job_id)
 
-    async def _fire(self, job: CronJob) -> None:
+    async def _fire(self, job: CronJob, prompt: str) -> None:
         job.last_started_startup_id = self.startup_id
         job.last_started_at = job.last_attempt_at = _utc_now_iso()
         job.last_error = None
@@ -166,7 +206,7 @@ class StartupTriggers:
                 await self._owner.verify_run_directory(job, target)
                 run = await self._owner._trigger_service.trigger_run(
                     job.agent_id,
-                    job.prompt,
+                    prompt,
                     session_id=target,
                     expected_session_generation_id=(
                         job.same_session_generation

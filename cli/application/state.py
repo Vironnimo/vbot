@@ -486,6 +486,19 @@ class Operation:
     def terminal(self) -> bool:
         return self.phase in TERMINAL
 
+    def duration(self) -> str | None:
+        """Time from the update request to its saved outcome, e.g. ``2m 05s``."""
+        try:
+            elapsed = datetime.fromisoformat(self.updated_at) - datetime.fromisoformat(
+                self.created_at
+            )
+        except TypeError, ValueError:
+            return None
+        seconds = round(elapsed.total_seconds())
+        if seconds < 0:
+            return None
+        return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m {seconds % 60:02d}s"
+
     def save(self, install: Installation) -> None:
         self.updated_at = timestamp()
         value = asdict(self)

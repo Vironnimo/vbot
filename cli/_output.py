@@ -7,7 +7,6 @@ import json
 import sys
 from collections.abc import Callable
 from contextvars import ContextVar
-from datetime import datetime
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -378,20 +377,6 @@ def print_chat_command_result(result: CommandResult) -> None:
     )
 
 
-def _operation_duration(operation: Operation) -> str | None:
-    """Time from the update request to its saved outcome, e.g. ``2m 05s``."""
-    try:
-        elapsed = datetime.fromisoformat(operation.updated_at) - datetime.fromisoformat(
-            operation.created_at
-        )
-    except TypeError, ValueError:
-        return None
-    seconds = round(elapsed.total_seconds())
-    if seconds < 0:
-        return None
-    return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m {seconds % 60:02d}s"
-
-
 def print_application_update_result(
     install: Installation, operation: Operation, *, handoff: bool = False
 ) -> None:
@@ -446,7 +431,7 @@ def print_application_update_result(
             print(f"  {operation.message}")
         if operation.error:
             print(f"  Reason: {operation.error}")
-    duration = _operation_duration(operation) if operation.terminal else None
+    duration = operation.duration() if operation.terminal else None
     if duration is not None:
         print(f"  Duration: {duration}")
     if operation.phase != "completed":
@@ -462,8 +447,8 @@ def print_application_update_result(
         print("What's new: vbot application changelog")
     if handoff and not operation.terminal:
         print(
-            "End your turn now. The updater will arrange a continuation "
-            "in this Session before restarting the server. Do not repeat the update or create "
+            "End your turn now. The result will arrive in this Session, even if no restart "
+            "is needed. Do not repeat the update or create "
             "another startup Automation."
         )
 
