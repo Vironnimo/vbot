@@ -693,7 +693,7 @@ def test_widget_values_show_in_the_run_they_were_sent_with() -> None:
     assert children[0]["widgets"] == widgets
 
 
-@pytest.mark.parametrize("abandoned", ["tool", "compaction"])
+@pytest.mark.parametrize("abandoned", ["tool", "compaction", "answer", "reasoning"])
 def test_abandoned_provisional_rows_do_not_change_successor_identity_after_reload(
     abandoned: str,
 ) -> None:
@@ -708,12 +708,25 @@ def test_abandoned_provisional_rows_do_not_change_successor_identity_after_reloa
             message("a", "assistant", tool_calls=[{"id": "call", "name": "read", "arguments": {}}]),
             message("tool", "tool", tool_call_id="call", name="read", content='{"ok":true}'),
         ]
-    else:
+    elif abandoned == "compaction":
         preliminary = [
             ("compaction_started", {}),
             ("compaction_aborted", {"reason": "stale_context"}),
         ]
         messages = [message("checkpoint", "compaction_checkpoint")]
+    else:
+        if abandoned == "answer":
+            preliminary = [("assistant_output_delta", {"content_delta": "<think>Plan</think>"})]
+            canonical = {"reasoning": "Plan"}
+        else:
+            preliminary = [("reasoning_delta", {"reasoning_delta": "draft"})]
+            canonical = {"content": "Looking up"}
+        call = {"id": "call", "name": "read", "arguments": {}}
+        messages = [
+            message("a", "assistant", tool_calls=[call], **canonical),
+            message("tool", "tool", tool_call_id="call", name="read", content='{"ok":true}'),
+            message("b", "assistant", reasoning="Next", content="Answer"),
+        ]
     for kind, payload in preliminary:
         timeline.apply({"type": kind, "payload": payload})
     for item in messages:
