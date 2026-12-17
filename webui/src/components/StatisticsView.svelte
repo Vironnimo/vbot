@@ -64,9 +64,10 @@
   const PERIOD_STORAGE_KEY = 'vbot.statistics.period';
 
   const activeTab = $derived(statisticsTabForPlace(navigation.place[0] ?? ''));
-  let preferredRange = $state(readStoredRange());
+  const stored = readStoredPreferences();
+  let preferredRange = $state(stored.range);
   let periodStartedAt = $state(null);
-  let lastSeenStart;
+  let lastSeenStart = stored.startedAt;
   let periodLoaded = $state(false);
   let periodBusy = $state(false);
   let periodError = $state(null);
@@ -94,7 +95,11 @@
   const logsNavigation = subNavigation(() => navigation, 'logs');
   const loadLogsView = () => import('./LogsView.svelte');
   const selection = $derived(
-    statisticsReportSelection(preferredRange, timeZone, periodStartedAt),
+    statisticsReportSelection(
+      preferredRange,
+      timeZone,
+      preferredRange === 'period' ? periodStartedAt : null,
+    ),
   );
   const range = $derived(selection.range);
   const query = $derived(
@@ -168,21 +173,24 @@
     }
   });
 
-  // The Extensions tab shows only when the Extensions section reports
-  // Extension activity in the range. It is asked once the shown tab has its
-  // answer, so it never delays that tab; until a range has its answer, the
-  // previous range's answer decides.
+  // Show the cached availability while revalidating once per range visit.
+  // A fresh check waits for the shown tab, unless a matching request is
+  // already in flight (including the Extensions tab's own report).
+  let checkedExtensionsKey = null;
   $effect(() => {
-    if (!extensionsQuery) return;
-    const settled = !entry || !entry.loading;
-    const extensions = statisticsReport(extensionsQuery.key);
+    const selected = extensionsQuery;
+    if (!selected) return;
+    const extensions = statisticsReport(selected.key);
     if (extensions.report) {
       extensionsVisible =
         (extensions.report.extensions?.extensions?.length ?? 0) > 0;
+    }
+    if (checkedExtensionsKey === selected.key) return;
+    if (!extensions.loading && entry?.loading) {
+      checkedExtensionsKey = null;
       return;
     }
-    if (!settled || extensions.loading || extensions.error) return;
-    const selected = extensionsQuery;
+    checkedExtensionsKey = selected.key;
     untrack(() => requestStatisticsReport(selected));
   });
 
@@ -216,13 +224,15 @@
     showTab('usage');
   }
 
-  function readStoredRange() {
+  function readStoredPreferences() {
     try {
-      if (typeof localStorage === 'undefined') return DEFAULT_STATISTICS_RANGE;
-      const stored = localStorage.getItem(RANGE_STORAGE_KEY);
-      return isStatisticsRange(stored) ? stored : DEFAULT_STATISTICS_RANGE;
+      const range = localStorage.getItem(RANGE_STORAGE_KEY);
+      return {
+        range: isStatisticsRange(range) ? range : DEFAULT_STATISTICS_RANGE,
+        startedAt: localStorage.getItem(PERIOD_STORAGE_KEY),
+      };
     } catch {
-      return DEFAULT_STATISTICS_RANGE;
+      return { range: DEFAULT_STATISTICS_RANGE, startedAt: null };
     }
   }
 
@@ -239,9 +249,8 @@
 
   function applyPeriod(result, select = false) {
     const startedAt = result?.started_at ?? null;
-    let seen = lastSeenStart;
+    const seen = lastSeenStart;
     try {
-      if (seen === undefined) seen = localStorage.getItem(PERIOD_STORAGE_KEY);
       localStorage.setItem(PERIOD_STORAGE_KEY, startedAt ?? '');
     } catch {
       // The shared server state still works when browser storage is unavailable.

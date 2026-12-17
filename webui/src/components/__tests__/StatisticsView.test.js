@@ -40,6 +40,18 @@ function overviewCalls() {
   return reportCalls().filter((params) => params.sections.includes('overview'));
 }
 
+function mockPeriodRead(reportFor) {
+  const period = { start: '2026-06-13T10:37:12.123456Z', unavailable: false };
+  const routed = routedRpc(undefined, reportFor);
+  rpcMock.mockImplementation((method, params) => {
+    if (method !== 'statistics.period') return routed(method, params);
+    return period.unavailable
+      ? Promise.reject(new Error('period read sentinel'))
+      : Promise.resolve({ started_at: period.start });
+  });
+  return period;
+}
+
 function openRecentCalls() {
   const disclosure = [...panel().querySelectorAll('summary')].find(
     (item) => item.textContent.trim() === t('statistics.cost.recent'),
@@ -470,7 +482,8 @@ describe('StatisticsView', () => {
   });
 
   it('refreshes visible reports on invalidation with an unchanged period', async () => {
-    rpcMock.mockImplementation(routedRpc());
+    const period = mockPeriodRead();
+    localStorage.setItem('vbot.statistics.period', period.start);
     const props = reactiveProps({ refreshToken: 0 });
     suite.mountedComponent = mount(StatisticsView, {
       target: document.body,
@@ -483,28 +496,36 @@ describe('StatisticsView', () => {
     expect(overviewCalls()).toHaveLength(1);
 
     props.refreshToken += 1;
-    flushSync();
+    await waitForCondition(() => panel().getAttribute('aria-busy') === 'false');
     expect(overviewCalls()).toHaveLength(2);
     expect(
       reportCalls().filter(({ sections }) => sections.includes('activity')),
     ).toHaveLength(2);
+
+    // Losing the start does not change the active ordinary range.
+    period.unavailable = true;
+    props.refreshToken += 1;
+    await waitForCondition(() =>
+      document.body.textContent.includes('period read sentinel'),
+    );
+    for (const section of ['overview', 'activity', 'extensions']) {
+      expect(
+        reportCalls().filter((p) => p.sections.includes(section)),
+      ).toHaveLength(3);
+    }
   });
 
-  it.each(['7d', 'period'])(
-    'keeps the saved %s range for retry when the period cannot be read',
-    async (saved) => {
-      const start = '2026-06-13T10:37:12.123456Z';
+  it.each([
+    ['7d', false],
+    ['period', false],
+    ['all', true],
+  ])(
+    'reconciles the saved %s range on retry (new period in another tab: %s)',
+    async (saved, newPeriod) => {
+      const period = mockPeriodRead();
+      period.unavailable = true;
       localStorage.setItem('vbot.statistics.range', saved);
-      localStorage.setItem('vbot.statistics.period', start);
-      let fail = true;
-      const routed = routedRpc();
-      rpcMock.mockImplementation((method, params) => {
-        if (method === 'statistics.period')
-          return fail
-            ? Promise.reject(new Error('period read sentinel'))
-            : Promise.resolve({ started_at: start });
-        return routed(method, params);
-      });
+      localStorage.setItem('vbot.statistics.period', period.start);
       const props = reactiveProps({ refreshToken: 0 });
       suite.mountedComponent = mount(StatisticsView, {
         target: document.body,
@@ -522,7 +543,7 @@ describe('StatisticsView', () => {
         buttonNamed(`statistics.range.${visible}`).getAttribute('aria-pressed'),
       ).toBe('true');
       expect(localStorage.getItem('vbot.statistics.range')).toBe(saved);
-      expect(localStorage.getItem('vbot.statistics.period')).toBe(start);
+      expect(localStorage.getItem('vbot.statistics.period')).toBe(period.start);
       expect(
         reportCalls()
           .map((p) => p.sections[0])
@@ -535,19 +556,29 @@ describe('StatisticsView', () => {
         );
       }
 
-      fail = false;
+      if (newPeriod) {
+        period.start = '2026-06-13T11:00:00.000000Z';
+        localStorage.setItem('vbot.statistics.range', 'period');
+        localStorage.setItem('vbot.statistics.period', period.start);
+      }
+      period.unavailable = false;
       buttonNamed('common.retry').click();
       await waitForCondition(
         () => !document.body.textContent.includes('period read sentinel'),
       );
+      const restored = newPeriod ? 'period' : saved;
       expect(
-        buttonNamed(`statistics.range.${saved}`).getAttribute('aria-pressed'),
+        buttonNamed(`statistics.range.${restored}`).getAttribute(
+          'aria-pressed',
+        ),
       ).toBe('true');
-      expect(Boolean(overviewCalls().at(-1).period)).toBe(saved === 'period');
+      expect(Boolean(overviewCalls().at(-1).period)).toBe(
+        restored === 'period',
+      );
 
       // A later failure must hide the old start too. A manual selection wins
       // when the same start becomes readable again.
-      fail = true;
+      period.unavailable = true;
       props.refreshToken += 1;
       await waitForCondition(() =>
         document.body.textContent.includes('period read sentinel'),
@@ -555,13 +586,63 @@ describe('StatisticsView', () => {
       expect(buttonNamed('statistics.range.period')).toBeUndefined();
       expect(overviewCalls().at(-1)).not.toHaveProperty('period');
       buttonNamed('statistics.range.24h').click();
-      fail = false;
+      period.unavailable = false;
       buttonNamed('common.retry').click();
       await waitForCondition(() => buttonNamed('statistics.range.period'));
       expect(
         buttonNamed('statistics.range.24h').getAttribute('aria-pressed'),
       ).toBe('true');
       expect(overviewCalls().at(-1)).toHaveProperty('since');
+    },
+  );
+
+  it.each(['empty', 'error', 'loading'])(
+    'rechecks Extensions once on retry with a cached period report (%s)',
+    async (cached) => {
+      const periodChecks = () =>
+        reportCalls().filter(
+          (p) => p.period && p.sections.includes('extensions'),
+        );
+      const updated = deferred();
+      let retried = false;
+      const period = mockPeriodRead((params) => {
+        if (!params.period || !params.sections.includes('extensions'))
+          return makeReport(params.sections);
+        if (retried || (period.unavailable && cached === 'loading'))
+          return updated.promise;
+        if (cached === 'error')
+          return Promise.reject(new Error('Extensions unavailable'));
+        return makeReport(['extensions'], { extensions: { extensions: [] } });
+      });
+      suite.mountedComponent = mount(StatisticsView, { target: document.body });
+      await waitForCondition(() => periodChecks().length === 1);
+      expect(buttonNamed('statistics.subview.extensions')).toBeUndefined();
+
+      period.unavailable = true;
+      buttonNamed('common.refresh').click();
+      await waitForCondition(() =>
+        buttonNamed('statistics.subview.extensions'),
+      );
+      expect(periodChecks()).toHaveLength(2);
+      expect(
+        buttonNamed('statistics.range.all').getAttribute('aria-pressed'),
+      ).toBe('true');
+
+      period.unavailable = false;
+      retried = true;
+      buttonNamed('common.retry').click();
+      await waitForCondition(
+        () =>
+          buttonNamed('statistics.range.period') &&
+          panel().getAttribute('aria-busy') === 'false',
+      );
+      if (cached === 'empty')
+        expect(buttonNamed('statistics.subview.extensions')).toBeUndefined();
+      updated.resolve(makeReport(['extensions']));
+      await waitForCondition(() =>
+        buttonNamed('statistics.subview.extensions'),
+      );
+      expect(periodChecks()).toHaveLength(cached === 'loading' ? 2 : 3);
     },
   );
 
