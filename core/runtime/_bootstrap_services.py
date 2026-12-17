@@ -206,9 +206,7 @@ def _archive_services(runtime: Runtime) -> ArchiveServices:
     async def close_session_transports(addresses: Sequence[SessionAddress]) -> None:
         if runtime._portals is not None:
             runtime._portals.close_sessions(addresses)
-        await runtime.close_session_transports(
-            (address.agent_id, address.session_id) for address in addresses
-        )
+        await runtime.close_session_transports(addresses)
 
     def retention_days() -> int | None:
         # Strict: a degraded settings file must never widen retention to the default.

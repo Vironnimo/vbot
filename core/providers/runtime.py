@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from weakref import WeakValueDictionary
 
 from core.debug import DebugTraceStore, ProviderDebugRecorder
@@ -70,6 +70,9 @@ from core.utils.errors import ConfigError, StorageError
 from core.utils.logging import get_logger
 from core.utils.timestamps import named_timezone, parse_timestamp
 from core.utils.workers import cancel_and_wait, settle_before_cancelling
+
+if TYPE_CHECKING:
+    from core.sessions import SessionAddress
 
 _LOGGER = get_logger("providers.runtime")
 #: How old observed Claude subscription windows may get before a report asks for new ones.
@@ -406,13 +409,16 @@ class ProviderRuntime:
         """Write pending learned wire facts (called on Runtime shutdown)."""
         self._wire_observations.close()
 
-    async def close_session_transports(self, sessions: Iterable[tuple[str, str]]) -> None:
-        """Close the Provider connections kept open for these ``(agent_id, session_id)``."""
-        sessions = tuple(sessions)
+    async def close_session_transports(self, sessions: Iterable[SessionAddress]) -> None:
+        """Close the Provider connections kept open for these Session addresses."""
+        addresses = set(sessions)
         await self._responses_transports.close_conversations(
-            {responses_conversation_id(agent_id, session_id) for agent_id, session_id in sessions}
+            {
+                responses_conversation_id(address.agent_id, address.session_id, address.project_id)
+                for address in addresses
+            }
         )
-        await self._claude_sessions.close_sessions(set(sessions))
+        await self._claude_sessions.close_sessions(addresses)
 
     async def close_connection_transports(
         self, provider_id: str, connection_id: str | None = None

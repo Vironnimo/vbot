@@ -25,7 +25,13 @@ from core.runs import (
 )
 from core.secrets.agent_secrets import SecretMasker
 from core.tools import ToolContext, ToolRegistry, tool_success
-from tests.core.chat.chat_loop_support import StubModels, build_chat_loop, history, last_run
+from tests.core.chat.chat_loop_support import (
+    StubModels,
+    build_chat_loop,
+    history,
+    last_run,
+    session_address,
+)
 from tests.core.chat.chat_loop_tools_test_support import tool_runtime
 from tests.core.providers.claude_agent_test_support import (
     FakeNative,
@@ -250,7 +256,7 @@ async def test_native_tool_calls_use_vbot_normalization_masking_and_stream_accou
         assert events[-1].type == "run_completed"
 
         # A later process, as after idle expiry, resumes Claude's own signed Reasoning.
-        await registry.close_sessions({("coder", "session-one")})
+        await registry.close_sessions({session_address("coder", "session-one")})
         await build_chat_loop(runtime).send("coder", "Again", session_id="session-one")
         restored = FakeNative.instances[-1]
         assert restored is not native

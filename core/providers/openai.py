@@ -367,10 +367,12 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         return replace(model, capabilities=replace(model.capabilities, task_types=task_types))
 
     def start_chat_transport(
-        self, model_id: str, *, agent_id: str, session_id: str, affinity_id: str, fast_mode: bool
+        self, model_id: str, *, address: SessionAddress, affinity_id: str, fast_mode: bool
     ) -> None:
         """Overlap a cold subscription handshake with the Run's local preparation."""
-        conversation_id = responses_conversation_id(agent_id, session_id)
+        conversation_id = responses_conversation_id(
+            address.agent_id, address.session_id, address.project_id
+        )
         if self._connection_mode != CODEX_RESPONSES_MODE or not self._tries_websocket(
             affinity_id, conversation_id
         ):
@@ -422,11 +424,12 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         Models route requests using the body-level key. Utility calls share
         the Session's socket limits but have their own local continuations.
         """
-        del project_id, session_generation_id
-        conversation_id = responses_conversation_id(agent_id, session_id)
+        del session_generation_id
+        # The local socket belongs to the exact Session address. Preserve the
+        # existing wire routing for calls without a supplied affinity, too.
         context: dict[str, Any] = {
-            CONVERSATION_ID_KWARG: conversation_id,
-            PROMPT_CACHE_AFFINITY_ID_KWARG: (prompt_cache_affinity_id or conversation_id),
+            CONVERSATION_ID_KWARG: responses_conversation_id(agent_id, session_id, project_id),
+            PROMPT_CACHE_AFFINITY_ID_KWARG: prompt_cache_affinity_id or f"{agent_id}:{session_id}",
         }
         if request_kind == "utility":
             context[_UTILITY_KWARG] = True

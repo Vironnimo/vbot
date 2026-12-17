@@ -369,7 +369,7 @@ class ChatTransportPreparer(TypingProtocol):
     """An Adapter that can start the admitted Run's transport before its request is built."""
 
     def start_chat_transport(
-        self, model_id: str, *, agent_id: str, session_id: str, affinity_id: str, fast_mode: bool
+        self, model_id: str, *, address: SessionAddress, affinity_id: str, fast_mode: bool
     ) -> None: ...
 
 

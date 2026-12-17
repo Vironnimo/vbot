@@ -10,7 +10,7 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.providers._claude_agent_auth import (
     AUTH_CHECK_FAILED_MESSAGE,
@@ -46,6 +46,9 @@ from core.utils.logging import get_logger
 from core.utils.owner_only import restrict_to_owner
 from core.utils.retry import stream_packet_received
 from core.utils.workers import SharedRefresh, finish_despite_cancel, settle_before_cancelling
+
+if TYPE_CHECKING:
+    from core.sessions import SessionAddress
 
 IDLE_SECONDS = 300.0
 STARTUP_SECONDS = 30.0
@@ -909,9 +912,11 @@ class ClaudeAgentSessions:
             async with entry.lock:
                 await self._stop_entry(entry)
 
-    async def close_sessions(self, sessions: set[tuple[str, str]]) -> None:
+    async def close_sessions(self, sessions: set[SessionAddress]) -> None:
+        from core.sessions import SessionAddress
+
         for key in list(self._entries):
-            if (key.agent_id, key.session_id) in sessions:
+            if SessionAddress(key.project_id, key.agent_id, key.session_id) in sessions:
                 await self._remove(key)
 
     async def aclose(self) -> None:

@@ -1463,8 +1463,7 @@ async def create_run_execution_context(
         if isinstance(target.adapter, ChatTransportPreparer):
             target.adapter.start_chat_transport(
                 target.model_id,
-                agent_id=run.agent_id,
-                session_id=run.session_id,
+                address=session_address,
                 affinity_id=target.adapter.request_cache_affinity(
                     prompt_cache_affinity_id, session_address, working_project_id=working_project_id
                 ),

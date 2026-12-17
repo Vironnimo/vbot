@@ -14,6 +14,7 @@ import pytest_asyncio
 from core.providers import _catalog_refresh
 from core.providers.accounts import ConnectionRef
 from core.runtime import Runtime
+from core.sessions import SessionAddress
 from core.utils.config import Config
 from core.utils.errors import ConfigError
 
@@ -51,7 +52,7 @@ class _NativeSessions:
         self.lightweight_probes = 0
         self.usage_probes = 0
         self.usage: dict[str, Any] | None = None
-        self.closed_sessions: list[set[tuple[str, str]]] = []
+        self.closed_sessions: list[set[SessionAddress]] = []
         self.closed = 0
         self.aborted = 0
         self.bindings: dict[str, Any] = {}
@@ -71,7 +72,7 @@ class _NativeSessions:
         if self.usage is not None:
             self.bindings["usage_observer"]()(self.usage)
 
-    async def close_sessions(self, sessions: set[tuple[str, str]]) -> None:
+    async def close_sessions(self, sessions: set[SessionAddress]) -> None:
         self.closed_sessions.append(sessions)
 
     async def aclose(self) -> None:
@@ -602,8 +603,9 @@ async def test_native_registries_follow_session_connection_and_runtime_lifetime(
 ) -> None:
     runtime, registries = native_runtime
     first = registries[0]
-    await runtime.close_session_transports([("coder", "session-one"), ("other", "session-two")])
-    assert first.closed_sessions == [{("coder", "session-one"), ("other", "session-two")}]
+    sessions = [SessionAddress(project, "coder", "main") for project in (None, "repo")]
+    await runtime.close_session_transports(sessions)
+    assert first.closed_sessions == [set(sessions)]
     assert first.closed == 0
 
     await runtime.close_connection_transports("openai", "subscription")

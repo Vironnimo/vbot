@@ -135,8 +135,10 @@ def _pooled_route(route: ResponsesWebSocketRoute, headers: Mapping[str, str]) ->
     return route, headers.get("session-id")
 
 
-def responses_conversation_id(agent_id: str, session_id: str) -> str:
-    """The id that scopes a Session's Responses sockets and continuations."""
+def responses_conversation_id(agent_id: str, session_id: str, project_id: str | None = None) -> str:
+    """Scope local sockets to the Session address, including a Project Agent's owner."""
+    if project_id is not None:
+        return f"{project_id}:{agent_id}:{session_id}"
     return f"{agent_id}:{session_id}"
 
 
