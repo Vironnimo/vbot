@@ -1364,25 +1364,44 @@ async def test_overlapping_requests_continue_the_socket_with_the_matching_screen
 
 
 @pytest.mark.asyncio
-async def test_auxiliary_developer_prompt_preserves_the_chat_socket() -> None:
+@pytest.mark.parametrize("chat_affinity", [None, "shared-lineage"], ids=["same-scope", "lineage"])
+async def test_auxiliary_developer_prompt_preserves_the_chat_socket(
+    chat_affinity: str | None,
+) -> None:
     chat = FakeCodexWebSocket([_tool_call_turn("resp_chat"), _final_turn("resp_next")])
     auxiliary = FakeCodexWebSocket([_final_turn("resp_aux")])
     connector = FakeCodexWebSocketConnector([chat, auxiliary])
-    adapter = codex_adapter(responses_websocket_connect=connector)
+    transports = ResponsesTransports()
+    adapter = codex_adapter(responses_websocket_connect=connector, responses_transports=transports)
     options = {"model_id": "gpt-6.2-sol", "tools": CODEX_TOOLS}
     try:
-        turn = await _send(adapter, SAMPLE_MESSAGES, **options)
+        chat_context = adapter.request_context_kwargs(
+            agent_id="orchestrator", session_id="sess-42", prompt_cache_affinity_id=chat_affinity
+        )
+        auxiliary_context = adapter.request_context_kwargs(
+            agent_id="orchestrator", session_id="sess-42", request_kind="utility"
+        )
+        turn = await _send(adapter, SAMPLE_MESSAGES, **options, **chat_context)
         await _send(
             adapter,
             [{"role": "system", "content": "Return a title."}, *SAMPLE_MESSAGES[1:]],
             **options,
+            **auxiliary_context,
         )
-        await _send(adapter, _messages_with_tool_result(turn), **options)
+        await _send(adapter, _messages_with_tool_result(turn), **options, **chat_context)
+        assert connector.headers("session-id") == [
+            chat_affinity or CONVERSATION_ID,
+            CONVERSATION_ID,
+        ]
         assert "previous_response_id" not in auxiliary.sent_payloads[0]
         assert chat.sent_payloads[1]["previous_response_id"] == "resp_chat"
         assert chat.sent_payloads[1]["input"] == [_TOOL_OUTPUT]
+        assert not chat.closed and not auxiliary.closed
+        await transports.close_conversations([CONVERSATION_ID])
+        assert chat.closed and auxiliary.closed
     finally:
         await adapter.aclose()
+        await transports.aclose()
 
 
 _CHANGED_TOOLS = [{**CODEX_TOOLS[0], "description": "Look up other data"}]
