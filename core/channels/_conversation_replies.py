@@ -387,6 +387,12 @@ class ChannelReplies:
         reply_id = await self._owe_run_reply(
             run, reply_plan, pending, reply_origin=reply_origin, origin_bot_id=origin_bot_id
         )
+        # A failed promotion can leave the admitted input durably owed.
+        # Claim and settle that record for the live answer so a restart
+        # cannot also ask the chat to repeat an already answered request.
+        admission_id = None
+        if reply_id is None and pending is not None and await pending.recorded:
+            admission_id = pending.reply_id
         if after_admitted is not None:
             try:
                 await after_admitted()
@@ -397,7 +403,13 @@ class ChannelReplies:
                     exc_info=True,
                 )
         await self._relay_recorded(
-            run, reply_plan, reply_id, reply_origin, origin_bot_id, background=background
+            run,
+            reply_plan,
+            reply_id,
+            reply_origin,
+            origin_bot_id,
+            admission_id=admission_id,
+            background=background,
         )
 
     async def _relay_recorded(
@@ -408,16 +420,17 @@ class ChannelReplies:
         reply_origin: RouteFacts | None,
         origin_bot_id: int | None,
         *,
+        admission_id: str | None = None,
         background: bool = False,
     ) -> None:
         reply = await self._await_run_reply(
             run, reply_plan, reply_id=reply_id, origin=reply_origin, bot_id=origin_bot_id
         )
         delivery = self._deliver(
-            (reply_id,),
+            (reply_id or admission_id,),
             reply_plan,
             reply,
-            run_answer=True,
+            run_answer=reply_id is not None,
             recovery_bot_id=origin_bot_id,
             reply_origin=reply_origin,
         )
@@ -963,8 +976,10 @@ class ChannelReplies:
             await self.ready_transport(reply_plan.platform_target)
             try:
                 if reply_origin is not None and reply_origin.agent_identity is not None:
+                    # A live-only answer has no recorded Run route. Check
+                    # its Agent identity against the original live route.
                     reply_origin = await self._refresh_telegram_reply_origin(
-                        reply_origin, reply_ids[0]
+                        reply_origin, reply_ids[0] if run_answer else None
                     )
                     if reply_origin is None:
                         for reply_id in reply_ids:

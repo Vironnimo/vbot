@@ -669,6 +669,34 @@ async def test_shutdown_releases_every_unsent_claim_of_a_failed_grouped_notice(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["answer", "[SILENT]"])
+async def test_live_answer_settles_the_admission_when_recording_the_run_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    runs = _Runs()
+    engine, _, _, transport = make_engine(tmp_path, trigger_run=runs.trigger)
+    state = channel_state(tmp_path)
+    run_async = state.run_async
+
+    async def fail_promotion(function: Any, *args: Any, **kwargs: Any) -> Any:
+        if function == state.owe_reply and args[1].run_id is not None:
+            raise OSError("Run write failed")
+        return await run_async(function, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "run_async", fail_promotion)
+        try:
+            await engine.handle_inbound_text(make_conversation(), "hello")
+            await runs.started.wait()
+            _answer(runs.runs[0], answer)
+            await drain(engine, 12345)
+        finally:
+            await engine.stop()
+    assert transport.sent_texts == ([] if answer == "[SILENT]" else [answer])
+    assert state.take_pending_replies("tg-assistant", "next") == ([], 0)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failures", [1, 3], ids=["transient", "until-restart"])
 async def test_an_answer_waits_for_its_durable_send_claim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
