@@ -280,10 +280,12 @@ async def test_group_messages_are_addressed_by_the_bot_identity(
     ("text", "run_text", "reply"),
     [
         ("/workflow@mybot coder", None, "Workflow coder complete."),
+        ("/workflow@MyBot\ncoder", None, "Workflow coder complete."),
+        ("/workflow\ncoder@MyBot", None, "Workflow coder@MyBot complete."),
         ("/workflow@OtherBot coder", "/workflow@OtherBot coder", "ok"),
         ("/agent@MyBot planner", None, "The /agent command is not available through Telegram."),
     ],
-    ids=["own-bot", "other-bot", "unavailable-on-telegram"],
+    ids=["own-bot", "newline", "suffix-in-argument", "other-bot", "unavailable-on-telegram"],
 )
 async def test_a_command_suffix_addresses_only_this_bot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, run_text: str | None, reply: str

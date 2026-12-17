@@ -19,7 +19,12 @@ from core.channels.telegram import TelegramChannelAdapter
 from core.chat import MessageSender
 from core.chat.content_blocks import FileBlock, MediaBlock, TextBlock
 
-from .engine_test_support import QUEUE_DRAIN_TIMEOUT_SECONDS, make_completed_run
+from .engine_test_support import (
+    QUEUE_DRAIN_TIMEOUT_SECONDS,
+    SESSION_ID,
+    make_completed_run,
+    make_new_only_dispatcher,
+)
 from .telegram_test_support import (
     PNG_BYTES,
     GatedAccessRegistry,
@@ -425,6 +430,55 @@ async def test_an_album_becomes_one_run_once_its_items_stop_arriving(
         id="50", display_name="Alice Example"
     )
     await adapter.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release", ["command", "stop", "timer"])
+async def test_an_album_keeps_its_place_before_later_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: str
+) -> None:
+    clock = ManualClock()
+    trigger = AsyncMock(side_effect=lambda *_args, **_kwargs: make_completed_run(output_text="ok"))
+    adapter, _sessions, _trigger, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[12345],
+        trigger_run=trigger,
+        attachment_store=AttachmentStore(tmp_path),
+        command_dispatcher=make_new_only_dispatcher(),
+        clock=clock,
+    )
+    bot.get_file.side_effect = [telegram_file(PNG_BYTES + bytes([i])) for i in range(2)]
+
+    async def photo_update(index: int) -> None:
+        await adapter._handle_inbound_media(
+            make_media_update(
+                message_id=index, media_group_id="album", photo=photo(f"uniq-{index}")
+            ),
+            None,
+        )
+
+    try:
+        await photo_update(1)
+        if release == "command":
+            await adapter._handle_inbound_message(make_update(text="/new", message_id=2), None)
+        await adapter._handle_inbound_message(make_update(text="after", message_id=3), None)
+        if release == "stop":
+            await adapter._inbound.stop()
+        else:
+            if release == "timer":
+                # The text's timer expires before the restarted album window.
+                await clock.advance(_ALBUM_WINDOW * 0.6)
+                await photo_update(4)
+            await clock.advance(_ALBUM_WINDOW)
+        await drain_chat_queue(adapter, 12345)
+        album, text = trigger.await_args_list
+        assert album.args[2] == SESSION_ID
+        assert len(album.args[1]) == (2 if release == "timer" else 1)
+        assert text.args[1] == "after"
+        assert (text.args[2] != SESSION_ID) == (release == "command")
+    finally:
+        await adapter.stop()
 
 
 @pytest.mark.asyncio
