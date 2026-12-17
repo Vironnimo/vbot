@@ -124,20 +124,20 @@ def _move_access(
 ) -> list[SkillReference]:
     """Keep both ends of a share on the identities checked before deletion."""
     failed: list[SkillReference] = []
-    if shares:
-        try:
-            services.policy.move_shared(owner_id, name, target)
-        except SkillPolicyError as error:
-            _LOGGER.error(
-                "Skill shares did not follow a merge (agent=%s skill=%s target=%s): %s",
-                owner_id,
-                name,
-                target,
-                error,
-            )
-            failed.extend(shares)
-        else:
+    # The visible list omits archived receivers. Their stored grants must
+    # follow the same merge before the old package name can be reused.
+    try:
+        if services.policy.move_shared(owner_id, name, target) is not None:
             services.shares_changed()
+    except SkillPolicyError as error:
+        _LOGGER.error(
+            "Skill shares did not follow a merge (agent=%s skill=%s target=%s): %s",
+            owner_id,
+            name,
+            target,
+            error,
+        )
+        failed.extend(shares)
     for agent_id in permitted:
         # A failed share move has already been reported. Granting the name
         # then could select an unrelated package in the receiver's pool.

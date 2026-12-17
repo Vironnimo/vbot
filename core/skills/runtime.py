@@ -1137,8 +1137,9 @@ class SkillRuntime:
         if private in policy.disabled_packages:
             self._policy.set_package_disabled(SkillPackageRef("home", name), disabled=True)
             self._policy.set_package_disabled(private, disabled=False)
-        if name in policy.shared.get(agent_id, {}):
-            self._policy.set_shared(agent_id, name, shared=False)
+        # A receiver can be archived during publication. End the stored
+        # grants as well, before another private package can reuse the name.
+        self._policy.move_shared(agent_id, name, None)
         allowed = self._agents.get(agent_id).allowed_skills
         if allowed is not None and "*" not in allowed and name not in allowed:
             self._agents.update(agent_id, allowed_skills=[*allowed, name])

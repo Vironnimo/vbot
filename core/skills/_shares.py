@@ -23,10 +23,17 @@ class ShareBinding(NamedTuple):
     owner_stamp: str
     receiver_stamp: str
 
-    def retarget(self, old: str, new: str) -> ShareBinding:
+    def names(self, agent_id: str, stamp: str | None) -> bool:
+        return (self.owner == agent_id and (stamp is None or self.owner_stamp == stamp)) or (
+            self.receiver == agent_id and (stamp is None or self.receiver_stamp == stamp)
+        )
+
+    def retarget(self, old: str, new: str, stamp: str) -> ShareBinding:
         return self._replace(
-            owner=new if self.owner == old else self.owner,
-            receiver=new if self.receiver == old else self.receiver,
+            owner=new if self.owner == old and self.owner_stamp == stamp else self.owner,
+            receiver=new
+            if self.receiver == old and self.receiver_stamp == stamp
+            else self.receiver,
         )
 
 
@@ -72,7 +79,8 @@ def live_bindings(agents: AgentStore, bindings: frozenset[ShareBinding]) -> froz
         stamp for grant in bindings for stamp in (grant.owner_stamp, grant.receiver_stamp)
     )
     return frozenset(
-        grant._replace(owner=resolved[grant.owner_stamp], receiver=resolved[grant.receiver_stamp])
+        grant
         for grant in bindings
-        if grant.owner_stamp in resolved and grant.receiver_stamp in resolved
+        if resolved.get(grant.owner_stamp) == grant.owner
+        and resolved.get(grant.receiver_stamp) == grant.receiver
     )

@@ -391,6 +391,10 @@ def _restore_associations(
         )
     if target != entry.subject_id and holds_agent_id_grants(services, entry, entry.subject_id):
         services.move_agent_secrets(entry.subject_id, target)
+    if target != entry.subject_id and services.restore_skill_shares and isinstance(plan, Mapping):
+        stamp = valid_creation_stamp(plan.get("source_created_at"))
+        if stamp is not None:
+            services.restore_skill_shares(entry.subject_id, target, stamp)
     return grant_agent_ids
 
 

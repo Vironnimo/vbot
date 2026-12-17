@@ -169,6 +169,7 @@ class ArchiveServices:
     )
     move_agent_secrets: Callable[[str, str], object] = _keep_agent_secrets
     release_agent_secrets: Callable[[str], object] = _keep_agent_secrets
+    restore_skill_shares: Callable[[str, str, str], None] | None = None
     session_secrets_cleanup_lock: threading.Lock = field(default_factory=threading.Lock)
 
 

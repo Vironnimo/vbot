@@ -414,7 +414,7 @@ class AgentStore:
         return self._roster.list()
 
     def resolve_incarnations(self, stamps: Iterable[str]) -> dict[str, str]:
-        """Resolve only unique live creation stamps, including a restore under another id.
+        """Resolve only unique live creation stamps for comparison with recorded ids.
 
         Read the validated configs once, without stamping legacy records,
         seeding Workspaces or repairing Sessions. A copied stamp is ambiguous

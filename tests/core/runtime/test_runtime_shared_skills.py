@@ -244,6 +244,33 @@ async def test_shared_skill_binds_both_agents_across_reuse_and_restore(
             encoding="utf-8",
         )
         await check_access(receiver.id, allowed=False)
+        before = path.read_bytes()
+        with pytest.raises(RpcError) as ambiguous:
+            await call_rpc(skill_methods.method_handlers(), "skill.share", state, share)
+        assert ambiguous.value.code == "domain_error"
+        assert path.read_bytes() == before
+        # A copied stamp is still not a restore once the original goes away.
+        original_receiver = await runtime.archive.archive_agent(receiver.id)
+        await check_access("duplicate", allowed=False)
+        await runtime.archive.restore(original_receiver.entry_id)
+        clone.write_text(
+            json.dumps({**json.loads(original), "created_at": owner.created_at}),
+            encoding="utf-8",
+        )
+        with pytest.raises(RpcError) as same_stamp:
+            await call_rpc(
+                skill_methods.method_handlers(),
+                "skill.share",
+                state,
+                {
+                    "agent_id": owner.id,
+                    "name": "deploy",
+                    "shared": True,
+                    "receivers": ["duplicate"],
+                },
+            )
+        assert same_stamp.value.code == "domain_error"
+        assert path.read_bytes() == before
         clone.write_text(original, encoding="utf-8")
         await check_access(receiver.id, allowed=True)
         for endpoint in (receiver.id, owner.id):
@@ -261,7 +288,8 @@ async def test_shared_skill_binds_both_agents_across_reuse_and_restore(
                 held.read("deploy", document.read_text, encoding="utf-8")
             await check_access(receiver.id, allowed=False)
             if endpoint == receiver.id:
-                await runtime.archive.archive_agent(endpoint)
+                # Renaming the replacement must leave the archived grant alone.
+                await runtime.rename_agent(endpoint, "reused")
                 await runtime.archive.restore(archived.entry_id)
             else:
                 await runtime.archive.restore(archived.entry_id, target_id="restored")
@@ -917,6 +945,25 @@ async def test_skill_manage_publishes_into_and_changes_only_the_global_home(
             "Skill 'team' comes from a skill folder or an Extension and is read-only"
         )
         assert "Use this skill." in (folder / "team" / "SKILL.md").read_text("utf-8")
+
+        # Changes to private shares also apply when their only receiver is archived.
+        for name in ("published", "absorbed", "successor"):
+            write_agent_skill(data_dir, "main", name, "Private instructions.")
+        for name in ("published", "absorbed"):
+            runtime.skill_policy.set_shared("main", name, shared=True, receivers=["receiver"])
+        archived = await runtime.archive.archive_agent("receiver")
+        assert (await call({"action": "publish", "name": "published"}))["ok"]
+        assert (await call({"action": "delete", "name": "absorbed", "absorbed_into": "successor"}))[
+            "ok"
+        ]
+        for name in ("published", "absorbed"):
+            write_agent_skill(data_dir, "main", name, "New private instructions.")
+        await runtime.archive.restore(archived.entry_id, target_id="returned")
+        assert runtime.shared_skill_receivers("main") == {"successor": {"returned"}}
+        restored = runtime.skills_for(None, "returned")
+        assert restored.get("published").origin == SKILL_ORIGIN_GLOBAL
+        assert "absorbed" not in _names(restored)
+        assert restored.get("successor").origin == SKILL_ORIGIN_AGENT
     finally:
         runtime.stop()
 

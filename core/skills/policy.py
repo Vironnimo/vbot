@@ -464,14 +464,15 @@ class SkillPolicyService:
                 grants = {
                     grant
                     for grant in grants
-                    if grant.owner_stamp != owner_stamp or grant.name != name
+                    if (grant.owner, grant.owner_stamp, grant.name) != (owner_id, owner_stamp, name)
                 }
                 if shared:
                     # Selecting one former receiver leaves the others visibly off.
                     pending.update(owner_skills.get(name, ()))
+                    additions: set[ShareBinding] = set()
                     for receiver in set(receivers or ()):
                         if agents.exists(receiver):
-                            grants.add(
+                            additions.add(
                                 ShareBinding(
                                     owner_id,
                                     name,
@@ -481,6 +482,9 @@ class SkillPolicyService:
                                 )
                             )
                             pending.discard(receiver)
+                    if additions != live_bindings(agents, frozenset(additions)):
+                        raise SkillPolicyError("Sharing requires unique Agent identities")
+                    grants.update(additions)
             if pending:
                 owner_skills[name] = tuple(sorted(pending))
                 unconfirmed[owner_id] = owner_skills
@@ -494,40 +498,47 @@ class SkillPolicyService:
                 target=f"{owner_id}/{name}",
             ).for_agents(agents)
 
-    def move_shared(self, owner_id: str, name: str, target: str) -> SkillPolicy | None:
-        """Move the shares of an owner's Skill ``name`` to its Skill ``target``.
+    def move_shared(self, owner_id: str, name: str, target: str | None) -> SkillPolicy | None:
+        """Move stored shares to a merge target or end them on publication.
 
         For a Skill merged into another one: ``target`` is then shared with every
-        receiver of either Skill, and ``name`` with none. Returns the new policy,
+        receiver of either Skill, and ``name`` with none. A published Skill
+        has no private successor (``target=None``). Returns the new policy,
         or ``None`` when ``name`` was not shared and nothing was written.
         """
         self._validate_skill_name(name)
-        self._validate_skill_name(target)
+        if target is not None:
+            self._validate_skill_name(target)
         if name == target:
             raise SkillPolicyError("A Skill's shares cannot move to the Skill itself")
         agents = self._agents
         with agents.lifecycle_guard() if agents is not None else nullcontext(), self._lock:
             stored = self._read_stored()
             owner = agents.find(owner_id) if agents is not None else None
-            moved_bindings = frozenset(
-                grant._replace(name=target)
+            source = frozenset(
+                grant
+                for grant in stored.bindings
                 if owner is not None
+                and grant.owner == owner_id
                 and grant.owner_stamp == owner.incarnation
                 and grant.name == name
-                else grant
-                for grant in stored.bindings
             )
             unconfirmed = {key: dict(skills) for key, skills in stored.unconfirmed.items()}
             owner_skills = unconfirmed.get(owner_id, {})
             moved = owner_skills.pop(name, None)
-            if moved is None and moved_bindings == stored.bindings:
+            if moved is None and not source:
                 return None
-            if moved is not None:
-                owner_skills[target] = tuple(sorted({*owner_skills.get(target, ()), *moved}))
+            moved_bindings = stored.bindings - source
+            if target is not None:
+                moved_bindings |= frozenset(grant._replace(name=target) for grant in source)
+                if moved is not None:
+                    owner_skills[target] = tuple(sorted({*owner_skills.get(target, ()), *moved}))
+            elif moved is not None and not owner_skills:
+                del unconfirmed[owner_id]
             return self._write_policy(
                 replace(stored, unconfirmed=unconfirmed, bindings=moved_bindings),
-                operation="move_shares",
-                target=f"{owner_id}/{name}->{target}",
+                operation="move_shares" if target is not None else "unshare",
+                target=f"{owner_id}/{name}->{target}" if target else f"{owner_id}/{name}",
             ).for_agents(agents)
 
     def references_agent(self, agent_id: str) -> bool:
@@ -539,6 +550,24 @@ class SkillPolicyService:
         with self._lock:
             return self._references_agent(self._read_stored(), agent_id)
 
+    def restore_shares(self, source: str, target: str, stamp: str) -> None:
+        """Follow one verified restore-as without moving a namesake's references."""
+        agents = self._agents
+        if source == target or agents is None:
+            return
+        with agents.lifecycle_guard(), self._lock:
+            restored = agents.find(target)
+            if restored is None or restored.incarnation != stamp:
+                return
+            stored = self._read_stored()
+            moved = frozenset(grant.retarget(source, target, stamp) for grant in stored.bindings)
+            if moved != stored.bindings:
+                self._write_policy(
+                    replace(stored, bindings=moved),
+                    operation="restore_agent",
+                    target=f"{source}->{target}",
+                )
+
     def retarget_agent(self, agent_id: str, new_agent_id: str) -> None:
         """Move an Identity Agent's disables, owned shares and received shares.
 
@@ -546,15 +575,19 @@ class SkillPolicyService:
         write moves every reference; repeating a completed direction writes
         nothing. The target must be unused whenever the source still has entries.
         """
-        with self._lock:
+        agents = self._agents
+        with agents.lifecycle_guard() if agents is not None else nullcontext(), self._lock:
             stored = self._read_stored()
-            if agent_id == new_agent_id or not self._references_agent(stored, agent_id):
+            moved_agent = agents.find(new_agent_id) if agents is not None else None
+            stamp = moved_agent.incarnation if moved_agent is not None else None
+            if agent_id == new_agent_id or not self._references_agent(stored, agent_id, stamp):
                 return
-            if self._references_agent(stored, new_agent_id):
+            if self._references_agent(stored, new_agent_id, stamp):
                 raise SkillPolicyError(f"Skill policy already references Agent {new_agent_id!r}")
             moved = _StoredPolicy(
                 bindings=frozenset(
-                    grant.retarget(agent_id, new_agent_id) for grant in stored.bindings
+                    grant.retarget(agent_id, new_agent_id, stamp) if stamp is not None else grant
+                    for grant in stored.bindings
                 ),
                 disabled_packages=frozenset(
                     SkillPackageRef(ref.source, ref.name, new_agent_id)
@@ -581,10 +614,10 @@ class SkillPolicyService:
             )
 
     @staticmethod
-    def _references_agent(stored: _StoredPolicy, agent_id: str) -> bool:
+    def _references_agent(stored: _StoredPolicy, agent_id: str, stamp: str | None = None) -> bool:
         return (
             agent_id in stored.unconfirmed
-            or any(agent_id in {row.owner, row.receiver} for row in stored.bindings)
+            or any(row.names(agent_id, stamp) for row in stored.bindings)
             or any(
                 ref.source == "agent" and ref.location == agent_id
                 for ref in stored.disabled_packages
