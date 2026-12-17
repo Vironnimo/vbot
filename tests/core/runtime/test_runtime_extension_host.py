@@ -769,9 +769,9 @@ async def test_extension_credential_write_settles_off_loop_and_publishes_before_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel_newer", [False, True])
+@pytest.mark.parametrize("replacement", ["async", "cancelled", "worker", "shutdown"])
 async def test_extension_write_waits_for_live_credentials_after_a_superseding_reload(
-    runtime: Runtime, monkeypatch: pytest.MonkeyPatch, cancel_newer: bool
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch, replacement: str
 ) -> None:
     host = _owner_host(runtime, "mcp")
     key = "TEST_EXTENSION_CREDENTIAL"
@@ -784,6 +784,7 @@ async def test_extension_write_waits_for_live_credentials_after_a_superseding_re
     first_returned = asyncio.Event()
     release_first = threading.Event()
     release_second = threading.Event()
+    debug = loop.get_debug()
 
     def held_read(started: asyncio.Event, release: threading.Event) -> dict[str, str]:
         snapshot = load()
@@ -802,11 +803,16 @@ async def test_extension_write_waits_for_live_credentials_after_a_superseding_re
     write = asyncio.ensure_future(host.set_credential_async(key, "written"))
     try:
         await asyncio.wait_for(first_read.wait(), 2)
-        runtime.storage.set_data_dir_credential(key, "newest")
         monkeypatch.setattr(
             runtime.storage, "load_environment", lambda: held_read(second_read, release_second)
         )
-        newer = asyncio.create_task(reload_credentials())
+        if replacement in {"worker", "shutdown"}:
+            # Debug mode rejects foreign-thread access to the writer's Event Loop.
+            loop.set_debug(True)
+            newer = asyncio.create_task(asyncio.to_thread(host.set_credential, key, "newest"))
+        else:
+            runtime.storage.set_data_dir_credential(key, "newest")
+            newer = asyncio.create_task(reload_credentials())
         await asyncio.wait_for(second_read.wait(), 2)
         monkeypatch.setattr(runtime.storage, "load_environment", load)
         release_first.set()
@@ -814,20 +820,81 @@ async def test_extension_write_waits_for_live_credentials_after_a_superseding_re
         await asyncio.sleep(0)
         assert not write.done()
         assert not host.resolve_credential(key)
-        if cancel_newer:
+        if replacement == "shutdown":
+            await runtime.aclose()
+            await asyncio.wait_for(write, 2)
+            runtime.start()
+            runtime.storage.set_data_dir_credential(key, "restarted")
+            runtime.reload_environment_credentials()
+            release_second.set()
+            await newer
+            assert runtime.resolve_environment_credential(key) == "restarted"
+            return
+        if replacement == "cancelled":
             newer.cancel()
         release_second.set()
         await asyncio.wait_for(write, 2)
         assert host.resolve_credential(key) == "newest"
-        if cancel_newer:
+        if replacement == "cancelled":
             with pytest.raises(asyncio.CancelledError):
                 await newer
         else:
             await newer
     finally:
+        loop.set_debug(debug)
         release_first.set()
         release_second.set()
         await asyncio.gather(write, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_sync_publication_preserves_a_newer_extension_reload(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _owner_host(runtime, "mcp")
+    key = "TEST_EXTENSION_CREDENTIAL"
+    monkeypatch.delenv(key, raising=False)
+    loop = asyncio.get_running_loop()
+    publish = runtime.provider_credentials.reload_fallback_credentials
+    load = runtime.storage.load_environment
+    publishing = asyncio.Event()
+    reading = asyncio.Event()
+    release_publish = threading.Event()
+    release_read = threading.Event()
+    published: list[str] = []
+
+    def held_publication(snapshot: dict[str, str]) -> None:
+        if snapshot[key] == "sync":
+            loop.call_soon_threadsafe(publishing.set)
+            assert release_publish.wait(5)
+        published.append(snapshot[key])
+        publish(snapshot)
+
+    def held_read() -> dict[str, str]:
+        snapshot = load()
+        loop.call_soon_threadsafe(reading.set)
+        assert release_read.wait(5)
+        return snapshot
+
+    monkeypatch.setattr(
+        runtime.provider_credentials, "reload_fallback_credentials", held_publication
+    )
+    older = asyncio.create_task(asyncio.to_thread(host.set_credential, key, "sync"))
+    try:
+        await asyncio.wait_for(publishing.wait(), 2)
+        monkeypatch.setattr(runtime.storage, "load_environment", held_read)
+        newer = asyncio.ensure_future(host.set_credential_async(key, "async"))
+        await asyncio.wait_for(reading.wait(), 2)
+        release_publish.set()
+        await older
+        release_read.set()
+        assert await asyncio.wait_for(newer, 2)
+        assert host.resolve_credential(key) == "async"
+        assert published == ["sync", "async"]
+    finally:
+        release_publish.set()
+        release_read.set()
+        await asyncio.gather(older, return_exceptions=True)
 
 
 @pytest.mark.asyncio
