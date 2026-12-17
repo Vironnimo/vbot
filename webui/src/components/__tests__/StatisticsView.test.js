@@ -481,39 +481,49 @@ describe('StatisticsView', () => {
     expect(buttonNamed('statistics.period.clear')).toBeUndefined();
   });
 
-  it('refreshes visible reports on invalidation with an unchanged period', async () => {
-    const period = mockPeriodRead();
-    localStorage.setItem('vbot.statistics.period', period.start);
-    const props = reactiveProps({ refreshToken: 0 });
-    suite.mountedComponent = mount(StatisticsView, {
-      target: document.body,
-      props,
-    });
-    await waitForOverview();
-    await waitForCondition(() =>
-      reportCalls().some((params) => params.sections.includes('extensions')),
-    );
-    expect(overviewCalls()).toHaveLength(1);
+  it.each(['7d', 'period'])(
+    'refreshes each visible report once when invalidating %s without changing its window',
+    async (saved) => {
+      const count = (section) =>
+        reportCalls().filter((p) => p.sections.includes(section)).length;
+      const period = mockPeriodRead();
+      period.unavailable = saved === 'period';
+      localStorage.setItem('vbot.statistics.range', saved);
+      localStorage.setItem('vbot.statistics.period', period.start);
+      const props = reactiveProps({ refreshToken: 0 });
+      suite.mountedComponent = mount(StatisticsView, {
+        target: document.body,
+        props,
+      });
+      await waitForOverview();
+      await waitForCondition(() => count('extensions') === 1);
+      expect(count('overview')).toBe(1);
 
-    props.refreshToken += 1;
-    await waitForCondition(() => panel().getAttribute('aria-busy') === 'false');
-    expect(overviewCalls()).toHaveLength(2);
-    expect(
-      reportCalls().filter(({ sections }) => sections.includes('activity')),
-    ).toHaveLength(2);
+      props.refreshToken += 1;
+      await waitForCondition(
+        () => panel().getAttribute('aria-busy') === 'false',
+      );
+      expect(count('overview')).toBe(2);
+      expect(count('activity')).toBe(2);
 
-    // Losing the start does not change the active ordinary range.
-    period.unavailable = true;
-    props.refreshToken += 1;
-    await waitForCondition(() =>
-      document.body.textContent.includes('period read sentinel'),
-    );
-    for (const section of ['overview', 'activity', 'extensions']) {
-      expect(
-        reportCalls().filter((p) => p.sections.includes(section)),
-      ).toHaveLength(3);
-    }
-  });
+      // Neither losing a start outside the selected range nor confirming that
+      // the unavailable period was removed changes the visible report keys.
+      period.unavailable = !period.unavailable;
+      period.start = null;
+      props.refreshToken += 1;
+      await waitForCondition(
+        () =>
+          document.body.textContent.includes('period read sentinel') ===
+            period.unavailable && panel().getAttribute('aria-busy') === 'false',
+      );
+      expect(localStorage.getItem('vbot.statistics.range')).toBe(
+        saved === 'period' ? 'all' : saved,
+      );
+      for (const section of ['overview', 'activity', 'extensions']) {
+        expect(count(section)).toBe(3);
+      }
+    },
+  );
 
   it.each([
     ['7d', false],

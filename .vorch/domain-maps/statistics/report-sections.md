@@ -39,7 +39,7 @@ The Costs & tokens summary sets the HTTP-only `sparse_usage_series: true` option
 
 ## Measurement period
 
-Invalidation revalidates the active Statistics queries and the Extensions tab's availability even when the measurement start and cache keys stay the same. Each change of the effective Extensions report key also rechecks availability once, sharing any pending request and showing cached availability until the answer arrives. A superseded reply cannot replace the refreshed report.
+Invalidation revalidates the active Statistics queries and the Extensions tab's availability once, even when the measurement start and cache keys stay the same. The view tracks each report by key so a change of stored preference that leaves the displayed window unchanged triggers no extra request. Each change of the effective Extensions report key also rechecks availability once, sharing any pending request and showing cached availability until the answer arrives. A superseded reply cannot replace the refreshed report.
 
 `statistics.period {}` returns `{started_at: canonical UTC timestamp | null}`; `.start {}` stores the server clock, and `.clear {}` removes only that start. These calls run on the Statistics worker pool. The RPC mutations serialize persistence and `resource_changed(kind="statistics")` publication, including caller cancellation; reads use the same mutation lock. The Generation 1 document is `statistics/period.json`; unknown fields survive writes and invalid/unreadable documents cannot be overwritten: every period call, and a report with `period`, then answers `domain_error` naming the document's problem. Missing or null means no active measurement period.
 

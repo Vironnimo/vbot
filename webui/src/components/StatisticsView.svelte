@@ -95,22 +95,20 @@
   const logsNavigation = subNavigation(() => navigation, 'logs');
   const loadLogsView = () => import('./LogsView.svelte');
   const selection = $derived(
-    statisticsReportSelection(
-      preferredRange,
-      timeZone,
-      preferredRange === 'period' ? periodStartedAt : null,
-    ),
+    statisticsReportSelection(preferredRange, timeZone, periodStartedAt),
   );
   const range = $derived(selection.range);
   const query = $derived(
     periodLoaded && reportTab ? selection.query(reportTab) : null,
   );
-  const entry = $derived(query ? statisticsReport(query.key) : null);
+  const reportKey = $derived(query?.key);
+  const entry = $derived(reportKey ? statisticsReport(reportKey) : null);
   const recentCallsQuery = $derived(
     periodLoaded && reportTab === 'usage' ? selection.query('calls') : null,
   );
+  const recentCallsKey = $derived(recentCallsQuery?.key);
   const recentCallsEntry = $derived(
-    recentCallsQuery ? statisticsReport(recentCallsQuery.key) : null,
+    recentCallsKey ? statisticsReport(recentCallsKey) : null,
   );
   const extensionsQuery = $derived(
     periodLoaded ? selection.query('extensions') : null,
@@ -120,8 +118,9 @@
       ? selection.query('activity')
       : null,
   );
+  const activityKey = $derived(activityQuery?.key);
   const activityEntry = $derived(
-    activityQuery ? statisticsReport(activityQuery.key) : null,
+    activityKey ? statisticsReport(activityKey) : null,
   );
   const tabs = $derived(
     STATISTICS_TABS.filter(
@@ -152,24 +151,19 @@
     });
   });
 
-  // Every visit of a report tab, range or time zone revalidates its report;
-  // a request already in flight for the same key is kept.
+  // Revalidate on a change of report key. Confirming All time after a failed
+  // period read changes the saved preference but keeps the same report.
   $effect(() => {
-    const selected = query;
-    if (!selected) return;
-    untrack(() => requestStatisticsReport(selected));
+    if (reportKey) untrack(() => requestStatisticsReport(query));
   });
 
   $effect(() => {
-    const selected = activityQuery;
-    if (!selected) return;
-    untrack(() => requestStatisticsReport(selected));
+    if (activityKey) untrack(() => requestStatisticsReport(activityQuery));
   });
 
   $effect(() => {
-    const selected = recentCallsQuery;
-    if (recentCallsOpen && selected) {
-      untrack(() => requestStatisticsReport(selected));
+    if (recentCallsOpen && recentCallsKey) {
+      untrack(() => requestStatisticsReport(recentCallsQuery));
     }
   });
 
