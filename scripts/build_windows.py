@@ -32,6 +32,7 @@ from scripts.package_build import (
     remove_bytecode_caches,
     sign_archive,
     verify_release_source,
+    write_build_history,
     write_inventory,
     write_manifest,
     write_release_identity,
@@ -308,6 +309,8 @@ def build(args: argparse.Namespace) -> Path:
         shutil.rmtree(package)
     version_root = package / "versions" / safe_version_id(args.version, args.revision)
     copy_application(source, version_root / "app", args.shape, platform=PLATFORM)
+    history = getattr(args, "history_source", None)
+    write_build_history(Path(history) if history else source, version_root / "app", args.revision)
     runtime_cache = Path(str(args.runtime_cache)).resolve() if args.runtime_cache else None
     prepare_runtime(
         runtime, version_root / "runtime", app_source=source, shape=args.shape, cache=runtime_cache
@@ -371,6 +374,7 @@ def build(args: argparse.Namespace) -> Path:
 def parser() -> argparse.ArgumentParser:
     value = argparse.ArgumentParser(description=__doc__)
     value.add_argument("--source", required=True)
+    value.add_argument("--history-source", help="Git checkout for an exported --source tree")
     value.add_argument("--runtime", required=True)
     value.add_argument("--output", required=True)
     value.add_argument("--shape", required=True, choices=SHAPES)

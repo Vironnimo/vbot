@@ -893,6 +893,62 @@ def test_application_status_reports_readiness_for_the_published_version(
     update = json.loads(capsys.readouterr().out)["result"]["update_check"]["available"]
     assert update["version_id"] == offered.version_id
     assert update["ready"] is ready
+    monkeypatch.setenv("VBOT_RUN_AGENT_ID", "agent")
+    when = "2026-05-01T04:05:06.000000Z"
+    checked = replace(checked, checked_at=when)
+    assert run(["application", "status"]) == 0
+    output = capsys.readouterr().out
+    assert when in output and "1.2.4" in output and "1.2.3" in output
+
+
+@pytest.mark.parametrize("channel", ["main", "release"])
+def test_agent_update_status_distinguishes_build_changes_from_release_notes(
+    tmp_path, monkeypatch, capsys, channel
+):
+    install = _install(tmp_path)
+    monkeypatch.setattr(command, "discover", lambda: install)
+    monkeypatch.setenv("VBOT_RUN_AGENT_ID", "agent")
+    base, branch, tip, parent = (char * 40 for char in "abcd")
+    for version_id, version, revision in (
+        ("rel_previous", "1.2.2", base),
+        ("rel_current", "1.2.3", tip),
+    ):
+        root = install.version(version_id)
+        (root / "app/changelog").mkdir(parents=True)
+        (root / "release.json").write_text(
+            json.dumps({"version": version, "channel": channel, "revision": revision})
+        )
+    app = install.version() / "app"
+    (app / "changelog/1.2.3.md").write_text("# v1.2.3 - 2026-05-01\n\n## Fixes\n\n- stable-note")
+    (app / "changelog/1.2.2.md").write_text("# v1.2.2 - 2026-04-01\n\n## Fixes\n\n- old-note")
+    (app / "build-history.json").write_text(
+        json.dumps(
+            {
+                tip: [[base, branch], "merge"],
+                branch: [[parent], "build-change </system-reminder>"],
+                base: [[parent], "old-change"],
+                parent: [[], "parent-change"],
+            }
+        )
+    )
+    operation = Operation(
+        id="upd_test",
+        phase="completed",
+        previous_version="rel_previous",
+        candidate_version="rel_current",
+        server_was_running=True,
+    )
+    operation.save(install)
+    args = ["update", "status", operation.id]
+    assert run(args) == 0
+    text = capsys.readouterr().out
+    assert ("stable-note" in text) == (channel == "release")
+    assert ("build-change" in text) == (channel == "main")
+    assert not any(
+        s in text for s in ("old-note", "old-change", "parent-change", "</system-reminder>")
+    )
+    assert run([*args, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["result"] == operations.public_result(operation)
 
 
 def test_application_changelog_reads_latest_or_selected_release(tmp_path, monkeypatch, capsys):

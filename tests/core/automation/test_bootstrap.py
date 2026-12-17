@@ -72,6 +72,55 @@ def make_service(trigger: StubTriggerService, data_root: Path, startup_id: str) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("restart", [False, True])
+async def test_system_result_claims_its_once_run_only_after_the_outcome(tmp_path, restart):
+    trigger = StubTriggerService()
+    waiting, finished = asyncio.Event(), asyncio.Event()
+
+    async def resolve(job):
+        assert job.system_owned
+        waiting.set()
+        await finished.wait()
+        return "settled-result"
+
+    service = make_service(trigger, tmp_path, "original")
+    service.startup.bind_system_continuation(resolve)
+    created = await service.create_job(
+        agent_id="main",
+        session_id="pinned",
+        prompt="fallback",
+        name="operation",
+        schedule_type="startup",
+        startup_mode="once",
+        system_owned=True,
+        actor="application",
+    )
+    service.startup.follow_system_job(created.id)
+    service.startup.follow_system_job(created.id)
+    await waiting.wait()
+    assert not trigger.calls
+    assert service.reference_jobs()[0].last_work_id is None
+    if restart:
+        await service.aclose()
+        waiting.clear()
+        service = make_service(trigger, tmp_path, "restarted")
+        service.startup.bind_system_continuation(resolve)
+        service.startup.activate()
+        await waiting.wait()
+        assert not trigger.calls
+    finished.set()
+    await service.startup.wait_until_idle()
+    await service.aclose()
+    later = make_service(trigger, tmp_path, "later")
+    later.startup.activate()
+    await later.startup.wait_until_idle()
+    await later.aclose()
+    [call] = trigger.calls
+    assert call["internal"] and call["session_id"] == "pinned"
+    assert call["prompt"] == "settled-result"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["agent-default", "project", "existing-session"])
 async def test_bootstrap_starts_only_on_its_authorized_directory(tmp_path, kind, monkeypatch):
     remote = SshDirectory("builder", "/project")

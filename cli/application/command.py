@@ -139,6 +139,14 @@ def _print(value, *, lines: list[str] | None = None, error: str | None = None) -
         print("\n".join(lines))
 
 
+def _agent_text() -> bool:
+    return (
+        bool(os.environ.get("VBOT_RUN_AGENT_ID"))
+        and not json_requested()
+        and output_mode.get() != "plain"
+    )
+
+
 def _print_changelog(version: str | None) -> int:
     try:
         if version is None:
@@ -361,16 +369,21 @@ def _dispatch_installed(
                 update_check["available"]["ready"] = preparation.ready(
                     install, checked.available.version_id
                 )
-        _print(
-            {
-                "root": str(install.root),
-                "version": install.version().name,
-                "shape": install.install_shape,
-                "channel": install.channel,
-                "update": operations.public_result(operation) if operation else None,
-                "update_check": update_check,
-            }
-        )
+        if _agent_text():
+            from cli.application.update_report import agent_status
+
+            print(agent_status(install, operation, update_check))
+        else:
+            _print(
+                {
+                    "root": str(install.root),
+                    "version": install.version().name,
+                    "shape": install.install_shape,
+                    "channel": install.channel,
+                    "update": operations.public_result(operation) if operation else None,
+                    "update_check": update_check,
+                }
+            )
         return 0
     if args.area == "home":
         data_directory = (
@@ -509,6 +522,15 @@ def _dispatch_installed(
     if args.area == "update":
         if args.update_action == "status":
             value = operations.status(install, args.operation_id)
+            if _agent_text():
+                from cli.application.update_report import agent_report
+
+                print(
+                    agent_report(install, value)
+                    if value
+                    else "No update operation has been recorded."
+                )
+                return 0
             if value is not None:
                 from cli.application.update_checkpoints import snapshot_state
 

@@ -170,7 +170,9 @@ def test_no_restart_prepares_without_changing_the_active_pointer_or_server(
 
 
 @pytest.mark.parametrize("restart", [True, False])
-def test_current_version_finishes_without_stop_snapshot_or_handoff(tmp_path, monkeypatch, restart):
+def test_current_version_reports_agent_result_without_stop_or_snapshot(
+    tmp_path, monkeypatch, restart
+):
     install = _install(tmp_path)
     operation = Operation(
         id="upd_current",
@@ -180,11 +182,14 @@ def test_current_version_finishes_without_stop_snapshot_or_handoff(tmp_path, mon
         handoff_ticket="ticket.json",
     )
     monkeypatch.setattr(worker, "stage_package", lambda *a, **kw: "rel_old")
-    monkeypatch.setattr(worker, "wait_for_handoff", lambda *a: pytest.fail("no continuation"))
+    calls = []
+    monkeypatch.setattr(worker, "wait_for_handoff", lambda *a: "ticket-one")
+    monkeypatch.setattr(worker, "control", lambda _, method, *a, **kw: calls.append(method))
     monkeypatch.setattr(worker.processes, "target", lambda *a: pytest.fail("no server action"))
     worker.execute(install, operation)
     assert operation.phase == "completed"
     assert operation.previous_version == operation.candidate_version == install.version().name
+    assert calls == (["update_continuation"] if restart else [])
 
 
 @pytest.mark.parametrize("offered", ["active", "older", "changed"])
@@ -192,7 +197,12 @@ def test_channel_update_finishes_without_download_for_active_older_or_changed_of
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offered: str
 ):
     install = _install(tmp_path)
-    operation = Operation(id="upd_current", previous_version="rel_old")
+    operation = Operation(
+        id="upd_current", previous_version="rel_old", handoff_ticket="ticket.json"
+    )
+    armed = []
+    monkeypatch.setattr(worker, "wait_for_handoff", lambda *a: "ticket-one")
+    monkeypatch.setattr(worker, "control", lambda _, method, *a, **kw: armed.append(method))
 
     from cli.application import availability
 
@@ -201,6 +211,7 @@ def test_channel_update_finishes_without_download_for_active_older_or_changed_of
     operation.reviewed_version_id = "rel_reviewed"
 
     def download(*_args, **kwargs):
+        assert armed == ["update_continuation"]
         assert kwargs["reviewed_version_id"] == "rel_reviewed"
         if offered == "changed":
             raise worker.ReleaseOfferChangedError("changed")
@@ -320,12 +331,8 @@ def test_a_busy_server_is_stopped_at_once_after_arming_the_agent_continuation(
     # The continuation is armed only after the acknowledgement and before the
     # stop, and the snapshot is taken only once no server can write any more.
     first_stop = sequence.index("stopping")
-    assert sequence[first_stop - 2 : first_stop + 2] == [
-        "acknowledged",
-        "update_continuation",
-        "stopping",
-        "stop",
-    ]
+    assert sequence.index("acknowledged") < sequence.index("update_continuation") < first_stop
+    assert sequence[first_stop + 1] == "stop"
     assert sequence.index("stop") < sequence.index("snapshot")
 
 

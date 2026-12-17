@@ -57,7 +57,11 @@ from server.rpc.event_bridge import (
 )
 from server.rpc.methods import METHODS
 from server.rpc.statistics_methods import statistics_service
-from server.update_availability import UpdateAvailabilityWatch, owning_installation
+from server.update_availability import (
+    UpdateAvailabilityWatch,
+    continuation_prompt,
+    owning_installation,
+)
 
 if TYPE_CHECKING:
     from core.runtime import Runtime
@@ -142,8 +146,16 @@ def _initialize_app_state(
             ACTIVITY_STATUS_EVENT, {"activities": activities}
         ),
     )
+    install = owning_installation(Path(runtime.storage.data_dir))
+    if install is not None:
+
+        async def update_result(job: Any) -> str:
+            prompt = await continuation_prompt(install, job)
+            return runtime.agent_secrets.masker.mask(prompt)
+
+        runtime.cron_service.startup.bind_system_continuation(update_result)
     app.state.update_availability = UpdateAvailabilityWatch(
-        owning_installation(Path(runtime.storage.data_dir)),
+        install,
         lambda: publish_resource_changed(app.state, RESOURCE_KIND_APPLICATION),
     )
     app.state.recall_index_status_bridge_unsubscribe = _register_recall_index_status_bridge(

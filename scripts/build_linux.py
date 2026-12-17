@@ -34,6 +34,7 @@ from scripts.package_build import (
     compile_bytecode,
     sign_archive,
     verify_release_source,
+    write_build_history,
     write_inventory,
     write_manifest,
     write_release_identity,
@@ -211,6 +212,7 @@ def build(args: argparse.Namespace) -> Path:
         shutil.rmtree(package)
     version_root = package / "versions" / safe_version_id(args.version, args.revision)
     copy_application(source, version_root / "app", SHAPE, platform=platform)
+    write_build_history(source, version_root / "app", args.revision)
     runtime = version_root / "runtime"
     archive = fetch_runtime(_runtime_lock(source, platform), Path(str(args.cache)).resolve())
     extract_runtime(archive, runtime)

@@ -327,7 +327,9 @@ The restore first saves and protects the current data. If the target fails verif
 
 vBot keeps the two most recent update snapshots. It also protects snapshots paired with a retained application version or an unresolved restore, even when that takes the total above two. Operator-created snapshots have their own retention policy. Historical releases before version-switch support remain installable through the existing Installer version option when their packages are available, but are not eligible targets of this supported return path.
 
-When called through Bash in a vBot Run, the command saves its operation before returning and automatically arranges a continuation in the same Session. The updater waits for the whole Tool batch to enter Session history, registers that continuation, and then stops the server, which cancels the originating Run together with every other active Run. The continuation checks the saved result; acceptance alone is not update success. The update continuation is managed by vBot.
+When an Agent starts an update or a normal rollback, vBot returns the operation ID and follows the outcome in the same Session. The Agent gets the saved result after verification, or an explanation if the operation failed or the installed version was already current. When activation stops the server, delivery continues on the next normal startup. Data snapshot verification can still be in progress when the update finishes.
+
+The Agent receives release notes for the versions installed between stable releases. For `main` builds it receives commit subjects from the packaged history, including changes between builds with the same version number. Older packages and large version jumps can lack a matching history. In a Run, `vbot application status` and `vbot update status` use readable text. Use `--json` or `--output plain` for the structured records.
 
 ### Uninstalling
 

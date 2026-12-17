@@ -176,6 +176,7 @@ async def _update_continuation(state: Any, params: JsonObject) -> JsonObject:
         + "\n",
         mode=0o600,
     )
+    service.startup.follow_system_job(job.id)
     return {"operation_id": operation_id, "bootstrap_job_id": job.id, "created": created}
 
 

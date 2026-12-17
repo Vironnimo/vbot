@@ -30,6 +30,9 @@ HANDOFF_ENV = "VBOT_UPDATE_HANDOFF"
 HANDOFF_SCHEMA = 1
 HANDOFF_DIRECTORY = Path("runtime") / "update-handoffs"
 CONTINUATION_DIRECTORY = Path("runtime") / "update-continuations"
+# Pinned fallback for older servers after a version switch. Catalog conversion
+# also identifies historic system jobs by this exact template. The owning
+# server resolves the saved operation before admitting the continuation Run.
 UPDATE_CONTINUATION_PROMPT = (
     "vBot restarted after an update this Session requested. Read its saved result with "
     "`vbot update status {operation_id}`; this command does not wait, so when the result is "

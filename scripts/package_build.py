@@ -124,6 +124,28 @@ def commit_time(source: Path, revision: str) -> str | None:
         return None
 
 
+def write_build_history(source: Path, app: Path, revision: str) -> None:
+    """Include the recent commit graph, without authors, message bodies or a Git checkout."""
+    if not re.fullmatch(r"[a-fA-F0-9]{40}", revision):
+        return
+    if not (source / ".git").exists():
+        return
+    log = _git(source, "log", "--topo-order", "-1024", "--format=%H%x00%P%x00%s", revision, "--")
+    if log.returncode:
+        return
+    commits = {}
+    for line in log.stdout.split("\n"):
+        if not line:
+            continue
+        sha, parents, subject = line.split("\0", 2)
+        commits[sha] = [parents.split(), subject if len(subject) <= 256 else subject[:253] + "..."]
+    if revision.lower() in commits:
+        (app / "build-history.json").write_text(
+            json.dumps(commits, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+
+
 def _git(source: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],

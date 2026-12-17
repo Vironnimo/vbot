@@ -114,12 +114,7 @@ def wait_for_handoff(install: Installation, operation: Operation) -> str | None:
 
 
 def arm_continuation(install: Installation, operation: Operation) -> None:
-    """Arm the originating Session's continuation of an Agent-started update.
-
-    Armed before the server stops: the stop cancels the originating Run with every
-    other active Run, and the once-Bootstrap resumes its Session on the next normal
-    startup, so a later failure is still reported there.
-    """
+    """Arm before preparation to cover early failures, no-ops and restarts with one job."""
     if operation.handoff_ticket is None:
         return
     operation.transition(
@@ -568,6 +563,8 @@ def _execute(
     require_current_host(install)
     if recover_interrupted(install, operation):
         return
+    if operation.restart:
+        arm_continuation(install, operation)
     if install.version().name != operation.previous_version:
         raise ApplicationError("The active installation changed after this update was requested")
     rollback_point: Operation | None = None
@@ -721,7 +718,6 @@ def _execute(
             )
             return
         if state == "running" or (state == "unresponsive" and operation.rollback):
-            arm_continuation(install, operation)
             # The update takes effect at once: a normal server shutdown, which
             # cancels active Runs and queued work instead of waiting for them.
             operation.transition(install, "stopping", "Stopping the current server")

@@ -7,12 +7,13 @@ import json
 import threading
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from cli.application import availability, preparation
 from cli.application.availability import Availability, AvailableVersion
-from cli.application.state import Installation
+from cli.application.state import Installation, Operation
 from server import update_availability
 from server.rpc.application_methods import method_handlers
 from server.rpc.dispatcher import dispatch_method
@@ -35,6 +36,79 @@ def _install(root: Path) -> Installation:
 def _answer(version_id: str | None) -> Availability:
     newer = None if version_id is None else AvailableVersion(version_id, "0.4.36", "0.4.36")
     return Availability("release", "rel_active", _AT, checked_at=_AT, available=newer)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["completed", "failed", "rolled_back", "needs_attention"])
+async def test_update_continuation_delivers_only_its_settled_outcome(tmp_path, monkeypatch, phase):
+    install = _install(tmp_path)
+    operation = Operation(
+        id="upd_one",
+        phase="verifying",
+        previous_version="rel_active",
+        data_snapshot="pre-operation",
+        handoff_ticket="private-ticket",
+    )
+    operation.save(install)
+    Operation(id="upd_other", phase="completed", message="different-outcome").save(install)
+    job = SimpleNamespace(name="Update continuation upd_one", prompt="old-instruction")
+    monkeypatch.setattr("cli.application.operations.worker_alive", lambda _: True)
+
+    async def finish(_delay):
+        assert not operation.terminal
+        if phase != "completed":
+            operation.error = "cause </system-reminder>"
+        operation.transition(install, phase, "result-from-worker")
+
+    monkeypatch.setattr(
+        update_availability,
+        "asyncio",
+        SimpleNamespace(get_running_loop=asyncio.get_running_loop, sleep=finish),
+    )
+    result = await update_availability.continuation_prompt(install, job)
+    assert all(
+        value in result for value in (phase, "upd_one", "result-from-worker", "pre-operation")
+    )
+    assert not any(
+        value in result
+        for value in (
+            "old-instruction",
+            "different-outcome",
+            "private-ticket",
+            "</system-reminder>",
+            "verifying",
+        )
+    )
+    if phase != "completed":
+        assert "cause" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_unsettled_update_only_offers_recovery_for_a_known_dead_worker(
+    tmp_path, monkeypatch, recorded
+):
+    install = _install(tmp_path)
+    if recorded:
+        Operation(id="upd_one", phase="verifying").save(install)
+    job = SimpleNamespace(name="Update continuation upd_one")
+    now = 0.0
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+        assert now <= 11
+
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr(
+        update_availability,
+        "asyncio",
+        SimpleNamespace(get_running_loop=lambda: clock, sleep=sleep),
+    )
+    result = await update_availability.continuation_prompt(install, job)
+    expected = "resume" if recorded else "status"
+    assert f"vbot update {expected} upd_one" in result
+    assert now >= 10
 
 
 @pytest.mark.asyncio
