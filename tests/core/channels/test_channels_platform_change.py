@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, override
@@ -191,9 +192,9 @@ async def test_a_platform_change_resets_channel_state_after_the_old_adapter_stop
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["platform", "agent", "rename"])
-async def test_a_disabled_channel_changes_platform_without_an_adapter(
-    tmp_path: Path, change: str
+@pytest.mark.parametrize("change", ["platform", "agent", "cancelled-agent", "rename"])
+async def test_a_disabled_channel_changes_its_binding_without_an_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     config = make_config(enabled=False, allowed_chat_ids=["-100"])
     ChannelStorage(tmp_path).save(replace(config, telegram_grants={"third": ["-100"]}))
@@ -223,6 +224,22 @@ async def test_a_disabled_channel_changes_platform_without_an_adapter(
             await service.update_channel(_CHANNEL, **_TO_DISCORD)
             assert _recorded_platform(service) == "discord"
             await _assert_reset(service)
+        elif change == "cancelled-agent":
+            loop = asyncio.get_running_loop()
+            clear_routes = state.clear_agent_routes
+
+            def cancel_after_reset(channel_id: str, kept: Sequence[str]) -> Callable[[], None]:
+                rollback = clear_routes(channel_id, kept)
+                loop.call_soon_threadsafe(changing.cancel)
+                return rollback
+
+            monkeypatch.setattr(state, "clear_agent_routes", cancel_after_reset)
+            changing = asyncio.create_task(service.update_channel(_CHANNEL, agent_id="other"))
+            with pytest.raises(asyncio.CancelledError):
+                await changing
+            assert (await service.get_channel(_CHANNEL)).agent_id == config.agent_id
+            assert state.active_session_id(_CHANNEL, _MAIN) == "ses_main"
+            assert state.active_session_id(_CHANNEL, "ch-tg-assistant--100") == "ses_group"
         elif change == "agent":
             # The old main Agent's routes go; an Agent granted again keeps its own.
             await service.update_channel(

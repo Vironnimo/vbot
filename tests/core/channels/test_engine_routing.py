@@ -373,7 +373,10 @@ async def test_ensure_channel_session_follows_pointer_after_new(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_channels_whose_anchor_ids_collide_keep_separate_sessions(tmp_path: Path) -> None:
+@pytest.mark.parametrize("migration", ["none", "group-first", "direct-first"])
+async def test_channels_whose_anchor_ids_collide_keep_separate_sessions(
+    tmp_path: Path, migration: str
+) -> None:
     # ch-tg + "-" + -100123 and ch-tg- + "-" + 100123 derive the same anchor id.
     pointers = channel_state(tmp_path, "tg", "tg-")
     sessions = ChatSessionManager(tmp_path)
@@ -383,13 +386,24 @@ async def test_channels_whose_anchor_ids_collide_keep_separate_sessions(tmp_path
     def conversation(channel_id: str, chat_id: int, kind: str) -> Any:
         return replace(make_conversation(chat_id=chat_id, kind=kind), channel_id=channel_id)
 
-    group_route = await group.ensure_channel_session(conversation("tg", -100123, "group"))
+    group_id = -100123
+    if migration == "direct-first":
+        await direct.ensure_channel_session(conversation("tg-", 100123, "direct"))
+        # A migration without an earlier group conversation cannot take the DM.
+        assert not await group.migrate_group_conversation("-100123", "-100456")
+        group_id = -100456
+    group_route = await group.ensure_channel_session(conversation("tg", group_id, "group"))
+    if migration == "group-first":
+        # The old group Session remains reserved after its chat id changed.
+        assert await group.migrate_group_conversation("-100123", "-100456")
+        group_id = -100456
     direct_route = await direct.ensure_channel_session(conversation("tg-", 100123, "direct"))
 
-    assert group_route.session_id == "ch-tg--100123"
-    assert direct_route.session_id not in {group_route.session_id, "ch-tg--100123"}
+    first = direct_route if migration == "direct-first" else group_route
+    assert first.session_id == "ch-tg--100123"
+    assert direct_route.session_id != group_route.session_id
     for routing, chat_id, kind, route in (
-        (group, -100123, "group", group_route),
+        (group, group_id, "group", group_route),
         (direct, 100123, "direct", direct_route),
     ):
         again, _plan = await routing._prepare_inbound_route_async(

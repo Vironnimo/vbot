@@ -145,8 +145,8 @@ class ChannelService:
         # neither can save a full config based on the other's stale snapshot.
         self._config_leases: dict[str, threading.Lock] = {}
         self._held_config_leases: set[str] = set()
-        # A drained Telegram migration must leave a replacement platform alone,
-        # but its new chat id still belongs in Telegram if the switch rolls back.
+        # A group id changed by a draining Telegram handler also belongs in
+        # the previous config if the Agent or platform change rolls back.
         self._rollback_chat_migrations: dict[str, list[tuple[str, str, str | None]]] = {}
         self._connections = ChannelConnections(
             self._storage,
@@ -962,10 +962,10 @@ class ChannelService:
             config = self._storage.get(normalized_id)
             # A platform change persists before draining the old Telegram
             # handler. Its ids must not change the replacement's config/state.
+            rollback = self._rollback_chat_migrations.get(normalized_id)
+            if rollback is not None:
+                rollback.append((old_chat_id, new_chat_id, expected_token))
             if config.platform != "telegram":
-                rollback = self._rollback_chat_migrations.get(normalized_id)
-                if rollback is not None:
-                    rollback.append((old_chat_id, new_chat_id, expected_token))
                 return False
             if (
                 expected_token is not None
@@ -1277,16 +1277,27 @@ class ChannelService:
         agent_changed = updated.agent_id != previous.agent_id and not agent_renamed
         persisted = False
         was_supervised = False
+        restore_pointers: Callable[[], None] | None = None
 
         def persist() -> None:
             nonlocal persisted
             self._storage.save(updated)
             persisted = True
 
+        def clear_routes() -> None:
+            # Keep the compensation even if cancellation arrives while the
+            # worker commits. Platform changes retain their own reset policy.
+            nonlocal restore_pointers
+            undo = self._state.clear_agent_routes(
+                channel_id, (updated.agent_id, *updated.telegram_grants)
+            )
+            if not platform_changed:
+                restore_pointers = undo
+
         try:
             await self._state.database.run_async(persist)
             was_supervised = self._connections.supervises(channel_id)
-            if platform_changed and previous.platform == "telegram":
+            if (platform_changed or agent_changed) and previous.platform == "telegram":
                 self._rollback_chat_migrations[channel_id] = []
             if was_supervised or not updated.enabled or platform_changed or agent_changed:
                 self.stop_channel(channel_id)
@@ -1303,14 +1314,10 @@ class ChannelService:
                 ):
                     _LOGGER.info("Channel state reset for a new platform (channel=%s)", channel_id)
                 if agent_changed:
-                    await self._state.database.run_async(
-                        self._state.clear_agent_routes,
-                        channel_id,
-                        (updated.agent_id, *updated.telegram_grants),
-                    )
                     # A drained Telegram handler may have migrated its chat id
                     # after persistence. The replacement needs that allowlist.
                     updated = await self.get_channel(channel_id)
+                    await self._state.database.run_async(clear_routes)
             if updated.enabled:
                 try:
                     await self._start_saved_channel(updated)
@@ -1332,7 +1339,10 @@ class ChannelService:
         except BaseException:
             if persisted:
                 await self._restore_config(
-                    previous, restart_adapter=was_supervised, rebind_state=platform_changed
+                    previous,
+                    restart_adapter=was_supervised,
+                    rebind_state=platform_changed,
+                    restore_pointers=restore_pointers,
                 )
             raise
         finally:
@@ -1400,7 +1410,12 @@ class ChannelService:
             )
 
     async def _restore_config(
-        self, previous: ChannelConfig, *, restart_adapter: bool, rebind_state: bool = False
+        self,
+        previous: ChannelConfig,
+        *,
+        restart_adapter: bool,
+        rebind_state: bool = False,
+        restore_pointers: Callable[[], None] | None = None,
     ) -> None:
         """Undo a persisted config change; failures are logged, not raised.
 
@@ -1446,6 +1461,8 @@ class ChannelService:
                     self._state.migrate_group_access(channel_id, old_chat_id, new_chat_id)
                     restored = with_migrated_telegram_chat(restored, old_chat_id, new_chat_id)
                 self._storage.save(restored)
+                if restore_pointers is not None:
+                    restore_pointers()
 
         try:
             await _settle(

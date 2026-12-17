@@ -246,17 +246,8 @@ class ChannelConversationEngine:
         route, anchored = await self._conversation_pointers.run_async(
             self._routing._route_facts, conversation
         )
-        try:
-            session, metadata = await self._chat_sessions.get_with_metadata_async(
-                SessionAddress(
-                    project_id=None, agent_id=route.agent_id, session_id=route.session_id
-                )
-            )
-        except SessionNotFoundError:
-            return None
-        # Two Channels can derive the same anchor. Only an explicit pointer
-        # can intentionally lead to another conversation's Session.
-        if anchored and metadata.get("source_channel_id") != self._config.id:
+        session = await self._routing.existing_session(route, anchored=anchored)
+        if session is None:
             return None
         return replace(route, generation_id=session.generation_id)
 
