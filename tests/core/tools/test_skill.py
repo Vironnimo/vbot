@@ -16,7 +16,7 @@ from core.runs import RunKind
 from core.sessions.history import skill_tool_activation
 from core.skills import ArchivedSkill, SkillAuthoringService
 from core.skills.policy import SkillPackageRef
-from core.skills.skills import SkillRegistry
+from core.skills.skills import SkillRegistry, project_skill_origin
 from core.tools import SKILL_TOOL_NAME, ToolContractError, definition_change_announced, tool_failure
 from core.tools import _programmatic_results as bridge
 from core.tools.model_names import SHELL_MODEL_NAME
@@ -319,7 +319,9 @@ def test_registry_is_resolved_per_project_and_only_identity_runs_pass_their_agen
         "proj-skill",
         "---\nname: proj-skill\ndescription: Project scoped.\n---\n\nBody.\n",
     )
-    project_registry = SkillRegistry.load(tmp_path / "project-skills")
+    project_registry = SkillRegistry.load(
+        tmp_path / "project-skills", origins=[project_skill_origin("vbot")]
+    )
     calls: list[tuple[str | None, str | None]] = []
 
     def resolver(project_id: str | None, identity_agent_id: str | None) -> SkillRegistry:

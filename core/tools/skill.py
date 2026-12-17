@@ -18,6 +18,7 @@ from core.skills.policy import SkillPackageRef
 from core.skills.requirements import environment_requirement_names
 from core.skills.skills import (
     SKILL_ORIGIN_AGENT,
+    SKILL_ORIGIN_PROJECT_PREFIX,
     SkillCatalogEntry,
     SkillRegistry,
     format_skill_catalog_entries,
@@ -374,20 +375,8 @@ def make_skill_handler(
     async def skill_handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
         identity_agent_id = _identity_agent_id(context)
 
-        async def current_registry() -> SkillRegistry:
-            registry: SkillRegistry = await run_tool_worker(
-                resolve_registry,
-                context.skill_project_id,
-                identity_agent_id,
-            )
-            return (
-                registry
-                if context.skill_ceiling is None
-                else registry.restricted_to(context.skill_ceiling)
-            )
-
         try:
-            skill_registry = await current_registry()
+            skill_registry = await run_tool_worker(_current_registry, resolve_registry, context)
         except ProjectNotFoundError:
             return _missing_project_failure(context.skill_project_id)
         name = arguments.get("name")
@@ -438,7 +427,7 @@ def make_skill_handler(
                 if inspect.isawaitable(refresh_result):
                     await refresh_result
             try:
-                skill_registry = await current_registry()
+                skill_registry = await run_tool_worker(_current_registry, resolve_registry, context)
             except ProjectNotFoundError:
                 return _missing_project_failure(context.skill_project_id)
             located = _locate_skill(skill_registry, requested, context.allowed_skills)
@@ -836,6 +825,23 @@ def _not_found_message(
     return f"{lead} Call skill without arguments to list the available Skills."
 
 
+def _current_registry(
+    resolve_registry: SkillRegistryResolver, context: ToolContext
+) -> SkillRegistry:
+    registry = resolve_registry(context.skill_project_id, _identity_agent_id(context))
+    if context.project_id is not None:
+        # A Team member's admitted names can outlive a Project disable. Never
+        # transfer them to a global package that now wins the same name.
+        registry = registry.restricted_to(
+            skill.name
+            for skill in registry.list_all()
+            if skill.name != "*" and (skill.origin or "").startswith(SKILL_ORIGIN_PROJECT_PREFIX)
+        )
+    if context.skill_ceiling is not None:
+        registry = registry.restricted_to(context.skill_ceiling)
+    return registry
+
+
 async def skill_loadable(
     resolve_registry: SkillRegistryResolver,
     context: ToolContext,
@@ -851,13 +857,9 @@ async def skill_loadable(
     if not context.can_call(SKILL_TOOL_NAME):
         return False
     try:
-        registry: SkillRegistry = await run_tool_worker(
-            resolve_registry, context.skill_project_id, _identity_agent_id(context)
-        )
+        registry = await run_tool_worker(_current_registry, resolve_registry, context)
     except ProjectNotFoundError:
         return False
-    if context.skill_ceiling is not None:
-        registry = registry.restricted_to(context.skill_ceiling)
     if not _is_skill_allowed(registry, name, context.allowed_skills) or (
         _unavailable_skill_message(registry, name, context.allowed_skills) is not None
     ):
