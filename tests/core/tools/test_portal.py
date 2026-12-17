@@ -342,6 +342,59 @@ async def test_a_session_holds_a_bounded_number_of_portals_until_one_closes(
 
 
 @pytest.mark.asyncio
+async def test_listeners_leave_every_portals_app_port_free() -> None:
+    _tools, portals, listeners = _setup()
+    owner = SessionAddress(None, "coder", "current")
+    # The next two ports suggested for the second listener are both app ports.
+    first, _ = await portals.open(owner, target_port=41002, title="first", path="/")
+    second, _ = await portals.open(owner, target_port=41003, title="second", path="/")
+
+    assert not portals.is_own_port(first.target_port)
+    assert not portals.is_own_port(second.target_port)
+    assert listeners.closed == [second.id, second.id]
+    await portals.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_forward_or_close_retires_an_outstanding_watch_probe() -> None:
+    now = 0.0
+    tick = asyncio.Event()
+    probing = asyncio.Event()
+    answer = asyncio.Event()
+    calls: list[int] = []
+
+    async def probe(port: int) -> bool:
+        calls.append(port)
+        if now:
+            probing.set()
+            await answer.wait()
+        return False
+
+    async def sleep(_delay: float) -> None:
+        await tick.wait()
+        tick.clear()
+
+    portals = PortalRegistry(probe=probe, sleep=sleep, clock=lambda: now)
+    portals.attach(_Listeners())
+    owner = SessionAddress(None, "coder", "current")
+    first, _ = await portals.open(owner, target_port=3000, title="first", path="/")
+    second, _ = await portals.open(owner, target_port=4000, title="second", path="/")
+
+    now = 12.0
+    tick.set()
+    await asyncio.wait_for(probing.wait(), 2)
+    portals.report_listening(first.id, True)
+    portals.close(second.id)
+    answer.set()
+    await asyncio.sleep(0)
+
+    [remaining] = portals.list(owner)
+    assert remaining.listening
+    assert calls == [3000, 4000, 3000]
+    await portals.aclose()
+
+
+@pytest.mark.asyncio
 async def test_archiving_sessions_closes_only_their_portals() -> None:
     portals = PortalRegistry(probe=lambda _port: asyncio.sleep(0, result=True))
     listeners = _Listeners()
@@ -363,7 +416,8 @@ async def test_archiving_sessions_closes_only_their_portals() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_open_leaves_no_listener_behind() -> None:
+@pytest.mark.parametrize("reason", ["caller", "archive", "detach", "shutdown"])
+async def test_a_cancelled_open_leaves_no_listener_behind(reason: str) -> None:
     probing = asyncio.Event()
 
     async def probe(_port: int) -> bool:
@@ -378,9 +432,16 @@ async def test_a_cancelled_open_leaves_no_listener_behind() -> None:
     opening = asyncio.ensure_future(portals.open(owner, target_port=5173, title="t", path="/"))
     await probing.wait()
 
-    opening.cancel()
+    if reason == "caller":
+        opening.cancel()
+    elif reason == "archive":
+        portals.close_sessions([owner])
+    elif reason == "detach":
+        portals.detach()
+    else:
+        await portals.aclose()
     with pytest.raises(asyncio.CancelledError):
-        await opening
+        await asyncio.wait_for(opening, 2)
 
     assert listeners.closed == listeners.opened != []
     assert portals.list(owner) == []
