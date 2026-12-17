@@ -18,6 +18,7 @@ from core.chat._request_images import RequestImageBudget
 from core.chat._run_state import RequestBuildInputs
 from core.chat.block_resolver import ContentBlockResolver
 from core.chat.content_blocks import ContentBlock, MediaBlock
+from core.chat.messages import TOOL_RESULT_COMPACTED_FIELD
 from core.computers.ssh import SshDirectory
 from core.extensions import ExtensionRecord
 from core.extensions.extensions import ExtensionDeclarations
@@ -207,8 +208,9 @@ async def test_exact_tool_pixels_survive_storage_and_replay_alongside_ordinary_i
 
 
 @pytest.mark.asyncio
-async def test_partially_stored_tool_images_keep_their_order_across_live_rebuilds(
-    start_runtime: StartRuntime, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("store_small", [True, False], ids=["mixed", "live-only"])
+async def test_tool_images_keep_their_order_across_live_rebuilds(
+    start_runtime: StartRuntime, monkeypatch: pytest.MonkeyPatch, store_small: bool
 ) -> None:
     small = io.BytesIO()
     Image.new("RGB", (8, 8), "red").save(small, format="PNG")
@@ -243,7 +245,8 @@ async def test_partially_stored_tool_images_keep_their_order_across_live_rebuild
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access={"mode": "all"}
         )
         runtime.tools.register("capture", "Test image source.", {"type": "object"}, capture)
-        monkeypatch.setattr(runtime.attachment_store, "_max_size_bytes", len(small.getvalue()))
+        limit = len(small.getvalue()) if store_small else 1
+        monkeypatch.setattr(runtime.attachment_store, "_max_size_bytes", limit)
         await runtime.chat_loop.send("coder", "capture", session_id="images")
         session = runtime.chat_sessions.get(session_address("coder", "images"))
         builder = runtime.chat_loop._requests
@@ -282,15 +285,30 @@ async def test_partially_stored_tool_images_keep_their_order_across_live_rebuild
             live_messages=remote.messages,
             route_changed=True,
         )
-        delivery = await session.attachment_delivery_id(full_access=True)
-        assert delivery in blocks(converted.messages)[1]["text"]
+        if store_small:
+            delivery = await session.attachment_delivery_id(full_access=True)
+            assert delivery in blocks(converted.messages)[1]["text"]
+        else:
+            assert "/tmp/saved.png" in blocks(converted.messages)[1]["text"]
         assert [b["media_type"] for b in blocks(converted.messages) if b["type"] == "media"] == [
             "image/webp",
             "image/webp",
         ]
-        assert "base64" not in json.dumps([message.to_dict() for message in session.load()])
+        history = session.load()
+        assert "base64" not in json.dumps([message.to_dict() for message in history])
         replay = await builder.build_request_state(agent, session, inputs=inputs)
-        assert blocks(replay.messages) == original[:2]
+        assert blocks(replay.messages) == (original[:2] if store_small else [])
+
+        compacted = [
+            replace(message, content=json.dumps({TOOL_RESULT_COMPACTED_FIELD: True}))
+            if message.role == "tool"
+            else message
+            for message in history
+        ]
+        after = await builder.rebuild_live_request_state(
+            agent, session, inputs=inputs.with_session_messages(compacted), live_messages=live
+        )
+        assert not blocks(after.messages)
 
 
 @pytest.mark.asyncio

@@ -734,10 +734,17 @@ class ChatCompactionHost:
                 on_read=read_paths.append,
             )
 
-        # The new prompt and Tool catalog must see the same personal Memory mode.
+        # The new prompt and Tool catalog must see the same Memory scopes.
         # Keep the Run's other settings and only adopt this Agent on commit.
-        if agent.memory_prompt_mode != refreshed_agent.memory_prompt_mode:
-            agent = replace(agent, memory_prompt_mode=refreshed_agent.memory_prompt_mode)
+        if (
+            agent.memory_prompt_mode != refreshed_agent.memory_prompt_mode
+            or agent.project_memory_enabled != refreshed_agent.project_memory_enabled
+        ):
+            agent = replace(
+                agent,
+                memory_prompt_mode=refreshed_agent.memory_prompt_mode,
+                project_memory_enabled=refreshed_agent.project_memory_enabled,
+            )
         available_skill_names = self._requests.available_skill_names(agent, prompt_skill_registry)
         return _CompactionPromptRefresh(
             run_agent=agent,

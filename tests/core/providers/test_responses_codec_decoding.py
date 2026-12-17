@@ -159,7 +159,12 @@ def test_completed_text_parts_precede_later_deltas_even_when_their_text_repeats(
     for delta in decode_responses_sse(lines, state):
         accumulator.add_delta(delta)
     assert accumulator.finalize_assistant_fields().content == "AlphaBetaBeta"
-    assert state.normalized_response()["content"] == "AlphaBetaBeta"
+    normalized = state.normalized_response()
+    assert normalized["content"] == "AlphaBetaBeta"
+    assert normalized["reasoning_meta"]["response_output"] == [
+        item,
+        {"type": "message", "role": "assistant", "content": [repeated]},
+    ]
 
 
 def test_refusal_blocks_are_not_reasoning() -> None:
@@ -893,6 +898,100 @@ def _arguments(delta: str, **fields: Any) -> str:
                 {"type": "finish", "reason": TERMINAL_OUTCOME_CONTENT_FILTERED},
             ],
             id="incomplete-event-never-authorizes-calls-despite-conflicting-status",
+        ),
+        pytest.param(
+            [
+                sse_event("response.output_item.done", {"output_index": 0, "item": _SUMMARY_ITEM}),
+                _added(
+                    {**_PARTIAL_MESSAGE, "phase": "final_answer", "status": "in_progress"},
+                    output_index=1,
+                ),
+                sse_event("response.output_text.delta", {"item_id": "msg_1", "delta": "Do"}),
+                sse_event("response.output_text.done", {"text": "Done"}),
+                _completed({"id": "resp_1", "output": []}),
+            ],
+            [
+                _summary_delta("Need docs lookup."),
+                {"type": "reasoning_meta", "reasoning_meta": {"reasoning_items": [_SUMMARY_ITEM]}},
+                {"type": "content_delta", "text": "Do"},
+                {"type": "content_delta", "text": "ne", "streamed": False},
+                _completion_meta("resp_1", [_SUMMARY_ITEM, _FINAL_MESSAGE]),
+                _FINISH_STOP,
+            ],
+            id="unfinished-message-keeps-its-identity-after-reasoning",
+        ),
+        pytest.param(
+            [
+                sse_event("response.output_text.delta", {"delta": "Checking"}),
+                _added(_DOCS_SEARCH),
+                _completed({"output": []}),
+            ],
+            [
+                {"type": "content_delta", "text": "Checking"},
+                _tool_delta("call_1", name="search", arguments='{"q":"docs"}'),
+                {
+                    "type": "reasoning_meta",
+                    "reasoning_meta": {
+                        "response_output": [
+                            {
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "Checking"}],
+                            },
+                            _DOCS_SEARCH,
+                        ],
+                    },
+                },
+                _FINISH_TOOL_CALLS,
+            ],
+            id="unindexed-text-precedes-sibling-call-on-replay",
+        ),
+        pytest.param(
+            [
+                sse_event("response.output_text.delta", {"delta": "Almost"}),
+                sse_event("response.output_item.done", {"item": _FINAL_MESSAGE}),
+                sse_event("response.output_text.delta", {"delta": "Done"}),
+                _completed({"output": []}),
+            ],
+            [
+                {"type": "content_delta", "text": "Almost"},
+                {"type": "content_delta", "text": "Done", "streamed": False},
+                {"type": "content_delta", "text": "Done"},
+                {
+                    "type": "reasoning_meta",
+                    "reasoning_meta": {
+                        "response_output": [
+                            {
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "Almost"}],
+                            },
+                            _FINAL_MESSAGE,
+                            {
+                                "type": "message",
+                                "role": "assistant",
+                                "content": _FINAL_MESSAGE["content"],
+                            },
+                        ],
+                    },
+                },
+                _FINISH_STOP,
+            ],
+            id="unindexed-complete-message-between-delta-only-items",
+        ),
+        pytest.param(
+            [
+                sse_event("response.output_text.delta", {"output_index": 4, "delta": "Do"}),
+                sse_event("response.output_item.done", {"item": _FINAL_MESSAGE}),
+                _completed({"output": []}),
+            ],
+            [
+                {"type": "content_delta", "text": "Do"},
+                {"type": "content_delta", "text": "ne", "streamed": False},
+                {"type": "reasoning_meta", "reasoning_meta": {"response_output": [_FINAL_MESSAGE]}},
+                _FINISH_STOP,
+            ],
+            id="unindexed-final-item-completes-a-sparse-output-slot-once",
         ),
         pytest.param(
             [

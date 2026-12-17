@@ -132,7 +132,7 @@ def _prepare_request_messages(
 
 
 class _RunOnlyImageNote(dict[str, object]):
-    """Keep an unstored image's position in a partially stored Tool Result.
+    """Keep an unstored image's source and position in a Tool Result.
 
     The path note survives image omission and text-only fallback. Only its normal
     fields reach the wire. The source stays in memory for re-rendering this Run.
@@ -154,18 +154,27 @@ def _request_content_resolution_inputs(
     if _session_has_any_content_blocks(effective_messages):
         current_user_message = _last_user_message(effective_messages)
     stored = _tool_media_outputs(effective_messages)
-    if not stored:
-        return current_user_message, {}
-    positions = history_request_positions(effective_messages, request_messages)
-    outputs = {positions[index]: media for index, media in stored.items() if index in positions}
-    if live_messages is not None:
-        # Merge before rendering and image limits, so both sources use the
-        # receiving route and keep their positions. Compacted Results have no outputs.
+    outputs: dict[int, list[JsonObject]] = {}
+    if stored:
+        positions = history_request_positions(effective_messages, request_messages)
+        outputs = {positions[index]: media for index, media in stored.items() if index in positions}
+    if live_messages and any(TOOL_RESULT_CONTENT_BLOCKS_FIELD in m for m in live_messages):
+        from core.compaction import is_compacted_tool_result_content
+
+        # A text-only hop can leave just the notes. Re-render from the originals
+        # before image limits, even when the entire batch failed to persist.
         for position, live in matching_live_messages(request_messages, live_messages, "tool"):
-            if position in outputs:
-                for block in live.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD) or ():
-                    if isinstance(block, _RunOnlyImageNote):
-                        outputs[position].insert(block.index, block.image)
+            blocks = live.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD)
+            if not blocks:
+                continue
+            notes = [block for block in blocks if isinstance(block, _RunOnlyImageNote)]
+            if not notes or is_compacted_tool_result_content(
+                request_messages[position].get("content")
+            ):
+                continue
+            media = outputs.setdefault(position, [])
+            for note in notes:
+                media.insert(note.index, note.image)
     return current_user_message, outputs
 
 

@@ -85,8 +85,8 @@ concurrent Runs may briefly exceed it."""
 
 RESPONSES_MAX_IDLE_SOCKETS_PER_CONVERSATION = 2
 """Idle sockets kept per Session: its Run's and one for a side request (Session
-title, Extension sampling) with other instructions or Tools. The one whose
-continuation saves the fewest input items closes first."""
+title, Extension sampling) with other instructions or Tools. Keep the latest
+usable continuation and the longest of the remaining ones."""
 
 RESPONSES_SOCKET_MAX_AGE_SECONDS = 55 * 60
 """The backend ends a connection after 60 minutes
@@ -581,7 +581,10 @@ class ResponsesTransports:
             self._idle_seconds, self._expire, pooled
         )
         if len(sockets) > RESPONSES_MAX_IDLE_SOCKETS_PER_CONVERSATION:
-            self._retire(min(sockets, key=lambda idle: (idle.saved_items(), idle.idle_since)))
+            # A fresh prompt epoch starts small. Two long, older continuations
+            # must not evict each new reply before its very next Tool Result.
+            candidates = sockets[:-1] if pooled.saved_items() else sockets
+            self._retire(min(candidates, key=lambda idle: (idle.saved_items(), idle.idle_since)))
         self._evict_idle(self._max_sockets)
 
     # -- Closing ----------------------------------------------------------------

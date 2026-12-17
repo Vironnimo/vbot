@@ -85,6 +85,7 @@ class ResponsesStreamState:
     emitted_output_text: StringIO = field(default_factory=StringIO)
     output_sections: dict[tuple[int | None, int], StringIO] = field(default_factory=dict)
     open_output_section: tuple[int | None, int] | None = None
+    unindexed_text_position: int = 0
     emitted_reasoning_text: StringIO = field(default_factory=StringIO)
     summary_sections: dict[tuple[int, int], tuple[int, StringIO]] = field(default_factory=dict)
     reasoning_meta: dict[str, Any] | None = None
@@ -333,11 +334,22 @@ def _output_text_delta(
             if candidates:
                 key = candidates[0]
     elif key not in state.output_sections and unknown in state.output_sections:
-        state.output_sections[key] = state.output_sections.pop(unknown)
+        # A conflicting snapshot belongs to a different item. Keep the
+        # unindexed delta in its original position for full-context replay.
+        destination = key
+        if snapshot and not text.startswith(state.output_sections[unknown].getvalue()):
+            destination = (state.unindexed_text_position, content_index)
+        state.output_sections[destination] = state.output_sections.pop(unknown)
     state.open_output_section = None if snapshot else key
     parts = state.output_sections.get(key)
     if parts is None:
         parts = state.output_sections[key] = StringIO()
+        if key[0] is None:
+            # Keep the text's position even if a later Tool Call has no index either.
+            last = max(state.output_items_by_index, default=-1)
+            item = state.output_items_by_index.get(last, {})
+            pending = item.get("type") == "message" and not item.get("content")
+            state.unindexed_text_position = last if pending else last + 1
     if snapshot:
         if not text.startswith(parts.getvalue()):
             return []
@@ -481,8 +493,9 @@ def _output_item_event_deltas(
     item = event_data.get("item")
     if not isinstance(item, Mapping):
         return []
-    _record_stream_output_item(event_data, item, state)
+    item_index = _record_stream_output_item(event_data, item, state)
     if item_done and item.get("type") == "message":
+        event_data = {**event_data, "output_index": item_index}
         # A later item can start streaming before the response's final
         # snapshot. Fill this item's missing text while it is still in order.
         content = item.get("content")
@@ -631,7 +644,13 @@ def _completed_event_deltas(
     ):
         state.emitted_output_text.write(content_backfill)
         deltas.append({"type": "content_delta", "text": content_backfill, "streamed": False})
-    reasoning_meta = _extract_reasoning_meta(response, output_items)
+    # A nonempty response_output supersedes the canonical Assistant text on
+    # replay. Gateways can finish some items but leave others as text deltas.
+    # Only repair the replay copy: a WebSocket continuation needs raw evidence.
+    replay = output_items
+    if not completed_output_items and output_items and len(emitted) > len(content or ""):
+        replay = _with_streamed_messages(output_items, state)
+    reasoning_meta = _extract_reasoning_meta(response, replay)
     if reasoning_meta is not None:
         _record_reasoning_meta(reasoning_meta, state)
         deltas.append({"type": "reasoning_meta", "reasoning_meta": reasoning_meta})
@@ -658,24 +677,80 @@ def _completed_event_deltas(
     return deltas
 
 
+def _with_streamed_messages(
+    items: list[Mapping[str, Any]], state: ResponsesStreamState
+) -> list[Mapping[str, Any]]:
+    """Fill unfinished Assistant messages in place among Reasoning and Tool Calls."""
+    indexed = dict(zip(sorted(state.output_items_by_index), items, strict=True))
+    sections: dict[int, dict[int, str]] = {}
+    for (index, part), section in state.output_sections.items():
+        position = index if index is not None else state.unindexed_text_position
+        sections.setdefault(position, {})[part] = section.getvalue()
+
+    replay: list[Mapping[str, Any]] = []
+    for position in sorted(indexed.keys() | sections.keys()):
+        item = indexed.get(position)
+        if position in sections:
+            parts = sections[position]
+            message = item is not None and item.get("type") == "message"
+            base = item if message and item is not None else {}
+            existing = "".join(_message_output_text_parts(base.get("content")))
+            text = "".join(parts[index] for index in sorted(parts))
+            if text and text != existing and text.startswith(existing):
+                restored = {
+                    "type": "message",
+                    "role": "assistant",
+                    **base,
+                    "content": [{"type": "output_text", "text": text}],
+                }
+                if restored.get("status") == "in_progress":
+                    del restored["status"]
+                replay.append(restored)
+                if message:
+                    continue
+        if item is not None:
+            replay.append(item)
+    return replay
+
+
 def _record_stream_output_item(
     event_data: Mapping[str, Any],
     item: Mapping[str, Any],
     state: ResponsesStreamState,
-) -> None:
+) -> int:
     output_index = event_data.get("output_index")
-    if isinstance(output_index, int) and output_index >= 0:
+    if isinstance(output_index, int) and not isinstance(output_index, bool) and output_index >= 0:
         state.output_items_by_index[output_index] = dict(item)
-        return
+        return output_index
     stable_id = item.get("id") or item.get("call_id")
     if isinstance(stable_id, str) and stable_id:
         for existing_index, existing_item in state.output_items_by_index.items():
             existing_id = existing_item.get("id") or existing_item.get("call_id")
             if existing_id == stable_id:
                 state.output_items_by_index[existing_index] = dict(item)
-                return
+                return existing_index
     next_index = max(state.output_items_by_index, default=-1) + 1
+    if item.get("type") == "message":
+        # Match a final snapshot to a delta-only slot even when preceding
+        # indices are missing. Never collapse two completed sibling messages.
+        text = "".join(_message_output_text_parts(item.get("content")))
+        for (index, part), prior in state.output_sections.items():
+            if part:
+                continue
+            position = index if index is not None else state.unindexed_text_position
+            previous = state.output_items_by_index.get(position)
+            if previous is not None and (
+                previous.get("type") != "message"
+                or previous.get("content")
+                or (stable_id and previous.get("id") not in (None, stable_id))
+            ):
+                continue
+            if text.startswith(prior.getvalue()):
+                next_index = position
+                break
+            next_index = max(next_index, position + 1)
     state.output_items_by_index[next_index] = dict(item)
+    return next_index
 
 
 def _ordered_stream_output_items(state: ResponsesStreamState) -> list[Mapping[str, Any]]:

@@ -1407,6 +1407,31 @@ async def test_auxiliary_developer_prompt_preserves_the_chat_socket(
 _CHANGED_TOOLS = [{**CODEX_TOOLS[0], "description": "Look up other data"}]
 
 
+@pytest.mark.asyncio
+async def test_two_longer_histories_do_not_displace_every_new_short_continuation() -> None:
+    longest = FakeCodexWebSocket([_tool_call_turn("long"), _final_turn("long_next")])
+    middle = FakeCodexWebSocket([_tool_call_turn("medium")])
+    fresh = FakeCodexWebSocket([_tool_call_turn("fresh"), _final_turn("fresh_next")])
+    connector = FakeCodexWebSocketConnector([longest, middle, fresh])
+    transports = ResponsesTransports()
+    adapter = codex_adapter(responses_websocket_connect=connector, responses_transports=transports)
+    extra = [{"role": "assistant", "content": "Okay."}, {"role": "user", "content": "Continue."}]
+    history = [*SAMPLE_MESSAGES, *extra, *extra]
+    try:
+        old = await _send(adapter, history, tools=CODEX_TOOLS)
+        await _send(adapter, [*SAMPLE_MESSAGES, *extra], tools=_CHANGED_TOOLS)
+        turn = await _send(adapter)
+        await _send(adapter, _messages_with_tool_result(turn))
+        await _send(adapter, _messages_with_tool_result(old, history), tools=CODEX_TOOLS)
+        assert fresh.sent_payloads[1]["previous_response_id"] == "fresh"
+        assert longest.sent_payloads[1]["previous_response_id"] == "long"
+        await _settle(middle)
+        assert middle.closed
+    finally:
+        await adapter.aclose()
+        await transports.aclose()
+
+
 @pytest.mark.parametrize(
     ("next_run", "request_change", "history", "old_socket_closes"),
     [
