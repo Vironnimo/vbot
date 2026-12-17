@@ -128,6 +128,7 @@ _CRON_EMAIL = obj(
 )
 _CRON_FIELDS = {
     "agent_id": _AGENT,
+    **_AGENT_PROFILE,
     "name": nullable(_text("Display name; omission derives it from the prompt on creation.")),
     "prompt": _text("Instruction used by the scheduled nonhuman Run."),
     "schedule_type": enum(
@@ -193,10 +194,11 @@ _CRON_UPDATE = params(
     ("id",),
 )
 _CRON_UPDATE["allOf"] = [
+    {"if": {"required": ["expected_incarnation"]}, "then": {"required": ["agent_id"]}},
     {
         "if": {"required": ["schedule_type"], "properties": {"schedule_type": {"const": "once"}}},
         "then": {"properties": {"repeat": integer(1)}},
-    }
+    },
 ]
 _CRON_READ = params(
     {

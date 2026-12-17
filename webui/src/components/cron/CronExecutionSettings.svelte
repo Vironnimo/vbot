@@ -7,6 +7,7 @@
     markDefaultOption,
   } from '$lib/defaultChoice.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
+  import { cronAgentSelection } from '$lib/cronView.js';
   import { listModels, listConnections } from '$lib/api.js';
   import {
     reasoningForModelValue,
@@ -45,7 +46,8 @@
       !editor.isEventSchedule &&
       !(editor.isStartupSchedule && values.startup_mode === 'once'),
   );
-  let address = $derived(parseAgentAddress(values.agent_id));
+  let selectedAgent = $derived(cronAgentSelection(values, agents));
+  let address = $derived(parseAgentAddress(selectedAgent));
   let existing = $derived(values.session_mode === 'existing');
   let busy = $derived(editor.isCreating && editor.submittingForm);
   // The fixed Session's summary, from the Session picker.
@@ -179,7 +181,7 @@
           <SearchableDropdown
             id="cron-form-agent"
             disabled={busy}
-            value={values.agent_id}
+            value={selectedAgent}
             options={agentOptions}
             ariaLabel={t('cron.form.agent')}
             placeholder={t('cron.form.agentPlaceholder')}

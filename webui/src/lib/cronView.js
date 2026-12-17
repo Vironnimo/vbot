@@ -382,7 +382,11 @@ export function createCronViewState() {
   };
 }
 
-export function createCronFormValues(job = null, systemTimezone = 'UTC') {
+export function createCronFormValues(
+  job = null,
+  systemTimezone = 'UTC',
+  agents = [],
+) {
   if (!job) {
     const schedule = defaultScheduleFields();
     return {
@@ -446,7 +450,7 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
       normalized.remaining_runs === null
         ? ''
         : String(normalized.remaining_runs),
-    ...cronSessionFields(normalized),
+    ...cronSessionFields(normalized, agents),
     startup_mode: normalized.startup_mode ?? 'once',
     model_override: normalized.run_overrides?.model ?? '',
     thinking_effort_override: normalized.run_overrides?.thinking_effort ?? '',
@@ -603,6 +607,7 @@ export function cronFormFingerprint(formValues) {
   const schedule = normalizeScheduleType(values.schedule_type);
   return JSON.stringify({
     agent_id: requiredText(values.agent_id),
+    expected_incarnation: values.expected_incarnation ?? null,
     name: requiredText(values.name),
     startup_mode:
       values.schedule_type === 'startup' ? values.startup_mode : null,
@@ -655,13 +660,27 @@ function cronRunOverrides(values) {
   return overrides;
 }
 
+function agentIncarnation(agents, address) {
+  return agents?.find((agent) => agent.id === address)?.created_at ?? null;
+}
+
+// Do not display a replacement as selected. Its option stays available so
+// the user can explicitly choose it, including when the id is unchanged.
+export function cronAgentSelection(values, agents) {
+  const current = agentIncarnation(agents, values.agent_id);
+  return current && current !== values.expected_incarnation
+    ? ''
+    : values.agent_id;
+}
+
 // Calendar and Automations both edit the same Session binding. An Automation's
 // own conversation has no pinned id, just like a fresh Session for each Run.
-export function cronSessionFields(job) {
+export function cronSessionFields(job, agents = []) {
   const rule = job?.session_rule ?? (job?.session_id ? 'pinned' : 'new');
   const agentId = cronJobTarget(job);
   return {
     agent_id: agentId,
+    expected_incarnation: agentIncarnation(agents, agentId),
     session_id: job?.session_id ?? '',
     session_mode: rule === 'pinned' ? 'existing' : rule,
     working_project_choice:
@@ -717,8 +736,11 @@ export function trackCronRequest(submitted = null) {
 
 // Another editor can change the binding during our save. Adopt the server's
 // binding as a unit unless the user has already started choosing another one.
-export function applySavedCronSession(values, submitted, job) {
-  const binding = cronSessionFields(job);
+export function applySavedCronSession(values, submitted, job, agents) {
+  const binding = cronSessionFields(job, agents);
+  // A roster refresh may already show a different Agent under the same id.
+  if (binding.agent_id === submitted.agent_id)
+    binding.expected_incarnation = submitted.expected_incarnation;
   if (Object.keys(binding).every((key) => values[key] === submitted[key]))
     Object.assign(values, binding);
   return binding;
@@ -726,12 +748,20 @@ export function applySavedCronSession(values, submitted, job) {
 
 // The two modes that create Sessions share a location. A pinned Session
 // and a Project Agent each determine their own location.
-export function updateCronFormField(values, field, value) {
-  if (values[field] === value) return;
+export function updateCronFormField(values, field, value, agents) {
   if (field === 'agent_id') {
+    const incarnation = agentIncarnation(agents, value);
+    if (
+      values.agent_id === value &&
+      values.expected_incarnation === incarnation
+    )
+      return;
+    values.expected_incarnation = incarnation;
     values.session_id = '';
     values.session_mode = 'new';
     values.working_project_choice = '';
+  } else if (values[field] === value) {
+    return;
   } else if (field === 'session_mode') {
     values.session_id = '';
     if (value === 'existing' || values.session_mode === 'existing')
@@ -766,6 +796,7 @@ export function cronKeepsDefaultProject(values, baseline) {
     cronNeedsProjectChoice(values) &&
     !baseline.working_project_choice &&
     baseline.agent_id === values.agent_id &&
+    baseline.expected_incarnation === values.expected_incarnation &&
     baseline.session_mode === values.session_mode,
   );
 }
@@ -777,6 +808,7 @@ export function cronSessionPayload(values, baseline = null) {
   if (
     baseline &&
     baseline.agent_id === values.agent_id &&
+    baseline.expected_incarnation === values.expected_incarnation &&
     baseline.session_mode === values.session_mode &&
     baseline.session_id === values.session_id &&
     workingProjectChoice(baseline) === choice
@@ -784,6 +816,11 @@ export function cronSessionPayload(values, baseline = null) {
     return {};
 
   const payload = { agent_id: requiredText(values.agent_id) };
+  if (
+    values.expected_incarnation &&
+    !parseAgentAddress(payload.agent_id).projectId
+  )
+    payload.expected_incarnation = values.expected_incarnation;
   const sessionId = optionalText(values.session_id);
   if (baseline || sessionId !== null) payload.session_id = sessionId;
   if (baseline || values.session_mode === 'same')

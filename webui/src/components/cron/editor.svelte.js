@@ -220,9 +220,18 @@ export function createCronEditor(context) {
     }
     isCreating = false;
     selectedJobId = job.id;
-    formValues = createCronFormValues(job, context.viewState.systemTimezone);
+    formValues = createCronFormValues(
+      job,
+      context.viewState.systemTimezone,
+      context.viewState.agents,
+    );
     if (!formValues.agent_id) {
-      formValues.agent_id = context.viewState.agents[0]?.id ?? '';
+      updateCronFormField(
+        formValues,
+        'agent_id',
+        context.viewState.agents[0]?.id ?? '',
+        context.viewState.agents,
+      );
     }
     formBaseline = cronFormFingerprint(formValues);
     formErrorMessage = '';
@@ -244,7 +253,12 @@ export function createCronEditor(context) {
     forgetSecret();
     isCreating = true;
     const blank = createCronFormValues(null, context.viewState.systemTimezone);
-    blank.agent_id = context.viewState.agents[0]?.id ?? '';
+    updateCronFormField(
+      blank,
+      'agent_id',
+      context.viewState.agents[0]?.id ?? '',
+      context.viewState.agents,
+    );
     const draft = context.newJobDraft;
     formValues = draft ? $state.snapshot(draft) : blank;
     formBaseline = cronFormFingerprint(blank);
@@ -334,7 +348,7 @@ export function createCronEditor(context) {
       value !== formValues[fieldName]
     )
       forgetSecret();
-    updateCronFormField(formValues, fieldName, value);
+    updateCronFormField(formValues, fieldName, value, context.viewState.agents);
     formErrorMessage = '';
   }
 
@@ -505,20 +519,23 @@ export function createCronEditor(context) {
       const savedJob = context.jobs.find((job) => job.id === targetJobId);
       if (creating && savedJob) {
         selectJobNow(savedJob);
+      } else if (savedJob) {
+        formBaseline = cronFormFingerprint({
+          ...createCronFormValues(savedJob, context.viewState.systemTimezone),
+          ...applySavedCronSession(
+            formValues,
+            submitted,
+            savedJob,
+            context.viewState.agents,
+          ),
+        });
+        if (!cronRepeatChanged(formValues, submitted))
+          formValues.repeat = savedValues.repeat;
+        formValues.original_run_overrides = savedJob.run_overrides ?? {};
+        formValues.original_permission_rules =
+          savedJob.permission_rules ?? null;
       } else {
-        formBaseline = savedJob
-          ? cronFormFingerprint(
-              createCronFormValues(savedJob, context.viewState.systemTimezone),
-            )
-          : JSON.stringify(submitted);
-        if (savedJob) {
-          if (!cronRepeatChanged(formValues, submitted))
-            formValues.repeat = savedValues.repeat;
-          applySavedCronSession(formValues, submitted, savedJob);
-          formValues.original_run_overrides = savedJob.run_overrides ?? {};
-          formValues.original_permission_rules =
-            savedJob.permission_rules ?? null;
-        }
+        formBaseline = JSON.stringify(submitted);
       }
       if (creating && targetJobId)
         context.navigation.replace([targetJobId, 'settings']);

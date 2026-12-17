@@ -145,7 +145,9 @@ function serveWindow(window, jobs = []) {
       return Promise.resolve({ jobs, system_timezone: window.system_timezone });
     }
     if (method === 'agent.list') {
-      return Promise.resolve({ agents: [{ id: 'main', name: 'Main' }] });
+      return Promise.resolve({
+        agents: [{ id: 'main', name: 'Main', created_at: 'main-stamp' }],
+      });
     }
     if (method === 'project.list') {
       return Promise.resolve({ projects: [] });

@@ -160,6 +160,7 @@ describe('CronView', () => {
             {
               id: 'agent-alpha',
               name: 'Alpha',
+              created_at: 'alpha-stamp',
               model: 'fake/general',
               root_project_id: 'other',
             },
@@ -1244,6 +1245,7 @@ describe('CronView', () => {
     await waitForCondition(() => createCronJobMock.mock.calls.length === 1);
     expect(createCronJobMock).toHaveBeenCalledWith({
       agent_id: 'agent-alpha',
+      expected_incarnation: 'alpha-stamp',
       name: 'Morning digest',
       prompt: 'Prepare morning digest',
       schedule_type: 'cron',
@@ -1431,12 +1433,14 @@ describe('CronView', () => {
     listCronJobsMock.mockImplementation(async () => ({ jobs: [job] }));
     const pending = Promise.withResolvers();
     updateCronJobMock.mockReturnValueOnce(pending.promise);
-    mountView({
+    const props = reactiveProps({
       navigation: createStandaloneNavigation([job.id, 'settings']),
+      agentsRefreshToken: 0,
       subscribeAgentRenames(listener) {
         rename = listener;
       },
     });
+    mountedComponent = mount(CronView, { target: document.body, props });
     await waitForCondition(() => document.getElementById('cron-job-name'));
     const name = inputById('cron-job-name');
     name.value = 'Updated';
@@ -1446,14 +1450,24 @@ describe('CronView', () => {
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
     rename('agent-beta', 'other');
     rename('agent-alpha', 'agent-beta');
-    flushSync();
-    chooseOption('cron-form-agent', 'Agent Alpha');
+    const roster = [
+      { id: 'agent-alpha', name: 'Replacement', created_at: 'new-alpha' },
+      { id: 'agent-beta', name: 'Agent Beta', created_at: 'alpha-stamp' },
+    ];
+    rpcMock.mockImplementation(createAgentListRpcMock(roster));
+    props.agentsRefreshToken++;
+    await waitForCondition(() =>
+      document
+        .getElementById('cron-form-agent')
+        .textContent.includes('Agent Beta'),
+    );
+    chooseOption('cron-form-agent', 'Replacement');
     chooseOption('cron-working-project', t('cron.execution.workspace'));
     job = cronJob({ name: 'Updated', agent_id: 'agent-beta' });
     pending.resolve(job);
     await waitForCondition(() => findButtonByText(t('common.save')));
     expect(document.getElementById('cron-form-agent').textContent).toContain(
-      'Agent Alpha',
+      'Replacement',
     );
     const refreshed = Promise.withResolvers();
     job = cronJob({ name: 'Updated' });
@@ -1463,10 +1477,13 @@ describe('CronView', () => {
     await waitForCondition(() => listCronJobsMock.mock.calls.length === 3);
     expect(updateCronJobMock.mock.calls[1][0]).toMatchObject({
       agent_id: 'agent-alpha',
+      expected_incarnation: 'new-alpha',
       working_project_id: null,
     });
     rename('agent-beta', 'other');
     rename('agent-alpha', 'agent-beta');
+    roster[1].created_at = 'new-alpha';
+    props.agentsRefreshToken++;
     job = { ...job, agent_id: 'agent-beta' };
     refreshed.resolve({ jobs: [job] });
     await waitForCondition(() =>
@@ -2377,10 +2394,12 @@ function defaultAgents() {
     {
       id: 'agent-alpha',
       name: 'Agent Alpha',
+      created_at: 'alpha-stamp',
     },
     {
       id: 'agent-beta',
       name: 'Agent Beta',
+      created_at: 'beta-stamp',
     },
   ];
 }

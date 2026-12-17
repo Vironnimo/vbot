@@ -164,7 +164,7 @@ function choose(id, label) {
   flushSync();
 }
 function catalogRpc({
-  agents = [{ id: 'main', name: 'Main' }],
+  agents = [{ id: 'main', name: 'Main', created_at: 'main-stamp' }],
   projects = [],
 } = {}) {
   return async (method, params) => {
@@ -300,7 +300,14 @@ it('shows when each job of the event runs, for which Agent, and how it went', as
 it('adds a job 30 minutes before the start in a new Session, keeping the edit after a failed save', async () => {
   rpcMock.mockImplementation(
     catalogRpc({
-      agents: [{ id: 'main', name: 'Main', root_project_id: 'work' }],
+      agents: [
+        {
+          id: 'main',
+          name: 'Main',
+          created_at: 'main-stamp',
+          root_project_id: 'work',
+        },
+      ],
       projects: [
         { project_id: 'work', display_name: 'Work', scan: { team: [] } },
       ],
@@ -344,6 +351,7 @@ it('adds a job 30 minutes before the start in a new Session, keeping the edit af
   await settle();
   expect(rpcMock).toHaveBeenLastCalledWith('automation.create', {
     agent_id: 'main',
+    expected_incarnation: 'main-stamp',
     working_project_id: null,
     prompt: 'Prepare meeting',
     event_time: 'start - 30m',
@@ -363,7 +371,7 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
     catalogRpc({
       agents: [
         { id: 'main', name: 'Main' },
-        { id: 'helper', name: 'Helper' },
+        { id: 'helper', name: 'Helper', created_at: 'helper-stamp' },
       ],
       projects: [
         { project_id: 'work', display_name: 'Work', scan: { team: [] } },
@@ -414,6 +422,7 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
   expect(rpcMock).toHaveBeenCalledWith('automation.update', {
     id: 'cron-1',
     agent_id: 'helper',
+    expected_incarnation: 'helper-stamp',
     event_time: 'end + 2h',
     session_id: 'helper-s1',
     session_rule: 'pinned',
@@ -431,9 +440,67 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
   expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
     id: 'cron-1',
     agent_id: 'helper',
+    expected_incarnation: 'helper-stamp',
     session_rule: 'same',
     session_id: null,
     working_project_id: 'work',
+  });
+});
+
+it('keeps the original Identity on a rejected Workspace edit until the replacement is selected', async () => {
+  let agent = { id: 'main', name: 'Main', created_at: 'original' };
+  const backend = catalogRpc();
+  rpcMock.mockImplementation(async (method, params) => {
+    if (method === 'agent.list') return { agents: [agent] };
+    if (
+      method === 'automation.update' &&
+      params.expected_incarnation !== agent.created_at
+    )
+      throw new Error('Agent no longer exists');
+    return backend(method, params);
+  });
+  const props = reactiveProps({
+    eventId: 'event1',
+    occurrence: OCCURRENCE,
+    agentsRefreshToken: 0,
+    jobs: [job({ working_project_id: null })],
+  });
+  component = mount(CalendarEventJobs, { target: document.body, props });
+  await settle();
+  editJob();
+  await settle();
+  props.jobs = [
+    job({ target: 'desk', agent_id: 'desk', working_project_id: null }),
+  ];
+  agent = { id: 'main', name: 'Replacement', created_at: 'new' };
+  props.agentsRefreshToken++;
+  await settle();
+  choose('calendar-job-session-mode', t('automation.sameSession'));
+  button(t('common.save')).click();
+  await settle();
+  expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
+    id: 'cron-1',
+    agent_id: 'main',
+    expected_incarnation: 'original',
+    working_project_id: null,
+    session_rule: 'same',
+    session_id: null,
+  });
+  expect(document.body.textContent).toContain('Agent no longer exists');
+  expect(triggerLabel('calendar-job-target')).toBe(
+    t('calendar.jobs.chooseAgent'),
+  );
+  choose('calendar-job-target', 'Replacement');
+  choose('calendar-job-working-project', t('cron.execution.workspace'));
+  button(t('common.save')).click();
+  await settle();
+  expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
+    id: 'cron-1',
+    agent_id: 'main',
+    expected_incarnation: 'new',
+    working_project_id: null,
+    session_rule: 'new',
+    session_id: null,
   });
 });
 
@@ -515,6 +582,7 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
       id: 'cron-1',
       prompt: 'Latest edit',
       agent_id: 'main',
+      expected_incarnation: 'main-stamp',
       session_rule: 'same',
       session_id: null,
       working_project_id: null,
@@ -595,14 +663,15 @@ it.each([
   'keeps the open edit when a save returns %s',
   async (_label, renames, returned) => {
     let name = 'Main';
+    let deskStamp = 'other-stamp';
     let rename;
     const pending = Promise.withResolvers();
     rpcMock.mockImplementation(async (method, params) => {
       if (method === 'agent.list')
         return {
           agents: [
-            { id: 'main', name },
-            { id: 'desk', name: 'Desk' },
+            { id: 'main', name, created_at: 'main-stamp' },
+            { id: 'desk', name: 'Desk', created_at: deskStamp },
           ],
         };
       if (method === 'project.list') return { projects: [] };
@@ -647,6 +716,8 @@ it.each([
       prompt: 'Review the agenda',
     });
     for (const [from, to] of renames) rename(from, to);
+    deskStamp = 'main-stamp';
+    props.agentsRefreshToken++;
     pending.resolve(
       job({
         agent_id: returned,
@@ -664,6 +735,7 @@ it.each([
     expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
       id: 'cron-1',
       agent_id: 'desk',
+      expected_incarnation: 'main-stamp',
       session_rule: 'same',
       session_id: null,
       working_project_id: null,
