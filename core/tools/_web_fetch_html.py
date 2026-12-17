@@ -82,8 +82,12 @@ def _safe_url(value: str, base: str) -> str:
     value = value.strip()
     if not value or value.startswith("#"):
         return ""
-    absolute = urljoin(base, value)
-    parts = urlsplit(absolute)
+    try:
+        absolute = urljoin(base, value)
+        parts = urlsplit(absolute)
+    except ValueError:
+        # A broken authority in one link or <base> must not discard the page.
+        return ""
     if parts.scheme.lower() not in {"https", "http", "mailto", "tel"}:
         return ""
     if "utm_" in parts.query:
@@ -95,7 +99,11 @@ def _safe_url(value: str, base: str) -> str:
 
 def _is_icon(node: Tag) -> bool:
     sizes = [_attr(node, "width"), _attr(node, "height")]
-    return all(size.isdigit() and int(size) <= _ICON_PIXELS for size in sizes)
+    try:
+        return all(size.isdecimal() and int(size) <= _ICON_PIXELS for size in sizes)
+    except ValueError:
+        # An oversized decimal attribute can exceed Python's integer limit.
+        return False
 
 
 def _image_key(src: str) -> str:
