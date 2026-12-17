@@ -1201,9 +1201,12 @@ async def test_learned_image_format_preserves_pixels_animation_and_source_messag
         ]
 
     refusal = _error("Unsupported image format: image/gif")
+    original = messages(still)
+    mixed = [*original, {"role": "assistant", "content": "ok"}, *messages(animated)]
     with respx.mock:
         route = respx.post(path.url).mock(
             side_effect=[
+                _rejection(415, refusal),
                 _rejection(415, refusal),
                 path.success(),
                 path.success(),
@@ -1211,22 +1214,27 @@ async def test_learned_image_format_preserves_pixels_animation_and_source_messag
                 _rejection(415, refusal),
             ]
         )
-        original = messages(still)
+        # No retry can satisfy the format rejection while the animation remains.
+        with pytest.raises(ProviderError):
+            await paths.request(adapter, path, {}, mixed)
+        assert route.call_count == 1
         for _ in range(2):
             await paths.request(adapter, path, {}, original)
-        assert original == messages(still)
-        await paths.request(adapter, path, {}, messages(animated))
+        await paths.request(adapter, path, {}, mixed)
         with pytest.raises(ProviderError):
             await paths.request(adapter, path, {}, messages(animated))
-        urls = [
-            _sent(call.request, ("messages", 0, "content", 0, "image_url", "url"))
-            for call in route.calls
-        ]
-        assert urls[0] == "data:image/gif;base64," + still
-        assert urls[1] == urls[2] and urls[1].startswith("data:image/png;base64,")
-        with Image.open(io.BytesIO(base64.b64decode(urls[1].split(",", 1)[1]))) as result:
+        assert original == messages(still)
+
+        def url(call, index=0):
+            return _sent(call.request, ("messages", index, "content", 0, "image_url", "url"))
+
+        assert url(route.calls[1]) == "data:image/gif;base64," + still
+        png = url(route.calls[2])
+        assert png.startswith("data:image/png;base64,")
+        assert png == url(route.calls[3]) == url(route.calls[4])
+        with Image.open(io.BytesIO(base64.b64decode(png.split(",", 1)[1]))) as result:
             assert result.size == (3, 4) and result.convert("RGB").getpixel((0, 0)) == (255, 0, 0)
-        assert urls[3:] == ["data:image/gif;base64," + animated] * 2
+        assert url(route.calls[4], 2) == url(route.calls[5]) == "data:image/gif;base64," + animated
     await adapter.aclose()
 
 

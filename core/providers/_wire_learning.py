@@ -47,12 +47,16 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mappi
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from functools import partial
-from operator import ne
 from typing import Any, Literal
 
 from core.models.pricing import billing_details, nonnegative_amount
 from core.providers._local_load import learned_window, load_oom
-from core.providers._wire_compatibility import apply_shape, cached_shapes, rejected_shape
+from core.providers._wire_compatibility import (
+    apply_shape,
+    cached_shapes,
+    rejected_shape,
+    repaired_shape,
+)
 from core.providers.adapter import recoverable_body_limit
 from core.providers.errors import (
     NetworkError,
@@ -517,7 +521,9 @@ async def _wire_attempts(
                 if name in pending or changes.get(name) == value:
                     raise
                 changes[name] = pending[name] = value
-                revised = await revise_request(plan, partial(ne, request.payload))
+                revised = await revise_request(
+                    plan, partial(repaired_shape, name, profile.protocol, request.payload)
+                )
                 if revised is None:
                     raise
                 request = revised
