@@ -461,6 +461,33 @@ def test_archived_skills_are_restored_with_their_provenance_or_purged(
     assert (root / "demo" / "SKILL.md").is_file()
 
 
+@pytest.mark.parametrize("declaration", [None, "occupied"], ids=["missing-document", "renamed"])
+def test_restore_checks_the_archived_document_before_admitting_a_move(
+    service: SkillAuthoringService, root: Path, declaration: str | None
+) -> None:
+    service.create(root, "demo", skill_document(), writer=AGENT)
+    service.create(root, "occupied", skill_document("occupied"), writer=AGENT)
+    deleted = service.delete(root, "demo", writer=HUMAN_WRITER)
+    document = deleted.path / "SKILL.md"
+    if declaration is None:
+        document.unlink()
+    else:
+        document.write_text(skill_document(declaration), encoding="utf-8")
+    previous_history = history_lines(root)
+
+    with pytest.raises(SkillAuthoringError):
+        service.restore(root, str(deleted.archive_id), writer=HUMAN_WRITER)
+    assert not (root.parent / "skill-restore.json").exists()
+    assert deleted.revision is not None
+    for attempt in (service.check_revert, service.revert):
+        with pytest.raises(SkillAuthoringError) as error:
+            attempt(root, [deleted.revision], writer=HUMAN_WRITER)
+        assert not isinstance(error.value, SkillRevertIncompleteError)
+    assert not (root / "demo").exists()
+    assert deleted.path.is_dir()
+    assert history_lines(root) == previous_history
+
+
 def test_restore_keeps_the_archive_while_its_history_cannot_be_read(
     service: SkillAuthoringService, root: Path, monkeypatch: pytest.MonkeyPatch, deny_access
 ) -> None:
@@ -1177,6 +1204,61 @@ def test_revert_refuses_to_overwrite_a_later_change_and_changes_nothing(
     service.revert(root, [3, 4, 5], writer=HUMAN_WRITER)
     assert not (root / "demo" / "references").exists()
     assert not (root / "other" / "references").exists()
+
+
+@pytest.mark.parametrize("before, after", [("demo", "other"), ("other", "demo")])
+def test_grouped_revert_accounts_for_names_claimed_or_released_by_document_edits(
+    service: SkillAuthoringService,
+    root: Path,
+    before: str,
+    after: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service.create(root, "demo", skill_document(), writer=AGENT)
+    deleted = service.delete(root, "demo", writer=HUMAN_WRITER)
+    document = root / "other-folder" / "SKILL.md"
+    document.parent.mkdir()
+    document.write_text(skill_document(before), encoding="utf-8")
+    service.records(root)
+    document.write_text(skill_document(after), encoding="utf-8")
+    rename = service.history(root)[0]
+    assert rename.kind == "external" and deleted.revision is not None
+    targets = [deleted.revision, rename.id]
+
+    if before == "demo":
+        for attempt in (service.check_revert, service.revert):
+            with pytest.raises(SkillAuthoringError) as error:
+                attempt(root, targets, writer=HUMAN_WRITER)
+            assert not isinstance(error.value, SkillRevertIncompleteError)
+        assert document.read_text(encoding="utf-8") == skill_document(after)
+        assert deleted.path.is_dir()
+        assert not (root.parent / "skill-revert.json").exists()
+    else:
+        service.check_revert(root, targets, writer=HUMAN_WRITER)
+        # A name free during planning can be taken while the revert is pending.
+        original = revert_module.atomic_write_bytes
+
+        def interrupt(path: Path, data: bytes) -> None:
+            if path == document:
+                raise PermissionError("document locked")
+            original(path, data)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(revert_module, "atomic_write_bytes", interrupt)
+            with pytest.raises(SkillRevertIncompleteError):
+                service.revert(root, targets, writer=HUMAN_WRITER)
+        outside = root / "outside" / "SKILL.md"
+        outside.parent.mkdir()
+        outside.write_text(skill_document(before), encoding="utf-8")
+        with pytest.raises(SkillRevertIncompleteError):
+            service.revert(root, targets, writer=HUMAN_WRITER)
+        assert document.read_text(encoding="utf-8") == skill_document(after)
+        assert deleted.path.is_dir()
+        outside.unlink()
+        service.revert(root, targets, writer=HUMAN_WRITER)
+        assert document.read_text(encoding="utf-8") == skill_document(before)
+        assert (root / "demo" / "SKILL.md").is_file()
+        assert not deleted.path.exists()
 
 
 def test_revert_moves_skills_between_the_home_and_the_archive_and_flips_pins(

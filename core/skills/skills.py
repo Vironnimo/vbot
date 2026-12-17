@@ -793,7 +793,12 @@ def _load_skill_directory(
 
 
 def _read_skill_metadata(skill_file: Path) -> tuple[SkillMetadata | None, ValidationResult]:
-    content = skill_file.read_text(encoding="utf-8")
+    return _parse_skill_metadata(skill_file, skill_file.read_text(encoding="utf-8"))
+
+
+def _parse_skill_metadata(
+    skill_file: Path, content: str
+) -> tuple[SkillMetadata | None, ValidationResult]:
     front_matter, body, document_warnings = split_skill_document(content)
     fields, parse_warnings = parse_skill_front_matter(front_matter)
     fields, result = normalize_and_validate_skill_metadata(

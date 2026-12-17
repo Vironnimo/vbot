@@ -13,7 +13,12 @@ from core.skills._authoring_types import (
     SkillAuthor,
     SkillAuthoringError,
 )
-from core.skills._history import PROVENANCE_AUTHOR_KEY, document_fields, file_state
+from core.skills._history import (
+    PROVENANCE_AUTHOR_KEY,
+    document_fields,
+    existing_package,
+    file_state,
+)
 from core.skills._packages import is_redirect
 from core.skills.requirements import REQUIREMENTS_METADATA_KEY
 from core.skills.skill_validator import (
@@ -21,7 +26,12 @@ from core.skills.skill_validator import (
     MAX_SKILL_NAME_LENGTH,
     SKILL_NAME_TRIGGER_PATTERN,
 )
-from core.skills.skills import RESOURCE_DIRECTORIES, SKILL_FILENAME, SkillRegistry
+from core.skills.skills import (
+    RESOURCE_DIRECTORIES,
+    SKILL_FILENAME,
+    SkillRegistry,
+    _parse_skill_metadata,
+)
 from core.utils.atomic import atomic_write_bytes
 from core.utils.file_status import exists_strict, is_link_status
 from core.utils.ids import is_reserved_name, reserved_name_message
@@ -66,6 +76,23 @@ def _declared_name(package: Path) -> str:
     if not isinstance(name, str) or not name.strip():
         raise SkillAuthoringError("The archived package declares no Skill name.")
     return name.strip()
+
+
+def _projected_name(destination: Path, text: str) -> str:
+    """The name the registry would report after installing this document."""
+    metadata, _ = _parse_skill_metadata(destination / SKILL_FILENAME, text)
+    return metadata.name if metadata is not None else destination.name
+
+
+def _archived_name(package: Path, destination: Path) -> str | None:
+    """Use the live folder for name fallbacks, never the temporary archive id."""
+    if existing_package(package) is None:
+        return None
+    try:
+        text = (package / SKILL_FILENAME).read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return None
+    return _projected_name(destination, text)
 
 
 def _occupied_skill_name(destination: Path, name: str | None = None) -> bool:

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from core.skills._authoring_documents import (
+    _archived_name,
     _change_text,
     _declared_name,
     _occupied_skill_name,
@@ -241,7 +242,7 @@ class SkillArchives:
         folder = info.package_name if info is not None else name
         _validate_skill_name(name)
         destination = self._restore_destination(history, folder)
-        self._check_restore_destination(destination, name)
+        self._check_restore_destination(package, destination, name)
         history.observe(folder, None)
         status = package.lstat()
         intent = RestoreIntent(
@@ -264,13 +265,15 @@ class SkillArchives:
         _validate_skill_name(intent.name)
         destination = self._restore_destination(history, intent.package_name)
         source_exists = exists_strict(package, follow_symlinks=False)
-        if source_exists:
-            self._check_restore_destination(destination, intent.name, archive_id=intent.archive_id)
         current = package if source_exists else destination
         if not intent.matches(current):
             raise SkillAuthoringError(
                 f"The package for archive '{intent.archive_id}' changed or is missing. "
                 "Inspect the archive and the Skill folder before retrying the restore."
+            )
+        if source_exists:
+            self._check_restore_destination(
+                package, destination, intent.name, archive_id=intent.archive_id
             )
 
         # The intent and the restore revision must be durable before the package
@@ -299,7 +302,9 @@ class SkillArchives:
         sync_directory(journal.parent)
         if source_exists:
             destination.parent.mkdir(exist_ok=True)
-            self._check_restore_destination(destination, intent.name, archive_id=intent.archive_id)
+            self._check_restore_destination(
+                package, destination, intent.name, archive_id=intent.archive_id
+            )
             if not intent.matches(package):
                 raise SkillAuthoringError(
                     f"The package for archive '{intent.archive_id}' changed while restoring it."
@@ -318,16 +323,22 @@ class SkillArchives:
 
     @staticmethod
     def _check_restore_destination(
-        destination: Path, name: str, *, archive_id: str | None = None
+        package: Path, destination: Path, name: str, *, archive_id: str | None = None
     ) -> None:
-        if _occupied_skill_name(destination, name):
+        declared = _archived_name(package, destination)
+        if declared is None:
+            raise SkillAuthoringError(f"Archived Skill '{name}' has no readable {SKILL_FILENAME}.")
+        for candidate in dict.fromkeys((name, declared)):
+            if not _occupied_skill_name(destination, candidate):
+                continue
             if archive_id is not None:
                 raise SkillAuthoringError(
-                    f"A Skill named '{name}' appeared during the restore. Move the conflicting "
-                    f"package out of this Skill home before retrying archive '{archive_id}'."
+                    f"A Skill named '{candidate}' appeared during the restore. Move the "
+                    f"conflicting package out of this Skill home before retrying archive "
+                    f"'{archive_id}'."
                 )
             raise SkillAuthoringError(
-                f"A Skill named '{name}' already exists. Delete or rename it first, "
+                f"A Skill named '{candidate}' already exists. Delete or rename it first, "
                 "then restore this one."
             )
 
