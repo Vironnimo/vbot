@@ -172,15 +172,17 @@
       hiddenCount: allModelOptions.length - suitableOptions.length,
     }),
   );
-  let canStart = $derived(
+  // Skip and Optional setup stay available even when a refresh failed.
+  // Never save the previous catalog's selection while a read is unresolved.
+  let canSaveModel = $derived(
     Boolean(selectedOption) &&
       !loadingModels &&
+      !refreshingModels &&
       !modelsError &&
       !settingsError &&
-      !loadingSettings &&
-      !assigning &&
-      !transitioning,
+      !loadingSettings,
   );
+  let canStart = $derived(canSaveModel && !assigning && !transitioning);
 
   onMount(() => {
     void loadSettings();
@@ -312,7 +314,7 @@
         if (
           step === 'model' &&
           next !== 'provider' &&
-          selectedOption &&
+          canSaveModel &&
           !(await saveModel())
         )
           return false;
@@ -342,7 +344,7 @@
         if (
           saveSelection &&
           step === 'model' &&
-          selectedOption &&
+          canSaveModel &&
           !(await saveModel())
         )
           return false;
@@ -493,14 +495,14 @@
   }
 
   async function saveModel() {
-    if (!selectedOption) return false;
     const model = selectedModelValue;
     const agentId = activeAgentId || targetAgentId;
     assigning = true;
     assignError = '';
     try {
       const current = await getAgent(agentId);
-      if (disposed) return;
+      if (disposed || !canSaveModel || model !== selectedModelValue)
+        return false;
       const baseline = createAgentFormValues(current);
       const result = normalizeAgentForm(
         { ...baseline, model },

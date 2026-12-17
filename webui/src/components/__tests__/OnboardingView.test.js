@@ -965,6 +965,62 @@ describe('OnboardingView', () => {
     });
   });
 
+  it.each([
+    ['agent.get', 'dismiss'],
+    ['settings.get', 'model.customize'],
+    ['pending', 'model.customize'],
+  ])(
+    'does not save a stale Model after a %s refresh on %s',
+    async (refresh, action) => {
+      server.state.connected = true;
+      const props = reactiveProps({ modelsRefreshToken: 0 });
+      mountedComponent = mount(OnboardingView, {
+        target: document.body,
+        props,
+      });
+      await continueToModels();
+      await waitFor(() =>
+        expect(byText('button', 'Start chatting').disabled).toBe(false),
+      );
+
+      // Another client set a work Account while setup still shows the default.
+      const current = {
+        ...mainAgent(),
+        model: 'openrouter/anthropic/claude-sonnet-4::api-key:work',
+      };
+      const pending = Promise.withResolvers();
+      let refetching = true;
+      rpcMock.mockImplementation(async (method, params) => {
+        if (
+          refetching &&
+          (method === refresh ||
+            (refresh === 'pending' && method === 'agent.get'))
+        ) {
+          refetching = false;
+          if (refresh === 'pending') return pending.promise;
+          throw new Error('offline');
+        }
+        if (method === 'agent.get') return current;
+        return server.rpc(method, params);
+      });
+      props.modelsRefreshToken += 1;
+      await waitFor(() => {
+        expect(refetching).toBe(false);
+        if (refresh !== 'pending')
+          expect(document.querySelector('[role="alert"]')).toBeTruthy();
+        expect(byText('button', 'Start chatting').disabled).toBe(true);
+      });
+      byText('button', t('onboarding.' + action)).click();
+      await waitFor(() => {
+        if (action === 'dismiss')
+          expect(server.state.setup.auto_show).toBe(false);
+        else expect(server.state.setup.step).toBe('components');
+      });
+      expect(server.state.lastAgentUpdate).toBeNull();
+      pending.resolve(current);
+    },
+  );
+
   it('switches between connected Providers in the Model step and clears the old selection', async () => {
     server.state.connected = true;
     rpcMock.mockImplementation(async (method, params) => {
