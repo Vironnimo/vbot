@@ -972,12 +972,6 @@ class AgenticProgression:
                 finalization_violation = context.tool_progress.finalization_reason is not None
                 end_after_tools = False
                 finalization_request_reason: str | None = None
-                tool_limit_reached = (
-                    not finalization_violation
-                    and terminal_outcome == TERMINAL_OUTCOME_TOOL_CALLS
-                    and tool_iteration_limit is not None
-                    and context.tool_progress.iteration_count >= tool_iteration_limit
-                )
 
                 session.begin_defer_notes()
                 try:
@@ -993,54 +987,28 @@ class AgenticProgression:
                         terminal_outcome,
                         has_tool_calls=True,
                     )
-                    if terminal_outcome == TERMINAL_OUTCOME_TOOL_CALLS:
-                        if finalization_violation:
-                            tool_messages = await _fail_tool_calls_without_dispatch(
+                    if terminal_outcome == TERMINAL_OUTCOME_TOOL_CALLS and tool_round is not None:
+                        context.tool_progress.iteration_count += 1
+                        with measure(
+                            "chat.tool_round",
+                            track=track,
+                            name="tool round",
+                            args={**run_args, "tool_calls": len(assistant_message.tool_calls)},
+                        ):
+                            # Calls that arrived only with the end of the
+                            # response start now, after the started ones.
+                            finished = await self._tool_results._finish_tool_round(
+                                context,
                                 tool_dispatch_context,
-                                assistant_message.tool_calls,
-                                code=TOOL_FINALIZATION_DISABLED_FAILURE_CODE,
-                                message=TOOL_FINALIZATION_DISABLED_FAILURE_MESSAGE,
-                                retryable=False,
+                                tool_round,
+                                assistant_message.id,
+                                assistant_message.tool_calls[len(started_tool_calls) :],
                             )
-                            media_outputs: list[JsonObject] = []
-                        elif tool_limit_reached:
-                            finalization_request_reason = (
-                                "you reached this Run's limit of "
-                                f"{tool_iteration_limit} Tool rounds"
-                            )
-                            tool_messages = await _fail_tool_calls_without_dispatch(
-                                tool_dispatch_context,
-                                assistant_message.tool_calls,
-                                code=TOOL_ITERATION_LIMIT_FAILURE_CODE,
-                                message=TOOL_ITERATION_LIMIT_FAILURE_MESSAGE.format(
-                                    limit=tool_iteration_limit
-                                ),
-                                retryable=False,
-                            )
-                            media_outputs = []
-                        else:
-                            assert tool_round is not None
-                            context.tool_progress.iteration_count += 1
-                            with measure(
-                                "chat.tool_round",
-                                track=track,
-                                name="tool round",
-                                args={**run_args, "tool_calls": len(assistant_message.tool_calls)},
-                            ):
-                                # Calls that arrived only with the end of the
-                                # response start now, after the started ones.
-                                finished = await self._tool_results._finish_tool_round(
-                                    context,
-                                    tool_dispatch_context,
-                                    tool_round,
-                                    assistant_message.id,
-                                    assistant_message.tool_calls[len(started_tool_calls) :],
-                                )
-                                if finished is None:
-                                    return assistant_message
-                                tool_messages, media_outputs = finished
+                            if finished is None:
+                                return assistant_message
+                            tool_messages, media_outputs = finished
                     else:
-                        # The terminal outcome forbids starting further calls.
+                        # The terminal outcome or the Run forbids further calls.
                         # Calls that already started keep their real results.
                         tool_messages, media_outputs = [], []
                         if tool_round is not None and started_tool_calls:
@@ -1051,16 +1019,48 @@ class AgenticProgression:
                             if finished is None:
                                 return assistant_message
                             tool_messages, media_outputs = finished
-                        failure_code, failure_message = _terminal_tool_failure(terminal_outcome)
-                        tool_messages.extend(
-                            await _fail_tool_calls_without_dispatch(
+                        retryable: bool | None = None
+                        if terminal_outcome != TERMINAL_OUTCOME_TOOL_CALLS:
+                            failure_code, failure_message = _terminal_tool_failure(terminal_outcome)
+                        elif finalization_violation:
+                            failure_code = TOOL_FINALIZATION_DISABLED_FAILURE_CODE
+                            failure_message = TOOL_FINALIZATION_DISABLED_FAILURE_MESSAGE
+                            retryable = False
+                        else:
+                            # The iteration ceiling prevented opening a round.
+                            assert tool_iteration_limit is not None
+                            finalization_request_reason = (
+                                "you reached this Run's limit of "
+                                f"{tool_iteration_limit} Tool rounds"
+                            )
+                            failure_code = TOOL_ITERATION_LIMIT_FAILURE_CODE
+                            failure_message = TOOL_ITERATION_LIMIT_FAILURE_MESSAGE.format(
+                                limit=tool_iteration_limit
+                            )
+                            retryable = False
+                        try:
+                            async for refusal in _fail_tool_calls_without_dispatch(
                                 tool_dispatch_context,
                                 assistant_message.tool_calls[len(started_tool_calls) :],
                                 code=failure_code,
                                 message=failure_message,
+                                retryable=retryable,
                                 start_index=len(started_tool_calls),
+                            ):
+                                tool_messages.append(refusal)
+                        except asyncio.CancelledError:
+                            if not run.cancel_requested:
+                                raise
+                            # finish() already transferred native media out of
+                            # the round. Keep it and every completed refusal.
+                            await self._tool_results._persist_cancelled_results(
+                                context,
+                                tool_dispatch_context,
+                                assistant_message.id,
+                                tool_messages,
+                                media_outputs,
                             )
-                        )
+                            return assistant_message
                     # From here until their Results are persisted and
                     # acknowledged, a Run cancel must not drop work already done.
                     tool_messages, media_outputs = await _finish_visible_boundary(

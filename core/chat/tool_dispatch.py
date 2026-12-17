@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -493,8 +493,8 @@ async def _fail_tool_calls_without_dispatch(
     message: str,
     retryable: bool | None = None,
     start_index: int = 0,
-) -> list[ChatMessage]:
-    """Produce normal correlated failure Results without invoking any handler.
+) -> AsyncIterator[ChatMessage]:
+    """Yield each correlated failure as soon as its refusal completes.
 
     Chat uses this when the Provider's terminal outcome proves the emitted Tool
     Calls are unsafe to execute. Lifecycle events and canonical envelopes stay
@@ -509,7 +509,6 @@ async def _fail_tool_calls_without_dispatch(
         assistant_message_id=context.session.assistant_message_id,
         result_payloads=context,
     )
-    tool_messages: list[ChatMessage] = []
     for index, tool_call in enumerate(tool_calls, start=start_index):
         # Supply only the identity and policy used for event projection. No
         # executor, callbacks, approval or Secret substitution on this path.
@@ -532,13 +531,10 @@ async def _fail_tool_calls_without_dispatch(
         result = await registry.reject(
             recipient, tool_call.arguments, code=code, message=message, retryable=retryable
         )
-        tool_messages.append(
-            ChatMessage.tool(
-                tool_call_id=tool_call.id,
-                name=tool_call.name,
-                content=json.dumps(result, ensure_ascii=False, separators=(",", ":")),
-                timing=registry.timing_for_call(tool_call.id),
-                tool_display=registry.display_for_completed_call(tool_call.id),
-            )
+        yield ChatMessage.tool(
+            tool_call_id=tool_call.id,
+            name=tool_call.name,
+            content=json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+            timing=registry.timing_for_call(tool_call.id),
+            tool_display=registry.display_for_completed_call(tool_call.id),
         )
-    return tool_messages
