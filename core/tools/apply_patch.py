@@ -27,7 +27,7 @@ from core.tools._patch_requests import (
     normalize_patch_arguments,
     patch_operations,
 )
-from core.tools._patch_syntax import _HEADER, _Operation, _PatchError, quoted
+from core.tools._patch_syntax import _HEADER, _PatchError, quoted
 from core.tools._permission_preflight import authorize_paths
 from core.tools._ssh_files import SshFile, SshFiles, file_access
 from core.tools._tool_display import _builtin_display
@@ -135,13 +135,6 @@ def _request_failure(context: ToolContext, batch: ChangeBatch, error: _PatchErro
     return tool_failure(error.code, "\n".join(["No file was changed.", *message]))
 
 
-def _label_hunks(operations: list[_Operation]) -> None:
-    for operation in operations:
-        if operation.action == "update" and len(operation.hunks) > 1:
-            for number, hunk in enumerate(operation.hunks, 1):
-                hunk.label = hunk.label or f"hunk {number}"
-
-
 def _execute(
     context: ToolContext, arguments: JsonObject, state: FileReadState, ssh: SshFiles | None = None
 ) -> JsonObject:
@@ -158,12 +151,11 @@ def _execute(
         )
     except _PatchError as error:
         return _request_failure(context, batch, error)
-    _label_hunks(operations)
     interrupted = run_operations(context, state, batch, operations)
     if interrupted is not None:
         return interrupted
     # Each hunk, Add, Delete and Move that took effect is one edit.
-    edits = sum(outcome["status"] == "applied" for outcome in batch.results)
+    edits = sum(outcome.status == "applied" for outcome in batch.results)
     return patch_result(
         context, file_reports(context, batch, edits=edits), batch.results, cancelled_paths(batch)
     )

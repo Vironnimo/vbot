@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePath
 from typing import Literal
@@ -27,7 +27,7 @@ from typing import Literal
 from core.tools._change_preview import _PREVIEW_CONTEXT_LINES, _change_preview
 from core.tools._edit_engine import DeviationNote
 from core.tools._line_diff import TextLineDiff, line_opcodes
-from core.tools._patch_syntax import quoted
+from core.tools._patch_syntax import _EditRef, quoted
 from core.tools.arguments import LINE_NUMBER_GUTTER_SEPARATOR
 from core.tools.model_names import model_tool_name
 from core.tools.syntax_check import warning_for_edited_file, warning_for_written_file
@@ -54,6 +54,54 @@ _PARTIAL_LEAD = re.compile(
 _FILE_HEADS = ("Created ", "Replaced the content of ", "Deleted ", "Moved ", "Updated ")
 
 type EditOutcome = Literal["applied", "partial", "unchanged"]
+
+
+@dataclass
+class _StepResult:
+    """One write and the replacement requests it covers, in input order.
+
+    A write can succeed while some edits fail or do nothing. Its own error
+    (for example a failed readback) is separate from those individual failures.
+    """
+
+    action: str
+    path: str
+    where: str
+    edits: tuple[_EditRef, ...] = ()
+    status: Literal["applied", "already_applied", "unchanged", "failed", "partial", "skipped"] = (
+        "failed"
+    )
+    note: str = ""
+    error: JsonObject = field(default_factory=dict)
+    failures: dict[_EditRef, JsonObject] = field(default_factory=dict)
+    unchanged: dict[_EditRef, str] = field(default_factory=dict)
+
+    def fail(
+        self, error: JsonObject, *, status: Literal["failed", "partial", "skipped"] = "failed"
+    ) -> None:
+        self.status = status
+        # Path resolution can supply the same error to several steps. Each
+        # step adds its own context without changing any other edit's report.
+        self.error = error.copy()
+
+    @property
+    def failed(self) -> bool:
+        return self.status in _FAILED
+
+    @property
+    def single_edit(self) -> _EditRef:
+        (edit,) = self.edits
+        return edit
+
+    @property
+    def written_edits(self) -> list[int]:
+        if self.status not in {"applied", "partial"}:
+            return []
+        return [
+            edit.number
+            for edit in self.edits
+            if edit not in self.failures and edit not in self.unchanged
+        ]
 
 
 @dataclass
@@ -496,32 +544,31 @@ def _written_text(error: JsonObject, shown: set[int]) -> list[str]:
 
     The edit that ``replaced_by`` names replaced the failed edit's old text.
     """
-    parts = []
-    for item in error.get("written") or []:
-        first, last = int(item["first"]), int(item["last"])
+    parts: list[tuple[_EditRef, str]] = []
+    for edit, first, last in error.get("written") or []:
         if shown.intersection(range(first, last + 1)):
             lines = f"line {first}" if first == last else f"lines {first}-{last}"
-            parts.append((str(item["label"]), lines))
+            parts.append((edit, lines))
     sentences = []
-    replaced = str(error.get("replaced_by") or "")
-    if replaced:
-        wrote = "".join(f" and wrote {lines}" for label, lines in parts if label == replaced)
+    replaced: _EditRef | None = error.get("replaced_by")
+    if replaced is not None:
+        wrote = "".join(f" and wrote {lines}" for edit, lines in parts if edit == replaced)
         parts = [part for part in parts if part[0] != replaced]
         # Written with the call's other changes, that edit stays; else they go together.
         fix = (
-            f"to change that text again, use what {replaced} wrote as old_string"
+            f"to change that text again, use what {replaced.short} wrote as old_string"
             if error.get("replaced_kept")
             else "merge the two edits into one"
         )
         sentences.append(
-            f"{replaced[:1].upper()}{replaced[1:]} of this call already replaced this "
+            f"{replaced.short.capitalize()} of this call already replaced this "
             f"old_string{wrote}; {fix}."
         )
     if parts:
-        (label, lines), *rest = parts
-        sentence = f"{label[:1].upper()}{label[1:]} of this call wrote {lines}"
+        (edit, lines), *rest = parts
+        sentence = f"{edit.short.capitalize()} of this call wrote {lines}"
         sentences.append(
-            sentence + "".join(f"; {other} wrote {more}" for other, more in rest) + "."
+            sentence + "".join(f"; {other.short} wrote {more}" for other, more in rest) + "."
         )
     return sentences
 
@@ -630,33 +677,33 @@ def failure_text(error: JsonObject) -> str:
     return "\n".join(lines)
 
 
-def _entry_text(entry: JsonObject) -> str:
-    status = entry["status"]
+def _entry_text(entry: _StepResult) -> str:
+    status = entry.status
     prefix = {"failed": "Failed", "skipped": "Skipped", "partial": "Incomplete"}[status]
-    return f"{prefix}: {failure_text(entry['error'])}"
+    return f"{prefix}: {failure_text(entry.error)}"
 
 
 # Why a text replacement whose new text equals the text it matched changed nothing.
 EQUAL_TEXT = "the new text equals the current text; nothing to change."
 
 
-def _no_op_text(entry: JsonObject) -> str:
-    if entry.get("note"):
-        return str(entry["note"])
-    if entry["status"] == "unchanged":
-        return f"{entry['where']}: {EQUAL_TEXT}"
-    if entry["action"] == "add":
-        return f"{entry['where']} already has this content."
-    if entry["action"] == "move":
-        return f"{entry['where']} already has that name."
-    return f"{entry['where']} already contains this change."
+def _no_op_text(entry: _StepResult) -> str:
+    if entry.note:
+        return entry.note
+    if entry.status == "unchanged":
+        return f"{entry.where}: {EQUAL_TEXT}"
+    if entry.action == "add":
+        return f"{entry.where} already has this content."
+    if entry.action == "move":
+        return f"{entry.where} already has that name."
+    return f"{entry.where} already contains this change."
 
 
-def _partial_lead(entries: list[JsonObject], failed: list[JsonObject]) -> str:
+def _partial_lead(entries: list[_StepResult], failed: list[_StepResult]) -> str:
     total = len(entries)
-    done = sum(entry["status"] == "applied" for entry in entries)
+    done = sum(entry.status == "applied" for entry in entries)
     unchanged = total - done - len(failed)
-    incomplete = sum(entry["status"] == "partial" for entry in failed)
+    incomplete = sum(entry.status == "partial" for entry in failed)
     missed = len(failed) - incomplete
     if incomplete:
         counts = f"{done} of {total} changes fully applied; {incomplete} only in part"
@@ -676,7 +723,7 @@ def _record_notices(
     context: ToolContext,
     files: list[_FileReport],
     notes: list[str],
-    failed: list[JsonObject],
+    failed: list[_StepResult],
 ) -> None:
     """Record the user's notices: per-file notes and warnings, the call's notes, failures."""
     for report in files:
@@ -690,11 +737,11 @@ def _record_notices(
         context.add_display_notice("info", note)
     # A failure message names the file and change it is about.
     for entry in failed:
-        context.add_display_notice("error", str(entry["error"]["message"]))
+        context.add_display_notice("error", str(entry.error["message"]))
 
 
 def interrupted_result(
-    context: ToolContext, files: list[_FileReport], paths: list[str], prior: list[JsonObject]
+    context: ToolContext, files: list[_FileReport], paths: list[str], prior: list[_StepResult]
 ) -> JsonObject:
     """Report confirmed effects before a lost mutation reply and stop the batch."""
     targets = ", ".join(paths)
@@ -704,7 +751,7 @@ def interrupted_result(
         "Check the affected files before repeating it. "
         "No later changes were attempted."
     )
-    failed = [entry for entry in prior if entry["status"] in _FAILED]
+    failed = [entry for entry in prior if entry.failed]
     _record_notices(context, files, [], failed)
     context.add_display_notice("error", message)
     sections = [message]
@@ -718,24 +765,26 @@ def interrupted_result(
 def patch_result(
     context: ToolContext,
     files: list[_FileReport],
-    entries: list[JsonObject],
+    entries: list[_StepResult],
     cancelled: list[str],
     *,
     lead: str | None = None,
+    statuses: Sequence[str] = (),
 ) -> JsonObject:
     """Return the Tool Result envelope for a completed file edit call.
 
-    ``lead`` opens a partial result in place of the change counts.
+    ``lead`` opens a partial result in place of the change counts. Multi-file
+    edits list their individual statuses immediately after the lead.
     """
-    failed = [entry for entry in entries if entry["status"] in _FAILED]
-    no_ops = [entry for entry in entries if entry["status"] in {"unchanged", "already_applied"}]
+    failed = [entry for entry in entries if entry.failed]
+    no_ops = [entry for entry in entries if entry.status in {"unchanged", "already_applied"}]
     if failed and not files and len(failed) == len(entries):
         _record_notices(context, [], [], failed)
         if len(failed) == 1:
-            error = failed[0]["error"]
+            error = failed[0].error
             return tool_failure(
                 error["code"],
-                "No file was changed.\n" + failure_text(error),
+                "\n".join(["No file was changed.", *statuses, failure_text(error)]),
                 retryable=error.get("retryable"),
                 attempts_made=error.get("attempts_made"),
             )
@@ -744,6 +793,7 @@ def patch_result(
             "\n".join(
                 [
                     f"None of the {len(failed)} changes was applied; no file was changed.",
+                    *statuses,
                     *(_entry_text(entry) for entry in failed),
                 ]
             ),
@@ -751,6 +801,7 @@ def patch_result(
     sections: list[str] = []
     if failed:
         sections.append(lead or _partial_lead(entries, failed))
+    sections.extend(statuses)
     sections.extend(_file_text(report, partial=bool(failed)) for report in files)
     notes: list[str] = []
     # Changes that leave no net effect, such as a line changed and changed back.
@@ -764,7 +815,7 @@ def patch_result(
         # Say once per file why nothing was written.
         shown: dict[str, str] = {}
         for entry in no_ops:
-            shown.setdefault(entry["path"], _no_op_text(entry))
+            shown.setdefault(entry.path, _no_op_text(entry))
         if shown:
             notes.append(" ".join(shown.values()) + ("" if cancelled else " No file was changed."))
     _record_notices(context, files, notes, failed)

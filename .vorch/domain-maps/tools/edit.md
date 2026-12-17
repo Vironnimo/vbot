@@ -192,8 +192,8 @@ Every explicit edit target is preflighted together before any file change.
   file report, `X, edit K of N: the new text equals the current text; nothing
   to change.`, and neither the partial lead, a later failed edit's `after
   edits ...` nor the display's edit count counts it as applied
-  (`apply_hunks(unchanged=...)` collects the
-  labels, `_run_step` puts them in `outcome["unchanged"]`). Evidence: 12
+  (`apply_hunks` records each reason in `_StepResult.unchanged` by input
+  position, see `apply_patch.md`). Evidence: 12
   written calls held an item whose `new_string` was its `old_string`; the
   results counted it as applied and never named it (Swarm runs 2026-10-11/12).
   An edit whose change the file already holds is such a no-op too

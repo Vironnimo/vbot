@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from core.tools._ssh_files import FileTarget, SshFile
 from core.tools.tools import JsonObject
@@ -221,6 +222,29 @@ _MESSAGES = {
 }
 
 
+@dataclass(frozen=True)
+class _EditRef:
+    """One replacement request's 1-based position, independent of write grouping.
+
+    The patch dialect omits the total when naming several edits. Both dialects
+    leave a single edit unlabelled, but it still has an identity.
+    """
+
+    number: int
+    total: int
+    dialect: Literal["edit", "apply_patch"] = "edit"
+
+    @property
+    def short(self) -> str:
+        return f"edit {self.number}"
+
+    @property
+    def label(self) -> str:
+        if self.total == 1:
+            return ""
+        return self.short if self.dialect == "apply_patch" else f"{self.short} of {self.total}"
+
+
 class _PatchError(Exception):
     """A patch failure whose message names paths the way the caller shows them.
 
@@ -236,8 +260,10 @@ class _PatchError(Exception):
         details: JsonObject | None = None,
         message: str | None = None,
         template: str | None = None,
+        edit: _EditRef | None = None,
         **values: object,
     ):
+        self.edit = edit
         self.code = code
         self.details = details or {}
         self.values = values
@@ -298,7 +324,8 @@ class _Hunk:
     no_newline: bool = False
     precise_only: bool = False
     replacement: _Replacement | None = None
-    label: str = ""
+    edit: _EditRef | None = None
+    hunk_number: int | None = None
     # Positions in ``lines`` of lines written without a prefix, read as unchanged.
     bare: list[int] = field(default_factory=list)
     # That *** End of File also ends a patch without *** End Patch, so it may only close it.
@@ -308,6 +335,12 @@ class _Hunk:
     literal: _Hunk | None = field(default=None, repr=False, compare=False)
     # In a literal reading: the reference texts it keeps as text.
     kept_references: tuple[str, ...] = ()
+
+    @property
+    def label(self) -> str:
+        if self.edit is not None:
+            return self.edit.label
+        return f"hunk {self.hunk_number}" if self.hunk_number is not None else ""
 
     def changes_text(self) -> bool:
         if self.replacement is not None:
@@ -328,13 +361,10 @@ class _Operation:
     path: str
     destination: str | None = None
     hunks: list[_Hunk] = field(default_factory=list)
-    hunk_number: int = 1
-    # Add only when the file is missing or empty (an empty old_string).
-    only_if_empty: bool = False
     # Adjacent Delete + Add replaces this directory entry, including a final link.
     replace_entry: bool = False
-    # Names the change in a failure of the whole operation, such as "edit 2".
-    label: str = ""
+    # An empty old_string is an Add, even when it has no content hunk.
+    creation: _EditRef | None = None
     # Line ending for a file this Add creates; existing files keep their own.
     newline: str = "\n"
     # The first Add body line written with a leading - (patch line, text): content
@@ -343,6 +373,11 @@ class _Operation:
     # When whole-file text omits its final line break, follow the replaced file.
     # A new or empty file gets a break. A patch can explicitly omit it.
     keeps_final_break: bool = False
+
+    def edits(self) -> tuple[_EditRef, ...]:
+        if self.creation is not None:
+            return (self.creation,)
+        return tuple(h.edit for h in self.hunks if h.edit is not None)
 
 
 _ACTIONS = {
@@ -668,7 +703,9 @@ def _parse_v4a(lines: list[str], default_path: str | None) -> list[_Operation]:
             hunk.bare.append(len(hunk.lines))
         hunk.lines.append((prefix, text))
     for operation in operations:
-        for each in operation.hunks:
+        for number, each in enumerate(operation.hunks, 1):
+            if operation.action == "update" and len(operation.hunks) > 1:
+                each.hunk_number = number
             _read_added_blank_lines(each)
     return operations
 

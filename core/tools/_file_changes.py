@@ -43,8 +43,8 @@ from core.tools._patch_entries import (
     _Snapshot,
     _snapshot,
 )
-from core.tools._patch_report import _FileReport, file_report, interrupted_result
-from core.tools._patch_syntax import _Operation, _PatchError
+from core.tools._patch_report import _FileReport, _StepResult, file_report, interrupted_result
+from core.tools._patch_syntax import _EditRef, _Operation, _PatchError
 from core.tools._path_suggestions import missing_file_message
 from core.tools._read_text import add_line_numbers, plain_line_end
 from core.tools._ssh_files import FileTarget, SshFile, SshFiles
@@ -158,13 +158,13 @@ def _plan(
     before: dict[FileTarget, _Snapshot],
     change_ends: dict[FileTarget, int | None],
     failures: list[_PatchError] | None = None,
-    unchanged: dict[str, str] | None = None,
+    unchanged: dict[_EditRef, str] | None = None,
 ) -> tuple[dict[FileTarget, _Snapshot], dict[FileTarget, list[str]]]:
     """Plan the operations' effects; each Update's change end goes into ``change_ends``.
 
     See ``apply_hunks`` for what a change end orders, and for ``failures``: with
     it, an Update's hunks that fail and creations over nonempty content are
-    skipped and collected there. The labels of text replacements that changed
+    skipped and collected there. The identities of text replacements that changed
     nothing go to ``unchanged``, with why.
     """
     pending = before.copy()
@@ -174,12 +174,13 @@ def _plan(
         source = pending[path]
         payload = source.payload
         if operation.action == "add":
-            if operation.only_if_empty and source.exists and not _is_empty(payload):
+            if operation.creation is not None and source.exists and not _is_empty(payload):
                 initially_empty = not before[path].exists or _is_empty(before[path].payload)
                 error = _PatchError(
                     "file_exists",
                     path=path,
-                    label=operation.label,
+                    edit=operation.creation,
+                    label=operation.creation.label,
                     details={"content_from_earlier_edit": True} if initially_empty else None,
                 )
                 if failures is None:
@@ -281,7 +282,7 @@ class ChangeBatch:
     # Where the line holding the current Update's last completed change starts,
     # by file; a later hunk takes the first of several occurrences after it.
     change_ends: dict[FileTarget, int | None] = field(default_factory=dict)
-    results: list[JsonObject] = field(default_factory=list)
+    results: list[_StepResult] = field(default_factory=list)
 
     def error_text(self, error: _PatchError) -> str:
         """Render ``error`` with this call's path presentation and wording."""
@@ -649,12 +650,11 @@ def _elsewhere(
     """
     if isinstance(source, SshFile) or error.code != "text_not_found":
         return None
-    label = error.values.get("label", "")
     hunks = [
         hunk
         for operation in operations
         for hunk in operation.hunks
-        if hunk.label == label and hunk.replacement is not None
+        if hunk.edit == error.edit and hunk.replacement is not None
     ]
     if len(hunks) != 1 or hunks[0].replacement is None:
         return None
@@ -689,18 +689,21 @@ def _skipped_changes(
     snapshot: _Snapshot,
     failures: list[_PatchError],
     operations: list[_Operation],
-) -> list[JsonObject]:
+) -> dict[_EditRef, JsonObject]:
     """Describe the text changes a one-write step skipped, in order.
 
     The first mismatch says once that the file changed since its read; an
     ``old_string`` found only in other files of the Session names them.
     """
-    skipped = [_error_data(error, batch) for error in failures]
-    for error, data in zip(failures, skipped, strict=True):
+    skipped: dict[_EditRef, JsonObject] = {}
+    for error in failures:
+        assert error.edit is not None
+        data = _error_data(error, batch)
+        skipped[error.edit] = data
         elsewhere = _elsewhere(context, state, batch, source, error, operations)
         if elsewhere:
             data["message"] += " " + elsewhere
-    mismatch = next((data for data in skipped if data["code"] in _MISMATCH_CODES), None)
+    mismatch = next((data for data in skipped.values() if data["code"] in _MISMATCH_CODES), None)
     if mismatch and _staleness(state, context, source, snapshot) in _UNREAD_CHANGES:
         mismatch["message"] += " " + _STALE_FAILURE.format(path=batch.shown(source))
     return skipped
@@ -712,30 +715,28 @@ def _run_step(
     batch: ChangeBatch,
     operations: list[_Operation],
     paths: dict[str, FileTarget],
-    outcome: JsonObject,
+    outcome: _StepResult,
     *,
     one_write: bool = False,
 ) -> None:
     """Plan and commit ``operations`` as one step: all of their changes, or none.
 
     With ``one_write``, a text change that fails is skipped and the others are
-    written; the skipped ones go to ``outcome["failures"]``. When nothing is
-    left to write, the step fails with them. The labels of text replacements
-    that changed nothing go to ``outcome["unchanged"]``, each with the reason
+    written; the skipped ones go to ``outcome.failures``. When nothing is
+    left to write, the step fails with them. The identities of text replacements
+    that changed nothing go to ``outcome.unchanged``, each with the reason
     when its new text already stood in the file (``apply_hunks``).
     """
     first = operations[0]
     resolved = set(paths.values())
     source = paths[first.path]
     if resolved & batch.blocked:
-        outcome.update(
-            status="skipped",
-            error={
+        outcome.fail(
+            {
                 "code": "previous_operation_failed",
-                "message": _DEPENDENCY_FAILED.format(
-                    where=outcome["where"], path=batch.shown(source)
-                ),
+                "message": _DEPENDENCY_FAILED.format(where=outcome.where, path=batch.shown(source)),
             },
+            status="skipped",
         )
         return
     adds = any(operation.action == "add" for operation in operations)
@@ -758,25 +759,25 @@ def _run_step(
                 ]
             change_ends = dict(batch.change_ends)
             failures: list[_PatchError] | None = [] if one_write else None
-            unchanged: dict[str, str] = {}
             pending, warnings = _plan(
-                operations, paths, before, change_ends, failures, unchanged if one_write else None
+                operations,
+                paths,
+                before,
+                change_ends,
+                failures,
+                outcome.unchanged if one_write else None,
             )
-            if failures:
-                failed_labels = {error.values.get("label") for error in failures}
-                # A refused creation neither replaces the file nor requires a
-                # read stamp for the ordinary text edits that still apply.
-                adds = any(
-                    op.action == "add" and op.label not in failed_labels for op in operations
-                )
             skipped = _skipped_changes(
                 context, state, batch, source, before[source], failures or [], operations
             )
-            if unchanged:
-                outcome["unchanged"] = unchanged
+            if skipped:
+                # A refused creation neither replaces the file nor requires a
+                # read stamp for the ordinary text edits that still apply.
+                adds = any(op.action == "add" and op.creation not in skipped for op in operations)
             if skipped and pending == before:
                 # Every change failed or left the text as it was: nothing to write.
-                outcome.update(status="failed", error=skipped[0], failures=skipped)
+                outcome.failures = skipped
+                outcome.fail(next(iter(skipped.values())))
                 return
             original = before[source].payload
             if (
@@ -789,7 +790,7 @@ def _run_step(
                 stale = _staleness(state, context, source, before[source])
                 if stale is not None:
                     error = _guard_failure(context, state, batch, stale, source, before[source])
-                    outcome.update(status="failed", error=error)
+                    outcome.fail(error)
                     batch.blocked.update(resolved)
                     return
             for path in resolved:
@@ -807,7 +808,7 @@ def _run_step(
                 batch.change_ends.update(change_ends)
             if skipped and (not failure or completed):
                 # Even an unconfirmed write excluded these failed edits.
-                outcome["failures"] = skipped
+                outcome.failures = skipped
         if adds and completed:
             batch.replaced.add(source)
         elif moving and first.destination and source in batch.replaced:
@@ -822,45 +823,45 @@ def _run_step(
         elif first.action == "delete" and completed:
             batch.removals.append((batch.shown(source), None))
         if failure:
-            outcome.update(status="partial" if completed else "failed", error=failure)
             if completed:
                 failure["completed_paths"] = completed
                 failure["pending_paths"] = [
                     batch.shown(p) for p in resolved if batch.shown(p) not in completed
                 ]
+            outcome.fail(failure, status="partial" if completed else "failed")
             return
         if completed:
-            outcome["status"] = "applied"
+            outcome.status = "applied"
         elif all(
             op.action == "update" and all(h.is_identity() for h in op.hunks) for op in operations
         ):
-            outcome["status"] = "unchanged"
+            outcome.status = "unchanged"
         else:
-            outcome["status"] = "already_applied"
+            outcome.status = "already_applied"
             if "already_applied" in batch.templates:
-                outcome["note"] = batch.templates["already_applied"].format(where=outcome["where"])
+                outcome.note = batch.templates["already_applied"].format(where=outcome.where)
     except SshOutcomeUnknown:
         raise
     except (OSError, _PatchError) as error:
-        outcome.update(status="failed", error=_error_data(error, batch))
+        outcome.fail(_error_data(error, batch))
         if (
             source in batch.failed_text
             and isinstance(error, _PatchError)
             and error.code == "text_not_found"
         ):
-            outcome["error"]["message"] += " " + _PRECISE_RECOVERY
+            outcome.error["message"] += " " + _PRECISE_RECOVERY
         if isinstance(error, _PatchError):
             elsewhere = _elsewhere(context, state, batch, source, error, operations)
             if elsewhere:
-                outcome["error"]["message"] += " " + elsewhere
+                outcome.error["message"] += " " + elsewhere
         if (
             isinstance(error, _PatchError)
             and error.code in _MISMATCH_CODES
             and source in before
             and _staleness(state, context, source, before[source]) in _UNREAD_CHANGES
         ):
-            outcome["error"]["message"] += " " + _STALE_FAILURE.format(path=batch.shown(source))
-    if outcome["status"] == "failed":
+            outcome.error["message"] += " " + _STALE_FAILURE.format(path=batch.shown(source))
+    if outcome.status == "failed":
         if any(op.action in {"add", "move"} or op.destination for op in operations):
             batch.blocked.update(resolved)
         else:
@@ -892,10 +893,7 @@ def _steps(operation: _Operation) -> list[_Operation]:
     """Split one patch operation into its steps: each hunk, then a move."""
     if operation.action != "update":
         return [operation]
-    steps = [
-        replace(operation, destination=None, hunks=[h], hunk_number=i)
-        for i, h in enumerate(operation.hunks, 1)
-    ]
+    steps = [replace(operation, destination=None, hunks=[h]) for h in operation.hunks]
     if operation.destination:
         steps.append(_Operation("move", operation.path, operation.destination))
     return steps
@@ -1056,16 +1054,9 @@ def run_operations(
                         entry = entries.get((name, name == op.destination))
                         if entry is not None:
                             batch.blocked.add(entry)
-                    batch.results.append(
-                        {
-                            "operation": number,
-                            "action": op.action,
-                            "path": op.path,
-                            "where": op.path,
-                            "status": "failed",
-                            "error": error_data,
-                        }
-                    )
+                    outcome = _StepResult(op.action, op.path, op.path, op.edits())
+                    outcome.fail(error_data)
+                    batch.results.append(outcome)
                     continue
             steps = [group] if one_write else [[step] for step in _steps(group[0])]
             operation_failed = False
@@ -1096,12 +1087,12 @@ def run_operations(
                 hunk_label = (
                     first.hunks[0].label if not one_write and first.action == "update" else ""
                 )
-                outcome: JsonObject = {
-                    "operation": number,
-                    "action": step[-1].action,
-                    "path": label,
-                    "where": f"{label}, {hunk_label}" if hunk_label else label,
-                }
+                outcome = _StepResult(
+                    step[-1].action,
+                    label,
+                    f"{label}, {hunk_label}" if hunk_label else label,
+                    tuple(edit for operation in step for edit in operation.edits()),
+                )
                 batch.results.append(outcome)
                 entry_error = next(
                     (resolution_errors[n] for n in names if n in resolution_errors), step_error
@@ -1112,7 +1103,7 @@ def run_operations(
                 if entry_error:
                     if first.action in {"add", "move"}:
                         batch.blocked.update(resolved[name] for name in names if name in resolved)
-                    outcome.update(status="failed", error=entry_error)
+                    outcome.fail(entry_error)
                 elif operation_failed and first.action == "move":
                     # The file keeps its name, so the failed change can be resent as it was.
                     batch.blocked.update(paths.values())
@@ -1121,9 +1112,9 @@ def run_operations(
                         path=label,
                         destination=batch.shown(destination) if destination else first.destination,
                     )
-                    outcome.update(
+                    outcome.fail(
+                        {"code": "previous_operation_failed", "message": message},
                         status="skipped",
-                        error={"code": "previous_operation_failed", "message": message},
                     )
                 else:
                     try:
@@ -1133,7 +1124,7 @@ def run_operations(
                         return interrupted_result(
                             context, file_reports(context, batch), labels, batch.results[:-1]
                         )
-                operation_failed |= outcome["status"] in {"failed", "skipped", "partial"}
+                operation_failed |= outcome.failed
     return None
 
 

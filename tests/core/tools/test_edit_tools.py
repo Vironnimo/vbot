@@ -215,6 +215,13 @@ async def test_edits_apply_in_order_as_one_change(tmp_path, monkeypatch, multipl
             id="missing-file-does-not-block-other-target",
         ),
         pytest.param(
+            [("bad/", "one", "x"), ("b.txt", "two", "2"), ("bad/", "one", "x")],
+            {"a.txt": b"one\n", "b.txt": b"2\n"},
+            1,
+            2,
+            id="same-path-error-belongs-to-each-edit",
+        ),
+        pytest.param(
             [("a.txt", "one", "1"), {"path": "b.txt", "new_string": "2"}, ("a.txt", "1", "first")],
             {"a.txt": b"first\n", "b.txt": b"two\n"},
             2,
@@ -283,6 +290,12 @@ async def test_multi_file_edits_report_each_items_actual_effect(
     display = tools.display_for_call("edit", arguments, context=ctx, result=result)
     notices = [block for block in display["details"] if block.get("level") == "error"]
     assert len(notices) == failed
+    for number, item in enumerate(arguments["edits"], 1):
+        if item["path"].endswith("/"):
+            # A single failed path lookup may supply several distinct edit failures.
+            identity = f"Edit {number} of {len(items)}:"
+            assert identity in text(result)
+            assert any(identity in notice["text"] for notice in notices)
     counts = {fact["unit"]: fact["value"] for fact in display["facts"] if fact["kind"] == "count"}
     assert counts.get("edits", 0) == applied
 
