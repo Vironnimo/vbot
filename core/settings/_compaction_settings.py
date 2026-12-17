@@ -12,6 +12,7 @@ COMPACTION_SETTING_DEFAULTS: dict[str, Any] = {
     "trigger": {"type": "context_ratio", "threshold": 0.8},
     "strategy": {"type": "summary_tail", "tail_tokens": 15_000, "summary_model": None},
 }
+_DEFAULT_INPUT_TOKENS = 100_000
 
 
 def normalize_compaction_settings(compaction: Any, *, stored: bool = False) -> dict[str, Any]:
@@ -30,17 +31,7 @@ def normalize_compaction_policy(
     such as ``tail_tokens`` under a ``continuation`` Strategy, which raw
     validation only warns about, cannot break Settings reads or updates.
     """
-    if policy is None:
-        if use_defaults:
-            return {
-                "enabled": True,
-                "trigger": {"type": "context_ratio", "threshold": 0.8},
-                "strategy": {
-                    "type": "summary_tail",
-                    "tail_tokens": 15_000,
-                    "summary_model": None,
-                },
-            }
+    if policy is None and not use_defaults:
         raise StorageError("Compaction Policy must be an object")
     section = _coerce_compaction_section(policy)
     unsupported = sorted(set(section) - {"enabled", "trigger", "strategy"})
@@ -50,7 +41,7 @@ def normalize_compaction_policy(
         missing = sorted({"enabled", "trigger", "strategy"} - set(section))
         if missing:
             raise StorageError(f"Missing Compaction Policy fields: {', '.join(missing)}")
-    enabled = section.get("enabled", True)
+    enabled = section.get("enabled", COMPACTION_SETTING_DEFAULTS["enabled"])
     if not isinstance(enabled, bool):
         raise StorageError("Compaction Policy enabled must be a boolean")
     trigger = _normalize_compaction_trigger(section.get("trigger"), stored=stored)
@@ -67,12 +58,13 @@ def _coerce_compaction_section(compaction: Any) -> dict[str, Any]:
 
 
 def _normalize_compaction_trigger(value: Any, *, stored: bool) -> dict[str, Any]:
+    defaults = COMPACTION_SETTING_DEFAULTS["trigger"]
     if value is None:
-        return {"type": "context_ratio", "threshold": 0.8}
+        return dict(defaults)
     if not isinstance(value, Mapping):
         raise StorageError("Compaction Policy trigger must be an object")
     trigger = dict(value)
-    trigger_type = trigger.get("type", "context_ratio")
+    trigger_type = trigger.get("type", defaults["type"])
     if trigger_type == "context_ratio":
         unsupported = sorted(set(trigger) - {"type", "threshold", "tokens"})
         if unsupported and not stored:
@@ -85,7 +77,7 @@ def _normalize_compaction_trigger(value: Any, *, stored: bool) -> dict[str, Any]
         }
         if trigger.get("tokens") is not None:
             normalized["tokens"] = _normalize_compaction_positive_integer(
-                trigger["tokens"], "tokens", 100_000
+                trigger["tokens"], "tokens", _DEFAULT_INPUT_TOKENS
             )
         return normalized
     if trigger_type == "input_tokens":
@@ -95,7 +87,7 @@ def _normalize_compaction_trigger(value: Any, *, stored: bool) -> dict[str, Any]
         return {
             "type": trigger_type,
             "tokens": _normalize_compaction_positive_integer(
-                trigger.get("tokens"), "tokens", 100_000
+                trigger.get("tokens"), "tokens", _DEFAULT_INPUT_TOKENS
             ),
         }
     raise StorageError("Compaction Policy trigger.type must be context_ratio or input_tokens")
@@ -123,25 +115,26 @@ def _normalize_compaction_positive_integer(value: Any, field: str, default: int)
 
 
 def _normalize_compaction_strategy(value: Any, *, stored: bool) -> dict[str, Any]:
+    defaults = COMPACTION_SETTING_DEFAULTS["strategy"]
     if value is None:
-        return {"type": "summary_tail", "tail_tokens": 15_000, "summary_model": None}
+        return dict(defaults)
     if not isinstance(value, Mapping):
         raise StorageError("Compaction Policy strategy must be an object")
     strategy = dict(value)
-    strategy_type = strategy.get("type", "summary_tail")
+    strategy_type = strategy.get("type", defaults["type"])
     if strategy_type == "summary_tail":
         unsupported = sorted(set(strategy) - {"type", "tail_tokens", "summary_model"})
         if unsupported and not stored:
             raise StorageError(
                 f"Unsupported summary-tail Strategy fields: {', '.join(unsupported)}"
             )
-        summary_model = strategy.get("summary_model")
+        summary_model = strategy.get("summary_model", defaults["summary_model"])
         if summary_model is not None and not isinstance(summary_model, str):
             raise StorageError("Compaction Policy summary_model must be a string or null")
         return {
             "type": strategy_type,
             "tail_tokens": _normalize_compaction_positive_integer(
-                strategy.get("tail_tokens"), "tail_tokens", 15_000
+                strategy.get("tail_tokens"), "tail_tokens", defaults["tail_tokens"]
             ),
             "summary_model": summary_model,
         }

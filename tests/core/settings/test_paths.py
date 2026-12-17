@@ -376,12 +376,20 @@ def test_compaction_variant_can_be_changed_with_one_atomic_patch() -> None:
         "type": "input_tokens",
         "tokens": 24000,
     }
+    assert setting_details(updated, "compaction.trigger.tokens")["default"] == 100_000
+    with pytest.raises(SettingsPathError):
+        setting_details(updated, "compaction.trigger.threshold")
 
 
 @pytest.mark.parametrize(
     ("part", "stored", "effective"),
     [
         ("strategy", {"type": "continuation", "tail_tokens": 15000}, {"type": "continuation"}),
+        (
+            "strategy",
+            {"type": "continuation", "summary_model": "openai/gpt"},
+            {"type": "continuation"},
+        ),
         (
             "trigger",
             {"type": "input_tokens", "tokens": 50000, "threshold": 0.8},
@@ -395,6 +403,12 @@ def test_a_compaction_field_its_type_does_not_use_is_ignored_but_never_patched_i
     # Raw validation only warns about a hand-edited leftover, so reads ignore it.
     original = {"compaction": {part: stored}}
     assert build_effective_settings(original)["compaction"][part] == effective
+    leftover = next(key for key in stored if key not in effective)
+    path = f"compaction.{part}.{leftover}"
+    details = setting_details(original, path, allow_missing=True)
+    assert details["configured_value"] == stored[leftover]
+    assert "value" not in details and "default" not in details
+    assert details["has_default"] is False
     disabled, _changed = apply_settings_patch(
         original,
         parse_patch_operations([{"op": "set", "path": "compaction.enabled", "value": False}]),
@@ -402,13 +416,10 @@ def test_a_compaction_field_its_type_does_not_use_is_ignored_but_never_patched_i
     assert disabled["compaction"] == {"enabled": False, part: stored}
 
     # A patch of that part is input and refuses the field; replacing it repairs.
-    leftover = next(key for key in stored if key not in effective)
     with pytest.raises(SettingsPathError, match=leftover):
         apply_settings_patch(
             {"compaction": {part: effective}},
-            parse_patch_operations(
-                [{"op": "set", "path": f"compaction.{part}.{leftover}", "value": stored[leftover]}]
-            ),
+            parse_patch_operations([{"op": "set", "path": path, "value": stored[leftover]}]),
         )
     repaired, _changed = apply_settings_patch(
         original,
@@ -594,7 +605,9 @@ def test_catalog_contains_static_and_dynamic_public_paths() -> None:
     assert "appearance.ui_layout" in paths
     assert "web_search.provider" in paths
     assert "speech.transcription_audio.profile" in paths
-    assert "notifications.automation_failed" in paths
+    assert {path for path in paths if path.startswith("notifications.")} == {
+        f"notifications.{key}" for key in build_effective_settings({})["notifications"]
+    }
     assert 'local_models.context_windows["<model>"]' in paths
     assert 'extensions.config["<extension>"]["<field>"]' in paths
     assert 'model_tasks["<task>"].options["<option_path>"]...' in paths

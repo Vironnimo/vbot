@@ -10,9 +10,10 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from core.debug.store import DebugTraceStore
-from core.extensions import validate_extension_config
+from core.extensions import SettingsFieldDeclaration, validate_extension_config
 from core.fetch_config import WEB_FETCH_CREDENTIALS, WEB_FETCH_PRICING, WEB_FETCH_PROVIDERS
 from core.model_tasks import SUPPORTED_TASK_TYPES
+from core.providers import connection_default_enabled
 from core.recall.recall import FIRST_PARTY_RECALL_BACKENDS
 from core.search_config import FIRST_PARTY_WEB_SEARCH_PROVIDERS, WEB_SEARCH_CREDENTIALS
 from core.settings import (
@@ -105,27 +106,14 @@ async def _settings_catalog(state: Any, params: JsonObject) -> JsonObject:
     def project() -> JsonObject:
         raw_settings = state.runtime.storage.load_settings()
         effective = build_effective_settings(raw_settings)
-        credentials = state.runtime.provider_credentials.snapshot_connection_settings(
-            effective["providers"]["connections"]
-        )
         entries = catalog_payload(prefix)
-        for entry in entries:
-            if "<" in str(entry.get("path", "")):
+        for index, entry in enumerate(entries):
+            if "<" in entry["path"]:
                 continue
-            details = _runtime_setting_details(
-                state,
-                raw_settings,
-                str(entry["path"]),
-                True,
-                effective=effective,
-                credentials=credentials,
+            entries[index] = _runtime_setting_details(
+                state, raw_settings, entry["path"], True, effective=effective
             )
-            for key in ("value", "configured", "configured_value", "source", "restart_required"):
-                if key in details:
-                    entry[key] = details[key]
-        entries.extend(
-            _dynamic_catalog_entries(state, raw_settings, prefix, effective, credentials)
-        )
+        entries.extend(_dynamic_catalog_entries(state, raw_settings, prefix, effective))
         if prefix and not entries:
             raise SettingsPathError(f"no settings paths match {prefix!r}")
         return {"settings": entries}
@@ -371,7 +359,7 @@ def _validate_public_settings_candidate(
     """Apply runtime-aware validation before a public path patch is persisted."""
 
     for operation in operations:
-        _reject_secret_extension_path(
+        _public_extension_field(
             runtime,
             operation.resolved.path.values,
             operation.resolved.canonical_path,
@@ -417,28 +405,27 @@ def _validate_public_settings_candidate(
             for field in ("options", "fallbacks"):
                 if field in raw_binding:
                     raw_binding[field] = binding[field]
-    _validate_changed_provider_connections(runtime, operations)
+    if "providers" in changed_roots:
+        defaults = _connection_defaults(runtime)
+        for operation in operations:
+            values = operation.resolved.path.values
+            if values[:2] == ("providers", "connections"):
+                _connection_default(defaults, values[2])
 
 
-def _validate_changed_provider_connections(
-    runtime: Any,
-    operations: list[SettingsPatchOperation],
-) -> None:
-    known = {
-        f"{provider_id}:{connection.id}"
+def _connection_defaults(runtime: Any) -> dict[str, bool]:
+    return {
+        f"{provider_id}:{connection.id}": connection_default_enabled(connection)
         for provider_id in runtime.providers.list_ids()
         for connection in runtime.providers.get(provider_id).connections
     }
-    for operation in operations:
-        values = operation.resolved.path.values
-        if values[:2] != ("providers", "connections"):
-            continue
-        connection_key = values[2]
-        if connection_key not in known:
-            available = ", ".join(sorted(known)) or "none"
-            raise SettingsPathError(
-                f"unknown Provider Connection {connection_key!r}; available: {available}"
-            )
+
+
+def _connection_default(defaults: Mapping[str, bool], key: str) -> bool:
+    if key not in defaults:
+        available = ", ".join(sorted(defaults)) or "none"
+        raise SettingsPathError(f"unknown Provider Connection {key!r}; available: {available}")
+    return defaults[key]
 
 
 def _apply_runtime_values(state: Any, values: JsonObject) -> None:
@@ -460,13 +447,22 @@ def _runtime_setting_details(
     allow_missing: bool,
     *,
     effective: JsonObject | None = None,
-    credentials: Any = None,
+    connection_defaults: Mapping[str, bool] | None = None,
 ) -> JsonObject:
     parsed = parse_settings_path(path)
     values = parsed.values
-    _reject_secret_extension_path(state.runtime, values, path)
+    field = _public_extension_field(state.runtime, values, path)
+    default = field.default if field is not None else None
+    if len(values) == 3 and values[:2] == ("providers", "connections"):
+        if connection_defaults is None:
+            connection_defaults = _connection_defaults(state.runtime)
+        default = _connection_default(connection_defaults, values[2])
     details = setting_details(
-        raw_settings, parsed, allow_missing=allow_missing, effective=effective
+        raw_settings,
+        parsed,
+        allow_missing=allow_missing,
+        effective=effective,
+        runtime_default=default,
     )
 
     if values == ("server", "port"):
@@ -491,16 +487,18 @@ def _runtime_setting_details(
             active = details.get("value")
         details["value"] = active
         _set_restart_state(details, active, desired)
-    elif values[:2] == ("providers", "connections"):
-        connection_key = values[2]
-        provider_id = connection_key.split(":", 1)[0]
-        if credentials is None:
-            credentials = state.runtime.provider_credentials
-        details["value"] = bool(credentials.is_connection_enabled(provider_id, connection_key))
-        if not details.get("configured"):
-            details["source"] = "provider_default"
+    elif values[:2] == ("providers", "connections") and not details["configured"]:
+        details["source"] = "provider_default"
+    elif field is not None:
+        details["type"] = {
+            "text": "string",
+            "textarea": "string",
+            "number": "number",
+            "toggle": "boolean",
+        }[field.type]
+        details["description"] = field.description or field.label
 
-    return _apply_extension_field_metadata(state.runtime, details, values)
+    return details
 
 
 def _set_restart_state(details: JsonObject, active: Any, desired: Any) -> None:
@@ -513,7 +511,9 @@ def _set_restart_state(details: JsonObject, active: Any, desired: Any) -> None:
         details.pop("pending_value", None)
 
 
-def _extension_field(runtime: Any, values: tuple[str, ...]) -> Any | None:
+def _public_extension_field(
+    runtime: Any, values: tuple[str, ...], rendered_path: str
+) -> SettingsFieldDeclaration | None:
     if len(values) != 4 or values[:2] != ("extensions", "config"):
         return None
     extension_name, field_name = values[2], values[3]
@@ -522,44 +522,15 @@ def _extension_field(runtime: Any, values: tuple[str, ...]) -> Any | None:
         return None
     record = next((item for item in registry.records() if item.name == extension_name), None)
     schema = record.declarations.settings_schema if record is not None else None
-    return next((item for item in schema or [] if item.key == field_name), None)
-
-
-def _reject_secret_extension_path(
-    runtime: Any,
-    values: tuple[str, ...],
-    rendered_path: str,
-) -> None:
-    field = _extension_field(runtime, values)
+    field: SettingsFieldDeclaration | None = next(
+        (item for item in schema or [] if item.key == field_name), None
+    )
     if field is None or field.type != "secret":
-        return
-    extension_name, field_name = values[2], values[3]
+        return field
     raise SettingsPathError(
         f"{rendered_path} is a secret; use 'vbot extensions set {extension_name} "
         f"{field_name} --stdin'"
     )
-
-
-def _apply_extension_field_metadata(
-    runtime: Any,
-    details: JsonObject,
-    values: tuple[str, ...],
-) -> JsonObject:
-    if len(values) != 4 or values[:2] != ("extensions", "config"):
-        return details
-    field = _extension_field(runtime, values)
-    if field is None:
-        return details
-    details["type"] = {"text": "string", "number": "number", "toggle": "boolean"}.get(
-        field.type, details["type"]
-    )
-    details["description"] = field.description or field.label
-    if field.default is not None:
-        details["has_default"] = True
-        details["default"] = field.default
-        if not details.get("configured"):
-            details["value"] = field.default
-    return details
 
 
 def _dynamic_catalog_entries(
@@ -567,14 +538,11 @@ def _dynamic_catalog_entries(
     raw_settings: JsonObject,
     prefix: str | None,
     effective: JsonObject,
-    credentials: Any,
 ) -> list[JsonObject]:
     paths: set[str] = set()
-    for provider_id in state.runtime.providers.list_ids():
-        provider = state.runtime.providers.get(provider_id)
-        for connection in provider.connections:
-            key = f"{provider_id}:{connection.id}"
-            paths.add(f"providers.connections[{json.dumps(key, ensure_ascii=False)}]")
+    connection_defaults = _connection_defaults(state.runtime)
+    for key in connection_defaults:
+        paths.add(f"providers.connections[{json.dumps(key, ensure_ascii=False)}]")
 
     for model in effective["local_models"]["context_windows"]:
         paths.add(f"local_models.context_windows[{json.dumps(model, ensure_ascii=False)}]")
@@ -582,6 +550,7 @@ def _dynamic_catalog_entries(
         encoded_task = json.dumps(task, ensure_ascii=False)
         paths.add(f"model_tasks[{encoded_task}].target")
         paths.add(f"model_tasks[{encoded_task}].options")
+        paths.add(f"model_tasks[{encoded_task}].fallbacks")
     for model in effective["providers"]["openrouter"]["routing"]["models"]:
         paths.add(f"providers.openrouter.routing.models[{json.dumps(model, ensure_ascii=False)}]")
 
@@ -603,7 +572,12 @@ def _dynamic_catalog_entries(
         try:
             entries.append(
                 _runtime_setting_details(
-                    state, raw_settings, path, True, effective=effective, credentials=credentials
+                    state,
+                    raw_settings,
+                    path,
+                    True,
+                    effective=effective,
+                    connection_defaults=connection_defaults,
                 )
             )
         except SettingsPathError:
