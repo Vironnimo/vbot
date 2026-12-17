@@ -24,7 +24,7 @@ from itertools import groupby
 from typing import Protocol
 
 from core.chat._request_images import RequestImageBudget, _ImageKey
-from core.chat.messages import ChatMessage, JsonObject
+from core.chat.messages import ChatMessage, JsonObject, usage_token_is_estimated
 from core.usage import CacheProbe, last_request_usage, request_token_count
 
 # Without a stated or learned retention, assume a cache lives a day.
@@ -187,11 +187,14 @@ def cache_state(
     except ValueError:
         return CacheState(None, None)
     pause = max(0.0, now() - ended)
-    prefix = request_token_count(last_request_usage(previous.usage).get("input_tokens"))
+    usage = last_request_usage(previous.usage)
+    prefix = request_token_count(usage.get("input_tokens"))
     # A cold cache whose rules change nothing keeps the prefix: still a probe.
     probe = (
         CacheProbe(provider_id, pause, prefix)
-        if prefix is not None and pause >= _MIN_PROBE_PAUSE_SECONDS
+        if prefix is not None
+        and not usage_token_is_estimated(usage, "input_tokens")
+        and pause >= _MIN_PROBE_PAUSE_SECONDS
         else None
     )
     if pause > retention_seconds():

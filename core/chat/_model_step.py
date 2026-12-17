@@ -59,10 +59,21 @@ if TYPE_CHECKING:
     from core.usage import CacheProbe
 
 
-def _take_cache_probe(context: _RunExecutionContext, target: _ModelTarget) -> CacheProbe | None:
-    """The Run's pending cache probe, once, when this request went to its Provider."""
+def _take_cache_probe(
+    context: _RunExecutionContext, target: _ModelTarget, request_context_usage: JsonObject
+) -> CacheProbe | None:
+    """Learn only when the previous measurement still applies to the sent request."""
     probe, context.cache_probe = context.cache_probe, None
-    return probe if probe is not None and probe.provider == target.provider_id else None
+    # The Context anchor checks route, scope, System Prompt and Tools and ends
+    # at a checkpoint. Image retirement can also rewrite the old prefix.
+    if (
+        probe is None
+        or probe.provider != target.provider_id
+        or probe.prefix_tokens != request_context_usage.get("provider_input_tokens")
+        or context.image_budget.has_unsaved_pins
+    ):
+        return None
+    return probe
 
 
 class ModelStepBoundary:
@@ -296,7 +307,7 @@ class ModelStepBoundary:
                 input_estimate=request_estimate.calibration_sample
                 if context.context_usage.calibration is recorder
                 else None,
-                cache_probe=_take_cache_probe(context, target),
+                cache_probe=_take_cache_probe(context, target, request_context_usage),
             )
             assistant_message = replace(assistant_message, usage=usage)
         return assistant_message

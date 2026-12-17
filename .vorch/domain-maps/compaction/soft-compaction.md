@@ -21,7 +21,7 @@ A Compaction checkpoint never applies the rules: it can start in the middle of a
 
 `cache_retention_seconds(fixed, learned)`: a fixed value from the wire profile (`request.prompt_cache_retention_seconds`, `providers/wire-profiles.md`), else the value learned per Provider id by Model Usage (`usage/cache-retention.md`), else 24 h. Ollama Cloud states 1 h. A fixed value is only edited in the repository's wire profiles.
 
-The same scan yields a `CacheProbe` (Provider id, pause, previous measured input) when the pause is at least 5 min and the previous input is known. Chat keeps it on the Run context and hands it to `UsageRecorder.finish(cache_probe=...)` with the Run's first successful request on the same Provider; a soft compaction clears it, since a changed prefix measures nothing.
+The same scan yields a `CacheProbe` (Provider id, pause, previous measured input) when the pause is at least 5 min and the previous physical request has measured input. Chat passes it to `UsageRecorder.finish(cache_probe=...)` only if the answering request still has that measured Context anchor (same route, scope, System Prompt and Tools) and no pending image pin changes. This excludes new epochs and retries that retire images. A soft compaction clears the probe.
 
 ## Rules
 

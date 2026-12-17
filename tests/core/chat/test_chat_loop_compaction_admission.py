@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, cast, override
 
 import pytest
 
-from core.chat import ChatMessage, ToolCall
+from core.chat import ChatMessage, ToolCall, compaction_host
 from core.compaction import CompactionService
 from core.providers.errors import ProviderContextOverflowError, ProviderError
 from core.providers.providers import GLOBAL_CONTEXT_WINDOW_FLOOR, LOCAL_CONTEXT_DEFAULT_CAP
@@ -33,6 +35,7 @@ from tests.core.chat.chat_loop_support import (
     build_chat_loop,
     build_request_messages,
 )
+from tests.core.chat.usage_recorder_support import RecordingUsageRecorder
 
 _UNUSED_CHECKPOINT = ChatMessage.compaction_checkpoint(
     summary="unused", projection=[ChatMessage.user("unused")], compacted_token_count=1
@@ -452,12 +455,13 @@ class _OverflowingSkillAdapter(RecordingCompactionAdapter):
     ids=["recovered", "rejected-again", "tail-larger-than-history"],
 )
 async def test_remote_overflow_compacts_once_and_continues_same_run(
-    tmp_path: Path, reject_again: bool, tail_tokens: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reject_again: bool, tail_tokens: int
 ) -> None:
     error = ProviderContextOverflowError("request exceeds the context window")
     answer = {"content": "Recovered", "tool_calls": None}
+    initial = {"content": "Result", "tool_calls": None, "usage": {"input_tokens": 10_000}}
     adapter = RecordingCompactionAdapter(
-        [error, error if reject_again else answer], summaries=["A useful summary."]
+        [initial, error, error if reject_again else answer], summaries=["A useful summary."]
     )
     runtime = real_compaction_runtime(
         tmp_path,
@@ -469,16 +473,22 @@ async def test_remote_overflow_compacts_once_and_continues_same_run(
         },
     )
     session = runtime.chat_sessions.create("coder", session_id="session-one")
-    session.append(ChatMessage.user("Previous work " * 1024))
-    session.append(ChatMessage.assistant(model="openai/gpt-5.2", content="Result"))
+    runtime.usage_recorder = RecordingUsageRecorder()
     loop = build_chat_loop(runtime, compaction_service=CompactionService())
+    first = await loop.send("coder", "Previous work " * 1024, session_id=session.id)
+    later = datetime.fromisoformat(first.timestamp).timestamp() + 1_200
+    monkeypatch.setattr(
+        compaction_host, "cache_state", partial(compaction_host.cache_state, now=lambda: later)
+    )
     request = loop.send("coder", "Continue", session_id="session-one")
     if reject_again:
         with pytest.raises(ProviderContextOverflowError):
             await request
     else:
         assert (await request).content == "Recovered"
-    assert adapter.events == ["agent", "compaction", "agent"]
+    assert adapter.events == ["agent", "agent", "compaction", "agent"]
+    # The successful retry starts from a checkpoint, not the pre-pause prefix.
+    assert runtime.usage_recorder.cache_probes == []
     messages = session.load()
     assert sum(m.role == "compaction_checkpoint" for m in messages) == 1
     assert sum(m.role == "user" and m.content == "Continue" for m in messages) == 1

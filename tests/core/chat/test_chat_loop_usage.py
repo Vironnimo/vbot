@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, override
 from unittest.mock import Mock
 
 import pytest
 
-from core.chat import _run_execution
+from core.chat import _run_execution, compaction_host
 from core.chat.messages import ChatMessage
 from core.extensions import ExtensionRegistry
 from core.models.pricing import TokenPricing
@@ -25,6 +27,7 @@ from core.utils.tokens import estimate_output_tokens, estimate_request_input_tok
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
+    StubCompactionService,
     StubModels,
     StubRuntime,
     build_chat_loop,
@@ -111,6 +114,29 @@ def _saved_answer(runtime: Any, session_id: str = "session-one") -> Any:
 def _hello_tokens() -> int:
     """The estimated size the saved "Hello" answer adds to the next request."""
     return estimate_request_input_tokens([{"role": "assistant", "content": "Hello"}])[0]
+
+
+@pytest.mark.asyncio
+async def test_cache_retention_only_learns_from_a_compatible_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usage = {**MEASURED, "input_tokens": 10_000}
+    adapter = StubAdapter([{"content": "Done", "tool_calls": None, "usage": usage}] * 3)
+    runtime = _runtime(tmp_path, adapter)
+    recorder = runtime.usage_recorder = RecordingUsageRecorder()
+    loop = build_chat_loop(runtime, compaction_service=StubCompactionService(should_auto=False))
+    first = await loop.send("coder", "Hi", session_id=SESSION.session_id)
+    later = datetime.fromisoformat(first.timestamp).timestamp() + 1_200
+    monkeypatch.setattr(
+        compaction_host, "cache_state", partial(compaction_host.cache_state, now=lambda: later)
+    )
+    await loop.send("coder", "Continue", session_id=SESSION.session_id)
+    assert [probe.prefix_tokens for probe in recorder.cache_probes] == [10_000]
+
+    # The same Model need not have the same System Prompt after a pause.
+    monkeypatch.setattr(runtime.system_prompts, "build_system_prompt", lambda *_a, **_kw: "Changed")
+    await loop.send("coder", "Again", session_id=SESSION.session_id)
+    assert len(recorder.cache_probes) == 1
 
 
 @pytest.mark.asyncio

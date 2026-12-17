@@ -81,6 +81,37 @@ def test_small_tool_images_survive_text_only_runs_and_cache_expiry() -> None:
     assert not plan_edits([*request, *text_only], budget, state.facts)
 
 
+def test_cache_probe_requires_the_final_requests_measured_input() -> None:
+    ended = datetime(2026, 1, 1, tzinfo=UTC)
+    for estimated_field in ("input_tokens", "output_tokens"):
+        previous = ChatMessage.assistant(
+            model="p/m",
+            content="Done.",
+            timestamp=ended,
+            usage={
+                "input_tokens": 15_000,
+                "last_request_usage": {
+                    "input_tokens": 9_000,
+                    "output_tokens": 2,
+                    f"{estimated_field}_estimated": True,
+                    "estimated": True,
+                },
+            },
+        )
+        state = cache_state(
+            [previous],
+            provider_id="p",
+            public_model="p/m",
+            retention_seconds=lambda: 600,
+            now=lambda: ended.timestamp() + 1_200,
+        )
+        assert state.facts is not None and state.facts.reason == "cache_cold"
+        if estimated_field == "input_tokens":
+            assert state.probe is None
+        else:
+            assert state.probe is not None and state.probe.prefix_tokens == 9_000
+
+
 def test_soft_compaction_keeps_latest_distinct_screens_user_and_unseen_images() -> None:
     _, request = _run("test", 1, 9, ended=datetime.now(UTC))
     field = TOOL_RESULT_CONTENT_BLOCKS_FIELD
