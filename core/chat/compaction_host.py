@@ -726,9 +726,9 @@ class ChatCompactionHost:
                 on_read=identity_read_paths.append,
             )
             read_paths.extend(identity_read_paths)
-        if getattr(refreshed_agent, "workspace", None) or project_memory_visible(
-            refreshed_agent, project_prompt_context
-        ):
+        # Match memory_files_pin at Run admission. Revoked Project Memory needs an
+        # empty snapshot: None would re-read it with the Run's original Agent.
+        if getattr(refreshed_agent, "workspace", None) or project_prompt_context is not None:
             memory_files_context = system_prompts.render_memory_files(
                 refreshed_agent,
                 project_context=project_prompt_context,
