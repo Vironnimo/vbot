@@ -11,6 +11,7 @@ import pytest
 from core.chat import ChatMessage
 from core.models.models import Capabilities, Model, ReasoningCapabilities
 from core.providers.providers import LOCAL_CONTEXT_DEFAULT_CAP
+from core.tools import tool_success
 from server.rpc.payloads import (
     _agent_context_window,
     _model_detail_response,
@@ -174,6 +175,7 @@ def test_agent_payload_window_is_the_effective_window_of_its_route(
 
 def test_opaque_provider_metadata_and_file_references_never_reach_a_client() -> None:
     usage = {"input_tokens": 100, "output_tokens": 50, "cache_write_tokens": 10}
+    lookalike = tool_success({"reasoning_meta": {"secret": "nested"}})
     value = {
         "role": "assistant",
         "content": "Hello",
@@ -184,6 +186,7 @@ def test_opaque_provider_metadata_and_file_references_never_reach_a_client() -> 
         "image_files": [{"path": "/srv/data/in.png"}],
         "media_files": [{"path": "/srv/data/song.mp3", "media_type": "audio/mpeg"}],
         "usage": usage,
+        "display": {"result": lookalike},
         "tool_calls": [
             {
                 "id": "call_1",
@@ -199,6 +202,7 @@ def test_opaque_provider_metadata_and_file_references_never_reach_a_client() -> 
         "content": "Hello",
         "reasoning": "thinking",
         "usage": usage,
+        "display": {"result": tool_success({})},
         "tool_calls": [{"id": "call_1", "name": "read", "arguments": {"path": "file.txt"}}],
     }
 
