@@ -341,27 +341,28 @@ def retain_delivery_pin(pin: JsonObject | None, messages: list[JsonObject]) -> J
     return {"images": [list(key) for key in kept]} if kept else None
 
 
-def _different_image_route(
-    pin: JsonObject, model_reference: str, history: Sequence[ChatMessage]
-) -> bool:
-    """Only carry unseen omissions over to the route that imposed them."""
+def _image_omission_route(
+    pin: JsonObject, model_reference: str | None, history: Sequence[ChatMessage]
+) -> str | None:
+    """Identify the route that imposed the unseen omissions."""
     route = pin.get("deferred_route")
+    if model_reference is None:
+        return route if isinstance(route, str) else None
+    bare, _, connection = model_reference.rpartition("::")
     if isinstance(route, str):
-        return route != model_reference
+        # A previous upgrade may have had only the public Model to record.
+        return model_reference if route == bare else route
     # Older pins lack an exact route. Compare only what the last accepted
     # Assistant turn recorded, since a public Model can omit its Connection.
     for message in reversed(history):
         if message.role != "assistant" or message.interrupted or not message.model:
             continue
         if message.reasoning_scope:
-            return message.reasoning_scope != model_reference
-        bare, _, connection = model_reference.rpartition("::")
-        return message.model not in (
-            bare,
-            f"{bare}::{connection.partition(':')[0]}",
-            model_reference,
-        )
-    return False
+            return message.reasoning_scope
+        if message.model in (bare, f"{bare}::{connection.partition(':')[0]}"):
+            return model_reference
+        return message.model
+    return model_reference
 
 
 @dataclass
@@ -388,6 +389,7 @@ class RequestImageBudget:
     _read_hints: set[_ImageKey] = field(default_factory=set)
     _restored: bool = False
     _model_reference: str | None = None
+    _deferred_route: str | None = None
     _unsaved: bool = False
     _unsaved_delivery: bool = False
     _digests: dict[tuple[str, str], str] = field(default_factory=dict, repr=False, compare=False)
@@ -409,24 +411,21 @@ class RequestImageBudget:
         """Start from committed evidence, discarding speculative limits on fallback."""
         self._restored = True
         self._model_reference = model_reference
+        self._deferred_route = model_reference
         self._unsaved = self._unsaved_delivery = False
         self._delivered = _image_keys(delivery_pin)
         self._omissions.clear()
         self._read_hints.clear()
         if retirement_pin is None:
             return
-        retry_unseen = (
-            model_reference is not None
-            and (retirement_pin.get("deferred") or retirement_pin.get("too_large"))
-            and _different_image_route(retirement_pin, model_reference, history)
-        )
+        if retirement_pin.get("deferred") or retirement_pin.get("too_large"):
+            self._deferred_route = _image_omission_route(retirement_pin, model_reference, history)
+            # Preserve the last known route before a text-only reply replaces
+            # the Assistant turn that identified it.
+            if self._deferred_route and "deferred_route" not in retirement_pin:
+                self._unsaved = True
         for reason in _Omission:
             keys = _image_keys(retirement_pin, reason.value)
-            if retry_unseen and reason is not _Omission.DELIVERED and keys:
-                # The next accepted request replaces the old omissions even
-                # if all images now fit.
-                self._unsaved = True
-                continue
             self._omissions.update(dict.fromkeys(keys, reason))
         if "payloads" not in retirement_pin:
             # Legacy pins recorded only addresses. Delivery evidence identifies
@@ -476,8 +475,8 @@ class RequestImageBudget:
                 for reason in _Omission
             },
         }
-        if self._model_reference and (pin["deferred"] or pin["too_large"]):
-            pin["deferred_route"] = self._model_reference
+        if self._deferred_route and (pin["deferred"] or pin["too_large"]):
+            pin["deferred_route"] = self._deferred_route
         return pin
 
     def take_unsaved_delivery_pin(self) -> JsonObject | None:
@@ -594,7 +593,19 @@ class RequestImageBudget:
         image_digest: str | None = None,
     ) -> list[JsonObject]:
         images = _request_images(messages, self._digests)
-        active = [image for image in images if image.key not in self._omissions]
+        omissions = self._omissions
+        # A text-only fallback never tests the new route's image limits. Keep
+        # the previous route's decisions until a route actually carries images.
+        if images and self._model_reference and self._model_reference != self._deferred_route:
+            omissions = {
+                key: reason for key, reason in omissions.items() if reason is _Omission.DELIVERED
+            }
+            if remember:
+                self._omissions = omissions
+                self._read_hints.intersection_update(omissions)
+                self._deferred_route = self._model_reference
+                self._unsaved = True
+        active = [image for image in images if image.key not in omissions]
         visible = _visible_images(active)
         trigger_digests: tuple[str, ...] = ()
         if request_limit is not None:
@@ -623,7 +634,7 @@ class RequestImageBudget:
         for image in images:
             reason = selected.get(image)
             if reason is None and image.key is not None:
-                reason = self._omissions.get(image.key)
+                reason = omissions.get(image.key)
             index, field_name = image.message_index, image.field
             blocks = result[index][field_name]
             block = blocks[image.block_index]
@@ -634,7 +645,7 @@ class RequestImageBudget:
                 following = image.block_index + 1
                 suggest_read = (
                     image.key in self._read_hints
-                    if image.key is not None and image.key in self._omissions
+                    if image.key is not None and image.key in omissions
                     else self.can_read_files
                 )
                 can_read = (

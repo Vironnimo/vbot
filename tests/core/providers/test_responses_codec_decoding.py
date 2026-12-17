@@ -151,7 +151,7 @@ def test_completed_text_parts_precede_later_deltas_even_when_their_text_repeats(
         [
             sse_event("response.output_text.delta", {**part, "output_index": 1, "delta": "Beta"}),
             sse_event("response.output_text.done", {**part, "output_index": 1, "text": "Beta"}),
-            _completed({"output": []}),
+            _completed({"output": [item] if completion == "output_item.done" else []}),
         ]
     )
     state = ResponsesStreamState()
@@ -898,6 +898,37 @@ def _arguments(delta: str, **fields: Any) -> str:
                 {"type": "finish", "reason": TERMINAL_OUTCOME_CONTENT_FILTERED},
             ],
             id="incomplete-event-never-authorizes-calls-despite-conflicting-status",
+        ),
+        pytest.param(
+            [
+                sse_event("response.output_item.done", {"output_index": 0, "item": _SUMMARY_ITEM}),
+                sse_event("response.output_text.delta", {"output_index": 1, "delta": "Done"}),
+                sse_event("response.output_item.done", {"output_index": 2, "item": _DOCS_SEARCH}),
+                _completed({"id": "resp_1", "output": [_SUMMARY_ITEM, _DOCS_SEARCH]}),
+            ],
+            [
+                _summary_delta("Need docs lookup."),
+                {"type": "reasoning_meta", "reasoning_meta": {"reasoning_items": [_SUMMARY_ITEM]}},
+                {"type": "content_delta", "text": "Done"},
+                {
+                    **_tool_delta("call_1", name="search", arguments='{"q":"docs"}'),
+                    "streamed": False,
+                },
+                _completion_meta(
+                    "resp_1",
+                    [
+                        _SUMMARY_ITEM,
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": _FINAL_MESSAGE["content"],
+                        },
+                        _DOCS_SEARCH,
+                    ],
+                ),
+                _FINISH_TOOL_CALLS,
+            ],
+            id="nonempty-terminal-output-omits-message-between-reasoning-and-call",
         ),
         pytest.param(
             [

@@ -135,6 +135,8 @@ def test_plan_announces_additions_removals_and_schema_changes_once() -> None:
     assert view.announced_names == ("added",)
     assert view.definitions() == [kept, added]
     assert view.request_tools() == [kept, removed]
+    fallback = view.fallback_request_tools({})
+    assert fallback == [kept, removed, added]
 
     # A changed Tool is pinned only when the pinned list shows its previous definition.
     changed = _definition("kept", count={"type": "integer"})
@@ -155,6 +157,10 @@ def test_plan_announces_additions_removals_and_schema_changes_once() -> None:
     # Pinned Tools keep their pinned bytes.
     assert view.request_tools() == [kept, removed]
     assert _plan(view, back) == []
+    assert view.fallback_request_tools({}) == fallback
+    gone = view.with_changes(view.plan(_catalog(changed, removed)))
+    assert gone.removed_names == {"added"}
+    assert gone.fallback_request_tools({}) == fallback
 
 
 def test_fold_keeps_only_the_announcements_of_the_pinned_epoch() -> None:

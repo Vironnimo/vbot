@@ -176,7 +176,7 @@ class RequestState:
     image_budget: RequestImageBudget | None = None
     model_shell_name: str | None = None
 
-    # Measured while building this state's first Tool pin or Scratch announcement.
+    # Measured for the first Tool pin, a Quick Chat image or the Scratch announcement.
     startup_catalog: tuple[int, bool, LiveToolCatalog] | None = None
 
     @property

@@ -40,9 +40,9 @@ _LOGGER = get_logger("chat")
 TOOL_CHANGE_NOTE_VERSION = 1
 TOOL_EPOCH_PIN_VERSION = 2
 
-ToolChangeKind = Literal["added", "removed", "changed", "loaded", "on_demand"]
+ToolChangeKind = Literal["added", "removed", "changed", "loaded", "on_demand", "ssh_hidden"]
 _TOOL_CHANGE_KINDS: frozenset[str] = frozenset(
-    {"added", "removed", "changed", "loaded", "on_demand"}
+    {"added", "removed", "changed", "loaded", "on_demand", "ssh_hidden"}
 )
 # Kinds whose note carries the definition the Model was given.
 _DEFINED_KINDS: frozenset[str] = frozenset({"added", "changed", "loaded"})
@@ -135,6 +135,11 @@ class ToolChange:
     proxy: bool = False
     shell_name: str | None = None
 
+    @property
+    def silent(self) -> bool:
+        """Loads already have a Result. SSH visibility is separate from availability."""
+        return self.change in ("loaded", "ssh_hidden")
+
     def note_content(self) -> str:
         """Return the note content that persists this change."""
 
@@ -218,12 +223,11 @@ def tool_change_from_note(message: ChatMessage) -> ToolChange | None:
 def render_tool_change(change: ToolChange) -> str:
     """Return the System Reminder text announcing ``change`` to the Model.
 
-    A ``loaded`` change is silent: the ``load_tools`` result already showed
-    the definition, so it renders as ``""`` and no request carries it.
+    Silent changes record state only, so no request carries them.
     """
 
     name = model_tool_name(change.tool, shell_name=change.shell_name)
-    if change.change == "loaded":
+    if change.silent:
         return ""
     if change.change == "on_demand":
         loader = model_tool_name(LOAD_TOOLS_TOOL_NAME)
@@ -298,6 +302,7 @@ class LiveToolCatalog:
     session_tool_grants: tuple[str, ...] = ()
     announce_changes: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     on_demand: Mapping[str, str] = field(default_factory=dict)
+    ssh_hidden: frozenset[str] = frozenset()
 
     @cached_property
     def offered_by_name(self) -> dict[str, JsonObject]:
@@ -441,6 +446,7 @@ class _KnownTool:
     # On-demand Tool known by name only (not loaded in this epoch).
     definition: JsonObject | None
     source: str | None
+    ssh_hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -483,6 +489,9 @@ class ToolEpochView:
             if change.change == "removed":
                 if current is not None:
                     known[change.tool] = replace(current, available=False)
+            elif change.change == "ssh_hidden":
+                if current is not None:
+                    known[change.tool] = replace(current, ssh_hidden=True)
             elif change.change == "on_demand":
                 known[change.tool] = _KnownTool(available=True, definition=None, source=None)
             elif change.definition is not None:
@@ -514,6 +523,11 @@ class ToolEpochView:
         """Tools announced as removed and not enabled again."""
 
         return frozenset(name for name, known in self._known.items() if not known.available)
+
+    @cached_property
+    def ssh_hidden_names(self) -> frozenset[str]:
+        """Keep a local-only definition out of SSH requests until the Tool is offered again."""
+        return frozenset(name for name, known in self._known.items() if known.ssh_hidden)
 
     @cached_property
     def announced_names(self) -> tuple[str, ...]:
@@ -555,23 +569,23 @@ class ToolEpochView:
         return [dict(definition) for definition in listed.values()]
 
     def fallback_request_tools(self, loads: Mapping[str, ToolChange]) -> list[JsonObject]:
-        """Return a fallback route's Tool list: every Tool the Model may call.
+        """Keep the first definition of each extra Tool in announcement order.
 
-        The regular list, then each other available Tool in the order the Model first
-        heard of it: an announced or loaded Tool with the definition it was last
-        told to use, an On-demand Tool known by name only with the definition
-        *loads* says a load returns (left out when it cannot be loaded now). A
-        load therefore changes no position, so the fallback's Tool list stays
-        the same while it serves the Run, and it can call every Tool even when
-        its Model calls only listed Tools.
+        A fallback without a proxy lists Tools the regular request omits. Use
+        the prospective load for a name-only Tool until its definition arrives.
+        Later changes and removals affect dispatch through the epoch's notes.
         """
 
         tools = self.request_tools()
         listed = {tool["name"] for tool in tools}
-        for name in self.announced_names:
+        first: dict[str, JsonObject] = {}
+        for change in self.changes:
+            if change.definition is not None:
+                first.setdefault(change.tool, change.definition)
+        for name in self.known_names:
             if name in listed:
                 continue
-            definition = self._known[name].definition
+            definition = first.get(name)
             if definition is None and (load := loads.get(name)) is not None:
                 definition = load.definition
             if definition is not None:
@@ -616,6 +630,10 @@ class ToolEpochView:
             current = known.get(name)
             offered = catalog.offered_by_name.get(name)
             source = catalog.sources.get(name)
+            # A local-only replacement hides even a previously revoked definition.
+            # Remember that separately so unloading it cannot restore the stale pin.
+            if name in catalog.ssh_hidden and current is not None and not current.ssh_hidden:
+                planned.append(ToolChange(change="ssh_hidden", tool=name, epoch=self.pin.epoch))
             if current is not None and current.available:
                 if name not in catalog.usable:
                     planned.append(ToolChange(change="removed", tool=name, epoch=self.pin.epoch))

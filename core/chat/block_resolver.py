@@ -387,8 +387,7 @@ class ContentBlockResolver:
                 image_resolution=image_resolution,
             )
             if source:
-                can_act = self._quick_chat is not None and self._quick_chat.tool != "computer_apps"
-                blocks[-1]["text"] += "\n" + capture_note(source, can_act=can_act)
+                blocks[-1]["text"] += "\n" + capture_note(source)
             return blocks
         if media_type.startswith("audio/"):
             return await self._resolve_audio_block(

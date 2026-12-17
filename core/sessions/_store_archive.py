@@ -17,7 +17,7 @@ from typing import Any, cast
 
 from core.chat.errors import ChatSessionError
 from core.computers.ssh import SshDirectory
-from core.sessions import _store_mutations, _store_values
+from core.sessions import _store_mutations, _store_prompts, _store_values
 from core.sessions._archive_types import (
     ARCHIVE_KIND_AGENT,
     ARCHIVE_KIND_OWNER_GROUP,
@@ -715,7 +715,12 @@ def commit_restore(
         raise ArchiveAddressTakenError(str(row["entry_id"]), taken)
     for session_key, target in targets:
         original = _store_values._state_by_key(connection, session_key)
-        if _store_values._address(original) != target:
+        source = _store_values._address(original)
+        affinity = original["prompt_cache_affinity_id"]
+        if source != target:
+            if _store_mutations._same_scope(source, target):
+                # The default affinity derives from the old address, as on a move.
+                affinity = _store_prompts.affinity_of(original)
             # Address reuse never establishes lineage. Original children follow
             # their exact Parent generation, including children archived elsewhere.
             connection.execute(
@@ -731,10 +736,11 @@ def commit_restore(
             )
         connection.execute(
             "UPDATE sessions SET state = 'live', archived_at = NULL, project_id = ?, agent_id = ?, "
-            "session_id = ?, state_revision = state_revision + 1 WHERE session_key = ?",
-            (*_store_values._scope(target), session_key),
+            "session_id = ?, prompt_cache_affinity_id = ?, state_revision = state_revision + 1 "
+            "WHERE session_key = ?",
+            (*_store_values._scope(target), affinity, session_key),
         )
-        if strip_channel_keys and _store_values._address(original) != target:
+        if strip_channel_keys and source != target:
             _strip_channel_routing(connection, session_key)
     if row["kind"] == ARCHIVE_KIND_PROJECT:
         if project_id is not None:

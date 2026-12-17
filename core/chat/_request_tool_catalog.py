@@ -244,6 +244,7 @@ class RequestToolCatalog:
             else set()
         )
         if ssh_work:
+            withheld.update(tool_epoch.ssh_hidden_names)
             withheld.update(name for name in tool_epoch.known_names if not self.supports_ssh(name))
         if withheld:
             request_tools = [tool for tool in request_tools if tool["name"] not in withheld]
@@ -285,8 +286,11 @@ class RequestToolCatalog:
             session_tool_grants=session_tool_grants,
             ready_only=False,
         )
+        ssh_hidden: frozenset[str] = frozenset()
         if ssh_directory is not None:
-            definitions = [tool for tool in definitions if self.supports_ssh(str(tool["name"]))]
+            names = set(told).union(str(tool["name"]) for tool in definitions)
+            ssh_hidden = frozenset(name for name in names if not self.supports_ssh(name))
+            definitions = [tool for tool in definitions if tool["name"] not in ssh_hidden]
         if withheld_tools:
             definitions = [
                 definition
@@ -361,6 +365,7 @@ class RequestToolCatalog:
                 name: parts for name, parts in announce_changes.items() if name in usable
             },
             on_demand=dict(on_demand),
+            ssh_hidden=ssh_hidden,
         )
 
     def _measure_tool_definitions(

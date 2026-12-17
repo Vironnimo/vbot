@@ -351,6 +351,14 @@ async def test_codex_websocket_continuation_requires_unmodified_server_output(
 @pytest.mark.parametrize(
     "events",
     [
+        pytest.param(
+            [
+                _output_item_done(0, _REASONING_ITEM),
+                _output_item_done(1, _FINAL_MESSAGE_ITEM),
+                _completed("resp_1", [_REASONING_ITEM]),
+            ],
+            id="nonempty-terminal-output-omits-final-message",
+        ),
         pytest.param([{"type": "response.output_text.delta", "delta": "Done"}], id="delta-only"),
         pytest.param(
             [
@@ -386,7 +394,9 @@ async def test_codex_websocket_continuation_requires_unmodified_server_output(
 async def test_codex_websocket_requires_final_output_evidence_for_continuation(
     events: list[dict[str, Any]],
 ) -> None:
-    websocket = FakeCodexWebSocket([[*events, _completed("resp_1", [])], _final_turn("resp_2")])
+    if events[-1]["type"] != "response.completed":
+        events = [*events, _completed("resp_1", [])]
+    websocket = FakeCodexWebSocket([events, _final_turn("resp_2")])
     connector = FakeCodexWebSocketConnector([websocket])
     adapter = codex_adapter(responses_websocket_connect=connector)
     try:
@@ -396,6 +406,8 @@ async def test_codex_websocket_requires_final_output_evidence_for_continuation(
         first_payload, second_payload = websocket.sent_payloads
         assert "previous_response_id" not in second_payload
         assert second_payload["input"][: len(first_payload["input"])] == first_payload["input"]
+        if events[-1]["response"]["output"]:
+            assert second_payload["input"][-3:-1] == [_REASONING_ITEM, _FINAL_MESSAGE_ITEM]
         assert second_payload["input"][-1] == {
             "role": "user",
             "content": [{"type": "input_text", "text": "Continue"}],

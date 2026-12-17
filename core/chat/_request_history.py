@@ -53,6 +53,7 @@ class _PreparedRequestMessages:
 
     messages: list[JsonObject]
     effective_messages: list[ChatMessage]
+    has_quick_chat: bool
 
 
 def _prepare_request_context(
@@ -128,6 +129,12 @@ def _prepare_request_messages(
             *history,
         ],
         effective_messages=effective_messages,
+        has_quick_chat=any(
+            isinstance(block, MediaBlock) and block.quick_chat is not None
+            for message in effective_messages
+            if message.role == "user" and isinstance(message.content, list)
+            for block in message.content
+        ),
     )
 
 
