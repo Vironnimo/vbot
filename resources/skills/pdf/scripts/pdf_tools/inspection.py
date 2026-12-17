@@ -6,6 +6,7 @@ import math
 import re
 import stat
 import tempfile
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from .common import (
     require_modules,
     tool_command,
 )
+from .env import cache_lock
 
 STANDARD_FONTS = {
     "Courier",
@@ -469,9 +471,16 @@ def _save_render(
             outputs[page.name] = page
         sheets = _overview_sheets(rendered, staging, stem) if overview and len(rendered) > 1 else []
         outputs.update((sheet.name, sheet) for sheet in sheets)
-        for name, staged in outputs.items():
-            staged.replace(folder / name)
+        # Two publishers selecting different pages could otherwise each
+        # prune the other's entire set. Keep the expensive PNG encoding outside.
+        with cache_lock("render.lock"):
+            for name, staged in outputs.items():
+                staged.replace(folder / name)
+            _prune_render(folder, stem, outputs)
+    return [folder / sheet.name for sheet in sheets]
 
+
+def _prune_render(folder: Path, stem: str, outputs: Collection[str]) -> None:
     # Pages start at 001 and grow past 999. Overview numbers have no padding.
     rendered_name = re.compile(
         re.escape(stem)
@@ -484,7 +493,6 @@ def _save_render(
             and stat.S_ISREG(old.lstat().st_mode)
         ):
             old.unlink()
-    return [folder / sheet.name for sheet in sheets]
 
 
 MM_PER_POINT = 25.4 / 72

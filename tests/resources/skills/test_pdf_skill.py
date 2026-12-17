@@ -12,7 +12,7 @@ import random
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType
@@ -46,9 +46,10 @@ PDF_TOOLS = _load_package()
 
 
 @pytest.fixture
-def pdf(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Run:
+def pdf(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> Run:
     # The commands would otherwise run again inside a private environment of this machine.
     monkeypatch.setenv("VBOT_PDF_TOOLS_REEXEC", "1")
+    monkeypatch.setattr(PDF_TOOLS["env"], "environment_root", lambda: tmp_path / "cache" / "env")
 
     def run(*arguments: object) -> tuple[int, list[str]]:
         monkeypatch.setattr(sys, "argv", ["pdf.py", *map(str, arguments)])
@@ -67,6 +68,21 @@ def _blank_pdf(path: Path, widths: list[int]) -> Path:
     return path
 
 
+def _watch_lock_contention(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    env = PDF_TOOLS["env"]
+    contended = threading.Event()
+    try_lock = env._try_cache_lock
+
+    def record_contention(handle: BinaryIO) -> bool:
+        acquired: bool = try_lock(handle)
+        if not acquired:
+            contended.set()
+        return acquired
+
+    monkeypatch.setattr(env, "_try_cache_lock", record_contention)
+    return contended
+
+
 @pytest.mark.parametrize("hold_module", ["venv", "playwright"])
 def test_setup_serializes_shared_environment_changes(
     hold_module: str, pdf: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -77,15 +93,8 @@ def test_setup_serializes_shared_environment_changes(
     monkeypatch.setattr(env, "environment_root", lambda: root)
     monkeypatch.setattr(env, "environment_python", lambda: python)
     installing = threading.Event()
-    contended = threading.Event()
+    contended = _watch_lock_contention(monkeypatch)
     calls: list[tuple[int, str]] = []
-    try_lock = env._try_environment_lock
-
-    def record_contention(handle: BinaryIO) -> bool:
-        acquired: bool = try_lock(handle)
-        if not acquired:
-            contended.set()
-        return acquired
 
     def run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         if command[1] == "-m":
@@ -99,7 +108,6 @@ def test_setup_serializes_shared_environment_changes(
                 python.touch()
         return subprocess.CompletedProcess(command, 0, "PDF tools ready.\n", "")
 
-    monkeypatch.setattr(env, "_try_environment_lock", record_contention)
     monkeypatch.setattr(env.subprocess, "run", run)
     with ThreadPoolExecutor(max_workers=2) as workers:
         first = workers.submit(env.setup, True, True)
@@ -364,6 +372,35 @@ def test_render_replaces_only_complete_numbered_outputs(
     assert {path.name for path in folder.iterdir()} == keep | {"Scan[1]-page-001.png"}
     with Image.open(folder / "Scan[1]-page-001.png") as page:
         assert max(page.size) == 40
+
+
+def test_concurrent_renders_publish_and_prune_one_complete_selection_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _blank_pdf(tmp_path / "scan.pdf", [600, 600])
+    folder = tmp_path / "pages"
+    env = PDF_TOOLS["env"]
+    monkeypatch.setattr(env, "environment_root", lambda: tmp_path / "cache" / "env")
+    published = threading.Event()
+    contended = _watch_lock_contention(monkeypatch)
+    iterdir = Path.iterdir
+
+    def before_cleanup(path: Path) -> Iterator[Path]:
+        if path == folder and not published.is_set():
+            assert (folder / "scan-page-001.png").is_file()
+            published.set()
+            assert contended.wait(2), "the second render must wait until cleanup finishes"
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", before_cleanup)
+    render = PDF_TOOLS["inspection"].render
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(render, str(source), str(folder), "1", 40, None, False, None)
+        assert published.wait(2)
+        second = workers.submit(render, str(source), str(folder), "2", 40, None, False, None)
+        first.result(timeout=3)
+        second.result(timeout=3)
+    assert [path.name for path in folder.iterdir()] == ["scan-page-002.png"]
 
 
 def test_compress_reencodes_large_images(pdf: Run, tmp_path: Path) -> None:
