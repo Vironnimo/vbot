@@ -11,6 +11,7 @@ import {
 } from './api.js';
 import { mergeBoundedEntries } from './clientCaches.js';
 import { refreshPermissionProfiles } from './permissionProfiles.js';
+import { clearProviderUsage } from './providerUsage.svelte.js';
 import { noteInvalidation } from './clientMetrics.js';
 import {
   CONNECTION_REPLAY_STATUS_EPOCH_CHANGED,
@@ -397,6 +398,7 @@ export function createAppController({
       onSpeechEvent(event);
       invalidateCatalogReads();
       state.connectionSnapshot = event;
+      clearProviderUsage();
       state.providerObservations = Array.isArray(event.provider_usage)
         ? event.provider_usage.filter(validProviderObservation)
         : [];
@@ -564,6 +566,11 @@ export function createAppController({
     const kind = event.payload?.kind;
     onPublicResourceChange(kind);
     noteInvalidation(kind);
+    if (
+      kind === 'providers' &&
+      !snapshotCovers(event, state.connectionSnapshot?.provider_usage)
+    )
+      clearProviderUsage();
     if (kind === 'settings') void refreshPermissionProfiles();
     if (kind === 'computers') {
       state.terminalsRefreshToken += 1;

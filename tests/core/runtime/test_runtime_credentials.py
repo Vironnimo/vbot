@@ -20,6 +20,7 @@ from core.utils.config import Config
 from core.utils.errors import ConfigError
 from tests.core.channels.channels_test_support import make_config
 from tests.core.extensions.extension_test_support import write_extension
+from tests.core.providers.usage_test_support import USAGE_RESPONSES, FakeTransport
 
 OPENROUTER = ConnectionRef("openrouter", "openrouter:api-key")
 
@@ -188,6 +189,8 @@ async def test_account_catalog_refresh_follows_key_changes_without_blocking_loca
         return credential, frozenset({credential})
 
     monkeypatch.setattr("core.models.discovery.fetch_account_model_ids", fetch)
+    usage = FakeTransport(USAGE_RESPONSES)
+    monkeypatch.setattr("core.providers.usage.HttpxUsageTransport.get", usage.get)
     await runtime.maybe_refresh_local_catalogs(force=True)
     assert requests == []
     monkeypatch.delenv(key)
@@ -196,11 +199,17 @@ async def test_account_catalog_refresh_follows_key_changes_without_blocking_loca
     await runtime.reload_environment_credentials_async()
     try:
         await pending.wait()
+        await runtime.provider_usage.report(["opencode-go:api-key:work"])
+        assert usage.calls[-1][1]["Authorization"] == "Bearer first"
         # Neither an unrelated write nor replacing the key waits for the old HTTP requests.
         runtime.storage.set_data_dir_credential("OTHER_SERVICE", "new")
         await runtime.reload_environment_credentials_async()
+        assert runtime.provider_usage.observations()[0]["account"] == "work"
         runtime.storage.set_data_dir_credential(key, "replacement")
         await runtime.reload_environment_credentials_async()
+        assert runtime.provider_usage.observations() == []
+        await runtime.provider_usage.report(["opencode-go:api-key:work"])
+        assert usage.calls[-1][1]["Authorization"] == "Bearer replacement"
     finally:
         release.set()
     expected_providers = {"opencode-zen", "opencode-go"}

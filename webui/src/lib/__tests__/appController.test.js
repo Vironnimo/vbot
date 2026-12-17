@@ -9,6 +9,7 @@ import {
   CONNECTION_STATUS_DISCONNECTED,
 } from '../connectionState.js';
 import { modelFavoriteFields } from '../modelFavorites.svelte.js';
+import { providerUsage } from '../providerUsage.svelte.js';
 import { MAX_SESSION_INVALIDATIONS } from '../sessionInvalidation.js';
 
 const favorites = vi.hoisted(() => ({
@@ -115,6 +116,7 @@ describe('App controller', () => {
       credits: { enabled: true, balance: 0 },
     };
     const other = { ...snapshot, account: 'default' };
+    providerUsage.report = { providers: [snapshot] };
     await controller.handleServerEvent({
       type: 'connection_ready',
       last_sequence: 8,
@@ -125,6 +127,19 @@ describe('App controller', () => {
         other,
       ],
     });
+    expect(providerUsage.report).toBeNull();
+    const report = { providers: [other] };
+    providerUsage.report = report;
+    await controller.handleServerEvent({
+      ...resourceChanged('providers'),
+      sequence: 8,
+    });
+    expect(providerUsage.report).toEqual(report);
+    await controller.handleServerEvent({
+      ...resourceChanged('providers'),
+      sequence: 9,
+    });
+    expect(providerUsage.report).toBeNull();
     await controller.handleServerEvent({
       type: 'provider_usage_observed',
       sequence: 9,

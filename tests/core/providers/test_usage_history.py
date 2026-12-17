@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from core.database import DatabaseUnavailableError, read_marker, write_bootstrap_marker
+from core.providers.accounts import ProviderAccount
 from core.providers.usage import ProviderUsageService
 from core.providers.usage_history import (
     DATABASE_NAME,
@@ -23,6 +24,7 @@ from core.providers.usage_history import (
     usage_history_sample,
 )
 from tests.core.providers.usage_test_support import (
+    OLLAMA_BODY,
     OPENAI_BODY,
     FakeResponse,
     FakeTransport,
@@ -404,6 +406,60 @@ async def test_collect_history_sample_reuses_live_cache_and_persists_structured_
 
 
 @pytest.mark.asyncio
+async def test_account_replacement_retires_only_its_observation_and_pending_reports(
+    store: ProviderUsageHistoryStore,
+) -> None:
+    runtime = usage_runtime("ollama-cloud")
+    runtime.provider_credentials.accounts.append(ProviderAccount("work", True, "data_dir"))
+    started = asyncio.Event()
+    release = asyncio.Event()
+    now = 0.0
+    work_calls = 0
+
+    class Transport:
+        async def get(
+            self, url: str, *, headers: Any, timeout: float, params: Any = None
+        ) -> FakeResponse:
+            nonlocal work_calls
+            if headers["Authorization"] == "Bearer ollama-secret":
+                return FakeResponse(payload=OLLAMA_BODY)
+            work_calls += 1
+            balance = work_calls
+            if balance == 2:
+                started.set()
+                await release.wait()
+            return FakeResponse(payload={**OLLAMA_BODY, "purchased": {"balance_usd": balance}})
+
+    service = ProviderUsageService(
+        runtime, history_store=store, transport=Transport(), monotonic=lambda: now
+    )
+    events: list[dict[str, Any]] = []
+    service.subscribe_observations(events.append)
+    assert await service.collect_history_sample()
+    now += 60
+    pending = asyncio.create_task(service.collect_history_sample())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        service.account_credentials_changed("ollama-cloud", "api-key", "work")
+        assert [row["account"] for row in service.observations()] == ["default"]
+        assert events[-1]["account"] == "work"
+        assert events[-1]["windows"] == [] and events[-1]["credits"] is None
+        # A fresh probe must not wait behind the previous login's request.
+        await asyncio.wait_for(service.report(["ollama-cloud:api-key:work"]), timeout=1)
+    finally:
+        release.set()
+        await pending
+        await service.aclose()
+    assert work_calls == 3
+    assert [row["credits"]["balance"] for row in service.observations()] == [0, 3]
+    samples = await store.samples()
+    assert [[row["account"] for row in sample.providers] for sample in samples] == [
+        ["default", "work"],
+        ["default"],
+    ]
+
+
+@pytest.mark.asyncio
 async def test_an_injected_history_store_stays_open_with_its_owner(tmp_path: Path) -> None:
     write_bootstrap_marker(tmp_path)
     store = ProviderUsageHistoryStore.open(tmp_path)
@@ -435,7 +491,11 @@ async def test_history_sampler_delays_until_one_hour_after_latest_sample(
     for minutes_ago in (75, 15):
         await store.append(
             (observed_at - timedelta(minutes=minutes_ago)).isoformat(),
-            [_snapshot(), _snapshot(connection="retired:subscription")],
+            [
+                _snapshot(),
+                _snapshot(connection="retired:subscription"),
+                _snapshot(account="removed"),
+            ],
         )
     original_samples = store.samples
 

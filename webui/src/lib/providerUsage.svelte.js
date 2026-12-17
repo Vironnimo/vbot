@@ -75,13 +75,16 @@ export function watchProviderUsage() {
   };
 }
 
-/** Forgets the shared answer and any pending request (tests start empty). */
+/** Forget the previous credentials' report, including responses still in flight. */
 export function clearProviderUsage() {
   generation += 1;
   request = null;
+  clearTimeout(timer);
+  timer = null;
   providerUsage.report = null;
   providerUsage.error = '';
   providerUsage.loading = false;
+  if (watchers > 0) poll();
 }
 
 function pageHidden() {
@@ -90,7 +93,10 @@ function pageHidden() {
 
 function poll() {
   if (pageHidden()) return;
-  loadProviderUsage().then(schedule);
+  const current = generation;
+  loadProviderUsage().then(() => {
+    if (current === generation) schedule();
+  });
 }
 
 // One timer at most: each settled poll replaces the previous schedule.

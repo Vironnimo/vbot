@@ -32,7 +32,7 @@ Connection-level base URL and models endpoint override Provider-level values. `m
 
 ## Identity and Accounts
 
-Chat remembers a Provider-reported subscription reset on its resolved Account. API key changes through the credential store and a successful new OAuth login invalidate that Account's observation (see `chat/run-execution.md` -> Model and Connection resolution).
+Chat remembers a Provider-reported subscription reset on its resolved Account. Route credential changes through `Runtime.account_credentials_changed` to invalidate both that reset (`chat/run-execution.md` -> Model and Connection resolution) and the displayed usage (`providers/usage.md` -> Passive observations).
 
 
 Public Connection ids use `provider:connection[:account]`. Account ids match `^[a-z0-9][a-z0-9_]{0,31}$`; `default` is the unnamed slot. Account selection is deterministic: default first, then remaining ids sorted.

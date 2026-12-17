@@ -1055,6 +1055,15 @@ class Runtime(RuntimeServiceGraph):
         """Read credentials off-loop before updating the live resolver and Skill snapshots."""
         await _settings.reload_environment_credentials_async(self)
 
+    def account_credentials_changed(
+        self, provider_id: str, local_connection_id: str, account_id: str
+    ) -> None:
+        """Retire the Account's dispatch limits and its displayed measurements together."""
+        self.chat_loop.account_credentials_changed(provider_id, local_connection_id, account_id)
+        self.provider_usage.account_credentials_changed(
+            provider_id, local_connection_id, account_id
+        )
+
     def reload_custom_providers(self) -> None:
         """Reload Settings-owned Provider, Model and wire profile overlays in place."""
         _settings.reload_custom_providers(self)

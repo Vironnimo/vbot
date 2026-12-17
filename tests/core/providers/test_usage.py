@@ -12,6 +12,7 @@ import pytest
 
 from core.providers._claude_agent_usage import ClaudeAgentUsage
 from core.providers._usage_types import _PRIMARY_FALLBACK_LABEL, _SECONDARY_FALLBACK_LABEL
+from core.providers.accounts import ProviderAccount
 from core.providers.errors import ProviderError
 from core.providers.openai import CODEX_EXTRA_HEADERS
 from core.providers.token_getter import COPILOT_EDITOR_VERSION, COPILOT_INTEGRATION_ID
@@ -619,14 +620,11 @@ async def test_report_fails_open_into_an_error_snapshot(
     provider_id: str,
     transport: UsageTransport,
     error: str,
-    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     runtime = usage_runtime(provider_id)
     account_id = "default" if provider_id == "openai" else "private_account_sentinel"
-    monkeypatch.setattr(
-        runtime.provider_credentials, "resolve_account_id", lambda *args: account_id
-    )
+    runtime.provider_credentials.accounts = [ProviderAccount(account_id, True, "data_dir")]
     service = ProviderUsageService(runtime, transport=transport, timeout=0.01)
     try:
         report = await service.report()
@@ -728,13 +726,26 @@ async def test_report_never_probes_an_unusable_connection(provider_id: str) -> N
 @pytest.mark.asyncio
 async def test_report_probes_only_the_requested_connections() -> None:
     transport = FakeTransport(USAGE_RESPONSES)
-    service = ProviderUsageService(usage_runtime("openai", "minimax"), transport=transport)
+    runtime = usage_runtime("openai", "minimax")
+    runtime.provider_credentials.accounts.extend(
+        [
+            ProviderAccount("empty", False, "data_dir"),
+            ProviderAccount("work", True, "data_dir"),
+        ]
+    )
+    service = ProviderUsageService(runtime, transport=transport)
 
-    report = await service.report(connections=["minimax:api-key"])
+    exact = await service.report(connections=["minimax:api-key:work"])
+    assert [snapshot.account for snapshot in exact.providers] == ["work"]
+    report = await service.report(connections=["minimax:api-key", "minimax:api-key:work"])
 
-    assert [snapshot.connection for snapshot in report.providers] == ["minimax:api-key"]
+    assert [(s.connection, s.account) for s in report.providers] == [
+        ("minimax:api-key", "default"),
+        ("minimax:api-key", "work"),
+    ]
     assert [url for url, _headers in transport.calls] == [
-        "https://api.minimaxi.com/v1/token_plan/remains"
+        "https://api.minimaxi.com/v1/token_plan/remains",
+        "https://api.minimaxi.com/v1/token_plan/remains",
     ]
 
 
@@ -813,7 +824,7 @@ async def test_report_fans_out_across_providers_failing_open(
         return checked
 
     for owner, methods in (
-        (runtime.provider_credentials, ("is_usable", "resolve_account_id")),
+        (runtime.provider_credentials, ("is_usable", "list_accounts")),
         (runtime, ("get_connection_token_getter", "get_connection_token_extra")),
     ):
         for method in methods:

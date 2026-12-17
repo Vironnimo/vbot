@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -122,7 +121,7 @@ async def test_provider_connect_completion_publishes_the_auth_outcome(
     )
     state.device_flow_engine = StubDeviceFlowEngine()
     invalidated = Mock()
-    state.runtime.chat_loop = SimpleNamespace(account_credentials_changed=invalidated)
+    state.runtime.account_credentials_changed = invalidated
     catalog_refreshes: list[str] = []
     state.runtime.start_account_catalog_refresh = catalog_refreshes.append
     connection_id = f"{provider}:oauth"
@@ -167,6 +166,8 @@ async def test_provider_disconnect_deletes_only_the_account_token_and_cancels_it
 ) -> None:
     state = _oauth_state(tmp_path)
     token_store = state.runtime.token_store
+    invalidated = Mock()
+    state.runtime.account_credentials_changed = invalidated
     for account_id in ("default", "work"):
         token_store.save(
             Account("github-copilot", "oauth", account_id),
@@ -183,6 +184,7 @@ async def test_provider_disconnect_deletes_only_the_account_token_and_cancels_it
         "status": "disconnected",
     }
     assert token_store.load(Account("github-copilot", "oauth", account_id)) is None
+    invalidated.assert_called_once_with("github-copilot", "oauth", account_id)
     assert token_store.load(Account("github-copilot", "oauth", kept)) is not None
     assert state.device_flow_engine.cancelled == [("github-copilot", "oauth", account_id)]
     assert resource_changes(state) == [{"kind": "providers"}]

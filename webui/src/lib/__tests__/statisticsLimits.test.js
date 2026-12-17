@@ -196,13 +196,19 @@ describe('statisticsLimits usage history', () => {
             windows: [],
             error: 'Timeout',
           },
+          {
+            connection: 'openrouter:api-key',
+            account: 'work',
+            windows: [],
+            credits: { enabled: true, balance: 0, unit: 'USD' },
+          },
         ],
       },
     ];
 
     expect(usageHistorySummary(withError)).toMatchObject({
       samples: 4,
-      targets: 1,
+      targets: 2,
       unavailable: 1,
     });
     expect(usageHistorySince('24h', Date.parse('2026-07-25T13:00:00Z'))).toBe(

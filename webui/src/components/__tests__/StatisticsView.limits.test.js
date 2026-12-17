@@ -97,6 +97,9 @@ describe('StatisticsView', () => {
     expect(document.body.textContent).toContain('GitHub Copilot');
     expect(document.body.textContent).toContain('HTTP 401');
     expect(
+      document.querySelectorAll('.stats-limit-card__unavailable'),
+    ).toHaveLength(1);
+    expect(
       [...document.querySelectorAll('.stats-view button')].some(
         (button) => button.textContent.trim() === t('common.refresh'),
       ),
@@ -189,6 +192,34 @@ describe('StatisticsView', () => {
 
     buttonNamed('common.refresh').click();
     await waitForCondition(() => usageCalls() === 6);
+  });
+
+  it('ignores a live report that belongs to a previous login', async () => {
+    const { clearProviderUsage } =
+      await import('../../lib/providerUsage.svelte.js');
+    const pending = Promise.withResolvers();
+    const fresh = makeUsageReport();
+    fresh.providers[0].account = 'work';
+    const route = routedRpc(fresh);
+    let first = true;
+    rpcMock.mockImplementation((method, params) => {
+      if (first && method === 'provider.usage') {
+        first = false;
+        return pending.promise;
+      }
+      return route(method, params);
+    });
+    suite.mountedComponent = mount(StatisticsView, { target: document.body });
+    await waitForOverview();
+    await waitForCondition(() => !first);
+    clearProviderUsage();
+    const account = () =>
+      document.querySelector('.stats-limits-strip .provider-meta')?.textContent;
+    await waitForCondition(() => account()?.includes('work'));
+    pending.resolve(makeUsageReport());
+    await pending.promise;
+    flushSync();
+    expect(account()).toContain('work');
   });
 
   it('pauses provider usage while the page is hidden and refreshes on return', async () => {

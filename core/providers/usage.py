@@ -220,6 +220,7 @@ class ProviderUsageService:
         self._observations: dict[tuple[str, str], dict[str, Any]] = {}
         self._observation_listeners: list[Callable[[dict[str, Any]], None]] = []
         self._fetch_locks: dict[str, asyncio.Lock] = {}
+        self._credential_versions: dict[str, object] = {}
         self._history_task: asyncio.Task[None] | None = None
         self._history_started = False
         # Only connections with a registered fetcher are queried.
@@ -324,6 +325,25 @@ class ProviderUsageService:
             [snapshot for snapshot in self._observations.values() if _has_limits(snapshot)]
         )
 
+    def account_credentials_changed(
+        self, provider_id: str, local_connection_id: str, account_id: str
+    ) -> None:
+        """Retire the old login's reads, cached report and passive observation together."""
+        target = _SupportedConnection(provider_id, local_connection_id, account_id)
+        if target.connection_id not in self._fetchers:
+            return
+        self._credential_versions[target.target_id] = object()
+        self._cache.pop(target.target_id, None)
+        self._fetch_locks.pop(target.target_id, None)
+        # An empty observation also prevents a startup history read that was
+        # already underway from restoring the previous credential's measurement.
+        self._remember(
+            ProviderUsageSnapshot(
+                target.connection_id, account_id, self._display_name(target)
+            ).to_dict(),
+            format_canonical_timestamp(self._now()),
+        )
+
     def subscribe_observations(
         self, listener: Callable[[dict[str, Any]], None]
     ) -> Callable[[], None]:
@@ -354,21 +374,27 @@ class ProviderUsageService:
                 )
 
     async def report(self, connections: list[str] | None = None) -> UsageReport:
-        """Return usage snapshots for every supported, logged-in connection.
+        """Report every usable Account, optionally filtered by Connection or exact Account.
 
         Fetchers run concurrently; a single fetcher failure (timeout, HTTP
         error, or shape mismatch) becomes that snapshot's ``error`` and never
-        breaks its siblings (fail-open). Connections with neither a window nor a
-        meaningful error are dropped from the report.
+        breaks its siblings (fail-open). Accounts with no windows, enabled
+        credits or error are dropped from the report.
         """
 
         requested = set(connections) if connections is not None else None
+        versions = self._credential_versions.copy()
         targets = await PROVIDER_ACCESS_WORKERS.run(self._select_targets, requested)
-        snapshots = await asyncio.gather(*(self._snapshot_for(target) for target in targets))
+        snapshots = await asyncio.gather(
+            *(self._snapshot_for(target, versions.get(target.target_id)) for target in targets)
+        )
+        # A credential can change while a slower sibling is still in flight.
         meaningful = [
             replace(snapshot, windows=list(snapshot.windows))
-            for snapshot in snapshots
-            if _is_meaningful(snapshot)
+            for target, snapshot in zip(targets, snapshots, strict=True)
+            if snapshot is not None
+            and versions.get(target.target_id) is self._credential_versions.get(target.target_id)
+            and _is_meaningful(snapshot)
         ]
         return UsageReport(generated_at=self._now_iso(), providers=meaningful)
 
@@ -444,13 +470,14 @@ class ProviderUsageService:
         try:
             latest = await self._history.latest_sampled_at()
             if latest is not None:
+                targets = await PROVIDER_ACCESS_WORKERS.run(self._select_targets, None)
+                eligible = {(target.connection_id, target.account_id) for target in targets}
                 for sample in await self._history.samples(since=latest, until=latest):
                     for snapshot in sample.providers:
-                        # Retired Connections still belong to durable History.
-                        if snapshot["connection"] not in self._fetchers:
-                            continue
-                        # A live report can finish during the database read.
-                        if (snapshot["connection"], snapshot["account"]) not in self._observations:
+                        # Removed Accounts stay in History. Any live result or
+                        # credential change during startup supersedes this sample.
+                        key = (snapshot["connection"], snapshot["account"])
+                        if key in eligible and key not in self._observations:
                             self._remember(snapshot, sample.sampled_at)
         except DatabaseError as exc:
             _LOGGER.warning("Provider usage history freshness could not be read: %s", exc)
@@ -479,32 +506,37 @@ class ProviderUsageService:
 
     def _select_targets(self, requested: set[str] | None) -> list[_SupportedConnection]:
         targets: list[_SupportedConnection] = []
+        credentials = self._runtime.provider_credentials
         for supported in _SUPPORTED_CONNECTIONS:
             if supported.connection_id not in self._fetchers:
                 continue
-            if requested is not None and supported.connection_id not in requested:
+            include_all = requested is None or supported.connection_id in requested
+            if (
+                requested is not None
+                and not include_all
+                and not any(item.startswith(f"{supported.connection_id}:") for item in requested)
+            ):
                 continue
-            target = self._resolve_target(supported)
-            if target is None:
+            try:
+                if not credentials.is_usable(supported.provider_id, supported.connection_id):
+                    continue
+                accounts = credentials.list_accounts(
+                    supported.provider_id, supported.local_connection_id
+                )
+            except KeyError, ConfigError:
                 continue
-            targets.append(target)
+            for account in accounts:
+                if account.usable:
+                    target = replace(supported, account_id=account.id)
+                    if include_all or (requested is not None and target.target_id in requested):
+                        targets.append(target)
         return targets
 
-    def _resolve_target(self, connection: _SupportedConnection) -> _SupportedConnection | None:
-        try:
-            if not self._runtime.provider_credentials.is_usable(
-                connection.provider_id, connection.connection_id
-            ):
-                return None
-            account_id = self._runtime.provider_credentials.resolve_account_id(
-                connection.provider_id,
-                connection.local_connection_id,
-            )
-        except KeyError, ConfigError:
+    async def _snapshot_for(
+        self, connection: _SupportedConnection, version: object | None
+    ) -> ProviderUsageSnapshot | None:
+        if version is not self._credential_versions.get(connection.target_id):
             return None
-        return replace(connection, account_id=account_id)
-
-    async def _snapshot_for(self, connection: _SupportedConnection) -> ProviderUsageSnapshot:
         if connection.connection_id == CLAUDE_AGENT_USAGE_CONNECTION:
             # This source is already in memory and changes only when native
             # streams report new facts. A polling TTL would hide fresh events.
@@ -515,10 +547,14 @@ class ProviderUsageService:
 
         lock = self._fetch_locks.setdefault(connection.target_id, asyncio.Lock())
         async with lock:
+            if version is not self._credential_versions.get(connection.target_id):
+                return None
             cached = self._cached_snapshot(connection.target_id)
             if cached is not None:
                 return cached
             snapshot = await self._run_fetcher(connection)
+            if version is not self._credential_versions.get(connection.target_id):
+                return None
             self._store_cache(connection, snapshot)
             self._remember(snapshot.to_dict(), format_canonical_timestamp(self._now()))
             return snapshot
@@ -783,7 +819,7 @@ def _is_meaningful(snapshot: ProviderUsageSnapshot) -> bool:
 
 
 def _has_limits(observation: dict[str, Any]) -> bool:
-    return bool(observation["windows"] or observation["credits"])
+    return bool(observation["windows"] or (observation["credits"] or {}).get("enabled"))
 
 
 def _join_url(base_url: str, path: str) -> str:

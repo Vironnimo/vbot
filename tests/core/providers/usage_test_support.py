@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from core.providers.accounts import ConnectionRef
+from core.providers.accounts import ConnectionRef, ProviderAccount
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 
 
@@ -50,6 +50,7 @@ class FakeTransport:
 class FakeCredentials:
     def __init__(self, usable: set[str]) -> None:
         self._usable = usable
+        self.accounts = [ProviderAccount("default", True, "data_dir")]
 
     def has_credentials(self, provider_id: str, connection_id: str | None = None) -> bool:
         return connection_id in self._usable
@@ -57,16 +58,11 @@ class FakeCredentials:
     def is_usable(self, provider_id: str, connection_id: str | None = None) -> bool:
         return self.has_credentials(provider_id, connection_id)
 
-    def resolve_account_id(
-        self,
-        provider_id: str,
-        local_connection_id: str,
-        account_id: str | None = None,
-    ) -> str:
+    def list_accounts(self, provider_id: str, local_connection_id: str) -> list[ProviderAccount]:
         connection_id = f"{provider_id}:{local_connection_id}"
         if connection_id not in self._usable:
             raise KeyError(connection_id)
-        return account_id or "default"
+        return self.accounts
 
 
 class FakeProviders:
