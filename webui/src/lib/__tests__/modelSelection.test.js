@@ -462,6 +462,37 @@ describe('buildModelSelectOptions', () => {
     expect(
       filterModelSelectOptions(options).map((option) => option.value),
     ).toEqual(['', 'big', 'exactly-32k', 'unknown', 'down']);
+
+    const catalog = {
+      models: [
+        {
+          ...catalogModel('demo/chat', 'demo'),
+          effective_context_window: 8192,
+          wire_profiles: {
+            oauth: {},
+            'api-key': { effective_context_window: 131072 },
+            other: { effective_context_window: null },
+          },
+        },
+      ],
+      connections: ['oauth', 'api-key', 'other'].map((id) =>
+        usableConnection(`demo:${id}`, 'demo', id),
+      ),
+    };
+    const routes = buildModelSelectOptions(catalog);
+    expect(routes.slice(1).map((option) => option.suitabilityReasons)).toEqual([
+      ['belowMinContext'],
+      [],
+      ['contextUnknown'],
+    ]);
+    const [, pinned, automatic] = buildModelSelectOptions({
+      ...catalog,
+      modelOnly: true,
+      selectedModelValue: 'demo/chat::api-key',
+    });
+    expect(pinned.suitable).toBe(true);
+    expect(pinned.secondaryLabel).toBeUndefined();
+    expect(automatic.suitable).toBe(false);
   });
 
   it('marks a Model with the latest verification of its usable Connections', () => {

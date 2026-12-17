@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache, partial
 from typing import Any, cast
@@ -13,6 +13,7 @@ from typing import Any, cast
 from core.chat import ChatMessage
 from core.chat.model_resolution import resolve_agent_context_window
 from core.compaction import effective_compaction_policy
+from core.models.models import Model
 from core.permissions import PermissionRules, permission_rules_to_dict
 from core.providers.providers import (
     model_is_local,
@@ -397,10 +398,11 @@ def _agent_raw_config(raw: Any) -> JsonObject:
 
 def _model_response(
     provider_id: str,
-    model: Any,
+    model: Model,
     *,
     provider_config: Any = None,
     local_context_windows: Any = None,
+    connections: Sequence[str] = (),
     compact: bool = False,
 ) -> JsonObject:
     capabilities = model.capabilities
@@ -431,13 +433,33 @@ def _model_response(
             output_modalities=list(capabilities.output_modalities),
             supported_parameters=list(capabilities.supported_parameters),
         )
-    # The window vBot budgets against can differ from the advertised local limit.
-    effective_window = _effective_context_window_field(
-        provider_id, model, provider_config, local_context_windows
-    )
+
+    # Keep the Model-wide fact. The first Connection is the one the row
+    # offers, and each other Connection carries only its differences.
+    local = model_is_local(model.metadata)
+
+    def window_for(connection: str | None) -> int | None:
+        window = model.context_window_for(connection) if connection else model.context_window
+        if not local:
+            # Unknown remote limits stay unknown, even when Chat has a fallback.
+            return window
+        return resolve_effective_context_window(
+            window,
+            provider_config,
+            model_metadata=model.metadata,
+            model_key=f"{provider_id}/{model.model_id}",
+            local_context_windows=local_context_windows,
+        )
+
+    effective_window = window_for(connections[0] if connections else None)
     if not compact or effective_window != model.context_window:
         response["effective_context_window"] = effective_window
-    local = model_is_local(model.metadata)
+    profiles: dict[str, JsonObject] = {connection: {} for connection in connections}
+    for connection in connections[1:]:
+        window = window_for(connection)
+        if window != effective_window:
+            profiles[connection]["effective_context_window"] = window
+    response["wire_profiles"] = profiles
     if not compact or local:
         response["local"] = local
     # Shown as hints next to the sampling settings; zero is a valid recommendation.
@@ -450,10 +472,11 @@ def _model_response(
 
 def _model_detail_response(
     provider_id: str,
-    model: Any,
+    model: Model,
     *,
     provider_config: Any = None,
     local_context_windows: Any = None,
+    connections: Sequence[str] = (),
 ) -> JsonObject:
     """Return the complete public projection of one loaded Model."""
 
@@ -462,6 +485,7 @@ def _model_detail_response(
         model,
         provider_config=provider_config,
         local_context_windows=local_context_windows,
+        connections=connections,
     )
     capabilities = response["capabilities"]
     reasoning = capabilities["reasoning"]
@@ -519,25 +543,6 @@ def _json_compatible(value: Any) -> Any:
     if isinstance(value, tuple | list):
         return [_json_compatible(item) for item in value]
     return value
-
-
-def _effective_context_window_field(
-    provider_id: str,
-    model: Any,
-    provider_config: Any,
-    local_context_windows: Any,
-) -> int | None:
-    if not model_is_local(model.metadata):
-        # Deliberately the RAW window for non-local models (null stays null —
-        # the WebUI shows an honest "context unknown" badge, never a floor).
-        return cast("int | None", model.context_window)
-    return resolve_effective_context_window(
-        model.context_window,
-        provider_config,
-        model_metadata=model.metadata,
-        model_key=f"{provider_id}/{model.model_id}",
-        local_context_windows=local_context_windows,
-    )
 
 
 def _tool_response(tool: Any, *, ready: bool) -> JsonObject:

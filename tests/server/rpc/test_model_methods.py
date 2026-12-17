@@ -146,12 +146,13 @@ async def test_model_list_uses_one_connection_settings_read_or_live_checks_on_fa
 
 
 @pytest.mark.asyncio
-async def test_model_list_retries_projection_if_catalog_is_replaced(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("method", ["model.list", "model.get"])
+async def test_model_read_retries_projection_if_catalog_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
     state = make_state(tmp_path, StubAdapter())
-    project = model_methods._project_model_list
+    snapshot = model_methods._model_access_snapshot
     loop = asyncio.get_running_loop()
     event_loop_thread = threading.get_ident()
     projected = asyncio.Event()
@@ -160,18 +161,21 @@ async def test_model_list_retries_projection_if_catalog_is_replaced(
 
     def pause_initial_projection(*args: Any, **kwargs: Any) -> Any:
         threads.append(threading.get_ident())
-        result = project(*args, **kwargs)
+        result = snapshot(*args, **kwargs)
         if len(threads) == 1:
             loop.call_soon_threadsafe(projected.set)
             assert release.wait(2)
         return result
 
-    monkeypatch.setattr(model_methods, "_project_model_list", pause_initial_projection)
-    read = asyncio.create_task(rpc_result(state, "model.list", provider_id="openai"))
+    monkeypatch.setattr(model_methods, "_model_access_snapshot", pause_initial_projection)
+    params = {"provider_id": "openai"} if method == "model.list" else {"model": "openai/gpt-5.2"}
+    read = asyncio.create_task(rpc_result(state, method, **params))
     try:
         async with asyncio.timeout(2):
             await projected.wait()
-            state.runtime.models._models["openai"] = [_local_model()]
+            state.runtime.models._models["openai"] = [
+                _model("gpt-5.2", "Revised", connection_context_windows={"api-key": 1050000})
+            ]
             state.runtime.models.catalog_revision += 1
             release.set()
             result = await read
@@ -179,7 +183,9 @@ async def test_model_list_retries_projection_if_catalog_is_replaced(
         release.set()
         await asyncio.gather(read, return_exceptions=True)
 
-    assert [model["id"] for model in result["models"]] == ["openai/local-fresh"]
+    (row,) = result["models"] if method == "model.list" else [result["model"]]
+    assert row["name"] == "Revised"
+    assert row["effective_context_window"] == 1050000
     assert len(threads) == 2 and event_loop_thread not in threads
 
 
@@ -620,7 +626,7 @@ async def test_model_catalog_reports_wire_profiles_per_usable_connection(
 
 
 @pytest.mark.asyncio
-async def test_catalog_search_and_detail_use_the_selected_connections_media(
+async def test_catalog_search_and_detail_use_the_selected_connections_media_and_context(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -631,7 +637,9 @@ async def test_catalog_search_and_detail_use_the_selected_connections_media(
     provider = copy(runtime.providers.get("openai"))
     provider.id = "opencode-go"
     runtime.providers._providers[provider.id] = provider
-    runtime.models._models[provider.id] = [_model("multimodal", "Multimodal")]
+    runtime.models._models[provider.id] = [
+        _model("multimodal", "Multimodal", connection_context_windows={"api-key": 1050000})
+    ]
     file = parse_wire_profile_file(
         provider.id,
         {
@@ -654,19 +662,64 @@ async def test_catalog_search_and_detail_use_the_selected_connections_media(
     assert "image_understanding" not in bare["capabilities"]["task_types"]
     assert bare["wire_profiles"]["api-key"]["vision"] is True
     assert bare["wire_profiles"]["api-key"]["input_modalities"] == ["text", "image"]
+    assert bare["wire_profiles"]["api-key"]["effective_context_window"] == 1050000
+    assert bare["effective_context_window"] == bare["context_window"] == 256000
     for filters in (
         {"capability": "vision"},
         {"input_modality": "image"},
         {"task": "image_understanding"},
+        {"min_context_window": 500000},
     ):
         result = await rpc_result(state, "model.list", provider_id=provider.id, **filters)
         assert result["models"] == []
     pinned = (await rpc_result(state, "model.get", model=bare["id"] + "::api-key"))["model"]
     assert pinned["capabilities"]["vision"] is True
     assert "image_understanding" in pinned["capabilities"]["task_types"]
+    assert pinned["effective_context_window"] == 1050000
+    assert pinned["context_window"] == bare["context_window"]
+
+    state.statistics_service = _RouteUsage([ModelRouteUse(bare["id"], "opencode-go:api-key", 1)])
+    for compact in (False, True):
+        result = await rpc_result(
+            state,
+            "model.list",
+            provider_id=provider.id,
+            capability="vision",
+            min_context_window=500000,
+            sort="usage",
+            compact=compact,
+        )
+        (preferred,) = result["models"]
+        assert preferred["preferred_id"] == bare["id"] + "::api-key"
+        assert preferred["capabilities"]["vision"] is True
+        assert preferred["effective_context_window"] == 1050000
+        assert preferred["wire_profiles"]["oauth"]["vision"] is False
+        assert preferred["wire_profiles"]["oauth"]["effective_context_window"] == 256000
     monkeypatch.delenv("OPENAI_OAUTH_TOKEN")
-    result = await rpc_result(state, "model.list", provider_id=provider.id, capability="vision")
+    result = await rpc_result(
+        state, "model.list", provider_id=provider.id, capability="vision", min_context_window=500000
+    )
     assert [model["id"] for model in result["models"]] == [bare["id"]]
+
+
+@pytest.mark.asyncio
+async def test_minimum_context_filters_the_offered_window_without_switching_connections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    monkeypatch.setenv("OPENAI_OAUTH_TOKEN", "token")
+    state = make_state(tmp_path, StubAdapter())
+    state.runtime.models._models["openai"] = [
+        _model("local", "Local", context_window=131072, metadata={"openai": {"local": True}}),
+        _model("unknown", "Unknown", context_window=None),
+        _model("limited", "Limited", connection_context_windows={"api-key": 16384}),
+    ]
+    state.statistics_service = _RouteUsage([ModelRouteUse("openai/limited", "openai:api-key", 5)])
+    params = {"provider_id": "openai", "min_context_window": 64000}
+    result = await rpc_result(state, "model.list", **params)
+    assert [row["id"] for row in result["models"]] == ["openai/limited"]
+    result = await rpc_result(state, "model.list", sort="usage", **params)
+    assert result["models"] == []
 
 
 @pytest.mark.asyncio
