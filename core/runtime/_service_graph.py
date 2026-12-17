@@ -6,6 +6,7 @@ Lifecycle assembly and cross-domain operations remain on Runtime.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 from core.activity import SessionActivity
@@ -113,7 +114,7 @@ class RuntimeServiceGraph:
     def _clear_service_references(self) -> None:
         """Initialize or release every service reference in one lifecycle-owned place."""
         self._skill_reload_generation = object()
-        self._credential_reload_generation = object()
+        self._credential_reload_generation: asyncio.Event | None = None
         self._provider_reload_generation = object()
         self._pending_settings_effects: tuple[str | None, set[str]] | None = None
         self._skill_reload_required = False

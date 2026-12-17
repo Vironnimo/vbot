@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import os
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
@@ -406,28 +408,49 @@ async def set_extension_credential_async(runtime: Runtime, key: str, value: str)
         await _CREDENTIAL_WRITES.run(_store_extension_credential, storage, key, value)
         if runtime._started and runtime._storage is storage:
             await runtime.reload_environment_credentials_async()
+        # A newer reload can have superseded our read without publishing yet.
+        # Follow the winner, retrying from disk if it failed or was cancelled.
+        while runtime._started and runtime._storage is storage:
+            pending = runtime._credential_reload_generation
+            if pending is None:
+                break
+            if pending.is_set():
+                await runtime.reload_environment_credentials_async()
+            else:
+                await pending.wait()
 
     await settle_before_cancelling(write_and_reload())
 
 
+@contextmanager
+def _credential_reload(runtime: Runtime) -> Iterator[asyncio.Event]:
+    """Wake waiting writers on supersession or completion. Only publication clears the slot."""
+    runtime._ensure_started()
+    previous = runtime._credential_reload_generation
+    generation = runtime._credential_reload_generation = asyncio.Event()
+    if previous is not None:
+        previous.set()
+    try:
+        yield generation
+    finally:
+        generation.set()
+
+
 def reload_environment_credentials(runtime: Runtime) -> None:
     """Reload shared credential fallback values from the Secret Store."""
-    runtime._ensure_started()
-    generation = runtime._credential_reload_generation = object()
-    publish_credentials(runtime, runtime.storage.load_environment(), generation=generation)
+    with _credential_reload(runtime) as generation:
+        publish_credentials(runtime, runtime.storage.load_environment(), generation=generation)
 
 
 async def reload_environment_credentials_async(runtime: Runtime) -> None:
     """Read credentials off-loop before updating the live resolver and Skill snapshots."""
-    runtime._ensure_started()
-    generation = runtime._credential_reload_generation = object()
-    load_environment = runtime.storage.load_environment
-    credentials = await _RUNTIME_WORKERS.run(load_environment)
-    publish_credentials(runtime, credentials, generation=generation)
+    with _credential_reload(runtime) as generation:
+        credentials = await _RUNTIME_WORKERS.run(runtime.storage.load_environment)
+        publish_credentials(runtime, credentials, generation=generation)
 
 
 def publish_credentials(
-    runtime: Runtime, credentials: Mapping[str, str], *, generation: object
+    runtime: Runtime, credentials: Mapping[str, str], *, generation: asyncio.Event
 ) -> None:
     if not runtime._started or generation is not runtime._credential_reload_generation:
         return
@@ -454,6 +477,7 @@ def publish_credentials(
     runtime._skill_operations().reload_environment(dict(credentials))
     if refreshed_keys := changed_keys & credentials.keys():
         runtime._provider_operations().start_account_catalog_refresh(changed_keys=refreshed_keys)
+    runtime._credential_reload_generation = None
 
 
 def reload_custom_providers(runtime: Runtime) -> None:
