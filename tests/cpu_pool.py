@@ -32,6 +32,8 @@ from typing import IO, Any
 import psutil  # type: ignore[import-untyped]
 import pytest
 
+from core.utils.file_lock import acquire_file_lock
+
 POOL_DIR = Path.home() / ".cache" / "vbot-test-cores"
 RUN_LOG = "runs.jsonl"
 # The log starts afresh beside one previous generation once it grows beyond this.
@@ -161,11 +163,15 @@ def take(
 def append_run(directory: Path, record: dict[str, Any]) -> None:
     """Append one run's *record* to the run log in *directory*."""
     log = directory / RUN_LOG
-    with suppress(OSError):
-        if log.stat().st_size > RUN_LOG_LIMIT:
-            log.replace(directory / f"{RUN_LOG}.1")
-    with suppress(OSError), log.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(record) + "\n")
+    # Concurrent runs can both see an oversized log and rotate it twice.
+    # Keep this independent of queue.lock, which a waiting run may hold.
+    with suppress(OSError), (directory / f"{RUN_LOG}.lock").open("a+b") as lock:
+        acquire_file_lock(lock.fileno(), blocking=True)
+        with suppress(OSError):
+            if log.stat().st_size > RUN_LOG_LIMIT:
+                log.replace(directory / f"{RUN_LOG}.1")
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record) + "\n")
 
 
 class _Claim:
@@ -180,17 +186,36 @@ class _Claim:
         self.directory = directory
         self.started = time.monotonic()
         self.exit_status: int | None = None
+        self.previous_marker = os.environ.get(HELD_VARIABLE)
 
     def pytest_sessionfinish(self, exitstatus: int) -> None:
         self.exit_status = int(exitstatus)
 
     def pytest_unconfigure(self, config: pytest.Config) -> None:
+        if not self.handles:
+            return
+        try:
+            record = self._record(config)
+        finally:
+            self.release()
+        append_run(self.directory, record)
+
+    def release(self) -> None:
+        """Restore the caller's environment for later runs in the same interpreter."""
+        if self.previous_marker is None:
+            os.environ.pop(HELD_VARIABLE, None)
+        else:
+            os.environ[HELD_VARIABLE] = self.previous_marker
+        handles, self.handles = self.handles, []
+        release(handles)
+
+    def _record(self, config: pytest.Config) -> dict[str, Any]:
         reporter = config.pluginmanager.get_plugin("terminalreporter")
         stats = getattr(reporter, "stats", {})
         outcomes = {
             outcome: len(stats.get(outcome, [])) for outcome in ("passed", "failed", "error")
         }
-        record = {
+        return {
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
             "checkout": str(config.rootpath),
             "cores_asked": self.asked,
@@ -200,9 +225,6 @@ class _Claim:
             "exit": self.exit_status,
             **outcomes,
         }
-        append_run(self.directory, record)
-        release(self.handles)
-        self.handles = []
 
 
 def claim(config: pytest.Config, directory: Path = POOL_DIR) -> None:
@@ -229,10 +251,14 @@ def claim(config: pytest.Config, directory: Path = POOL_DIR) -> None:
         )
 
     handles = take(directory, asked, size, announce)
-    if workers > len(handles):
-        config.option.numprocesses = len(handles)
-        config.option.tx = ["popen"] * len(handles)
-    os.environ[HELD_VARIABLE] = "1"
-    config.pluginmanager.register(
-        _Claim(handles, asked, time.monotonic() - start, directory), "vbot-cpu-pool"
-    )
+    run = _Claim(handles, asked, time.monotonic() - start, directory)
+    try:
+        if workers > len(handles):
+            config.option.numprocesses = len(handles)
+            config.option.tx = ["popen"] * len(handles)
+        os.environ[HELD_VARIABLE] = "1"
+        if config.pluginmanager.register(run, "vbot-cpu-pool") is None:
+            raise pytest.UsageError("The test core pool plugin is blocked")
+    except BaseException:
+        run.release()
+        raise
