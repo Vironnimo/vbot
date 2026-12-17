@@ -30,10 +30,11 @@ calendar Runs), ``channel``, ``reflection`` (background learning: the
 unattended kinds of Reflection reviews and Librarian passes),
 ``system``, ``user`` (user Runs and unknown kinds) and ``background`` (a
 request without a Run that is not a chat or Compaction request). A request of
-an indexed Run takes the Run's origin; any other request in an Extension or
-Sub-Agent Session, and a chat or Compaction request in any Session, takes its
-Session's (``extension``, ``subagent``, else ``user``); a Tool call takes its
-Run's origin, else its Session's.
+an indexed Run takes the Run's origin. Without a Run, Chat keeps its recorded
+origin when available. Other requests in an Extension or Sub-Agent Session,
+and remaining Chat or Compaction requests, take their Session's origin
+(``extension``, ``subagent``, else ``user``). A Tool call takes its Run's
+origin, else its Session's.
 
 Money is integer nano-USD: each call's ``amount_usd * 1e9`` rounded half away
 from zero, so sums are exact and independent of order.
@@ -61,7 +62,7 @@ from core.statistics._rollup_schema import ROLLUP_TABLES
 # Session cubes: additive on validated tails, recomputed after replacement.
 _SESSION_CUBES = ("agg_tools", "agg_tool_latency", "agg_records", "agg_cache", "agg_cache_breaks")
 
-ORIGINS = (
+_CHAT_ORIGINS = (
     "extension",
     "subagent",
     "automation",
@@ -69,8 +70,8 @@ ORIGINS = (
     "reflection",
     "system",
     "user",
-    "background",
 )
+ORIGINS = (*_CHAT_ORIGINS, "background")
 
 # One Session address as the index stores it: project id ("" for none), Agent, Session.
 SessionKey = tuple[str, str, str]
@@ -448,10 +449,12 @@ def judged_cache_turns_sql(source: str, where: str, unit: str) -> str:
 
 
 # The origin of a ledger request: ``r`` its record, ``c`` its call, ``u`` its
-# unit, and the LEFT JOINed ``s`` (the Session at the unit's address) and
+# unit, and the LEFT JOINed ``s`` (the unit's Session generation) and
 # ``rr`` (that Session's Run record of the request's Run id).
+_CHAT_ORIGINS_SQL = "(" + ", ".join(f"'{origin}'" for origin in _CHAT_ORIGINS) + ")"
 USAGE_ORIGIN_SQL = f"""CASE WHEN u.owner_name <> '' THEN 'extension'
     WHEN rr.run_id IS NOT NULL THEN {run_origin_sql("s", "rr.run_kind")}
+    WHEN c.purpose = 'chat' AND r.chat_origin IN {_CHAT_ORIGINS_SQL} THEN r.chat_origin
     WHEN s.owner_name <> '' OR s.is_subagent = 1
         OR c.purpose IN ('chat', 'compaction') THEN {session_origin_sql("s")}
     ELSE 'background' END"""

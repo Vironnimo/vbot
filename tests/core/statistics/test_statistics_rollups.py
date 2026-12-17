@@ -599,9 +599,20 @@ async def test_every_run_tool_call_and_request_gets_one_origin(
         await _call(
             ledger, {"input_tokens": 1}, model=f"run/{kind}", address=plain.address, run_id=kind
         )
-    # Without a Run, a Tool call or a chat or Compaction request takes its
-    # Session's origin; any other request is background work unless an
-    # Extension or Sub-Agent Session owns it.
+    # A recorded Chat origin fills in for a missing Run only. Force a
+    # disagreement to exercise the precedence of the indexed Run.
+    for run_id in ("cron", "missing"):
+        call = await ledger.start(
+            model=f"recorded/{run_id}",
+            kind="chat",
+            agent_id="main",
+            session_id=plain.id,
+            run_id=run_id,
+            chat_origin="channel",
+        )
+        await ledger.finish(call, {"input_tokens": 1})
+    # Without a Run or recorded origin, Tool calls, Chat and Compaction
+    # requests take the Session's origin.
     declaring = ChatMessage.assistant(
         model="fixture", content=None, tool_calls=[ToolCall(id="loose", name="loose")]
     )
@@ -659,6 +670,8 @@ async def test_every_run_tool_call_and_request_gets_one_origin(
     }
     assert {row["model_key"]: row["origin"] for row in rows["agg_usage"]} == {
         **{f"run/{kind}": origin for kind, origin in kinds.items()},
+        "recorded/cron": "automation",
+        "recorded/missing": "channel",
         "plain/chat": "user",
         "plain/compaction": "user",
         "plain/session_title": "background",
