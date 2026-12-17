@@ -6,12 +6,22 @@ import argparse
 import os
 import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from difflib import get_close_matches
 from typing import Any
 
 from cli._server_target import CommandResult, ServerInstance, is_loopback_target, is_url_target
 from cli.formatting import inline_text
+
+
+def suggest_options(option: str, available: Iterable[str]) -> list[str]:
+    """Compare long names without rewarding both flags for starting with '--'."""
+    if not option.startswith("--"):
+        return get_close_matches(option, available, n=3, cutoff=0.7)
+    names = (flag[2:] for flag in available if flag.startswith("--"))
+    # Keep short prefixes like --po for --port without matching --format to --port.
+    return ["--" + name for name in get_close_matches(option[2:], names, n=3, cutoff=2 / 3)]
 
 
 @dataclass(frozen=True)

@@ -113,6 +113,15 @@ def test_syntax_errors_suggest_public_tokens_without_dispatch(tokens, expected, 
     assert "--help" in error
 
 
+def test_unknown_output_option_does_not_suggest_changing_the_server(capsys):
+    with pytest.raises(SystemExit) as done:
+        parse_args(["log", "read", "--format", "json", "--json"])
+    assert done.value.code == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["hints"] == []
+    assert error["help"] == "vbot log read --help"
+
+
 @pytest.mark.parametrize("prefix", [[], ["--port", "8421"]])
 def test_unknown_flag_does_not_echo_its_value_or_other_positional_secrets(prefix, capsys):
     secret = "credential-sentinel-$()"
