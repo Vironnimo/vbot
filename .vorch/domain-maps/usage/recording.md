@@ -9,7 +9,8 @@ What `UsageRecorder.finish` and `update` store and which value wins when a call 
   `usage_call_id`. Missing counters remain absent. Provider-reported cost takes
   precedence over catalog valuation. Recording does not infer token quantities
   for media. A physical request can report 0 through 1,000,000,000 tokens per
-  counter. A larger value is unreported; valid siblings and Provider charges
+  counter. A missing or invalid counter leaves the previous value and its
+  estimate flag together. Valid siblings and Provider charges
   survive. Local costs are revalued with the saved rates. The same bound applies
   to the speed token count; timing fields retain their signed SQLite integer range.
   A verified sum across physical requests can exceed the bound: only that field

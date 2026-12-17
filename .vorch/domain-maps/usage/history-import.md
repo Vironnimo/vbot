@@ -4,6 +4,8 @@ How retained Usage from Session history enters the ledger and how retained reque
 
 ## Import
 
+A retained call id must bind to SQLite as UTF-8. Existing ledger fields must survive enrichment, including fields this version does not recognize. If that is impossible, the batch and cursor roll back together. The startup protection described in `usage.md` also applies to these failures.
+
 - `import_session_history(source)` imports own audit, including superseded and archived entries. Each batch commits its `session-history-v5` cursor and source database/restore identities. An identity change restarts even an empty source because keys may recur. Ledger restore rewinds calls and cursor together. Fork inheritance and materialized inherited prefixes are excluded.
   Entries without counters, cost or a call id only advance the cursor. An embedded `usage_call_id` deduplicates and recovers missing counters and speed. Measured evidence replaces estimates, including estimated Provider charges (v2 replay). Prior measurements, actual charges, attribution and failed/cancelled outcomes prevail.
   Timed Chat and native decode windows revisit v3 for a measured count and duration from one request (`historical_output_window`, `chat/usage.md` -> Output speed). Missing, interrupted, estimated and multi-request evidence cannot establish that pair.

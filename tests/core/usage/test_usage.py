@@ -47,8 +47,21 @@ def recorder(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("damaged", ["history", "ledger"])
-async def test_unreadable_historical_usage_keeps_evidence_and_admits_other_calls(recorder, damaged):
+@pytest.mark.parametrize(
+    ("damaged", "unreadable"),
+    [
+        # A retained JSON number can be valid for SQLite yet exceed Python's digit limit.
+        pytest.param("history", '{"extra":' + "1" * 5000 + "}", id="integer-limit"),
+        pytest.param("history", r'{"usage_call_id":"\ud800"}', id="invalid-call-id"),
+        pytest.param("ledger", "[]", id="not-an-object"),
+        pytest.param("ledger", '{"extra":1e500}', id="nonfinite-extension"),
+        pytest.param("ledger", r'{"extra":"\ud800"}', id="invalid-text-extension"),
+        pytest.param("ledger", '{"request_token_parts":1}', id="invalid-parts"),
+    ],
+)
+async def test_unreadable_historical_usage_keeps_evidence_and_admits_other_calls(
+    recorder, damaged, unreadable
+):
     sessions = ChatSessionManager(recorder.database.path.parent)
     try:
         session = sessions.create("agent")
@@ -58,19 +71,18 @@ async def test_unreadable_historical_usage_keeps_evidence_and_admits_other_calls
             session,
             [
                 ChatMessage.assistant(
-                    model="p/m", content="answer", usage={"usage_call_id": original}
+                    model="p/m",
+                    content="answer",
+                    usage={"usage_call_id": original, "input_tokens": 3},
                 )
             ],
         )
         if damaged == "history":
-            # A retained JSON number can be valid for SQLite yet exceed Python's digit limit.
             table, field = "assistant_entries", "usage_extra_json"
             database = sessions.database
-            unreadable = '{"extra":' + "1" * 5000 + "}"
         else:
             table, field = "usage_calls", "usage_json"
             database = recorder.database
-            unreadable = "[]"
         with database.read() as connection:
             intact = connection.execute(f"SELECT {field} FROM {table}").fetchone()[0]
         database.write(
@@ -81,6 +93,8 @@ async def test_unreadable_historical_usage_keeps_evidence_and_admits_other_calls
         recorder.prepare_session_history(sessions, strict=False)
         with pytest.raises(DatabaseUnavailableError):
             sessions.delete(session.address)
+        with database.read() as connection:
+            assert connection.execute(f"SELECT {field} FROM {table}").fetchone()[0] == unreadable
         independent = await recorder.start(model="p/other", kind="chat")
         await recorder.finish(independent, {"input_tokens": 7})
         database.write(
@@ -265,6 +279,13 @@ async def test_unknown_attempts_and_estimate_enrichment_are_not_zero_usage(recor
     assert enriched["estimated"] is True
     assert enriched["cost"]["estimated_tokens"] is True
     assert enriched["cost"]["amount_usd"] == pytest.approx(0.000026)
+    assert (
+        await recorder.update(
+            chat,
+            {"input_tokens_estimated": True, "output_tokens": -1, "output_tokens_estimated": False},
+        )
+        == enriched
+    )
     measured = await recorder.update(chat, {"output_tokens": 2})
     assert "estimated" not in measured
     assert "output_tokens_estimated" not in measured
@@ -1061,7 +1082,14 @@ async def test_input_estimate_calibration_learns_per_model_and_survives_restart(
     await learn(500_000, 100_000)
     if with_call:
         # Nor is an estimated input.
-        await learn(125_000, 100_000, input_tokens_estimated=True)
+        estimated_call = await learn(125_000, 100_000, input_tokens_estimated=True)
+        assert estimated_call is not None
+        settled = await recorder.finish(
+            estimated_call,
+            {"input_tokens": None, "input_tokens_estimated": False, "output_tokens": 2},
+            input_estimate=(model, 100_000),
+        )
+        assert settled["input_tokens_estimated"] and settled["output_tokens"] == 2
     assert recorder.input_estimate_factor(model) == 1.0
     last_call = None
     for _ in range(40):
