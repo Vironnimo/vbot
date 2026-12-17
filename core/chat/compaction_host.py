@@ -47,7 +47,6 @@ from core.chat.usage import RequestContextUsage
 from core.chat.wire_shaping import PINNED_IMAGE_RETIREMENT_SLOT, RequestImageBudget
 from core.compaction.errors import CompactionPromptChangedError
 from core.compaction.run_coordination import SummaryTarget
-from core.memory import DEFAULT_MEMORY_PROMPT_MODE
 from core.projects import resolve_prompt_project, resolve_skill_scope, runtime_agent_body
 from core.prompts.pinned_context import (
     PINNED_DYNAMIC_BLOCKS_SLOT,
@@ -735,8 +734,13 @@ class ChatCompactionHost:
                 on_read=read_paths.append,
             )
 
+        # The new prompt and Tool catalog must see the same personal Memory mode.
+        # Keep the Run's other settings and only adopt this Agent on commit.
+        if agent.memory_prompt_mode != refreshed_agent.memory_prompt_mode:
+            agent = replace(agent, memory_prompt_mode=refreshed_agent.memory_prompt_mode)
         available_skill_names = self._requests.available_skill_names(agent, prompt_skill_registry)
         return _CompactionPromptRefresh(
+            run_agent=agent,
             permission_sources=permissions,
             agent_body=runtime_agent_body(refreshed_agent),
             project_prompt_context=project_prompt_context,
@@ -748,9 +752,6 @@ class ChatCompactionHost:
             skill_project_id=prompt_skill_project_id,
             prompt_read_paths=tuple(read_paths),
             available_skill_names=tuple(available_skill_names),
-            memory_prompt_mode=getattr(
-                refreshed_agent, "memory_prompt_mode", DEFAULT_MEMORY_PROMPT_MODE
-            ),
             memory_project_id=(
                 project_prompt_context.project_id
                 if project_prompt_context is not None
@@ -936,7 +937,10 @@ class ChatCompactionHost:
         commit persists. A Compaction keeps every image its limits allow: the
         Agent may be in the middle of work on the newest ones.
         """
-        inputs = inputs.merged_with_refresh(cast(_CompactionPromptRefresh | None, prompt_refresh))
+        refresh = cast(_CompactionPromptRefresh | None, prompt_refresh)
+        inputs = inputs.merged_with_refresh(refresh)
+        if refresh is not None:
+            agent = refresh.run_agent
         delivery_pin = await self.sessions.run_async(
             self.sessions.prompt_pin, session.address, PINNED_IMAGE_DELIVERY_SLOT
         )
@@ -1114,6 +1118,7 @@ class ChatCompactionHost:
     @staticmethod
     def apply_prompt_refresh(context: Any, refresh: object) -> None:
         typed_refresh = cast(_CompactionPromptRefresh, refresh)
+        context.agent = typed_refresh.run_agent
         context.permissions = typed_refresh.permission_sources.boundary
         context.permission_sources = typed_refresh.permission_sources
         context.agent_body = typed_refresh.agent_body
@@ -1173,7 +1178,7 @@ def _prompt_epoch(
                 ),
                 soul_context=refresh.soul_context,
                 memory_files_context=refresh.memory_files_context,
-                memory_prompt_mode=refresh.memory_prompt_mode,
+                memory_prompt_mode=refresh.run_agent.memory_prompt_mode,
                 memory_project_id=refresh.memory_project_id,
                 agent_body=refresh.agent_body if refresh.pins_agent_body else None,
             ),

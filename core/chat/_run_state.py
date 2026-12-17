@@ -124,7 +124,7 @@ if TYPE_CHECKING:
     from core.chat._request_targets import _ChainRoute
     from core.extensions import ExtensionRegistry
     from core.models.models import ModelRegistry
-    from core.projects import AgentResolver, Project, ProjectStore
+    from core.projects import AgentResolver, Project, ProjectStore, RuntimeAgent
     from core.prompts import SystemPromptManager
     from core.providers.adapter import ProviderAdapter
     from core.providers.providers import ProviderRegistry
@@ -899,8 +899,9 @@ def _missing_arrived_notes(
 
 @dataclass(frozen=True)
 class _CompactionPromptRefresh:
-    """Fresh prompt-only inputs prepared for one Compaction checkpoint commit."""
+    """Run and prompt inputs prepared together for the next prompt epoch."""
 
+    run_agent: RuntimeAgent
     permission_sources: RunPermissions
     agent_body: str
     project_prompt_context: ProjectPromptContext | None
@@ -913,7 +914,6 @@ class _CompactionPromptRefresh:
     skill_project_id: str | None
     prompt_read_paths: tuple[FileRead, ...]
     available_skill_names: tuple[str, ...]
-    memory_prompt_mode: str | None = None
     memory_project_id: str | None = None
     # Whether ``agent_body`` is a prompt-epoch pin (a Workspace-less Agent's body).
     pins_agent_body: bool = False

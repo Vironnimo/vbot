@@ -4,7 +4,9 @@ Read when changing how Memory renders into the System Prompt: the `{generated:me
 
 ## Pinning
 
-Chat pins the combined rendering with the personal mode and effective Memory Project id. A mode, Project or Project Memory permission change replaces only that snapshot on the next Run; unchanged-selection file edits remain pinned until successful Compaction (`core/prompts/pinned_context.py`, `tests/core/chat/test_chat_prompt.py`).
+**User decision (2026-12-17).** Apply a personal Memory mode change at the first successful Compaction that sees it, even during a Run. Update the System Prompt, the `memory` Tool definition and the scopes the Tool can actually use together. Existing Tool restrictions still apply. If no such Compaction occurs before the next Run, apply the change when that Run starts. Waiting for the next Run after a successful refresh would break the newly built prompt cache again.
+
+Chat pins the combined rendering with the personal mode and effective Memory Project id. At Run start a different mode, Project or Project Memory permission invalidates only this snapshot. With the selection unchanged, Chat keeps the pinned contents until a successful Compaction reads the files again (`core/prompts/pinned_context.py`, `tests/core/chat/test_chat_prompt.py`).
 
 Compaction pins an empty rendering for an Agent without a Workspace when the Agent loses access to Project Memory. A missing snapshot would read the files again under the Run's original Memory settings.
 
