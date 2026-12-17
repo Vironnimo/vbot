@@ -1,4 +1,4 @@
-"""Pure image sizing and masking, also used by the native Desktop."""
+"""Window masking and visibility, also used by the native Desktop."""
 
 from __future__ import annotations
 
@@ -7,19 +7,10 @@ from collections.abc import Callable, Iterator, Sequence
 
 from PIL import Image, ImageDraw
 
-from core.utils.screenshots import SCREENSHOT_RESOLUTION
-
 from .target import WindowInfo
 
-MAX_LONG_EDGE = SCREENSHOT_RESOLUTION.max_dimension
-MAX_AREA = SCREENSHOT_RESOLUTION.max_area
 MASK_FILL = (128, 128, 128)
 type Area = tuple[int, int, int, int]
-
-
-def fit(width: int, height: int) -> tuple[int, int]:
-    """Return *width* x *height* scaled down to the image limits, never up."""
-    return SCREENSHOT_RESOLUTION.fit((width, height))
 
 
 def mask(
@@ -93,9 +84,3 @@ def _window_rectangles(
         if box[2] <= box[0] or box[3] <= box[1]:
             continue
         yield index, (box[0], box[1], box[2] - 1, box[3] - 1), reveal
-
-
-def resized(image: Image.Image, size: tuple[int, int]) -> Image.Image:
-    if image.size == size:
-        return image
-    return image.resize(size, Image.Resampling.LANCZOS)

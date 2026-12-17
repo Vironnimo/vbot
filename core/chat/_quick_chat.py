@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from core.chat.content_blocks import quick_chat_labels
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from core.chat._run_state import ChatLoopDependencies, _RunExecutionContext
+    from core.chat._run_state import ChatLoopDependencies, _RunExecutionContext, _RunRequest
+    from core.permissions import PermissionBoundary
+    from core.runs import Run
+    from core.sessions import ChatSession
 
 _LOGGER = get_logger("chat.quick_chat")
-
-type FrameSource = Callable[[ChatLoopDependencies, Collection[str]], FrameBinder | None]
 
 _FRESH_SCREENSHOT = "For input, take a fresh screenshot of the intended window first."
 
@@ -59,31 +60,53 @@ def capture_note(source: dict[str, str], frame: dict[str, str] | None = None) ->
     return note
 
 
-def frame_binder(
-    context: _RunExecutionContext,
-    dependencies: ChatLoopDependencies,
-    allowed: Collection[str],
-) -> FrameBinder | None:
-    """Only the live Computer Use owner can turn a desktop receipt into a Frame."""
-    if context.ssh_directory or context.owner_binding:
+@dataclass(frozen=True)
+class FrameSource:
+    """Computer Use scope for a request. Only live input admits new captures."""
+
+    run: Run
+    session: ChatSession
+    agent: Any
+    permissions: PermissionBoundary
+    execution: dict[str, Any]
+    request: _RunRequest | None = None
+    pending_quick_chat: set[int] = field(default_factory=set)
+
+    @classmethod
+    def from_context(cls, context: _RunExecutionContext) -> FrameSource | None:
+        if context.ssh_directory or context.owner_binding:
+            return None
+        return cls(
+            context.run,
+            context.session,
+            context.agent,
+            context.permissions,
+            context.execution,
+            context.request,
+            context.pending_quick_chat,
+        )
+
+    def __call__(
+        self, dependencies: ChatLoopDependencies, allowed: Collection[str]
+    ) -> FrameBinder | None:
+        request = self.request
+        for tool in ("computer", "computer_batch", "computer_apps"):
+            if tool not in allowed:
+                continue
+            if request is not None:
+                if request.tool_restriction is not None and tool not in request.tool_restriction:
+                    continue
+                if request.tool_denial_resolver and request.tool_denial_resolver(tool) is not None:
+                    continue
+            return FrameBinder(self, dependencies, tool)
         return None
-    request = context.request
-    for tool in ("computer", "computer_batch", "computer_apps"):
-        if tool not in allowed:
-            continue
-        if request.tool_restriction is not None and tool not in request.tool_restriction:
-            continue
-        if request.tool_denial_resolver and request.tool_denial_resolver(tool) is not None:
-            continue
-        return FrameBinder(context, dependencies, tool)
-    return None
 
 
 @dataclass(frozen=True)
 class FrameBinder:
     """Scope the optional native lookup to this Run and the Agent's available Tool."""
 
-    context: _RunExecutionContext
+    context: FrameSource
     dependencies: ChatLoopDependencies
     tool: str
 
@@ -114,7 +137,7 @@ class FrameBinder:
         root = Path(dependencies.storage.data_dir)
         identity = ToolContext(
             agent_id=run.agent_id,
-            project_id=context.project_id,
+            project_id=run.project_id,
             session_id=run.session_id,
             session_generation_id=context.session.generation_id,
             run_id=run.id,

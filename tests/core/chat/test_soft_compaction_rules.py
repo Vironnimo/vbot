@@ -93,14 +93,14 @@ def test_soft_compaction_uses_the_resolved_route_when_known() -> None:
         usage={"input_tokens": 9_000},
     )
 
-    def after_pause(public: str, resolved: str):
+    def after_pause(public: str, resolved: str, *intervening: ChatMessage, pause: int = 600):
         return cache_state(
-            [previous],
+            [previous, *intervening],
             provider_id="p",
             public_model=public,
             model_reference=resolved,
             retention_seconds=lambda: 3_600,
-            now=lambda: ended.timestamp() + 600,
+            now=lambda: ended.timestamp() + pause,
         )
 
     same = after_pause("p/m::key", "p/m::key")
@@ -108,6 +108,22 @@ def test_soft_compaction_uses_the_resolved_route_when_known() -> None:
     changed = after_pause("p/m", "p/m::key:other")
     assert changed.facts is not None and changed.facts.reason == "route_changed"
     assert changed.probe is None
+
+    # A short fallback cannot evict this route's cache or supply a probe for it.
+    other = ChatMessage.assistant(
+        model="p/text",
+        content="Fallback.",
+        timestamp=ended + timedelta(minutes=5),
+        usage={"input_tokens": 2_000},
+    )
+    returned = after_pause("p/m", "p/m::key", other)
+    assert returned.facts is None and returned.probe is None
+    assert after_pause("p/m", "p/m::key", other, pause=3_601) == changed
+    checkpoint = ChatMessage.compaction_checkpoint(
+        summary="Earlier work.", projection=[ChatMessage.user("Tail.")], compacted_token_count=1
+    )
+    fresh = after_pause("p/m", "p/m::key", checkpoint, other)
+    assert fresh == changed
 
 
 def test_cache_probe_requires_the_final_requests_measured_input() -> None:

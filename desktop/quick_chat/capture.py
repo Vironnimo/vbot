@@ -7,7 +7,6 @@ ImageGrab's BitBlt path) can contain an unrelated window covering the target.
 from __future__ import annotations
 
 import ctypes
-import io
 import os
 import struct
 import sys
@@ -18,6 +17,7 @@ from datetime import UTC, datetime
 from functools import cache
 from typing import TYPE_CHECKING
 
+from core.utils.screenshots import COMPUTER_USE
 from desktop._windows import win32_library
 
 if TYPE_CHECKING:
@@ -126,9 +126,7 @@ def capture_window(hwnd: int, computer: str, computer_id: str | None) -> Capture
         with image:
             if not image.getbbox():  # unsupported surfaces can report success with all black
                 raise CaptureError
-            data = io.BytesIO()
-            image.save(data, format="PNG", compress_level=4)
-        png = data.getvalue()
+            png = COMPUTER_USE.png(image)
         if _source(hwnd) != source:
             raise CaptureError
         details = _quick_capture.describe(hwnd, area, png, captured_at, title)

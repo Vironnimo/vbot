@@ -692,15 +692,18 @@ async def test_explicit_cache_policy_preserves_the_callers_marker_budget() -> No
     assert all("cache_control" not in tool for tool in body["tools"])
 
 
+@pytest.mark.parametrize("thinking", [THINKING_BLOCK, {**THINKING_BLOCK, "cache_control": None}])
 @pytest.mark.asyncio
-async def test_prompt_cache_marker_skips_replayed_thinking_block() -> None:
-    request = await send_request(
-        make_adapter(), CANONICAL_MESSAGES_WITH_TOOL_LOOP, thinking_effort="high"
-    )
+async def test_prompt_cache_marker_skips_replayed_thinking_block(thinking: dict) -> None:
+    history = copy.deepcopy(CANONICAL_MESSAGES_WITH_TOOL_LOOP)
+    assert isinstance(history[2], dict)
+    history[2]["reasoning_meta"] = {"content_blocks": [thinking.copy()]}
+    request = await send_request(make_adapter(), history, thinking_effort="high")
 
-    assistant = json.loads(request.content)["messages"][1]
-    blocks_by_type = {block["type"]: block for block in assistant["content"]}
-    assert "cache_control" not in blocks_by_type["thinking"]
+    body = json.loads(request.content)
+    assert body["system"][-1]["cache_control"] == EPHEMERAL
+    blocks_by_type = {block["type"]: block for block in body["messages"][1]["content"]}
+    assert blocks_by_type["thinking"] == thinking
     assert blocks_by_type["tool_use"]["cache_control"] == EPHEMERAL
 
 

@@ -324,7 +324,7 @@ def has_explicit_cache_control(payload: dict[str, Any]) -> bool:
 def _has_cache_control_block(blocks: Any) -> bool:
     if isinstance(blocks, list):
         for block in blocks:
-            if isinstance(block, dict) and "cache_control" in block:
+            if isinstance(block, dict) and block.get("cache_control") is not None:
                 return True
     return False
 

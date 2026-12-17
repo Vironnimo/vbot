@@ -173,23 +173,33 @@ async def test_route_scoped_failure_switches_to_the_fallback_for_this_run(
     assert [request["model_id"] for request in fallback_requests] == ["claude-sonnet-4"]
 
 
-@pytest.mark.parametrize("configured_fallback", [True, False], ids=["fallback", "no-fallback"])
+@pytest.mark.parametrize(
+    ("fallback_model", "connection", "expected_inputs"),
+    [
+        pytest.param("kimi-k3.1-pro", "api-key", " (direct inputs: text)", id="other-account"),
+        pytest.param("other-model", "api-key", "", id="other-model"),
+        pytest.param("kimi-k3.1-pro", "account", "", id="other-connection"),
+        pytest.param(None, "api-key", "", id="no-fallback"),
+    ],
+)
 @pytest.mark.asyncio
 async def test_workspace_denial_only_sends_to_an_explicit_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured_fallback: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fallback_model: str | None,
+    connection: str,
+    expected_inputs: str,
 ) -> None:
     model_id = "kimi-k3.1-pro"
-    blocked = "opencode-go:api-key:blocked"
-    allowed = "opencode-go:api-key:allowed"
-    pinned = f"opencode-go/{model_id}::api-key:blocked"
-    fallback = f"opencode-go/{model_id}::api-key:allowed"
+    blocked = "opencode-zen:api-key:blocked"
+    allowed = f"opencode-zen:{connection}:allowed"
+    pinned = f"opencode-zen/{model_id}::api-key:blocked"
+    fallback = f"opencode-zen/{fallback_model}::{connection}:allowed" if fallback_model else None
     primary = StubAdapter([])
     permitted = StubAdapter([{"content": "Completed", "tool_calls": None}])
     runtime = StubRuntime(
         data_dir=tmp_path,
-        agent=StubAgent(
-            id="coder", model=pinned, fallback_models=[fallback] if configured_fallback else []
-        ),
+        agent=StubAgent(id="coder", model=pinned, fallback_models=[fallback] if fallback else []),
         adapter=primary,
         adapters_by_connection={blocked: primary, allowed: permitted},
     )
@@ -197,7 +207,7 @@ async def test_workspace_denial_only_sends_to_an_explicit_fallback(
     def routes(_provider_id: str, connection_id: str) -> ModelAccountRoutes:
         accounts: tuple[tuple[str, frozenset[str]], ...] = (
             ("blocked", frozenset()),
-            ("allowed", frozenset({model_id})),
+            ("allowed", frozenset({fallback_model or model_id})),
         )
         if connection_id.count(":") == 2:
             accounts = tuple(item for item in accounts if connection_id.endswith(":" + item[0]))
@@ -205,17 +215,19 @@ async def test_workspace_denial_only_sends_to_an_explicit_fallback(
 
     monkeypatch.setattr(runtime.provider_credentials, "account_model_routes", routes, raising=False)
     chat = build_chat_loop(runtime)
-    if configured_fallback:
+    if fallback:
         answer = await chat.send("coder", "Hi", session_id="session-one")
         assert answer.content == "Completed"
-        assert [request["model_id"] for request in permitted.requests] == [model_id]
+        assert [request["model_id"] for request in permitted.requests] == [fallback_model]
         run = last_run(runtime)
         assert run.model_reference == fallback
         assert await _fallback_events(runtime, run) == [(pinned, fallback)]
-        assert all(
-            not call["model_direct_inputs"] for call in runtime.system_prompts.build_pin_calls
+        assert {call["model_direct_inputs"] for call in runtime.system_prompts.build_pin_calls} == {
+            expected_inputs
+        }
+        assert ("(direct inputs: text)" in str(history(runtime)[1].content)) == (
+            not expected_inputs
         )
-        assert "(direct inputs: text)" in str(history(runtime)[1].content)
         assert persisted_roles(history(runtime)) == ["user", "note", "assistant"]
     else:
         with pytest.raises(ModelAccessError):

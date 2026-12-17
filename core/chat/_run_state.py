@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from core.chat._effort_epoch import EffortState, thinking_effort
 from core.chat._message_history import effective_compaction_messages
 from core.chat._prompt_block_epoch import PromptBlockPin
-from core.chat._quick_chat import FrameSource, frame_binder
+from core.chat._quick_chat import FrameSource
 from core.chat._run_permissions import (
     PermissionInputs,
     RunPermissions,
@@ -35,6 +35,7 @@ from core.chat.messages import (
     MessageSender,
     ReplySurface,
 )
+from core.chat.model_resolution import parse_model_with_connection
 from core.chat.recovery import RecoveryBudget
 from core.chat.usage import (
     RequestContextUsage,
@@ -77,7 +78,7 @@ from core.prompts.pinned_context import (
     stamp_prompt_files_read,
     working_project_pin,
 )
-from core.providers.accounts import ConnectionRef
+from core.providers.accounts import ConnectionRef, split_connection_id
 from core.providers.adapter import ChatTransportPreparer, TerminalOutcome
 from core.providers.reasoning import (
     DEFAULT_REASONING_REPLAY_POLICY,
@@ -108,6 +109,7 @@ from core.tools import ToolContract
 from core.tools.file_state import FileRead
 from core.tools.update_plan import SessionPlans, StoredPlan
 from core.usage import CacheProbe, classify_chat_origin
+from core.utils.errors import ConfigError
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import (
     captured_ssh_target,
@@ -590,10 +592,20 @@ class _RunExecutionContext:
 
     @property
     def configured_model_inputs(self) -> str:
-        # A denied primary can leave an explicit fallback as the first accessible target.
-        if self.primary_target.public_model != self.agent.model:
+        target = self.primary_target
+        if target.public_model == self.agent.model:
+            return target.direct_inputs
+        # A denied primary can leave another Account first. The Model and
+        # Connection still determine the same direct inputs across Accounts.
+        try:
+            provider, model, suffix = parse_model_with_connection(self.agent.model)
+            if not suffix or (provider, model) != (target.provider_id, target.model_id):
+                return ""
+            configured, _ = split_connection_id(provider, f"{provider}:{suffix}")
+            resolved, _ = split_connection_id(provider, target.connection_id)
+        except ChatError, ConfigError:
             return ""
-        return self.primary_target.direct_inputs
+        return target.direct_inputs if configured == resolved else ""
 
     def fallback_lists_all_tools(self, target: _ModelTarget) -> bool:
         """Return whether *target* is a fallback route.
@@ -1014,7 +1026,7 @@ class RequestBuildInputs:
         admitted_effort = thinking_effort(context.agent)
         return cls(
             replay_policy=target.replay_policy,
-            quick_chat=partial(frame_binder, context),
+            quick_chat=FrameSource.from_context(context),
             reasoning_scope_model=target.model_reference,
             readable_replay=lambda _current: target.supports_readable_replay(admitted_effort),
             input_modalities=target.input_modalities,
@@ -1066,6 +1078,13 @@ class RequestBuildInputs:
             soul_context=refresh.soul_context,
             memory_files_context=refresh.memory_files_context,
             permissions=refresh.permission_sources.boundary,
+            quick_chat=replace(
+                self.quick_chat,
+                agent=refresh.run_agent,
+                permissions=refresh.permission_sources.boundary,
+            )
+            if self.quick_chat is not None
+            else None,
             skill_registry=refresh.skill_registry,
             skill_catalog=refresh.skill_catalog,
         )

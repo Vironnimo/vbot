@@ -1,7 +1,7 @@
 """Computer Use's native wire values, shared by the Extension and Desktop.
 
-This module has no kernel dependency: the Desktop imports only the native
-Computer Use target and these explicit value conversions.
+The Desktop uses the same native screenshot rules and value conversions as
+the server, without importing the Tool service.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ from dataclasses import asdict
 from typing import Any
 
 from PIL import Image, features
+
+from core.utils.screenshots import COMPUTER_USE
 
 from .target import AppInfo, DesktopSnapshot, Display, TargetError, WindowInfo
 
@@ -112,7 +114,6 @@ def preferred_image_format() -> str:
 def image_data(image: Image.Image, *, image_format: str | None = None) -> dict[str, Any]:
     if image.width * image.height > MAX_CAPTURE_PIXELS:
         raise TargetError("The display is too large to capture.", "computer_use_unavailable")
-    buffer = io.BytesIO()
     if (
         image_format == "webp"
         and max(image.size) <= _MAX_WEBP_EDGE
@@ -120,18 +121,17 @@ def image_data(image: Image.Image, *, image_format: str | None = None) -> dict[s
     ):
         rgb = image if image.mode == "RGB" else image.convert("RGB")
         # With lossless=True, quality controls encoder effort.
-        rgb.save(buffer, format="WEBP", lossless=True, method=1, quality=0)
-        if buffer.tell() <= MAX_SCREENSHOT_BYTES:
-            return {"webp": buffer.getvalue()}
-        buffer = io.BytesIO()
-    image.save(buffer, format="PNG", compress_level=4)
-    if buffer.tell() > MAX_SCREENSHOT_BYTES:
+        with io.BytesIO() as buffer:
+            rgb.save(buffer, format="WEBP", lossless=True, method=1, quality=0)
+            if buffer.tell() <= MAX_SCREENSHOT_BYTES:
+                return {"webp": buffer.getvalue()}
+    content = COMPUTER_USE.png(image)
+    if len(content) > MAX_SCREENSHOT_BYTES:
         raise TargetError(
             "The desktop screenshot is too large to transfer. Reduce the display resolution "
             "before trying again.",
             "computer_use_unavailable",
         )
-    content = buffer.getvalue()
     if image_format in ("png", "webp"):
         return {"png": content}
     return {"png": base64.b64encode(content).decode("ascii")}

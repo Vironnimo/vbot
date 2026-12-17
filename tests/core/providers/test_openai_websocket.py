@@ -1376,16 +1376,30 @@ async def test_overlapping_requests_continue_the_socket_with_the_matching_screen
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("chat_affinity", [None, "shared-lineage"], ids=["same-scope", "lineage"])
-async def test_auxiliary_developer_prompt_preserves_the_chat_socket(
+@pytest.mark.parametrize(
+    ("connection", "chat_affinity", "max_sockets"),
+    [
+        ("codex", None, 3),
+        ("codex", "shared-lineage", 3),
+        ("platform", None, 3),
+        ("platform", None, 2),
+    ],
+)
+async def test_utility_requests_preserve_the_chat_socket(
+    connection: str,
     chat_affinity: str | None,
+    max_sockets: int,
 ) -> None:
+    """Even a matching prompt and two longer histories leave the Tool Result on Chat."""
     chat = FakeCodexWebSocket([_tool_call_turn("resp_chat"), _final_turn("resp_next")])
     auxiliary = FakeCodexWebSocket([_final_turn("resp_aux")])
-    connector = FakeCodexWebSocketConnector([chat, auxiliary])
-    transports = ResponsesTransports()
-    adapter = codex_adapter(responses_websocket_connect=connector, responses_transports=transports)
+    title = FakeCodexWebSocket([_final_turn("resp_title")])
+    connector = FakeCodexWebSocketConnector([chat, auxiliary, title])
+    transports = ResponsesTransports(max_sockets=max_sockets)
+    make_adapter = codex_adapter if connection == "codex" else platform_adapter
+    adapter = make_adapter(responses_websocket_connect=connector, responses_transports=transports)
     options = {"model_id": "gpt-6.2-sol", "tools": CODEX_TOOLS}
+    extra = [{"role": "assistant", "content": "Okay."}, {"role": "user", "content": "Continue."}]
     try:
         chat_context = adapter.request_context_kwargs(
             agent_id="orchestrator", session_id="sess-42", prompt_cache_affinity_id=chat_affinity
@@ -1393,24 +1407,37 @@ async def test_auxiliary_developer_prompt_preserves_the_chat_socket(
         auxiliary_context = adapter.request_context_kwargs(
             agent_id="orchestrator", session_id="sess-42", request_kind="utility"
         )
-        turn = await _send(adapter, SAMPLE_MESSAGES, **options, **chat_context)
-        await _send(
+        turn = await _stream(adapter, SAMPLE_MESSAGES, **options, **chat_context)
+        await _stream(adapter, [*SAMPLE_MESSAGES, *extra], **options, **auxiliary_context)
+        request = _send if connection == "codex" else _stream
+        await request(
             adapter,
-            [{"role": "system", "content": "Return a title."}, *SAMPLE_MESSAGES[1:]],
+            [
+                {"role": "system", "content": "Return a title."},
+                *SAMPLE_MESSAGES[1:],
+                *extra,
+                *extra,
+            ],
             **options,
             **auxiliary_context,
         )
-        await _send(adapter, _messages_with_tool_result(turn), **options, **chat_context)
-        assert connector.headers("session-id") == [
-            chat_affinity or CONVERSATION_ID,
-            CONVERSATION_ID,
-        ]
+        await _stream(adapter, _messages_with_tool_result(turn), **options, **chat_context)
+        if connection == "codex":
+            assert connector.headers("session-id") == [
+                chat_affinity or CONVERSATION_ID,
+                CONVERSATION_ID,
+                CONVERSATION_ID,
+            ]
+        assert auxiliary.sent_payloads[0].keys() == chat.sent_payloads[0].keys()
         assert "previous_response_id" not in auxiliary.sent_payloads[0]
+        assert "previous_response_id" not in title.sent_payloads[0]
         assert chat.sent_payloads[1]["previous_response_id"] == "resp_chat"
         assert chat.sent_payloads[1]["input"] == [_TOOL_OUTPUT]
-        assert not chat.closed and not auxiliary.closed
+        await _settle(auxiliary)
+        assert auxiliary.closed
+        assert not chat.closed and not title.closed
         await transports.close_conversations([CONVERSATION_ID])
-        assert chat.closed and auxiliary.closed
+        assert chat.closed and title.closed
     finally:
         await adapter.aclose()
         await transports.aclose()
@@ -1804,9 +1831,10 @@ async def test_codex_websocket_requests_never_build_the_http_body(
         string_digests: ResponsesStringDigests | None = None,
         *,
         message_limit: int | None = None,
+        utility: bool = False,
     ) -> ResponsesRequestDigest:
         digest_threads.append(threading.current_thread().name)
-        return digest(payload, string_digests, message_limit=message_limit)
+        return digest(payload, string_digests, message_limit=message_limit, utility=utility)
 
     def counting_string_digest(value: str) -> bytes:
         string_hashes.append(None)

@@ -361,6 +361,12 @@ async def test_run_overrides_leave_session_defaults_for_the_next_run(
     history = runtime.chat_sessions.get(session_address("coder", session_id)).load_active()
     answers = [message for message in history if message.role == "assistant"]
     assert [message.thinking_effort for message in answers[-2:]] == [rendered, "low"]
+    # Even plain replies identify the exact cache route behind the public Model.
+    assert [message.reasoning_scope for message in answers[-2:]] == [
+        "openai/gpt-mini::api-key",
+        "openai/gpt-5.2::api-key",
+    ]
+    assert all("reasoning_scope" not in message for message in adapter.requests[-1]["messages"])
 
 
 @pytest.mark.asyncio

@@ -10,10 +10,11 @@ Every request of a prompt epoch resends the same prefix so the Provider cache ho
 
 `ChatCompactionHost.soft_compact` (`core/chat/compaction_host.py`) is evaluated by `CompactionRunCoordinator.maybe_auto_compact_state(..., allow_soft=True)`, which only the pre-request boundary of the Agentic progression passes, and only on a Run's first request (`run.iteration_count == 0`). It runs when no token Compaction runs, including when automatic Compaction is disabled or the Context window is unknown. Overflow recovery and the end of a Run never soft-compact. A failure logs a warning and keeps the current request.
 
-`cache_state` (`core/chat/_soft_compaction.py`) scans the Session back to the latest checkpoint for the last Assistant message with a Model and Usage:
-- the previous route differs from the current one: reason `route_changed`. Compare the resolved Model, Connection and Account when the previous Assistant recorded its Reasoning scope. Otherwise match its saved Model against the public or resolved Model reference;
-- the pause since it exceeds the route's cache retention: reason `cache_cold`;
-- otherwise nothing changes.
+`cache_state` (`core/chat/_soft_compaction.py`) looks back to the latest checkpoint for the most recent Assistant message with Usage on the current route. It compares resolved Model, Connection and Account, falling back to the public or resolved Model for older messages without a scope.
+
+- Consecutive requests on the same route can trigger `cache_cold` after the route's retention expires.
+- A return to a still-warm route preserves its prefix. Intervening routes preclude a retention probe.
+- Other route changes trigger `route_changed`. A fallback or a Run-only Model override cannot start a new Session prompt epoch on that basis alone.
 
 A Compaction checkpoint never applies the rules: it can start in the middle of a Run, where the Agent may still be working with the images it just viewed, so its new epoch keeps every image the Provider limits allow (user decision 2026-12-10).
 

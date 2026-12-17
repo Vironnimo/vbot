@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self, cast, override
 
 from core.attachments._png import can_encode_exact_palette, can_encode_exact_webp, recompress_png
 from core.attachments.attachments import AttachmentError, sniff_media_type
-from core.utils.screenshots import ScreenshotResolution
+from core.utils.screenshots import COMPUTER_USE, ScreenshotRules
 from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
@@ -225,7 +225,14 @@ class ImageTarget:
     max_output_bytes: int | None = None
     max_dimension: int | None = None
     _policy: Literal["standard", "chat", "exact"] = "standard"
-    resolution: ImageResolution | ScreenshotResolution | None = None
+    resolution: ImageResolution | ScreenshotRules | None = None
+
+    @classmethod
+    def for_screenshot(
+        cls, media_types: frozenset[str], *, max_output_bytes: int | None = None
+    ) -> ImageTarget:
+        """Fit an original capture once, before Computer Use assigns coordinates."""
+        return cls(media_types, max_output_bytes, _policy="exact", resolution=COMPUTER_USE)
 
     @classmethod
     def for_chat(
@@ -763,16 +770,23 @@ class ImageConverter:
 
         max_bytes, max_dimension = target.max_output_bytes, target.max_dimension
         grayscale_16 = original.mode == "I;16"
-        image = original
-        size = original.size
-        if target.resolution is not None:
-            size = target.resolution.fit(size)
-        if max_dimension is not None and max(size) > max_dimension:
-            factor = max_dimension / max(original.size)
-            size = (max(1, int(original.width * factor)), max(1, int(original.height * factor)))
-        if size != original.size:
-            original = _resampling_source(original)
-            image = original.resize(size, Image.Resampling.LANCZOS)
+        if isinstance(target.resolution, ScreenshotRules):
+            if not target.resolution.fits(original.size):
+                original = _resampling_source(original)
+            image = target.resolution.prepare(original)
+            if max_dimension is not None and max(image.size) > max_dimension:
+                raise ImageConversionError("unsupported_target")
+        else:
+            image = original
+            size = original.size
+            if target.resolution is not None:
+                size = target.resolution.fit(size)
+            if max_dimension is not None and max(size) > max_dimension:
+                factor = max_dimension / max(original.size)
+                size = (max(1, int(original.width * factor)), max(1, int(original.height * factor)))
+            if size != original.size:
+                original = _resampling_source(original)
+                image = original.resize(size, Image.Resampling.LANCZOS)
         encodings = target._encodings(source, image)
         # Exhaust the permitted formats and quality steps before losing resolution.
         for attempt in range(9):

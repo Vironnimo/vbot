@@ -11,6 +11,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Protocol
 
+from core.utils.screenshots import COMPUTER_USE
 from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 from resources.extensions.computer_use._remote_wire import (
     MAX_CAPTURE_PIXELS,
@@ -248,14 +249,14 @@ class ComputerExecution:
                 coordinates.append((_integer({"x": point[0]}, "x"), _integer({"y": point[1]}, "y")))
             return snapshot_data(target.snapshot(coordinates))
         if operation == "capture_region":
-            from resources.extensions.computer_use._imaging import fit
-
             observed = snapshot_value(params["snapshot"])
             area = tuple(_integer({"v": value}, "v") for value in params["area"])
             if len(area) != 4 or not (area[0] < area[2] and area[1] < area[3]):
                 raise TargetError("A capture needs a visible rectangle.", "invalid_arguments")
             width, height = area[2] - area[0], area[3] - area[1]
-            size = fit(width, height) if width * height <= MAX_CAPTURE_PIXELS else None
+            size = (
+                COMPUTER_USE.fit((width, height)) if width * height <= MAX_CAPTURE_PIXELS else None
+            )
             if size is None or tuple(params["size"]) != size:
                 raise TargetError("The capture size is outside its limits.", "invalid_arguments")
             return image_data(

@@ -155,6 +155,8 @@ __all__ = [
 
 _LOGGER = get_logger("providers.openai")
 
+_UTILITY_KWARG = "_responses_utility"
+
 _PLATFORM_ZSTD_MAX_RATIO = 100
 """Platform Responses rejects a zstd body expanding to more than 100 times its size."""
 
@@ -417,26 +419,31 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         Sessions and cache-compatible forks to a common prefix cache. ``conversation_id``
         remains unique per vBot Session and scopes the local WebSocket plus
         ``previous_response_id`` continuation on both Connections. Older Platform
-        Models route requests using the body-level key.
+        Models route requests using the body-level key. Utility calls share
+        the Session's socket limits but have their own local continuations.
         """
-        del project_id, session_generation_id, request_kind
+        del project_id, session_generation_id
         conversation_id = responses_conversation_id(agent_id, session_id)
-        return {
+        context: dict[str, Any] = {
             CONVERSATION_ID_KWARG: conversation_id,
             PROMPT_CACHE_AFFINITY_ID_KWARG: (prompt_cache_affinity_id or conversation_id),
         }
+        if request_kind == "utility":
+            context[_UTILITY_KWARG] = True
+        return context
 
     def _take_cache_context(
         self, model_id: str, kwargs: dict[str, Any]
-    ) -> tuple[str | None, str | None]:
+    ) -> tuple[str | None, str | None, bool]:
         conversation_id = kwargs.pop(CONVERSATION_ID_KWARG, None)
         affinity_id = kwargs.pop(PROMPT_CACHE_AFFINITY_ID_KWARG, conversation_id)
+        utility = kwargs.pop(_UTILITY_KWARG, False)
         if (
             affinity_id
             and self.wire_profile(model_id).request.options.get("route_prompt_cache_by_key") is True
         ):
             kwargs.setdefault("prompt_cache_key", _clamp_cache_scope(affinity_id))
-        return conversation_id, affinity_id
+        return conversation_id, affinity_id, utility
 
     @override
     def estimate_request_input_tokens(
@@ -538,7 +545,9 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         Connection a Responses Model posts to the Platform ``/responses``.
         """
 
-        conversation_id, prompt_cache_affinity_id = self._take_cache_context(model_id, kwargs)
+        conversation_id, prompt_cache_affinity_id, utility = self._take_cache_context(
+            model_id, kwargs
+        )
         if not self._uses_responses(model_id):
             return await super().send(messages, model_id=model_id, **kwargs)
         if self._connection_mode == CODEX_RESPONSES_MODE:
@@ -549,6 +558,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 kwargs=kwargs,
                 cache_scope_id=prompt_cache_affinity_id,
                 conversation_id=conversation_id,
+                utility=utility,
                 states=states,
                 handle_error_status=self._handle_error_status,
             )
@@ -609,7 +619,9 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         ``/responses``, Session-scoped over the kept-open WebSocket where it can.
         """
 
-        conversation_id, prompt_cache_affinity_id = self._take_cache_context(model_id, kwargs)
+        conversation_id, prompt_cache_affinity_id, utility = self._take_cache_context(
+            model_id, kwargs
+        )
         if not self._uses_responses(model_id):
             async with aclosing(
                 cast(
@@ -627,6 +639,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 kwargs=kwargs,
                 cache_scope_id=prompt_cache_affinity_id,
                 conversation_id=conversation_id,
+                utility=utility,
             )
         ) as deltas:
             async for delta in deltas:
@@ -723,6 +736,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         kwargs: Mapping[str, Any],
         cache_scope_id: str | None,
         conversation_id: str | None,
+        utility: bool,
         states: list[ResponsesStreamState] | None = None,
         handle_error_status: HttpErrorStatusHandler | None = None,
     ) -> AsyncGenerator[dict[str, Any]]:
@@ -782,6 +796,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 digest=partial(
                     responses_request_digest,
                     string_digests=self._responses_string_digests,
+                    utility=utility,
                     message_limit=self._responses_transports.websocket_message_limit(
                         self._responses_connection
                     ),

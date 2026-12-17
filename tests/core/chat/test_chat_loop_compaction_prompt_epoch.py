@@ -28,7 +28,7 @@ from core.extensions import ExtensionAPI, ExtensionRecord, ExtensionRegistry
 from core.extensions.extensions import ExtensionDeclarations
 from core.memory import MemoryPromptMode, MemoryService
 from core.model_tasks import TASK_IMAGE_UNDERSTANDING
-from core.projects import ProjectNotFoundError
+from core.projects import AgentOverrides, ProjectNotFoundError
 from core.prompts import BlockCatalog, RenderedBlock
 from core.prompts.pinned_context import (
     PINNED_AGENT_BODY_SLOT,
@@ -226,13 +226,15 @@ async def test_compaction_image_epoch_matches_its_reload(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("pause", "fixed_retention", "previous_model", "context_window", "soft"),
+    ("pause", "fixed_retention", "route_change", "context_window", "soft"),
     [
         (timedelta(hours=25), None, None, 100, True),
         (timedelta(hours=25), None, None, None, True),
         (timedelta(minutes=20), 600, None, 100, True),
         (timedelta(minutes=20), None, None, 100, False),
-        (timedelta(minutes=1), None, "other/model", 100, True),
+        (timedelta(minutes=1), None, "permanent", 100, True),
+        (timedelta(minutes=1), None, "override", 100, False),
+        (timedelta(minutes=1), None, "fallback", 100, False),
     ],
     ids=[
         "default-retention-passed",
@@ -240,6 +242,8 @@ async def test_compaction_image_epoch_matches_its_reload(
         "stated-retention-passed",
         "cache-warm",
         "route-changed",
+        "run-override",
+        "fallback",
     ],
 )
 async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
@@ -247,7 +251,7 @@ async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
     monkeypatch: pytest.MonkeyPatch,
     pause: timedelta,
     fixed_retention: int | None,
-    previous_model: str | None,
+    route_change: str | None,
     context_window: int | None,
     soft: bool,
 ) -> None:
@@ -305,15 +309,21 @@ async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
     target = context.primary_target
     session.append(
         ChatMessage.assistant(
-            model=previous_model or target.public_model,
+            model="other/model" if route_change else target.public_model,
             content="Seen.",
             usage={"input_tokens": 50_000},
             timestamp=datetime.now(UTC) - pause,
         )
     )
+    request = context.request
+    if route_change == "override":
+        request = replace(request, run_overrides=AgentOverrides(model=target.public_model))
     first = await run_context(
-        loop, Run(run_id="run-2", agent_id="coder", session_id=session.id), session
+        loop, Run(run_id="run-2", agent_id="coder", session_id=session.id), session, request
     )
+    target = first.primary_target
+    if route_change == "fallback":
+        first.primary_target = replace(target, public_model="other/model")
     first.image_budget.record_delivered(first.request_state.messages)
     tool_pin = runtime.chat_sessions.prompt_pin(session.address, PINNED_TOOL_DEFINITIONS_SLOT)
     roles = persisted_roles(session.load())
@@ -348,6 +358,10 @@ async def test_cold_cache_soft_compaction_starts_a_cleaned_prompt_epoch(
     if not soft:
         assert state is first.request_state
         assert new_pin == tool_pin
+        assert image_count(state.messages) == 4
+        if route_change:
+            assert first.cache_probe is None
+            return
         assert first.cache_probe is not None
         assert first.cache_probe.prefix_tokens == 50_000
         assert first.cache_probe.pause_seconds == pytest.approx(1_200, abs=60)
