@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 from collections.abc import Callable
 from dataclasses import replace
@@ -18,11 +19,16 @@ from core.channels import (
     ChannelError,
     ChannelNotFoundError,
     ChannelStorage,
+    channel_database_spec,
     managed_channel_token_env_var,
     validate_channel_data,
     validate_channel_document,
 )
+from core.channels._email_state import MailboxWatermark
 from core.channels.config import EmailSettings, telegram_chats_for
+from core.channels.mail import MailboxAccount
+from core.channels.state import ChannelStateStore
+from core.database import DatabaseFormatError, open_database
 from tests.core.channels.channels_test_support import make_config, make_service
 
 pytestmark = pytest.mark.usefixtures("current_format_data_directory")
@@ -326,6 +332,107 @@ async def test_mailbox_access_follows_the_configured_agent_and_account(tmp_path:
             assert saved.email is not None and saved.email.mailbox_access is expected
     finally:
         service.close()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_binds_only_trustworthy_legacy_mailboxes_before_a_port_change(
+    tmp_path: Path,
+) -> None:
+    spec = channel_database_spec(tmp_path / "channels.db")
+    old_spec = replace(
+        spec,
+        schema_sql=spec.schema_sql.replace(
+            "  account_key TEXT,\n  legacy_receipt INTEGER NOT NULL DEFAULT 0,\n", ""
+        ),
+        migrations=tuple(
+            m for m in spec.migrations if m.name != "channels.0008_email_mailbox_accounts"
+        ),
+    )
+    storage = ChannelStorage(tmp_path)
+    settings = EmailSettings.from_dict({**_EMAIL, "imap_port": 1993})
+    config = ChannelConfig(
+        id="mail",
+        platform="email",
+        agent_id="assistant",
+        token_env_var="MAIL",
+        email=settings,
+        enabled=True,
+    )
+    # Config saved in 2026, between two folders' most recent successful syncs.
+    for channel_id in ("mail", "other-owner", "disabled", "bad-login"):
+        storage.save(replace(config, id=channel_id, enabled=channel_id != "disabled"))
+        path = tmp_path / "channels" / channel_id / "channel.json"
+        if channel_id == "bad-login":
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["email"]["username"] = "\ud800"
+            path.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
+        os.utime(path, (1767225600, 1767225600))
+    owner = replace(config, agent_id="").mailbox_grant_basis
+    before = "2025-12-31T23:59:59.000000Z"
+    after = "2026-01-01T00:00:01.000000Z"
+    account = "imap.example.com/bot@example.com"
+    old = open_database(old_spec)
+    try:
+        old.write(
+            lambda conn: conn.executemany(
+                "INSERT INTO channels "
+                "(channel_id, platform, conversation_agent_id, conversation_account) "
+                "VALUES (?, 'email', 'assistant', ?)",
+                [
+                    ("mail", owner),
+                    ("missing", None),
+                    ("other-owner", "a" * 64),
+                    ("disabled", owner),
+                    ("bad-login", None),
+                ],
+            )
+        )
+        old.write(
+            lambda conn: conn.executemany(
+                "INSERT INTO channel_email_mailboxes "
+                "(channel_id, folder, account, uid_validity, last_uid, updated_at) "
+                "VALUES (?, ?, ?, 1, 7, ?)",
+                [
+                    ("mail", "INBOX", account, after),
+                    ("mail", "Other", "imap.example.com/another", after),
+                    ("mail", "Old", account, before),
+                    ("missing", "INBOX", account, after),
+                    ("other-owner", "INBOX", account, after),
+                    # The old adapter's last write can postdate the port edit and disable.
+                    ("disabled", "INBOX", account, after),
+                    ("bad-login", "INBOX", account, after),
+                ],
+            )
+        )
+    finally:
+        old.close()
+
+    service = make_service(tmp_path)
+    try:
+        await service.update_channel("mail", enabled=False, email={"imap_port": 993})
+    finally:
+        service.close()
+    storage.save(replace(config, id="missing"))
+    os.utime(tmp_path / "channels/missing/channel.json", (1767225600, 1767225600))
+
+    state = ChannelStateStore.open(tmp_path)
+    try:
+        assert state.email.watermark("mail", "INBOX") == MailboxWatermark(
+            MailboxAccount.from_settings(settings), 1, 7, legacy_receipt=True
+        )
+        for channel, folder in (
+            ("mail", "Other"),
+            ("mail", "Old"),
+            ("missing", "INBOX"),
+            ("other-owner", "INBOX"),
+            ("disabled", "INBOX"),
+            ("bad-login", "INBOX"),
+        ):
+            assert state.email.watermark(channel, folder) == MailboxWatermark(None, 1, 7)
+    finally:
+        state.close()
+    with pytest.raises(DatabaseFormatError):
+        open_database(old_spec)
 
 
 def test_channel_storage_crud_round_trip(tmp_path: Path) -> None:

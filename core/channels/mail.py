@@ -35,6 +35,20 @@ def mailbox_account_key(settings: EmailSettings) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class MailboxAccount:
+    """The stored host/login and the endpoint key shared with mail references."""
+
+    name: str
+    key: str
+
+    @classmethod
+    def from_settings(cls, settings: EmailSettings) -> MailboxAccount:
+        return cls(
+            f"{settings.imap_host.lower()}/{settings.username}", mailbox_account_key(settings)
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class MailboxReference:
     """The fetched mail's UID, scoped to its original account and folder generation."""
 

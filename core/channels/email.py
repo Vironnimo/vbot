@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import imaplib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -58,7 +57,7 @@ from core.channels.config import (
     normalize_email_address,
 )
 from core.channels.engine import ChannelConversationEngine
-from core.channels.mail import InboundMailSink, MailboxReference, mailbox_account_key
+from core.channels.mail import InboundMailSink, MailboxAccount, MailboxReference
 from core.chat.content_blocks import ContentBlock
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
@@ -125,9 +124,7 @@ class EmailChannelAdapter(ChannelAdapter):
         self._open_mailbox = open_mailbox
         self._send_mail = send_mail
         self._allowed = frozenset(config.allowed_chat_ids)
-        # The account the watermarks count for: another server or user restarts them.
-        self._account = f"{self._settings.imap_host.lower()}/{self._settings.username}"
-        self._mailbox_account_key = mailbox_account_key(self._settings)
+        self._account = MailboxAccount.from_settings(self._settings)
         self._denied = DeniedChatLog()
         self._mailbox: MailboxConnection | None = None
         self._connected = False
@@ -280,6 +277,8 @@ class EmailChannelAdapter(ChannelAdapter):
             watermark is None
             or watermark.account != self._account
             or watermark.uid_validity != status.uid_validity
+            # A position above every assigned UID disproves a legacy account match.
+            or (watermark.legacy_receipt and watermark.last_uid >= status.uid_next)
         ):
             if watermark is not None:
                 _LOGGER.warning(
@@ -302,7 +301,7 @@ class EmailChannelAdapter(ChannelAdapter):
         for uid in await self._mailbox_io(mailbox, mailbox.uids_after, watermark.last_uid):
             raw, header_only = await self._mailbox_io(mailbox, mailbox.fetch, uid)
             if raw and not await self._handle_mail(
-                raw, header_only, folder, status.uid_validity, uid, selected_validity
+                raw, header_only, folder, watermark, uid, selected_validity
             ):
                 return False
             watermark = replace(watermark, last_uid=uid)
@@ -316,16 +315,15 @@ class EmailChannelAdapter(ChannelAdapter):
         raw: bytes,
         header_only: bool,
         folder: str,
-        uid_validity: int,
+        watermark: MailboxWatermark,
         uid: int,
         selected_validity: int | None,
     ) -> bool:
         """Route one mail; False when its triggers could not take it yet."""
-        folder_key = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:12]
         mail: ParsedMail = await self._mailbox_pool.run(
             parse_mail,
             raw,
-            fallback_message_id=f"<{uid_validity}.{uid}.{folder_key}@{self._config.id}.vbot.invalid>",
+            fallback_message_id=watermark.fallback_message_id(self._config.id, folder, uid),
             trusted_authserv_ids=self._settings.trusted_authserv_ids,
         )
         if header_only:
@@ -355,9 +353,7 @@ class EmailChannelAdapter(ChannelAdapter):
         if sink is None:
             return True
         reference = (
-            MailboxReference(
-                self._mailbox_account_key, selected_validity, uid, mail.header_message_id
-            )
+            MailboxReference(self._account.key, selected_validity, uid, mail.header_message_id)
             if selected_validity is not None
             and 0 < selected_validity <= 0xFFFFFFFF
             and 0 < uid <= 0xFFFFFFFF

@@ -8,25 +8,76 @@ database's worker pool (``Database.run_async``).
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
 
 from core.channels._access_state import _registered_self_user_id
-from core.channels.config import _normalize_channel_id
+from core.channels.config import ChannelError, _normalize_channel_id
+from core.channels.mail import MailboxAccount
+from core.channels.storage import ChannelStorage
 from core.database import Database
-from core.utils.timestamps import utc_now_timestamp
+from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
 
 # Recent mails kept per Channel for reply threading and own-mail recognition.
 EMAIL_MESSAGE_WINDOW = 4096
+
+
+def bind_legacy_mailboxes(connection: sqlite3.Connection, data_root: Path) -> None:
+    """Bind eligible legacy positions once, before any Channel edits or reconnects."""
+    channels = connection.execute(
+        "SELECT DISTINCT c.channel_id, c.conversation_account FROM channels AS c "
+        "JOIN channel_email_mailboxes AS m ON m.channel_id = c.channel_id "
+        "WHERE c.platform = 'email' AND m.account_key IS NULL"
+    ).fetchall()
+    storage = ChannelStorage(data_root)
+    for channel_id, owner_account in channels:
+        try:
+            config = storage.get(channel_id)
+            # A disabled Channel cannot have synced its saved configuration.
+            # Its previous adapter could still have advanced the UID during shutdown.
+            if not config.enabled or config.email is None:
+                continue
+            account = MailboxAccount.from_settings(config.email)
+            # JSON can decode a lone surrogate that sqlite3 cannot bind as TEXT.
+            account.name.encode("utf-8")
+            path = data_root / "channels" / config.id / "channel.json"
+            modified = format_canonical_timestamp(datetime.fromtimestamp(path.stat().st_mtime, UTC))
+        except ChannelError, OSError, ValueError, OverflowError:
+            # Missing or unreadable at upgrade: never infer a port from a later config.
+            continue
+        if (
+            owner_account is not None
+            and owner_account != replace(config, agent_id="").mailbox_grant_basis
+        ):
+            continue
+        # A newer config might have changed just the port without ever connecting.
+        connection.execute(
+            "UPDATE channel_email_mailboxes SET account_key = ?, legacy_receipt = 1 "
+            "WHERE channel_id = ? AND account = ? AND account_key IS NULL AND updated_at >= ?",
+            (account.key, channel_id, account.name, modified),
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class MailboxWatermark:
     """The last handled UID of one folder, valid only for its account and UIDVALIDITY."""
 
-    account: str
+    account: MailboxAccount | None
     uid_validity: int
     last_uid: int
+    legacy_receipt: bool = False
+
+    def fallback_message_id(self, channel_id: str, folder: str, uid: int) -> str:
+        """A missing Message-ID must not collide across mailboxes sharing a UID range."""
+        assert self.account is not None
+        # A restore can rewind this folder past several existing Cron receipts.
+        # Keep their namespace for the lifetime of the adopted folder generation.
+        scope = folder if self.legacy_receipt else self.account.key + folder
+        folder_key = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:12]
+        return f"<{self.uid_validity}.{uid}.{folder_key}@{channel_id}.vbot.invalid>"
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,13 +102,16 @@ class EmailMailState:
         normalized_id = _normalize_channel_id(channel_id)
         with self._database.read() as connection:
             row = connection.execute(
-                "SELECT account, uid_validity, last_uid FROM channel_email_mailboxes "
+                "SELECT account, account_key, uid_validity, last_uid, legacy_receipt "
+                "FROM channel_email_mailboxes "
                 "WHERE channel_id = ? AND folder = ?",
                 (normalized_id, folder),
             ).fetchone()
         if row is None:
             return None
-        return MailboxWatermark(account=str(row[0]), uid_validity=int(row[1]), last_uid=int(row[2]))
+        name, key, validity, last_uid, legacy_receipt = row
+        account = MailboxAccount(name, key) if key is not None else None
+        return MailboxWatermark(account, validity, last_uid, bool(legacy_receipt))
 
     def save_watermark(self, channel_id: str, folder: str, watermark: MailboxWatermark) -> None:
         """Record the folder's watermark; refused for an unregistered Channel."""
@@ -66,19 +120,23 @@ class EmailMailState:
 
         def save(connection: sqlite3.Connection) -> None:
             _registered_self_user_id(connection, normalized_id)
+            assert watermark.account is not None
             connection.execute(
                 "INSERT INTO channel_email_mailboxes "
-                "(channel_id, folder, account, uid_validity, last_uid, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?) "
+                "(channel_id, folder, account, account_key, uid_validity, last_uid, "
+                "legacy_receipt, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (channel_id, folder) DO UPDATE SET account = excluded.account, "
+                "account_key = excluded.account_key, legacy_receipt = excluded.legacy_receipt, "
                 "uid_validity = excluded.uid_validity, last_uid = excluded.last_uid, "
                 "updated_at = excluded.updated_at",
                 (
                     normalized_id,
                     folder,
-                    watermark.account,
+                    watermark.account.name,
+                    watermark.account.key,
                     watermark.uid_validity,
                     watermark.last_uid,
+                    int(watermark.legacy_receipt),
                     updated_at,
                 ),
             )

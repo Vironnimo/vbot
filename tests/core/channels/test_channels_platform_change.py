@@ -22,6 +22,7 @@ from core.channels._conversation_routing import ChannelSessionRouting
 from core.channels._conversation_work import _QueuedObservedMessage
 from core.channels._email_state import MailboxWatermark, MailThread
 from core.channels.adapter import PendingReply, ReplyPlanFacts, RouteFacts, RunButtonBinding
+from core.channels.mail import MailboxAccount
 from core.channels.state import ChannelStateStore
 from core.sessions import ChatSessionManager, SessionAddress
 from core.utils.timestamps import utc_now_timestamp
@@ -86,7 +87,9 @@ async def _fill(service: ChannelService) -> None:
     state.record_telegram_messages(
         _CHANNEL, _BOT, "-100", None, (8,), RouteFacts("assistant", "ses_source", "gen_source")
     )
-    state.email.save_watermark(_CHANNEL, "INBOX", MailboxWatermark("imap/bot", 1, 7))
+    state.email.save_watermark(
+        _CHANNEL, "INBOX", MailboxWatermark(MailboxAccount("imap/bot", "a" * 64), 1, 7)
+    )
     state.email.record_message(_CHANNEL, "<a@example.com>", MailThread("Hi", ()), outbound=False)
     state.save_run_button_binding(
         _CHANNEL,
