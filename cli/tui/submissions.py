@@ -26,7 +26,7 @@ from cli.tui.drafts import (
     saved_input_record,
     secret_command_argument,
 )
-from cli.tui.mentions import resolve_mentions, retained_mentions
+from cli.tui.mentions import recheck_selection, resolve_mentions, retained_mentions
 from cli.tui.rendering import pretty
 from cli.tui.state import Conversation, JsonObject
 from cli.tui.transport import ClientError
@@ -246,12 +246,15 @@ class SubmissionController:
         view.uncertain = False
         view.uncertain_submission = None
         view.retry_submission = None
-        if view.draft == original.get("text"):
+        same_selection = view.mentions == original.get(
+            "mentions", []
+        ) and view.mention_roots == original.get("mention_roots", {})
+        if same_selection and view.draft == original.get("text"):
             view.draft = ""
         remaining_text = view.draft
         if self.app.conversation is view:
             composer = self.app.query_one("#composer", TextArea)
-            if composer.text == original.get("text"):
+            if same_selection and composer.text == original.get("text"):
                 # A programmatic submission can finish before TextArea's change
                 # event reaches the saved view; the composer is authoritative.
                 view.draft = ""
@@ -269,8 +272,8 @@ class SubmissionController:
         return {
             "text": view.draft,
             "attachments": copy.deepcopy(view.attachments),
-            "mentions": list(view.mentions),
-            "mention_roots": dict(view.mention_roots),
+            "mentions": list(view.mentions) if view.draft else [],
+            "mention_roots": dict(view.mention_roots) if view.draft else {},
             "agent": view.agent,
             "session": view.session,
             "generation_id": view.generation_id,
@@ -378,7 +381,7 @@ class SubmissionController:
                 )
                 return
             if choice == "retry":
-                await self._dispatch(view, copy.deepcopy(original))
+                await self._dispatch(view, copy.deepcopy(original), retry=True)
                 return
             if choice in {"accepted", "sessionless"}:
                 if choice == "accepted" and not view.session:
@@ -444,7 +447,7 @@ class SubmissionController:
                 # and keep the exact prepared request for an unchanged retry.
                 previous_session = previous_session.copy()
                 previous_session.pop("working_project_id", None)
-            if (
+            retry = bool(
                 previous
                 and previous_session == request.get("new_session")
                 and all(
@@ -455,7 +458,8 @@ class SubmissionController:
                     previous_request.get(key) == request.get(key)
                     for key in ("agent_id", "session_id", "reply_surface")
                 )
-            ):
+            )
+            if retry:
                 submitted["request"] = copy.deepcopy(previous_request)
             else:
                 if previous_request.get("new_session") is not None and view.session is None:
@@ -465,7 +469,7 @@ class SubmissionController:
                     request["new_session"]["session_id"] = view.pending_session_id
                 mention_params = self.app.file_params(view)
                 request_agent = view.agent
-                mention_paths = await resolve_mentions(
+                mention_paths, file_root = await resolve_mentions(
                     self.app.client,
                     mention_params,
                     text,
@@ -478,6 +482,8 @@ class SubmissionController:
                     return
                 if mention_paths:
                     request["file_mentions"] = mention_paths
+                    if file_root:
+                        request["expected_file_root"] = file_root
                     if implicit_project and "working_project_id" in mention_params:
                         request["new_session"]["working_project_id"] = mention_params[
                             "working_project_id"
@@ -485,7 +491,7 @@ class SubmissionController:
                 if not text.lstrip().startswith("/"):
                     request["input_id"] = new_id("inp")
                 submitted["request"] = copy.deepcopy(request)
-            await self._dispatch(view, submitted)
+            await self._dispatch(view, submitted, retry=retry)
         except ClientError as exc:
             if selected:
                 # Reselection must see the current working tree, even without
@@ -496,15 +502,32 @@ class SubmissionController:
         finally:
             self.pending.discard(id(view))
 
-    async def _dispatch(self, view: Conversation, submitted: JsonObject) -> None:
+    async def _dispatch(
+        self, view: Conversation, submitted: JsonObject, *, retry: bool = False
+    ) -> None:
         """Checkpoint and send one immutable envelope, including an explicit retry."""
         text = submitted["text"]
         earlier_unknown = view.uncertain
         self.pending.add(id(view))
-        view.uncertain = True
-        view.uncertain_submission = submitted
-        view.retry_submission = None
         try:
+            # For an unknown outcome a receipt may already exist. The server
+            # checks it before resolving files and enforces the saved root on
+            # fresh admission. Older envelopes have only the local binding.
+            if retry and not (earlier_unknown and submitted["request"].get("expected_file_root")):
+                try:
+                    await recheck_selection(self.app.client, submitted)
+                except ClientError as error:
+                    self.app.suggestions.invalidate()
+                    suffix = (
+                        " The earlier submission is still unconfirmed."
+                        if earlier_unknown
+                        else " Your draft is retained."
+                    )
+                    self.app._notice(str(error) + suffix, error=True)
+                    return
+            view.uncertain = True
+            view.uncertain_submission = submitted
+            view.retry_submission = None
             try:
                 await self.persist()
             except (OSError, ValueError) as exc:
@@ -517,6 +540,8 @@ class SubmissionController:
                     return
                 view.uncertain = False
                 view.uncertain_submission = None
+                if retry:
+                    view.retry_submission = submitted
                 view.draft = text
                 self.changed(view)
                 self.app._notice(
@@ -529,9 +554,12 @@ class SubmissionController:
             except ClientError as exc:
                 view.uncertain = earlier_unknown or exc.state == "unknown"
                 view.uncertain_submission = submitted if view.uncertain else None
+                file_conflict = exc.data.get("reason") in ("file_root_changed", "file_unavailable")
+                if file_conflict:
+                    self.app.suggestions.invalidate()
                 if (
                     not view.uncertain
-                    and exc.state == "not_sent"
+                    and (exc.state == "not_sent" or file_conflict)
                     and submitted["request"].get("input_id")
                 ):
                     view.retry_submission = submitted

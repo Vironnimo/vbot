@@ -182,10 +182,13 @@ def _contains_api_key(value: Any) -> bool:
 
 def draft_record(view: Conversation) -> JsonObject | None:
     draft = kept_draft(view.draft)
-    if not (draft or view.attachments or view.mentions or view.uncertain):
+    if not (draft or view.attachments or view.uncertain):
         return None
     record = {key: copy.deepcopy(getattr(view, key)) for key in _FIELDS}
     record["draft"] = draft
+    if not draft:
+        record["mentions"] = []
+        record["mention_roots"] = {}
     for field in ("uncertain_submission", "retry_submission"):
         if _contains_api_key(record[field]):
             record[field] = None

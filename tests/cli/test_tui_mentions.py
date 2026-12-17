@@ -25,10 +25,17 @@ from tests.cli.cli_test_support import make_instance
         "notes/a@b.md",
         "notes/a\\b.txt",
         "a`b'c",
+        "report\n@.env",
+        "report\r\n@other",
+        "report\u2028@other",
+        r"report\u000a@other",
     ],
 )
 def test_mention_tokens_round_trip_listed_names(path: str) -> None:
-    assert extract_mentions("Read " + format_mention(path)) == [path]
+    token = format_mention(path)
+    assert token.splitlines() == [token]
+    assert extract_mentions("Read " + token) == [path]
+    assert retained_mentions(token, [path, ".env"]) == [path]
 
 
 @pytest.mark.parametrize(
@@ -43,6 +50,8 @@ def test_mention_tokens_round_trip_listed_names(path: str) -> None:
         "\t@no",
         " > @no",
         "- > @no",
+        "- - > @no",
+        "-     @no",
         "- ```js\n  @no\n  ```",
         "10. ~~~\n    @no\n    ~~~",
         "```py\n@no\n```",
@@ -79,6 +88,9 @@ def test_examples_never_open_the_picker_or_turn_into_snapshots(literal: str) -> 
         '@"open @hidden\n@ok\nfinish"',
         '`@"unfinished` @ok',
         'Use `@"` with "quotes" and @ok',
+        r"Use `C:\` and `@.env` now @ok",
+        r"Use ``C:\`` and `@.env` now @ok",
+        'Quoted "@.env and @" here @ok',
     ],
 )
 def test_examples_leave_independent_mentions_available(text: str) -> None:
@@ -103,9 +115,11 @@ async def test_submitted_tokens_resolve_index_ignored_files_and_quoted_paths() -
         'user@example.com @new.py. @docs\\Übersicht.md @"notes/a\\"b.md" '
         '@secret/ignored.txt @../outside.txt @"C:/outside.txt" @nobody'
     )
-    assert await resolve_mentions(
+    paths, root = await resolve_mentions(
         cast(Any, Listings()), {"agent_id": "main", "session_id": "s"}, text
-    ) == ["new.py", "docs/Übersicht.md", 'notes/a"b.md', "secret/ignored.txt"]
+    )
+    assert paths == ["new.py", "docs/Übersicht.md", 'notes/a"b.md', "secret/ignored.txt"]
+    assert root is None
     assert all(
         ".." not in call.get("directory", "") and ":" not in call.get("directory", "")
         for call in calls
@@ -134,7 +148,10 @@ async def test_selected_file_must_still_exist_in_the_chosen_working_directory() 
     with pytest.raises(ClientError, match="working directory"):
         await resolve_mentions(client, {}, "@note.md.", selected=selected)
     client.root = "/one"
-    assert await resolve_mentions(client, {}, "@note.md.", selected=selected) == ["note.md"]
+    assert await resolve_mentions(client, {}, "@note.md.", selected=selected) == (
+        ["note.md"],
+        "/one",
+    )
 
 
 @pytest.mark.asyncio
@@ -151,7 +168,10 @@ async def test_file_lookup_distinguishes_absent_folders_from_failed_reads(tmp_pa
     async with TerminalClient(
         make_instance(tmp_path), transport=httpx.MockTransport(respond)
     ) as client:
-        assert await resolve_mentions(client, params, "@notes.md @absent/path") == ["notes.md"]
+        assert await resolve_mentions(client, params, "@notes.md @absent/path") == (
+            ["notes.md"],
+            None,
+        )
         with pytest.raises(ClientError) as failure:
             await resolve_mentions(client, params, "@notes.md @build/out.log")
         assert failure.value.data["reason"] == "timeout"

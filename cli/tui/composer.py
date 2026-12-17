@@ -270,6 +270,16 @@ async def input_history(app: ConversationApp) -> None:
     )
     if selected:
         if isinstance(selected, dict):
+            roots = selected.get("mention_roots", {})
+            if view := app.conversation:
+                for path in selected["mentions"]:
+                    if path in view.mentions and roots.get(path) != view.mention_roots.get(path):
+                        app._notice(
+                            f"Cannot combine drafts. {format_mention(path)} "
+                            "belongs to different working directories.",
+                            error=True,
+                        )
+                        return
             app.query_one("#composer", TextArea).insert(selected["text"])
             if app.conversation:
                 existing = {item["attachment_id"] for item in app.conversation.attachments}
@@ -279,9 +289,7 @@ async def input_history(app: ConversationApp) -> None:
                     if item["attachment_id"] not in existing
                 )
                 for path in selected["mentions"]:
-                    app.conversation.select_mention(
-                        path, selected.get("mention_roots", {}).get(path)
-                    )
+                    app.conversation.select_mention(path, roots.get(path))
                 app.submissions.changed(app.conversation)
                 app._header()
         else:

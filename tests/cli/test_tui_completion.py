@@ -20,6 +20,7 @@ from cli.tui.completion import (
     trigger_for,
 )
 from cli.tui.dialogs import Picker
+from cli.tui.drafts import draft_record
 from cli.tui.state import Conversation
 from cli.tui.transport import ClientError
 from tests.cli.test_tui import Server
@@ -240,6 +241,16 @@ async def test_an_at_token_offers_server_files_and_enter_mentions_the_path() -> 
         assert editor.text == 'look at @"first[bold].txt", please'
         assert editor.cursor_location == (0, len('look at @"first[bold].txt"'))
         assert not _bar(app).has_class("visible")
+
+        # A temporarily sensitive draft stays out of storage, but removing
+        # the sensitive characters must not turn a selection into plain text.
+        original = editor.text
+        editor.load_text(original + " sk-")
+        await pilot.pause()
+        assert draft_record(app.conversation) is None
+        editor.load_text(original)
+        await pilot.pause()
+        assert app.conversation.mention_roots == {"first[bold].txt": "/old"}
 
         # A same-named file in another directory is not the selected one.
         server.root = "/new"

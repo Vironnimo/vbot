@@ -683,7 +683,9 @@ class ConversationApp(App[int]):
         if self.conversation:
             # A `/secret` command with its value stays in the composer alone.
             self.conversation.draft = kept_draft(event.text_area.text)
-            mentions = retained_mentions(self.conversation.draft, self.conversation.mentions)
+            # Local persistence can temporarily suppress a sensitive draft.
+            # Its visible file references must keep their original binding.
+            mentions = retained_mentions(event.text_area.text, self.conversation.mentions)
             if mentions != self.conversation.mentions:
                 self.conversation.keep_mentions(mentions)
                 self._header()
@@ -829,7 +831,7 @@ class ConversationApp(App[int]):
                     )
                     return
                 try:
-                    mentions = await resolve_mentions(self.client, view.params(), text)
+                    mentions, _ = await resolve_mentions(self.client, view.params(), text)
                 except ClientError as error:
                     # Only a read failed. Keep the edit for an explicit retry.
                     if not still_active():
