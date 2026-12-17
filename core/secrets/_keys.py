@@ -387,11 +387,11 @@ def _exists(path: Path) -> bool:
 def _read_key_file(path: Path) -> tuple[str, bytes]:
     try:
         raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        raise KeyUnavailableError(f"the key file {path} is missing") from exc
     except UnicodeError as exc:
         raise KeyUnavailableError(f"the key file {path} cannot be read: {exc}") from exc
     except OSError as exc:
+        # Lookup just confirmed this path exists. A disappearing file is
+        # retried from discovery before the store may consider its key lost.
         raise KeyUnavailableError(
             f"the key file {path} cannot be read right now: {exc}", transient=True
         ) from exc

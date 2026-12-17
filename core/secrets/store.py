@@ -120,7 +120,7 @@ from core.secrets._keys import (
 from core.utils.atomic import atomic_write_bytes
 from core.utils.errors import StorageError
 from core.utils.file_lock import acquire_file_lock, release_file_lock
-from core.utils.file_status import stat_or_none
+from core.utils.file_status import is_dir_strict, stat_or_none
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.owner_only import restrict_to_owner
@@ -452,10 +452,13 @@ class SecretStore:
                 new_key_location=new_location,
             )
 
-    def entries(self, section: Section) -> dict[str, str]:
-        """Every entry of ``section`` that decrypts; empty while unavailable."""
+    def entries(self, section: Section, *, require_available: bool = False) -> dict[str, str]:
+        """Return readable entries. By default an unavailable store reads as empty."""
         with self._lock:
-            return dict(self._current().values.get(section, {}))
+            view = self._current()
+            if require_available and view.state != "available":
+                raise SecretStoreUnavailableError(_unavailable_message(view))
+            return dict(view.values.get(section, {}))
 
     def entry(self, section: Section, name: str) -> str | None:
         """One entry, or ``None`` when it is not stored.
@@ -483,10 +486,13 @@ class SecretStore:
         with self._lock:
             return tuple(sorted(_section(self._current().document, section)))
 
-    def import_record(self) -> dict[str, Any] | None:
-        """The pending plaintext import record, if the document holds one."""
+    def import_record(self, *, require_read: bool = False) -> dict[str, Any] | None:
+        """Return the pending import record, optionally refusing a failed document read."""
         with self._lock:
-            document = self._current().document
+            view = self._current()
+            document = view.document
+            if require_read and document is None and view.transient:
+                raise SecretStoreUnavailableError(_unavailable_message(view))
             record = None if document is None else document.get(PLAINTEXT_IMPORT_FIELD)
             return copy.deepcopy(record) if isinstance(record, dict) else None
 
@@ -616,11 +622,7 @@ class SecretStore:
                     f"the Secret Store cannot be checked right now ({current.reason}); try "
                     "again, a reset only replaces a store whose key is lost or wrong"
                 )
-            try:
-                present = stat_or_none(self.path) is not None
-            except OSError as exc:
-                raise SecretStoreError(f"{self.path} cannot be checked: {exc}") from exc
-            if present:
+            if current.state != "absent":
                 stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
                 quarantine = (
                     self.data_dir
@@ -703,9 +705,13 @@ class SecretStore:
                     restrict_to_owner(self.path)
                     self._private_stamp = stamp
                 raw = handle.read()
-        except FileNotFoundError, NotADirectoryError:
-            return _View("absent")
         except OSError as exc:
+            if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                # An open or a later read can report "not found" while the
+                # directory entry still exists. Never authorize a reset on that.
+                with suppress(OSError):
+                    if stat_or_none(self.path, follow_symlinks=False) is None:
+                        return _View("absent")
             return _View(
                 "unavailable",
                 reason=f"secrets.json cannot be read right now: {exc}",
@@ -844,13 +850,17 @@ class SecretStore:
     def _require_data_dir(self) -> None:
         # Never create the data directory here: a root without its marker would
         # be refused by the next start.
-        if not self.data_dir.is_dir():
+        try:
+            present = is_dir_strict(self.data_dir)
+        except OSError as exc:
+            raise SecretStoreError(f"{self.data_dir} cannot be checked: {exc}") from exc
+        if not present:
             raise SecretStoreError(f"the data directory {self.data_dir} does not exist")
 
     def _require_absent(self) -> None:
         """A new store never replaces a document, whatever an earlier read reported."""
         try:
-            present = stat_or_none(self.path) is not None
+            present = stat_or_none(self.path, follow_symlinks=False) is not None
         except OSError as exc:
             raise SecretStoreError(f"{self.path} cannot be checked: {exc}") from exc
         if present:
