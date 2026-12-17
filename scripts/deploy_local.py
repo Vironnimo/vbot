@@ -374,6 +374,8 @@ def deploy(install_root: Path, *, keep_build: bool) -> int:
             "--revision",
             revision,
             # The exported source has no Git history to read it from.
+            "--history-source",
+            CHECKOUT,
             "--committed-at",
             _git("show", "-s", "--format=%cI", revision).strip(),
             "--channel",

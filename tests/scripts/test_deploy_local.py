@@ -104,6 +104,7 @@ def test_deploy_builds_and_passes_the_package_the_installed_updater_supports(
 
     def build(command: Sequence[str | Path], *, cwd: Path) -> None:
         assert command[command.index("--revision") + 1] == revision
+        assert command[command.index("--history-source") + 1] == deploy_local.CHECKOUT
         assert ("--update-parts-only" in command) is split
         output = Path(command[command.index("--output") + 1])
         assert cwd == output.parent / "source"

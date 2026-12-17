@@ -519,6 +519,15 @@ def test_build_writes_complete_hashed_manifest_and_rooted_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packaged_bytecode: None
 ) -> None:
     source = _source(tmp_path)
+    (source / ".git").mkdir()
+    revision = "abcdef1234567890" + "0" * 24
+    parent = "b" * 40
+
+    def git(_source, command, *args):
+        stdout = f"{revision}\0{parent}\0subject\n" if command == "log" else ""
+        return subprocess.CompletedProcess(args, 0, stdout, "")
+
+    monkeypatch.setattr("scripts.package_build._git", git)
     (source / "core/__init__.py").write_text("value = 42\n", encoding="utf-8")
     runtime = _runtime(tmp_path)
 
@@ -536,7 +545,7 @@ def test_build_writes_complete_hashed_manifest_and_rooted_archive(
         output=str(tmp_path / "build"),
         shape="server",
         version="0.4.0",
-        revision="abcdef1234567890",
+        revision=revision,
         release_mode=False,
         split_packages=False,
         update_parts_only=False,
@@ -559,7 +568,7 @@ def test_build_writes_complete_hashed_manifest_and_rooted_archive(
         "schema_version": 1,
         "version_id": "v0_4_0_abcdef123456",
         "version": "0.4.0",
-        "revision": "abcdef1234567890",
+        "revision": revision,
         "channel": "main",
     }
     assert set(manifest["files"]) == {
@@ -577,6 +586,9 @@ def test_build_writes_complete_hashed_manifest_and_rooted_archive(
     archive = tmp_path / "build" / "artifacts" / "vbot-windows-x86_64-server.zip"
     with zipfile.ZipFile(archive) as bundle:
         names = set(bundle.namelist())
+        assert json.loads(bundle.read("app/build-history.json")) == {
+            revision: [[parent], "subject"]
+        }
     assert (package / "vBot.GUI.exe").read_bytes() == (
         version_root / "runtime/vBot.GUI.exe"
     ).read_bytes()
