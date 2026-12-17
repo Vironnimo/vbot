@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from pathlib import Path
@@ -213,6 +215,22 @@ async def test_worker_pool_applies_backpressure_before_submission() -> None:
     release_first.set()
     assert await first_task == "first"
     assert await second_task == "second"
+
+
+def test_worker_pool_releases_a_closed_loop_after_contention() -> None:
+    pool = BoundedWorkerPool(name="test-loop-lifetime", max_workers=1)
+
+    async def contend() -> weakref.ReferenceType[asyncio.AbstractEventLoop]:
+        # Both callers enter before the loop can process the first release.
+        assert await asyncio.gather(pool.run(int, 1), pool.run(int, 2)) == [1, 2]
+        return weakref.ref(asyncio.get_running_loop())
+
+    try:
+        closed = asyncio.run(contend())
+        gc.collect()
+        assert closed() is None
+    finally:
+        pool.shutdown()
 
 
 @pytest.mark.asyncio
@@ -514,6 +532,32 @@ async def test_shared_refresh_gives_each_caller_a_run_that_started_after_it() ->
     with pytest.raises(asyncio.CancelledError):
         await later[0]
     assert len(refresh.releases) == 2
+
+
+def test_shared_refresh_keeps_a_running_refresh_per_event_loop() -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def refresh() -> int:
+        nonlocal calls
+        calls += 1
+        number = calls
+        if number == 1:
+            started.set()
+            await release.wait()
+        return number
+
+    shared = SharedRefresh(refresh, name="test-loop-refresh", start_mark=lambda: 1)
+    with asyncio.Runner() as runner:
+        loop = runner.get_loop()
+        first = loop.create_task(shared.run(current_mark=1))
+        runner.run(started.wait())
+        # Another loop must neither join nor displace the first loop's run.
+        assert asyncio.run(shared.run(current_mark=1)) == 2
+        joined = loop.create_task(shared.run(current_mark=1))
+        loop.call_soon(release.set)
+        assert runner.run(first) == runner.run(joined) == 1
+        assert calls == 2
 
 
 @pytest.mark.asyncio

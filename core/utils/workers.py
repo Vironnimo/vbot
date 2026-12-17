@@ -28,6 +28,7 @@ import threading
 import weakref
 from collections.abc import Awaitable, Callable, Hashable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import partial
 from time import perf_counter
 from typing import Any, cast
@@ -110,9 +111,11 @@ class BoundedWorkerPool:
         elif daemon:
             raise ValueError("A custom executor owns its thread lifecycle")
         self._executor = executor
-        self._semaphores: weakref.WeakKeyDictionary[
+        # A contended Semaphore binds its loop strongly. Keep the semaphore weak:
+        # waiters and submitted work retain it through the last release.
+        self._semaphores: weakref.WeakValueDictionary[
             asyncio.AbstractEventLoop, asyncio.Semaphore
-        ] = weakref.WeakKeyDictionary()
+        ] = weakref.WeakValueDictionary()
 
     @property
     def max_workers(self) -> int:
@@ -513,6 +516,14 @@ async def finish_despite_cancel[FinishedResult](
 _NO_MARK = object()
 
 
+@dataclass
+class _RefreshState[T]:
+    """Runs for one Event Loop, retained only by its active callers and tasks."""
+
+    running: tuple[asyncio.Task[T], object] | None = None
+    waiting: asyncio.Task[T] | None = None
+
+
 class SharedRefresh[RefreshResult]:
     """Run one refresh at a time and share it among callers, fresh for each of them.
 
@@ -540,41 +551,47 @@ class SharedRefresh[RefreshResult]:
         self._refresh = refresh
         self._name = name
         self._start_mark = start_mark
-        self._running: tuple[asyncio.Task[RefreshResult], object] | None = None
-        self._waiting: asyncio.Task[RefreshResult] | None = None
+        self._states: weakref.WeakValueDictionary[
+            asyncio.AbstractEventLoop, _RefreshState[RefreshResult]
+        ] = weakref.WeakValueDictionary()
 
     async def run(self, *, current_mark: object = _NO_MARK) -> RefreshResult:
         """Return a run that started after this call, or the still-current running one."""
         loop = asyncio.get_running_loop()
-        waiting = self._waiting
-        if waiting is not None and not waiting.done() and waiting.get_loop() is loop:
+        state = self._states.get(loop)
+        if state is None:
+            state = _RefreshState()
+            self._states[loop] = state
+        waiting = state.waiting
+        if waiting is not None and not waiting.done():
             return await settle_before_cancelling(waiting)
-        running = self._running
+        running = state.running
         previous: asyncio.Task[RefreshResult] | None = None
-        if running is not None and not running[0].done() and running[0].get_loop() is loop:
+        if running is not None and not running[0].done():
             if current_mark is not _NO_MARK and current_mark == running[1]:
                 return await settle_before_cancelling(running[0])
             previous = running[0]
-        task = loop.create_task(self._start(previous), name=self._name)
-        self._waiting = task
-        task.add_done_callback(self._forget)
+        task = loop.create_task(self._start(state, previous), name=self._name)
+        # An eager task factory may already have started the refresh.
+        if state.running is None or state.running[0] is not task:
+            state.waiting = task
         return await settle_before_cancelling(task)
 
-    async def _start(self, previous: asyncio.Task[RefreshResult] | None) -> RefreshResult:
+    async def _start(
+        self,
+        state: _RefreshState[RefreshResult],
+        previous: asyncio.Task[RefreshResult] | None,
+    ) -> RefreshResult:
         if previous is not None:
             # The previous run's outcome belongs to its own callers.
             await asyncio.wait((previous,))
         task = cast("asyncio.Task[RefreshResult]", asyncio.current_task())
-        if self._waiting is task:
-            self._waiting = None
-        self._running = (task, self._start_mark() if self._start_mark is not None else _NO_MARK)
-        return await self._refresh()
-
-    def _forget(self, task: asyncio.Task[RefreshResult]) -> None:
-        if self._running is not None and self._running[0] is task:
-            self._running = None
-        if self._waiting is task:
-            self._waiting = None
+        state.waiting = None
+        state.running = (task, self._start_mark() if self._start_mark is not None else _NO_MARK)
+        try:
+            return await self._refresh()
+        finally:
+            state.running = None
 
 
 def _log_late_failure(work: str, error: BaseException) -> None:
