@@ -327,11 +327,17 @@ def test_the_proxy_joins_an_epoch_once_a_tool_exists_that_the_pin_does_not_list(
     assert view.request_tools() == [read, proxy]
     assert "through call_tool" in render_tool_change(view.changes[-1])
 
-    # Its removal ends the listing, and its return is announced again.
+    # Removal and re-enablement change access without changing either wire list.
     without = view.with_changes(view.plan(_catalog(read, extra)))
-    assert [change.change for change in without.changes[-1:]] == ["removed"]
-    assert without.request_tools() == [read]
+    assert without.removed_names == {"call_tool"}
+    assert without.definitions() == [read, extra]
+    assert without.request_tools() == [read, proxy]
+    assert without.fallback_request_tools({}) == [read, proxy, extra]
     assert _plan(without, catalog)[0] == ("added", "call_tool", True, False)
+    restored = without.with_changes(without.plan(catalog))
+    assert restored.request_tools() == [read, proxy]
+    assert restored.fallback_request_tools({}) == [read, proxy, extra]
+    assert "call_tool" in restored.allowed_names
 
 
 def test_switching_on_demand_loading_mid_epoch_keeps_every_tool_the_model_knows() -> None:
@@ -426,6 +432,19 @@ def test_called_tool_names_counts_the_calls_of_the_current_agent_whose_tool_ran(
         # Invalid arguments reached the Tool's contract: the Agent uses that Tool.
         result("edit", tool_failure("invalid_arguments", "Fix the arguments.")),
         ChatMessage.user("Next."),
+        # The Provider reuses the successful search and edit ids in another turn.
+        ChatMessage.assistant(
+            model="model",
+            content=None,
+            tool_calls=[
+                ToolCall(id="call-search", name="read"),
+                ToolCall(id="call-edit", name="write"),
+            ],
+        ),
+        replace(result("read", tool_success({})), tool_call_id="call-search"),
+        replace(
+            result("write", tool_failure("tool_not_allowed", "Not run.")), tool_call_id="call-edit"
+        ),
         calls(*refused),
         *(
             result(name, tool_failure(code, "Not run."))
@@ -437,6 +456,12 @@ def test_called_tool_names_counts_the_calls_of_the_current_agent_whose_tool_ran(
             programmatic=True,
             parent_tool_call_id="call-pending",
         ),
+        # A script in a different batch used the same id as the later proxy.
+        ChatMessage.assistant(
+            model="model", content=None, tool_calls=[ToolCall(id="call-call_tool", name="python")]
+        ),
+        replace(calls("script_child"), programmatic=True, parent_tool_call_id="call-call_tool"),
+        replace(result("python", tool_success({})), tool_call_id="call-call_tool"),
         replace(calls("early"), programmatic=True, parent_tool_call_id="call-call_tool"),
         calls("call_tool"),
         replace(calls("proxied"), programmatic=True, parent_tool_call_id="call-call_tool"),
@@ -448,5 +473,5 @@ def test_called_tool_names_counts_the_calls_of_the_current_agent_whose_tool_ran(
     ]
 
     assert called_tool_names(messages) == frozenset(
-        {"search", "edit", "pending", "call_tool", "early", "proxied"}
+        {"search", "edit", "read", "pending", "python", "call_tool", "early", "proxied"}
     )

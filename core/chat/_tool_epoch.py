@@ -26,6 +26,7 @@ import uuid
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from itertools import groupby
 from typing import Any, Literal, cast
 
 from core.chat.messages import ChatMessage, JsonObject
@@ -543,31 +544,20 @@ class ToolEpochView:
     def request_tools(self) -> list[JsonObject]:
         """Return the request's Tool list: the pin, plus additions announced as listed.
 
-        Each such Tool follows the pin in order of its first announcement, with
-        the definition the Model was last told to use.
+        A listed addition keeps its first definition and position until the
+        epoch ends. Removal affects dispatch and is announced by a note.
         """
 
-        tools = [dict(definition) for definition in self.pin.definitions]
-        pinned = set(self.pin.names)
-        added = dict.fromkeys(
-            change.tool
-            for change in self.changes
-            if change.change == "added" and change.listed and change.tool not in pinned
-        )
-        return [
-            *tools,
-            *(
-                dict(definition)
-                for name in added
-                if self._known[name].available
-                and (definition := self._known[name].definition) is not None
-            ),
-        ]
+        listed = {str(definition["name"]): definition for definition in self.pin.definitions}
+        for change in self.changes:
+            if change.change == "added" and change.listed and change.definition is not None:
+                listed.setdefault(change.tool, change.definition)
+        return [dict(definition) for definition in listed.values()]
 
     def fallback_request_tools(self, loads: Mapping[str, ToolChange]) -> list[JsonObject]:
         """Return a fallback route's Tool list: every Tool the Model may call.
 
-        The pin, then each other available Tool in the order the Model first
+        The regular list, then each other available Tool in the order the Model first
         heard of it: an announced or loaded Tool with the definition it was last
         told to use, an On-demand Tool known by name only with the definition
         *loads* says a load returns (left out when it cannot be loaded now). A
@@ -576,8 +566,11 @@ class ToolEpochView:
         its Model calls only listed Tools.
         """
 
-        tools = [dict(definition) for definition in self.pin.definitions]
+        tools = self.request_tools()
+        listed = {tool["name"] for tool in tools}
         for name in self.announced_names:
+            if name in listed:
+                continue
             definition = self._known[name].definition
             if definition is None and (load := loads.get(name)) is not None:
                 definition = load.definition
@@ -791,25 +784,40 @@ def called_tool_names(messages: Iterable[ChatMessage]) -> frozenset[str]:
         default=0,
     )
     current = history[start:]
-    # A target's activity can persist before the Assistant turn that holds its proxy call.
-    proxies = {
-        call.id
-        for message in current
-        if message.role == "assistant"
-        for call in message.tool_calls or ()
-        if call.name == CALL_TOOL_NAME
-    }
-    called: dict[str, str] = {}
-    for message in current:
-        if message.programmatic and message.parent_tool_call_id not in proxies:
+
+    # A proxy's child can persist before or after its Assistant turn. The
+    # ordinary Tool Results separate batches, even when the next turn reuses ids.
+    def direct_result(message: ChatMessage) -> bool:
+        return message.role == "tool" and not message.programmatic
+
+    called: set[str] = set()
+    refused: set[str] = set()
+    for results, group in groupby(reversed(current), key=direct_result):
+        if results:
+            refused = {str(m.tool_call_id) for m in group if _not_run(m.content)}
             continue
-        if message.role == "assistant":
-            called.update(
-                (call.id, call.name) for call in message.tool_calls or () if call.rejection is None
-            )
-        elif message.role == "tool" and _not_run(message.content):
-            called.pop(str(message.tool_call_id), None)
-    return frozenset(called.values())
+        batch = list(group)
+        proxies = {
+            (message.run_id, call.id)
+            for message in batch
+            if message.role == "assistant" and not message.programmatic
+            for call in message.tool_calls or ()
+            if call.name == CALL_TOOL_NAME
+        }
+        for message in batch:
+            if (
+                message.programmatic
+                and (message.run_id, message.parent_tool_call_id) not in proxies
+            ):
+                continue
+            if message.role == "tool" and _not_run(message.content):
+                refused.add(str(message.tool_call_id))
+            elif message.role == "assistant":
+                for call in message.tool_calls or ():
+                    if call.rejection is None and call.id not in refused:
+                        called.add(call.name)
+                    refused.discard(call.id)
+    return frozenset(called)
 
 
 def _not_run(content: object) -> bool:
