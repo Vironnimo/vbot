@@ -74,6 +74,9 @@ def test_folder_instructions_govern_paths_below_their_folder(tmp_path: Path) -> 
     assert finder.files_for([repo / "app/ui/widget.py"]) == [outer, inner]
     # A folder path counts as the folder itself.
     assert finder.files_for([repo / "app/ui"]) == [outer, inner]
+    # A shell workdir can keep a lexical detour through an unrelated folder.
+    _write(repo, "app/other/AGENTS.md")
+    assert finder.files_for([repo / "app/other/../ui"]) == [outer, inner]
     # Files the Agent already has are left out: shown before, read by this batch
     # or loaded by the System Prompt.
     assert finder.files_for([repo / "app/ui/widget.py"], seen=[outer]) == [inner]

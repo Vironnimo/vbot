@@ -106,9 +106,14 @@ class FolderInstructions:
         it is a repository-wide file, never the instructions of its folder.
         Blocking: checks the filesystem.
         """
+        # Shell working directories can still contain "..". Walk the actual
+        # ancestors, not a detour through a sibling (possibly a directory link).
+        local_paths = [
+            path.resolve() if ".." in path.parts else path for path in paths if path.is_absolute()
+        ]
         return _governing_files(
             self.root,
-            paths,
+            local_paths,
             self.loaded | {_identity(path) for path in seen},
             key=_identity,
             directory=_directory,
