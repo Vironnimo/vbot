@@ -43,7 +43,7 @@ What becomes an unresolved `command`: a command line above the limit or that doe
 
 ## Paths
 
-Special program handlers receive a private `ProgramInvocation` (`_handlers.py`) at dispatch, after wrappers and global options have taken effect. Resolve option text against the current scope. Record known path operands with `ProgramInvocation.path` so tier A still covers every candidate directory.
+Special program handlers receive a private `ProgramInvocation` (`_handlers.py`) at dispatch, after wrappers and global options have taken effect. Use `text` for option parsing. Pass the original path template to `path` so tier A checks every candidate directory. For example, `dd` strips a literal `if=` or `of=` prefix while preserving the remaining expansions, source and wildcard flag.
 
 Commands that run other commands (wrappers, runners, nested shells) are analyzed through the command they run (`_nesting.py`); an inline `sed` script is checked for file writes without running it (`_sed.py`); `core/permissions/_listed_paths.py` inspects the links in a filesystem listing whose names a command consumes.
 
@@ -72,7 +72,8 @@ Commands that run other commands (wrappers, runners, nested shells) are analyzed
 ## Working directory tracking
 
 - Handled: `cd`, `chdir`, `Set-Location`/`sl`, `pushd`/`Push-Location`, `popd`/`Pop-Location`, `cd -`, `cd..`, `cd\`, `cd~`, `X:` drive switches, cmd `cd /d`, `env -C`, `pwsh -WorkingDirectory`, `git -C`, runner folder options, `[IO.Directory]::SetCurrentDirectory`.
-- Every change may fail, so the old folder stays a candidate; at most 16 candidates, beyond that the folder is unknown. A dynamic or unplaceable target makes later relative paths unresolved. Every folder changed into is a `start_dir` access.
+- A shell directory change can fail, so the old folder stays a candidate. Beyond 16 candidates the folder is unknown. A dynamic or unplaceable target makes later relative paths unresolved. Every folder changed into is a `start_dir` access.
+- Bash expands `$PWD` and `$OLDPWD` before a program changes its directory (`env -C`, `git -C`, `fd -C`, runner options). Each candidate retains that expansion location across nested wrappers. Relative operands and the script of a newly started shell use the program's directory.
 - A folder a wildcard picks when the line runs is unknown like a dynamic one (`unresolved` `cwd`), since its text names no folder a rule could match (`cd sec*; cat key.pem` would read `secret/key.pem`): bash expands an unquoted wildcard or brace in any word (`cd`, `git -C`, `env -C`, `pwsh -wd`); cmd's `cd`, `chdir` and `pushd` match `*` and `?` themselves; PowerShell's `Set-Location`/`Push-Location -Path` and `Start-Process -WorkingDirectory` match `*`, `?` and `[`. A quoted bash word, `-LiteralPath`, `pwsh -WorkingDirectory` and cmd's `start /d` take the text literally (`_directories.py::expands_wildcard`).
 - bash scopes changes to subshells, command substitutions, pipeline elements and background commands; PowerShell and cmd have no such scopes.
 - `cd -` without a known previous folder is unresolved (bash falls back to `$OLDPWD`); a bare `cd`/`Set-Location` goes home.

@@ -293,6 +293,16 @@ def _handle_tar(call: ProgramInvocation) -> None:
 
 def _handle_dd(call: ProgramInvocation) -> None:
     for word in call.arguments:
+        # Preserve the path template so a preceding cd can give it several values.
+        if word.parts and word.parts[0].kind == "text":
+            prefix = word.parts[0].value
+            if prefix.startswith(("if=", "of=")):
+                path = Word(
+                    (Part("text", prefix[3:]), *word.parts[1:]), word.source, glob=word.glob
+                )
+                call.path("read" if prefix.startswith("if=") else "write", path)
+                continue
+        # The option name itself can come from an expansion.
         text = call.text(word)
         if text is None:
             if word.source.startswith(("of=", "if=")):

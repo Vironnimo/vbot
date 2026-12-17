@@ -1149,6 +1149,7 @@ class Analysis:
         if context.shell == "bash":
             if name in context.assigned or environment_key(name) in self.environment_dynamic:
                 return None
+            location = location.expanded_at or location
             if name == "PWD":
                 return None if location.cwd is None else str(location.cwd)
             if name == "OLDPWD" and location.previous is not None:

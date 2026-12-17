@@ -10,7 +10,7 @@ words only.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from core.permissions.commands import _paths
@@ -35,13 +35,15 @@ class Location:
     previous: Path | None = None
     stack: tuple[Path | None, ...] = ()
     drives: tuple[tuple[str, Path], ...] = ()
+    # Bash expands argv before a program changes its own working directory.
+    expanded_at: Location | None = None
 
     def moved(self, target: Path | None) -> Location:
         drives = dict(self.drives)
         old_drive, new_drive = _paths.drive_of(self.cwd), _paths.drive_of(target)
         if self.cwd is not None and old_drive is not None and old_drive != new_drive:
             drives[old_drive] = self.cwd
-        return Location(target, self.cwd, self.stack, tuple(sorted(drives.items())))
+        return replace(self, cwd=target, previous=self.cwd, drives=tuple(sorted(drives.items())))
 
 
 # One entry a listing names: a path, the source text and the pattern of the entries

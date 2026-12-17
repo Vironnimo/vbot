@@ -109,6 +109,10 @@ def change_directory(
     for location in locations:
         if keep_old:
             moved.append(location)
+        elif context.shell == "bash" and location.expanded_at is None:
+            # A program's directory option affects relative paths, including
+            # nested wrappers, but the outer shell has already expanded argv.
+            location = replace(location, expanded_at=location)
         if mode == "pop":
             if location.stack:
                 head, *rest = location.stack

@@ -142,8 +142,8 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
             unresolved=("command",),
         ),
         case(
-            'env -C sub dd if="$PWD/in" of="$PWD/out"; dd if="$PWD/in" of="$PWD/out"',
-            id="dd resolves embedded paths in the current wrapper scope",
+            'env -C sub bash -c \'dd if="$PWD/in" of="$PWD/out"\'; dd if="$PWD/in" of="$PWD/out"',
+            id="the inner bash expands dd paths in the wrapper directory",
             paths=(
                 "start_dir w/p/sub",
                 "read w/p/sub/in",
@@ -151,6 +151,22 @@ async def _analyze(line: str, shell: ShellKind) -> Any:
                 "read w/p/in",
                 "write w/p/out",
             ),
+        ),
+        case(
+            'cd sub; dd if="$PWD"/*.tmp of="$PWD/out"',
+            id="dd preserves wildcard and variable paths in both possible directories",
+            paths=(
+                "start_dir w/p/sub",
+                "read w/p/*.tmp",
+                "read w/p/sub/*.tmp",
+                "write w/p/out",
+                "write w/p/sub/out",
+            ),
+        ),
+        case(
+            'env -C sub dd if="$PWD/in" of=out',
+            id="bash expands PWD before env changes directory for relative paths",
+            paths=("start_dir w/p/sub", "read w/p/in", "write w/p/sub/out"),
         ),
         case(
             "ls src | xargs docker run image",
