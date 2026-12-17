@@ -489,6 +489,37 @@ async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(
 
 
 @pytest.mark.asyncio
+async def test_same_text_with_a_new_file_selection_survives_ack_and_history_import() -> None:
+    server = Server()
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        view = app.conversation
+        assert view is not None
+        editor = app.query_one("#composer", TextArea)
+        editor.load_text("Old @first.txt\n> ")
+        editor.move_cursor((1, 2))
+        await pilot.pause()
+        view.select_mention("first.txt", "/old")
+        previous = app.submissions.snapshot(view)
+        view.select_mention("first.txt", "/new")
+        app.submissions.accept(view, previous)
+        assert editor.text == previous["text"]
+        assert view.mention_roots == {"first.txt": "/new"}
+
+        # A saved selection inserted in a block quote must not replace the
+        # binding for an earlier mention with the same spelling.
+        app.submissions.saved_drafts.append({**previous, "text": "Other @first.txt"})
+        await pilot.press("alt+up")
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert editor.text == previous["text"]
+        assert view.mention_roots == {"first.txt": "/new"}
+        assert "different working directories" in app._status_message(view)[0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("unknown", [False, True])
 async def test_pending_submission_preserves_later_input_and_never_replays(unknown: bool) -> None:
     server = Server()

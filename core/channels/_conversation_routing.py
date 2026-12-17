@@ -14,10 +14,12 @@ work on the Session database's pool (``ChatSessionManager.run_async``).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import threading
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from types import EllipsisType
 from typing import TYPE_CHECKING, Any, Literal
@@ -31,13 +33,11 @@ from core.channels.adapter import (
     main_conversation_id,
 )
 from core.sessions import SessionAddress, SessionNotFoundError, new_session_id
-from core.utils.logging import get_logger
+from core.sessions.errors import SessionAlreadyExistsError
 
 if TYPE_CHECKING:
     from core.channels.config import ChannelConfig
     from core.sessions import ChatSession, ChatSessionManager
-
-_LOGGER = get_logger("channels.routing")
 
 _PLAIN_PLATFORM_ID = re.compile(r"[A-Za-z0-9-]+")
 # SESSION_ID_PATTERN's length bound.
@@ -147,34 +147,33 @@ class ConversationOwner:
 class ConversationSwitch:
     previous: ConversationOwner
     current: ConversationOwner
-    generations: Mapping[str, str]
-    # A long conversation key can exceed the Session id limit.
-    anchors: Mapping[str, tuple[str, str]]
     returning: Mapping[str, str]
 
 
 def channel_session_choices(
     sessions: ChatSessionManager,
-    config: ChannelConfig,
     previous: ConversationOwner,
     current: ConversationOwner,
 ) -> ConversationSwitch:
-    """Capture live generations plus this Channel's implicit (unpointed) anchors.
+    """Validate parked selections against the returning Agent's live Sessions."""
+    returning = {
+        item.address.session_id: item.generation_id
+        for item in sessions.list_history_revisions(current.agent_id)
+    }
+    return ConversationSwitch(previous, current, returning)
 
-    Only a reassignment needs this read. Older versions never wrote a Channel
-    state row for an anchor until navigation, including Telegram groups that
-    can change their chat id while another Agent handles the Channel.
+
+def legacy_channel_selections(
+    sessions: ChatSessionManager, config: ChannelConfig, agent_id: str
+) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    """Capture pre-upgrade generations and implicit anchors exactly once.
+
+    After adoption every used anchor has a generation in Channel state.
+    Re-scanning later would let a newly created Channel with the same id
+    recover the deleted Channel's old anchors.
     """
-    outgoing = sessions.list_history_revisions(previous.agent_id)
+    outgoing = sessions.list_history_revisions(agent_id)
     generations = {item.address.session_id: item.generation_id for item in outgoing}
-    returning = (
-        generations
-        if previous.agent_id == current.agent_id
-        else {
-            item.address.session_id: item.generation_id
-            for item in sessions.list_history_revisions(current.agent_id)
-        }
-    )
     candidates = [
         item.address
         for item in outgoing
@@ -196,7 +195,7 @@ def channel_session_choices(
                 metadata.get("platform_conv_id")
             ).startswith("-")
             anchors[key] = ("group" if group else "direct", address.session_id)
-    return ConversationSwitch(previous, current, generations, anchors, returning)
+    return generations, anchors
 
 
 class ChannelSessionRouting:
@@ -218,6 +217,7 @@ class ChannelSessionRouting:
         # FIFO. Only that engine needs the redirect. Serialize publishing it
         # with navigation on the pointer workers, never on the Event Loop.
         self._navigation_lock = threading.Lock()
+        self._initial_selection = asyncio.Lock()
         self._migrated_groups: dict[str, str] = {}
 
     async def _prepare_inbound_route_async(
@@ -296,26 +296,39 @@ class ChannelSessionRouting:
                 self._route_facts, conversation
             )
             try:
-                await self._chat_sessions.run_async(
-                    self._update_session_metadata,
-                    route,
-                    conversation,
-                    reply_plan,
-                    create_missing=True,
-                    own_anchor=anchored,
-                    expected_generation_id=generation,
-                )
+                # Another first message must see the selection before deciding
+                # whether an existing Session at this address is an old one.
+                async with self._initial_selection if generation is None else nullcontext():
+                    selected = await self._chat_sessions.run_async(
+                        self._update_session_metadata,
+                        route,
+                        conversation,
+                        reply_plan,
+                        create_missing=True,
+                        own_anchor=anchored,
+                        expected_generation_id=generation,
+                    )
+                    if generation is None:
+                        # Navigation can win while Session I/O runs.
+                        pointer = None if anchored else route.session_id
+                        previous = await self._pointers.run_async(
+                            self._point_conversation_at_session,
+                            conversation,
+                            pointer,
+                            generation_id=selected,
+                            expected_previous=(pointer, None),
+                        )
+                        if previous != (pointer, None):
+                            continue
                 # The exact selection must still match when a queued Run starts.
-                return replace(route, generation_id=generation) if generation else route
+                return replace(route, generation_id=selected)
             except SessionNotFoundError:
                 if generation is None:
                     raise
-            except _ForeignAnchorError:
-                _LOGGER.info(
-                    "Channel %s conversation moved to a fresh Session: its anchor Session belongs "
-                    "to another Channel",
-                    self._config.id,
-                )
+            except _ForeignAnchorError, SessionAlreadyExistsError:
+                # A missing generation denotes an unused id. A collision can
+                # also be a deleted Channel's old Session or a concurrent claim.
+                pass
             # Never revive an old anchor when the resumed Session disappeared.
             # Repeat the lookup if concurrent navigation won the race.
             await self._pointers.run_async(
@@ -344,6 +357,8 @@ class ChannelSessionRouting:
         self, route: RouteFacts, *, anchored: bool, generation: str | None
     ) -> ChatSession | None:
         """Only an explicit pointer may lead to another Channel's existing Session."""
+        if generation is None:
+            return None
         try:
             session, metadata = await self._chat_sessions.get_with_metadata_async(
                 _session_address(route.agent_id, route.session_id),
@@ -398,7 +413,7 @@ class ChannelSessionRouting:
                     route,
                     anchored,
                     generation,
-                    session is not None,
+                    session.generation_id if session is not None else None,
                 )
                 if result == "retry":
                     continue
@@ -409,7 +424,7 @@ class ChannelSessionRouting:
                     route,
                     replace(conversation, chat_id=new_chat_id),
                     ReplyPlanFacts(channel_id=self._config.id, platform_target=new_chat_id),
-                    expected_generation_id=generation,
+                    expected_generation_id=session.generation_id,
                 )
                 await session.add_note_async(
                     f"This group chat was migrated by the platform to a new chat id "
@@ -424,7 +439,7 @@ class ChannelSessionRouting:
         route: RouteFacts,
         anchored: bool,
         generation: str | None,
-        existing: bool,
+        existing: str | None,
     ) -> Literal["retry", "skipped", "bridged"]:
         """Publish the new target only while the locked Session is still current."""
         with self._navigation_lock:
@@ -443,9 +458,9 @@ class ChannelSessionRouting:
                     "group",
                     route.session_id,
                     expected_previous=(None, None),
-                    generation_id=generation,
+                    generation_id=existing or generation,
                 )
-                bridged = previous in {(None, None), (route.session_id, generation)}
+                bridged = previous in {(None, None), (route.session_id, existing or generation)}
             self._migrated_groups[conversation.chat_id] = new_chat_id
             return "bridged" if bridged else "skipped"
 
@@ -484,8 +499,8 @@ class ChannelSessionRouting:
         create_missing: bool = False,
         own_anchor: bool = False,
         expected_generation_id: str | None = None,
-    ) -> None:
-        """Re-assert the channel context; unchanged context is not rewritten.
+    ) -> str:
+        """Re-assert channel context and return the exact generation it belongs to.
 
         With *own_anchor*, raise ``_ForeignAnchorError`` instead when the Session is
         another Channel's anchor for one of its chats: the derived id
@@ -541,20 +556,29 @@ class ChannelSessionRouting:
             self._chat_sessions.mutate_metadata(
                 address, retarget, expected_generation_id=route.generation_id
             )
-        elif expected_generation_id is not None:
-            # A restored selection is ordinary conversation routing, not an
-            # exact-origin reply. Check its generation even on a read-only hit.
-            current = self._chat_sessions.get_metadata(
-                address, expected_generation_id=expected_generation_id
-            )
-            updated = current.copy()
-            update(updated)
-            if current != updated:
-                self._chat_sessions.mutate_metadata(
-                    address, update, expected_generation_id=expected_generation_id
+            return route.generation_id
+
+        if expected_generation_id is None:
+            if create_missing:
+                initial: dict[str, Any] = {}
+                update(initial)
+                session = self._chat_sessions.create(
+                    route.agent_id, session_id=route.session_id, metadata=initial
                 )
-        else:
-            self._chat_sessions.ensure_metadata(address, update, create_missing=create_missing)
+                assert session.generation_id is not None
+                return session.generation_id
+            expected_generation_id = self._chat_sessions.get(address).generation_id
+            assert expected_generation_id is not None
+        current = self._chat_sessions.get_metadata(
+            address, expected_generation_id=expected_generation_id
+        )
+        updated = current.copy()
+        update(updated)
+        if current != updated:
+            self._chat_sessions.mutate_metadata(
+                address, update, expected_generation_id=expected_generation_id
+            )
+        return expected_generation_id
 
     async def _apply_continuation_navigation_async(
         self,
@@ -562,11 +586,14 @@ class ChannelSessionRouting:
         conversation: ConversationFacts,
         reply_plan: ReplyPlanFacts,
     ) -> None:
-        await self._chat_sessions.run_async(
+        generation = await self._chat_sessions.run_async(
             self._update_session_metadata, route, conversation, reply_plan
         )
         await self._pointers.run_async(
-            self._point_conversation_at_session, conversation, route.session_id
+            self._point_conversation_at_session,
+            conversation,
+            route.session_id,
+            generation_id=generation,
         )
 
     async def _move_to_new_session_async(self, conversation: ConversationFacts) -> None:
@@ -581,7 +608,7 @@ class ChannelSessionRouting:
     def _point_conversation_at_session(
         self,
         conversation: ConversationFacts,
-        session_id: str,
+        session_id: str | None,
         *,
         expected_previous: ConversationSelection | EllipsisType = ...,
         generation_id: str | None = None,

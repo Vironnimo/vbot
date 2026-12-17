@@ -738,9 +738,7 @@ class WireProfile:
         return tuple(sorted(parameters))
 
     def effective_input_modalities(self, advertised: Collection[str]) -> tuple[str, ...]:
-        """The advertised chat inputs this OpenCode Connection can actually transport."""
-        if self.provider_id not in ("opencode-go", "opencode-zen"):
-            return tuple(advertised)
+        """Return the advertised Chat inputs this Connection can transport natively."""
         media = self.media.types
         available = {mime.partition("/")[0] for mime in media}
         if "application/pdf" in media:

@@ -559,6 +559,7 @@ async def test_file_picker_keeps_local_uploads_separate_from_server_mentions(
                     {"type": "file", **attachment},
                 ],
                 "file_mentions": ["src/server.py"],
+                "expected_file_root": "/server/project",
                 "input_id": ANY,
             },
         )

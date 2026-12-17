@@ -479,13 +479,9 @@ def _snapshot_mention(
 
 
 def _resolve_mention_path(root: Path, mention: str) -> Path:
-    # Same rule as tool path resolution: absolute paths stand alone, relative
-    # paths resolve against the cwd — so the stamped path is byte-identical to
-    # what a file Tool call on the same mention string resolves to.
-    candidate = Path(mention).expanduser()
-    if candidate.is_absolute():
-        return candidate.resolve()
-    return (root / candidate).resolve()
+    # Listing entries are literal names. A subdirectory named "~" must
+    # resolve under the listing root even if the user's home has that file.
+    return (root / mention).resolve()
 
 
 def _degraded(mention: str, status: str, size_bytes: int | None = None) -> FileMentionBlock:

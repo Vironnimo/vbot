@@ -9,7 +9,6 @@ from core.chat.file_mentions import (
     list_mention_directory,
     list_mention_files,
 )
-from core.computers.ssh import SshDirectory
 from core.projects import (
     WorkingProjectMissingError,
     project_tool_configurability_reason,
@@ -21,7 +20,7 @@ from core.tools._tool_readiness import tool_is_ready_async
 from core.tools.availability import activation_sources
 from core.tools.on_demand import always_loaded_tools
 from core.utils.workers import OwnerWorkerPools
-from server.rpc._chat_reads import _mention_root
+from server.rpc._chat_reads import _display_mention_root, _mention_root
 from server.rpc._session_execution import (
     optional_ssh_directory,
 )
@@ -304,7 +303,7 @@ async def _list_files(state: Any, params: JsonObject) -> JsonObject:
                 if directory is not None:
                     result["entries"] = []
                 return result
-            shown_root = f"{root.host}:{root.path}" if isinstance(root, SshDirectory) else str(root)
+            shown_root = _display_mention_root(root)
             if directory is not None:
                 listed = await list_mention_directory(
                     root, directory, ssh_draft=ssh_directory is not None

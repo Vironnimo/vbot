@@ -133,6 +133,13 @@ async def _submit_chat(
     input_origin = _optional_chat_input_origin(params)
     reply_surface = _chat_reply_surface(params)
     file_mentions = _optional_file_mentions(params)
+    expected_file_root = None
+    if "expected_file_root" in params:
+        expected_file_root = _required_string(params, "expected_file_root")
+        if not file_mentions:
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST, "params.expected_file_root requires file_mentions"
+            )
     widget_states = _optional_widget_states(params)
     ui_context = _optional_ui_context(params)
     expected_generation = (
@@ -270,6 +277,7 @@ async def _submit_chat(
             fresh_input_id="input_id" not in params,
             input_origin=input_origin,
             file_mentions=file_mentions,
+            expected_file_root=expected_file_root,
             reply_surface=reply_surface,
             input_id=input_id,
             request_hash=request_hash,
@@ -320,7 +328,12 @@ async def _submit_chat(
                 run_options["context_note"] = note
             file_reads: list[MentionRead] = []
             content = await _expand_content_file_mentions(
-                state, address, content, file_mentions, file_reads=file_reads
+                state,
+                address,
+                content,
+                file_mentions,
+                file_reads=file_reads,
+                expected_file_root=expected_file_root,
             )
             submission = await chat_loop.submit_accessor_input(
                 agent_id,
@@ -393,6 +406,7 @@ async def _start_chat_in_new_session(
     fresh_input_id: bool,
     input_origin: ChatInputOrigin | None,
     file_mentions: list[str],
+    expected_file_root: str | None,
     reply_surface: ReplySurface,
     input_id: str,
     request_hash: str,
@@ -414,6 +428,7 @@ async def _start_chat_in_new_session(
             SessionAddress(project_id, agent_id, session_id),
             content,
             file_mentions,
+            expected_file_root=expected_file_root,
             new_session_project=target.working_project_id,
             new_session_ssh_directory=target.ssh_directory,
             file_reads=file_reads,

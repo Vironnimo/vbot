@@ -395,6 +395,7 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
     agent_id: 'helper',
     event_time: 'end + 2h',
     session_id: 'helper-s1',
+    session_rule: 'pinned',
   });
 
   choose('calendar-job-session-mode', t('automation.sameSession'));
@@ -408,6 +409,7 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
   await settle();
   expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
     id: 'cron-1',
+    agent_id: 'helper',
     session_rule: 'same',
     session_id: null,
     working_project_id: 'work',
@@ -491,6 +493,9 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
     expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
       id: 'cron-1',
       prompt: 'Latest edit',
+      agent_id: 'main',
+      session_rule: 'same',
+      session_id: null,
       working_project_id: null,
     });
     expect(document.querySelector('.calendar-job-editor')).toBeNull();

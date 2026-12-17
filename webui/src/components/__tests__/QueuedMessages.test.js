@@ -194,20 +194,18 @@ describe('QueuedMessages', () => {
     button('queue.editMessage').click();
     flushSync();
     const openEditor = editor();
-    typeInEditor('Unsaved change');
+    const code = '    @.env\n    @.env2';
+    typeInEditor(code);
     button('queue.saveEdit').click();
 
     await vi.waitFor(() => {
-      expect(onEditQueuedMessage).toHaveBeenCalledWith(
-        'queue-one',
-        'Unsaved change',
-      );
+      expect(onEditQueuedMessage).toHaveBeenCalledWith('queue-one', code);
       expect(
         document.body.querySelector('.queued-messages__error'),
       ).not.toBeNull();
     });
     expect(editor()).toBe(openEditor);
-    expect(openEditor.value).toBe('Unsaved change');
+    expect(openEditor.value).toBe(code);
   });
 
   it('does not discard an edited Queue draft when removal fails or is pending', async () => {

@@ -311,12 +311,11 @@ def narrow_chat_input_tasks(
     effective_inputs: Collection[str],
     output_modalities: Collection[str],
 ) -> tuple[str, ...]:
-    """Keep explicit chat tasks and derive the rest from transportable inputs."""
-    explicit = set(task_types).difference(
-        derive_model_task_types(advertised_inputs, output_modalities)
+    """Drop only tasks lost with an input, preserving explicit catalog exclusions."""
+    lost = set(derive_model_task_types(advertised_inputs, output_modalities)).difference(
+        derive_model_task_types(effective_inputs, output_modalities)
     )
-    actual = explicit.union(derive_model_task_types(effective_inputs, output_modalities))
-    return tuple(task for task in MODEL_TASK_ORDER if task in actual)
+    return tuple(task for task in task_types if task not in lost)
 
 
 @dataclass(frozen=True)

@@ -322,12 +322,19 @@ async def test_new_starts_a_fresh_session_for_its_chat_only(tmp_path: Path) -> N
 
     first_call, second_call = trigger_mock.await_args_list
     assert first_call.args[1:3] == ("right after new", new_session_id)
+    assert state.conversation_selection("tg-assistant", SESSION_ID) == (
+        new_session_id,
+        chat_sessions.get(new_address).generation_id,
+    )
     # Another chat keeps routing to its own derived anchor without a pointer.
     assert second_call.args == ("assistant", "hello B", "ch-tg-assistant-67890")
     assert second_call.kwargs == {
         "sender": None,
         "reply_surface": CHANNEL_REPLY_SURFACE,
         "run_kind": RunKind.CHANNEL,
+        "expected_session_generation_id": chat_sessions.get(
+            SessionAddress(None, "assistant", "ch-tg-assistant-67890")
+        ).generation_id,
     }
     assert state.active_session_id("tg-assistant", "ch-tg-assistant-67890") is None
     await engine.stop()

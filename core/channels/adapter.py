@@ -186,7 +186,7 @@ class ConversationPointerStore(Protocol):
         channel_id: str,
         conversation_id: str,
         conversation_kind: str,
-        session_id: str,
+        session_id: str | None,
         *,
         expected_previous: ConversationSelection | EllipsisType = ...,
         generation_id: str | None = None,

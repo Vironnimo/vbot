@@ -174,10 +174,14 @@ export function createComposerSubmission(context) {
   };
 
   const finishSubmit = async (snapshot, fileMentions) => {
+    const expectedFileRoot = snapshot.selectedFiles.find(
+      (file) => file.root,
+    )?.root;
     const sendOptionCandidates = {
       ...(snapshot.uiContext ? { uiContext: snapshot.uiContext } : {}),
       ...(snapshot.inputOrigin ? { inputOrigin: snapshot.inputOrigin } : {}),
       ...(fileMentions.length > 0 ? { fileMentions } : {}),
+      ...(expectedFileRoot ? { expectedFileRoot } : {}),
       ...(snapshot.widgetStates.length > 0
         ? { widgetStates: snapshot.widgetStates }
         : {}),

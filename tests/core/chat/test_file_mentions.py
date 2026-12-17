@@ -414,11 +414,18 @@ def test_no_mentions_returns_content_unchanged(tmp_path: Path) -> None:
     assert _expand("hello", [], tmp_path, FileReadState()) == "hello"
 
 
-@pytest.mark.parametrize("changed_during_read", [False, True], ids=["unchanged", "concurrent-edit"])
+@pytest.mark.parametrize(
+    ("name", "changed_during_read"),
+    [("notes.md", False), ("notes.md", True), ("~/notes.md", False)],
+    ids=["unchanged", "concurrent-edit", "literal-tilde"],
+)
 def test_inlines_text_file_and_stamps_a_session_scoped_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_during_read: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, changed_during_read: bool
 ) -> None:
-    target = tmp_path / "notes.md"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    target = tmp_path / name
+    target.parent.mkdir(exist_ok=True)
     target.write_text("line one\nline two\n", encoding="utf-8", newline="\n")
     state = FileReadState()
     if changed_during_read:
@@ -432,15 +439,15 @@ def test_inlines_text_file_and_stamps_a_session_scoped_read(
 
         monkeypatch.setattr(Path, "read_bytes", read_then_change)
 
-    result = _expand("check @notes.md", ["notes.md"], tmp_path, state)
+    result = _expand(f"check @{name}", [name], tmp_path, state)
 
     assert isinstance(result, list)
-    assert result[0] == TextBlock(type="text", text="check @notes.md")
+    assert result[0] == TextBlock(type="text", text=f"check @{name}")
     mention = result[1]
     assert isinstance(mention, FileMentionBlock)
     assert (mention.status, mention.path, mention.text) == (
         "inlined",
-        "notes.md",
+        name,
         "line one\nline two\n",
     )
     # The snapshot counts as a read: an edit without a prior read tool call

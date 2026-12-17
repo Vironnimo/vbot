@@ -21,14 +21,27 @@ const COMPLETE_MENTION = new RegExp(
   String.raw`@(?:"(${QUOTED_BODY})"|([${BARE_TOKEN_CHARS}]+))`,
   'uy',
 );
-const QUOTED_ESCAPE_PATTERN = /\\(["\\])/g;
+// Keep even a multiline filename on one composer line, matching the TUI.
+// Only decode line separators, leaving Windows paths like dir\notes intact.
+const ESCAPED_BREAKS = new Map(
+  Array.from('\n\r\v\f\u001c\u001d\u001e\u0085\u2028\u2029', (char) => [
+    'u' + char.charCodeAt(0).toString(16).padStart(4, '0'),
+    char,
+  ]),
+);
+
+function unescapeQuotedPath(path) {
+  return path.replace(/\\(["\\]|u[0-9a-fA-F]{4})/g, (raw, code) =>
+    code.length === 1 ? code : (ESCAPED_BREAKS.get(code.toLowerCase()) ?? raw),
+  );
+}
 
 // Recognize a quoted "@" before it can consume a later quote as a filename.
 // An unfinished @" owns its quote, but it must not consume closing backticks.
 // As on completion, a quote opening the next word or @"path" is not a closer.
 const QUOTED_MARKER = String.raw`"${QUOTED_BODY}(?!(?<=[\s@])"[\p{L}\p{N}])"`;
 const INLINE_MARKERS = new RegExp(
-  String.raw`"@"(?![\p{L}\p{N}_])|(?<![@${BARE_TOKEN_CHARS}])@(?:${QUOTED_MARKER}|")?|\\[^\n]|\x60+|["'“”‘’„‚«»‹›]`,
+  String.raw`"@"(?![\p{L}\p{N}_])|(?<![@${BARE_TOKEN_CHARS}])@(?:${QUOTED_MARKER}|")?|\\\x60+|\\[^\n]|\x60+|["'“”‘’„‚«»‹›]`,
   'gu',
 );
 const QUOTE_END = {
@@ -64,7 +77,11 @@ export const formatMentionToken = (path) => {
   if (BARE_PATH_PATTERN.test(path)) {
     return `@${path}`;
   }
-  return `@"${path.replace(/["\\]/g, '\\$&')}"`;
+  let escaped = path.replace(/["\\]/g, '\\$&');
+  for (const [code, char] of ESCAPED_BREAKS) {
+    escaped = escaped.replaceAll(char, '\\' + code);
+  }
+  return `@"${escaped}"`;
 };
 
 // A quoted mention still being typed before `cursor` (`@"my notes/me`):
@@ -89,7 +106,7 @@ export const findOpenQuotedMention = (text, cursor) => {
       return null;
     }
   }
-  return { start, query: inner.replace(QUOTED_ESCAPE_PATTERN, '$1') };
+  return { start, query: unescapeQuotedPath(inner) };
 };
 
 // Split only at block boundaries. Inline code and quoted prose can wrap
@@ -102,9 +119,9 @@ function* proseBlocks(text) {
     const newline = text.indexOf('\n', offset);
     const end = newline < 0 ? text.length : newline;
     const line = text.slice(offset, text[end - 1] === '\r' ? end - 1 : end);
-    // A list item can start directly with a blockquote or fence. Its
-    // continuation lines may indent the closing fence by the list prefix.
-    const list = !fence && /^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/u.exec(line);
+    // Peel nested list markers, leaving any four-space code indent intact.
+    const list =
+      !fence && /^(?: {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t])+/u.exec(line);
     const body = list ? line.slice(list[0].length) : line;
     const marker = /^( *)(`{3,}|~{3,})(.*)$/u.exec(body);
     const opens =
@@ -140,6 +157,12 @@ function outsidePairs(markers, text, code) {
   const ends = new Map();
   for (let i = markers.length - 1; i >= 0; i--) {
     const { 0: mark, index } = markers[i];
+    // Backslashes inside code are literal. A trailing @ in quoted prose
+    // can precede its closing quote. Neither marker can open a new span.
+    if ((code && mark.startsWith('\\`')) || (!code && mark === '@"')) {
+      next.set(mark.slice(1), index + mark.length);
+      continue;
+    }
     if (mark[0] === '@' || mark[0] === '\\' || code !== (mark[0] === '`'))
       continue;
     const afterWord = WORD_CHAR.test(text[index - 1] ?? '');
@@ -199,9 +222,7 @@ function* mentionSites(text) {
       }
       pathEnd = marker.index + match[0].length;
       const token =
-        match[1] !== undefined
-          ? match[1].replace(QUOTED_ESCAPE_PATTERN, '$1')
-          : match[2];
+        match[1] !== undefined ? unescapeQuotedPath(match[1]) : match[2];
       yield { start, end: start + match[0].length, token };
     }
   }
@@ -401,24 +422,26 @@ export function mentionQueryParts(query) {
 }
 
 /**
- * The @ picker's rows, each `{ path, kind, ignored }`: first the direct
+ * The @ picker's rows, each `{ path, kind, ignored, root? }`: first the direct
  * entries of the typed directory whose names start with the typed name
  * (folders first, ignored ones included), then fuzzy matches over the index
  * (`createMentionIndex`), without duplicates and capped at `limit`.
  */
 export function mentionCandidates({
   index = null,
+  indexRoot = null,
   directory = '',
   entries = [],
+  directoryRoot = null,
   query = '',
   limit = 50,
 }) {
   const rows = [];
   const seen = new Set();
-  const add = (row) => {
+  const add = (row, root) => {
     if (rows.length < limit && !seen.has(row.path)) {
       seen.add(row.path);
-      rows.push(row);
+      rows.push(root ? { ...row, root } : row);
     }
   };
 
@@ -436,14 +459,17 @@ export function mentionCandidates({
         (left.name < right.name ? -1 : left.name > right.name ? 1 : 0),
     );
   for (const entry of direct) {
-    add({
-      path: directory ? `${directory}/${entry.name}` : entry.name,
-      kind: entry.kind === 'directory' ? 'directory' : 'file',
-      ignored: Boolean(entry.ignored),
-    });
+    add(
+      {
+        path: directory ? `${directory}/${entry.name}` : entry.name,
+        kind: entry.kind === 'directory' ? 'directory' : 'file',
+        ignored: Boolean(entry.ignored),
+      },
+      directoryRoot,
+    );
   }
   for (const match of index?.search(query, limit) ?? []) {
-    add({ ...match, ignored: false });
+    add({ ...match, ignored: false }, indexRoot);
   }
   return rows;
 }

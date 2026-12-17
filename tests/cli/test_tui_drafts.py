@@ -116,6 +116,49 @@ async def test_draft_cannot_send_to_a_replacement_at_the_same_session_address() 
 
 
 @pytest.mark.asyncio
+async def test_known_non_delivery_rechecks_selected_files_before_reusing_the_request() -> None:
+    class ChangingDirectory(Server):
+        root = "/one"
+        files = ["first.txt"]
+        attempts: list[JsonObject] = []
+
+        @override
+        async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
+            if method == "files.list":
+                assert params is not None
+                assert params["session_id"] == "session-one"
+                return {"root": self.root, "files": self.files, "entries": []}
+            if method == "chat.stream":
+                assert params is not None
+                self.attempts.append(copy.deepcopy(params))
+                if len(self.attempts) == 1:
+                    raise ClientError("Server unreachable", state="not_sent")
+            return await super().rpc(method, params)
+
+    server = ChangingDirectory()
+    app = ConversationApp(server, agent_id="main")
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.pause()
+        view = app.conversation
+        assert view is not None
+        view.select_mention("first.txt", server.root)
+        editor = app.query_one("#composer", TextArea)
+        editor.load_text("Use @first.txt now")
+        await app.action_send().wait()
+        [original] = server.attempts
+        assert original["expected_file_root"] == server.root
+        for server.root, server.files in (("/other", ["first.txt"]), ("/one", [])):
+            await app.action_send().wait()
+            assert server.attempts == [original]
+            assert editor.text == "Use @first.txt now"
+            assert view.retry_submission and view.retry_submission["request"] == original
+        server.files = ["first.txt"]
+        await app.action_send().wait()
+        assert server.attempts == [original, original]
+        assert editor.text == ""
+
+
+@pytest.mark.asyncio
 async def test_exact_tui_retry_recovers_receipt_from_a_moved_session() -> None:
     class MovingServer(Server):
         moved = False
@@ -192,7 +235,7 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
 ) -> None:
     # A first message with a file uses the displayed Project for both the
     # lookup and admission. Its default can change before we reopen the draft.
-    implicit_project = recovery in {"restore", "edited"}
+    implicit_project = recovery in {"restore", "edited", "retry"}
     project_id = None if implicit_project else "one"
 
     class ReceiptServer(Server):
@@ -247,6 +290,7 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
             assert ("files.list", {"agent_id": "main", "working_project_id": "one"}) in server.calls
             assert original["new_session"]["working_project_id"] == "one"
             assert original["file_mentions"] == ["first.txt"]
+            assert original["expected_file_root"] == "/one"
         await pilot.press("ctrl+q")
         for worker in [worker for worker in app.workers if worker.group == "detach"]:
             await worker.wait()
@@ -279,6 +323,15 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
             await reopened.action_send().wait()
         sent = [params for method, params in next_server.calls if method == "chat.stream"]
         assert len(sent) == 1
+        if recovery == "retry":
+            # The server can return an existing receipt before checking the
+            # original working directory for a fresh admission.
+            assert not any(method == "files.list" for method, _ in next_server.calls)
+        if recovery == "restore":
+            assert (
+                "files.list",
+                {"agent_id": "main", "working_project_id": "one"},
+            ) in next_server.calls
         if recovery == "edited":
             assert sent[0]["input_id"] != original["input_id"]
             assert sent[0]["new_session"]["session_id"] != original["new_session"]["session_id"]

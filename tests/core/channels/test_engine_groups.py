@@ -136,6 +136,7 @@ async def test_revoke_before_next_tool_call_limits_active_admin_run(
     assert kwargs.pop("reply_surface") == CHANNEL_GROUP_REPLY_SURFACE
     assert "tool_restriction" not in kwargs
     assert kwargs.pop("run_kind") is RunKind.CHANNEL
+    assert kwargs.pop("expected_session_generation_id")
     resolver = kwargs.pop("tool_denial_resolver")
     assert kwargs == {}
     assert resolver("bash") is None
@@ -195,6 +196,7 @@ async def test_direct_message_triggers_without_sender_even_in_mention_mode(
         sender=None,
         reply_surface=CHANNEL_REPLY_SURFACE,
         run_kind=RunKind.CHANNEL,
+        expected_session_generation_id=chat_sessions.get(_ADDRESS).generation_id,
     )
     assert _observed_notes(chat_sessions) == []
     await engine.stop()

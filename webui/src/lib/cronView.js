@@ -718,28 +718,29 @@ export function cronKeepsDefaultProject(values, baseline) {
   );
 }
 
-// Patch the binding as one unit when retargeting. An unrelated edit must
-// neither send a blank Session id nor overwrite a location changed elsewhere.
+// The other editor may have retargeted the job since we opened it. Send
+// the whole chosen binding on a change and leave it out on unrelated edits.
 export function cronSessionPayload(values, baseline = null) {
-  const payload = {};
-  const changedAgent = !baseline || baseline.agent_id !== values.agent_id;
-  if (changedAgent) payload.agent_id = requiredText(values.agent_id);
-  if (
-    changedAgent ||
-    baseline.session_mode !== values.session_mode ||
-    baseline.session_id !== values.session_id
-  ) {
-    const sessionId = optionalText(values.session_id);
-    if (baseline || sessionId !== null) payload.session_id = sessionId;
-    if (values.session_mode === 'same' || baseline?.session_mode === 'same')
-      payload.session_rule = sessionId ? 'pinned' : values.session_mode;
-  }
   const choice = workingProjectChoice(values);
-  if (changedAgent || choice !== workingProjectChoice(baseline)) {
-    if (choice === 'workspace') payload.working_project_id = null;
-    else if (choice.startsWith('project:'))
-      payload.working_project_id = choice.slice(8);
-  }
+  if (
+    baseline &&
+    baseline.agent_id === values.agent_id &&
+    baseline.session_mode === values.session_mode &&
+    baseline.session_id === values.session_id &&
+    workingProjectChoice(baseline) === choice
+  )
+    return {};
+
+  const payload = { agent_id: requiredText(values.agent_id) };
+  const sessionId = optionalText(values.session_id);
+  if (baseline || sessionId !== null) payload.session_id = sessionId;
+  if (baseline || values.session_mode === 'same')
+    payload.session_rule = sessionId
+      ? 'pinned'
+      : (values.session_mode ?? 'new');
+  if (choice === 'workspace') payload.working_project_id = null;
+  else if (choice.startsWith('project:'))
+    payload.working_project_id = choice.slice(8);
   return payload;
 }
 

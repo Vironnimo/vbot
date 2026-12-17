@@ -62,6 +62,7 @@ async def test_submission_identity_replays_before_file_expansion_or_session_crea
         "content": "Inspect @notes.md",
         "input_id": "input-once",
         "file_mentions": ["notes.md"],
+        "expected_file_root": "/original",
         **({"new_session": {"session_id": "s1"}} if new_session else {"session_id": "s1"}),
     }
     first = await call(state, "chat.stream", **params)
@@ -394,14 +395,24 @@ async def test_send_snapshots_mentioned_files_into_the_content(
         storage=SimpleNamespace(data_dir=str(tmp_path)),
         file_read_state=file_state,
     )
-    await call(
-        state,
-        "chat.send",
-        agent_id="builder",
-        content="look at @notes.md",
-        file_mentions=["notes.md"],
+    params = {
+        "agent_id": "builder",
+        "content": "look at @notes.md",
+        "file_mentions": ["notes.md"],
         **({"new_session": {"session_id": "s1"}} if new_session else {"session_id": "s1"}),
+    }
+    original = str(workspace.resolve())
+    changed = await call(state, "chat.send", expected_file_root=str(tmp_path), **params)
+    assert changed["error"]["data"]["reason"] == "file_root_changed"
+    missing = await call(
+        state,
+        "chat.stream",
+        expected_file_root=original,
+        **{**params, "file_mentions": ["notes.md", "removed.md"]},
     )
+    assert missing["error"]["data"] == {"reason": "file_unavailable", "path": "removed.md"}
+    assert not loop.start_calls
+    await call(state, "chat.send", expected_file_root=original, **params)
 
     content = loop.start_calls[0]["content"]
     assert content[0] == TextBlock(type="text", text="look at @notes.md")

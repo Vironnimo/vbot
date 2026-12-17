@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
-_LIST_PREFIX = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
+_LIST_PREFIX = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]")
 _BLOCK = re.compile(r" {0,3}(?:>|\t)| {4}")
 _QUOTES = {
     '"': '"',
@@ -33,8 +33,10 @@ _QUOTES = {
 # backticks. A quoted at-sign on its own is ordinary quoted text. An
 # unfinished @" in code must not swallow a quote that opens the next word.
 _DELIMITER = re.compile(
-    r"""\\.|"@"(?!\w)|@"(?:[^"\\\n]|\\.)*(?!(?<=[\s@])"[^\W_])"|@"|`+|["'„“”‚‘’«»‹›]"""
+    r"""\\`+|\\.|"@"(?!\w)|@"(?:[^"\\\n]|\\.)*(?!(?<=[\s@])"[^\W_])"|@"|`+|["'„“”‚‘’«»‹›]"""
 )
+_LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+_ESCAPED_BREAKS = {f"u{ord(char):04x}": char for char in _LINE_BREAKS}
 
 
 def _word(char: str) -> bool:
@@ -44,11 +46,18 @@ def _word(char: str) -> bool:
 def _inline_literals(text: str, start: int, end: int) -> Iterator[tuple[int, int]]:
     """Pair code before quotes, so a quote in a snippet cannot close prose."""
     markers: list[tuple[int, str]] = []
+    close_only: set[int] = set()
     for match in _DELIMITER.finditer(text, start, end):
         mark = match.group()
+        at = match.start()
+        if mark.startswith("\\`") or mark == '@"':
+            # A backslash inside code cannot escape the closing ticks. A
+            # lone @ at the end of quoted prose can precede its closing quote.
+            close_only.add(at + 1)
+            markers.append((at + 1, mark[1:]))
+            continue
         if mark[0] == "\\":
             continue
-        at = match.start()
         if mark == '"@"':
             markers.extend(((at, '"'), (at + 2, '"')))
             continue
@@ -72,7 +81,12 @@ def _inline_literals(text: str, start: int, end: int) -> Iterator[tuple[int, int
             if mark in ("'", "’") and after_word and _word(text[at + 1 : at + 2]):
                 continue
             closer = mark if code else _QUOTES.get(mark)
-            if closer and closer in following and not (after_word and mark in ('"', "'")):
+            if (
+                closer
+                and closer in following
+                and at not in close_only
+                and not (after_word and mark in ('"', "'"))
+            ):
                 pairs[at] = following[closer]
             following[mark] = at + len(mark)
         outside = []
@@ -82,7 +96,7 @@ def _inline_literals(text: str, start: int, end: int) -> Iterator[tuple[int, int
                 continue
             if at in pairs:
                 until = pairs[at]
-            elif code and mark.startswith("`"):
+            elif code and mark.startswith("`") and at not in close_only:
                 newline = text.find("\n", at, end)
                 until = end + 1 if newline < 0 else newline + 1
             else:
@@ -107,8 +121,9 @@ def _literal_ranges(text: str) -> Iterator[tuple[int, int]]:
             if mark and mark[1].startswith(fence) and not body[mark.end() :].strip():
                 fence = ""
         else:
-            prefix = _LIST_PREFIX.match(line)
-            indent = prefix.end() if prefix else 0
+            indent = 0
+            while prefix := _LIST_PREFIX.match(line, indent):
+                indent = prefix.end()
             body = line[indent:]
             mark = _FENCE.match(body)
             if mark and not (mark[1][0] == "`" and "`" in body[mark.end() :]):
@@ -162,11 +177,20 @@ def _bare_mention_end(text: str, start: int) -> int:
 def format_mention(path: str) -> str:
     if path and all(_bare(character) for character in path):
         return "@" + path
-    return '@"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    escaped = path.replace("\\", "\\\\").replace('"', '\\"')
+    for code, char in _ESCAPED_BREAKS.items():
+        escaped = escaped.replace(char, "\\" + code)
+    return '@"' + escaped + '"'
 
 
 def _unescape(text: str) -> str:
-    return re.sub(r'\\(["\\])', r"\1", text)
+    def decode(match: re.Match[str]) -> str:
+        code = match[1]
+        if len(code) == 1:
+            return code
+        return _ESCAPED_BREAKS.get(code.lower(), match[0])
+
+    return re.sub(r'\\(["\\]|u[0-9a-fA-F]{4})', decode, text)
 
 
 def _closing_quote(text: str, start: int) -> int:
@@ -263,17 +287,47 @@ async def resolve_mentions(
     text: str,
     *,
     selected: Mapping[str, str | None] | None = None,
-) -> list[str]:
-    """Only tokens confirmed by the server's index/direct entries become snapshots."""
-    tokens = extract_mentions(text)
+) -> tuple[list[str], str | None]:
+    """Return confirmed paths and the server directory of the selection."""
+    return await _confirm_paths(client, params, extract_mentions(text), selected or {})
+
+
+async def recheck_selection(client: TerminalClient, submitted: dict[str, Any]) -> None:
+    """Check only the selected files, against the saved request's original scope."""
+    request = submitted["request"]
+    roots = submitted.get("mention_roots", {})
+    selected = {
+        path: roots.get(path) or request.get("expected_file_root")
+        for path in submitted.get("mentions", [])
+        if path in request.get("file_mentions", [])
+    }
+    if not selected:
+        return
+    params = {"agent_id": request["agent_id"]}
+    if "new_session" in request:
+        # A proposed Session id cannot be used to list files before admission.
+        draft = request["new_session"]
+        for key in ("working_project_id", "ssh_directory"):
+            if key in draft:
+                params[key] = draft[key]
+    else:
+        params["session_id"] = request["session_id"]
+    await _confirm_paths(client, params, list(selected), selected)
+
+
+async def _confirm_paths(
+    client: TerminalClient,
+    params: dict[str, Any],
+    tokens: list[str],
+    choices: Mapping[str, str | None],
+) -> tuple[list[str], str | None]:
     if not tokens:
-        return []
+        return [], None
     listing = await client.rpc("files.list", params)
     root = listing.get("root")
     files = set(listing.get("files", []))
     # A confirmed selection must still be that file. Do not silently fall
     # back to a punctuation or separator variant, or another working tree.
-    choices = selected or {}
     required: set[str] = set()
     candidates: dict[str, list[str]] = {}
     for token in tokens:
@@ -335,4 +389,4 @@ async def resolve_mentions(
                 f"Could not confirm the selected file {format_mention(path)}. "
                 "Choose the file again, remove the reference or put it in backticks."
             )
-    return mentions
+    return mentions, root if required else None

@@ -18,7 +18,7 @@ from core.chat import (
     PreparedCommand,
     ReplySurface,
 )
-from core.chat.content_blocks import ContentBlock
+from core.chat.content_blocks import ContentBlock, FileMentionBlock
 from core.chat.file_mentions import MentionRead, expand_file_mentions
 from core.computers.ssh import SshDirectory
 from core.permissions import (
@@ -42,7 +42,7 @@ from core.utils.logging import get_logger
 from server.access import current_principal
 from server.events import RESOURCE_KIND_AGENTS
 from server.extension_services import is_extension_service_call
-from server.rpc._chat_reads import _mention_root
+from server.rpc._chat_reads import _display_mention_root, _mention_root
 from server.rpc._session_execution import (
     FILE_ACCESS_WORKERS,
     optional_execution,
@@ -287,6 +287,7 @@ async def _expand_content_file_mentions(
     file_mentions: list[str],
     *,
     file_reads: list[MentionRead],
+    expected_file_root: str | None = None,
     new_session_project: WorkingProjectChoice = AGENT_DEFAULT_PROJECT,
     new_session_ssh_directory: SshDirectory | None = None,
 ) -> str | list[ContentBlock]:
@@ -310,6 +311,16 @@ async def _expand_content_file_mentions(
             working_project_id=new_session_project,
             ssh_directory=new_session_ssh_directory,
         ) as root:
+            # Compare inside the same read as the snapshot. A Project can
+            # move after the last listing, including during a client retry.
+            if expected_file_root is not None and (
+                root is None or _display_mention_root(root) != expected_file_root
+            ):
+                raise RpcError(
+                    RPC_ERROR_INVALID_REQUEST,
+                    "The working directory changed. Select the files again.",
+                    data={"reason": "file_root_changed"},
+                )
             if root is None:
                 raise RpcError(
                     RPC_ERROR_INVALID_REQUEST,
@@ -319,7 +330,7 @@ async def _expand_content_file_mentions(
             owner = (
                 ("ssh", root.host) if isinstance(root, SshDirectory) else ("directory", str(root))
             )
-            return await FILE_ACCESS_WORKERS.for_owner(owner).run(
+            expanded = await FILE_ACCESS_WORKERS.for_owner(owner).run(
                 expand_file_mentions,
                 content,
                 file_mentions,
@@ -328,6 +339,18 @@ async def _expand_content_file_mentions(
                 file_state=runtime.file_read_state,
                 on_read=file_reads.append,
             )
+            if expected_file_root is not None and isinstance(expanded, list):
+                for block in expanded:
+                    if isinstance(block, FileMentionBlock) and block.status in {
+                        "missing",
+                        "unreadable",
+                    }:
+                        raise RpcError(
+                            RPC_ERROR_INVALID_REQUEST,
+                            f"Cannot attach {block.path}. Select the file again or remove it.",
+                            data={"reason": "file_unavailable", "path": block.path},
+                        )
+            return expanded
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 

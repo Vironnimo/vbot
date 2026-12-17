@@ -39,7 +39,8 @@ CREATE TABLE channels (
   self_user_id TEXT CHECK (self_user_id IS NULL OR length(self_user_id) > 0),
   conversation_agent_id TEXT,
   conversation_agent_identity TEXT,
-  conversation_account TEXT
+  conversation_account TEXT,
+  conversations_pinned INTEGER NOT NULL DEFAULT 0
 ) STRICT, WITHOUT ROWID;
 
 -- Empty access_scope_id denotes the Channel default; non-empty scopes are
@@ -187,6 +188,7 @@ CREATE TABLE channel_pending_replies (
   retry_at TEXT,
   origin_generation_id TEXT,
   origin_agent_identity TEXT,
+  conversation_account TEXT,
   PRIMARY KEY (channel_id, reply_id),
   FOREIGN KEY (channel_id) REFERENCES channels (channel_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
@@ -356,6 +358,9 @@ def channel_database_spec(path: Path) -> DatabaseSpec:
             # Older versions discard the previous selection and cannot enforce
             # the owner or Session generation of a resumed conversation.
             Migration("channels.0006_agent_conversations", breaks_older=True),
+            # Earlier readers can send pending replies through a different
+            # account and recover a replacement Session as the old selection.
+            Migration("channels.0007_account_bound_replies", breaks_older=True),
         ),
         snapshot_facts=_SNAPSHOT_FACTS,
     )

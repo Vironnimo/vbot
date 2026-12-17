@@ -634,22 +634,37 @@ async def test_catalog_search_and_detail_use_the_selected_connections_media_and_
     monkeypatch.setenv("OPENAI_OAUTH_TOKEN", "token")
     state = make_state(tmp_path, StubAdapter())
     runtime = state.runtime
-    provider = copy(runtime.providers.get("openai"))
-    provider.id = "opencode-go"
-    runtime.providers._providers[provider.id] = provider
+    provider = runtime.providers.get("openai")
     runtime.models._models[provider.id] = [
-        _model("multimodal", "Multimodal", connection_context_windows={"api-key": 1050000})
+        _model(
+            "multimodal",
+            "Multimodal",
+            connection_context_windows={"api-key": 1050000},
+            capabilities={
+                "input_modalities": ("text", "image", "pdf", "audio"),
+                # Native audio in Chat does not imply a transcription service.
+                "task_types": (
+                    "chat",
+                    "text_output",
+                    "image_input",
+                    "image_understanding",
+                    "file_input",
+                    "file_understanding",
+                    "audio_input",
+                ),
+            },
+        )
     ]
     file = parse_wire_profile_file(
         provider.id,
         {
             "format_version": 1,
             "connections": {
-                "oauth": {"media": {"types": []}},
-                "api-key": {"media": {"types": ["image/png"]}},
+                "oauth": {"media": {"types": ["audio/wav"]}},
+                "api-key": {"media": {"types": ["image/png", "application/pdf", "audio/wav"]}},
             },
         },
-        source="opencode-go.json",
+        source="openai.json",
         report=lambda issue: pytest.fail(issue),
     )
     assert file is not None
@@ -657,17 +672,19 @@ async def test_catalog_search_and_detail_use_the_selected_connections_media_and_
 
     result = await rpc_result(state, "model.list", provider_id=provider.id)
     (bare,) = result["models"]
-    assert bare["capabilities"]["input_modalities"] == ["text"]
+    assert bare["capabilities"]["input_modalities"] == ["text", "audio"]
     assert bare["capabilities"]["vision"] is False
-    assert "image_understanding" not in bare["capabilities"]["task_types"]
+    assert bare["capabilities"]["task_types"] == ["chat", "text_output", "audio_input"]
     assert bare["wire_profiles"]["api-key"]["vision"] is True
-    assert bare["wire_profiles"]["api-key"]["input_modalities"] == ["text", "image"]
+    assert bare["wire_profiles"]["api-key"]["input_modalities"] == ["text", "image", "pdf", "audio"]
     assert bare["wire_profiles"]["api-key"]["effective_context_window"] == 1050000
     assert bare["effective_context_window"] == bare["context_window"] == 256000
     for filters in (
         {"capability": "vision"},
         {"input_modality": "image"},
         {"task": "image_understanding"},
+        {"input_modality": "pdf"},
+        {"task": "file_understanding"},
         {"min_context_window": 500000},
     ):
         result = await rpc_result(state, "model.list", provider_id=provider.id, **filters)
@@ -680,6 +697,8 @@ async def test_catalog_search_and_detail_use_the_selected_connections_media_and_
         assert match["connection_label"] == "API Key"
         assert match["effective_context_window"] == 1050000
         assert match["capabilities"]["vision"] is True
+        assert "file_understanding" in match["capabilities"]["task_types"]
+        assert "speech_to_text" not in match["capabilities"]["task_types"]
         assert list(match["wire_profiles"]) == ["api-key"]
     pinned = (await rpc_result(state, "model.get", model=bare["id"] + "::api-key"))["model"]
     assert pinned["capabilities"]["vision"] is True
@@ -687,7 +706,7 @@ async def test_catalog_search_and_detail_use_the_selected_connections_media_and_
     assert pinned["effective_context_window"] == 1050000
     assert pinned["context_window"] == bare["context_window"]
 
-    state.statistics_service = _RouteUsage([ModelRouteUse(bare["id"], "opencode-go:api-key", 1)])
+    state.statistics_service = _RouteUsage([ModelRouteUse(bare["id"], "openai:api-key", 1)])
     for compact in (False, True):
         result = await rpc_result(
             state,

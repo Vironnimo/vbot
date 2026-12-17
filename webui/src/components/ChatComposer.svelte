@@ -406,7 +406,12 @@
 
   let inputWidth = $state(0);
   $effect(() => {
-    if (inputWidth > 0 && inputElement?.value) resizeInput();
+    // Resizing the observed textarea inside its width notification also
+    // changes its height. Let the browser finish that notification first.
+    if (inputWidth > 0 && inputElement?.value) {
+      const frame = requestAnimationFrame(resizeInput);
+      return () => cancelAnimationFrame(frame);
+    }
   });
 
   const resizeInput = () => {
