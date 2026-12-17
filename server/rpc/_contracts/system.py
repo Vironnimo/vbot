@@ -679,6 +679,7 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                 "session_id": _ID,
                 "working_project_id": nullable(_ID),
                 "include_tools": boolean(),
+                "include_blocks": boolean(),
             }
         ),
         (),

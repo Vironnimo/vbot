@@ -20,21 +20,18 @@ export function createPromptScope(context) {
 
   let promptScopes = $state([]);
 
-  let selectedScopeKey = $state('default');
+  // A rename keeps this object (and its drafts). A scope switch replaces it,
+  // so even a late reply after switching away and back cannot edit new rows.
+  let editTarget = $state({ key: 'default' });
 
   let selectedAgentId = $state('');
 
-  let previewTools = $state([]);
-
+  let preview = $state.raw(null);
+  let previewBlocks = $derived(
+    new SvelteMap((preview?.blocks ?? []).map(({ id, text }) => [id, text])),
+  );
   let previewError = $state('');
-
-  let previewText = $state('');
-
-  let previewTokens = $state(null);
-
-  let previewToolTokens = $state(null);
-
-  let previewToolCount = $state(null);
+  let loadError = $state('');
 
   let isLoadingData = $state(true);
 
@@ -47,10 +44,6 @@ export function createPromptScope(context) {
   let agentsRequested = 0;
 
   let agentsShown = 0;
-
-  // The scope the shown blocks were listed for. Block edits and saves belong
-  // to it, also while another scope's blocks are still loading.
-  let blocksScopeKey = 'default';
 
   let previewRequestId = 0;
 
@@ -68,12 +61,7 @@ export function createPromptScope(context) {
     listProjects,
   });
 
-  let selectedScope = $derived(
-    promptScopes.find((scope) => scope.key === selectedScopeKey) ??
-      defaultPromptScope(),
-  );
-
-  let isAgentScope = $derived(selectedScope.type === 'agent');
+  let isAgentScope = $derived(editTarget.key !== 'default');
 
   let scopeOptions = $derived(
     promptScopes.map((scope) => ({ value: scope.key, label: scope.label })),
@@ -91,6 +79,8 @@ export function createPromptScope(context) {
   );
 
   async function loadData() {
+    const requestId = ++scopeLoadRequestId;
+    loadError = '';
     isLoadingData = true;
     const agentsRequest = ++agentsRequested;
 
@@ -100,18 +90,48 @@ export function createPromptScope(context) {
         listPrompts(),
       ]);
 
+      if (requestId !== scopeLoadRequestId) return;
       showAgents(agentsRequest, agentsResult);
       selectedAgentId = resolvePreviewAgentId(selectedAgentId);
       promptScopes = withAgentNames(
         normalizePromptScopes(promptsResult?.scopes, agents),
       );
-      selectedScopeKey = resolveScopeKey(selectedScopeKey);
-      applyBlocks(promptsResult?.blocks, 'default');
+      applyBlocks(promptsResult?.blocks);
     } catch {
-      context.showToast(t('systemPrompt.error.loadFailed'), 'error');
+      if (requestId === scopeLoadRequestId)
+        loadError = t('systemPrompt.error.loadFailed');
     } finally {
-      isLoadingData = false;
+      if (requestId === scopeLoadRequestId) isLoadingData = false;
     }
+  }
+
+  function retryLoad() {
+    return promptScopes.length ? reloadBlocks() : loadData();
+  }
+
+  // App remaps the current place immediately after this notification. Follow
+  // first so it recognizes the renamed Agent instead of falling back to Default.
+  function followAgentRename(oldId, newId) {
+    agentsShown = ++agentsRequested;
+    if (!promptScopes.length) {
+      void loadData();
+      return;
+    }
+    const oldKey = `agent:${oldId}`;
+    const newKey = `agent:${newId}`;
+    agents = agents.map((agent) =>
+      agent.id === oldId ? { ...agent, id: newId } : agent,
+    );
+    promptScopes = withAgentNames(
+      promptScopes.map((scope) =>
+        scope.key === oldKey
+          ? { ...scope, agent_id: newId, key: newKey }
+          : scope,
+      ),
+    );
+    if (editTarget.key === oldKey) editTarget.key = newKey;
+    if (selectedAgentId === oldId) selectedAgentId = newId;
+    if (isLoadingData) void reloadBlocks();
   }
 
   // Reread the Agents after they changed, so the preview picker and the Agent
@@ -169,18 +189,18 @@ export function createPromptScope(context) {
     projectTeamsLoaded = !catalog.projectError;
   }
 
-  // The scope and preview Agent a selection `{scopeKey, agentId}` shows with
-  // the loaded scopes and Agents. An Agent scope previews its own Agent. A
-  // scope that does not exist shows the default scope, which previews the
-  // named Agent when it can be previewed, else the first Agent.
-  function resolveSelection({ scopeKey = 'default', agentId = '' } = {}) {
-    const agentScope = promptScopes.find(
-      (scope) => scope.type === 'agent' && scope.key === scopeKey,
-    );
-    if (agentScope) {
-      return { scopeKey: agentScope.key, agentId: agentScope.agent_id };
-    }
-    return { scopeKey: 'default', agentId: resolvePreviewAgentId(agentId) };
+  // Opening the view or picking an Agent shows the scope that Agent uses.
+  // An explicit Default selection previews that layout with the chosen Agent.
+  function resolveSelection({ scopeKey, agentId } = {}) {
+    const requestedAgent = scopeKey?.startsWith('agent:')
+      ? scopeKey.slice('agent:'.length)
+      : agentId;
+    const resolvedId = resolvePreviewAgentId(requestedAgent);
+    const ownKey = `agent:${resolvedId}`;
+    const useOwn =
+      scopeKey !== 'default' &&
+      promptScopes.some((scope) => scope.key === ownKey);
+    return { scopeKey: useOwn ? ownKey : 'default', agentId: resolvedId };
   }
 
   // Show a selection as `resolveSelection` resolves it and return what is
@@ -189,55 +209,54 @@ export function createPromptScope(context) {
   function showSelection(selection) {
     const shown = resolveSelection(selection);
     selectedAgentId = shown.agentId;
-    if (shown.scopeKey !== selectedScopeKey) {
+    if (shown.scopeKey !== editTarget.key) {
       void applyScopeSelection(shown.scopeKey);
     }
     return shown;
   }
 
-  async function applyScopeSelection(nextScopeKey) {
-    selectedScopeKey = nextScopeKey;
-    const scope = promptScopes.find((entry) => entry.key === nextScopeKey);
-    if (scope?.type === 'agent') selectedAgentId = scope.agent_id;
-    previewRequestId += 1;
-    previewTools = [];
-    previewError = '';
-    previewText = '';
-    previewTokens = null;
-    previewToolTokens = null;
-    previewToolCount = null;
-    context.clearAutoSaveTimers();
-    await loadBlocksForScope(nextScopeKey);
-    return true;
+  function applyScopeSelection(nextScopeKey) {
+    // Navigation has already flushed or discarded this editor. Do not retain
+    // actionable rows or confirmations under the next scope, even on failure.
+    context.leaveScope();
+    editTarget = { key: nextScopeKey };
+    return reloadBlocks();
   }
 
-  async function loadBlocksForScope(scopeKey) {
-    const requestId = scopeLoadRequestId + 1;
-    scopeLoadRequestId = requestId;
+  async function reloadBlocks() {
+    clearPreview();
+    const scopeKey = editTarget.key;
+    const requestId = ++scopeLoadRequestId;
     const baselines = new SvelteMap(
-      scopeKey === blocksScopeKey
-        ? context.blocks.map(({ id, content, isModified, inheritance }) => [
-            id,
-            { content, isModified, inheritance },
-          ])
-        : [],
+      context.blocks.map(({ id, content, isModified, inheritance }) => [
+        id,
+        { content, isModified, inheritance },
+      ]),
     );
+    loadError = '';
     isLoadingData = true;
 
     try {
-      const promptsResult = await listPrompts(promptListParams(scopeKey));
+      const promptsResult = await listPrompts(scopedParams());
       if (requestId !== scopeLoadRequestId) {
         return false;
       }
-      promptScopes = normalizePromptScopes(promptsResult?.scopes, agents);
-      selectedScopeKey = resolveScopeKey(scopeKey);
-      applyBlocks(promptsResult?.blocks, scopeKey, baselines);
+      promptScopes = withAgentNames(
+        normalizePromptScopes(promptsResult?.scopes, agents),
+      );
+      if (!promptScopes.some((scope) => scope.key === scopeKey)) {
+        // The Agent scope vanished between listing its blocks and its scopes.
+        // Never install those rows as the Default blocks.
+        void applyScopeSelection('default');
+        return false;
+      }
+      applyBlocks(promptsResult?.blocks, baselines);
       return true;
     } catch {
       if (requestId !== scopeLoadRequestId) {
         return false;
       }
-      context.showToast(t('systemPrompt.error.loadFailed'), 'error');
+      loadError = t('systemPrompt.error.loadFailed');
       return false;
     } finally {
       if (requestId === scopeLoadRequestId) {
@@ -246,19 +265,13 @@ export function createPromptScope(context) {
     }
   }
 
-  // Map the server block metadata into the local row model. Editable text blocks
-  // get the live-edit fields; non-editable data blocks get a `preview` of their
-  // current text. The id is the stable identity used everywhere.
-  function applyBlocks(rawBlocks, scopeKey, baselines) {
+  // The list carries editable text only. Generated content belongs to
+  // the per-Agent preview and must never be copied into an editable draft.
+  function applyBlocks(rawBlocks, baselines) {
     const source = Array.isArray(rawBlocks) ? rawBlocks : [];
-    // Another scope's blocks share ids but not content: a draft stays with
-    // the scope it was typed in.
-    const sameScope = scopeKey === blocksScopeKey;
-    blocksScopeKey = scopeKey;
     const previousById = new SvelteMap(
-      sameScope ? context.blocks.map((block) => [block.id, block]) : [],
+      context.blocks.map((block) => [block.id, block]),
     );
-    if (!sameScope) context.clearAutoSaveTimers();
 
     context.blocks = source.map((raw) => {
       const editable = raw.editable === true && raw.kind === 'text';
@@ -301,7 +314,6 @@ export function createPromptScope(context) {
           : typeof raw.inheritance === 'string'
             ? raw.inheritance
             : null,
-        preview: !editable ? content : '',
         previewExpanded: previous?.previewExpanded ?? false,
         editorExpanded: previous?.editorExpanded ?? false,
         isSaving: previous?.isSaving ?? false,
@@ -367,14 +379,6 @@ export function createPromptScope(context) {
     };
   }
 
-  function resolveScopeKey(scopeKey) {
-    if (promptScopes.some((scope) => scope.key === scopeKey)) {
-      return scopeKey;
-    }
-
-    return 'default';
-  }
-
   // An Identity Agent, or a Project Agent address (`agent@project`) that
   // `prompt.preview` resolves itself; anything else previews the first Agent.
   function resolvePreviewAgentId(agentId) {
@@ -388,30 +392,18 @@ export function createPromptScope(context) {
     return agents[0]?.id ?? '';
   }
 
-  function promptListParams(scopeKey) {
-    const scope = scopePayloadForKey(scopeKey);
-    return scope ? { scope } : {};
-  }
-
-  function scopePayloadForKey(scopeKey) {
-    if (!scopeKey || scopeKey === 'default') {
-      return null;
-    }
-
-    const agentId = scopeKey.replace(/^agent:/u, '');
-    return { type: 'agent', agent_id: agentId };
-  }
-
   function selectedScopePayload() {
-    return scopePayloadForKey(selectedScopeKey);
+    if (!isAgentScope) return null;
+    return { type: 'agent', agent_id: editTarget.key.slice('agent:'.length) };
   }
 
   function scopedParams(baseParams = {}) {
-    const scope = scopePayloadForKey(blocksScopeKey);
+    const scope = selectedScopePayload();
     return scope ? { ...baseParams, scope } : baseParams;
   }
 
   function previewParams() {
+    if (isLoadingData || loadError) return null;
     const scope = selectedScopePayload();
     if (scope?.type === 'agent') {
       return { agent_id: scope.agent_id, scope };
@@ -444,32 +436,28 @@ export function createPromptScope(context) {
     }
   }
 
+  function clearPreview() {
+    clearPreviewRefreshTimer();
+    previewRequestId += 1;
+    preview = null;
+    previewError = '';
+    isRefreshingPreview = false;
+  }
+
   async function refreshPreview() {
     const params = previewParams();
-    if (!params) {
-      return;
-    }
-
-    const requestId = previewRequestId + 1;
-    previewRequestId = requestId;
+    if (!params) return;
+    clearPreview();
+    const requestId = previewRequestId;
     isRefreshingPreview = true;
-    previewError = '';
-    previewText = '';
-    previewTools = [];
-    previewTokens = null;
-    previewToolTokens = null;
-    previewToolCount = null;
-
     try {
-      const result = await previewPrompt({ ...params, include_tools: true });
-      if (requestId !== previewRequestId) {
-        return;
-      }
-      previewTools = result.tools ?? [];
-      previewText = result.text ?? '';
-      previewTokens = result.tokens ?? null;
-      previewToolTokens = result.tool_tokens ?? null;
-      previewToolCount = result.tool_count ?? null;
+      const result = await previewPrompt({
+        ...params,
+        include_tools: true,
+        include_blocks: true,
+      });
+      if (requestId !== previewRequestId) return;
+      preview = result;
     } catch {
       if (requestId !== previewRequestId) {
         return;
@@ -483,6 +471,7 @@ export function createPromptScope(context) {
   }
 
   async function copyPreview() {
+    const previewText = preview?.text;
     if (!previewText) {
       return;
     }
@@ -494,6 +483,7 @@ export function createPromptScope(context) {
       context.showToast(t('systemPrompt.error.copyFailed'), 'error');
     }
   }
+
   function destroy() {
     targetCatalog.dispose();
     scopeLoadRequestId += 1;
@@ -503,125 +493,75 @@ export function createPromptScope(context) {
 
   return {
     destroy,
+    loadData,
+    retryLoad,
+    reloadAgents,
+    followAgentRename,
+    loadProjectTeams,
+    resolveSelection,
+    showSelection,
+    reloadBlocks,
+    scopedParams,
+    canRefreshPreview,
+    schedulePreviewRefresh,
+    refreshPreview,
+    copyPreview,
     get promptScopes() {
       return promptScopes;
     },
-    set promptScopes(value) {
-      promptScopes = value;
-    },
     get selectedScopeKey() {
-      return selectedScopeKey;
-    },
-    set selectedScopeKey(value) {
-      selectedScopeKey = value;
+      return editTarget.key;
     },
     get selectedAgentId() {
       return selectedAgentId;
     },
-    set selectedAgentId(value) {
-      selectedAgentId = value;
+    get editTarget() {
+      return editTarget;
     },
     get previewTools() {
-      return previewTools;
+      return preview?.tools ?? [];
     },
-    set previewTools(value) {
-      previewTools = value;
+    get previewBlocks() {
+      return previewBlocks;
+    },
+    get previewText() {
+      return preview?.text ?? '';
+    },
+    get previewTokens() {
+      return preview?.tokens ?? null;
+    },
+    get previewToolTokens() {
+      return preview?.tool_tokens ?? null;
+    },
+    get previewToolCount() {
+      return preview?.tool_count ?? null;
     },
     get previewError() {
       return previewError;
     },
-    set previewError(value) {
-      previewError = value;
-    },
-    get previewText() {
-      return previewText;
-    },
-    set previewText(value) {
-      previewText = value;
-    },
-    get previewTokens() {
-      return previewTokens;
-    },
-    set previewTokens(value) {
-      previewTokens = value;
-    },
-    get previewToolTokens() {
-      return previewToolTokens;
-    },
-    set previewToolTokens(value) {
-      previewToolTokens = value;
-    },
-    get previewToolCount() {
-      return previewToolCount;
-    },
-    set previewToolCount(value) {
-      previewToolCount = value;
+    get loadError() {
+      return loadError;
     },
     get isLoadingData() {
       return isLoadingData;
     },
-    set isLoadingData(value) {
-      isLoadingData = value;
-    },
     get isRefreshingPreview() {
       return isRefreshingPreview;
-    },
-    set isRefreshingPreview(value) {
-      isRefreshingPreview = value;
     },
     get isAgentScope() {
       return isAgentScope;
     },
-    set isAgentScope(value) {
-      isAgentScope = value;
+    get previewingSharedDefault() {
+      return (
+        !isAgentScope &&
+        promptScopes.some((scope) => scope.agent_id === selectedAgentId)
+      );
     },
     get scopeOptions() {
       return scopeOptions;
     },
-    set scopeOptions(value) {
-      scopeOptions = value;
-    },
     get previewAgentOptions() {
       return previewAgentOptions;
-    },
-    set previewAgentOptions(value) {
-      previewAgentOptions = value;
-    },
-    get loadData() {
-      return loadData;
-    },
-    get reloadAgents() {
-      return reloadAgents;
-    },
-    get loadProjectTeams() {
-      return loadProjectTeams;
-    },
-    get resolveSelection() {
-      return resolveSelection;
-    },
-    get showSelection() {
-      return showSelection;
-    },
-    get loadBlocksForScope() {
-      return loadBlocksForScope;
-    },
-    get scopedParams() {
-      return scopedParams;
-    },
-    get blocksScopeKey() {
-      return blocksScopeKey;
-    },
-    get canRefreshPreview() {
-      return canRefreshPreview;
-    },
-    get schedulePreviewRefresh() {
-      return schedulePreviewRefresh;
-    },
-    get refreshPreview() {
-      return refreshPreview;
-    },
-    get copyPreview() {
-      return copyPreview;
     },
   };
 }

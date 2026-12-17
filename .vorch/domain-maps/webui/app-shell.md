@@ -117,7 +117,7 @@ Places per view (details with each view's map):
 | Terminals | `[groupId]` | the default group |
 | Skills | `[collection]`, `[collection, skillId]`, `['directories']` | `['overview']` |
 | Settings | `[pageId]`, `[pageId, sectionId]` (a bare page or section id is corrected), `['archive', entryId]` (an Archive entry), `['debug', traceId]` (a trace) | `['general']` |
-| System Prompt (inside Agents) | `[tab, 'agent:<id>']`, `[tab, 'default', 'agent:<previewAgentId>']` | the default scope previewed with the first Agent |
+| System Prompt (inside Agents) | `[tab, 'agent:<id>']`, `[tab, 'default', 'agent:<previewAgentId>']` | the first Agent's own prompt scope if enabled, otherwise Default for that Agent |
 | Automations (Cron) | `[jobId]` for Runs, `[jobId, 'settings']` or `['new']`. Older category-prefixed links also resolve. | Overview. Choosing Automations in the Main menu opens Overview. Back/Forward restores the addressed place. |
 | Calendar | `[mode, 'YYYY-MM-DD']` | `month` at today in the server zone |
 | Insights (`statistics`) | `[subView]`; `['logs', ...]` (the rest is the Logs tab's place) | `['overview']` |

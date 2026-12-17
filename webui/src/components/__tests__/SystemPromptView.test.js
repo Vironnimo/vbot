@@ -20,6 +20,7 @@ import {
   clickTab,
   setupSystemPromptViewSuite,
 } from './SystemPromptView.support.js';
+import { createStandaloneNavigation } from '../../lib/navigation.svelte.js';
 
 function hasCall(method) {
   return rpcMock.mock.calls.some((call) => call[0] === method);
@@ -46,7 +47,10 @@ describe('SystemPromptView blocks', () => {
     rpcMock.mockImplementation(createRpcMock(options));
     suite.mountedComponent = mount(SystemPromptView, {
       target: document.body,
-      props,
+      props: {
+        navigation: createStandaloneNavigation(['prompt', 'default']),
+        ...props,
+      },
     });
     flushSync();
     const expectedIds = (options.blocks ?? baseBlocks()).map(
@@ -62,7 +66,7 @@ describe('SystemPromptView blocks', () => {
       'core:intro',
       'memory:guidance',
       'tool:bash',
-      'data:soul',
+      'core:soul',
     ]);
     expect(document.querySelectorAll('.sp-block-owner')).toHaveLength(4);
     expect(document.querySelector('.sp-scroll.view-frame')).toBeTruthy();
@@ -89,7 +93,7 @@ describe('SystemPromptView blocks', () => {
 
     // The data block renders a read-only presentation whose preview opens on
     // demand.
-    const dataBlock = blockElement('data:soul');
+    const dataBlock = blockElement('core:soul');
     expect(dataBlock.querySelector('textarea')).toBeNull();
     expect(dataBlock.querySelector('.sp-data-block')).toBeTruthy();
     expect(dataBlock.querySelector('.sp-data-preview')).toBeNull();
@@ -198,7 +202,7 @@ describe('SystemPromptView blocks', () => {
       'memory:guidance',
       'tool:bash',
       'core:intro',
-      'data:soul',
+      'core:soul',
     ];
     expect(blockIds()).toEqual(movedOrder);
     expect(
@@ -377,6 +381,9 @@ describe('SystemPromptView blocks', () => {
     });
 
     const removeLabel = t('common.remove');
+    expect(blockElement('user:my-note').textContent).not.toContain(
+      t('systemPrompt.fragmentEditor.reset'),
+    );
     Array.from(
       blockElement('user:my-note').querySelectorAll('button.btn-danger'),
     )

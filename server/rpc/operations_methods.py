@@ -25,6 +25,7 @@ from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_DOMAIN, RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.validation import (
     _draft_working_project,
+    _optional_bool,
     _optional_positive_integer,
     _optional_string,
     _reject_unsupported,
@@ -249,9 +250,9 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
         rpc_request_fields("prompt.preview"),
         "prompt.preview",
     )
-    include_tools = params.get("include_tools", False)
-    if not isinstance(include_tools, bool):
-        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.include_tools must be a boolean")
+    include_tools = _optional_bool(params, "include_tools", default=False)
+    include_blocks = _optional_bool(params, "include_blocks", default=False)
+    blocks: list[JsonObject] | None = [] if include_blocks else None
     scope = params.get("scope")
     try:
         # An Agent scope reads its Agent, so validation runs off the Event Loop.
@@ -349,6 +350,7 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
         text = await prompt_manager.build_system_prompt_async(
             agent,
             scope=prompt_scope,
+            block_details=blocks,
             agent_body=runtime_agent_body(agent),
             project_context=project_context,
             working_project_context=working_project_context,
@@ -399,6 +401,8 @@ async def _preview_prompt(state: Any, params: JsonObject) -> JsonObject:
     }
     if include_tools:
         result["tools"] = tools
+    if blocks is not None:
+        result["blocks"] = blocks
     return result
 
 

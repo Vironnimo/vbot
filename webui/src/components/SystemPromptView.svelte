@@ -33,8 +33,9 @@
     // `[tab, 'default', 'agent:<id>']` for the default scope previewed with
     // that Agent. The Agents editor links to `['edit', 'agent:<id>']`, which
     // shows the default scope when that Agent has no scope of its own. An
-    // empty place shows the Prompt tab with the default scope.
+    // empty place shows the Prompt tab with the first Agent's effective scope.
     navigation = createStandaloneNavigation(),
+    subscribeAgentRenames = null,
     onToast = noop,
     // Bumped when the Agents change, such as a new name.
     agentsRefreshToken = 0,
@@ -63,8 +64,8 @@
     get showToast() {
       return showToast;
     },
-    get clearAutoSaveTimers() {
-      return editor.clearAutoSaveTimers;
+    get leaveScope() {
+      return editor.leaveScope;
     },
     get blocks() {
       return editor.blocks;
@@ -83,8 +84,8 @@
     get scopedParams() {
       return scope.scopedParams;
     },
-    get blocksScopeKey() {
-      return scope.blocksScopeKey;
+    get editTarget() {
+      return scope.editTarget;
     },
     get schedulePreviewRefresh() {
       return scope.schedulePreviewRefresh;
@@ -92,18 +93,17 @@
     get showToast() {
       return showToast;
     },
-    get selectedScopeKey() {
-      return scope.selectedScopeKey;
-    },
-    get loadBlocksForScope() {
-      return scope.loadBlocksForScope;
+    get reloadBlocks() {
+      return scope.reloadBlocks;
     },
   });
 
   onMount(() => {
+    const unsubscribe = subscribeAgentRenames?.(scope.followAgentRename);
     scope.loadData();
     scope.loadProjectTeams();
     return () => {
+      unsubscribe?.();
       scope.destroy();
       editor.destroy();
     };
@@ -125,9 +125,8 @@
 
   // Place -> shown scope and preview Agent, once the scope list has loaded;
   // the tab follows the place directly. What cannot be shown (a scope that
-  // no longer exists, an unknown Agent, an empty place) falls back to the
-  // default scope and the first Agent, and the place is corrected without a
-  // step.
+  // no longer exists, an unknown Agent, an empty place) is corrected without
+  // a step.
   $effect(() => {
     const place = navigation.place;
     if (!scopesLoaded) return;
@@ -172,10 +171,10 @@
   function selectionFromPlace(place) {
     const [, scopeKey = '', agentSegment = ''] = place;
     if (scopeKey.startsWith(AGENT_PREFIX)) {
-      return { scopeKey, agentId: scopeKey.slice(AGENT_PREFIX.length) };
+      return { scopeKey };
     }
     return {
-      scopeKey: 'default',
+      scopeKey: scopeKey === 'default' ? 'default' : undefined,
       agentId: agentSegment.startsWith(AGENT_PREFIX)
         ? agentSegment.slice(AGENT_PREFIX.length)
         : '',
@@ -208,7 +207,7 @@
 
   function selectPreviewAgent(agentId) {
     if (agentId === scope.selectedAgentId) return false;
-    return openSelection({ scopeKey: AGENT_PREFIX + agentId, agentId });
+    return openSelection({ agentId });
   }
 
   function selectScope(scopeKey) {
@@ -291,6 +290,11 @@
           >{t('systemPrompt.preview.refresh')}</Button
         >
       </div>
+      {#if scope.previewingSharedDefault}
+        <Banner variant="neutral"
+          >{t('systemPrompt.preview.defaultOverride')}</Banner
+        >
+      {/if}
       <div class="view-toolbar view-toolbar--tabs sp-navigation">
         <TabList
           items={tabs}
@@ -302,6 +306,14 @@
       </div>
     </div>
     <div class="sp-scroll view-frame">
+      {#if scope.loadError}
+        <Banner variant="error">
+          {scope.loadError}
+          <Button variant="secondary" onClick={scope.retryLoad}
+            >{t('common.retry')}</Button
+          >
+        </Banner>
+      {/if}
       <div
         class="sp-editor"
         hidden={activeTab !== 'edit'}
@@ -327,7 +339,7 @@
               onValueChange={selectScope}
             />
           </div>
-          {#if !scope.isLoadingData}
+          {#if !scope.isLoadingData && !scope.loadError}
             <div class="sp-blocklist-toolbar-actions view-toolbar__actions">
               <Button
                 variant="secondary"
@@ -351,7 +363,7 @@
           <Banner variant="neutral">
             {t('common.loading')}
           </Banner>
-        {:else}
+        {:else if !scope.loadError}
           <details
             class="sp-blocklist-guide"
             aria-labelledby="sp-blocklist-guide-title"
@@ -492,7 +504,7 @@
                         ? t('systemPrompt.blockList.edit')
                         : t('systemPrompt.blockList.inspect')}
                   </Button>
-                  {#if block.editable && !(scope.isAgentScope && editor.isInherited(block) && !block.isModified)}
+                  {#if block.editable && !editor.isCustomBlock(block) && !(scope.isAgentScope && editor.isInherited(block))}
                     <Button
                       variant="secondary"
                       class="sp-btn-sm"
@@ -539,12 +551,13 @@
                       editor.handleTextareaInput(block.id, value)}
                   />
                 {:else}
+                  {@const preview = scope.previewBlocks.get(block.id)}
                   <div class="sp-data-block">
                     <div class="sp-data-block-head">
                       <span class="sp-data-block-label"
                         >{editor.dataKindLabel()}</span
                       >
-                      {#if block.preview}
+                      {#if preview}
                         <button
                           type="button"
                           class="sp-data-toggle"
@@ -557,11 +570,19 @@
                         </button>
                       {/if}
                     </div>
-                    {#if block.preview && block.previewExpanded}
-                      <pre class="sp-data-preview">{block.preview}</pre>
-                    {:else if !block.preview}
+                    {#if preview && block.previewExpanded}
+                      <pre class="sp-data-preview">{preview}</pre>
+                    {:else if !preview}
                       <span class="sp-data-empty">
-                        {t('systemPrompt.blockList.dataEmpty')}
+                        {#if scope.isRefreshingPreview}
+                          {t('common.loading')}
+                        {:else if scope.previewError}
+                          {scope.previewError}
+                        {:else if !scope.canRefreshPreview()}
+                          {t('systemPrompt.preview.empty')}
+                        {:else}
+                          {t('systemPrompt.blockList.dataEmpty')}
+                        {/if}
                       </span>
                     {/if}
                   </div>
@@ -587,7 +608,7 @@
           </div>
         {/if}
       </div>
-      {#if activeTab !== 'edit'}
+      {#if activeTab !== 'edit' && !scope.loadError}
         <div
           class="sp-reader"
           role="tabpanel"

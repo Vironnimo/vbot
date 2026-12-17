@@ -115,6 +115,7 @@ class StubPrompts:
         workspace_includes: object = None,
         pinned_block_order: Sequence[str] = (),
         request_block_definitions: object = (),
+        block_details: list[JsonObject] | None = None,
         thinking_effort: str | None = None,
         model_direct_inputs: str = "",
     ) -> str:

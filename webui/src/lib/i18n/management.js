@@ -1057,7 +1057,9 @@ export default Object.freeze({
   'systemPrompt.preview.about': 'About this preview',
   'systemPrompt.preview.refresh': 'Refresh',
   'systemPrompt.preview.baseline':
-    'Current Agent configuration. A running Session can also contain pinned context, additional Tools, and conversation results.',
+    'This preview uses the selected prompt scope and Agent. A running Session can also contain pinned context, additional Tools, and conversation results.',
+  'systemPrompt.preview.defaultOverride':
+    'You are previewing Default. This Agent uses a custom System Prompt.',
   'systemPrompt.preview.noText':
     'The current configuration produces an empty System Prompt.',
   'systemPrompt.blockList.off': 'Off',

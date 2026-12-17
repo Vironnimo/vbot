@@ -777,9 +777,13 @@ async def test_preview_renders_the_working_project_of_an_identity_agent(
         session_projects={"in-vbot": "vbot", "in-workspace": None},
     )
 
-    result = await _preview_prompt(state, {"agent_id": "coder", **params})
+    result = await _preview_prompt(state, {"agent_id": "coder", "include_blocks": True, **params})
 
     assert skills_for_calls == [(skill_project, "coder")]
+    blocks = result["blocks"]
+    assert result["text"] == "\n\n".join(block["text"] for block in blocks if block["included"])
+    project_block = next(block for block in blocks if block["id"] == "core:working_project")
+    assert bool(project_block["text"]) is (skill_project is not None)
     assert "## vBot Environment" in result["text"]
     assert f"Identity Workspace {model_path(identity_workspace)}" in result["text"]
     assert ("## Working Project" in result["text"]) is (skill_project is not None)
@@ -916,6 +920,9 @@ async def test_preview_rejects_restricted_ssh_before_reading_project_content(
             {"agent_id": "coder", "include_tools": 1}, "invalid_request", id="number-inspection"
         ),
         pytest.param(
+            {"agent_id": "coder", "include_blocks": "true"}, "invalid_request", id="string-blocks"
+        ),
+        pytest.param(
             {"agent_id": "coder", "session_id": "s1", "working_project_id": None},
             "invalid_request",
             id="session-and-draft-project",
@@ -964,6 +971,7 @@ async def test_preview_inspects_only_effective_provider_definitions(
     inspected = await _preview_prompt(state, {"agent_id": "coder", "include_tools": True})
 
     assert "tools" not in ordinary
+    assert "blocks" not in ordinary
     assert {key: value for key, value in inspected.items() if key != "tools"} == ordinary
     assert [entry["definition"]["name"] for entry in inspected["tools"]] == expected
     assert [
