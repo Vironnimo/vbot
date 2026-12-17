@@ -1380,6 +1380,9 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
 ):
     tools = ["add", "pair", "odd"]
     published: list[list[str]] = []
+    refresh_waiting = asyncio.Event()
+    release_refresh = asyncio.Event()
+    listings = 0
     # A schema vBot's Tool contract refuses costs only that Tool; one written for
     # an older draft is listed in the contract's dialect.
     schemas = {
@@ -1389,23 +1392,29 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
 
     async def call(server_context, params):
         tools.append("added")
-        # A burst of changes: one refresh follows.
-        for _ in range(3):
+        # Additional changes inside the same debounce period join this refresh.
+        for _ in range(2):
             await server_context.session.send_tool_list_changed()
         return types.CallToolResult(content=[])
 
     async def list_tools(server_context, params):
-        return types.ListToolsResult(
+        nonlocal listings
+        listings += 1
+        result = types.ListToolsResult(
             tools=[
                 types.Tool(name=name, input_schema=schemas.get(name, {"type": "object"}))
                 for name in tools
             ]
         )
+        if listings == 1:
+            # The first snapshot is already stale before its response arrives.
+            await server_context.session.send_tool_list_changed()
+        return result
 
     async def sleep(delay):
-        await asyncio.sleep(0)
+        refresh_waiting.set()
+        await release_refresh.wait()
 
-    monkeypatch.setattr(mcp_client, "_sleep", sleep)
     monkeypatch.setattr(mcp_protocol, "_sleep", sleep)
     caplog.set_level(logging.WARNING, logger="vbot.extensions.mcp")
     server = Server("changes", on_call_tool=call, on_list_tools=list_tools)
@@ -1416,14 +1425,14 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
     )
     try:
         async with asyncio.timeout(10):
+            runner.start()
+            await refresh_waiting.wait()
             await runner.invoke("tools/call", {"name": "add"})
-            while (
-                runner.catalog["tools"][-1]["name"] != "added"
-                or not runner._protocol._subscriptions["catalog-refresh"].done()
-                or len(_notified(runner)) < 3
-            ):
+            while len(_notified(runner)) < 3:
                 await asyncio.sleep(0)
-        # Republished once: refreshes that find the same catalog publish nothing.
+            release_refresh.set()
+            await runner._protocol._subscriptions["catalog-refresh"]
+        assert listings == 2
         assert published == [["add", "pair"], ["add", "pair", "added"]]
         assert runner.catalog["tools"][1]["inputSchema"]["properties"]["pair"] == {
             "prefixItems": [{"type": "string"}]
@@ -1442,6 +1451,40 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
         logged = [record.getMessage() for record in caplog.records if "skipped" in record.msg]
         assert len(logged) == 1
         assert "missing" not in logged[0]
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_completion_uses_unambiguous_references_and_optional_context(host, monkeypatch):
+    seen = []
+
+    async def complete(server_context, params):
+        seen.append((params.ref.type, params.context.arguments if params.context else None))
+        return types.CompleteResult(completion=types.Completion(values=["sample"]))
+
+    server = Server("completion", on_completion=complete)
+    runner = runner_for(host, StreamServer(server), monkeypatch)
+    arguments = {"argument": {"name": "item", "value": "sa"}}
+    prompt = {"name": "prompt"}
+    resource = {"uri": "example://resources/{item}"}
+    try:
+        for ref, extra in (
+            (prompt, None),
+            (resource, {"arguments": {"category": "book"}}),
+            ({**prompt, **resource, "type": "ref/prompt"}, None),
+        ):
+            result = await runner.invoke(
+                "completion/complete", {**arguments, "ref": ref, "context": extra}
+            )
+            assert result["completion"]["values"] == ["sample"]
+        with pytest.raises(ValueError, match="ref"):
+            await runner.invoke("completion/complete", {**arguments, "ref": {**prompt, **resource}})
+        assert seen == [
+            ("ref/prompt", None),
+            ("ref/resource", {"category": "book"}),
+            ("ref/prompt", None),
+        ]
     finally:
         await runner.close()
 

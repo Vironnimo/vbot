@@ -111,7 +111,13 @@ def _model_schema_json(operation: str) -> str:
     Building it from the pydantic model takes milliseconds, and every browse
     of a connection lists all operations twice (target and definition).
     """
-    return json.dumps(OPERATION_MODELS[operation].model_json_schema(by_alias=True))
+    schema = OPERATION_MODELS[operation].model_json_schema(by_alias=True)
+    if operation == "completion/complete":
+        # Both references default their type. Do not guess when a name and a
+        # URI together match both branches without an explicit type.
+        reference = schema["properties"]["ref"]
+        reference["oneOf"] = reference.pop("anyOf")
+    return json.dumps(schema)
 
 
 def operation_schema(operation: str) -> dict[str, Any]:
@@ -341,17 +347,12 @@ class ConnectionProtocol:
                 )
             )
         if operation == "completion/complete":
-            reference = arguments["ref"]
-            model = (
-                types.PromptReference
-                if reference["type"] == "ref/prompt"
-                else types.ResourceTemplateReference
-            )
+            params = types.CompleteRequestParams.model_validate(arguments)
             return dump(
                 await client.complete(
-                    model.model_validate(reference),
+                    params.ref,
                     arguments["argument"],
-                    arguments.get("context", {}).get("arguments"),
+                    params.context.arguments if params.context is not None else None,
                 )
             )
         if operation == "resources/subscribe":
@@ -620,11 +621,15 @@ class ConnectionProtocol:
         client = self._runner.client
         if (
             client is None
-            or self._runner.state != "connected"
+            or self._runner.state not in {"connecting", "connected"}
             or client.protocol_version >= DISCOVERY_PROTOCOL_VERSION
         ):
             return
         self._catalog_stale = True
+        # A legacy notification can arrive while the initial catalog is
+        # being listed. Admission starts only after that listing succeeds.
+        if self._runner.state == "connecting":
+            return
         refresh = self._subscriptions.get("catalog-refresh")
         if refresh is None or refresh.done():
             self._subscriptions["catalog-refresh"] = asyncio.create_task(
@@ -635,9 +640,10 @@ class ConnectionProtocol:
         # A notification inside a call may have started this task; it is no part of that call.
         _CURRENT_CALL.set(None)
         while self._catalog_stale:
-            self._catalog_stale = False
-            # Changes reported meanwhile join this refresh.
             await _sleep(CATALOG_REFRESH_DELAY_SECONDS)
+            # Include the whole burst, but refresh again for changes that
+            # arrive once listing has begun.
+            self._catalog_stale = False
             await self._refresh_after_notification()
 
     async def _refresh_after_notification(self) -> None:

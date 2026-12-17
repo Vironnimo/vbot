@@ -575,8 +575,11 @@ class ConnectionRunner:
                 assert self.client is not None
                 self._protocol._check_results(self.client)
                 self._protocol._transport_warned = False
+                self._protocol._catalog_stale = False
                 await self._protocol._refresh()
                 self.state = "connected"
+                if self._protocol._catalog_stale:
+                    self._protocol._catalog_changed()
                 self.error = None
                 self._reconnects = 0
                 self._log_connected()
