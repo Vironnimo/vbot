@@ -283,6 +283,9 @@ class PromptBlockCatalog:
         prompt_scope = self._resolve_edit_scope(scope)
         if not block_id.startswith(USER_BLOCK_ID_PREFIX):
             raise PromptError(f"only custom user blocks can be removed: {block_id}")
+        slug = block_id.removeprefix(USER_BLOCK_ID_PREFIX)
+        if not is_valid_agent_id(slug):
+            raise PromptError(f"invalid custom block slug: {slug!r}")
         scope_key = self.scope_key(prompt_scope)
         previous = self.resolve_layout(scope_key)
         remaining = [entry for entry in previous if entry.id != block_id]
