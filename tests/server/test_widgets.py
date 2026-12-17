@@ -135,10 +135,19 @@ def test_a_shown_widget_is_served_and_its_values_reach_the_agent_with_the_messag
     [
         ('﻿<!DOCTYPE html>\n<!-- v2 -->\n<html lang="de">\n<head>', "<head>"),
         ("<html><body>No head</body></html>", "<html>"),
+        ("""<html title="a > b"><head data-x='1 > 0'>""", "<head data-x='1 > 0'>"),
         ('<p>x</p><script>const page = "<html><head>";</script>', None),
         ("<!-- <head> --><p>x</p>", None),
+        ("<!-- top --><div>x</div><!-- more --><html><head>", None),
     ],
-    ids=["document", "document-without-head", "html-in-script", "head-in-comment"],
+    ids=[
+        "document",
+        "document-without-head",
+        "quoted-tags",
+        "html-in-script",
+        "head-in-comment",
+        "separate-comments",
+    ],
 )
 def test_only_a_leading_html_tag_makes_a_whole_document(code: str, shell_after: str | None) -> None:
     document = widget_document("Plan", code).decode()
