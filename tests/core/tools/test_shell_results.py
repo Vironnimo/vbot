@@ -676,7 +676,7 @@ async def test_powershell_error_preserves_independent_native_failure_advice(
     payload = data(result)
     assert payload["failed_programs"] == ["rg.exe exited with code 2"]
     assert "PowerShell emitted an error" in payload["hint"]
-    assert "Get-ChildItem src/*.js" in payload["hint"]
+    assert "PowerShell passes `src/*.js`" in payload["hint"]
     assert [
         block
         for block in shell_detail_blocks({"command": command}, result)
