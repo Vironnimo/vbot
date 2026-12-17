@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
 import threading
 from pathlib import Path
@@ -130,13 +131,22 @@ async def test_add_creates_the_project_with_seeded_defaults_and_a_scan_preview(
 
 
 @pytest.mark.asyncio
-async def test_add_derives_the_project_id_from_the_cwd_of_a_bare_repo(tmp_path: Path) -> None:
+@pytest.mark.parametrize("location", ["{repo}", "~", ".", "nested/.."])
+async def test_add_derives_the_project_id_from_the_cwd_of_a_bare_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str
+) -> None:
     state = _make_state(tmp_path)
     repo = _make_repo(tmp_path, "my-repo")
+    (repo / "nested").mkdir()
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("HOME", str(repo))
+    monkeypatch.setenv("USERPROFILE", str(repo))
 
-    result = await rpc_result(state, "project.add", cwd=str(repo))
+    result = await rpc_result(state, "project.add", cwd=location.format(repo=repo))
 
     assert result["project"]["project_id"] == "my-repo"
+    assert result["project"]["display_name"] == repo.name
+    assert result["project"]["cwd"] == str(repo.resolve())
     # Neither Agent format is present: the non-interactive default is opencode.
     assert result["project"]["sources"] == []
     assert result["scan"]["team"] == []
@@ -338,21 +348,33 @@ async def test_add_report_flags_unconfigured_model(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_add_detects_mixed_sources(tmp_path: Path) -> None:
+async def test_add_detects_mixed_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     state = _make_state(tmp_path)
-    repo = _make_repo(tmp_path, "repo")
+    repo = _make_repo(Path.home(), "repo")
+    cwd = "~/repos/repo"
     _write_agent(repo, "builder.md")
     _write_claude_agent(repo, "reviewer.md", "reviewer")
     # An instruction file is no Source: the main instruction file loads on its own.
     (repo / "CLAUDE.md").write_text("Instructions", encoding="utf-8")
-    detected = await rpc_result(state, "project.detect", cwd=str(repo))
+    detected = await rpc_result(state, "project.detect", cwd=cwd)
+    assert detected == await rpc_result(state, "project.detect", cwd=str(repo))
     assert {item["id"] for item in detected["sources"]} == {"opencode.agents", "claude.agents"}
-    result = await rpc_result(state, "project.add", cwd=str(repo))
+    result = await rpc_result(state, "project.add", cwd=cwd)
+    assert result["project"]["cwd"] == str(repo.resolve())
     assert [member["agent_id"] for member in result["scan"]["team"]] == ["builder", "reviewer"]
-    assert await rpc_result(state, "project.detect", cwd=str(tmp_path / "missing")) == {
-        "cwd_exists": False,
-        "sources": [],
-    }
+    if os.name == "nt":
+        # Match the isolated profile so Windows expands named homes.
+        monkeypatch.setenv("USERNAME", Path.home().name)
+        named = f"~{Path.home().name}/repos/repo"
+        assert await rpc_result(state, "project.detect", cwd=named) == detected
+        for invalid in ("~..", "~.", "~bad|name"):
+            assert not (await rpc_result(state, "project.detect", cwd=invalid))["cwd_exists"]
+    monkeypatch.setattr(os.path, "expanduser", lambda path: path)
+    for missing in (str(tmp_path / "missing"), "~unknown/repo"):
+        assert await rpc_result(state, "project.detect", cwd=missing) == {
+            "cwd_exists": False,
+            "sources": [],
+        }
 
 
 @pytest.mark.parametrize(
@@ -553,10 +575,11 @@ async def test_set_invalidates_the_skill_inventory_only_when_a_skill_field_chang
 @pytest.mark.asyncio
 async def test_set_cwd_rescans_team(tmp_path: Path) -> None:
     state, _repo = await _vbot_state(tmp_path, "builder.md")
-    moved = _make_repo(tmp_path, "vbot-moved", "builder.md", "tester.md")
+    moved = _make_repo(Path.home(), "vbot-moved", "builder.md", "tester.md")
 
-    result = await rpc_result(state, "project.set", project_id="vbot", cwd=str(moved))
+    result = await rpc_result(state, "project.set", project_id="vbot", cwd="~/repos/vbot-moved")
 
+    assert result["project"]["cwd"] == str(moved.resolve())
     assert _team(result) == ["builder", "tester"]
 
 
@@ -589,6 +612,7 @@ async def test_set_sources_switches_team_without_restart(tmp_path: Path) -> None
 @pytest.mark.asyncio
 async def test_set_adopts_skill_folders_inside_and_outside_the_repository(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A folder inside the repository is stored relative to it, one elsewhere
     # absolute; a folder that is gone stays listed with a finding instead of
@@ -621,6 +645,16 @@ async def test_set_adopts_skill_folders_inside_and_outside_the_repository(
         project_id="vbot",
         sources=[{"id": "folder:nowhere", "enabled": True}],
     )
+
+    def unreadable(_path: Path) -> bool:
+        raise PermissionError("test folder unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("core.projects.sources.catalog.is_dir_strict", unreadable)
+        unavailable = await rpc_error(
+            state, "project.set", project_id="vbot", sources=[{"id": "folder:blocked"}]
+        )
+    assert unavailable["code"] == "invalid_request"
     shutil.rmtree(repo / ".vbot")
     gone = await rpc_result(state, "project.show", project_id="vbot")
 

@@ -1,7 +1,6 @@
 """Project cwd normalization, identity keys, and the duplicate-cwd check.
 
-Deployment is Linux, development is Windows (see PROJECT.md → Context), so cwd
-handling is **both-flavored and explicit** rather than relying on host behavior:
+Local paths belong to the vBot server. SSH repositories use their remote paths.
 
 - A *canonical cwd key* is what duplicate detection compares. It resolves
   symlinks (``os.path.realpath``), drops a trailing separator, and collapses
@@ -24,6 +23,7 @@ import unicodedata
 from pathlib import Path
 
 from core.settings import AGENT_ID_PATTERN, PROJECT_ID_PATTERN
+from core.utils.ids import is_reserved_name
 
 # Longest slug length, matching both PROJECT_ID_PATTERN and AGENT_ID_PATTERN
 # (leading char + up to 63 more). The two patterns are identical filesystem-safe
@@ -39,6 +39,21 @@ _SLUG_EDGE_PATTERN = re.compile(r"^[-_]+|[-_]+$")
 _CWD_CASE_INSENSITIVE = os.name == "nt"
 
 
+def expand_local_path(raw: str) -> Path:
+    """Expand a Project or Skill folder path, reporting an unknown home as invalid input."""
+    path = Path(raw)
+    if os.name == "nt" and path.parts and path.parts[0].startswith("~"):
+        # Windows expanduser builds a sibling of the current profile. A
+        # username such as ".." must not turn into directory navigation.
+        user = path.parts[0][1:]
+        if user and (user in {".", ".."} or is_reserved_name(user)):
+            raise ValueError(f"Invalid Windows home directory name: {user!r}")
+    try:
+        return path.expanduser()
+    except RuntimeError as error:
+        raise ValueError(str(error)) from error
+
+
 def normalize_cwd(cwd: str | os.PathLike[str]) -> Path:
     """Return the stored, display-facing absolute cwd: resolved, case preserved.
 
@@ -52,7 +67,7 @@ def normalize_cwd(cwd: str | os.PathLike[str]) -> Path:
         raise ValueError("cwd must be a non-empty path")
     # realpath resolves symlinks and normalizes separators/`.`/`..` on both
     # flavors; Path keeps the result first-class for callers.
-    return Path(os.path.realpath(Path(raw).expanduser()))
+    return Path(os.path.realpath(expand_local_path(raw)))
 
 
 def cwd_identity_key(cwd: str | os.PathLike[str]) -> str:

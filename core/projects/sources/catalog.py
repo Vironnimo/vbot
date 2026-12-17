@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from core.projects.paths import expand_local_path
 from core.projects.sources._reading import SourceError, is_dir_strict, is_file_strict
 from core.projects.sources.profile import AgentProfile, SourceSelection
 from core.utils.file_status import is_link_status
@@ -345,7 +346,7 @@ def adopt_folder_sources(
         if raw is None or selection.id in known:
             result.append(selection)
             continue
-        folder = Path(raw).expanduser()
+        folder = expand_local_path(raw)
         folder = folder if folder.is_absolute() else root / folder
         if not is_dir_strict(folder):
             raise ValueError(f"Skill folder is not an existing directory: {raw}")
