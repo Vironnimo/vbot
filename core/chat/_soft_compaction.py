@@ -166,6 +166,7 @@ def cache_state(
     *,
     provider_id: str,
     public_model: str,
+    model_reference: str,
     retention_seconds: Callable[[], int],
     now: Callable[[], float] = time.time,
 ) -> CacheState:
@@ -180,7 +181,14 @@ def cache_state(
             break
     if previous is None:
         return CacheState(None, None)
-    if previous.model != public_model:
+    # Reasoning replay records the resolved Connection and Account. An
+    # explicit selection can name the very same route as the implicit one.
+    same_route = (
+        previous.reasoning_scope == model_reference
+        if previous.reasoning_scope
+        else previous.model in (public_model, model_reference)
+    )
+    if not same_route:
         return CacheState(SoftCompactionFacts("route_changed"), None)
     try:
         ended = datetime.fromisoformat(previous.timestamp).timestamp()
