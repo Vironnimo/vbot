@@ -9,7 +9,7 @@ from codecs import utf_8_decode
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
@@ -146,7 +146,9 @@ class AttachmentTypeNotAllowedError(AttachmentError):
     """Raised when a file's sniffed MIME type is outside the allowlist."""
 
 
-def validate_attachment_metadata_data(data: Any) -> list[JsonDiagnostic]:
+def validate_attachment_metadata_data(
+    data: Any, *, expected_id: str | None = None
+) -> list[JsonDiagnostic]:
     """Validate one decoded attachment sidecar (``artifacts/attachments/<id>.json``)."""
 
     if not isinstance(data, dict):
@@ -159,6 +161,13 @@ def validate_attachment_metadata_data(data: Any) -> list[JsonDiagnostic]:
     )
     for name in ("id", "filename", "stored_at"):
         validate_non_empty_string(diagnostics, f"$.{name}", data.get(name), required=True)
+    attachment_id = data.get("id")
+    if isinstance(attachment_id, str) and attachment_id.strip():
+        normalized = attachment_id.lower()
+        if not is_safe_id(normalized):
+            add_error(diagnostics, "$.id", "must be a valid attachment id")
+        elif expected_id is not None and normalized != expected_id:
+            add_error(diagnostics, "$.id", "must match the attachment metadata filename")
     media_type = data.get("media_type")
     if not isinstance(media_type, str) or media_type not in _CANONICAL_EXTENSION_BY_MEDIA_TYPE:
         add_error(diagnostics, "$.media_type", "must be a media type vBot stores attachments as")
@@ -172,7 +181,8 @@ def validate_attachment_metadata_data(data: Any) -> list[JsonDiagnostic]:
 def validate_attachment_metadata_file(path: str | Path) -> JsonValidationReport:
     """Validate one attachment sidecar without reading its blob."""
 
-    return validate_json_file(path, validate_attachment_metadata_data, missing_ok=False)
+    validator = partial(validate_attachment_metadata_data, expected_id=Path(path).stem.lower())
+    return validate_json_file(path, validator, missing_ok=False)
 
 
 # Written only to cache a transcription; a sidecar that fails to load is left unchanged.
@@ -385,9 +395,8 @@ class AttachmentStore:
         if self._regular_file_status(sidecar_path) is None:
             raise AttachmentNotFoundError(f"Attachment not found: {normalized_id}")
         try:
-            metadata = load_validated_json_file(
-                sidecar_path, validate_attachment_metadata_data, missing_ok=True
-            )
+            validator = partial(validate_attachment_metadata_data, expected_id=normalized_id)
+            metadata = load_validated_json_file(sidecar_path, validator, missing_ok=True)
         except JsonConfigValidationError as exc:
             if isinstance(exc.__cause__, OSError):
                 raise AttachmentError(
@@ -396,11 +405,6 @@ class AttachmentStore:
             raise AttachmentError(f"Invalid attachment metadata: {exc}") from exc
         if metadata is None:
             raise AttachmentNotFoundError(f"Attachment not found: {normalized_id}")
-
-        if metadata["id"].lower() != normalized_id:
-            raise AttachmentError(
-                f"Attachment metadata id mismatch: expected {normalized_id}, got {metadata['id']}"
-            )
 
         blob_path = self._blob_path(normalized_id, metadata["media_type"])
         if canonical_path:

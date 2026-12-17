@@ -591,6 +591,10 @@ def test_get_refuses_a_corrupt_sidecar(tmp_path: Path, corrupt: Callable[[bytes]
 
     with pytest.raises(AttachmentError):
         store.get(record.id)
+    report = validate_attachment_metadata_file(sidecar_path)
+    assert not report.ok
+    if corrupt is _other_id:
+        assert report.diagnostics[0].path == "$.id"
 
 
 @pytest.mark.parametrize(
