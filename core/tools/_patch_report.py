@@ -821,7 +821,10 @@ def patch_result(
     _record_notices(context, files, notes, failed)
     sections.extend(notes)
     sections.extend(_entry_text(entry) for entry in failed)
-    return tool_success({"content": "\n".join(sections)})
+    content = "\n".join(sections)
+    # Multi-file edits trim the end of a partial result, including a final
+    # failure excerpt. Preserve whitespace inside the result and in other calls.
+    return tool_success({"content": content.rstrip() if statuses and failed else content})
 
 
 def edit_outcome(content: str) -> EditOutcome:

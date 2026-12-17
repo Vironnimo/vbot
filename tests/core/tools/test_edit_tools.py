@@ -222,6 +222,13 @@ async def test_edits_apply_in_order_as_one_change(tmp_path, monkeypatch, multipl
             id="same-path-error-belongs-to-each-edit",
         ),
         pytest.param(
+            [("a.txt", "one", "x"), ("b.txt", "two", "two\ntwo   "), ("b.txt", "two", "y")],
+            {"a.txt": b"x\n", "b.txt": b"two\ntwo   \n"},
+            2,
+            1,
+            id="trailing-spaces-in-last-failure-excerpt",
+        ),
+        pytest.param(
             [("a.txt", "one", "1"), {"path": "b.txt", "new_string": "2"}, ("a.txt", "1", "first")],
             {"a.txt": b"first\n", "b.txt": b"two\n"},
             2,
@@ -285,6 +292,8 @@ async def test_multi_file_edits_report_each_items_actual_effect(
 
     assert result["ok"] == (not failed or bool(applied))
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == expected
+    if failed and applied:
+        assert text(result) == text(result).rstrip()
     for number, item in enumerate(arguments["edits"], 1):
         assert f"Edit {number} of {len(items)} ({item['path']}):" in text(result)
     display = tools.display_for_call("edit", arguments, context=ctx, result=result)
