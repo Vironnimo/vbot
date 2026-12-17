@@ -382,7 +382,7 @@ class ClaudeAgentSessions:
         native_factory: Callable[..., NativeSession] = NativeSession,
         temporary_files: TemporaryFileManager | None = None,
         executable_path: Callable[[], str | None] | None = None,
-        observe_usage: Callable[[JsonObject], None] | None = None,
+        usage_observer: Callable[[], Callable[[JsonObject], None]] | None = None,
         on_auth_error: Callable[[bool], None] | None = None,
         on_auth_success: Callable[[bool], None] | None = None,
     ) -> None:
@@ -408,7 +408,7 @@ class ClaudeAgentSessions:
                     pending,
                     sdk,
                     temporary_files=temporary_files,
-                    observe_usage=observe_usage,
+                    observe_usage=usage_observer() if usage_observer else None,
                     restore=restore,
                 )
 

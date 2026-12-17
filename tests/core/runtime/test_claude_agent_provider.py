@@ -69,7 +69,7 @@ class _NativeSessions:
     async def probe_usage(self) -> None:
         self.usage_probes += 1
         if self.usage is not None:
-            self.bindings["observe_usage"](self.usage)
+            self.bindings["usage_observer"]()(self.usage)
 
     async def close_sessions(self, sessions: set[tuple[str, str]]) -> None:
         self.closed_sessions.append(sessions)
@@ -660,6 +660,54 @@ async def test_usage_reports_ask_claude_code_for_missing_or_stale_windows(
 
 
 @pytest.mark.asyncio
+async def test_reconnect_retires_old_native_measurements_without_repeating_a_paid_probe(
+    native_runtime: tuple[Runtime, list[_NativeSessions]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, registries = native_runtime
+    runtime.storage.set_provider_connection_enabled(CONNECTION, True)
+    owner = runtime._provider_runtime
+    assert owner is not None
+    native = registries[0]
+    started, release = asyncio.Event(), asyncio.Event()
+    info = {"status": "allowed", "rate_limit_type": "five_hour", "utilization": 0.25}
+
+    async def delayed_probe() -> None:
+        native.usage_probes += 1
+        observe = native.bindings["usage_observer"]()
+        started.set()
+        try:
+            await release.wait()
+        finally:
+            # A final native event can arrive during cleanup.
+            observe({**info, "utilization": 0.9})
+
+    monkeypatch.setattr(native, "probe_usage", delayed_probe)
+    service = runtime.provider_usage
+    assert not (await service.report([CONNECTION])).providers
+    probe = owner._claude_usage_probe
+    assert probe is not None
+    await started.wait()
+    old_run = native.bindings["usage_observer"]()
+    old_run(info)
+    runtime.account_credentials_changed("openai", "subscription", "default")
+    assert (await service.report([CONNECTION])).providers[0].windows[0].used_percent == 25
+    assert service.observations()
+
+    runtime.account_credentials_changed(PROVIDER, "subscription", "default")
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await probe
+    old_run(info)
+    assert not service.observations()
+    assert not (await service.report([CONNECTION])).providers
+    assert owner._claude_usage_probe is probe and native.usage_probes == 1
+    assert not native.closed
+    native.bindings["usage_observer"]()({**info, "utilization": 0.5})
+    assert (await service.report([CONNECTION])).providers[0].windows[0].used_percent == 50
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("writer", ["sections", "patch"])
 async def test_native_path_changes_apply_on_the_loop_and_retire_stale_usage_callbacks(
     native_runtime: tuple[Runtime, list[_NativeSessions]],
@@ -671,7 +719,7 @@ async def test_native_path_changes_apply_on_the_loop_and_retire_stale_usage_call
     runtime, registries = native_runtime
     first = registries[0]
     info = {"status": "allowed", "rate_limit_type": "five_hour", "utilization": 0.25}
-    first.bindings["observe_usage"](info)
+    first.bindings["usage_observer"]()(info)
     owner = runtime._provider_runtime
     assert owner is not None
     assert owner.claude_usage_windows()[0].used_percent == 25
@@ -702,8 +750,8 @@ async def test_native_path_changes_apply_on_the_loop_and_retire_stale_usage_call
     await runtime.apply_settings_change(previous, runtime.storage.load_settings())
     assert first.closed == 1 and len(registries) == 2
     assert owner.claude_usage_windows() == ()
-    first.bindings["observe_usage"]({**info, "utilization": 0.9})
+    first.bindings["usage_observer"]()({**info, "utilization": 0.9})
     assert owner.claude_usage_windows() == ()
-    registries[-1].bindings["observe_usage"]({**info, "utilization": 0.5})
+    registries[-1].bindings["usage_observer"]()({**info, "utilization": 0.5})
     assert owner.claude_usage_windows()[0].used_percent == 50
     assert registries[-1].bindings["executable_path"]() == path

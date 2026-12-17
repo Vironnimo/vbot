@@ -66,7 +66,7 @@ class RaisingTransport:
     async def get(
         self, url: str, *, headers: Any, timeout: float, params: Any = None
     ) -> FakeResponse:
-        raise RuntimeError("boom")
+        raise RuntimeError("Credentials for private_account_sentinel are missing")
 
 
 def _iso(epoch_seconds: int) -> str:

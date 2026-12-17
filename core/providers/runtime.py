@@ -21,7 +21,7 @@ from core.providers._claude_agent_sdk import SDK_POOL, executable
 from core.providers._claude_agent_sessions import ClaudeAgentSessions
 from core.providers._claude_agent_usage import ClaudeAgentUsage
 from core.providers._responses_websocket import ResponsesTransports, responses_conversation_id
-from core.providers._usage_types import UsageWindow
+from core.providers._usage_types import CLAUDE_AGENT_USAGE_CONNECTION, UsageWindow
 from core.providers._wire_profile_files import WireProfileFile
 from core.providers.account_catalogs import WORKSPACE_CATALOG_PROVIDERS
 from core.providers.accounts import (
@@ -194,9 +194,16 @@ class ProviderRuntime:
         return await SDK_POOL.run(lambda: executable(self._claude_executable_path()))
 
     def _new_claude_sessions(self) -> ClaudeAgentSessions:
-        def observe(info: dict[str, Any]) -> None:
-            if sessions is self._claude_sessions and not self._catalog_refresh_closed:
-                self._claude_usage.observe(info)
+        def usage_observer() -> Callable[[dict[str, Any]], None]:
+            # A native process may outlive an explicit login change. Keep its
+            # events bound to the usage state that existed when it started.
+            usage = self._claude_usage
+
+            def observe(info: dict[str, Any]) -> None:
+                if sessions is self._claude_sessions and not self._catalog_refresh_closed:
+                    usage.observe(info)
+
+            return observe
 
         def auth_failed(verified: bool) -> None:
             if sessions is self._claude_sessions:
@@ -209,7 +216,7 @@ class ProviderRuntime:
         sessions = ClaudeAgentSessions(
             temporary_files=self._storage.temporary_files,
             executable_path=self._claude_executable_path,
-            observe_usage=observe,
+            usage_observer=usage_observer,
             on_auth_error=auth_failed,
             on_auth_success=auth_succeeded,
         )
@@ -244,9 +251,24 @@ class ProviderRuntime:
             self._claude_sessions.probe_usage(), name="claude-agent-usage-probe"
         )
 
+    def account_credentials_changed(
+        self, provider_id: str, local_connection_id: str, account_id: str
+    ) -> None:
+        """Retire native measurements without interrupting existing Runs."""
+        if (
+            f"{provider_id}:{local_connection_id}" != CLAUDE_AGENT_USAGE_CONNECTION
+            or account_id != DEFAULT_ACCOUNT_ID
+        ):
+            return
+        # Connect may just reconfirm the current login. Keep the paid probe's
+        # cooldown even if it is still running when the user reconnects.
+        self._claude_usage = ClaudeAgentUsage()
+        if self._claude_usage_probe is not None and not self._claude_usage_probe.done():
+            self._claude_usage_probe.cancel()
+
     def _forget_claude_usage(self) -> None:
         """A changed native login or executable may report other windows at once."""
-        self._claude_usage.clear()
+        self._claude_usage = ClaudeAgentUsage()
         self._claude_usage_probed_at = None
 
     async def apply_claude_configuration(self, configured_path: str) -> None:

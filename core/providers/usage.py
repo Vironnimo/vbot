@@ -568,11 +568,11 @@ class ProviderUsageService:
         except UsageFetchError as exc:
             return self._error_snapshot(connection, str(exc))
         except Exception as exc:  # noqa: BLE001 — fail-open: one fetcher must not break siblings
-            # Blind Copilot/MiniMax parsing may raise unexpected shapes; convert
-            # any non-fetch error into a clean "unavailable" snapshot and log the
-            # real cause for debugging (no token data is included in the message).
+            # Resolver errors can contain Account names and credential keys.
             _LOGGER.warning(
-                "Usage fetch failed for connection %s: %s", connection.connection_id, exc
+                "Usage fetch failed for connection %s: %s",
+                connection.connection_id,
+                type(exc).__name__,
             )
             return self._error_snapshot(connection, "Unavailable")
 
