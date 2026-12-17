@@ -569,17 +569,13 @@ class ComputerUseService:
     ) -> AsyncIterator[None]:
         """Hold the desktop for one call under desktop control, interruptible."""
         async with self._lock:
-            self._admit(context, desktop)
+            self._admit(context, desktop, app)
             executor = self._executor
             if executor is None:
                 raise TargetError(_STOPPED_MESSAGE, "computer_use_unavailable")
-            if app is not None:
-                self._check_app(desktop.access, app)
             owner = new_id("call")
             run_id = context.run_id or ""
             self._loop = asyncio.get_running_loop()
-            with self._control_lock:
-                self._check_run(run_id)
             if self._hotkey is None:
                 # The global keyboard hook starts with the first call that needs it.
                 factory = self._hotkey_factory or _new_hotkey
@@ -599,11 +595,7 @@ class ComputerUseService:
             # Native hook startup and the desktop lock can both wait while the
             # user revokes access or the selected desktop disconnects.
             try:
-                self._admit(context, desktop)
-                if app is not None:
-                    self._check_app(desktop.access, app)
-                with self._control_lock:
-                    self._check_run(run_id)
+                self._admit(context, desktop, app)
             except BaseException:
                 if self._control_id is None and self._hotkey is not None:
                     hotkey, self._hotkey = self._hotkey, None
@@ -635,7 +627,8 @@ class ComputerUseService:
                 self._call_done()
 
     def _check_run(self, run_id: str) -> None:
-        stopped_by = self._stopped_runs.get(run_id)
+        with self._control_lock:
+            stopped_by = self._stopped_runs.get(run_id)
         if stopped_by is not None:
             raise CallRefusedError(
                 "computer_use_interrupted",
@@ -643,13 +636,16 @@ class ComputerUseService:
                 f"done. {_STOPPED_ADVICE}",
             )
 
-    def _admit(self, context: ToolContext, desktop: Desktop) -> None:
+    def _admit(self, context: ToolContext, desktop: Desktop, app: AppInfo | None) -> None:
         """Recheck authority at desktop admission, after every preparation wait."""
+        self._check_run(context.run_id or "")
         self._authorize(context, context.tool_name)
         key = _session_key(context)
         if not self.sessions.current(key, desktop.state):
             raise self._state_expired()
         desktop.access = Access(desktop.state, ask=self.asks_per_app())
+        if app is not None:
+            self._check_app(desktop.access, app)
 
     @staticmethod
     def _state_expired() -> CallRefusedError:
@@ -1141,8 +1137,16 @@ class ComputerUseService:
                 return await self._request(context, access, agent, arguments)
             if action == "release":
                 return await self._release(context)
+            # A stopped Run cannot open anything, even if a replacement Desktop
+            # has lost all its window references and app approvals.
+            self._check_run(context.run_id or "")
             if arguments.get("window_id") is not None:
-                window = await self._on_worker(desktop.window, arguments["window_id"])
+                try:
+                    window = await self._on_worker(desktop.window, arguments["window_id"])
+                except CallRefusedError:
+                    self._check_run(context.run_id or "")
+                    raise
+                self._check_run(context.run_id or "")
                 if (
                     arguments.get("app") is not None
                     and str(arguments["app"]).casefold() != window.app.name.casefold()
@@ -1157,7 +1161,7 @@ class ComputerUseService:
                     await self._pause(SETTLE_SECONDS)
                     shot = await self._capture_image(desktop.screenshot)
                 return f"{desktop.completed_action}\n{shot}"
-            return await self._open(context, access, desktop, arguments.get("app"))
+            return await self._open(context, desktop, arguments.get("app"))
 
         return await self._handle(context, "computer_apps", work)
 
@@ -1272,11 +1276,13 @@ class ComputerUseService:
                 f"with {request_call(app.name)}.",
             )
 
-    async def _open(self, context: ToolContext, access: Access, desktop: Desktop, name: Any) -> str:
+    async def _open(self, context: ToolContext, desktop: Desktop, name: Any) -> str:
         if not isinstance(name, str) or not name.strip():
             raise ActionError('open needs "app", for example {"action":"open","app":"Notepad"}.')
         assert self._target is not None
-        match = resolve_app(name, await self._on_worker(self._target.apps))
+        apps = await self._on_worker(self._target.apps)
+        self._check_run(context.run_id or "")
+        match = resolve_app(name, apps)
         if isinstance(match, str):
             raise ActionError(match)
         async with self._active_call(context, desktop, match):

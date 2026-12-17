@@ -86,7 +86,7 @@ async def test_quick_chat_requires_verified_pixels_and_existing_session_authorit
     assert target.inputs == []
 
 
-@pytest.mark.parametrize("changed", ["tool", "apps"])
+@pytest.mark.parametrize("changed", ["tool", "apps", "stop"])
 @pytest.mark.parametrize(
     ("tool", "arguments"),
     [
@@ -107,6 +107,8 @@ async def test_waiting_input_rechecks_the_current_tool_and_app_permissions(
         async with active_call(context, desktop, app):
             yield
 
+    if changed == "stop":
+        assert (await computer.computer(action="screenshot"))["ok"]
     monkeypatch.setattr(computer.service, "_active_call", observe_queue)
     async with computer.service._lock:
         pending = asyncio.create_task(computer.call(tool, arguments))
@@ -115,10 +117,15 @@ async def test_waiting_input_rechecks_the_current_tool_and_app_permissions(
             computer.agent.tool_access = ToolAccess(mode="none")
         else:
             computer.ask_per_app()
+            if changed == "stop":
+                computer.hotkey.press_double_escape()
     result = await pending
-    assert result["error"]["code"] == (
-        "tool_not_allowed" if changed == "tool" else "access_required"
-    )
+    expected = {
+        "tool": "tool_not_allowed",
+        "apps": "access_required",
+        "stop": "computer_use_interrupted",
+    }
+    assert result["error"]["code"] == expected[changed]
     assert computer.target.inputs == []
     assert computer.target.opened == []
 

@@ -398,6 +398,20 @@ async def test_lost_native_stop_is_reconciled_before_a_new_control(
             "computer", {"action": "screenshot"}, remote_context(computer, link, run_id="next_run")
         )
         assert fresh["ok"]
+        await link.disconnect()
+        await link.connect("replacement")
+        apps = computer.context_for(
+            "computer_apps", execution=remote_context(computer, link).execution
+        )
+        computer.ask_per_app()
+        # Stop wins over the replacement's missing approval and lost window references.
+        for target in ({"app": "Notepad"}, {"window_id": "expired"}):
+            refused = await computer.call("computer_apps", {"action": "open", **target}, apps)
+            assert refused["error"]["code"] == "computer_use_interrupted"
+        assert not link.target.opened
+        assert (await computer.call("computer_apps", {"action": "list"}, apps))["ok"]
+        assert (await computer.grant("Notepad", context=apps))["ok"]
+        assert (await computer.call("computer_apps", {"action": "release"}, apps))["ok"]
     finally:
         await link.close(computer)
 
