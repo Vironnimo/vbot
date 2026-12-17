@@ -100,6 +100,8 @@ def test_split_rejects_malformed_connection_ids(connection_id: str) -> None:
     ("provider_id", "connection_id", "account_id"),
     [
         pytest.param("../outside", "oauth", "default", id="provider"),
+        pytest.param("example-", "work", "default", id="ambiguous-provider-ending"),
+        pytest.param("example", "oauth--work", "default", id="embedded-account"),
         pytest.param("github-copilot", "../oauth", "default", id="connection"),
         pytest.param("github-copilot", "oauth", "../escape", id="account"),
     ],

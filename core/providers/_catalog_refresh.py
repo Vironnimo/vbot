@@ -174,16 +174,16 @@ async def refresh_model_database(
                 catalog, resources_dir, runtime, provider_ids
             )
             observations.append(canonical)
+        catalogs, total = _summarize_refreshed_providers(successes)
         if provider_id is None:
-            count, models = _summarize_refreshed_providers(successes)
             result = {
                 "providers": successes,
-                "refreshed_count": count,
-                "model_count": models,
+                "refreshed_count": len(catalogs),
+                "model_count": total,
                 "canonical": canonical_result,
             }
-        elif successes:
-            result = dict(successes[0])
+        elif provider_id in catalogs:
+            result = dict(catalogs[provider_id])
         else:
             # Every observed Connection already has a newer publication in this root.
             result = await MODEL_DB_WORKERS.run(
@@ -193,7 +193,7 @@ async def refresh_model_database(
             result["errors"] = errors
         return _RefreshOutcome(
             result,
-            _refreshed_provider_ids(successes),
+            frozenset(catalogs),
             canonical_result is not None,
             tuple(observations),
             already_published=bool(updates) and not observations and not errors,
@@ -796,9 +796,10 @@ async def _restore_installation_catalogs(
             successes, observations = await _write_connections(
                 updates, errors, resources_dir, target="runtime"
             )
+            catalogs, total = _summarize_refreshed_providers(successes)
             return _RefreshOutcome(
-                {"providers": successes, "errors": errors},
-                _refreshed_provider_ids(successes),
+                {"model_count": total, "errors": errors},
+                frozenset(catalogs),
                 False,
                 tuple(observations),
             )
@@ -810,15 +811,14 @@ async def _restore_installation_catalogs(
         _LOGGER.warning("Could not rebuild the %s runtime Model DB: %s", condition, error)
         return
     runtime._notify_catalog_changed()
-    provider_count, model_count = _summarize_refreshed_providers(outcome.result["providers"])
     _LOGGER.info(
         "Rebuilt the %s runtime Model DB "
         "(custom_providers=%s refreshed=%s models=%s errors=%s); built-in Providers use "
         "the bundled catalogs and local catalogs return with their automatic refresh",
         condition,
         len(provider_ids),
-        provider_count,
-        model_count,
+        len(outcome.providers),
+        outcome.result["model_count"],
         len(outcome.result["errors"]),
     )
 
@@ -893,12 +893,12 @@ async def _write_connections(
     return successes, observations
 
 
-def _refreshed_provider_ids(successes: list[JsonObject]) -> frozenset[str]:
-    """Return the Providers whose catalog at least one Connection refreshed."""
-
-    return frozenset(
-        entry["provider_id"] for entry in successes if isinstance(entry.get("provider_id"), str)
-    )
+def _summarize_refreshed_providers(
+    successes: list[JsonObject],
+) -> tuple[dict[str, JsonObject], int]:
+    """Each Connection reports the entire merged catalog. The last write wins."""
+    catalogs = {entry["provider_id"]: entry for entry in successes}
+    return catalogs, sum(map(_model_count, catalogs.values()))
 
 
 async def _refresh_canonical_layer_if_possible(
@@ -1126,29 +1126,6 @@ def _model_count(result: JsonObject) -> int:
     if isinstance(model_count, bool) or not isinstance(model_count, int):
         return 0
     return int(model_count)
-
-
-def _summarize_refreshed_providers(successes: list[JsonObject]) -> tuple[int, int]:
-    """Collapse per-connection refresh results to ``(providers, models)``.
-
-    ``_refresh_provider_connections`` emits one entry per refreshed *connection*,
-    and each entry's ``model_count`` is the size of the provider's full catalog
-    after that connection merged into it — not just the models that connection
-    contributed. Counting entries would overstate the provider total for a
-    provider with several connections, and summing every ``model_count`` would
-    count the shared catalog once per connection. Both collapse to one value per
-    provider: the provider total is the number of distinct providers, and a
-    provider's model total is the size it reported on its last (so most
-    complete) write, which is what the catalog file actually holds.
-    """
-
-    per_provider: dict[str, int] = {}
-    for entry in successes:
-        provider_id = entry.get("provider_id")
-        if not isinstance(provider_id, str):
-            continue
-        per_provider[provider_id] = _model_count(entry)
-    return len(per_provider), sum(per_provider.values())
 
 
 @asynccontextmanager

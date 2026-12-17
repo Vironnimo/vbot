@@ -6,11 +6,13 @@ import asyncio
 import json
 import logging
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from shutil import copy2
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -882,25 +884,47 @@ async def test_provider_refresh_fetches_every_credentialed_catalog_connection(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("fake_discovery")
-async def test_global_refresh_counts_multi_connection_provider_once(
+@pytest.mark.parametrize("scope", ["global", "provider"])
+async def test_refresh_reports_final_multi_connection_catalog(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    scope: str,
 ) -> None:
-    """The summary is per Provider: ``model_count`` is the shared catalog size,
-    not summed across the Provider's Connections."""
+    provider = copilot_provider(
+        api_key_connection(),
+        replace(api_key_connection(), id="secondary"),
+        models_endpoint="/models",
+    )
+    state = oauth_provider_state(tmp_path, provider)
+    timestamps = [_FETCHED_AT, "2026-05-08T19:09:00+00:00"]
+    clock = Mock()
+    clock.now.side_effect = [datetime.fromisoformat(ts) for ts in timestamps]
+    monkeypatch.setattr(discovery, "datetime", clock)
+    fetch = discovery.fetch_model_catalog
 
-    monkeypatch.setenv("OPENAI_PRIMARY_KEY", "primary-key")
-    monkeypatch.setenv("OPENAI_SECONDARY_KEY", "secondary-key")
-    monkeypatch.delenv("OPENAI_MISSING_KEY", raising=False)
-    state = make_state(tmp_path, StubAdapter())
-    state.runtime.providers.add(_multi_connection_openai())
+    async def distinct_models(*args: Any, **kwargs: Any) -> discovery.PreparedModelCatalog:
+        kwargs["raw_models"] = [{"id": kwargs["credential_connection"].id}]
+        return await fetch(*args, **kwargs)
 
-    result = await rpc_result(state, "model.refresh_db")
+    monkeypatch.setattr(discovery, "fetch_model_catalog", distinct_models)
+    params = {} if scope == "global" else {"provider_id": provider.id}
+    result = await rpc_result(state, "model.refresh_db", **params)
 
-    assert FAKE_REFRESH_MODEL_PROVIDER_IDS == ["openai", "openai"]
-    assert result["refreshed_count"] == 1
-    assert result["model_count"] == 1
+    # Concurrent fetches may start in either order. The last write decides the timestamp.
+    written = json.loads(
+        (state.runtime.storage.layout.models / "github-copilot.json").read_text(encoding="utf-8")
+    )
+    assert len(written["models"]) == 2
+    final = {"provider_id": provider.id, "model_count": 2, "fetched_at": written["fetched_at"]}
+    if scope == "global":
+        first, last = result["providers"]
+        assert first["model_count"] == 1
+        assert {first["fetched_at"], last["fetched_at"]} == set(timestamps)
+        assert last == final
+        assert result["refreshed_count"] == 1
+        assert result["model_count"] == 2
+    else:
+        assert result == final
 
 
 @pytest.mark.asyncio

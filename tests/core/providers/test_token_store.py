@@ -125,7 +125,7 @@ def test_token_round_trips_as_a_versioned_document_without_exposing_secrets(
         loaded.extra.clear()
         assert store.load(Account("github-copilot", "oauth")) == token
 
-    stored = secrets.entry(OAUTH_TOKENS, "github-copilot-oauth")
+    stored = secrets.entry(OAUTH_TOKENS, "github-copilot.oauth")
     assert stored is not None
     document = json.loads(stored)
     assert document["format_version"] == OAUTH_TOKEN_FORMAT_VERSION
@@ -137,10 +137,10 @@ def test_token_round_trips_as_a_versioned_document_without_exposing_secrets(
 
     # Fields a newer vBot added to the token stay through a later save.
     document["issuer"] = "kept"
-    secrets.set_entry(OAUTH_TOKENS, "github-copilot-oauth", json.dumps(document))
+    secrets.set_entry(OAUTH_TOKENS, "github-copilot.oauth", json.dumps(document))
     store.save(Account("github-copilot", "oauth"), OAuthToken(access_token="second"))
 
-    rewritten = json.loads(secrets.entry(OAUTH_TOKENS, "github-copilot-oauth") or "")
+    rewritten = json.loads(secrets.entry(OAUTH_TOKENS, "github-copilot.oauth") or "")
     assert rewritten["access_token"] == "second"
     assert rewritten["issuer"] == "kept"
 
@@ -148,7 +148,7 @@ def test_token_round_trips_as_a_versioned_document_without_exposing_secrets(
     assert store.replace_if_current(
         Account("github-copilot", "oauth"), OAuthToken(access_token="second"), refreshed
     )
-    rewritten = json.loads(secrets.entry(OAUTH_TOKENS, "github-copilot-oauth") or "")
+    rewritten = json.loads(secrets.entry(OAUTH_TOKENS, "github-copilot.oauth") or "")
     assert rewritten["access_token"] == refreshed.access_token
     assert rewritten["issuer"] == "kept"
     assert store.replace_if_current(Account("github-copilot", "oauth"), refreshed, None)
@@ -230,7 +230,7 @@ def test_token_that_fails_to_load_is_guarded_but_can_be_deleted(
     secrets = SecretStore(tmp_path)
     store = TokenStore(secrets)
     account = Account("github-copilot", "oauth", "private_account")
-    entry = "github-copilot-oauth--private_account"
+    entry = "github-copilot.oauth--private_account"
     if stored is None:
         store.save(account, OAuthToken(access_token="old"))
         _tamper(secrets.path, entry)
@@ -302,7 +302,7 @@ def test_named_accounts_use_their_own_entries_and_stay_isolated(tmp_path: Path) 
     store = TokenStore(secrets)
     store.save(Account("github-copilot", "oauth", "work"), OAuthToken(access_token="work-secret"))
 
-    assert secrets.entry_names(OAUTH_TOKENS) == ("github-copilot-oauth--work",)
+    assert secrets.entry_names(OAUTH_TOKENS) == ("github-copilot.oauth--work",)
     assert store.has_valid_token(Account("github-copilot", "oauth", "work")) is True
     assert store.has_valid_token(Account("github-copilot", "oauth")) is False
 
@@ -321,13 +321,65 @@ def test_list_account_ids_orders_default_first_and_ignores_foreign_suffixes(
 ) -> None:
     secrets = SecretStore(tmp_path)
     store = TokenStore(secrets)
+    secrets.set_entry(OAUTH_TOKENS, "github-copilot.oauth--default", "{}")
     assert store.list_account_ids("github-copilot", "oauth") == []
 
     for account_id in ("zeta", "default", "alpha"):
         store.save(
             Account("github-copilot", "oauth", account_id), OAuthToken(access_token="secret")
         )
-    secrets.set_entry(OAUTH_TOKENS, "github-copilot-oauth--Bad", "{}")
-    secrets.set_entry(OAUTH_TOKENS, "github-copilot-oauth--wo-rk", "{}")
+    secrets.set_entry(OAUTH_TOKENS, "github-copilot.oauth--Bad", "{}")
+    secrets.set_entry(OAUTH_TOKENS, "github-copilot.oauth--wo-rk", "{}")
 
     assert store.list_account_ids("github-copilot", "oauth") == ["default", "alpha", "zeta"]
+
+
+@pytest.mark.parametrize(("slot", "suffix"), [("default", ""), ("work", "--work")])
+def test_ambiguous_previous_logins_have_no_owner_after_connection_reuse(
+    tmp_path: Path, slot: str, suffix: str
+) -> None:
+    secrets = SecretStore(tmp_path)
+    legacy = f"github-copilot-oauth{suffix}"
+    text = '{"format_version": 1, "access_token": "old"}'
+    secrets.set_entry(OAUTH_TOKENS, legacy, text)
+    store = TokenStore(secrets)
+    first = Account("github-copilot", "oauth", slot)
+    second = Account("github", "copilot-oauth", slot)
+    for candidate in (first, second):
+        assert store.list_account_ids(candidate.provider_id, candidate.local_connection_id) == []
+        assert not store.exists(candidate)
+        assert store.load(candidate) is None
+        assert not store.replace_if_current(candidate, OAuthToken("old"), None)
+        store.delete(candidate)
+
+    store.save(first, OAuthToken("first"))
+    store = TokenStore(SecretStore(tmp_path))
+    assert store.list_account_ids("github", "copilot-oauth") == []
+    assert store.load(second) is None
+    store.save(second, OAuthToken("second"))
+    assert store.load(first) == OAuthToken("first")
+    assert store.replace_if_current(second, OAuthToken("second"), OAuthToken("rotated"))
+    store.delete(first)
+    assert store.load(second) == OAuthToken("rotated")
+    assert store.list_account_ids("github", "copilot-oauth") == [slot]
+    assert secrets.entry(OAUTH_TOKENS, legacy) == text
+
+
+def test_unambiguous_previous_logins_stay_usable_in_place(tmp_path: Path) -> None:
+    secrets = SecretStore(tmp_path)
+    store = TokenStore(secrets)
+    text = '{"format_version": 1, "access_token": "old", "issuer": "kept"}'
+    for key in ("openai-subscription", "openai-subscription--work"):
+        secrets.set_entry(OAUTH_TOKENS, key, text)
+    assert store.list_account_ids("openai", "subscription") == ["default", "work"]
+    default = Account("openai", "subscription")
+    named = Account("openai", "subscription", "work")
+    assert store.load(default) == store.load(named) == OAuthToken("old")
+    assert store.replace_if_current(named, OAuthToken("old"), OAuthToken("rotated"))
+    assert store.load(named) == OAuthToken("rotated")
+    assert (
+        json.loads(secrets.entry(OAUTH_TOKENS, "openai-subscription--work") or "")["issuer"]
+        == "kept"
+    )
+    store.delete(default)
+    assert store.list_account_ids("openai", "subscription") == ["work"]

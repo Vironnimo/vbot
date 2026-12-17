@@ -575,6 +575,30 @@ def resolve_effective_context_window(
 _registry_cache: dict[Path, ProviderRegistry] = {}
 
 
+def _oauth_keys(config: ProviderConfig) -> list[str]:
+    from core.providers.token_store import oauth_registration_key
+
+    return [
+        oauth_registration_key(config.id, connection.id)
+        for connection in config.connections
+        if connection.type == "oauth"
+    ]
+
+
+def _claim_oauth_keys(config: ProviderConfig, reserved: set[str]) -> None:
+    keys = _oauth_keys(config)
+    if len(set(keys)) != len(keys) or not reserved.isdisjoint(keys):
+        raise ConfigError(f"Provider '{config.id}' conflicts with a registered OAuth Connection")
+    reserved.update(keys)
+
+
+def _registered_oauth_keys(configs: Mapping[str, ProviderConfig]) -> set[str]:
+    keys: set[str] = set()
+    for config in configs.values():
+        _claim_oauth_keys(config, keys)
+    return keys
+
+
 class ProviderRegistry:
     """Loads, caches, and serves ``ProviderConfig`` instances by provider ID.
 
@@ -586,6 +610,7 @@ class ProviderRegistry:
     """
 
     def __init__(self, configs: dict[str, ProviderConfig]) -> None:
+        _registered_oauth_keys(configs)
         self._configs: dict[str, ProviderConfig] = configs
         self._base_configs = configs
         self._extension_configs: dict[str, tuple[object, ProviderConfig]] = {}
@@ -723,6 +748,7 @@ class ProviderRegistry:
         with self._reload_lock:
             if config.id in self._configs:
                 raise ConfigError(f"Provider id '{config.id}' is already registered")
+            _claim_oauth_keys(config, _registered_oauth_keys(self._configs))
             self._extension_configs[config.id] = owner, config
             self._configs = {**self._configs, config.id: config}
 
@@ -794,13 +820,14 @@ class ProviderRegistry:
     def _adopt(self, configs: dict[str, ProviderConfig], generation: int) -> None:
         with self._reload_lock:
             if generation == self._reload_generation:
+                reserved = _registered_oauth_keys(configs)
                 self._base_configs = configs
                 # A new persisted definition wins once; removing it later must
                 # not revive an Extension registration already displaced by it.
                 self._extension_configs = {
                     key: value
                     for key, value in self._extension_configs.items()
-                    if key not in configs
+                    if key not in configs and reserved.isdisjoint(_oauth_keys(value[1]))
                 }
                 self._configs = {
                     **{key: value[1] for key, value in self._extension_configs.items()},
@@ -817,6 +844,7 @@ class ProviderRegistry:
     ) -> dict[str, ProviderConfig]:
         providers_dir = resources_dir / "providers"
         configs: dict[str, ProviderConfig] = {}
+        reserved: set[str] = set()
 
         try:
             provider_files = sorted(
@@ -840,6 +868,7 @@ class ProviderRegistry:
                     raise KeyError(
                         f"Duplicate provider id '{config.id}' (from {json_file} and another file)"
                     )
+                _claim_oauth_keys(config, reserved)
             except _PROVIDER_CONFIG_ERRORS as exc:
                 if not tolerate_invalid:
                     raise
@@ -857,6 +886,7 @@ class ProviderRegistry:
                     cls._custom_config_data(provider_id, custom_provider),
                     custom=True,
                 )
+                _claim_oauth_keys(config, reserved)
             except _PROVIDER_CONFIG_ERRORS as exc:
                 if not tolerate_invalid:
                     raise

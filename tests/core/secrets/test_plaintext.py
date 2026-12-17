@@ -90,8 +90,9 @@ def test_an_import_mirrors_the_plaintext_files_and_changes_none_of_them(
         "SPLIT_VALUE": "one two",
         "USER_REMOVED": "test-value",
     }
-    login = TokenStore(store).load(Account("github-copilot", "oauth"))
-    assert login is not None and login.access_token == "token-value"
+    # Import keeps the ciphertext even when the old id has two possible owners.
+    assert store.entry(OAUTH_TOKENS, "github-copilot-oauth") == TOKEN_TEXT
+    assert TokenStore(store).load(Account("github-copilot", "oauth")) is None
     assert store.status().import_pending
     # A rolled-back update leaves the previous version its files.
     assert _contents(env, token) == files
