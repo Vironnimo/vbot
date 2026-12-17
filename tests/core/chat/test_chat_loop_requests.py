@@ -906,7 +906,7 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
     tmp_path: Path, note_source: str
 ) -> None:
     note_text = "Background work completed"
-    hook_text = "Context hook notice"
+    hook_text = "Context hook notice 🎉 \udcff"
 
     async def other_writer_note() -> None:
         # Another accessor of the Session, such as a Secret or a Channel note.
@@ -970,7 +970,7 @@ async def test_notes_keep_their_position_in_live_requests_replay_and_forks(
     loop = build_chat_loop(runtime)
     reminders = [_reminder(note_text)]
     if during_hook:
-        reminders.append(_reminder(hook_text))
+        reminders.append(_reminder("Context hook notice 🎉 \ufffd"))
     # The late writer arrives when the Model already saw a trailing reminder.
     during_answer = note_source == "other_writer_while_answering"
     run = await loop.start_run(

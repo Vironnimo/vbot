@@ -117,7 +117,7 @@ def _response_reasoning_meta(response: JsonObject) -> JsonObject | None:
         return None
     if not isinstance(reasoning_meta, dict):
         raise ChatMessageValidationError("assistant response reasoning_meta must be an object")
-    return dict(reasoning_meta)
+    return without_lone_surrogates(reasoning_meta)
 
 
 def _response_phase(response: JsonObject) -> str | None:
@@ -125,7 +125,7 @@ def _response_phase(response: JsonObject) -> str | None:
     if phase is not None:
         if not isinstance(phase, str):
             raise ChatMessageValidationError("assistant response phase must be a string or null")
-        return phase
+        return replace_lone_surrogates(phase)
     reasoning_meta = response.get("reasoning_meta")
     if not isinstance(reasoning_meta, dict):
         return None
@@ -137,7 +137,7 @@ def _response_phase(response: JsonObject) -> str | None:
             continue
         item_phase = item.get("phase")
         if isinstance(item_phase, str) and item_phase:
-            return item_phase
+            return replace_lone_surrogates(item_phase)
     return None
 
 

@@ -455,6 +455,23 @@ def test_response_ingestion_preserves_finalized_boundaries_and_replaces_surrogat
     assert (message.content, message.reasoning) == (content, reasoning)
 
 
+@pytest.mark.parametrize(
+    ("phase", "expected"), [(None, "commentary\ufffd"), ("final\ud800", "final\ufffd")]
+)
+def test_response_ingestion_repairs_native_metadata_and_the_selected_phase(
+    phase: str | None, expected: str
+) -> None:
+    output = [{"type": "message", "phase": "commentary\udcff", "text": "🎉\ud800"}]
+    message = _assistant_message_from_response(
+        "openai/gpt-4.1", {"phase": phase, "reasoning_meta": {"response_output": output}}
+    )
+
+    assert message.phase == expected
+    assert message.reasoning_meta == {
+        "response_output": [{"type": "message", "phase": "commentary\ufffd", "text": "🎉\ufffd"}]
+    }
+
+
 def test_response_ingestion_keeps_reasoning_timing_only_with_reasoning() -> None:
     timing = dict(FIXED_TIMING)
 

@@ -166,6 +166,7 @@ from core.chat.output_files import AssistantFileReference
 from core.skills.policy import SkillPackageRef
 from core.usage import normalize_request_usage
 from core.utils.ids import new_id
+from core.utils.surrogates import replace_lone_surrogates
 from core.utils.timestamps import format_canonical_timestamp
 
 COMPACTION_USER_QUOTE_PREFIX = (
@@ -374,7 +375,7 @@ class ChatMessage:
             id=_new_message_id(),
             timestamp=_format_timestamp(timestamp),
             role="note",
-            content=content,
+            content=replace_lone_surrogates(content),
             model_fallback=model_fallback,
             goal_event=goal_event,
             subagent_messages=tuple(subagent_messages) if subagent_messages else None,
