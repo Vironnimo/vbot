@@ -145,7 +145,7 @@ class MetricRegistry:
         self._lock = threading.Lock()
         self._histograms: dict[str, HistogramData] = {}
         self._gauges: dict[str, float] = {}
-        # Highest value of each gauge since the last take_gauge_peaks().
+        # Highest value of each gauge since the last window boundary.
         self._peaks: dict[str, float] = {}
         self._counters: dict[str, int] = {}
 
@@ -186,16 +186,16 @@ class MetricRegistry:
                 self._peaks[name] = value
         return True
 
-    def take_gauge_peaks(self) -> dict[str, float]:
-        """Return each gauge's highest value since the previous take, sorted by name.
+    def take_window_gauges(self) -> tuple[dict[str, float], dict[str, float]]:
+        """Sample the final values and peaks at the same window boundary.
 
         The next window starts from the current values, so a gauge that does
         not change still reports its level.
         """
         with self._lock:
-            peaks = self._peaks
-            self._peaks = dict(self._gauges)
-        return {name: peaks[name] for name in sorted(peaks)}
+            values = dict(self._gauges)
+            peaks, self._peaks = self._peaks, values.copy()
+        return dict(sorted(values.items())), dict(sorted(peaks.items()))
 
     def raise_gauge(self, name: str, value: float) -> bool:
         """Keep the maximum value seen for one gauge name."""

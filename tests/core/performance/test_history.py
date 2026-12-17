@@ -54,7 +54,10 @@ async def test_windows_hold_only_their_own_changes_and_outlive_the_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_failure: str | None
 ) -> None:
     service = _service(tmp_path)
+    set_gauge("test.before", 60)
+    set_gauge("test.before", 3)
     service.start()
+    set_gauge("test.before", 2)
     record_duration("test.op", 100.0)
     record_duration("test.op", 1.0)
     count("test.events", 3)
@@ -103,6 +106,7 @@ async def test_windows_hold_only_their_own_changes_and_outlive_the_process(
     assert first["metrics"]["test.op"]["max_ms"] == 100.0
     assert first["counters"]["test.events"] == 3
     assert (first["gauges"]["test.level"], first["gauges_max"]["test.level"]) == (2, 7)
+    assert (first["gauges"]["test.before"], first["gauges_max"]["test.before"]) == (2, 3)
     assert [len(stall["samples"]) for stall in first["stalls"]] == [3]
     assert first["stalls"][0]["samples"][0]["stack"][0] == "core/y\ufffd.py:0 g"
     # Other threads keep only their most frequent stack.
