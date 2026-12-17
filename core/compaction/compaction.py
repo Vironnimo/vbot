@@ -867,6 +867,16 @@ def _is_epoch_bound_note(message: ChatMessage) -> bool:
     )
 
 
+def can_carry_compaction_notes(appended: Sequence[ChatMessage]) -> bool:
+    """Only plain notes can join a checkpoint after the request was built."""
+    return all(
+        message.role == "note"
+        and not _is_epoch_bound_note(message)
+        and not is_skill_context_note(message)
+        for message in appended
+    )
+
+
 def carry_notes_into_checkpoint(
     checkpoint: ChatMessage, appended: Sequence[ChatMessage]
 ) -> ChatMessage | None:
@@ -880,12 +890,7 @@ def carry_notes_into_checkpoint(
     other entry, or a note of the ending prompt epoch: the summary no longer
     describes the Session, so the checkpoint must be discarded.
     """
-    if not all(
-        message.role == "note"
-        and not _is_epoch_bound_note(message)
-        and not is_skill_context_note(message)
-        for message in appended
-    ):
+    if not can_carry_compaction_notes(appended):
         return None
     if not appended:
         return checkpoint

@@ -8,6 +8,8 @@ How the Attachment Store reserves ids, writes and reads blobs, publishes Session
 
 ## Reads
 
+`doctor config` and the Attachment Store both require the sidecar's id to match its filename after case normalization. The diagnostic check reads only the metadata.
+
 `get(id)` accepts bounded lowercase alphanumeric/underscore/hyphen basenames (normalizing case) (anything else is `AttachmentNotFoundError`/404, not a validation error), validates the sidecar (a missing, older or newer `format_version` or an invalid field is an `AttachmentError`; unknown fields are ignored), matches the sidecar id to the request and its recorded size to the blob, and derives `file_path` from current data-dir + id + stored type - moving the data directory cannot break resolution. A missing sidecar or blob is `AttachmentNotFoundError`; a size mismatch is `AttachmentError`, as is an unreadable sidecar or a failed blob status check retaining its underlying `OSError` as cause.
 
 ## Session copies

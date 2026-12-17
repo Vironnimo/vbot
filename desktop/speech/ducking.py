@@ -109,8 +109,8 @@ class AudioDuckingSettings:
 def _valid_level(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    level = round(float(value), 2)
-    return level if MIN_LEVEL <= level <= MAX_LEVEL else None
+    level = round(value, 2)
+    return float(level) if MIN_LEVEL <= level <= MAX_LEVEL else None
 
 
 def parse_audio_ducking_settings(raw: object) -> AudioDuckingSettings:
@@ -314,10 +314,17 @@ class AudioDucking:
             return
         if not recover and not self._settings.enabled:
             return
-        self._worker = threading.Thread(
+        worker = threading.Thread(
             target=self._run, args=(self._backend,), name="vbot-audio-ducking", daemon=True
         )
-        self._worker.start()
+        try:
+            worker.start()
+        except RuntimeError:
+            # Ducking is optional. Keep the recording usable and let the next
+            # hold try again, without retaining an unstarted thread for close.
+            logger.exception("Audio ducking worker could not start")
+            return
+        self._worker = worker
 
     def _run(self, backend: SessionBackend) -> None:
         # The thread survives temporary COM failures. A later hold opens a fresh

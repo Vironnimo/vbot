@@ -16,7 +16,7 @@ this module, never values.
 from __future__ import annotations
 
 import gc
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import batched
@@ -46,16 +46,24 @@ def take_census() -> HeapCensus:
     started = perf_counter()
     listed = _list_generations()
     generations = tuple(map(len, listed))
-    by_type: Counter[type] = Counter()
+    # A metaclass can disable hashing or compare unrelated classes as equal.
+    # Keep each class alive until its identity has been resolved to a name.
+    custom: dict[int, type] = {}
+    by_type: defaultdict[type | int, int] = defaultdict(int)
     while listed:
         objects = listed.pop(0)
         for chunk in batched(objects, _COUNT_SLICE, strict=False):
-            by_type.update(map(type, chunk))
+            for kind in map(type, chunk):
+                key: type | int = kind
+                if type(kind) is not type:
+                    key = id(kind)
+                    custom[key] = kind
+                by_type[key] += 1
         # Drop the references at once so the objects can be freed again.
         del objects
     types: Counter[str] = Counter()
-    for kind, count in by_type.items():
-        types[type_name(kind)] += count
+    for key, count in by_type.items():
+        types[type_name(custom[key] if isinstance(key, int) else key)] += count
     return HeapCensus(
         taken_at=taken_at,
         duration_ms=(perf_counter() - started) * 1000.0,

@@ -596,7 +596,10 @@ class PerformanceService:
 
     @staticmethod
     def _window_start(started_at: datetime) -> WindowStart:
-        return WindowStart(started_at, _SINK.metrics.histograms(), _SINK.metrics.counters())
+        metrics = _SINK.metrics
+        # Seed the first window with current levels, excluding pre-start peaks.
+        metrics.take_window_gauges()
+        return WindowStart(started_at, metrics.histograms(), metrics.counters())
 
     def _close_window(self, reason: str) -> None:
         """Append the window ending now; a shutdown window ends the history."""
@@ -612,8 +615,7 @@ class PerformanceService:
             metrics = _SINK.metrics
             histograms = metrics.histograms()
             counters = metrics.counters()
-            gauges = metrics.gauges()
-            gauges_max = metrics.take_gauge_peaks()
+            gauges, gauges_max = metrics.take_window_gauges()
             with self._stall_lock:
                 stalls, self._window_stalls = self._window_stalls, []
                 dropped, self._window_stalls_dropped = self._window_stalls_dropped, 0

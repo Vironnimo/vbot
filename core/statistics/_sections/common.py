@@ -38,6 +38,15 @@ NANO_USD = 1_000_000_000
 _AddressKey = tuple[str, str, str]
 
 
+class UsageAddress(NamedTuple):
+    """Display fields and the durable identity of a Session's accounting address."""
+
+    actor: str
+    session_id: str
+    title: str | None
+    identity: tuple[_AddressKey, str]
+
+
 @dataclass(frozen=True)
 class LiveSession:
     """One listed Session that survived reconciliation, in report listing order."""
@@ -292,8 +301,7 @@ class ReportContext:
             if session.generation_id:
                 self._live_generations.setdefault(session.generation_id, session)
         self._address_ids: dict[tuple[_AddressKey, str], int] = {}
-        # Address id -> (actor, Session id, title) for Session-level rows.
-        self.addresses: dict[int, tuple[str, str, str | None]] = {}
+        self.addresses: dict[int, UsageAddress] = {}
         # Listed Session key -> its address id.
         self.session_addresses: dict[int, int] = {}
         self._period_tables: dict[str, str] = {}
@@ -377,7 +385,7 @@ class ReportContext:
         address = self._address_ids.get(identity)
         if address is None:
             address = self._address_ids[identity] = len(self._address_ids)
-            self.addresses[address] = (actor, key[2], title)
+            self.addresses[address] = UsageAddress(actor, key[2], title, identity)
         return address
 
     # -- window conditions ---------------------------------------------------
@@ -427,12 +435,17 @@ class ReportContext:
             self.run_row(row)
             for row in self.query(
                 f"SELECT {RUN_ROW_SQL} FROM agg_runs r "
+                "JOIN stat_sessions s ON s.session_key = r.session_key "
                 f"WHERE {self.instant_condition('r.start_instant')} AND ({condition}) "
-                f"ORDER BY {order}, r.start_instant DESC, r.session_key, r.run_id "
+                f"ORDER BY {order}, {RUN_TIME_ORDER} "
                 f"LIMIT {int(limit)}"
             )
         ]
 
+
+# A rebuild can renumber Session keys. Use the same durable tie-break for
+# ranked Runs and paged Run activity, including Run ids reused across Sessions.
+RUN_TIME_ORDER = "r.start_instant DESC, s.generation_id, r.run_id"
 
 # Columns of ``agg_runs r`` that ``ReportContext.run_row`` reads, in its order.
 RUN_ROW_SQL = (

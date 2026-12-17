@@ -4,6 +4,8 @@ How the shared `ImageConverter` (`core/attachments/images.py`) prepares an image
 
 ## Preparation
 
+The native fit check applies the destination's patch grid to each distinct page size separately. Mixed portrait and landscape pages retain their own dimensions. Hard encoder limits on the long edge apply even without a byte ceiling. If every encoder is too small, an ordinary image can shrink to fit and a pixel-exact screenshot fails with `unsupported_target`.
+
 `core/attachments/images.py::ImageConverter` accepts source bytes/MIME and an `ImageTarget` (accepted MIME types and optional encoded-file byte, maximum-dimension and patch ceilings). The target validates positive ceilings, decides native acceptance and encoding preference, and identifies equivalent converted-cache policies; `None` leaves a ceiling unknown. The converter owns no Provider facts. Every image is format-checked and decoded, including supported formats. Accepted native inputs remain byte-identical except for lossless PNG repacking below. `PreparedImage` returns encoded bytes/type, original/sent dimensions and conversion/loss flags; its optional note explains changed copies while original files stay untouched.
 
 `ImageTarget.for_chat()` uses the destination's `ImageResolution` from the Adapter (`providers/request-policy.md` -> Request limits and context), falling back to 2048 px on the longest edge. Ordinary copies stay within 2 MiB before Base64 or a smaller supplied limit. An image that exceeds its resolution budget gets the largest proportional copy fitting both the long edge and the grid. A partial patch at the right or bottom edge counts in full. The conversion cache key includes the entire grid. Image age never changes these limits.

@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 
@@ -480,7 +480,13 @@ async def test_closing_the_service_discards_its_active_recording(
     assert not (tmp_path / "performance").exists() or not any((tmp_path / "performance").iterdir())
 
 
-class CensusProbe:
+class _UnhashableType(type):
+    @override
+    def __hash__(cls) -> int:
+        raise TypeError("Objects of this type must still be counted")
+
+
+class CensusProbe(metaclass=_UnhashableType):
     """A type only this test allocates, so its census rows are exact."""
 
 

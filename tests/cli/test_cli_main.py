@@ -15,6 +15,7 @@ from cli import main as cli_main
 from cli.server_management import (
     UNRECORDED_SERVER_MESSAGE,
     UNRESPONSIVE_LISTENER_MESSAGE,
+    UNRESPONSIVE_SERVER_MESSAGE,
     CommandResult,
     HealthProbeResult,
     ServerInstance,
@@ -364,10 +365,25 @@ URL = "http://127.0.0.1:8420"
                 ),
             },
             1,
-            (f"result: {UNRESPONSIVE_LISTENER_MESSAGE}", "running: no", "webui: unknown"),
+            (f"result: {UNRESPONSIVE_LISTENER_MESSAGE}", "running: unknown", "webui: unknown"),
             f"[ERROR] Could not determine the status of the vBot server at {URL}: "
             f"{UNRESPONSIVE_LISTENER_MESSAGE}.",
             id="status-unresponsive-listener-fails",
+        ),
+        pytest.param(
+            "status",
+            (),
+            DEFAULT_TARGET,
+            {
+                "ok": False,
+                "message": UNRESPONSIVE_SERVER_MESSAGE,
+                "health": HealthProbeResult(reachable=False, is_vbot=False, error="ConnectError"),
+            },
+            1,
+            ("running: unknown", "webui: unknown"),
+            f"[ERROR] Could not determine the status of the vBot server at {URL}: "
+            f"{UNRESPONSIVE_SERVER_MESSAGE}.",
+            id="status-live-process-without-listener-fails",
         ),
     ],
 )
@@ -437,7 +453,7 @@ def test_server_commands_resolve_the_target_and_print_the_status_frame(
     assert document["result"]["url"] == URL
     if code == 0:
         assert document["result"]["running"] is (command != "stop" and "running: yes" in shown)
-    elif result["message"] == UNRESPONSIVE_LISTENER_MESSAGE:
+    elif result["message"] in {UNRESPONSIVE_LISTENER_MESSAGE, UNRESPONSIVE_SERVER_MESSAGE}:
         assert document["result"]["running"] is None
 
 

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount } from 'svelte';
 
 import { t } from '../../lib/i18n.js';
+import { trackSettingsResponse } from '../../lib/settingsResponseOrder.js';
 import { createStandaloneNavigation } from '../../lib/navigation.svelte.js';
 import {
   dateTimePrefs,
@@ -28,6 +29,7 @@ import {
   openSearchableDropdown,
   openSettingsSection,
   openSimpleDropdown,
+  openSubAgentsPanel,
   openWebSearchPanel,
   recallIndexStatusPayload,
   resetSettingsViewHarness,
@@ -120,23 +122,150 @@ describe('SettingsView', () => {
     await settleSettingsPanels();
   }
 
-  it('leaves the App timezone alone when its initial load settles after unmount', async () => {
+  it.each(['initial load', 'released save'])(
+    'leaves the App settings alone when a %s settles after unmount',
+    async (operation) => {
+      const pending = Promise.withResolvers();
+      const onSettingsCommit = vi.fn();
+      const backend = createSettingsRpcMock();
+      const heldMethod =
+        operation === 'initial load' ? 'settings.get' : 'settings.update';
+      rpcMock.mockImplementation((method, params) =>
+        method === heldMethod ? pending.promise : backend(method, params),
+      );
+      mountedComponent = mount(SettingsView, {
+        target: document.body,
+        props: { onSettingsCommit },
+      });
+      flushSync();
+      expect(rpcMock).toHaveBeenCalledExactlyOnceWith('settings.get');
+      if (operation === 'released save') {
+        await openSubAgentsPanel();
+        setInputValue('#settings-subagents-max-depth', '6');
+        getButton('Save').click();
+        expect(getSettingsUpdateCalls()).toHaveLength(1);
+      }
+      mountedComponent = await cleanupSettingsViewHarness(mountedComponent);
+
+      setApplicationTimeZone('Europe/Berlin');
+      try {
+        const saved = settingsPayload();
+        saved.general.timezone = 'America/New_York';
+        pending.resolve(saved);
+        await flushAsyncUpdates();
+        expect(dateTimePrefs.timeZone).toBe('Europe/Berlin');
+        expect(onSettingsCommit).not.toHaveBeenCalled();
+      } finally {
+        setApplicationTimeZone('UTC');
+      }
+    },
+  );
+
+  function tavilySettings(configured) {
+    const settings = settingsPayload();
+    for (const section of ['web_search', 'web_fetch']) {
+      settings[section] = {
+        ...settings[section],
+        provider: 'tavily',
+        available_providers: ['tavily'],
+        services: [{ id: 'tavily', api_key_env: 'TAVILY_API_KEY', configured }],
+      };
+    }
+    return settings;
+  }
+
+  async function saveSearchKey() {
+    const key = '#settings-web-search-api-key';
+    setInputValue(key, 'placeholder');
+    document
+      .querySelector(key)
+      .closest('form')
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushAsyncUpdates();
+  }
+
+  it('rechecks overlapping writes to the same key without waiting for a push', async () => {
+    let configured = true;
     const pending = Promise.withResolvers();
-    rpcMock.mockImplementation(() => pending.promise);
+    const backend = createSettingsRpcMock();
+    rpcMock.mockImplementation((method, params) => {
+      if (method === 'settings.get')
+        return Promise.resolve(tavilySettings(configured));
+      if (method !== 'settings.set_service_key') return backend(method, params);
+      configured = Boolean(params.value);
+      const saved = tavilySettings(configured);
+      return trackSettingsResponse(
+        configured ? pending.promise.then(() => saved) : Promise.resolve(saved),
+      );
+    });
     mountedComponent = mount(SettingsView, { target: document.body });
     flushSync();
-    expect(rpcMock).toHaveBeenCalledExactlyOnceWith('settings.get');
-    mountedComponent = await cleanupSettingsViewHarness(mountedComponent);
-
-    setApplicationTimeZone('Europe/Berlin');
-    try {
-      pending.resolve({ general: { timezone: 'America/New_York' } });
-      await flushAsyncUpdates();
-      expect(dateTimePrefs.timeZone).toBe('Europe/Berlin');
-    } finally {
-      setApplicationTimeZone('UTC');
-    }
+    await openWebSearchPanel();
+    getButton('Replace').click();
+    flushSync();
+    await saveSearchKey();
+    await openSettingsSection('Tools', 'web_fetch');
+    getButton('Remove').click();
+    await flushAsyncUpdates();
+    expect(configured).toBe(false);
+    rpcMock.mockClear();
+    pending.resolve();
+    await flushAsyncUpdates(10);
+    expect(rpcMock).toHaveBeenCalledWith('settings.get');
+    const statuses = Array.from(
+      document.querySelectorAll('[data-api-key]'),
+      (row) => row.dataset.apiKey,
+    );
+    expect(statuses).toEqual(['missing', 'missing']);
   });
+
+  it.each(['settings.set_service_key', 'settings.update'])(
+    'keeps the shared key status and search count when %s replies last',
+    async (late) => {
+      const settings = tavilySettings(false);
+      const pending = Promise.withResolvers();
+      const onSettingsCommit = vi.fn();
+      const backend = createSettingsRpcMock({ settings });
+      rpcMock.mockImplementation(async (method, params) => {
+        const result =
+          method === 'settings.set_service_key'
+            ? await backend('settings.get')
+            : await backend(method, params);
+        if (method === 'settings.set_service_key')
+          for (const key of ['web_search', 'web_fetch'])
+            result[key].services[0].configured = true;
+        if (method === late) await pending.promise;
+        return result;
+      });
+      mountedComponent = mount(SettingsView, {
+        target: document.body,
+        props: { onSettingsCommit },
+      });
+      flushSync();
+      await openWebSearchPanel();
+      vi.useFakeTimers();
+      const count = '#settings-web-search-default-count';
+      async function saveCount() {
+        setInputValue(count, '18');
+        await vi.advanceTimersByTimeAsync(800);
+      }
+      if (late === 'settings.update') {
+        await saveCount();
+        await saveSearchKey();
+      } else {
+        await saveSearchKey();
+        await saveCount();
+      }
+      expect(onSettingsCommit).toHaveBeenCalledOnce();
+      pending.resolve();
+      await flushAsyncUpdates();
+      expect(onSettingsCommit).toHaveBeenCalledTimes(2);
+      const saved = onSettingsCommit.mock.lastCall[0];
+      expect(saved.web_search.services[0].configured).toBe(true);
+      expect(saved.web_fetch.services[0].configured).toBe(true);
+      expect(document.querySelector(count).value).toBe('18');
+    },
+  );
 
   describe('layout and navigation', () => {
     it('retains editors but polls speech memory only on the visible Voice page', async () => {

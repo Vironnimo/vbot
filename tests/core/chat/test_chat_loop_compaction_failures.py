@@ -27,6 +27,7 @@ from core.runs import (
     COMPACTION_ABORTED_EVENT,
     COMPACTION_COMPLETED_EVENT,
     COMPACTION_STARTED_EVENT,
+    Run,
     RunCancelledError,
     RunStatus,
 )
@@ -39,6 +40,7 @@ from tests.core.chat.chat_loop_compaction_test_support import (
     append_while_compacting,
     auto_compact,
     compaction_runtime,
+    run_context,
     seed_tail,
 )
 from tests.core.chat.chat_loop_support import (
@@ -330,6 +332,69 @@ async def test_projected_request_failure_does_not_persist_the_checkpoint(
     assert any(
         "Post-compaction request projection failed" in record.message for record in caplog.records
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [False, True], ids=["automatic", "requested"])
+async def test_compaction_skips_a_request_already_stale_at_its_first_refresh(
+    tmp_path: Path, requested: bool
+) -> None:
+    runtime = compaction_runtime(tmp_path)
+    session = runtime.chat_sessions.create("coder", session_id="session-one")
+    service = StubCompactionService(should_auto=True, checkpoint=seed_tail(session))
+    loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
+    run = Run(run_id="run-1", agent_id="coder", session_id=session.id)
+    context = await run_context(loop, run, session)
+    if requested:
+        run.set_compaction_state("pending")
+
+    # A new input after Chat prepared the request cannot be covered by its summary.
+    await session.append_async(ChatMessage.user("Late input"))
+    rebuilt = await loop._compaction_runs.maybe_auto_compact_state(
+        context, context.primary_target, None, allow_continuation=True
+    )
+
+    assert not service.compact_calls
+    assert persisted_roles(session.load()) == ["user", "assistant", "user"]
+    assert "Late input" in json.dumps(rebuilt.messages)
+    assert _outcomes(run.events) == ([COMPACTION_ABORTED_EVENT] if requested else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_call", [False, True], ids=["before-summary", "during-summary"])
+async def test_stale_compaction_cannot_retry_an_old_request_when_rebuilding_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_call: bool
+) -> None:
+    runtime = compaction_runtime(tmp_path)
+    session = runtime.chat_sessions.create("coder", session_id="session-one")
+    service = StubCompactionService(should_auto=True, checkpoint=seed_tail(session))
+    loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
+    run = Run(run_id="run-1", agent_id="coder", session_id=session.id)
+    context = await run_context(loop, run, session)
+    run.set_compaction_state("pending")
+    late = ChatMessage.user("Late input")
+    compact = service.compact
+
+    async def concurrent_summary(*args: Any, **kwargs: Any) -> ChatMessage:
+        await session.append_async(late)
+        return await compact(*args, **kwargs)
+
+    async def fail_rebuild(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("rebuild failed")
+
+    if during_call:
+        monkeypatch.setattr(service, "compact", concurrent_summary)
+    else:
+        await session.append_async(late)
+    monkeypatch.setattr(ChatCompactionHost, "rebuild_after_stale_compaction", fail_rebuild)
+    with pytest.raises(RuntimeError, match="rebuild failed"):
+        await loop._compaction_runs.maybe_auto_compact_state(context, context.primary_target, None)
+
+    assert persisted_roles(session.load()) == ["user", "assistant", "user"]
+    assert _outcomes(run.events) == [
+        *([COMPACTION_STARTED_EVENT] if during_call else []),
+        COMPACTION_ABORTED_EVENT,
+    ]
 
 
 # The Model call runs outside the Session lock, so other writers may commit meanwhile.

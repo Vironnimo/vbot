@@ -284,6 +284,38 @@ async def test_pinned_space_without_its_vector_table_is_damage(tmp_path: Path) -
     index.close()
 
 
+async def test_missing_vector_trigger_repairs_orphaned_and_reused_rows(tmp_path: Path) -> None:
+    with closing(PassageIndex(tmp_path)) as index:
+        await _index(
+            index, {"keep": [_passage("alpha")], "old": [_passage("beta"), _passage("delta")]}
+        )
+        before = await index.read_header()
+        assert before is not None
+        await index.write(
+            lambda connection: connection.execute("DROP TRIGGER passages_drop_vector")
+        )
+        await _apply(index, pruned=["old"])
+        # One stale vector now points at a queued Passage. The other has no Passage.
+        await _apply(index, _change("new", [_passage("gamma")]))
+
+    with closing(PassageIndex(tmp_path)) as reopened:
+        after = await reopened.read_header()
+        assert after is not None and after == before
+        assert after.generation != before.generation
+        assert await _nearest(reopened, VECTORS["beta"], _candidates("keep", "new")) == [
+            ("keep", "alpha")
+        ]
+        assert await _embed_waiting(reopened) == ["gamma"]
+        # Copying an existing embedding can immediately reuse the remaining rowid.
+        await _apply(reopened, _change("copy", [_passage("alpha", passage_id="other")]))
+        assert await _nearest(reopened, VECTORS["alpha"], _candidates("copy")) == [
+            ("copy", "alpha")
+        ]
+        await _apply(reopened, pruned=["copy"])
+        await _apply(reopened, _change("last", [_passage("delta")]))
+        assert await _embed_waiting(reopened) == ["delta"]
+
+
 # ---------------------------------------------------------------------------
 # Embedding space, the embedding queue and skipped texts
 # ---------------------------------------------------------------------------
@@ -392,12 +424,17 @@ async def test_waiting_texts_are_newest_first_and_skipped_texts_never_wait(
     index.close()
 
 
+@pytest.mark.parametrize("text", ["beta", "abc\0🔍\0β"], ids=["plain", "embedded-nul"])
 async def test_queue_reads_do_not_walk_already_indexed_passages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
     index = PassageIndex(tmp_path)
     await _index(index, {"done": [_passage("alpha")]})
-    await _apply(index, _change("waiting", [_passage("beta")]))
+    await _apply(
+        index,
+        _change("waiting", [_passage(text)]),
+        _change("duplicate", [_passage(text, passage_id="other")]),
+    )
     original_read = index.read
     statements: list[str] = []
 
@@ -412,9 +449,10 @@ async def test_queue_reads_do_not_walk_already_indexed_passages(
         return await original_read(record)
 
     monkeypatch.setattr(index, "read", recording_read)
-    assert await index.pending_texts(limit=1) == [(text_hash("beta"), "beta")]
-    assert (await index.counts()).waiting_texts == 1
-    await index.store_vectors(HEADER, {text_hash("beta"): VECTORS["beta"]})
+    assert await index.pending_texts(limit=1) == [(text_hash(text), text)]
+    counts = await index.counts()
+    assert (counts.waiting_texts, counts.waiting_characters) == (1, len(text))
+    await index.store_vectors(HEADER, {text_hash(text): VECTORS["beta"]})
     assert await index.pending_texts(limit=1) == []
     assert (await index.counts()).waiting_texts == 0
 
@@ -1039,29 +1077,42 @@ async def test_literal_short_tokens_keep_message_boundaries_in_overlapping_passa
     assert not page.has_more
 
 
-async def test_literal_index_upgrade_keeps_existing_vectors(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "repair", ["upgrade", "missing-trigger", "missing-table", "missing-revision"]
+)
+async def test_literal_index_repair_keeps_existing_vectors(tmp_path: Path, repair: str) -> None:
     index = PassageIndex(tmp_path)
     await index.use_space(HEADER)
-    await _apply(index, _change("one", [_passage("Straße")]))
-    await index.store_vectors(HEADER, {text_hash("Straße"): VECTORS["alpha"]})
+    if repair == "missing-trigger":
+        await index.write(lambda connection: connection.execute("DROP TRIGGER passages_fts_insert"))
+    text = "Straße AI"
+    await _apply(index, _change("one", [_passage(text)]))
+    await index.store_vectors(HEADER, {text_hash(text): VECTORS["alpha"]})
+    query = request("STRASSE AI")
+    literal = passage_index_module.literal_query(query)
+    assert literal is not None
+    _, before = await index.literal_search(query, _candidates("one"), literal, 5)
     path = index.path
     index.close()
     with closing(connect_store(path)) as connection, connection:
-        connection.execute("DROP VIEW passages_fts_source")
-        connection.execute("DROP TRIGGER passages_fts_insert")
-        connection.execute("DROP TRIGGER passages_fts_delete")
-        connection.execute("DROP INDEX passages_needing_fts_text")
-        connection.execute("ALTER TABLE passages DROP COLUMN fts_text")
-        connection.execute("ALTER TABLE passages DROP COLUMN starts_inside_word")
-        connection.execute("ALTER TABLE passages DROP COLUMN ends_inside_word")
+        if repair == "missing-table":
+            connection.execute("DROP TABLE passages_fts_tokens")
+        elif repair == "missing-revision":
+            connection.execute("DELETE FROM passage_rank_revision")
+        elif repair == "upgrade":
+            connection.execute("DROP VIEW passages_fts_source")
+            connection.execute("DROP TRIGGER passages_fts_insert")
+            connection.execute("DROP TRIGGER passages_fts_delete")
+            connection.execute("DROP INDEX passages_needing_fts_text")
+            connection.execute("ALTER TABLE passages DROP COLUMN fts_text")
+            connection.execute("ALTER TABLE passages DROP COLUMN starts_inside_word")
+            connection.execute("ALTER TABLE passages DROP COLUMN ends_inside_word")
     reopened = PassageIndex(tmp_path)
     try:
-        query = request("STRASSE")
-        literal = passage_index_module.literal_query(query)
-        assert literal is not None
-        rows, _ = await reopened.literal_search(query, _candidates("one"), literal, 5)
-        assert [(item.text, session) for item, session, _ in rows] == [("Straße", "one")]
-        assert await _nearest(reopened, VECTORS["alpha"], _candidates("one")) == [("one", "Straße")]
+        rows, after = await reopened.literal_search(query, _candidates("one"), literal, 5)
+        assert after not in {before, "initial"}
+        assert [(item.text, session) for item, session, _ in rows] == [(text, "one")]
+        assert await _nearest(reopened, VECTORS["alpha"], _candidates("one")) == [("one", text)]
         assert await reopened.pending_texts(limit=1) == []
     finally:
         reopened.close()

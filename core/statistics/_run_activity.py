@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from core.statistics._projection import datetime_instant
-from core.statistics._sections.common import LiveSession
+from core.statistics._sections.common import RUN_TIME_ORDER, LiveSession
 from core.statistics._sections.window import instant_timestamp
 from core.statistics.report import RunActivity
 
@@ -33,13 +33,17 @@ def load_run_activity(
     if low >= high:
         return 0, []
     connection.execute("DROP TABLE IF EXISTS temp.activity_sessions")
-    connection.execute("CREATE TEMP TABLE activity_sessions (session_key INTEGER PRIMARY KEY)")
+    connection.execute(
+        "CREATE TEMP TABLE activity_sessions (session_key INTEGER PRIMARY KEY, "
+        "generation_id TEXT NOT NULL)"
+    )
     try:
         connection.executemany(
-            "INSERT INTO temp.activity_sessions VALUES (?)", [(key,) for key in sessions]
+            "INSERT INTO temp.activity_sessions VALUES (?, ?)",
+            [(key, session.generation_id) for key, session in sessions.items()],
         )
         overlapping = """
-            FROM agg_runs r JOIN temp.activity_sessions l ON l.session_key = r.session_key
+            FROM agg_runs r JOIN temp.activity_sessions s ON s.session_key = r.session_key
             WHERE r.start_instant < :high AND (
                 r.start_instant >= :low OR r.end_instant IS NULL OR r.end_instant > :low
             )
@@ -52,7 +56,7 @@ def load_run_activity(
                 r.duration_ms, r.models, r.tool_calls, r.input_tokens,
                 r.estimated_input_tokens, r.output_tokens, r.estimated_output_tokens
             {overlapping}
-            ORDER BY r.start_instant DESC, r.session_key, r.run_id
+            ORDER BY {RUN_TIME_ORDER}
             LIMIT :limit OFFSET :offset
             """,
             params,

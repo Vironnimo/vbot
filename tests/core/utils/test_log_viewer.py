@@ -502,6 +502,37 @@ class _LiveFile:
 
 
 @pytest.mark.asyncio
+async def test_cursor_join_refreshes_the_shared_catalog_before_the_next_watch_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = _LiveFile(tmp_path, monkeypatch, _text(_line(0, "Ready")))
+    name = live.path.name
+    page = await live.viewer.read_file(name)
+    async with aclosing(live.viewer.subscribe(name, cursor=page["cursor"])) as first:
+        assert (await anext(first))["files"] == [name]
+        live.path.unlink()
+        live.watch.changes.put_nowait({(Change.deleted, str(live.path))})
+        assert (await asyncio.wait_for(anext(first), timeout=1))["files"] == []
+        assert (await asyncio.wait_for(anext(first), timeout=1))["entries"] == []
+
+        # A second reader opened the recreated file before the watcher saw it.
+        live.path.write_bytes(_text(_line(1, "Restarted")).encode())
+        current = await live.viewer.read_file(name)
+        async with aclosing(live.viewer.subscribe(name, cursor=current["cursor"])) as second:
+            catalog = await asyncio.wait_for(anext(second), timeout=1)
+            assert catalog == {
+                "type": "catalog",
+                "file": name,
+                "files": [name],
+                "default_file": name,
+            }
+            assert await asyncio.wait_for(anext(first), timeout=1) == catalog
+            reset = await asyncio.wait_for(anext(first), timeout=1)
+            assert reset["type"] == "reset"
+            assert _messages(reset) == ["Restarted"]
+
+
+@pytest.mark.asyncio
 async def test_subscribe_replays_what_each_read_missed_from_its_own_cursor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1084,20 +1115,26 @@ async def test_an_ended_watcher_ends_its_streams_and_the_next_subscriber_gets_a_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("busy_sibling", [False, True], ids=["timeout", "other-file"])
 async def test_watch_file_skips_polls_it_cannot_read_and_catches_up_after(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    busy_sibling: bool,
 ) -> None:
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir()
     log_file = logs_dir / "2026-05-11"
     ready = _text(_line(0, "Ready"))
     log_file.write_bytes(ready.encode())
+    other_file = logs_dir / "2026-05-10"
+    other_file.touch()
     viewer = LogViewer(tmp_path)
     subscriber: asyncio.Queue[Any] = asyncio.Queue()
     watcher = _WatcherState(
         file_name=log_file.name,
         tail=_read_tail(log_file),
-        catalog=(log_file.name,),
+        catalog=(log_file.name, other_file.name),
         directory_modified_ns=(logs_dir.stat().st_mtime_ns,),
         subscribers=[subscriber],
     )
@@ -1124,7 +1161,8 @@ async def test_watch_file_skips_polls_it_cannot_read_and_catches_up_after(
         )
         yield set()
         yield {(Change.modified, str(log_file))}
-        yield set()
+        # The failed file's change may never be reported again.
+        yield {(Change.modified, str(other_file))} if busy_sibling else set()
 
     monkeypatch.setattr(viewer._reader, "metadata_changes", locked_metadata_changes)
     monkeypatch.setattr(log_reader_module, "_advance_tails", locked_advance_tails)

@@ -126,14 +126,19 @@ class ClipboardTextInserter:
             return INSERT_FAILED
         if written is None:
             return INSERT_CANCELLED if cancel.is_set() else INSERT_FAILED
-        may_paste = may_paste and self._target_focused(target_window)
+        # A final modifier poll makes several Win32 calls. Recheck the
+        # destination, clipboard and cancellation after those calls.
+        may_paste = (
+            may_paste and not self._host.modifier_held() and self._target_focused(target_window)
+        )
+        unchanged = self._host.clipboard_sequence() == written
         if cancel.is_set():
             if previous is not None:
                 self._restore(previous, written)
             return INSERT_CANCELLED
-        if self._host.clipboard_sequence() != written:
+        if not unchanged:
             return INSERT_FAILED
-        if not may_paste or self._host.modifier_held():
+        if not may_paste:
             return INSERT_CLIPBOARD
         try:
             pasted = self._host.send_paste()
@@ -142,7 +147,7 @@ class ClipboardTextInserter:
             pasted = False
         if not pasted:
             return INSERT_CLIPBOARD
-        if previous:
+        if previous is not None:
             self._schedule(
                 CLIPBOARD_RESTORE_DELAY_SECONDS, lambda: self._restore(previous, written)
             )

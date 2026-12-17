@@ -190,8 +190,7 @@ async def _send_streaming_model_request(
         async with budget:
             transient_retries = 0
             while True:
-                if _budget_exhausted(budget):
-                    raise CompactionLimitError(_TIME_LIMIT_MESSAGE)
+                _check_request_active(budget)
                 if refresh_projection is not None:
                     fresh = await COMPACTION_WORKERS.run(refresh_projection)
                     if fresh is not None:
@@ -261,8 +260,7 @@ async def _send_streaming_model_request(
                             owner_name=owner_name,
                             group_id=group_id,
                         )
-                    if _budget_exhausted(budget):
-                        raise CompactionLimitError(_TIME_LIMIT_MESSAGE)
+                    _check_request_active(budget)
                     if not _has_text_content(response) and retry_note is None:
                         retry_note = system_reminder_request_message(EMPTY_SUMMARY_RETRY_NOTE)
                         messages = with_retry_note(messages)
@@ -442,21 +440,22 @@ async def _stream_attempt(
                         else None
                     ),
                 ):
-                    if _budget_exhausted(budget):
-                        raise CompactionLimitError(_TIME_LIMIT_MESSAGE)
-                    if delta.get("type") not in ("heartbeat", "usage"):
-                        model_output = True
-                    if delta.get("type") != "heartbeat":
-                        if delta.get("type") == "content_delta" and isinstance(
-                            delta.get("text"), str
-                        ):
-                            summary_characters += len(delta["text"])
-                            if summary_characters > MAX_SUMMARY_CHARACTERS:
-                                raise CompactionLimitError(
-                                    f"Compaction exceeded its {MAX_SUMMARY_CHARACTERS:,}-character "
-                                    "summary limit. No checkpoint was saved."
-                                )
+                    kind = delta.get("type")
+                    if kind == "usage":
+                        # Even a late response can report billable work.
                         accumulator.add_delta(delta)
+                    _check_request_active(budget)
+                    if kind in ("heartbeat", "usage"):
+                        continue
+                    model_output = True
+                    if kind == "content_delta" and isinstance(delta.get("text"), str):
+                        summary_characters += len(delta["text"])
+                        if summary_characters > MAX_SUMMARY_CHARACTERS:
+                            raise CompactionLimitError(
+                                f"Compaction exceeded its {MAX_SUMMARY_CHARACTERS:,}-character "
+                                "summary limit. No checkpoint was saved."
+                            )
+                    accumulator.add_delta(delta)
             except BaseException:
                 stream_failed = True
                 raise
@@ -477,12 +476,14 @@ async def _stream_attempt(
                             type(error).__name__,
                         )
         except ProviderStreamingUnsupportedError as error:
+            _check_request_active(budget)
             if model_output:
                 raise CompactionIncompleteError(
                     "Summary stream failed after Model output"
                 ) from error
             raise
         except Exception as error:
+            _check_request_active(budget)
             if (
                 decide_stream_recovery(
                     error,
@@ -495,9 +496,7 @@ async def _stream_attempt(
                 raise
             # The normalized finish is authoritative even when transport
             # teardown fails; the summary and deadline checks still apply.
-        if _budget_exhausted(budget):
-            # A Provider can suppress cancellation while closing its stream.
-            raise CompactionLimitError(_TIME_LIMIT_MESSAGE)
+        _check_request_active(budget)
         if accumulator.finish_reason != TERMINAL_OUTCOME_STOP:
             raise CompactionIncompleteError(
                 "Summary stream did not complete successfully "
@@ -558,9 +557,12 @@ async def _learn_input_estimate(
     await COMPACTION_WORKERS.run(record)
 
 
-def _budget_exhausted(budget: asyncio.Timeout) -> bool:
-    """A buffered stream can reach the deadline without yielding to its timer."""
+def _check_request_active(budget: asyncio.Timeout) -> None:
+    """Reject late output or retries even if the Adapter suppressed cancellation."""
+    # A buffered stream can reach the deadline without yielding to its timer.
     deadline = budget.when()
-    return budget.expired() or (
-        deadline is not None and asyncio.get_running_loop().time() >= deadline
-    )
+    if budget.expired() or (deadline is not None and asyncio.get_running_loop().time() >= deadline):
+        raise CompactionLimitError(_TIME_LIMIT_MESSAGE)
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError

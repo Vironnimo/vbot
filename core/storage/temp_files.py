@@ -108,6 +108,14 @@ class TemporaryFileLease:
         self._manager._finish(self)
 
 
+@dataclass(frozen=True, slots=True)
+class _SweepLeases:
+    """Listing hints only. Recheck the live lease under the file lock before writing."""
+
+    active: set[str]
+    pending: set[str]
+
+
 class TemporaryFileManager:
     """Allocate categorized files and remove expired inactive files."""
 
@@ -328,13 +336,16 @@ class TemporaryFileManager:
         cutoff_epoch = time.time()
         with self._lock:
             # Compared like ``Path`` equality: case-insensitive on Windows.
-            active = {os.path.normcase(path) for path in self._active}
             oldest_completion = cutoff_epoch - max(self._retention.values()).total_seconds()
             self._unwritten_completions = {
                 path: finished
                 for path, finished in self._unwritten_completions.items()
                 if finished >= oldest_completion
             }
+            leases = _SweepLeases(
+                active={os.path.normcase(path) for path in self._active},
+                pending={os.path.normcase(path) for path in self._unwritten_completions},
+            )
 
         for category, retention in self._cleanup_retention().items():
             category_dir = self.root / category
@@ -353,13 +364,13 @@ class TemporaryFileManager:
                 continue
 
             expires_before = cutoff_epoch - retention.total_seconds()
-            if not self._sweep_files(entries, active, expires_before, stopping):
+            if not self._sweep_files(entries, leases, expires_before, stopping):
                 return
             for entry in entries:
                 if stopping is not None and stopping.is_set():
                     return
                 if category == "providers" and _PROVIDER_DIRECTORY.fullmatch(entry.name):
-                    if os.path.normcase(entry.path) not in active:
+                    if os.path.normcase(entry.path) not in leases.active:
                         path = Path(entry.path)
                         with self._path_lock(path):
                             with self._lock:
@@ -371,7 +382,7 @@ class TemporaryFileManager:
                     continue
                 self._sweep_owner(
                     Path(entry.path),
-                    active,
+                    leases,
                     expires_before,
                     stopping,
                     terminal_owner=category == TERMINAL_TEMPORARY_CATEGORY,
@@ -417,7 +428,7 @@ class TemporaryFileManager:
     def _sweep_owner(
         self,
         folder: Path,
-        active: set[str],
+        leases: _SweepLeases,
         expires_before: float,
         stopping: Event | None,
         *,
@@ -440,9 +451,9 @@ class TemporaryFileManager:
                 if stopping is not None and stopping.is_set():
                     return
                 if SCOPE_NAME.fullmatch(entry.name):
-                    self._sweep_owner(Path(entry.path), active, expires_before, stopping)
+                    self._sweep_owner(Path(entry.path), leases, expires_before, stopping)
         if not self._sweep_files(
-            entries, active, expires_before, stopping, terminal_owner=terminal_owner
+            entries, leases, expires_before, stopping, terminal_owner=terminal_owner
         ):
             return
         try:
@@ -459,7 +470,7 @@ class TemporaryFileManager:
     def _sweep_files(
         self,
         entries: list[os.DirEntry[str]],
-        active: set[str],
+        leases: _SweepLeases,
         expires_before: float,
         stopping: Event | None,
         *,
@@ -469,15 +480,20 @@ class TemporaryFileManager:
         for entry in entries:
             if stopping is not None and stopping.is_set():
                 return False
-            if os.path.normcase(entry.path) in active:
+            key = os.path.normcase(entry.path)
+            if key in leases.active:
                 continue
             try:
                 # Listing data preselects without a per-file system call on
                 # Windows (one stat elsewhere); it can lag behind a file
                 # still open elsewhere, so a fresh stat confirms each removal.
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                # Retry pending timestamps while the file is still young.
+                # A restart loses the in-memory completion record.
                 if (
-                    not entry.is_file(follow_symlinks=False)
-                    or entry.stat(follow_symlinks=False).st_mtime >= expires_before
+                    key not in leases.pending
+                    and entry.stat(follow_symlinks=False).st_mtime >= expires_before
                 ):
                     continue
                 candidate = Path(entry.path)
@@ -492,12 +508,10 @@ class TemporaryFileManager:
                             continue
                         finished = self._unwritten_completions.get(candidate)
                     current = candidate.stat(follow_symlinks=False)
-                    if (
-                        not is_link_status(current)
-                        and stat.S_ISREG(current.st_mode)
-                        and current.st_mtime < expires_before
-                    ):
-                        if finished is not None and finished >= expires_before:
+                    if is_link_status(current) or not stat.S_ISREG(current.st_mode):
+                        continue
+                    if finished is not None and finished >= expires_before:
+                        if current.st_mtime < finished:
                             timestamps = (current.st_atime, finished)
                             if os.utime in os.supports_follow_symlinks:
                                 os.utime(candidate, timestamps, follow_symlinks=False)
@@ -505,9 +519,10 @@ class TemporaryFileManager:
                                 # Windows lacks no-follow utime. The regular file
                                 # was just checked under the file's lock.
                                 os.utime(candidate, timestamps)
-                            with self._lock:
-                                self._unwritten_completions.pop(candidate, None)
-                            continue
+                        with self._lock:
+                            self._unwritten_completions.pop(candidate, None)
+                        continue
+                    if current.st_mtime < expires_before:
                         if (
                             terminal_owner
                             and candidate.suffix == SCOPE_SUFFIX

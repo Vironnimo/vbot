@@ -46,13 +46,13 @@ from core.memory._definitions import (
 )
 from core.memory._files import (
     _decode_entries,
+    _encode_entries,
     _identity,
     _read_entries,
     _read_file,
     _revert_file,
     _scope_states,
     _workspace_identity,
-    _write_entries,
     _write_memory_file,
     _write_scopes,
 )
@@ -206,7 +206,7 @@ class FilePinnedMemoryBackend:
                 source_path = memory_source_path(workspace, source_name, original)
                 # Keep the original before committing the selected facts. If the
                 # Memory write fails, this inert source copy remains recoverable.
-                _write_memory_file(source_path, original)
+                _write_memory_file(source_path, original.encode("utf-8"))
             revision = (
                 self._commit(path, validated_scope, "added", before, after, writer)
                 if after != before
@@ -659,6 +659,7 @@ class FilePinnedMemoryBackend:
         changed = [scope for scope in self._scopes if reverted[scope] != current[scope]]
         for scope in changed:
             _enforce_scope_budget(scope, reverted[scope], _total(current[scope]))
+            _encode_entries(paths[scope], reverted[scope])
         if not changed:
             return None
         planned = journal.RevertIntent(
@@ -908,7 +909,7 @@ class FilePinnedMemoryBackend:
         removed_index: int | None = None,
     ) -> int | None:
         """Write *after*, log it and record it; return the recorded revision's id."""
-        _write_entries(path, after)
+        _write_memory_file(path, _encode_entries(path, after))
         _log_mutation(event, scope, before, after, writer)
         owner_id = self._writer_owner(writer)
         if self._history is None or not owner_id:

@@ -594,8 +594,11 @@ def _stop_output_lines(result: CommandResult) -> list[str]:
 
 
 def _status_output_lines(result: CommandResult) -> list[str]:
+    running = _running_text(result)
+    if not result.ok and result.health is not None and not result.health.reachable:
+        running = "unknown"
     lines = [
-        f"running: {_running_text(result)}",
+        f"running: {running}",
         f"url: {result.instance.url}",
         f"webui: {_webui_text(result)}",
         f"data_dir: {result.instance.data_dir}",

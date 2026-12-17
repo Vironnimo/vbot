@@ -71,19 +71,19 @@ def build(context: ReportContext) -> JsonObject:
 
 def _compactions(context: ReportContext) -> CompactionsSection:
     """Every in-window Compaction checkpoint of the listed Sessions."""
-    observations = []
+    groups: dict[str, list[CompactionObservation]] = {}
     for session_key, *values in context.query(
         CHECKPOINT_SQL.format(
             sessions=context.sessions_table, window=context.instant_condition("r.instant")
         )
     ):
         session = context.by_key[session_key]
-        observations.append(
+        groups.setdefault(session.generation_id, []).append(
             CompactionObservation(
                 session.display_key, session.address.session_id, session.title, *values
             )
         )
-    return CompactionAccumulator(observations).build()
+    return CompactionAccumulator(groups).build()
 
 
 def _cache(context: ReportContext) -> JsonObject:
@@ -100,8 +100,11 @@ def _cache(context: ReportContext) -> JsonObject:
         SELECT c.session_key, SUM(c.turns), SUM(c.input_tokens), SUM(c.cache_read_tokens),
             SUM(c.cache_write_tokens), SUM(c.evaluated_turns), SUM(c.suspected_turns),
             MAX(c.last_instant)
-        FROM {context.aggregate("agg_cache")} c WHERE {context.hour_condition("c")}
+        FROM {context.aggregate("agg_cache")} c
+        JOIN stat_sessions s ON s.session_key = c.session_key
+        WHERE {context.hour_condition("c")}
         GROUP BY c.session_key
+        ORDER BY s.generation_id
         """
     ):
         session = context.by_key.get(key)
@@ -137,7 +140,7 @@ def _cache(context: ReportContext) -> JsonObject:
         JOIN stat_sessions s ON s.session_key = b.session_key
         WHERE {context.instant_condition("b.instant")}
         ORDER BY b.cache_read_tokens - b.cache_baseline_tokens, s.session_id,
-            b.instant, b.session_key, b.seq
+            b.instant, s.generation_id, b.seq
         LIMIT {TOP_CACHE_BREAK_INCIDENTS}
         """
     ):

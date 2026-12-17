@@ -76,11 +76,15 @@
     }
     saving = true;
     onError('');
+    const submittedVariable = variable;
     try {
-      const response = await setServiceKey({ api_key_env: variable, value });
+      const response = await setServiceKey({
+        api_key_env: submittedVariable,
+        value,
+      });
       entry = { variable: '', value: '' };
       replacingVariable = '';
-      onCommit(response);
+      onCommit(response, submittedVariable);
       onToast({
         title: value
           ? t('settings.serviceKey.saveSuccess')

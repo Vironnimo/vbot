@@ -27,6 +27,7 @@ from core.compaction.compaction import (
     CompactionError,
     CompactionInsufficientReclaimError,
     CompactionSettings,
+    can_carry_compaction_notes,
     carry_notes_into_checkpoint,
     effective_compaction_policy,
 )
@@ -422,6 +423,7 @@ class CompactionRunCoordinator:
                 accounting=accounting,
             )
             # A Stop during the commit still reports a stored checkpoint as completed.
+            run.raise_if_cancelled()
             committed = await self._host.commit_checkpoint(
                 run,
                 session,
@@ -589,7 +591,25 @@ class CompactionRunCoordinator:
             # (Notes, deliveries) may have advanced the Session; the delta brings the
             # snapshot current, and its cursor is what the checkpoint commit verifies.
             async with self._host.sessions.write_lock(session.address):
-                await context.session_snapshot.refresh(session)
+                appended = await context.session_snapshot.refresh(session)
+        except Exception as exc:
+            self._report_auto_preparation_failure(run, exc)
+            return current_state
+
+        async def after_stale_request() -> RequestState:
+            if not continue_same_run or provider_overflow:
+                return current_state
+            # The cursor already advanced. A failed rebuild must stop the Run,
+            # or a later retry could treat the old request as fully current.
+            return await self._host.rebuild_after_stale_compaction(context, target, messages)
+
+        # The Model will see the request built before this refresh. A newer
+        # cursor alone cannot prove that request covers the latest history.
+        if appended is None or not can_carry_compaction_notes(appended):
+            if forced:
+                run.emit(COMPACTION_ABORTED_EVENT, {"reason": "stale_context"})
+            return await after_stale_request()
+        try:
             session_messages = list(context.session_snapshot.active_messages)
             # The next Model step of this Run must read a freshly loaded Skill before
             # Compaction digests it; a user request compacts without waiting.
@@ -823,6 +843,7 @@ class CompactionRunCoordinator:
                 except Exception:
                     self._abort_failed_projection(run)
                     return current_state
+                run.raise_if_cancelled()
                 if await self._host.commit_automatic_checkpoint(
                     context,
                     projected,
@@ -836,6 +857,7 @@ class CompactionRunCoordinator:
                 run.raise_if_cancelled()
             if committed_checkpoint is None:
                 run.emit(COMPACTION_ABORTED_EVENT, {"reason": "stale_context"})
+                announced = False
                 _LOGGER.debug(
                     "Compaction discarded because the Session changed during its Model call "
                     "(run=%s session=%s trigger=%s)",
@@ -843,20 +865,7 @@ class CompactionRunCoordinator:
                     run.session_id,
                     trigger,
                 )
-                if continue_same_run and not provider_overflow:
-                    try:
-                        return await self._host.rebuild_after_stale_compaction(
-                            context,
-                            target,
-                            messages,
-                        )
-                    except Exception:
-                        _LOGGER.warning(
-                            "Request rebuild after stale auto-compaction failed; continuing with "
-                            "the existing request state",
-                            exc_info=True,
-                        )
-                return current_state
+                return await after_stale_request()
             accounting.reset()
             self._emit_compaction_completed(
                 run, context.session_snapshot.active_messages, committed_checkpoint

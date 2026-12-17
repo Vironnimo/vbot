@@ -189,14 +189,13 @@ class VoiceController:
                 if self._closed:
                     return
                 self._closed = True
-                if self._recording is not None:
-                    self._recording.finish_requested.set()
                 if self._download_cancelled is not None:
                     self._download_cancelled.set()
                 self._generation += 1
                 session, self._session = self._session, None
                 if session is not None:
                     session.signal()
+                self._reset_runtime_locked()
                 transition, self._transition_thread = self._transition_thread, None
             timeout = self._runtime.join_timeout
             if transition is not None:
@@ -831,7 +830,6 @@ class VoiceController:
             Command,
         )
 
-        command: Command | None = None
         with self._lock:
             session = self._session
             if generation != self._generation or self._recording is not recording:
@@ -859,11 +857,6 @@ class VoiceController:
                 and result.wav is not None
                 and recording.agent_id is not None
             ):
-                self._commands[recording.command_id] = {
-                    "command_id": recording.command_id,
-                    "model_id": recording.model_id,
-                    "stage": _STAGE_TRANSCRIBING,
-                }
                 command = Command(
                     command_id=recording.command_id,
                     model_id=recording.model_id,
@@ -872,15 +865,22 @@ class VoiceController:
                     session_id=recording.session_id,
                     wav=result.wav,
                 )
-            # Submit before another detection can start its recording: the
-            # pipeline's per-Agent order must match the recordings' order.
-            if (
-                command is not None
-                and session is not None
-                and session.pipeline is not None
-                and not session.pipeline.submit(command)
-            ):
-                self._commands.pop(command.command_id, None)
+                # Submit before another detection can start its recording: the
+                # pipeline's per-Agent order must match the recordings' order.
+                if session and session.pipeline and session.pipeline.submit(command):
+                    self._commands[command.command_id] = {
+                        "command_id": command.command_id,
+                        "model_id": command.model_id,
+                        "stage": _STAGE_TRANSCRIBING,
+                    }
+                else:
+                    self._emit_locked(
+                        voice.EVENT_COMMAND_FAILED,
+                        command_id=command.command_id,
+                        model_id=command.model_id,
+                        agent_id=command.agent_id,
+                        error_code=voice.ERROR_PIPELINE_FAILED,
+                    )
             self._commit_locked()
 
     def _on_command_stage(self, generation: int, command_id: str, stage: str) -> None:
@@ -1019,7 +1019,7 @@ class VoiceController:
     # -- Status and publication (under _lock) ------------------------------------
 
     def _derive_state_locked(self) -> tuple[str, str | None]:
-        if not self._config.enabled:
+        if self._closed or not self._config.enabled:
             return voice.STATE_OFF, None
         if not self._config.phrases:
             return voice.STATE_IDLE, None

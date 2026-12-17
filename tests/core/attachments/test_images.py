@@ -689,6 +689,7 @@ async def test_native_oversize_image_fits_limit_and_reports_resampling(limits):
     [
         ("GIF", "image/gif", (12, 8), 11),
         ("TIFF", "image/tiff", (48, 8), 16),
+        ("TIFF", "image/tiff", (8, 12), 11),
         ("PNG", "image/png", (12, 8), 11),
     ],
 )
@@ -706,6 +707,11 @@ async def test_native_multiframe_is_preserved_but_never_flattened_to_fit(
     converter = ImageConverter()
     result = await converter.convert(original, media_type, ImageTarget(frozenset({media_type})))
     assert result.data is original
+    if last_size == (8, 12):
+        target = ImageTarget.for_chat(
+            frozenset({media_type, "image/png"}), resolution=ImageResolution(12, 4, 6)
+        )
+        assert converter.prepare(original, media_type, target).data is original
     with pytest.raises(ImageConversionError) as failure:
         await converter.convert(
             original,
@@ -730,6 +736,24 @@ async def test_impossible_byte_limit_remains_an_explicit_failure():
         )
     assert failure.value.reason == "output_too_large"
     assert failure.value.max_bytes == 1
+
+
+def test_encoder_dimension_limit_applies_without_a_byte_ceiling():
+    stream = io.BytesIO()
+    Image.new("RGB", (16384, 1), "blue").save(stream, "PNG")
+    original = stream.getvalue()
+    converter = ImageConverter()
+    formats = frozenset({"image/webp"})
+
+    prepared = converter.prepare(original, "image/png", ImageTarget(formats))
+    assert prepared.size == (16383, 1)
+    with Image.open(io.BytesIO(prepared.data)) as decoded:
+        assert decoded.format == "WEBP" and decoded.size == prepared.size
+
+    exact = ImageTarget.for_chat(formats, preserve_pixels=True)
+    with pytest.raises(ImageConversionError) as failure:
+        converter.prepare(original, "image/png", exact)
+    assert failure.value.reason == "unsupported_target"
 
 
 @pytest.mark.parametrize(

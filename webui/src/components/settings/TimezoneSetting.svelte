@@ -12,7 +12,15 @@
   import Button from '../ui/Button.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
-  import { listSettingsTimezones, updateSettings } from '$lib/api.js';
+  import {
+    getSettings,
+    listSettingsTimezones,
+    updateSettings,
+  } from '$lib/api.js';
+  import {
+    InterruptedSettingsSave,
+    interruptedWrite,
+  } from '$lib/settingsSave.js';
   import { t } from '$lib/i18n.js';
 
   const noop = () => {};
@@ -49,7 +57,7 @@
   }
 
   let baseline = untrack(() => timezoneValue);
-  let writing = false;
+  let writing = $state(false);
   $effect(() => {
     const next = settings?.general?.timezone ?? 'UTC';
     untrack(() => {
@@ -64,7 +72,8 @@
   const autosaveContext = useAutosaveContext();
   const autosave = createDebouncedAutosave({
     getSnapshot: () => timezoneValue,
-    hasChanges: () => timezoneValue !== (settings?.general?.timezone ?? 'UTC'),
+    hasChanges: () =>
+      writing || timezoneValue !== (settings?.general?.timezone ?? 'UTC'),
     save: async () => {
       onError('');
       saving = true;
@@ -78,13 +87,25 @@
         // reaches the refresh effect or the participant checks its next pass.
         baseline = next?.general?.timezone ?? 'UTC';
         if (timezoneValue === submitted) timezoneValue = baseline;
+        writing = false;
         onCommit(next);
         return true;
       } catch (error) {
         onError(`${t('settings.saveError')} ${error.message}`);
+        // Until a read confirms the baseline, the old zone can still be a
+        // newer edit that needs to be saved after reconnect.
+        if (interruptedWrite(error))
+          throw new InterruptedSettingsSave(error, async () => {
+            const next = await getSettings();
+            baseline = next?.general?.timezone ?? 'UTC';
+            writing = false;
+            onCommit(next);
+            onError('');
+            return timezoneValue !== baseline;
+          });
+        writing = false;
         return false;
       } finally {
-        writing = false;
         saving = false;
       }
     },

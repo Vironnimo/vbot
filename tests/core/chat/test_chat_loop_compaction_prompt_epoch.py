@@ -572,13 +572,16 @@ async def test_compaction_keeps_the_on_demand_tools_the_agent_called_in_its_tool
     )
     state = context.request_state
     assert state.tool_epoch.pin.names == ("kept", "load_tools")
-    session.append(ChatMessage.note(state.tool_loads["loaded"].note_content()))
-    session.append(
-        ChatMessage.assistant(
-            model="openai/gpt-5.2", content=None, tool_calls=[ToolCall(id="c1", name="called")]
-        )
+    await context.session_snapshot.append(
+        session,
+        [
+            ChatMessage.note(state.tool_loads["loaded"].note_content()),
+            ChatMessage.assistant(
+                model="openai/gpt-5.2", content=None, tool_calls=[ToolCall(id="c1", name="called")]
+            ),
+            ChatMessage.tool(tool_call_id="c1", name="called", content="{}"),
+        ],
     )
-    session.append(ChatMessage.tool(tool_call_id="c1", name="called", content="{}"))
 
     rebuilt = await compact_context(loop, context)
 
@@ -618,7 +621,7 @@ async def test_compaction_pins_the_current_dynamic_blocks_and_retires_their_note
     entries.append(("b", "- b"))
     note = await loop._requests.plan_prompt_block_change(context)
     assert note is not None and "Probe entries changed" in note
-    session.append(ChatMessage.note(note))
+    await context.session_snapshot.append(session, [ChatMessage.note(note)])
     if refresh_fails:
 
         def fail_refresh(_project_id: str | None, _agent_id: str | None) -> Any:
@@ -658,7 +661,7 @@ async def test_compaction_pins_the_effort_the_runs_requests_use_now(
     effort = context.request_state.effort
     change = effort.plan("low", within_run=True)
     assert change is not None
-    session.append(ChatMessage.note(change.note_content()))
+    await context.session_snapshot.append(session, [ChatMessage.note(change.note_content())])
     context.request_state = replace(context.request_state, effort=effort.adopt(change))
 
     rebuilt = await compact_context(loop, context)

@@ -150,7 +150,7 @@ async def test_compact_session_commits_the_checkpoint_and_closes_the_adapter(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("automatic", [False, True], ids=["manual", "automatic"])
-@pytest.mark.parametrize("phase", ["summary", "stored-commit", "refused-commit"])
+@pytest.mark.parametrize("phase", ["summary", "late-summary", "stored-commit", "refused-commit"])
 async def test_stop_during_compaction_settles_the_attempt_without_a_new_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, automatic: bool, phase: str
 ) -> None:
@@ -170,12 +170,19 @@ async def test_stop_during_compaction_settles_the_attempt_without_a_new_commit(
             return None
         return commit(self, *args, **kwargs)
 
-    async def blocked_summary(*_args: Any, **_kwargs: Any) -> ChatMessage:
+    compact = service.compact
+
+    async def blocked_summary(*args: Any, **kwargs: Any) -> ChatMessage:
         reached.set()
-        await asyncio.Future()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            if phase == "late-summary":
+                return await compact(*args, **kwargs)
+            raise
         raise AssertionError("Stop should cancel the summary")
 
-    if phase == "summary":
+    if phase in {"summary", "late-summary"}:
         monkeypatch.setattr(service, "compact", blocked_summary)
     monkeypatch.setattr(ChatSession, "commit_compaction", slow_commit)
     loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
@@ -198,7 +205,7 @@ async def test_stop_during_compaction_settles_the_attempt_without_a_new_commit(
     with pytest.raises(RunCancelledError):
         await run.wait()
     assert ("compaction_checkpoint" in persisted_roles(session.load())) is stored
-    assert commit_attempts == (0 if phase == "summary" else 1)
+    assert commit_attempts == (1 if phase.endswith("-commit") else 0)
     events = [
         (event.type, event.payload.get("reason"))
         for event in await runtime.timelines.events(run)

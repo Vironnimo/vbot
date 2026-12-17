@@ -8,7 +8,7 @@ Supplementary to `logs.md`. Covers how `LogViewer` follows a log file for `/ws/l
 
 Windows watcher events may duplicate or coalesce changes; derive append/reset events from the file's tail state rather than raw watcher event counts.
 
-Timeout polls compare the selected file's identity as well as its size and modification time, so a replacement that preserves both stamps still resets the tail.
+Timeouts and batches reporting only other files compare the selected file's identity, size and modification time. A replacement that preserves both stamps still resets the tail, and a busy sibling cannot postpone recovery from a missed change or failed read.
 
 A file removed between directory enumeration and its status read is skipped individually. The catalog still includes its surviving siblings.
 
@@ -27,5 +27,5 @@ A file removed between directory enumeration and its status read is skipped indi
 
 - A newest-page `read_file` returns `v1.<byte length>.<sha256 hex>`: the file size it read up to and a digest of the file name, a NUL byte and the last `_CURSOR_WINDOW_BYTES` (64 KiB) of those bytes (all of them for a smaller read). Cursor issuance and verification use the bytes actually parsed, so rewriting the file between parsing and hashing cannot sign a different page. The server keeps nothing per read, so concurrent readers of one file (tabs, `vbot log read`) never displace each other, a cursor can be used any number of times, and it survives a server restart.
 - `subscribe(cursor)` checks, in the same worker read that advances the watcher's tail, that the file is still at least that long and its window matches; it then rebuilds the reader's tail at the cursor's byte length (a backwards read for the last entry start, bounded like a page read) and emits the missed `append` - from the entry that was still open at the read - or `reset` *before* live events. When the check fails (truncated, rotated, rewritten within the window, or another file's cursor) it emits a `reset` with the newest page instead of failing. Only a malformed cursor raises `ValueError`. `subscribe(cursor=None)` starts at the file's current end.
-- A cursor subscription also sends the catalog at attachment, after any entry replay. It includes files created between `log.list` and the start of a fresh watcher even when no entries changed in the selected file.
+- A cursor subscription also sends the catalog at attachment, after any entry replay. Joining an existing watcher refreshes its catalog for all subscribers, so a newly created or restored file is included even before its next watch batch.
 - Why a window rather than the whole covered prefix: hashing the prefix would make every `log.read` and every cursor subscribe read the whole file, which the bounded-read contract rules out. The window still catches truncation, rotation, replacement and cross-file cursors; it misses only a rewrite confined to bytes before the window, which append-only daily logs never do.

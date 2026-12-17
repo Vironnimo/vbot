@@ -260,14 +260,15 @@ def test_finish_is_idempotent_and_restarts_retention_clock(tmp_path: Path, overl
         assert lease.path.stat().st_mtime > first_finished_mtime
 
 
+@pytest.mark.parametrize("age", [60, 15, -15], ids=["expired", "recent", "newer-write"])
 def test_failed_completion_timestamp_preserves_retention_and_retries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, age: int
 ) -> None:
-    retention = {"commands": timedelta(seconds=1)}
+    retention = {"commands": timedelta(seconds=30)}
     manager = TemporaryFileManager(tmp_path, retention=retention)
     lease = manager.create("commands", ".log")
-    _age(lease.path, seconds=60)
     now = time.time()
+    os.utime(lease.path, (now - age, now - age))
     monkeypatch.setattr(temp_files_module, "time", SimpleNamespace(time=lambda: now))
 
     def unavailable(*_args: Any, **_kwargs: Any) -> None:
@@ -281,9 +282,13 @@ def test_failed_completion_timestamp_preserves_retention_and_retries(
 
     manager.sweep()
     restarted = TemporaryFileManager(tmp_path, retention=retention)
+    now += 20
     restarted.sweep()
     assert lease.path.exists()
-    now += 2
+    now += 15
+    restarted.sweep()
+    assert lease.path.exists() is (age < 0)
+    now += 15
     restarted.sweep()
     assert not lease.path.exists()
 
