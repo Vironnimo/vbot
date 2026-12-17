@@ -247,6 +247,28 @@ def test_bash_habits_in_powershell_name_the_powershell_form(
 
 
 @pytest.mark.parametrize(
+    ("word", "target"),
+    [(r"docs\*.md", ("docs", "*.md")), ("*.rs", (".", "*.rs")), ("src/*/*.js", None)],
+)
+def test_rg_hint_limits_filename_filters_to_a_literal_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str, target: tuple[str, str] | None
+) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+    hint = annotate_failure(
+        f"rg needle {word}",
+        2,
+        f"rg: {word}: invalid path (os error 123)",
+        permissions=restricted(tmp_path),
+    )
+    assert hint is not None and "Get-ChildItem" in hint and ".FullName" not in hint
+    if target is None:
+        assert "-g " not in hint
+    else:
+        folder, pattern = target
+        assert f"--max-depth 1 -g '{pattern}'" in hint and f"'{folder}'" in hint
+
+
+@pytest.mark.parametrize(
     ("command", "name", "expected", "template"),
     [
         ("which node", "which", "(Get-Command name).Source", NOT_RECOGNIZED),

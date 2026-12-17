@@ -424,7 +424,7 @@ def test_failed_child_must_report_the_wildcard_it_received_behind_a_successful_e
         assert hint is None
     else:
         assert hint is not None and expected in hint and "Get-ChildItem" in hint
-        assert "--max-depth 1" in hint and "-g " in hint
+        assert "--max-depth 1 -g '*.js'" in hint and "'src'" in hint
         assert ".FullName" not in hint
 
 

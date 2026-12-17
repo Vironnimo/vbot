@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import ntpath
 import re
 from collections.abc import Sequence
 from itertools import islice
@@ -617,6 +618,19 @@ _NATIVE_GLOB_WORDS = 20
 _PROGRAM_PATH_ERROR = re.compile(r"^([\w.-]+): ([^\r\n]+?): [^\r\n]*\(os error \d+\)\r?$", re.M)
 
 
+def _rg_glob_hint(word: str) -> str:
+    # Suggest a filter only for a simple filename glob under a literal directory.
+    # More complex paths can change meaning in rg or when quoted in PowerShell.
+    folder, pattern = ntpath.split(word)
+    folder = folder or "."
+    if not re.fullmatch(r"[\w./:\\-]+", folder) or not re.fullmatch(r"[\w.*?][\w.*?-]*", pattern):
+        return ""
+    return (
+        f"For files directly in `{folder}`, use `--max-depth 1 -g '{pattern}'` "
+        f"with `'{folder}'` as the search path. "
+    )
+
+
 def _hint_native_glob(failure: _Failure, *, failed_programs: Sequence[str] = ()) -> str | None:
     """Name the wildcard PowerShell passed to a program unexpanded.
 
@@ -657,13 +671,7 @@ def _hint_native_glob(failure: _Failure, *, failed_programs: Sequence[str] = ())
     for word, program in words.items():
         if re.search(rf"(?:^|[\s'\"`]){re.escape(word)}(?=[\s'\"`:,]|$)", output, re.M):
             # A nested (Get-ChildItem ...).FullName can be refused as a computed path.
-            # Searching the directory recursively would also widen a shallow glob.
-            example = (
-                "For files directly in one directory, use "
-                "`rg --max-depth 1 -g '*.py' pattern src`. "
-                if program == "rg"
-                else ""
-            )
+            example = _rg_glob_hint(word) if program == "rg" else ""
             return (
                 f"PowerShell passes `{word}` to programs as written, without expanding the "
                 f"wildcard. {example}For an exact list, run `Get-ChildItem` separately and pass "

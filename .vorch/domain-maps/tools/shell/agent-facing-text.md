@@ -20,7 +20,7 @@ Eval 2026-11-16 (`vBot-data/dev/evals/shell-guards-20261116`): five goals with o
 | `For a literal dollar sign in an rg regex, use single quotes` | Pass the regex escape intact. A variable in a path argument can still need a real assignment. | Same searches. |
 | `Double any single quote inside the pattern.` | A quote in the searched source would end the PowerShell string early. | One of these patterns contained an import with a quote. |
 | `PowerShell passes` the wildcard as written. | Names the argument that the program received as a literal path. | Windows native program diagnostics. |
-| `For files directly in one directory` with `rg --max-depth 1 -g` | A directory search without a depth limit would include subdirectories. | The 2026-12-17 audit found 84 wildcard path errors from rg. |
+| `For files directly in` the literal directory with `--max-depth 1 -g` and the filename filter from the failed rg call. | Preserve the directory, filename pattern and search depth. A wildcard in the directory itself cannot be moved into a filename filter. | The 2026-12-17 audit found 84 wildcard path errors from rg. |
 | `For an exact list, run` `Get-ChildItem` separately. | Explicit paths preserve the selection and can be checked individually. | A nested expansion from a hint was refused as a computed path. |
 | `To read a file in PowerShell, use` `Get-Content -LiteralPath` | An unknown `Read-Content` is likely a mistaken cmdlet name. The ordinary missing-program hint suggests an installation. | One occurrence in the same audit. |
 | `Assign it in this command.` | Gives the local recovery for the unassigned target (F5). | Same decision. |
