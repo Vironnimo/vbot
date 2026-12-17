@@ -101,7 +101,7 @@ async def test_tasks_queue_continue_and_use_run_overrides_without_changing_defau
     tmp_path, monkeypatch
 ):
     adapter = HeldAdapter()
-    async with harness(tmp_path, adapter) as (runtime, service, _store, _loop):
+    async with harness(tmp_path, adapter) as (runtime, service, _store, loop):
         inputs = service.tasks
         inlet = await service.create_job(
             name="Build",
@@ -143,7 +143,30 @@ async def test_tasks_queue_continue_and_use_run_overrides_without_changing_defau
         waiting.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiting
+        # Queue drain has removed the item but its Run id is not durable yet.
+        starting = asyncio.Event()
+        admit = asyncio.Event()
+        start_run = runtime.chat_sessions.start_run
+
+        async def hold_admission(run):
+            starting.set()
+            await admit.wait()
+            await start_run(run)
+
+        monkeypatch.setattr(runtime.chat_sessions, "start_run", hold_admission)
         adapter.release.set()
+        try:
+            await asyncio.wait_for(starting.wait(), 2)
+            receipt = await runtime.chat_sessions.lookup_accessor_input_async(
+                f"{credential_key(inlet)}:two"
+            )
+            starting_input = await loop.lookup_accessor_input(
+                receipt.input_id, request_hash=receipt.request_hash
+            )
+            assert starting_input.record.state == "queued" and starting_input.queued_item is None
+            assert starting_input.run.accessor_input_id == receipt.input_id
+        finally:
+            admit.set()
         result = await inputs.wait(identity, "two", 2)
         assert result["status"] == "completed" and result["content"] == "second"
         assert (await inputs.result(identity, "one"))["content"] == "first"

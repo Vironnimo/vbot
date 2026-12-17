@@ -165,6 +165,21 @@ class AccessorInputs:
             if record.live and record.state == "queued"
             else None
         )
+        if record.live and record.task_input and record.state == "queued" and queued is None:
+            # Queue drain installs the Run before Session admission commits its
+            # id. A program waiting for this input must still follow that Run.
+            address = record.address
+            active = manager.active_run(
+                project_id=address.project_id,
+                agent_id=address.agent_id,
+                session_id=address.session_id,
+            )
+            if (
+                active is not None
+                and active.accessor_input_id == record.input_id
+                and active.expected_session_generation_id == record.generation_id
+            ):
+                run = active
         return AccessorChatSubmission(record, run=run, queued_item=queued)
 
     async def submit(
