@@ -187,7 +187,6 @@ class AgenticProgression:
             raise AssertionError("Run request state must be built before Model progression")
         run = context.run
         session = context.session
-        agent = context.agent
         project_id = context.project_id
         session_address = SessionAddress(
             project_id=project_id, agent_id=run.agent_id, session_id=run.session_id
@@ -565,7 +564,7 @@ class AgenticProgression:
                 name="request build",
                 args=run_args,
             )
-            workspace = getattr(agent, "workspace", None)
+            workspace = getattr(context.agent, "workspace", None)
             output_scope = OutputFileScope(
                 context.project_cwd
                 if context.project_cwd is not None
@@ -661,7 +660,7 @@ class AgenticProgression:
                                 image_base64_bytes=request_estimate.image_base64_bytes,
                             )
                         assistant_step = await self._wire_requests.send_assistant_request(
-                            agent,
+                            context.agent,
                             target.adapter,
                             target.model_id,
                             target.model_reference,

@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 
@@ -26,6 +26,7 @@ from core.chat.wire_shaping import PINNED_IMAGE_DELIVERY_SLOT, PINNED_IMAGE_RETI
 from core.compaction.errors import CompactionPromptChangedError
 from core.extensions import ExtensionAPI, ExtensionRecord, ExtensionRegistry
 from core.extensions.extensions import ExtensionDeclarations
+from core.memory import MemoryPromptMode, MemoryService
 from core.model_tasks import TASK_IMAGE_UNDERSTANDING
 from core.projects import ProjectNotFoundError
 from core.prompts import BlockCatalog, RenderedBlock
@@ -816,6 +817,58 @@ async def test_compaction_refreshes_pinned_soul_and_memory(
         "mode": "agent_user",
         "memory_project_id": None,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "after"), [("off", "agent_user"), ("agent", "agent_user"), ("agent_user", "off")]
+)
+async def test_compaction_switches_personal_memory_and_its_tool_together(
+    tmp_path: Path, before: MemoryPromptMode, after: MemoryPromptMode
+) -> None:
+    from core.tools import register_memory_tool
+    from tests.core.chat.chat_loop_tools_test_support import final, tool_results, tool_turn
+    from tests.core.prompts.prompts_test_support import StubStorage, _agent, _manager
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "USER.md").write_text("- USER_FACT", encoding="utf-8")
+    agent = _agent(workspace, memory_prompt_mode=before, project_memory_enabled=False)
+    responses = [final("done"), final("next")]
+    if after != "off":
+        responses.insert(0, tool_turn(("list", "memory", {"action": "list"})))
+    adapter = ClosingStubAdapter(responses)
+    runtime = compaction_runtime(tmp_path, agent=cast(Any, agent), adapter=adapter)
+    register_memory_tool(runtime.tools, MemoryService())
+    # The built-in block and a custom expansion must see the same Memory.
+    storage = StubStorage({"runtime.md": "Custom {generated:memory_files}"})
+    runtime.system_prompts = _manager(tmp_path, storage=storage, tools=runtime.tools)
+    session = runtime.chat_sessions.create(agent.id, session_id="s1")
+
+    class ChangeDuringSummary(StubCompactionService):
+        @override
+        async def compact(self, *args: Any, **kwargs: Any) -> ChatMessage:
+            runtime.agents._agent = replace(agent, memory_prompt_mode=after)
+            self._should_auto = False
+            return await super().compact(*args, **kwargs)
+
+    service = ChangeDuringSummary(should_auto=True, checkpoint=seed_tail(session))
+    loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
+    await loop.send(agent.id, "List Memory", session_id=session.id)
+    first = adapter.requests[0]
+    prompt = first["messages"][0]["content"]
+    tools = first["kwargs"]["tools"]
+    assert prompt.count("USER_FACT") == (0 if after == "off" else 2)
+    assert ("memory" in {tool["name"] for tool in tools}) == (after != "off")
+    if after != "off":
+        assert "USER_FACT" in json.dumps(tool_results(session.load()))
+    pin = runtime.chat_sessions.prompt_pin(session.address, PINNED_MEMORY_FILES_SLOT)
+    assert pin["mode"] == after
+
+    await loop.send(agent.id, "Continue", session_id=session.id)
+    for request in adapter.requests[1:]:
+        assert request["messages"][0]["content"] == prompt
+        assert request["kwargs"]["tools"] == tools
 
 
 @pytest.mark.asyncio
