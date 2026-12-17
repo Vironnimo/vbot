@@ -724,13 +724,29 @@ describe('CalendarView', () => {
       const backend = rpcMock.getMockImplementation();
       const refresh = Promise.withResolvers();
       let refuse = true;
+      let firstRefresh = true;
       rpcMock.mockImplementation((method, params) => {
         if (method === 'automation.update') {
           return refuse
             ? Promise.reject(new Error('test-job-write-refused'))
             : Promise.resolve(eventJob(params));
         }
-        if (method === 'automation.list' && !refuse) return refresh.promise;
+        if (method === 'automation.list' && !refuse) {
+          if (firstRefresh) {
+            firstRefresh = false;
+            return refresh.promise;
+          }
+          return Promise.resolve({
+            jobs: [
+              eventJob({
+                agent_id: 'desk',
+                target: 'desk',
+                prompt: 'Current',
+                working_project_id: null,
+              }),
+            ],
+          });
+        }
         return backend(method, params);
       });
       const listeners = new Set();
@@ -776,6 +792,7 @@ describe('CalendarView', () => {
       expect(rpcCalls('automation.update')).toHaveLength(2);
       // The event's card stays open below the closed job dialog.
       expect(document.querySelector('.calendar-event-card')).not.toBeNull();
+      for (const listener of listeners) listener('desk', 'other');
       for (const listener of listeners) listener('main', 'desk');
       flushSync();
       document.querySelector('.calendar-job-main').click();
@@ -793,11 +810,19 @@ describe('CalendarView', () => {
       ).toContain('desk');
       refresh.resolve({
         jobs: [
-          eventJob({ prompt: 'Pending event job', working_project_id: null }),
+          eventJob({
+            agent_id: 'desk',
+            target: 'desk',
+            prompt: 'Pending event job',
+            working_project_id: null,
+          }),
         ],
       });
-      await refresh.promise;
-      flushSync();
+      await waitForCondition(() =>
+        document
+          .querySelector('.calendar-job-agent')
+          .textContent.includes('Current'),
+      );
       expect(
         document.querySelector('.calendar-job-agent').textContent,
       ).toContain('desk');

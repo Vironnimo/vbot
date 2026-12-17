@@ -1444,6 +1444,7 @@ describe('CronView', () => {
     flushSync();
     buttonByText(t('common.save')).click();
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
+    rename('agent-beta', 'other');
     rename('agent-alpha', 'agent-beta');
     flushSync();
     chooseOption('cron-form-agent', 'Agent Alpha');
@@ -1464,7 +1465,9 @@ describe('CronView', () => {
       agent_id: 'agent-alpha',
       working_project_id: null,
     });
+    rename('agent-beta', 'other');
     rename('agent-alpha', 'agent-beta');
+    job = { ...job, agent_id: 'agent-beta' };
     refreshed.resolve({ jobs: [job] });
     await waitForCondition(() =>
       document.querySelector('.save-status__text--saved'),
@@ -1472,6 +1475,7 @@ describe('CronView', () => {
     expect(document.getElementById('cron-form-agent').textContent).toContain(
       'Agent Beta',
     );
+    expect(listCronJobsMock).toHaveBeenCalledTimes(4);
     name.value = 'Changed again';
     name.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();

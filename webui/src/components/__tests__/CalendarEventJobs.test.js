@@ -215,7 +215,9 @@ it('shows when each job of the event runs, for which Agent, and how it went', as
     last_fired_at: '2026-12-25T11:30:00+00:00',
     last_completed_at: '2026-12-25T11:31:00+00:00',
   });
-  mountJobs({
+  const props = reactiveProps({
+    eventId: 'event1',
+    occurrence: OCCURRENCE,
     jobs: [
       failed,
       // A job of another event is not this event's.
@@ -224,6 +226,7 @@ it('shows when each job of the event runs, for which Agent, and how it went', as
     onOpenSession: open,
     onChanged,
   });
+  component = mount(CalendarEventJobs, { target: document.body, props });
   await settle();
 
   expect(document.querySelectorAll('.calendar-job-row')).toHaveLength(1);
@@ -253,10 +256,22 @@ it('shows when each job of the event runs, for which Agent, and how it went', as
     ].join(' · '),
   ]);
 
-  // A job with a fixed Session opens it from the row menu.
-  menuItem(row, t('calendar.jobs.openSession')).click();
+  // An open menu acts on the current row, even across a rename.
+  const openSession = menuItem(row, t('calendar.jobs.openSession'));
+  props.jobs = [{ ...failed, target: 'desk', agent_id: 'desk' }];
+  flushSync();
+  openSession.click();
   await settle();
-  expect(open).toHaveBeenCalledWith('main', 'existing');
+  expect(open).toHaveBeenCalledWith('desk', 'existing');
+
+  const edit = menuItem(row, t('common.edit'));
+  props.jobs = [{ ...failed, target: 'other', agent_id: 'other' }];
+  flushSync();
+  edit.click();
+  await settle();
+  expect(triggerLabel('calendar-job-target')).toBe('other');
+  button(t('calendar.jobs.done')).click();
+  await settle();
 
   // Delete asks first.
   menuItem(row, t('calendar.jobs.delete')).click();
@@ -274,6 +289,12 @@ it('shows when each job of the event runs, for which Agent, and how it went', as
   expect(rpcMock).toHaveBeenCalledWith('automation.delete', { id: 'cron-1' });
   expect(onChanged).toHaveBeenCalledExactlyOnceWith('cron-1', null);
   expect(document.querySelector('[aria-modal="true"]')).toBeNull();
+  const removed = menuItem(row, t('common.edit'));
+  props.jobs = [];
+  flushSync();
+  removed.click();
+  await settle();
+  expect(document.getElementById('calendar-job-prompt')).toBeNull();
 });
 
 it('adds a job 30 minutes before the start in a new Session, keeping the edit after a failed save', async () => {
@@ -553,80 +574,99 @@ it.each([
   },
 );
 
-it('names the Agents anew after an Agent change and keeps the open edit', async () => {
-  let name = 'Main';
-  let rename;
-  const pending = Promise.withResolvers();
-  rpcMock.mockImplementation(async (method, params) => {
-    if (method === 'agent.list')
-      return {
-        agents: [
-          { id: 'main', name },
-          { id: 'desk', name: 'Desk' },
-        ],
-      };
-    if (method === 'project.list') return { projects: [] };
-    if (method === 'automation.update')
-      return params.session_rule
-        ? job({ ...params, target: params.agent_id })
-        : pending.promise;
-    return { sessions: [], next_cursor: null };
-  });
-  const props = reactiveProps({
-    eventId: 'event1',
-    occurrence: OCCURRENCE,
-    timeZone: 'UTC',
-    agentsRefreshToken: 0,
-    subscribeAgentRenames: (listener) => {
-      rename = listener;
-    },
-    jobs: [job({ working_project_id: null })],
-  });
-  component = mount(CalendarEventJobs, { target: document.body, props });
-  await settle();
-  editJob();
-  await settle();
-  change('calendar-job-prompt', 'Review the agenda');
+it.each([
+  [
+    'an intermediate name',
+    [
+      ['main', 'alias'],
+      ['alias', 'desk'],
+    ],
+    'alias',
+  ],
+  [
+    'a reused name',
+    [
+      ['desk', 'other'],
+      ['main', 'desk'],
+    ],
+    'desk',
+  ],
+])(
+  'keeps the open edit when a save returns %s',
+  async (_label, renames, returned) => {
+    let name = 'Main';
+    let rename;
+    const pending = Promise.withResolvers();
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'agent.list')
+        return {
+          agents: [
+            { id: 'main', name },
+            { id: 'desk', name: 'Desk' },
+          ],
+        };
+      if (method === 'project.list') return { projects: [] };
+      if (method === 'automation.update')
+        return params.session_rule
+          ? job({ ...params, target: params.agent_id })
+          : pending.promise;
+      return { sessions: [], next_cursor: null };
+    });
+    const props = reactiveProps({
+      eventId: 'event1',
+      occurrence: OCCURRENCE,
+      timeZone: 'UTC',
+      agentsRefreshToken: 0,
+      subscribeAgentRenames: (listener) => {
+        rename = listener;
+      },
+      jobs: [job({ working_project_id: null })],
+    });
+    component = mount(CalendarEventJobs, { target: document.body, props });
+    await settle();
+    editJob();
+    await settle();
+    change('calendar-job-prompt', 'Review the agenda');
 
-  name = 'Main Desk';
-  props.agentsRefreshToken += 1;
-  await settle();
+    name = 'Main Desk';
+    props.agentsRefreshToken += 1;
+    await settle();
 
-  expect(document.querySelector('.calendar-job-agent').textContent).toContain(
-    'Main Desk',
-  );
-  expect(triggerLabel('calendar-job-target')).toBe('Main Desk');
-  expect(document.getElementById('calendar-job-prompt').value).toBe(
-    'Review the agenda',
-  );
+    expect(document.querySelector('.calendar-job-agent').textContent).toContain(
+      'Main Desk',
+    );
+    expect(triggerLabel('calendar-job-target')).toBe('Main Desk');
+    expect(document.getElementById('calendar-job-prompt').value).toBe(
+      'Review the agenda',
+    );
 
-  button(t('common.save')).click();
-  await settle();
-  expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
-    id: 'cron-1',
-    prompt: 'Review the agenda',
-  });
-  rename('main', 'alias');
-  rename('alias', 'desk');
-  pending.resolve(
-    job({
-      agent_id: 'alias',
-      target: 'alias',
-      working_project_id: null,
+    button(t('common.save')).click();
+    await settle();
+    expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
+      id: 'cron-1',
       prompt: 'Review the agenda',
-    }),
-  );
-  await settle();
-  expect(triggerLabel('calendar-job-target')).toBe('Desk');
-  expect(button(t('common.save'))).toBeUndefined();
-  choose('calendar-job-session-mode', t('automation.sameSession'));
-  button(t('calendar.jobs.done')).click();
-  await settle();
-  expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
-    id: 'cron-1',
-    agent_id: 'desk',
-    session_rule: 'same',
-    session_id: null,
-    working_project_id: null,
-  });
-});
+    });
+    for (const [from, to] of renames) rename(from, to);
+    pending.resolve(
+      job({
+        agent_id: returned,
+        target: returned,
+        working_project_id: null,
+        prompt: 'Review the agenda',
+      }),
+    );
+    await settle();
+    expect(triggerLabel('calendar-job-target')).toBe('Desk');
+    expect(button(t('common.save'))).toBeUndefined();
+    choose('calendar-job-session-mode', t('automation.sameSession'));
+    button(t('calendar.jobs.done')).click();
+    await settle();
+    expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
+      id: 'cron-1',
+      agent_id: 'desk',
+      session_rule: 'same',
+      session_id: null,
+      working_project_id: null,
+    });
+  },
+);

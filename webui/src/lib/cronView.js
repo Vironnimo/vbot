@@ -689,19 +689,28 @@ export function renameCronJob(job, oldId, newId) {
   return { ...job, agent_id: newId, target: newId };
 }
 
-// An in-flight response can name any intermediate Agent id. Keep renames
-// only for the life of this request, since old ids can be assigned again.
+// A response can predate a rename or already name the new owner of a reused
+// id. Reread lists after a rename. Until then only follow the submitted
+// Identity through its own aliases in a write acknowledgement.
 export function trackCronRequest(submitted = null) {
-  const renames = [];
+  const aliases = new Set();
+  let renamed = false;
   return {
+    get renamed() {
+      return renamed;
+    },
     renameAgent(oldId, newId) {
-      if (submitted?.agent_id === oldId) submitted.agent_id = newId;
-      renames.push([oldId, newId]);
+      renamed = true;
+      if (submitted?.agent_id === oldId && !submitted.project_id) {
+        aliases.add(oldId);
+        submitted.agent_id = newId;
+      }
     },
     resolveJob(job) {
-      for (const [oldId, newId] of renames)
-        job = renameCronJob(job, oldId, newId);
-      return job;
+      const target = cronJobTarget(job);
+      return aliases.has(target)
+        ? renameCronJob(job, target, submitted.agent_id)
+        : job;
     },
   };
 }

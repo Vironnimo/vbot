@@ -370,6 +370,23 @@ describe('controller', () => {
     older.resolve({ jobs: [{ ...eventJob, id: 'old' }] });
     await older.promise;
     expect(state.jobs).toEqual([eventJob]);
+
+    // A save crossing a rename must use a read made after the last rename.
+    const current = { ...eventJob, target: 'desk', prompt: 'Current' };
+    const pending = Promise.withResolvers();
+    listCronJobs
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ jobs: [current] });
+    const saved = controller.jobChanged(
+      eventJob.id,
+      { ...eventJob, target: 'main' },
+      { waitForJobs: true },
+    );
+    controller.renameAgent('desk', 'other');
+    controller.renameAgent('main', 'desk');
+    pending.resolve({ jobs: [{ ...eventJob, target: 'desk' }] });
+    expect(await saved).toEqual(current);
+    expect(state.jobs).toEqual([current]);
   });
 
   it.each(['success', 'failure'])(

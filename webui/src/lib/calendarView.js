@@ -372,7 +372,7 @@ export function createCalendarController({ state }) {
     return load();
   }
 
-  async function load({ silent = false } = {}) {
+  async function load({ silent = false, waitForJobs = false } = {}) {
     // A failed navigation leaves the last successful window behind the
     // error. A refresh must not reveal it under the new period's heading.
     if (!silent || state.loadError) {
@@ -381,7 +381,7 @@ export function createCalendarController({ state }) {
     state.loadError = '';
     const requestId = ++loadRequestId;
     const { from, to } = windowForView(state.view, state.anchorKey);
-    void loadJobs();
+    const jobs = loadJobs();
     try {
       const result = await getCalendarWindow({ from, to });
       if (requestId !== loadRequestId) {
@@ -396,7 +396,7 @@ export function createCalendarController({ state }) {
         const serverToday = todayKey(systemTimeZone);
         if (serverToday !== state.anchorKey) {
           state.anchorKey = serverToday;
-          return load({ silent: true });
+          return load({ silent: true, waitForJobs });
         }
       }
       state.occurrences = result.occurrences ?? [];
@@ -414,6 +414,7 @@ export function createCalendarController({ state }) {
         state.loading = false;
       }
     }
+    if (waitForJobs) await jobs;
   }
 
   // Bound jobs enrich the Calendar independently of the window request.
@@ -423,9 +424,10 @@ export function createCalendarController({ state }) {
     try {
       const result = await listCronJobs();
       if (request !== jobsRequest) return;
-      state.jobs = (result?.jobs ?? [])
-        .filter((job) => job.schedule_type === 'event')
-        .map(request.resolveJob);
+      if (request.renamed) return loadJobs();
+      state.jobs = (result?.jobs ?? []).filter(
+        (job) => job.schedule_type === 'event',
+      );
       state.jobsError = '';
     } catch (error) {
       if (request === jobsRequest)
@@ -446,7 +448,7 @@ export function createCalendarController({ state }) {
 
   // The dialog can reopen before the independent list request finishes.
   // Create and update return the same job row as automation.list.
-  function jobChanged(id, job) {
+  async function jobChanged(id, job, { waitForJobs = false } = {}) {
     const index = state.jobs.findIndex((row) => row.id === id);
     if (job?.schedule_type === 'event') {
       if (index < 0) state.jobs.push(job);
@@ -454,7 +456,8 @@ export function createCalendarController({ state }) {
     } else if (index >= 0) {
       state.jobs.splice(index, 1);
     }
-    return load({ silent: true });
+    await load({ silent: true, waitForJobs });
+    if (waitForJobs) return state.jobs.find((row) => row.id === id);
   }
 
   async function createEvent(payload) {

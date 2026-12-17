@@ -356,15 +356,11 @@
     viewState.jobsError = '';
 
     try {
-      const response = await listCronJobs();
+      const result = await listCronJobs();
       if (destroyed || request !== jobsRequest) {
         return;
       }
-
-      const result = {
-        ...response,
-        jobs: response?.jobs?.map(request.resolveJob),
-      };
+      if (request.renamed) return loadJobs(options);
       editor.refreshRepeat(result?.jobs);
       if (options.external === true && editor.isDirty) {
         editor.pendingJobsResult = result;
