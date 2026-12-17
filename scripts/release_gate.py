@@ -20,8 +20,8 @@ from dataclasses import dataclass
 WORKFLOW = "main-build.yml"
 #: main-build.yml calls ci.yml as its job ``ci``; GitHub names the called jobs ``ci / <name>``.
 CI_PREFIX = "ci / "
-#: The jobs of ci.yml; a run whose CI lacks one did not verify the commit completely.
-CI_JOBS = ("static", "backend", "authorship", "frontend")
+#: This job in ci.yml depends on every required job, including all matrix legs.
+CI_VERDICT = "verified"
 
 
 @dataclass(frozen=True)
@@ -39,8 +39,9 @@ def ci_state(run: Run) -> str:
         return "failed"
     if not run.completed:
         return "pending"
-    present = {name.split(" (")[0] for name in run.ci_jobs}
-    return "passed" if set(CI_JOBS) <= present else "failed"
+    if run.ci_jobs.get(CI_VERDICT) != "success" or None in conclusions:
+        return "failed"
+    return "passed"
 
 
 def verdict(runs: Sequence[Run], sha: str, *, waited: float, grace: float) -> tuple[str, str]:
