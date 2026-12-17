@@ -295,6 +295,10 @@ def _adopt_orphan_payloads(services: ArchiveServices) -> bool:
     ledger = services.sessions.archive_ledger
     entries_dir = services.data_dir / ARCHIVE_ENTRIES_DIR
     try:
+        if not is_dir_strict(entries_dir.parent, follow_symlinks=False) or not is_dir_strict(
+            entries_dir, follow_symlinks=False
+        ):
+            return False
         children = sorted(entries_dir.iterdir())
     except FileNotFoundError:
         return False
@@ -306,8 +310,7 @@ def _adopt_orphan_payloads(services: ArchiveServices) -> bool:
         try:
             if not child.name.startswith("arc_"):
                 continue
-            status = child.lstat()
-            if stat.S_ISDIR(status.st_mode) and not is_link_status(status):
+            if is_dir_strict(child, follow_symlinks=False):
                 candidates.append(child)
         except OSError as error:
             _unreadable(child, error)
@@ -360,7 +363,7 @@ def _payload_contents(
     """
     agent_dir = child / "agent"
     project_dir = child / "project"
-    if is_dir_strict(agent_dir) and not is_link_status(agent_dir.lstat()):
+    if is_dir_strict(agent_dir, follow_symlinks=False):
         inspected = services.agents.inspect_archived(agent_dir)
         facts = _format_facts(inspected.problem, AGENT_FORMAT_VERSION)
         subject = child.name
@@ -370,9 +373,9 @@ def _payload_contents(
         trees = [ArchiveTree(f"{directory}/agent", ARCHIVE_TREE_AGENT, f"agents/{subject}")]
         private_dir = child / "private"
         private_facts = []
-        if is_dir_strict(private_dir) and not is_link_status(private_dir.lstat()):
+        if is_dir_strict(private_dir, follow_symlinks=False):
             for member_dir in sorted(private_dir.iterdir()):
-                if not is_dir_strict(member_dir) or is_link_status(member_dir.lstat()):
+                if not is_dir_strict(member_dir, follow_symlinks=False):
                     continue
                 member = services.agents.inspect_archived(member_dir)
                 member_facts = _format_facts(member.problem, AGENT_FORMAT_VERSION)
@@ -403,7 +406,7 @@ def _payload_contents(
             subject,
             facts,
         )
-    if is_dir_strict(project_dir) and not is_link_status(project_dir.lstat()):
+    if is_dir_strict(project_dir, follow_symlinks=False):
         inspected_project = services.projects.inspect_archived(project_dir)
         facts = _format_facts(
             inspected_project.problem, inspected_project.format_version or PROJECT_FORMAT_VERSION

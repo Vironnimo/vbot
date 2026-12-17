@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import sys
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -48,6 +47,7 @@ from tests.core.archive.archive_test_support import (
 from tests.core.archive.archive_test_support import world as world
 from tests.core.secrets.secrets_test_support import open_store
 from tests.core.sessions.history_fixtures import settle_run
+from tests.directory_links import link_directory
 
 
 def _fail(*_args: Any, **_kwargs: Any) -> Any:
@@ -1250,6 +1250,13 @@ async def test_orphan_entry_payloads_are_adopted_and_nothing_else_under_archive(
     world.agents.create("coder", "Coder Agent")
     world.agents.create("locked", "Locked Agent")
     archive = world.data_dir / "archive"
+    archive.mkdir(exist_ok=True)
+    redirected = tmp_path / "redirected"
+    (redirected / "arc_empty").mkdir(parents=True)
+    link_directory(archive / "entries", redirected)
+    world.service.recover()
+    assert (redirected / "arc_empty").is_dir()
+    (archive / "entries").unlink()
     # A data snapshot restore can bring back a payload whose entry row it predates.
     with world.agents.archive_files("coder", archive / "entries" / "arc_orphan" / "agent"):
         pass
@@ -1289,12 +1296,7 @@ async def test_orphan_entry_payloads_are_adopted_and_nothing_else_under_archive(
         links.append(payload_link)
     for link in links:
         target = outside if link == linked else outside / "agent"
-        if sys.platform == "win32":
-            import _winapi
-
-            _winapi.CreateJunction(str(target), str(link))
-        else:
-            link.symlink_to(target, target_is_directory=True)
+        link_directory(link, target)
 
     world.service.recover()
 

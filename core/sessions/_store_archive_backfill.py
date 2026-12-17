@@ -346,6 +346,8 @@ def _legacy_trees(connection: sqlite3.Connection, data_dir: Path) -> Iterator[_L
 def _directories(path: Path) -> list[Path]:
     """The readable subdirectories of ``path`` by name; links are never followed."""
     try:
+        if not is_dir_strict(path, follow_symlinks=False):
+            return []
         children = sorted(path.iterdir(), key=lambda entry: entry.name)
     except FileNotFoundError:
         return []
@@ -355,7 +357,7 @@ def _directories(path: Path) -> list[Path]:
     directories = []
     for child in children:
         try:
-            if is_dir_strict(child) and not child.is_symlink():
+            if is_dir_strict(child, follow_symlinks=False):
                 directories.append(child)
         except OSError as error:
             _unreadable(child, error)
@@ -381,6 +383,8 @@ def _mtime(path: Path) -> datetime:
 
 def _document(path: Path) -> dict[str, Any] | None:
     try:
+        if not is_file_strict(path, follow_symlinks=False):
+            return None
         with path.open(encoding="utf-8") as stream:
             value = json.load(stream)
     except OSError, ValueError:
@@ -409,7 +413,7 @@ def _agent_tree(container: Path, data_dir: Path) -> _LegacyTree | None:
     Raises ``OSError`` when the container cannot be read.
     """
     agent_dir = container / "agent"
-    if not is_dir_strict(agent_dir):
+    if not is_dir_strict(agent_dir, follow_symlinks=False):
         return None
     mtime = _mtime(container)
     subject = container.name
@@ -424,7 +428,7 @@ def _agent_tree(container: Path, data_dir: Path) -> _LegacyTree | None:
     for child in sorted(container.iterdir(), key=lambda entry: entry.name):
         if child.name == "agent":
             continue
-        if child.name == "workspace" and is_dir_strict(child):
+        if child.name == "workspace" and is_dir_strict(child, follow_symlinks=False):
             moved = True
             if isinstance(workspace, str) and _outside(workspace, data_dir):
                 facts["user_folders"] = [_relative(child, data_dir)]
@@ -474,7 +478,7 @@ def _project_tree(container: Path, data_dir: Path) -> _LegacyTree | None:
 
     Raises ``OSError`` when the container cannot be read.
     """
-    if not is_file_strict(container / "project.json"):
+    if not is_file_strict(container / "project.json", follow_symlinks=False):
         return None
     mtime = _mtime(container)
     document = _document(container / "project.json")

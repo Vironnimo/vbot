@@ -26,6 +26,7 @@ from core.sessions import (
     SessionAddress,
 )
 from core.utils.timestamps import format_canonical_timestamp
+from tests.directory_links import link_directory
 
 _MIGRATION = "sessions.0001_archive_entries"
 _BASE = datetime(2026, 8, 13, 21, 0, tzinfo=UTC)
@@ -118,6 +119,11 @@ def test_migration_adopts_legacy_trees_and_the_sessions_their_archives_left(
     _write(archive / "agents/.coder-archive-x1/previous/agent/agent.json", {})
     _write(archive / "sessions/old.jsonl", "{}")
     _write(archive / "readme.txt", "a user's note")
+    unrelated = tmp_path / "outside"
+    _write(unrelated / "agent.json", {"format_version": 1, "id": "outside"})
+    link_directory(archive / "agents" / "link", unrelated)
+    (archive / "nested").mkdir()
+    link_directory(archive / "nested" / "agent", unrelated)
     (archive / "empty").mkdir()
     (archive / "entries/arc_orphan/agent").mkdir(parents=True)
     # Folders the migration cannot read stay as they are, outside any entry.
@@ -146,6 +152,7 @@ def test_migration_adopts_legacy_trees_and_the_sessions_their_archives_left(
         (ARCHIVE_KIND_FILES, "archive/agents/.coder-archive-x1"),
         (ARCHIVE_KIND_FILES, "archive/coder"),
         (ARCHIVE_KIND_FILES, "archive/sessions"),
+        (ARCHIVE_KIND_FILES, "archive/nested"),
     }
     assert {entry.origin for entry in entries.values()} == {"backfill"}
     assert all(entry.retention_start >= started for entry in entries.values())
