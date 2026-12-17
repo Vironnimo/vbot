@@ -13,7 +13,7 @@ import pytest
 
 from core.automation import _cron_notifications as cron_notifications
 from core.automation import _cron_timing as cron_timing
-from core.automation._cron_delivery import CHAT_MESSAGE_MAX_CHARS
+from core.automation._cron_delivery import CHAT_MESSAGE_MAX_CHARS, DeliveryTarget
 from core.automation.cron import (
     CronDelivery,
     CronFailureAlert,
@@ -423,8 +423,10 @@ async def test_retry_only_owns_admitted_changes_and_keeps_new_messages_on_failur
             await task
     assert service.get_job(job.id).notifications == original
 
+    target = DeliveryTarget.capture(job)
+
     async def fail_after_staging() -> None:
-        service._notifications.stage(service._jobs[job.id], "Arrived during save.")
+        service._notifications.stage(service._jobs[job.id], "Arrived during save.", target=target)
         raise CronStorageError("disk")
 
     with monkeypatch.context() as patch:
@@ -445,7 +447,7 @@ async def test_retry_only_owns_admitted_changes_and_keeps_new_messages_on_failur
         nonlocal lookups
         lookups += 1
         if lookups == 2:
-            service._notifications.stage(service._jobs[job.id], "Replaced backlog.")
+            service._notifications.stage(service._jobs[job.id], "Replaced backlog.", target=target)
         return await get_channel(channel_id)
 
     monkeypatch.setattr(cron_notifications, "MAX_RETAINED_NOTIFICATIONS", 1)

@@ -236,6 +236,10 @@ class ProgramTasks:
             # The process can die between Chat's terminal receipt and our completion
             # observer. Record the outcome before clearing the claim so retry is idempotent.
             status = RunStatus(record.run_status)
+            # A pending claim is reconciled under the edit lock before any edit.
+            target = delivery.DeliveryTarget(
+                record.address.agent_id, record.address.project_id, job.delivery
+            )
             final_message = None
             if status == RunStatus.COMPLETED and record.live:
                 try:
@@ -248,11 +252,11 @@ class ProgramTasks:
             job.last_fired_at, job.last_run_id = record.created_at, record.run_id
             if status == RunStatus.COMPLETED:
                 await self._owner._execution.record_success(
-                    job, final_message, record.run_id, record.address.session_id
+                    job, final_message, record.run_id, record.address.session_id, target
                 )
             else:
                 await self._owner._execution.record_failure(
-                    job, status, RuntimeError(f"Program task {status.value}")
+                    job, status, RuntimeError(f"Program task {status.value}"), target
                 )
         remaining, bound, generation = (
             job.remaining_runs,
@@ -439,6 +443,10 @@ class ProgramTasks:
         if not run.schedule_id or not run.accessor_input_id:
             return
         job_id = run.schedule_id
+        admitted = self._owner._jobs.get(job_id)
+        target = delivery.DeliveryTarget(
+            run.agent_id, run.project_id, admitted.delivery if admitted is not None else None
+        )
         decides_activity = delivery.completion_activity(lambda: self._owner._jobs.get(job_id))
         final_result: object | None = None
 
@@ -463,11 +471,11 @@ class ProgramTasks:
             job.last_fired_at = run.created_at
             if status == RunStatus.COMPLETED:
                 await self._owner._execution.record_success(
-                    job, final_result, run.id, run.session_id
+                    job, final_result, run.id, run.session_id, target
                 )
             else:
                 await self._owner._execution.record_failure(
-                    job, status, RuntimeError(f"Program task {status.value}")
+                    job, status, RuntimeError(f"Program task {status.value}"), target
                 )
 
         run.add_completion_observer(finished)

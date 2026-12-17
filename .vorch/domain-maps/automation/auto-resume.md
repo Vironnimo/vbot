@@ -26,6 +26,8 @@ When enabled, a host-stopped Run qualifies when all hold:
 
 ## Try again
 
+The original configuration check governs admission. Once a Cron continuation has started, chat delivery checks the Agent and destination from that admission (`cron.md` -> Delivery). A resumed fire updates job accounting only while its original configuration still matches.
+
 The user can continue the latest failed or interrupted Run directly in its Session, including a Sub-Agent that already reported failure to its Parent (user decision, 2026-12-12). `TriggerService.retry_run` starts a new internal Run against saved History after automatic recovery ends. The prior outcome stays visible. The retry adds a System Reminder, leaves the current answer destination intact and does not add a User message, replay a Tool, start the original trigger again or enqueue work.
 
 `Sessions` checks the same durable conditions for the timeline and inside Run admission (`sessions/runs.md`). `TriggerService` also checks current activity and live routing. Ordinary turns use `system`, delegated turns keep their existing Parent chain, and the owners of [Reflection](reflection.md), [Cron](cron.md) and [Channels](../channels/reply-delivery.md) start their own continuations with their usual restrictions. A missing delegation record, an unverifiable Automation configuration or a Channel destination without the original live reply binding blocks manual continuation. Peer reply subscriptions belong to a single Run, so a Run that accepted a peer message also stays ineligible. A direct message remains a separate input and can change the recipient and Session visibility.

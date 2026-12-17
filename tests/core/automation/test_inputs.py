@@ -120,6 +120,12 @@ async def test_tasks_queue_continue_and_use_run_overrides_without_changing_defau
             request_id="one",
         )
         await asyncio.wait_for(adapter.entered.wait(), 2)
+        chats = FakeChats(owners={"tg-main": "coder"})
+        service.set_chat_delivery(chats)
+        await service.update_job(
+            identity,
+            delivery=CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat"),
+        )
         second_body = {"prompt": "Follow up", "session_id": first["session_id"]}
         second = await inputs.submit(identity, second_body, request_id="two")
         assert second["session_id"] == first["session_id"]
@@ -170,6 +176,8 @@ async def test_tasks_queue_continue_and_use_run_overrides_without_changing_defau
         result = await inputs.wait(identity, "two", 2)
         assert result["status"] == "completed" and result["content"] == "second"
         assert (await inputs.result(identity, "one"))["content"] == "first"
+        await service._notifications.flush()
+        assert chats.sent == [("tg-main", "second", "chat", None)]
         assert [request["model_id"] for request in adapter.requests] == ["request", "input"]
         assert "program behind the automation" in str(adapter.requests[0]["messages"])
         assert [request["kwargs"]["thinking_effort"] for request in adapter.requests] == [

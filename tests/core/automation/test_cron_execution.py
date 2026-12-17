@@ -286,7 +286,7 @@ _CHAT = CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat-42
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["same", "target_changed", "followup"])
+@pytest.mark.parametrize("case", ["same", "target_changed", "schedule_changed", "followup"])
 async def test_automation_retry_preserves_the_original_fire_and_delivery(
     tmp_path: Path, case: str
 ) -> None:
@@ -338,6 +338,8 @@ async def test_automation_retry_preserves_the_original_fire_and_delivery(
     assert options["run_overrides"] == source.run_overrides
     assert options["notification_policy"]() == "muted"
     assert "cron_approval_scope" not in options
+    if case == "schedule_changed":
+        await service.update_job(job.id, interval_seconds=120)
     if case == "target_changed":
         await service.update_job(
             job.id,
@@ -349,10 +351,63 @@ async def test_automation_retry_preserves_the_original_fire_and_delivery(
     options["completion_activity"](RunStatus.COMPLETED, SimpleNamespace(content="sunny"))
     assert not await run.notify_completion(RunStatus.COMPLETED)
     await service._notifications.flush()
-    assert chats.sent == ([("tg-main", "sunny", "chat-42", "7")] if case == "same" else [])
+    assert chats.sent == (
+        [("tg-main", "sunny", "chat-42", "7")] if case in {"same", "schedule_changed"} else []
+    )
     latest = service.get_job(job.id)
     assert latest.remaining_runs == 2 and latest.last_fired_at is None
     assert latest.last_run_id is None and latest.last_outcome is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["app_to_chat", "thread", "agent", "failure", "schedule"])
+async def test_delivery_edits_apply_to_the_next_run(tmp_path: Path, change: str) -> None:
+    service, trigger = make_service(tmp_path)
+    chats = FakeChats()
+    service.set_chat_delivery(chats)
+    job = await service.create_job(
+        agent_id="agent-one",
+        prompt="Check the weather",
+        schedule_type="interval",
+        interval_seconds=60,
+        remaining_runs=1 if change == "failure" else None,
+        delivery=CronDelivery(kind="app") if change == "app_to_chat" else _CHAT,
+    )
+
+    async def finish() -> SimpleNamespace:
+        if change == "app_to_chat":
+            await service.update_job(job.id, delivery=_CHAT)
+        elif change == "agent":
+            chats.owners["tg-main"] = "agent-two"
+            await service.update_job(job.id, agent_id="agent-two")
+        elif change == "schedule":
+            await service.update_job(job.id, interval_seconds=120)
+        else:
+            await service.update_job(
+                job.id,
+                delivery=CronDelivery(
+                    kind="chat", channel_id="tg-main", platform_target="chat-42", thread_id="8"
+                ),
+            )
+        if change == "failure":
+            raise RuntimeError("model unavailable")
+        return SimpleNamespace(content="first")
+
+    trigger.trigger_run.return_value = SimpleNamespace(id="one", session_id="s", wait=finish)
+    await service._execution._trigger_job_run(job)
+    updated = service.get_job(job.id)
+    if change == "failure":
+        assert updated.status == "failed" and not updated.notifications
+        return
+    assert updated.last_result and updated.last_result.text == "first"
+    assert len(updated.notifications) == (1 if change == "schedule" else 0)
+    scripted_runs(trigger, (RunStatus.COMPLETED, "second"))
+    await service._execution._trigger_job_run(updated)
+    await service._notifications.flush()
+    assert chats.sent == (
+        ([("tg-main", "first", "chat-42", "7")] if change == "schedule" else [])
+        + [("tg-main", "second", "chat-42", "8" if change == "thread" else "7")]
+    )
 
 
 @pytest.mark.asyncio

@@ -107,6 +107,20 @@ class CronFailureAlert:
     message: str
 
 
+@dataclass(frozen=True, slots=True)
+class DeliveryTarget:
+    """The Agent address and complete destination chosen for one Run."""
+
+    agent_id: str
+    project_id: str | None
+    delivery: CronDelivery | None
+
+    @classmethod
+    def capture(cls, job: CronJob) -> DeliveryTarget:
+        # CronDelivery is immutable and includes the private WhatsApp route.
+        return cls(job.agent_id, job.project_id, job.delivery)
+
+
 def delivery_kind(job: CronJob) -> str:
     return "none" if job.delivery is None else job.delivery.kind
 

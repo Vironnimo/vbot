@@ -12,6 +12,7 @@ from uuid import uuid4
 from core.automation import _cron_timing as _timing
 from core.automation._cron_delivery import (
     CHANNEL_GONE_HOURS,
+    DeliveryTarget,
     channel_gone_alert,
     chat_message_text,
     check_chat_delivery,
@@ -59,17 +60,20 @@ class CronNotifications:
         self._lock = asyncio.Lock()
         self._delivery_errors = LoggedConditions()
 
-    def stage(self, job: CronJob, text: str, *, session_id: str | None = None) -> None:
-        delivery = job.delivery
-        if delivery is None or delivery.kind != "chat":
-            return
+    def stage(
+        self, job: CronJob, text: str, *, target: DeliveryTarget, session_id: str | None = None
+    ) -> bool:
+        """Only queue for a chat still selected for the same Agent at completion."""
+        delivery = target.delivery
+        if delivery is None or delivery.kind != "chat" or target != DeliveryTarget.capture(job):
+            return False
         assert delivery.channel_id and delivery.platform_target
         text = chat_message_text(self._owner._secret_masker().mask(text))
         kept = (
             *job.notifications,
             CronNotification(
                 id=uuid4().hex,
-                agent_id=job.agent_id,
+                agent_id=target.agent_id,
                 channel_id=delivery.channel_id,
                 platform_target=delivery.platform_target,
                 whatsapp_route=delivery.whatsapp_route,
@@ -94,6 +98,7 @@ class CronNotifications:
                 len(kept),
             )
         job.notifications = kept
+        return True
 
     def start(self) -> None:
         if self._task is None or self._task.done():

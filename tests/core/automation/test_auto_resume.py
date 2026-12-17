@@ -18,6 +18,7 @@ from core.automation.auto_resume import (
     AUTO_RESUME_SUBAGENTS_STOPPED_HEADER,
     restore_continuation_source,
 )
+from core.automation.cron import CronDelivery
 from core.chat import ReplySurface
 from core.chat.commands import CommandExecutionContext
 from core.chat.messages import ChatMessage, ToolCall
@@ -43,7 +44,7 @@ from core.sessions import (
 from core.sessions._types import SessionRunCompletion
 from core.subagents.links import link_session
 from core.utils.timestamps import format_canonical_timestamp
-from tests.core.automation.cron_test_support import make_service
+from tests.core.automation.cron_test_support import FakeChats, make_service
 
 
 def _ts(offset_seconds: float = 0.0) -> str:
@@ -763,7 +764,7 @@ async def test_hold_completion_wakes_lets_recovered_command_join_resumed_run(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["subagent", "system", "manual_cron"])
 async def test_restarted_work_continues_the_automation_without_another_fire(
-    tmp_path: Path, origin: str, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, origin: str
 ) -> None:
     sessions = _make_sessions(tmp_path)
     manager = ChatRunManager(persistence=sessions)
@@ -771,6 +772,8 @@ async def test_restarted_work_continues_the_automation_without_another_fire(
     manager.add_run_started_callback(resumed.append)
     loop = _FakeChatLoop(manager)
     cron, _ = make_service(tmp_path)
+    chats = FakeChats(owners={"tg-main": "main"})
+    cron.set_chat_delivery(chats)
     runtime = SimpleNamespace(cron_service=cron)
     service = TriggerService(loop, manager, runtime, sessions=sessions)  # type: ignore[arg-type]
     coordinator = AutoResumeCoordinator(
@@ -786,6 +789,7 @@ async def test_restarted_work_continues_the_automation_without_another_fire(
             schedule_type="interval",
             interval_seconds=60,
             permission_rules={"write": "scratch"},
+            delivery=CronDelivery(kind="chat", channel_id="tg-main", platform_target="home"),
         )
         settings = AgentOverrides(model="fake/report", thinking_effort="high")
         parent = SessionAddress(None, "main", "report")
@@ -838,8 +842,6 @@ async def test_restarted_work_continues_the_automation_without_another_fire(
                 schedule_scope=job.approval_scope(),
                 run_overrides=settings,
             )
-        delivery = AsyncMock()
-        monkeypatch.setattr(cron._execution, "deliver_retry", delivery)
         await cron.update_job(job.id, notification_policy="muted")
         coordinator.prepare(enabled=True)
         coordinator.set_cron_service(cron)
@@ -859,14 +861,15 @@ async def test_restarted_work_continues_the_automation_without_another_fire(
             run = resumed[-1]
             await run.wait()
 
+        await asyncio.gather(*tuple(coordinator._watchers))
+        await cron._notifications.flush()
         if origin == "manual_cron":
-            await asyncio.gather(*tuple(coordinator._watchers))
             assert run.run_kind is RunKind.CRON
             assert run.work_id == "cron_retry_1"
-            delivery.assert_awaited_once_with(run, "Resumed done")
+            assert chats.sent == [("tg-main", "Resumed done", "home", None)]
         else:
             assert run.run_kind is RunKind.SYSTEM
-            delivery.assert_not_awaited()
+            assert not chats.sent
         assert run.session_id == parent.session_id
         assert run.schedule_id == job.id and run.schedule_scope == job.approval_scope()
         assert run.notification_policy and run.notification_policy() == "muted"

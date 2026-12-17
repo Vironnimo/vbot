@@ -14,6 +14,7 @@ import pytest
 import core.agents._workspace as workspace_ops
 import core.channels._conversation_replies as replies_module
 from core.agents import AgentReferencedError
+from core.automation._cron_delivery import DeliveryTarget
 from core.automation.cron import CronDelivery
 from core.channels import ChannelConfig
 from core.channels._telegram_inbox import TelegramInput
@@ -75,7 +76,9 @@ async def _seed(runtime: Runtime, *, channel_enabled: bool = False) -> str:
     )
     finished = runtime.cron_service._jobs[history.id]
     finished.status = "completed"
-    runtime.cron_service._notifications.stage(finished, "Done.")
+    runtime.cron_service._notifications.stage(
+        finished, "Done.", target=DeliveryTarget.capture(history)
+    )
     await runtime.cron_service._save_jobs_async()
     await runtime.cron_service.create_job(
         agent_id="coder", prompt="Verify", schedule_type="startup", startup_mode="once"

@@ -517,7 +517,7 @@ class AutoResumeCoordinator:
             if candidate.run_kind == RunKind.CRON.value and candidate.schedule_id is not None:
                 run = await self._start_cron_resume(candidate, message)
             elif candidate.run_kind == RunKind.SUBAGENT.value:
-                run = await self._start_resume(candidate, message, RunKind.SUBAGENT)
+                run, _ = await self._start_resume(candidate, message, RunKind.SUBAGENT)
             else:
                 run = await self._start_session_resume(candidate, message)
         except ActiveRunError:
@@ -567,7 +567,7 @@ class AutoResumeCoordinator:
         message: str,
         kind: RunKind,
         reply_surface: ReplySurface | None = None,
-    ) -> Run:
+    ) -> tuple[Run, CronJob | None]:
         address = candidate.address
         cron = self._cron_service
         source = await restore_continuation_source(
@@ -631,7 +631,7 @@ class AutoResumeCoordinator:
                     run.add_completion_observer(keep_notice_if_unwritten)
                 else:
                     await keep_notice_if_unwritten(run.status)
-            return run
+            return run, job
 
     async def _start_session_resume(self, candidate: AutoResumeCandidate, message: str) -> Run:
         # A scheduled follow-up has its own delivery policy. Never reuse
@@ -646,7 +646,7 @@ class AutoResumeCoordinator:
             # A generic internal Run has no Channel group sender's Tool
             # restrictions. Never infer direct-message access after restart.
             raise RuntimeError("The original Channel access cannot be restored")
-        run = await self._start_resume(candidate, message, RunKind.SYSTEM, reply_surface)
+        run, _ = await self._start_resume(candidate, message, RunKind.SYSTEM, reply_surface)
         if reply_surface is not None and self._run_relay is not None:
             relay = self._run_relay
 
@@ -662,11 +662,15 @@ class AutoResumeCoordinator:
             raise RuntimeError("Cron is unavailable for this interrupted Run")
         await cron._run_slots.acquire()
         try:
-            run = await self._start_resume(candidate, message, RunKind.CRON)
+            run, job = await self._start_resume(candidate, message, RunKind.CRON)
+            assert job is not None
+            # Use the detached job checked at admission, even if an edit has
+            # already replaced it while Chat committed the resumed Run.
+            target = cron_delivery.DeliveryTarget.capture(job)
             if latest := _current_fire(cron, run):
                 latest.last_run_id, latest.last_session_id = run.id, run.session_id
             watcher = self._track(
-                self._observe_cron_resume(cron, run),
+                self._observe_cron_resume(cron, run, target),
                 name=f"auto-resume-cron:{run.id}",
             )
         except BaseException:
@@ -677,7 +681,9 @@ class AutoResumeCoordinator:
             watcher.add_done_callback(lambda _: release())
         return run
 
-    async def _observe_cron_resume(self, cron: CronService, run: Run) -> None:
+    async def _observe_cron_resume(
+        self, cron: CronService, run: Run, target: cron_delivery.DeliveryTarget
+    ) -> None:
         try:
             result = await run.wait()
         except asyncio.CancelledError:
@@ -686,16 +692,20 @@ class AutoResumeCoordinator:
             if run.cancel_reason in {"shutdown", "update"}:
                 return
             if latest := _current_fire(cron, run):
-                await cron._execution.record_failure(latest, RunStatus.CANCELLED, error)
+                await cron._execution.record_failure(latest, RunStatus.CANCELLED, error, target)
             return
         except Exception as error:
             if latest := _current_fire(cron, run):
-                await cron._execution.record_failure(latest, run.status, error)
+                await cron._execution.record_failure(latest, run.status, error, target)
             return
-        if is_manual_retry(run.work_id):
-            await cron._execution.deliver_retry(run, cron_delivery.final_answer_text(result))
-        elif latest := _current_fire(cron, run):
-            await cron._execution.record_success(latest, result, run.id, run.session_id)
+        if latest := _current_fire(cron, run):
+            await cron._execution.record_success(latest, result, run.id, run.session_id, target)
+        else:
+            # A manual retry or a reconfigured fire cannot alter the job's
+            # accounting. Only the original Agent and delivery govern sending.
+            await cron._execution.deliver_continuation(
+                run, cron_delivery.final_answer_text(result), target
+            )
 
     async def _latest_reply_surface(self, address: SessionAddress) -> ReplySurface | None:
         try:
