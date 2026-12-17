@@ -229,9 +229,12 @@ def _tooled_record() -> ExtensionRecord:
 
 @pytest.mark.asyncio
 async def test_extensions_list_projects_every_record_state() -> None:
-    # A failed record keeps its declared schema hidden: only a loaded one has a form.
+    # A registration can fail after collecting a schema and other declarations.
     failed = _schemed_record("broken", status="failed")
-    failed.error = "import failed: boom"
+    failed.declarations.startup.append(_noop_handler)
+    failed.declarations.shutdown.append(_noop_handler)
+    failed.declarations.commands.append(CommandDeclaration("partial", "Partial", _noop_handler))
+    failed.error = "register() raised: boom"
     overridden_by = str(Path("/data/extensions/homeassistant/__init__.py"))
     state = _state_with_records(
         [
@@ -277,11 +280,13 @@ async def test_extensions_list_projects_every_record_state() -> None:
         },
     }
     assert failed_item["status"] == "failed"
-    assert failed_item["error"] == "import failed: boom"
+    assert failed_item["error"] == "register() raised: boom"
     assert failed_item["config"] == {}
     assert failed_item["settings_schema"] is None
     assert failed_item["capabilities"]["tools"] == []
     assert failed_item["capabilities"]["commands"] == []
+    assert failed_item["capabilities"]["startup"] is False
+    assert failed_item["capabilities"]["shutdown"] is False
     assert (disabled_item["status"], disabled_item["disabled"]) == ("disabled", True)
     assert overridden_item["status"] == "overridden"
     assert overridden_item["disabled"] is False
@@ -450,13 +455,22 @@ async def test_extensions_list_carries_settings_schema_and_secret_state(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["reload", "closing", "replaced_during_projection"])
+@pytest.mark.parametrize(
+    "scenario", ["reload", "closing", "error_after_publication", "replaced_during_projection"]
+)
 async def test_extensions_reload_rebuilds_then_returns_the_catalog(
     scenario: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = _state_with_records([_loaded_record()])
     if scenario == "closing":
         state.runtime.reload_error = ExtensionUnavailableError("Extension runtime is closing")
+    elif scenario == "error_after_publication":
+
+        async def fail_after_swap() -> None:
+            state.runtime.extensions = _Registry([_record("replacement")])
+            raise ConfigError("Skill refresh failed")
+
+        monkeypatch.setattr(state.runtime, "reload_extensions", fail_after_swap)
     elif scenario == "replaced_during_projection":
         replacement = _record("replacement")
         registry = _Registry([replacement])
@@ -481,11 +495,15 @@ async def test_extensions_reload_rebuilds_then_returns_the_catalog(
         assert response["error"]["code"] == "domain_error"
         assert resource_changes(state) == []
         return
-    assert state.runtime.extension_reloads == 1
-    expected = "replacement" if scenario == "replaced_during_projection" else "guard_bash"
-    assert [item["name"] for item in response["result"]["extensions"]] == [expected]
-    if scenario == "replaced_during_projection":
-        assert response["result"]["extensions"][0]["capability_errors"] == ["Unavailable page"]
+    if scenario == "error_after_publication":
+        assert response["error"]["code"] == "domain_error"
+        assert response["error"]["message"] == "Skill refresh failed"
+    else:
+        assert state.runtime.extension_reloads == 1
+        expected = "replacement" if scenario == "replaced_during_projection" else "guard_bash"
+        assert [item["name"] for item in response["result"]["extensions"]] == [expected]
+        if scenario == "replaced_during_projection":
+            assert response["result"]["extensions"][0]["capability_errors"] == ["Unavailable page"]
     # The rebuild also rescans Extension Skill folders.
     assert resource_changes(state) == [
         {"kind": "commands"},

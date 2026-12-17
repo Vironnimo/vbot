@@ -8,6 +8,7 @@ from typing import Any
 
 from core.chat import latest_session_context_usage
 from core.extensions import ExtensionRecord, ExtensionRegistrationIdentity, SettingsFieldDeclaration
+from core.extensions.extensions import ExtensionDeclarations
 from core.extensions.operations import ExtensionOperationError
 from core.runs import Run, RunAdmissionBlockedError
 from core.tools._tool_readiness import tool_is_ready_async
@@ -76,11 +77,18 @@ async def _reload_extensions(state: Any, params: JsonObject) -> JsonObject:
 
 
 async def _publish_reload(state: Any, params: JsonObject) -> JsonObject:
-    await state.runtime.reload_extensions()
-    # The rebuild also rescans the Skill layer, including Extension Skill folders.
-    publish_resource_changed(state, RESOURCE_KIND_COMMANDS)
-    publish_resource_changed(state, RESOURCE_KIND_EXTENSIONS)
-    publish_resource_changed(state, RESOURCE_KIND_SKILLS)
+    previous = state.runtime.extensions
+    completed = False
+    try:
+        await state.runtime.reload_extensions()
+        completed = True
+    finally:
+        # A contribution refresh can fail after the replacement went live.
+        # Keep the error, but retire clients' old Commands, page epochs and Skills.
+        if completed or state.runtime.extensions is not previous:
+            publish_resource_changed(state, RESOURCE_KIND_COMMANDS)
+            publish_resource_changed(state, RESOURCE_KIND_EXTENSIONS)
+            publish_resource_changed(state, RESOURCE_KIND_SKILLS)
     return {}
 
 
@@ -219,7 +227,9 @@ def _extension_capabilities(record: ExtensionRecord, state: Any) -> JsonObject:
     that never registered (e.g. skipped on a collision) reports ``ready: false`` —
     it is not offered anywhere, which is exactly what an unready tool means here.
     """
-    declarations = record.declarations
+    # register() may have collected partial declarations before failing.
+    # Only a loaded record has participated in capability installation.
+    declarations = record.declarations if record.status == "loaded" else ExtensionDeclarations()
     tool_names = [
         declaration.name
         for declaration in declarations.tools

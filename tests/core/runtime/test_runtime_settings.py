@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -272,6 +273,7 @@ def test_settings_changes_refresh_only_their_live_services(
     shared_runtime = Mock(spec=Runtime)
     shared_runtime._startup_id = "settings-fixture"
     shared_runtime._started = True
+    shared_runtime.extensions.records.return_value = []
     shared_runtime.extensions.fire_config_change = AsyncMock()
     shared_runtime.chat_sessions.run_async = AsyncMock()
     extension_reload = AsyncMock()
@@ -322,6 +324,46 @@ def test_settings_changes_refresh_only_their_live_services(
         "agents_changed": effects.agents_changed,
         "setup_observations": shared_runtime.chat_sessions.run_async.await_count,
     } == {**_NO_EFFECTS, **expected}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["before_swap", "after_swap", "after_disable"])
+async def test_failed_extension_refresh_reports_published_catalogs_and_stays_retryable(
+    phase: str,
+) -> None:
+    runtime = Mock(spec=Runtime)
+    runtime._startup_id = "settings-fixture"
+    runtime._started = True
+    owner = SimpleNamespace(name="one", status="loaded")
+    runtime.extensions.records.return_value = [owner]
+    failure = RuntimeError("Extension refresh failed")
+
+    async def fail(*_args: Any) -> None:
+        if phase == "after_swap":
+            runtime.extensions = Mock()
+        elif phase == "after_disable":
+            owner.status = "disabled"
+        raise failure
+
+    disabling = phase == "after_disable"
+    previous, current = (
+        (_extensions(), _extensions("one")) if disabling else (_extensions("one"), _extensions())
+    )
+    runtime.apply_extension_disabled_change = AsyncMock(side_effect=fail)
+    runtime.reload_extensions = AsyncMock(side_effect=fail)
+    effects = await Runtime.apply_settings_change(runtime, previous, current)
+    published = phase != "before_swap"
+    assert effects == SettingsChangeEffects(
+        commands_changed=published, skills_changed=published, error=failure
+    )
+
+    # Re-saving the unchanged disabled set must still repair the failed refresh.
+    runtime.reload_extensions = AsyncMock()
+    retry = await Runtime.apply_settings_change(
+        runtime, current, current, refresh_sections=("extensions.disabled",)
+    )
+    runtime.reload_extensions.assert_awaited_once()
+    assert retry == SettingsChangeEffects(commands_changed=True, skills_changed=True)
 
 
 @pytest.mark.asyncio
