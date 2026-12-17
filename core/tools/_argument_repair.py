@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from jsonschema.exceptions import ValidationError
 
 from core.tools._contract_error import ToolContractError
+from core.tools._schema_reading import repair_shape
 from core.utils.json_text import escape_inner_quotes
 
 JsonObject = dict[str, Any]
@@ -49,7 +50,7 @@ def normalize_schema_value(
         return value
 
     validator = root_validator.evolve(schema=schema)
-    resolved = _resolve_schema_reference(schema, root_schema)
+    resolved = repair_shape(schema, root_schema)
     # Repair declared value encodings without reinterpreting object keys.
     # Open application payloads retain their supplied field names.
     if isinstance(value, dict):
@@ -70,24 +71,11 @@ def normalize_schema_value(
     if validator.is_valid(value):
         return value
 
-    candidates: list[Any] = []
-    if resolved is not schema:
-        candidates.append(
-            normalize_schema_value(
-                value,
-                resolved,
-                root_schema=root_schema,
-                root_validator=root_validator,
-            )
-        )
-
-    candidates.extend(
-        _direct_normalization_candidates(
-            value,
-            resolved,
-            root_schema=root_schema,
-            root_validator=root_validator,
-        )
+    candidates = _direct_normalization_candidates(
+        value,
+        resolved,
+        root_schema=root_schema,
+        root_validator=root_validator,
     )
 
     for keyword in ("oneOf", "anyOf"):
@@ -104,8 +92,11 @@ def normalize_schema_value(
                 )
             )
 
+    # A branch on its own can have several readings even when the complete
+    # schema above admits just one. Only try successive branch repairs if
+    # the combined field and type hints did not produce a valid candidate.
     all_of = resolved.get("allOf")
-    if isinstance(all_of, list):
+    if isinstance(all_of, list) and not any(validator.is_valid(item) for item in candidates):
         combined = value
         for branch in all_of:
             combined = normalize_schema_value(
@@ -191,8 +182,7 @@ def _direct_normalization_candidates(
             isinstance(value, dict)
             and set(value) == {"item"}
             and isinstance(item_schema, dict)
-            and _declared_json_types(_resolve_schema_reference(item_schema, root_schema))
-            == ("string",)
+            and _declared_json_types(repair_shape(item_schema, root_schema)) == ("string",)
             and "prefixItems" not in schema
         ):
             items = value["item"]
@@ -528,7 +518,7 @@ def _schema_field_names(schema: Any, root_schema: JsonObject, depth: int = 0) ->
     """Return every property name declared in ``schema`` and the schemas inside it."""
     if not isinstance(schema, dict) or depth > _FIELD_NAME_DEPTH:
         return set()
-    resolved = _resolve_schema_reference(schema, root_schema)
+    resolved = repair_shape(schema, root_schema)
     names: set[str] = set()
     properties = resolved.get("properties")
     nested: list[Any] = []
@@ -558,7 +548,7 @@ def _declared_fields_only(value: Any, schema: Any, root_schema: JsonObject) -> b
     """
     if not isinstance(schema, dict):
         return True
-    resolved = _resolve_schema_reference(schema, root_schema)
+    resolved = repair_shape(schema, root_schema)
     if isinstance(value, dict):
         properties = resolved.get("properties")
         if not isinstance(properties, dict):
@@ -645,22 +635,6 @@ def _unique_json_object(
 
 def _reject_non_json_constant(value: str) -> None:
     raise ValueError(f"invalid JSON constant: {value}")
-
-
-def _resolve_schema_reference(schema: JsonObject, root_schema: JsonObject) -> JsonObject:
-    reference = schema.get("$ref")
-    if not isinstance(reference, str) or not reference.startswith("#/"):
-        return schema
-    target: Any = root_schema
-    for raw_segment in reference[2:].split("/"):
-        segment = raw_segment.replace("~1", "/").replace("~0", "~")
-        if not isinstance(target, dict) or segment not in target:
-            return schema
-        target = target[segment]
-    if not isinstance(target, dict):
-        return schema
-    siblings = {key: value for key, value in schema.items() if key != "$ref"}
-    return {**target, **siblings}
 
 
 def _validation_score(validator: Any, value: Any) -> int:

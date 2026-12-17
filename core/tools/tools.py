@@ -136,6 +136,7 @@ from core.tools.contracts import (
     ToolContract,
     ToolContractError,
     compile_tool_contract,
+    declared_parameters,
     ignored_fields_note,
 )
 from core.tools.model_names import called_tool_name, model_tool_name, reserved_model_name
@@ -284,7 +285,7 @@ def _checked_arguments(
             withheld = (
                 ()
                 if contract is tool.contract
-                else tool.contract.input_schema.get("properties", {})
+                else declared_parameters(tool.contract.input_schema)[0]
             )
             normalized, ignored = contract.validate_with_inert_fields(
                 normalized, unadvertised=unadvertised, withheld=withheld, display_name=display_name

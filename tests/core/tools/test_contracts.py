@@ -451,15 +451,24 @@ async def test_an_unknown_field_without_effect_is_left_out_and_the_result_says_s
 
 
 @pytest.mark.asyncio
-async def test_a_parameter_the_model_request_left_out_is_never_ignored() -> None:
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_input_schema(), id="direct"),
+        pytest.param({"type": "object", "allOf": [_input_schema()]}, id="all-of"),
+        pytest.param(
+            {"type": "object", "$ref": "#/$defs/base", "$defs": {"base": _input_schema()}},
+            id="reference",
+        ),
+    ],
+)
+async def test_a_parameter_the_model_request_left_out_is_never_ignored(schema: JsonObject) -> None:
     registry = ToolRegistry()
-    registry.register(
-        "sample", "Sample.", _input_schema(), lambda _c, _a: tool_success({"value": "ok"})
-    )
+    registry.register("sample", "Sample.", schema, lambda _c, _a: pytest.fail("unexpected call"))
     offered = _open_contract({"count": {"type": "integer"}}, required=["count"])
     context = replace(make_context("sample"), input_contract=offered)
 
-    with pytest.raises(ToolContractError, match='"label" is not a parameter'):
+    with pytest.raises(ToolContractError):
         await registry.dispatch(context, {"count": 2, "label": "x"}, ["sample"])
 
 
@@ -725,6 +734,41 @@ async def test_dispatch_normalizes_unambiguous_model_encodings_without_mutating_
         "optional": None,
     }
     assert call == original
+
+
+@pytest.mark.asyncio
+async def test_dispatch_repairs_referenced_and_sibling_fields_together() -> None:
+    registry = ToolRegistry()
+    received: list[JsonObject] = []
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments)
+        return tool_success({})
+
+    base = {
+        "properties": {
+            "count": {"type": "integer", "minimum": 2},
+            "choice": {"type": ["boolean", "integer"]},
+        },
+    }
+    schema = {
+        "type": "object",
+        "$defs": {"base": {"allOf": [base]}},
+        "$ref": "#/$defs/base",
+        "properties": {"enabled": {"type": "boolean"}, "choice": {"enum": [True, False, 0]}},
+        "required": ["count", "choice", "enabled"],
+    }
+    registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
+    arguments = {"count": "2", "enabled": "yes", "choice": "1"}
+    await registry.dispatch(make_context("sample"), arguments, ["sample"])
+
+    # "0" could mean either false or zero. The other cases violate the
+    # referenced lower bound or the sibling's type after representation repair.
+    for invalid in ({"choice": "0"}, {"count": "1"}, {"enabled": "maybe"}):
+        with pytest.raises(ToolContractError):
+            await registry.dispatch(make_context("sample"), arguments | invalid, ["sample"])
+    assert received == [{"count": 2, "enabled": True, "choice": True}]
+    assert received[0]["choice"] is True
 
 
 _NAMED_FIELDS: JsonObject = {

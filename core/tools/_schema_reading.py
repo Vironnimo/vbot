@@ -139,9 +139,7 @@ class ObjectFields:
     open: bool
 
 
-def object_fields(
-    schema: Mapping[str, Any], root: Any, seen: frozenset[int] = frozenset()
-) -> ObjectFields | None:
+def object_fields(schema: Mapping[str, Any], root: Any) -> ObjectFields | None:
     """Return the fields *schema* declares itself and through ``allOf`` and ``$ref``.
 
     Every branch of ``allOf`` and a reference beside the keywords apply to the
@@ -150,41 +148,85 @@ def object_fields(
     ``None`` when a branch cannot be read (a reference to an anchor or outside
     the schema): the names it declares would be missing.
     """
-    properties = schema.get("properties")
-    fields: dict[str, Any] = dict(properties) if isinstance(properties, dict) else {}
-    listed = schema.get("required")
-    required = (
-        [name for name in listed if isinstance(name, str)] if isinstance(listed, list) else []
-    )
-    declared = isinstance(properties, dict)
-    is_open = schema.get("additionalProperties", False) is not False or (
-        "patternProperties" in schema
-    )
-    branches = schema.get("allOf")
-    branches = list(branches) if isinstance(branches, list) else []
-    reference = schema.get("$ref")
-    if reference is not None:
-        target = _local_reference(reference, root)
-        if target is None:
-            return None
-        branches.append(target)
-    visited = seen | {id(schema)}
-    for branch in branches:
+    parts = _schema_parts(schema, root)
+    if parts is None:
+        return None
+    fields: dict[str, Any] = {}
+    required: dict[str, None] = {}
+    declared = is_open = False
+    for part in parts:
+        properties = part.get("properties")
+        if isinstance(properties, dict):
+            declared = True
+            for name, value in properties.items():
+                fields.setdefault(name, value)
+        listed = part.get("required")
+        if isinstance(listed, list):
+            required.update((name, None) for name in listed if isinstance(name, str))
+        if part.get("additionalProperties", False) is not False or "patternProperties" in part:
+            is_open = True
+    return ObjectFields(fields, tuple(required), declared, is_open)
+
+
+def _schema_parts(schema: Mapping[str, Any], root: Any) -> list[Mapping[str, Any]] | None:
+    """Read each schema applying to the same value once, in declaration order."""
+    parts: list[Mapping[str, Any]] = []
+    pending: list[Any] = [schema]
+    visited: set[int] = set()
+    while pending:
+        branch = pending.pop()
         if isinstance(branch, bool):
             continue
         if not isinstance(branch, Mapping):
             return None
         if id(branch) in visited:
             continue
-        nested = object_fields(branch, root, visited)
-        if nested is None:
-            return None
-        for name, value in nested.properties.items():
-            fields.setdefault(name, value)
-        required.extend(name for name in nested.required if name not in required)
-        declared = declared or nested.declared
-        is_open = is_open or nested.open
-    return ObjectFields(fields, tuple(required), declared, is_open)
+        visited.add(id(branch))
+        parts.append(branch)
+        if "$ref" in branch:
+            pending.append(_local_reference(branch["$ref"], root))
+        branches = branch.get("allOf")
+        if isinstance(branches, list):
+            pending.extend(reversed(branches))
+    return parts
+
+
+def repair_shape(schema: JsonObject, root: JsonObject) -> JsonObject:
+    """Collect conversion hints only. Validate candidates against the original schema.
+
+    A sibling's properties do not replace the referenced ones. Where several
+    declarations constrain one field, repair it against their conjunction.
+    """
+    if "$ref" not in schema and "allOf" not in schema:
+        return schema
+    parts = _schema_parts(schema, root)
+    if parts is None:
+        return schema
+    shape = dict(schema)
+    fields: dict[str, list[Any]] = {}
+    for part in parts:
+        for key in (
+            "type",
+            "items",
+            "prefixItems",
+            "additionalProperties",
+            "patternProperties",
+            "oneOf",
+            "anyOf",
+        ):
+            if key in part:
+                shape.setdefault(key, part[key])
+        properties = part.get("properties")
+        if isinstance(properties, dict):
+            shape.setdefault("properties", {})
+            for name, value in properties.items():
+                fields.setdefault(name, []).append(value)
+    if fields:
+        shape["properties"] = {
+            name: values[0] if len(values) == 1 else {"allOf": values}
+            for name, values in fields.items()
+        }
+    return shape
 
 
 def declared_parameters(schema: Any) -> tuple[dict[str, Any], tuple[str, ...]]:
