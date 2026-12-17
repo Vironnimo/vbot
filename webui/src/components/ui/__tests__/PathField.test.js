@@ -276,6 +276,9 @@ describe('PathField', () => {
       }
 
       type(input, '/root/');
+      expect(suggestions()).toEqual([]);
+      expect(press(input, 'Tab').defaultPrevented).toBe(false);
+      expect(props.value).toBe('/root/');
       await settle();
       expect(document.body.querySelector('.path-field__note').textContent).toBe(
         'vBot is not allowed to read this folder.',

@@ -97,15 +97,21 @@
   let rootElement = $state();
   let panelElement = $state();
   let browsing = $state(false);
-  let panelOpen = $state(false);
-  let matches = $state([]);
-  let moreAvailable = $state(false);
-  let failure = $state('');
+  // A new search replaces the whole result, even during the typing delay.
+  // Its context also identifies this particular read of the same text.
+  let completion = $state.raw(null);
+  const currentCompletion = $derived(
+    completion && !disabled && matchesContext(completion.context)
+      ? completion
+      : null,
+  );
+  const matches = $derived(currentCompletion?.matches ?? []);
+  const panelOpen = $derived(
+    matches.length > 0 || Boolean(currentCompletion?.failure),
+  );
   let activeIndex = $state(-1);
   let panelStyle = $state('');
   let listingTimer = null;
-  let listingToken = 0;
-  let completionContext = null;
   let browserContext = null;
 
   function pickerContext(text = value) {
@@ -127,7 +133,7 @@
   }
 
   let listboxId = $derived(`${id || componentId}-suggestions`);
-  let showsOptions = $derived(panelOpen && matches.length > 0);
+  let showsOptions = $derived(matches.length > 0);
   let fieldClass = $derived(
     ['path-field', className].filter(Boolean).join(' '),
   );
@@ -164,29 +170,28 @@
     };
   }
 
-  // Every new text invalidates listings still on their way.
+  function beginCompletion(text) {
+    stopSuggesting();
+    const context = pickerContext(text);
+    completion = { context };
+    return context;
+  }
+
   function scheduleListing(text, { immediate = false } = {}) {
-    clearTimeout(listingTimer);
-    listingTimer = null;
-    listingToken += 1;
-    completionContext = pickerContext(text);
-    const token = listingToken;
+    const context = beginCompletion(text);
     const params = listingParams(text);
-    if (!params) {
-      hidePanel();
-      return;
-    }
+    if (!params) return;
     if (immediate) {
-      void showSuggestions(text, params, token);
+      void showSuggestions(params, context);
       return;
     }
     listingTimer = setTimeout(() => {
       listingTimer = null;
-      void showSuggestions(text, params, token);
+      void showSuggestions(params, context);
     }, LISTING_DELAY_MS);
   }
 
-  async function showSuggestions(text, params, token) {
+  async function showSuggestions(params, context) {
     let listing = null;
     let reason = '';
     try {
@@ -194,35 +199,24 @@
     } catch (error) {
       reason = listingErrorReason(error);
     }
-    if (
-      token !== listingToken ||
-      !matchesContext(completionContext) ||
-      !isFocused()
-    )
-      return;
+    if (context !== currentCompletion?.context || !isFocused()) return;
 
-    activeIndex = -1;
     if (reason) {
       // A folder still being typed is not an error worth showing; one the
       // server cannot read or reach is.
-      matches = [];
-      moreAvailable = false;
-      failure =
-        reason === 'unreadable' || reason === 'timeout'
-          ? listingFailureText(reason)
-          : '';
+      if (reason !== 'unreadable' && reason !== 'timeout') return;
+      completion = { context, failure: listingFailureText(reason) };
     } else {
-      const found = matchingEntries(
-        listing?.entries ?? [],
-        splitTypedPath(text).prefix,
-        { mode },
-      );
-      matches = found.slice(0, MAX_SUGGESTIONS);
-      moreAvailable =
-        found.length > MAX_SUGGESTIONS || Boolean(listing?.truncated);
-      failure = '';
+      const found = matchingEntries(listing?.entries ?? [], params.prefix, {
+        mode,
+      });
+      completion = {
+        context,
+        matches: found.slice(0, MAX_SUGGESTIONS),
+        moreAvailable:
+          found.length > MAX_SUGGESTIONS || Boolean(listing?.truncated),
+      };
     }
-    panelOpen = matches.length > 0 || Boolean(failure);
     await tick();
     positionPanel();
   }
@@ -230,11 +224,7 @@
   // An empty field offers the nearest folder of `startPath` that lists, as
   // the one suggestion to complete from.
   async function offerStartFolder() {
-    clearTimeout(listingTimer);
-    listingTimer = null;
-    listingToken += 1;
-    completionContext = pickerContext();
-    const token = listingToken;
+    const context = beginCompletion(value);
     for (const { path } of browseStartPaths(startPath, { root })) {
       let listing = null;
       let reason = '';
@@ -247,12 +237,7 @@
       } catch (error) {
         reason = listingErrorReason(error);
       }
-      if (
-        token !== listingToken ||
-        !matchesContext(completionContext) ||
-        !isFocused()
-      )
-        return;
+      if (context !== currentCompletion?.context || !isFocused()) return;
       if (reason) {
         if (parentMayList(reason)) continue;
         return;
@@ -261,7 +246,7 @@
       if (root && path === '') return;
       const separator = root || listing?.separator !== '\\' ? '/' : '\\';
       const shown = toNativePath(path, separator);
-      matches = [
+      const matches = [
         {
           name: /[\\/]$/.test(shown) ? shown : `${shown}${separator}`,
           kind: 'directory',
@@ -269,10 +254,7 @@
           hidden: false,
         },
       ];
-      moreAvailable = false;
-      failure = '';
-      activeIndex = -1;
-      panelOpen = true;
+      completion = { context, matches };
       await tick();
       positionPanel();
       return;
@@ -297,21 +279,12 @@
     ].join('; ');
   }
 
-  function hidePanel() {
-    panelOpen = false;
-    matches = [];
-    moreAvailable = false;
-    failure = '';
-    activeIndex = -1;
-    panelStyle = '';
-  }
-
   function stopSuggesting() {
-    completionContext = null;
+    completion = null;
     clearTimeout(listingTimer);
     listingTimer = null;
-    listingToken += 1;
-    hidePanel();
+    activeIndex = -1;
+    panelStyle = '';
   }
 
   function setText(next) {
@@ -324,7 +297,7 @@
   }
 
   function accept(entry) {
-    if (disabled || !matchesContext(completionContext)) return;
+    if (!matches.includes(entry)) return;
     const next = completeTypedPath(value, entry);
     setText(next);
     if (entry.kind === 'directory') {
@@ -481,10 +454,7 @@
   // opened them. A reloaded form or changed root must not reuse that choice.
   $effect(() => {
     const current = pickerContext();
-    if (
-      disabled ||
-      (completionContext && !matchesContext(completionContext, current))
-    ) {
+    if (disabled || (completion && !currentCompletion)) {
       listings.clear();
       stopSuggesting();
     }
@@ -515,10 +485,7 @@
     return () => window.removeEventListener('scroll', handleWindowScroll, true);
   });
 
-  onDestroy(() => {
-    clearTimeout(listingTimer);
-    listingToken += 1;
-  });
+  onDestroy(stopSuggesting);
 </script>
 
 <svelte:window onresize={positionPanel} />
@@ -618,9 +585,9 @@
         {/each}
       </div>
     {/if}
-    {#if failure}
-      <p class="path-field__note" role="status">{failure}</p>
-    {:else if moreAvailable}
+    {#if currentCompletion?.failure}
+      <p class="path-field__note" role="status">{currentCompletion.failure}</p>
+    {:else if currentCompletion?.moreAvailable}
       <p class="path-field__note">{t('pathPicker.keepTyping')}</p>
     {/if}
   </div>
