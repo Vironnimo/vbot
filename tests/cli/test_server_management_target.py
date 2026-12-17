@@ -41,21 +41,27 @@ def listening(ip: str | None, port: int) -> SimpleNamespace:
 
 
 @pytest.mark.parametrize(
-    ("listeners", "owner"),
+    ("host", "listeners", "owner"),
     [
-        pytest.param([(None, 9002), (None, 9001)], 1, id="port-without-address"),
-        pytest.param([("127.0.0.2", 9001), ("127.0.0.1", 9001)], 1, id="exact-address"),
-        pytest.param([("0.0.0.0", 9001)], 0, id="ipv4-wildcard"),
-        pytest.param([("::", 9001)], None, id="ipv6-wildcard-misses-ipv4-target"),
+        pytest.param("127.0.0.1", [(None, 9002), (None, 9001)], 1, id="port-without-address"),
+        pytest.param(
+            "127.0.0.1", [("127.0.0.2", 9001), ("127.0.0.1", 9001)], 1, id="exact-address"
+        ),
+        pytest.param("127.0.0.1", [("0.0.0.0", 9001)], 0, id="ipv4-wildcard"),
+        pytest.param("127.0.0.1", [("::", 9001)], None, id="ipv6-wildcard-misses-ipv4-target"),
+        pytest.param("0.0.0.0", [("127.0.0.1", 9001)], 0, id="ipv4-probed-on-loopback"),
+        pytest.param("::", [("::1", 9001)], 0, id="ipv6-probed-on-loopback"),
+        pytest.param("[::1]", [("::1", 9001)], 0, id="bracketed-ipv6"),
     ],
 )
 def test_find_listening_process_matches_the_target_address_and_port(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    host: str,
     listeners: list[tuple[str | None, int]],
     owner: int | None,
 ) -> None:
-    instance = make_instance(tmp_path, port=9001)
+    instance = resolve_instance(host=host, port=9001, data_dir=tmp_path)
     processes = [listening(ip, port) for ip, port in listeners]
     monkeypatch.setattr(server_management.psutil, "process_iter", lambda: processes)
 
@@ -70,16 +76,19 @@ def test_find_listening_process_matches_the_target_address_and_port(
         ("192.0.2.10", ["192.0.2.10"], "0.0.0.0", True),
         ("192.0.2.40", ["192.0.2.40"], "0.0.0.0", False),
         ("local.example", ["192.0.2.10"], "0.0.0.0", True),
+        ("ipv6.example", ["::1"], "0.0.0.0", False),
         ("remote.example", ["192.0.2.40"], "0.0.0.0", False),
         ("mixed.example", ["192.0.2.10", "192.0.2.40"], "0.0.0.0", False),
         ("2001:db8::10", ["2001:db8::10"], "::", True),
         ("2001:db8::40", ["2001:db8::40"], "::", False),
+        ("fe80::a%2", ["fe80::a"], "fe80::a", True),
+        ("fe80::a%3", ["fe80::a"], "::", False),
         ("remote.example", ["2001:db8::40"], "::", False),
         ("localhost", ["127.0.0.1", "::1"], "::", True),
         ("0.0.0.0", ["0.0.0.0"], "0.0.0.0", True),
     ],
 )
-def test_wildcard_listener_only_owns_locally_addressed_targets(
+def test_listener_only_owns_locally_addressed_targets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     host: str,
@@ -104,12 +113,15 @@ def test_wildcard_listener_only_owns_locally_addressed_targets(
             "ethernet": [
                 SimpleNamespace(family=socket.AF_INET, address="192.0.2.10"),
                 SimpleNamespace(family=socket.AF_INET6, address="2001:db8::10"),
+                SimpleNamespace(family=socket.AF_INET6, address="fe80::a%2"),
             ]
         },
     )
     monkeypatch.setattr(server_management.psutil, "process_iter", lambda: [process])
+    monkeypatch.setattr(server_management.psutil, "net_connections", process.net_connections)
 
     assert _server_target.find_listening_process(instance) is (process if expected else None)
+    assert _server_target.has_local_listener(instance) is expected
 
 
 @pytest.mark.parametrize(
@@ -155,6 +167,7 @@ def test_resolve_instance_uses_the_server_port_precedence_and_daily_log(
         ("::1", "http://[::1]:8420"),
         ("[::1]", "http://[::1]:8420"),
         ("::", "http://[::1]:8420"),
+        ("[::]", "http://[::1]:8420"),
         ("0.0.0.0", "http://127.0.0.1:8420"),
     ],
 )

@@ -7,7 +7,7 @@ import socket
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
@@ -296,15 +296,19 @@ def is_url_target(instance: ServerInstance) -> bool:
     return url.scheme != "http" or url.port != instance.port
 
 
+def _connect_host(host: str) -> str:
+    """Translate a bind host to the address both HTTP and listener lookup target."""
+
+    host = host.removeprefix("[").removesuffix("]")
+    if host in WILDCARD_HOSTS:
+        return "::1" if host == "::" else "127.0.0.1"
+    return host
+
+
 def build_server_base_url(host: str, port: int) -> str:
     """Build the direct, IPv6-safe HTTP base URL for one server target."""
 
-    connect_host = host
-    if connect_host in {"", "*", "0.0.0.0"}:
-        connect_host = "127.0.0.1"
-    elif connect_host == "::":
-        connect_host = "::1"
-    connect_host = connect_host.removeprefix("[").removesuffix("]")
+    connect_host = _connect_host(host)
     if ":" in connect_host:
         connect_host = f"[{connect_host}]"
     return f"http://{connect_host}:{port}"
@@ -453,7 +457,8 @@ def find_listening_process(instance: ServerInstance) -> psutil.Process | None:
 
     import psutil  # type: ignore[import-untyped]
 
-    if not is_local_target(instance):
+    addresses = _local_target_addresses(instance)
+    if not addresses:
         return None
     for process in psutil.process_iter():
         try:
@@ -463,7 +468,7 @@ def find_listening_process(instance: ServerInstance) -> psutil.Process | None:
         for connection in connections:
             if connection.status != psutil.CONN_LISTEN:
                 continue
-            if _connection_matches_instance(connection, instance):
+            if _connection_matches_instance(connection, instance.port, addresses):
                 return process
     return None
 
@@ -478,7 +483,8 @@ def has_local_listener(instance: ServerInstance) -> bool:
 
     import psutil  # type: ignore[import-untyped]
 
-    if not is_local_target(instance):
+    addresses = _local_target_addresses(instance)
+    if not addresses:
         return False
     try:
         connections = psutil.net_connections(kind="tcp")
@@ -486,89 +492,80 @@ def has_local_listener(instance: ServerInstance) -> bool:
         return False
     return any(
         connection.status == psutil.CONN_LISTEN
-        and _connection_matches_instance(connection, instance)
+        and _connection_matches_instance(connection, instance.port, addresses)
         for connection in connections
     )
 
 
 def is_local_target(instance: ServerInstance) -> bool:
-    """Require local addresses before treating a target as a local process owner.
+    """Require local addresses before treating a target as a local process owner."""
+
+    return bool(_local_target_addresses(instance))
+
+
+def _local_target_addresses(instance: ServerInstance) -> set[IPv4Address | IPv6Address]:
+    """Resolve once so listener matching uses the addresses checked for locality.
 
     A wildcard socket only covers this machine, not every same-family address.
     Reject mixed local/remote DNS answers too: the health request could reach
     any returned address, so it cannot identify a local process reliably.
     """
 
-    host = instance.host.removeprefix("[").removesuffix("]")
-    if host in WILDCARD_HOSTS:
-        return True
-    addresses = set()
-    for value in _host_addresses(host):
+    host = _connect_host(instance.host)
+    try:
+        addresses = {ip_address(host)}
+    except ValueError:
         try:
-            addresses.add(ip_address(value.partition("%")[0]))
-        except ValueError:
-            continue
-    if not addresses:
-        return False
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            addresses = {ip_address(info[4][0]) for info in infos}
+        except socket.gaierror, ValueError:
+            return set()
     if all(address.is_loopback for address in addresses):
-        return True
+        return addresses
     import psutil  # type: ignore[import-untyped]
 
     try:
         interfaces = psutil.net_if_addrs()
     except psutil.Error, OSError:
-        return False
+        return set()
     local_addresses = set()
     for entries in interfaces.values():
         for entry in entries:
             if entry.family not in {socket.AF_INET, socket.AF_INET6}:
                 continue
             try:
-                local_addresses.add(ip_address(entry.address.partition("%")[0]))
+                interface = ip_address(entry.address)
             except ValueError:
                 continue
-    return all(address.is_loopback or address in local_addresses for address in addresses)
+            local_addresses.add(interface)
+            if isinstance(interface, IPv6Address) and interface.scope_id is not None:
+                local_addresses.add(IPv6Address(interface.packed))
+    if not all(address.is_loopback or address in local_addresses for address in addresses):
+        return set()
+    # Interface listings include the IPv6 zone, but a socket listing can
+    # omit it. Accept the bare address only after verifying the named zone.
+    return addresses | {ip_address(address.packed) for address in addresses}
 
 
-def _connection_matches_instance(connection: object, instance: ServerInstance) -> bool:
+def _connection_matches_instance(
+    connection: object, port: int, addresses: set[IPv4Address | IPv6Address]
+) -> bool:
     """Return whether a listening socket can receive the probed target traffic."""
 
     local_address = getattr(connection, "laddr", None)
-    if local_address is None or getattr(local_address, "port", None) != instance.port:
+    if local_address is None or getattr(local_address, "port", None) != port:
         return False
 
     local_ip = _connection_local_ip(local_address)
-    if local_ip in WILDCARD_HOSTS:
-        return _wildcard_can_receive_target(local_ip, instance.host)
-
-    return local_ip in _host_addresses(instance.host)
-
-
-def _wildcard_can_receive_target(local_ip: str, host: str) -> bool:
-    """Return whether a wildcard listener covers the resolved target host."""
-
     if local_ip in {"", "*"}:
         return True
-    target_addresses = _host_addresses(host)
-    if local_ip == "0.0.0.0":
-        return any("." in address for address in target_addresses)
-    if local_ip == "::":
-        return any(":" in address for address in target_addresses)
-    return False
-
-
-def _host_addresses(host: str) -> set[str]:
-    """Resolve a host to concrete addresses for psutil listener matching."""
-
-    if host in WILDCARD_HOSTS:
-        return {host}
     try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        return {host}
-    addresses = {str(info[4][0]) for info in infos}
-    addresses.add(host)
-    return addresses
+        listener = ip_address(local_ip)
+    except ValueError:
+        return False
+    if listener.is_unspecified:
+        return any(address.version == listener.version for address in addresses)
+    return listener in addresses
 
 
 def _connection_local_ip(local_address: object) -> str:
