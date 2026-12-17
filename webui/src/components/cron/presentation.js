@@ -35,6 +35,14 @@ export function displayValue(value) {
   return value || t('cron.notAvailable');
 }
 
+export function sessionModeOptions() {
+  return [
+    { value: 'new', label: t('cron.execution.newSession') },
+    { value: 'same', label: t('automation.sameSession') },
+    { value: 'existing', label: t('sessionPicker.choice') },
+  ];
+}
+
 export function triggerOptions() {
   const time = t('automation.time');
   const events = t('automation.events');

@@ -5,6 +5,7 @@
   import { onDestroy } from 'svelte';
   import { t } from '$lib/i18n.js';
   import { getSession, listSessions } from '$lib/api.js';
+  import { sshLocation } from '$lib/computers.svelte.js';
   import { sessionDisplayName } from '$lib/sessionListView.js';
   import SearchableDropdown from '../SearchableDropdown.svelte';
   import Banner from '../ui/Banner.svelte';
@@ -128,7 +129,7 @@
   function sessionDetails(row) {
     const place = row.working_project_id
       ? projectName(row.working_project_id)
-      : t('sessionPicker.workspace');
+      : sshLocation(row.ssh_directory) || t('sessionPicker.workspace');
     return `${place} · ${row.id}`;
   }
 

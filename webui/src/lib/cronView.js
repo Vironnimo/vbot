@@ -400,8 +400,7 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
       event_title: '',
       ...eventTimeFields('start', 0),
       repeat: '',
-      session_id: '',
-      session_mode: 'new',
+      ...cronSessionFields(),
       working_project_choice: '',
       model_override: '',
       thinking_effort_override: '',
@@ -450,12 +449,7 @@ export function createCronFormValues(job = null, systemTimezone = 'UTC') {
       normalized.remaining_runs === null
         ? ''
         : String(normalized.remaining_runs),
-    session_id: normalized.session_id ?? '',
-    session_mode:
-      normalized.session_rule === 'pinned'
-        ? 'existing'
-        : normalized.session_rule,
-    original_session_rule: normalized.session_rule,
+    ...cronSessionFields(normalized),
     startup_mode: normalized.startup_mode ?? 'once',
     working_project_choice: Object.hasOwn(normalized, 'working_project_id')
       ? normalized.working_project_id === null
@@ -671,14 +665,32 @@ function cronRunOverrides(values) {
   return overrides;
 }
 
-function cronExecutionPayload(values, updating = false) {
+// Calendar and Automations both edit the same Session binding. An Automation's
+// own conversation has no pinned id, just like a fresh Session for each Run.
+export function cronSessionFields(job) {
+  const rule = job?.session_rule ?? (job?.session_id ? 'pinned' : 'new');
+  return {
+    session_id: job?.session_id ?? '',
+    session_mode: rule === 'pinned' ? 'existing' : rule,
+    original_session_rule: rule,
+  };
+}
+
+export function cronSessionPayload(values, updating = false) {
   const rule =
     values.session_mode === 'existing' || values.session_id
       ? 'pinned'
       : (values.session_mode ?? 'new');
   const payload = {};
+  const sessionId = optionalText(values.session_id);
+  if (updating || sessionId !== null) payload.session_id = sessionId;
   if (rule === 'same' || (updating && values.original_session_rule === 'same'))
     payload.session_rule = rule;
+  return payload;
+}
+
+function cronExecutionPayload(values, updating = false) {
+  const payload = cronSessionPayload(values, updating);
   if (values.schedule_type === 'startup')
     payload.startup_mode = values.startup_mode ?? 'once';
   const existing =
@@ -749,10 +761,6 @@ export function buildCreateCronPayload(formValues) {
     payload.repeat = repeat;
   }
 
-  const sessionId = optionalText(formValues?.session_id);
-  if (sessionId !== null) {
-    payload.session_id = sessionId;
-  }
   payload.delivery = cronDeliveryPayload(formValues);
   payload.notification_policy = formValues.notification_policy ?? 'all';
   Object.assign(payload, cronExecutionPayload(formValues));
@@ -779,7 +787,6 @@ export function buildUpdateCronPayload(formValues, originalDelivery) {
       ? {}
       : { prompt: requiredText(formValues?.prompt) }),
     schedule_type: scheduleType,
-    session_id: optionalText(formValues?.session_id),
     notification_policy: formValues.notification_policy ?? 'all',
     watch: cronWatchPayload(formValues),
     ...cronExecutionPayload(formValues, true),

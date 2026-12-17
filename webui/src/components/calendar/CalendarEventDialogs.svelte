@@ -520,7 +520,7 @@
         timeZone={viewState.systemTimeZone}
         {serverUnavailable}
         {agentsRefreshToken}
-        onChanged={() => controller.load({ silent: true })}
+        onChanged={controller.jobChanged}
         {onOpenSession}
       />
     {/snippet}

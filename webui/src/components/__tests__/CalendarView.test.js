@@ -722,13 +722,15 @@ describe('CalendarView', () => {
     it('keeps an Agent job dialog open while its pending edit cannot be saved', async () => {
       serveWindow(weeklyStandup(), [eventJob()]);
       const backend = rpcMock.getMockImplementation();
+      const refresh = Promise.withResolvers();
       let refuse = true;
       rpcMock.mockImplementation((method, params) => {
         if (method === 'automation.update') {
           return refuse
             ? Promise.reject(new Error('test-job-write-refused'))
-            : Promise.resolve({});
+            : Promise.resolve(eventJob(params));
         }
+        if (method === 'automation.list' && !refuse) return refresh.promise;
         return backend(method, params);
       });
       mountedComponent = await mountCalendarView();
@@ -764,6 +766,14 @@ describe('CalendarView', () => {
       expect(rpcCalls('automation.update')).toHaveLength(2);
       // The event's card stays open below the closed job dialog.
       expect(document.querySelector('.calendar-event-card')).not.toBeNull();
+      document.querySelector('.calendar-job-main').click();
+      await waitForCondition(() =>
+        Boolean(document.getElementById('calendar-job-prompt')),
+      );
+      expect(document.getElementById('calendar-job-prompt').value).toBe(
+        'Pending event job',
+      );
+      refresh.resolve({ jobs: [eventJob({ prompt: 'Pending event job' })] });
     });
 
     it('shows an entry in a card beside it that Escape or a press outside closes', async () => {

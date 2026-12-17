@@ -147,6 +147,12 @@ describe('CronView', () => {
       working_project_id: 'release',
       agent_overrides: { model: 'fake/efficient', thinking_effort: 'low' },
     };
+    const remote = {
+      id: 'ses-remote',
+      auto_title: 'Build logs',
+      working_project_id: null,
+      ssh_directory: { host: 'build', path: '/D:/logs', platform: 'windows' },
+    };
     rpcMock.mockImplementation(async (method) => {
       if (method === 'agent.list')
         return {
@@ -175,7 +181,7 @@ describe('CronView', () => {
           ],
         };
       if (method === 'session.list')
-        return { sessions: [pinned], next_cursor: null };
+        return { sessions: [pinned, remote], next_cursor: null };
       if (method === 'session.get') throw new Error('point read unavailable');
       if (method === 'channel.list') return { channels: [] };
       if (method === 'model.list')
@@ -231,6 +237,24 @@ describe('CronView', () => {
         !document
           .getElementById('cron-job-session')
           .textContent.includes(t('common.loading')),
+    );
+    document.getElementById('cron-job-session').click();
+    flushSync();
+    const search = document.querySelector(
+      `input[aria-label="${t('sessionPicker.search')}"]`,
+    );
+    search.value = 'build:D:/logs';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const matches = document.querySelectorAll('[role="option"]');
+    expect(matches).toHaveLength(1);
+    expect(matches[0].textContent).toContain(remote.auto_title);
+    matches[0].click();
+    flushSync();
+    await waitForCondition(() =>
+      document
+        .querySelector('[data-testid="cron-fixed-project"]')
+        .textContent.includes('build:D:/logs'),
     );
     chooseOption('cron-job-session', pinned.auto_title);
     await waitForCondition(() =>
