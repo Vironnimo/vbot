@@ -751,14 +751,19 @@ class ChatCompactionHost:
                 on_read=read_paths.append,
             )
 
-        # The new prompt and Tool catalog must see the same Memory scopes.
-        # Keep the Run's other settings and only adopt this Agent on commit.
+        # Select the prompt scope before capturing its layout, blocks and includes.
+        # Adopt the new prompt inputs and Memory scopes together on commit.
+        # Keep the Run's admitted Model, Workspace and Tool access.
         if (
-            agent.memory_prompt_mode != refreshed_agent.memory_prompt_mode
+            agent.name != refreshed_agent.name
+            or agent.custom_system_prompt_enabled != refreshed_agent.custom_system_prompt_enabled
+            or agent.memory_prompt_mode != refreshed_agent.memory_prompt_mode
             or agent.project_memory_enabled != refreshed_agent.project_memory_enabled
         ):
             agent = replace(
                 agent,
+                name=refreshed_agent.name,
+                custom_system_prompt_enabled=refreshed_agent.custom_system_prompt_enabled,
                 memory_prompt_mode=refreshed_agent.memory_prompt_mode,
                 project_memory_enabled=refreshed_agent.project_memory_enabled,
             )

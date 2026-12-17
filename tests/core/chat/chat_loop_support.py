@@ -186,6 +186,8 @@ class StubAgent:
     permission_ceiling: PermissionCeiling | None = None
     rule_files: tuple[Path, ...] = ()
     context_commands: tuple[str, ...] = ()
+    name: str = ""
+    custom_system_prompt_enabled: bool = False
 
     @property
     def tool_access(self) -> ToolAccess:

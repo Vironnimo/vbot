@@ -762,6 +762,44 @@ async def test_workspace_includes_follow_the_epoch_across_runs_forks_and_compact
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("custom", [True, False])
+async def test_compaction_adopts_the_current_prompt_scope_and_display_name(
+    tmp_path: Path, custom: bool
+) -> None:
+    from tests.core.prompts.prompts_test_support import StubStorage, _agent, _manager
+
+    agent = _agent(tmp_path, custom_system_prompt_enabled=not custom, allowed_tools=[])
+    storage = StubStorage({"runtime.md": "{agent_name} {include:default.md}"})
+    storage.set_agent_prompt_fragment(agent.id, "runtime.md", "{agent_name} {include:private.md}")
+    (tmp_path / "default.md").write_text("DEFAULT_FACT", encoding="utf-8")
+    (tmp_path / "private.md").write_text("PRIVATE_FACT", encoding="utf-8")
+    runtime = compaction_runtime(tmp_path, agent=cast(Any, agent))
+    runtime.system_prompts = _manager(tmp_path, storage=storage, tools=runtime.tools)
+    session = runtime.chat_sessions.create(agent.id, session_id="scope")
+    service = StubCompactionService(should_auto=True, checkpoint=seed_tail(session))
+    loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
+
+    async def build(run_id: str) -> Any:
+        run = Run(run_id=run_id, agent_id=agent.id, session_id=session.id)
+        return await run_context(loop, run, session)
+
+    context = await build("before")
+    runtime.agents._agent = replace(
+        agent,
+        name="NEW_NAME",
+        custom_system_prompt_enabled=custom,
+        tool_access=ToolAccess(mode="all"),
+    )
+    refreshed = await compact_context(loop, context)
+    prompt = refreshed.messages[0]["content"]
+    assert "NEW_NAME" in prompt
+    assert ("PRIVATE_FACT" in prompt) == custom
+    assert ("DEFAULT_FACT" in prompt) != custom
+    assert context.agent.tool_access == agent.tool_access
+    assert (await build("next")).request_state.messages[0]["content"] == prompt
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("missing_project", [False, True])
 async def test_compaction_refreshes_pinned_soul_and_memory(
     tmp_path: Path, missing_project: bool
