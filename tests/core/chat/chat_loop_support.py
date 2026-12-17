@@ -110,7 +110,7 @@ def build_chat_loop(runtime: Any, **kwargs: Any) -> ChatLoop:
         scratch_areas=getattr(runtime, "scratch_areas", None),
         secrets=getattr(runtime, "agent_secrets", None),
         get_context_command_runner=lambda: getattr(runtime, "context_command_runner", None),
-        subagent_reply_to_user=getattr(runtime, "subagent_reply_to_user", None),
+        subagent_reply_target_changed=getattr(runtime, "subagent_reply_target_changed", None),
         subagent_tool_usable=getattr(runtime, "subagent_tool_usable", None),
         work_pending=getattr(runtime, "work_pending", None),
         plans=getattr(runtime, "plans", None),

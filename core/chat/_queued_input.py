@@ -18,10 +18,9 @@ from core.chat._run_state import (
     _RunRequest,
     joined_input_authority,
     report_peer_message,
-    report_subagent_user_input,
+    report_subagent_reply_target,
     ssh_scope_fields,
     subagent_input_reply_target,
-    switches_subagent_reply_to_user,
 )
 from core.chat._skill_activation import activate_input_skills
 from core.chat.content_blocks import ContentBlock, masked_content
@@ -147,9 +146,8 @@ async def persist_steering_input(
         raise ChatError("steering requires user content")
     session = context.session
     await context.session_snapshot.refresh(session)
-    reply_target = subagent_input_reply_target(context, request)
-    reply_to_user = await switches_subagent_reply_to_user(
-        context, reply_target, dependencies.sessions
+    reply_target, target_changed = await subagent_input_reply_target(
+        context, request, dependencies.sessions
     )
     plan = await dependencies.stored_plan(session.address)
     # Transcription, lock acquisition and the history reads above can all yield
@@ -177,7 +175,7 @@ async def persist_steering_input(
     _append_input_origin_note(session, request.input_origin)
     _add_context_note(session, request.context_note)
     _add_context_note(session, request.app_view)
-    if reply_to_user:
+    if target_changed and reply_target == "user":
         session.add_note(SUBAGENT_REPLY_TO_USER_SYSTEM_REMINDER)
     if not request.session_message:
         session.add_note(
@@ -257,8 +255,8 @@ async def persist_steering_input(
     context.request = active_request
     if direct_input:
         context.direct_user_input = True
-    if reply_to_user:
-        report_subagent_user_input(dependencies, session, message.id)
+    if target_changed and reply_target is not None:
+        report_subagent_reply_target(dependencies, session, reply_target, message.id)
     if request.session_message and request.sender is not None:
         report_peer_message(dependencies, context.run, request.sender)
     try:

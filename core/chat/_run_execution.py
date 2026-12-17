@@ -34,10 +34,9 @@ from core.chat._run_state import (
     create_run_execution_context,
     joined_input_authority,
     report_peer_message,
-    report_subagent_user_input,
+    report_subagent_reply_target,
     require_session_working_directory,
     subagent_input_reply_target,
-    switches_subagent_reply_to_user,
 )
 from core.chat._scratch_context import (
     SCRATCH_ANNOUNCED_META_KEY,
@@ -384,9 +383,8 @@ class RunExecution:
                         editable_session_message_index(
                             context.session_snapshot.active_lineage, request.edit_message_id
                         )
-                    reply_target = subagent_input_reply_target(context, request)
-                    reply_to_user = await switches_subagent_reply_to_user(
-                        context, reply_target, self._dependencies.sessions
+                    reply_target, target_changed = await subagent_input_reply_target(
+                        context, request, self._dependencies.sessions
                     )
                     date_note = await _CHAT_TRANSFORM_WORKERS.run(
                         self._dependencies.local_date_reminder,
@@ -426,7 +424,7 @@ class RunExecution:
                         _append_input_origin_note(session, request.input_origin)
                         if request.parent_agent_input:
                             session.add_note(PARENT_AGENT_INPUT_SYSTEM_REMINDER)
-                        if reply_to_user:
+                        if target_changed and reply_target == "user":
                             session.add_note(SUBAGENT_REPLY_TO_USER_SYSTEM_REMINDER)
                         _append_reply_surface_note(
                             session,
@@ -477,8 +475,10 @@ class RunExecution:
                     record_seen_skills = None
                     if not persisted_messages:
                         await context.session_snapshot.refresh(session)
-                    if reply_to_user:
-                        report_subagent_user_input(self._dependencies, session, user_message.id)
+                    if target_changed and reply_target is not None:
+                        report_subagent_reply_target(
+                            self._dependencies, session, reply_target, user_message.id
+                        )
                     if request.session_message and request.sender is not None:
                         report_peer_message(self._dependencies, run, request.sender)
                     _emit_display_records(run, persisted_messages)
