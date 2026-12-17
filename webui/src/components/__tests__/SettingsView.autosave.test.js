@@ -559,10 +559,12 @@ describe('SettingsView editor saving', () => {
   it.each([
     ['keep_awake', 'response', 'system', false, true],
     ['keep_awake', 'invalidation', 'system', false, true],
+    ['keep_awake', 'lost response', 'system', false, true],
     ['timezone', 'response', 'preferences', 'UTC', 'Europe/Berlin'],
     ['timezone', 'invalidation', 'preferences', 'UTC', 'Europe/Berlin'],
+    ['timezone', 'lost response', 'preferences', 'UTC', 'Europe/Berlin'],
   ])(
-    'saves a reverted %s choice when the %s arrives first',
+    'saves a reverted %s choice through a delayed write (%s)',
     async (field, firstEvent, page, initial, firstChoice) => {
       const settings = settingsPayload();
       settings.general[field] = initial;
@@ -578,13 +580,27 @@ describe('SettingsView editor saving', () => {
           };
         },
       });
-      rpcMock.mockImplementation(backend);
+      let disconnected = false;
+      rpcMock.mockImplementation(async (method, params) => {
+        const result = await backend(method, params);
+        if (
+          firstEvent === 'lost response' &&
+          method === 'settings.update' &&
+          writeCount === 1
+        )
+          disconnected = true;
+        if (disconnected)
+          throw Object.assign(new Error('offline'), {
+            code: method === 'settings.get' ? 'http_error' : 'network_error',
+          });
+        return result;
+      });
       const props = reactiveProps({
         settings,
         page,
         onCommit: (next) => (props.settings = next),
       });
-      const coordinator = createAutosaveCoordinator();
+      const coordinator = createAutosaveCoordinator(onServerReady);
       mountedComponent = mount(AutosaveContextHost, {
         target: document.body,
         props: {
@@ -631,6 +647,17 @@ describe('SettingsView editor saving', () => {
         expect(displayedValue()).toBe(initial);
       }
       firstSave.resolve();
+      if (firstEvent === 'lost response') {
+        await flushAsyncUpdates(16);
+        // A failed read during recovery cannot resolve the ambiguous write.
+        await expect(coordinator.flushPending()).resolves.toBe(false);
+        expect(coordinator.hasPending()).toBe(true);
+        disconnected = false;
+        props.settings = await backend('settings.get');
+        flushSync();
+        expect(displayedValue()).toBe(initial);
+        notifyServerReady();
+      }
       await waitForCondition(() => !coordinator.hasPending());
       expect(getSettingsUpdateCalls().map(([, params]) => params)).toEqual([
         { server: { [field]: firstChoice } },

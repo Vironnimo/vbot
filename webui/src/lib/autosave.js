@@ -1,5 +1,5 @@
 import { getContext, setContext } from 'svelte';
-import { InterruptedSettingsSave, interruptedWrite } from './settingsSave.js';
+import { InterruptedSettingsSave } from './settingsSave.js';
 
 const AUTOSAVE_CONTEXT = Symbol('vbot-autosave');
 const MAX_STABLE_SAVE_PASSES = 10;
@@ -122,8 +122,6 @@ export function createAutosaveParticipant({
     });
     activeSave = operation;
     activeSnapshot = savedSnapshot;
-    const recovery = interrupted;
-    interrupted = null;
 
     const complete = (succeeded) => {
       if (succeeded) {
@@ -142,20 +140,18 @@ export function createAutosaveParticipant({
     };
 
     try {
-      const saving = recovery
-        ? recovery
-            .reconcile()
-            .then((changed) => (changed && registered() ? save(reason) : true))
+      const saving = interrupted
+        ? interrupted.reconcile().then((changed) => {
+            // Even a server-side error on this read leaves the previous
+            // write unconfirmed. Clear it only once the baseline is known.
+            interrupted = null;
+            return changed && registered() ? save(reason) : true;
+          })
         : save(reason);
       Promise.resolve(saving).then(
         (result) => complete(result === true),
         (error) => {
-          interrupted =
-            error instanceof InterruptedSettingsSave
-              ? error
-              : interruptedWrite(error)
-                ? recovery
-                : null;
+          if (error instanceof InterruptedSettingsSave) interrupted = error;
           complete(false);
         },
       );

@@ -12,7 +12,11 @@
   import InfoHint from '../ui/InfoHint.svelte';
   import StatusChip from '../ui/StatusChip.svelte';
   import Toggle from '../ui/Toggle.svelte';
-  import { listClients, updateSettings } from '$lib/api.js';
+  import { getSettings, listClients, updateSettings } from '$lib/api.js';
+  import {
+    InterruptedSettingsSave,
+    interruptedWrite,
+  } from '$lib/settingsSave.js';
   import { resolveClientConnectionId } from '$lib/clientIdentity.js';
   import { activeLocaleTag, t } from '$lib/i18n.js';
   import { formatDateTimeInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
@@ -58,7 +62,7 @@
     untrack(() => settings?.general?.resume_interrupted_runs !== false),
   );
   let baselineResumeInterruptedRuns = untrack(() => resumeInterruptedRunsValue);
-  let writing = {};
+  let writing = $state.raw({});
   $effect(() => {
     const nextKeepAwake = settings?.general?.keep_awake === true;
     const nextResumeInterruptedRuns =
@@ -88,6 +92,7 @@
       resume_interrupted_runs: resumeInterruptedRunsValue,
     }),
     hasChanges: () =>
+      Object.keys(writing).length > 0 ||
       keepAwakeValue !== (settings?.general?.keep_awake === true) ||
       resumeInterruptedRunsValue !==
         (settings?.general?.resume_interrupted_runs !== false),
@@ -111,30 +116,39 @@
         return true;
       }
       writing = patch;
-      try {
-        const next = await updateSettings({
-          server: patch,
-        });
+      function accept(next, confirmed) {
         // Reconcile against the value sent, before the committed snapshot
         // reaches the refresh effect or the participant checks its next pass.
         if (Object.hasOwn(patch, 'keep_awake')) {
           baselineKeepAwake = next?.general?.keep_awake === true;
-          if (keepAwakeValue === submittedKeepAwake)
+          if (confirmed && keepAwakeValue === submittedKeepAwake)
             keepAwakeValue = baselineKeepAwake;
         }
         if (Object.hasOwn(patch, 'resume_interrupted_runs')) {
           baselineResumeInterruptedRuns =
             next?.general?.resume_interrupted_runs !== false;
-          if (resumeInterruptedRunsValue === submittedResume)
+          if (confirmed && resumeInterruptedRunsValue === submittedResume)
             resumeInterruptedRunsValue = baselineResumeInterruptedRuns;
         }
+        writing = {};
         onCommit(next, ...Object.keys(patch));
+      }
+      try {
+        accept(await updateSettings({ server: patch }), true);
         return true;
       } catch (error) {
         onError(`${t('settings.saveError')} ${error.message}`);
+        // Keep only these switches protected across reconnect. A read can
+        // establish the baseline but cannot confirm the user's latest choice.
+        if (interruptedWrite(error))
+          throw new InterruptedSettingsSave(error, async () => {
+            accept(await getSettings(), false);
+            onError('');
+            return autosave.participant.hasChanges();
+          });
+        writing = {};
         return false;
       } finally {
-        writing = {};
         saving = false;
       }
     },
