@@ -865,11 +865,11 @@ class CronExecution:
         job = self._owner._jobs.get(job_id)
         if job is None or baseline is None:
             return None
-        # Another task may have finished while saving or settling the budget.
-        # Never pair its error or failure streak with this Run's destination.
+        # Only the Run owning the error can alert. At budget exhaustion Chat
+        # restores that Run's id and error even if an earlier observer was late.
         if baseline.task_run_id is not None and (
             job.last_run_id != baseline.task_run_id
-            or job.consecutive_failures != baseline.failures + 1
+            or (job.remaining_runs != 0 and job.consecutive_failures != baseline.failures + 1)
         ):
             return None
         kind = _delivery.delivery_kind(job)

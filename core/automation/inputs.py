@@ -97,6 +97,7 @@ class ProgramTasks:
         self._reach: WebhookReach | None = None
         self._decoy = secrets.token_urlsafe(32)
         self._open_budgets: set[str] = set()
+        self._unobserved_runs: set[str] = set()
         self._queue_check: asyncio.Task[None] | None = None
         self._check_requested = False
 
@@ -396,6 +397,10 @@ class ProgramTasks:
             self._open_budgets.add(job.id)
             return False
         self._open_budgets.discard(job.id)
+        # Chat commits a finish before calling its observer. Let the final
+        # Run record its own outcome and alert baseline before closing the job.
+        if run_id in self._unobserved_runs:
+            return False
         if status is not None:
             same_run = job.last_run_id == run_id
             job.last_run_id = run_id
@@ -464,7 +469,10 @@ class ProgramTasks:
             else "muted"
         )
 
+        self._unobserved_runs.add(run.id)
+
         async def finished(status: RunStatus) -> None:
+            self._unobserved_runs.discard(run.id)
             job = self._owner._jobs.get(job_id)
             if job is None or job.schedule_type != "task":
                 return

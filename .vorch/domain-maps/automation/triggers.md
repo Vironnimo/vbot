@@ -16,7 +16,7 @@ During Queue drain, Chat can already have an active Run while its receipt still 
 
 `ProgramTasks.run_started` captures the optional chat destination for each Run independently, including a Run starting from the Queue. The destination check (`cron.md` -> Delivery) leaves the program's receipt and Session result intact. Recovery of a terminal receipt with a pending claim uses the claimed job under the catalog edit lock, before an edit can replace it.
 
-When program tasks finish concurrently, a failure alert belongs to the Run that triggered it. A later outcome or failure count supersedes a pending alert, including during final budget settlement. Chat's latest committed Run supplies the final status and error.
+When program tasks finish concurrently, a failure alert belongs to the Run that triggered it. A newer failure supersedes a pending streak alert. Budget settlement waits for the observer of Chat's latest committed Run to record its outcome. That Run owns the final status, error and alert even when an earlier observer finishes later.
 
 ## Server startup
 
