@@ -277,14 +277,34 @@ describe('cron form payloads and history projection', () => {
     expect(form.interval_value).toBe('3');
     expect(form.interval_unit).toBe('hours');
     expect(form.repeat).toBe('2');
-    // An unchanged form keeps the finite count; clearing it sends an explicit
-    // null so the server drops the limit.
-    expect(buildUpdateCronPayload(form)).toMatchObject({
-      interval_seconds: 10800,
-      repeat: 2,
-    });
+    const saved = JSON.parse(cronFormFingerprint(form));
+    form.repeat = '02';
+    const unchanged = buildUpdateCronPayload(form, saved);
+    expect(unchanged.interval_seconds).toBe(10800);
+    expect(unchanged).not.toHaveProperty('repeat');
+    form.repeat = '4';
+    expect(buildUpdateCronPayload(form, saved).repeat).toBe(4);
     form.repeat = '';
-    expect(buildUpdateCronPayload(form).repeat).toBeNull();
+    expect(buildUpdateCronPayload(form, saved).repeat).toBeNull();
+
+    updateCronSchedule(form, { frequency: 'once' });
+    form.run_at = '2027-01-01T10:00';
+    expect(buildUpdateCronPayload(form, { ...saved, repeat: '1' }).repeat).toBe(
+      1,
+    );
+    const once = createCronFormValues({
+      ...job,
+      schedule_type: 'once',
+      interval_seconds: null,
+      remaining_runs: 1,
+      run_at: '2027-01-01T10:00:00Z',
+    });
+    expect(cronFormFingerprint(form)).toBe(cronFormFingerprint(once));
+    updateCronSchedule(once, { frequency: 'interval' });
+    expect(
+      buildUpdateCronPayload(once, JSON.parse(cronFormFingerprint(form)))
+        .repeat,
+    ).toBeNull();
   });
 
   it('shows persisted instants in the server timezone and sends them back without a per-job timezone', () => {

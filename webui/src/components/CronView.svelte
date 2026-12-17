@@ -360,6 +360,7 @@
         return;
       }
 
+      editor.refreshRepeat(result?.jobs);
       if (options.external === true && editor.isDirty) {
         editor.pendingJobsResult = result;
         return;

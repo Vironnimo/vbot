@@ -1280,7 +1280,6 @@ describe('CronView', () => {
       prompt: 'Prepare updated digest',
       schedule_type: 'cron',
       cron_expression: '0 6 * * *',
-      repeat: null,
       notification_policy: 'all',
       watch: null,
     });
@@ -1373,6 +1372,51 @@ describe('CronView', () => {
     expect(updateCronJobMock).not.toHaveBeenCalled();
   });
 
+  it('follows consumed Runs through saves and refreshes without overwriting newer edits', async () => {
+    let job = cronJob({ remaining_runs: 3 });
+    listCronJobsMock.mockImplementation(async () => ({ jobs: [job] }));
+    const props = reactiveProps({
+      navigation: createStandaloneNavigation([job.id, 'settings']),
+      cronRefreshToken: 0,
+    });
+    mountedComponent = mount(CronView, { target: document.body, props });
+    const repeat = () => inputById('cron-job-repeat');
+    await waitForCondition(() => document.getElementById('cron-job-repeat'));
+    const edit = (field, value) => {
+      const input = inputById('cron-job-' + field);
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    };
+
+    edit('name', 'Updated');
+    job = { ...job, name: 'Updated', remaining_runs: 2 };
+    updateCronJobMock.mockResolvedValueOnce(job);
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => repeat().value === '2');
+    expect(updateCronJobMock.mock.calls[0][0]).not.toHaveProperty('repeat');
+    expect(document.querySelector('.save-status button')).toBeNull();
+
+    edit('name', 'Renamed');
+    job = { ...job, remaining_runs: 1 };
+    props.cronRefreshToken++;
+    await waitForCondition(() => repeat().value === '1');
+    expect(inputById('cron-job-name').value).toBe('Renamed');
+    const pending = Promise.withResolvers();
+    updateCronJobMock.mockReturnValueOnce(pending.promise);
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 2);
+    expect(updateCronJobMock.mock.calls[1][0]).not.toHaveProperty('repeat');
+    edit('repeat', '4');
+    job = { ...job, name: 'Renamed' };
+    pending.resolve(job);
+    await waitForCondition(() => findButtonByText(t('common.save')));
+    expect(repeat().value).toBe('4');
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 3);
+    expect(updateCronJobMock.mock.calls[2][0].repeat).toBe(4);
+  });
+
   it('keeps once run_at and session_id when saving another field', async () => {
     const storedRunAt = '2026-05-14T10:00:00+00:00';
 
@@ -1414,7 +1458,6 @@ describe('CronView', () => {
       prompt: 'Updated once prompt',
       schedule_type: 'once',
       run_at: storedRunAt,
-      repeat: 1,
       notification_policy: 'all',
       watch: null,
     });

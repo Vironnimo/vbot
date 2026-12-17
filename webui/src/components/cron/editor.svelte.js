@@ -2,6 +2,7 @@ import { onDestroy, untrack } from 'svelte';
 import {
   createCronFormValues,
   cronFormFingerprint,
+  cronRepeatChanged,
   updateCronFormField,
   cronIntervalSeconds,
   CRON_DELIVERY_CHAT,
@@ -295,6 +296,18 @@ export function createCronEditor(context) {
       context.newJobDraft = { ...context.newJobDraft, agent_id: newId };
   }
 
+  // A Run can consume a slot while this editor has other unsaved changes.
+  // Keep the live count even when the rest of the list refresh is deferred.
+  function refreshRepeat(jobs) {
+    if (isCreating || !selectedJobId || submittingForm) return;
+    const job = jobs?.find((item) => item.id === selectedJobId);
+    if (!job || job.schedule_type !== savedValues.schedule_type) return;
+    const repeat = String(job.remaining_runs ?? '');
+    if (repeat === savedValues.repeat) return;
+    if (!cronRepeatChanged(formValues, savedValues)) formValues.repeat = repeat;
+    formBaseline = JSON.stringify({ ...savedValues, repeat });
+  }
+
   function updateFormField(fieldName, value) {
     if (
       [
@@ -360,6 +373,7 @@ export function createCronEditor(context) {
     const repeat = formValues.repeat.trim();
     const repeatValue = Number(repeat);
     const hasValidRepeat =
+      (!isCreating && !cronRepeatChanged(formValues, savedValues)) ||
       (repeat.length === 0 && (isCreating || !isOnceSchedule)) ||
       (Number.isInteger(repeatValue) &&
         repeatValue > 0 &&
@@ -475,7 +489,10 @@ export function createCronEditor(context) {
             )
           : submitted;
         if (savedJob) {
-          applySavedCronSession(formValues, JSON.parse(submitted), savedJob);
+          const sent = JSON.parse(submitted);
+          if (!cronRepeatChanged(formValues, sent))
+            formValues.repeat = savedValues.repeat;
+          applySavedCronSession(formValues, sent, savedJob);
           formValues.original_run_overrides = savedJob.run_overrides ?? {};
           formValues.original_permission_rules =
             savedJob.permission_rules ?? null;
@@ -683,6 +700,7 @@ export function createCronEditor(context) {
       return convertingSelected;
     },
     renameAgent,
+    refreshRepeat,
     get selectedJobId() {
       return selectedJobId;
     },
