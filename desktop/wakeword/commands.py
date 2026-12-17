@@ -410,15 +410,12 @@ class CommandPipeline:
         self._closed = False
 
     def submit(self, command: Command) -> bool:
-        """Queue one command; ``False`` once the pipeline was closed."""
+        """Queue one command; return False if stopped or a worker could not start."""
         with self._condition:
             if self._closed or self._stop.is_set():
                 return False
-            pending = _PendingCommand(command)
-            self._pending.setdefault(command.agent_id, deque()).append(pending)
-            self._queue.append(pending)
             if (
-                len(self._queue) + len(self._ready) > self._idle_workers
+                len(self._queue) + len(self._ready) >= self._idle_workers
                 and len(self._workers) < self._max_workers
             ):
                 worker = threading.Thread(
@@ -426,8 +423,17 @@ class CommandPipeline:
                     name=f"vbot-voice-command-{len(self._workers) + 1}",
                     daemon=True,
                 )
+                try:
+                    worker.start()
+                except RuntimeError:
+                    logger.exception("Voice command worker could not start")
+                    return False
                 self._workers.append(worker)
-                worker.start()
+            # Only admit the recording after startup. A later submission
+            # must never pick up audio from a rejected command.
+            pending = _PendingCommand(command)
+            self._pending.setdefault(command.agent_id, deque()).append(pending)
+            self._queue.append(pending)
             self._condition.notify()
         return True
 

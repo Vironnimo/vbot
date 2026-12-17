@@ -140,6 +140,23 @@ def test_speech_readiness_reports_an_unreachable_server_after_retries(
     assert len(server.requests) == MAX_ATTEMPTS
 
 
+def test_a_failed_http_worker_start_allows_the_next_request(
+    make_client: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = ScriptedServer(rpc_ok({"configured": True, "usable": True}))
+    client = make_client(server)
+
+    def fail_start(thread: threading.Thread) -> None:
+        raise RuntimeError("thread could not start")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail_start)
+        assert client.speech_readiness() == "server_unreachable"
+    assert server.requests == []
+    assert client.speech_readiness() is None
+    assert len(server.requests) == 1
+
+
 @pytest.mark.parametrize(
     ("reply", "state"),
     [

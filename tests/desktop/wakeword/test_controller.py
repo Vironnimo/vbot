@@ -813,10 +813,11 @@ def test_a_fixed_session_receives_commands_and_a_missing_one_blocks_them(
         ("prepare", False),
         ("subscribe", True),
         ("recorder", True),
+        ("command-1", True),
         ("busy", True),
     ],
 )
-def test_a_failed_recording_start_releases_the_recording_and_keeps_listening(
+def test_a_failed_command_start_releases_the_recording_and_keeps_listening(
     voice_rig: Callable[..., Rig],
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
@@ -845,9 +846,13 @@ def test_a_failed_recording_start_releases_the_recording_and_keeps_listening(
         patch.setattr(threading.Thread, "start", start)
         if failure == "busy":
             patch.setattr(CommandRecorder, "start", lambda *args, **kwargs: False)
-        rig.wake()
+        if failure == "command-1":
+            rig.say_command()
+        else:
+            rig.wake()
         failed = rig.sink.wait_for_event("command_failed")
         assert rig.voice.status()["recording"] is None
+        assert rig.voice.status()["commands"] == []
 
     assert failed["error_code"] == "pipeline_failed"
     assert failed["command_id"] == "c1"
@@ -861,10 +866,13 @@ def test_a_failed_recording_start_releases_the_recording_and_keeps_listening(
     assert all(subscription.closed for subscription in subscriptions)
     assert rig.server.uploads == []
     assert rig.state() == ("listening", None)
-    assert rig.cues.played == ["listen", "failed"]
+    assert rig.cues.played == (
+        ["listen", "done", "failed"] if failure == "command-1" else ["listen", "failed"]
+    )
     if next_command:
         rig.say_command()
         assert rig.sink.wait_for_event("sent")["command_id"] == "c2"
+        assert len(rig.server.uploads) == 1
     rig.voice.close()
 
 
@@ -1427,11 +1435,16 @@ def test_close_stops_every_voice_thread(voice_rig: Callable[..., Rig]) -> None:
     rig.wait_ready()
     rig.say_command()
     wait_until(lambda: rig.voice.status()["recording"] is None)
+    rig.say_wake_phrase()
 
     rig.voice.close()
     rig.voice.close()
 
     assert _voice_threads(before) == []
+    assert rig.ducking.calls == ["hold", "release", "hold", "release"]
+    assert rig.state() == ("off", None)
+    assert rig.voice.status()["recording"] is None
+    assert rig.voice.status()["commands"] == []
     rig.voice.start()
     assert len(rig.sd.streams) == 1
 

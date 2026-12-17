@@ -227,14 +227,19 @@ class SpeechServerClient:
         with self._request_lock:
             self._raise_if_cancelled()
             if self._loop is None:
-                self._loop = asyncio.new_event_loop()
-                self._thread = threading.Thread(
+                loop = asyncio.new_event_loop()
+                thread = threading.Thread(
                     target=self._serve_http,
-                    args=(self._loop,),
+                    args=(loop,),
                     name="vbot-speech-http",
                     daemon=True,
                 )
-                self._thread.start()
+                try:
+                    thread.start()
+                except RuntimeError as exc:
+                    loop.close()
+                    raise SpeechServerUnreachable("Speech HTTP worker could not start") from exc
+                self._loop, self._thread = loop, thread
             future = asyncio.run_coroutine_threadsafe(self._http.post(url, **request), self._loop)
         try:
             while not future.done():

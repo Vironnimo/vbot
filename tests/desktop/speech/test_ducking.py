@@ -287,21 +287,31 @@ def test_default_desktop_and_another_profile_share_one_mixer(
         installed.close()
 
 
-def test_audio_service_can_recover_on_the_next_recording(tmp_path: Path) -> None:
+@pytest.mark.parametrize("failure", ["service", "worker"])
+def test_audio_service_can_recover_on_the_next_recording(
+    tmp_path: Path, failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     failed = threading.Event()
 
     class UnavailableOnce(FakeSessions):
         @override
         def open(self) -> None:
-            if not failed.is_set():
+            if failure == "service" and not failed.is_set():
                 failed.set()
                 raise OSError("service stopped")
             super().open()
 
+    def fail_start(thread: threading.Thread) -> None:
+        failed.set()
+        raise RuntimeError("thread could not start")
+
     backend = UnavailableOnce(MUSIC)
     ducking = _ducking(tmp_path, backend)
     try:
-        first = ducking.hold()
+        with monkeypatch.context() as patch:
+            if failure == "worker":
+                patch.setattr(threading.Thread, "start", fail_start)
+            first = ducking.hold()
         assert failed.wait(1)
         first()
         second = ducking.hold()
@@ -439,6 +449,7 @@ def test_unsupported_platform_reports_it_and_ignores_holds(tmp_path: Path) -> No
         (None, AudioDuckingSettings()),
         ({"enabled": False, "level": 0.4}, AudioDuckingSettings(enabled=False, level=0.4)),
         ({"enabled": "no", "level": 0.9}, AudioDuckingSettings()),
+        ({"enabled": False, "level": 10**400}, AudioDuckingSettings(enabled=False)),
     ],
 )
 def test_stored_settings_fall_back_per_field(raw: object, expected: AudioDuckingSettings) -> None:
@@ -449,6 +460,7 @@ def test_stored_settings_fall_back_per_field(raw: object, expected: AudioDucking
     ("changes", "field"),
     [
         ({"level": 0.05}, "level"),
+        ({"level": 10**400}, "level"),
         ({"level": True}, "level"),
         ({"enabled": 1}, "enabled"),
         ({"volume": 0.3}, "volume"),
