@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from bisect import bisect_right
@@ -24,6 +25,7 @@ from core.tools._web_fetch_find import (
 )
 from core.tools.tools import ToolContext, tool_failure, tool_success
 from core.utils.edit_distance import edit_distance
+from core.utils.surrogates import without_lone_surrogates
 from core.utils.tokens import estimate_tokens
 
 DEFAULT_MAX_CHARS = 12_000
@@ -171,13 +173,30 @@ def _snapshot(manager: TemporaryFileManager, identifier: str) -> dict[str, Any]:
         if path.is_symlink() or path.stat().st_size > MAX_SAVED_CHARS * 16:
             raise ValueError("Invalid saved page.")
         snapshot = json.loads(path.read_text(encoding="utf-8"))
+        if without_lone_surrogates(snapshot) is not snapshot:
+            raise ValueError("Invalid text in saved page.")
     except FileNotFoundError as error:
         raise _unknown(identifier) from error
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise _unreadable(identifier) from error
-    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("fetched_at"), (int, float)):
+    if not isinstance(snapshot, dict) or snapshot.get("ref") != identifier:
         raise _unreadable(identifier)
-    if not all(isinstance(snapshot.get(key), str) for key in ("content", "page", "ref", "url")):
+    fetched = snapshot.get("fetched_at")
+    if isinstance(fetched, bool) or not isinstance(fetched, (int, float)):
+        raise _unreadable(identifier)
+    try:
+        if not math.isfinite(fetched):
+            raise _unreadable(identifier)
+    except OverflowError as error:
+        raise _unreadable(identifier) from error
+    if not all(isinstance(snapshot.get(key), str) for key in ("content", "page", "url")):
+        raise _unreadable(identifier)
+    if max(len(snapshot["content"]), len(snapshot["page"])) > MAX_SAVED_CHARS:
+        raise _unreadable(identifier)
+    if not all(isinstance(snapshot.get(key, ""), str) for key in ("source", "requested_url")):
+        raise _unreadable(identifier)
+    warnings = snapshot.get("warnings", [])
+    if not isinstance(warnings, list) or not all(isinstance(item, str) for item in warnings):
         raise _unreadable(identifier)
     return snapshot
 
