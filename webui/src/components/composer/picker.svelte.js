@@ -209,14 +209,34 @@ export function createComposerPicker(context) {
     }).filter((option) => option.value !== '');
   });
 
-  let modelOptions = $derived(
+  let visibleModelOptions = $derived(
     filterModelSelectOptions(allModelOptions, { showAll: showAllModels }),
   );
+
+  let modelOptions = $derived.by(() => {
+    const typed = autocompleteQuery.trim();
+    const model = typed && modelCatalog?.models.find((row) => row.id === typed);
+    if (
+      !model ||
+      !visibleModelOptions.some((option) =>
+        option.value.startsWith(`${typed}::`),
+      )
+    ) {
+      return visibleModelOptions;
+    }
+    // The automatic route may have a smaller window than every visible pin.
+    // Keep an exact reference first with the Session picker's own warning.
+    const [, automatic] = buildModelSelectOptions({
+      models: [model],
+      modelOnly: true,
+    });
+    return [automatic, ...visibleModelOptions];
+  });
 
   let modelFilterFooter = $derived(
     modelFilterFooterLabel({
       showAll: showAllModels,
-      hiddenCount: allModelOptions.length - modelOptions.length,
+      hiddenCount: allModelOptions.length - visibleModelOptions.length,
     }),
   );
 

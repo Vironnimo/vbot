@@ -264,6 +264,30 @@ describe('ChatComposer suggestions', () => {
       pressKey('Enter');
       await settle();
       expect(onSendMessage).toHaveBeenLastCalledWith('/model openai/gpt-5.2');
+
+      const catalog = modelCatalogFixture();
+      catalog.models[0].effective_context_window = 16384;
+      catalog.models[0].wire_profiles = {
+        subscription: {},
+        'api-key': { effective_context_window: 128000 },
+      };
+      catalog.connections.unshift({
+        id: 'openai:subscription',
+        provider_id: 'openai',
+        label: 'Subscription',
+        usable: true,
+      });
+      onLoadModelCatalog.mockResolvedValueOnce(catalog);
+      typeInComposer('/model openai/gpt-5.2');
+      await settle();
+      const rows = suggestionOptions('model').map(
+        (option) => option.textContent,
+      );
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toContain('Automatic connection');
+      expect(rows[0]).toContain('below 32k context');
+      expect(rows[1]).toContain('API Key');
+      expect(rows[1]).not.toContain('below 32k context');
     });
 
     it('does not open the model popup for other slash text', async () => {
