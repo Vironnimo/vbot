@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
@@ -708,6 +710,194 @@ async def test_owner_catalog_projects_registry_metadata_until_the_registration_r
 
 
 @pytest.mark.asyncio
+async def test_extension_credential_write_settles_off_loop_and_publishes_before_cancellation(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _owner_host(runtime, "mcp")
+    key = "TEST_EXTENSION_CREDENTIAL"
+    monkeypatch.delenv(key, raising=False)
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    store = runtime.storage.set_data_dir_credential
+    clear = runtime.storage.remove_data_dir_credential
+    publish = runtime.provider_credentials.reload_fallback_credentials
+    loop_thread = threading.get_ident()
+
+    def held_write(name: str, value: str) -> bool:
+        assert threading.get_ident() != loop_thread
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return store(name, value)
+
+    def remove(name: str) -> bool:
+        assert threading.get_ident() != loop_thread
+        return clear(name)
+
+    def publish_on_loop(credentials: dict[str, str]) -> None:
+        assert asyncio.get_running_loop() is loop
+        publish(credentials)
+
+    monkeypatch.setattr(runtime.storage, "set_data_dir_credential", held_write)
+    monkeypatch.setattr(runtime.storage, "remove_data_dir_credential", remove)
+    monkeypatch.setattr(
+        runtime.provider_credentials, "reload_fallback_credentials", publish_on_loop
+    )
+    assert await host.set_credential_async(key, "imported", expected="")
+    pending = asyncio.ensure_future(host.set_credential_async(key, "test-owned-value"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert host.resolve_credential(key) == "imported"
+        rollback = asyncio.ensure_future(host.set_credential_async(key, "", expected="imported"))
+        queued = asyncio.ensure_future(host.set_credential_async(key, ""))
+        await asyncio.sleep(0)
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+        pending.cancel()
+        await asyncio.sleep(0)
+        assert not pending.done()
+    finally:
+        release.set()
+        await asyncio.gather(pending, return_exceptions=True)
+    assert pending.cancelled()
+    assert not await rollback
+    assert host.resolve_credential(key) == "test-owned-value"
+    assert runtime.storage.load_environment()[key] == "test-owned-value"
+    await host.set_credential_async(key, "")
+    assert not host.resolve_credential(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", ["async", "cancelled", "worker", "shutdown"])
+async def test_extension_write_waits_for_live_credentials_after_a_superseding_reload(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch, replacement: str
+) -> None:
+    host = _owner_host(runtime, "mcp")
+    key = "TEST_EXTENSION_CREDENTIAL"
+    monkeypatch.delenv(key, raising=False)
+    loop = asyncio.get_running_loop()
+    load = runtime.storage.load_environment
+    reloads = runtime._credential_reloads
+    wait_for_publication = reloads.wait_for_publication
+    first_read = asyncio.Event()
+    second_read = asyncio.Event()
+    waiting_for_publication = asyncio.Event()
+    release_first = threading.Event()
+    release_second = threading.Event()
+    debug = loop.get_debug()
+
+    def held_read(started: asyncio.Event, release: threading.Event) -> dict[str, str]:
+        snapshot = load()
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return snapshot
+
+    async def observe_wait() -> bool:
+        waiting_for_publication.set()
+        return await wait_for_publication()
+
+    monkeypatch.setattr(reloads, "wait_for_publication", observe_wait)
+    monkeypatch.setattr(
+        runtime.storage, "load_environment", lambda: held_read(first_read, release_first)
+    )
+    write = asyncio.ensure_future(host.set_credential_async(key, "written"))
+    try:
+        await asyncio.wait_for(first_read.wait(), 2)
+        monkeypatch.setattr(
+            runtime.storage, "load_environment", lambda: held_read(second_read, release_second)
+        )
+        if replacement in {"worker", "shutdown"}:
+            # Debug mode rejects foreign-thread access to the writer's Event Loop.
+            loop.set_debug(True)
+            newer = asyncio.create_task(asyncio.to_thread(host.set_credential, key, "newest"))
+        else:
+            runtime.storage.set_data_dir_credential(key, "newest")
+            newer = asyncio.create_task(runtime.reload_environment_credentials_async())
+        await asyncio.wait_for(second_read.wait(), 2)
+        monkeypatch.setattr(runtime.storage, "load_environment", load)
+        release_first.set()
+        await asyncio.wait_for(waiting_for_publication.wait(), 2)
+        assert not write.done()
+        assert not host.resolve_credential(key)
+        if replacement == "shutdown":
+            await runtime.aclose()
+            await asyncio.wait_for(write, 2)
+            runtime.start()
+            runtime.storage.set_data_dir_credential(key, "restarted")
+            runtime.reload_environment_credentials()
+            release_second.set()
+            await newer
+            assert runtime.resolve_environment_credential(key) == "restarted"
+            return
+        if replacement == "cancelled":
+            newer.cancel()
+        release_second.set()
+        await asyncio.wait_for(write, 2)
+        assert host.resolve_credential(key) == "newest"
+        if replacement == "cancelled":
+            with pytest.raises(asyncio.CancelledError):
+                await newer
+        else:
+            await newer
+    finally:
+        loop.set_debug(debug)
+        release_first.set()
+        release_second.set()
+        await asyncio.gather(write, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_sync_publication_preserves_a_newer_extension_reload(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _owner_host(runtime, "mcp")
+    key = "TEST_EXTENSION_CREDENTIAL"
+    monkeypatch.delenv(key, raising=False)
+    loop = asyncio.get_running_loop()
+    publish = runtime.provider_credentials.reload_fallback_credentials
+    load = runtime.storage.load_environment
+    publishing = asyncio.Event()
+    reading = asyncio.Event()
+    release_publish = threading.Event()
+    release_read = threading.Event()
+    published: list[str] = []
+
+    def held_publication(snapshot: dict[str, str]) -> None:
+        if snapshot[key] == "sync":
+            loop.call_soon_threadsafe(publishing.set)
+            assert release_publish.wait(5)
+        published.append(snapshot[key])
+        publish(snapshot)
+
+    def held_read() -> dict[str, str]:
+        snapshot = load()
+        loop.call_soon_threadsafe(reading.set)
+        assert release_read.wait(5)
+        return snapshot
+
+    monkeypatch.setattr(
+        runtime.provider_credentials, "reload_fallback_credentials", held_publication
+    )
+    older = asyncio.create_task(asyncio.to_thread(host.set_credential, key, "sync"))
+    try:
+        await asyncio.wait_for(publishing.wait(), 2)
+        monkeypatch.setattr(runtime.storage, "load_environment", held_read)
+        newer = asyncio.ensure_future(host.set_credential_async(key, "async"))
+        await asyncio.wait_for(reading.wait(), 2)
+        release_publish.set()
+        await older
+        release_read.set()
+        assert await asyncio.wait_for(newer, 2)
+        assert host.resolve_credential(key) == "async"
+        assert published == ["sync", "async"]
+    finally:
+        release_publish.set()
+        release_read.set()
+        await asyncio.gather(older, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("retirement", ["disable", "reload", "shutdown"])
 async def test_cached_owner_host_stops_admitting_service_calls(
     runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retirement: str
@@ -726,6 +916,7 @@ async def test_cached_owner_host_stops_admitting_service_calls(
     services = {name: Mock() for name in sync_calls}
     services["sample"] = AsyncMock(return_value={})
     services["resolve_tool_agent_async"] = AsyncMock()
+    services["set_credential_async"] = AsyncMock()
     monkeypatch.setattr(factory, "_host", replace(factory._host, **services))  # noqa: SLF001
     host = _owner_host(runtime, "mcp")
     extensions = runtime.extensions
@@ -739,6 +930,7 @@ async def test_cached_owner_host_stops_admitting_service_calls(
     services["sample"].reset_mock()
     # Constructing a coroutine while active cannot reserve permission after retirement.
     pending_sample = host.sample(context, {})
+    pending_write = host.set_credential_async("TEST_CREDENTIAL", "test-owned-value")
     assert host.computers is not None
     assert host.computers.resolve(context, None, "terminal").id == "server"
     assert not hasattr(host.computers, "connect")
@@ -767,6 +959,8 @@ async def test_cached_owner_host_stops_admitting_service_calls(
     unsubscribe()
     with pytest.raises(ValueError):
         await pending_sample
+    with pytest.raises(ValueError):
+        await pending_write
     with pytest.raises(ValueError):
         await pending_query
     with pytest.raises(ValueError):

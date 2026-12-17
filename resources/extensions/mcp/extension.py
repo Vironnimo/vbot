@@ -977,8 +977,11 @@ class MCPService:
             try:
                 for name, secret in (credentials or {}).items():
                     if secret:
+                        # The write can commit before live publication fails.
                         written[name] = secret
-                        self._host().set_credential(name, secret)
+                        if not await self._host().set_credential_async(name, secret, expected=""):
+                            del written[name]
+                            raise _import_credential_conflict(name)
                 saving = True
                 await self._store_connections({**self.connections, identifier: config})
             except BaseException:
@@ -997,7 +1000,7 @@ class MCPService:
         else:
             await self._stop(identifier)
             if previous is not None and _signs_in_elsewhere(previous, config):
-                self.management._forget_sign_in(identifier)
+                await self.management._forget_sign_in(identifier)
             # A disabled connection keeps its connection Tool, not ready.
             runner = self._runner(config)
             if config["enabled"]:
@@ -1017,10 +1020,7 @@ class MCPService:
         host = self._host()
         for name in names:
             if name in used or host.resolve_credential(name):
-                raise ValueError(
-                    f"MCP import credential {name} is already in use; "
-                    "choose a different connection id"
-                )
+                raise _import_credential_conflict(name)
             used.add(name)
 
     async def _rollback_import_credentials(
@@ -1044,9 +1044,8 @@ class MCPService:
         used = {name for config in records.values() for name in _credential_names(config)}
         for name, secret in written.items():
             try:
-                host = self._host()
-                if name not in used and host.resolve_credential(name) == secret:
-                    host.set_credential(name, "")
+                if name not in used:
+                    await self._host().set_credential_async(name, "", expected=secret)
             except Exception as error:
                 self.api.logger.warning(
                     "MCP unused import credential could not be cleared (error_type=%s)",
@@ -1077,7 +1076,7 @@ class MCPService:
                 self._publish(runner, runner.catalog or None, remembered=True)
             self.catalogs.forget(identifier)
             await self._stop(identifier)
-            self.management._forget_sign_in(identifier)
+            await self.management._forget_sign_in(identifier)
         elif operation == "disable":
             # Its Tools stay registered but not ready, so the Agent no longer
             # sees them and naming one says the connection is disabled.
@@ -1148,6 +1147,12 @@ class MCPService:
         finally:
             if not self._closing:
                 self.api.operations.replace_tools(identifier, [])
+
+
+def _import_credential_conflict(name: str) -> ValueError:
+    return ValueError(
+        f"MCP import credential {name} is already in use; choose a different connection id"
+    )
 
 
 def _without_description(config: dict[str, Any]) -> dict[str, Any]:

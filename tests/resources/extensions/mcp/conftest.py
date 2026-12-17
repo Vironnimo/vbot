@@ -29,6 +29,13 @@ def host(tmp_path: Path) -> ExtensionHost:
         return PermissionBoundary.UNRESTRICTED
 
     credentials: dict[str, str] = {}
+
+    async def set_credential_async(key: str, value: str, *, expected: str | None = None) -> bool:
+        if expected is not None and credentials.get(key, "") != expected:
+            return False
+        credentials[key] = value
+        return True
+
     agent = SimpleNamespace(
         tool_access=ToolAccess(),
         memory_prompt_mode="off",
@@ -48,6 +55,7 @@ def host(tmp_path: Path) -> ExtensionHost:
         ),
         resolve_credential=lambda key: credentials.get(key, ""),
         set_credential=lambda key, value: credentials.__setitem__(key, value),
+        set_credential_async=set_credential_async,
         state_dir=state_dir,
         load_result_payload=payloads.load,
         resolve_permissions=unrestricted,

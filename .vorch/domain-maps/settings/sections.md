@@ -61,6 +61,8 @@ The `base` contract itself is in `settings.md` -> Public surface. `settings.upda
 
 ## Unusable settings file
 
+Only a missing directory entry allows both readers to assume empty Settings. A dangling `settings.json` link is a read error. Storage keeps its last loaded Settings when available, and strict archive retention pauses new purges (`archive/purge-and-retention.md`).
+
 A `settings.json` that cannot be used at all (syntax, root shape, `format_version`) falls back to defaults, but `unusable_settings_fallback` (`core/settings/validation.py`) keeps `defaults.agent.permission_rules` as the invalid marker when its bytes mention `permission_rules` (literal or JSON-escaped ASCII in UTF-8, UTF-16 or UTF-32) or it cannot be read before the first load, because dropping unreadable default rules would give every inheriting Agent full access; storage logs that inheriting Agents do not run until it is repaired (`../settings.md` -> Where Settings Code Lives).
 
 ## `defaults.agent`

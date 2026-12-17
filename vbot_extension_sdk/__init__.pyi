@@ -24,8 +24,8 @@ from typing import (
 from ._exports import HostUnavailableError as HostUnavailableError
 from .tools import ToolContext
 
-API_VERSION: Final[int] = 47
-SDK_VERSION: Final[str] = "47.0.0"
+API_VERSION: Final[int] = 48
+SDK_VERSION: Final[str] = "48.0.0"
 
 def require_api(minimum: int = API_VERSION, *, maximum: int | None = None) -> int: ...
 
@@ -227,6 +227,9 @@ class IdentityAgentProfiles(typing.Protocol):
         self, agent_id: str, *, expected_incarnation: str, **changes: Any
     ) -> dict[str, Any]: ...
 
+class CredentialWriter(typing.Protocol):
+    async def __call__(self, key: str, value: str, /, *, expected: str | None = None) -> bool: ...
+
 class ExtensionDataProtection(typing.Protocol):
     def seal(self, identity: str, content: bytes) -> str: ...
     def open(self, identity: str, ciphertext: str) -> bytes: ...
@@ -272,6 +275,7 @@ class ExtensionHost:
     services: ExtensionServices | None = None
     execution_usage_changes: Any | None = None
     protected_data: ExtensionDataProtection | None = None
+    set_credential_async: CredentialWriter = ...
 
 class ExtensionOperations:
     # Supplied by ExtensionAPI; private host wiring is not an authoring constructor.

@@ -163,6 +163,9 @@ from vbot_extension_sdk.providers import ProviderAdapter, ProviderError
 from vbot_extension_sdk.channels import ChannelAdapter
 
 async def use(provider: ProviderAdapter, channel: ChannelAdapter, host: ExtensionHost) -> None:
+    created: bool = await host.set_credential_async("TEST_CREDENTIAL", "test", expected="")
+    if created:
+        await host.set_credential_async("TEST_CREDENTIAL", "")
     try:
         await provider.send([], model_id="probe")
     except ProviderError as error:

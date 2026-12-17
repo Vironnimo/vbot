@@ -437,7 +437,9 @@ async def test_an_expiring_token_is_refreshed_after_a_restart_without_a_new_sign
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("new_cimd_support", [True, False, None])
-async def test_an_issuer_change_reselects_the_client_and_replaces_discovery(host, new_cimd_support):
+async def test_an_issuer_change_reselects_the_client_and_replaces_discovery(
+    host, new_cimd_support, monkeypatch
+):
     servers = FakeServers()
     servers.server_metadata["client_id_metadata_document_supported"] = True
     inputs = InputRequests()
@@ -457,6 +459,16 @@ async def test_an_issuer_change_reselects_the_client_and_replaces_discovery(host
     servers.accepted.clear()
     servers.requests.clear()
     client_id = CIMD if new_cimd_support else "registered-client"
+
+    # Even the first metadata request to the new issuer must wait for
+    # deletion of the previous credentials.
+    def check_discovery(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "other-auth.example.com" and request.method == "GET":
+            assert not host.resolve_credential(TOKENS)
+            assert not host.resolve_credential(CLIENT)
+        return FakeServers.handle(servers, request)
+
+    monkeypatch.setattr(servers, "handle", check_discovery)
     async with signed_client(config, host, inputs, servers) as client:
         if new_cimd_support is None:
             with pytest.raises(OAuthFlowError):
@@ -523,6 +535,45 @@ async def test_a_preregistered_client_skips_registration_and_stays_with_its_serv
         with pytest.raises(OAuthFlowError, match="now uses the authorization server"):
             await asyncio.wait_for(client.get(RESOURCE), 5)
     assert servers.sent("other-auth.example.com") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields, error",
+    [({}, "invalid_grant"), ({"oauth_client_id": "vbot-client"}, "invalid_client")],
+)
+async def test_cancelled_refresh_forgets_refused_tokens_while_waiting_for_the_host(
+    host, fields, error
+):
+    config = oauth_connection(**fields)
+    servers = FakeServers()
+    inputs = InputRequests()
+    async with signed_client(config, host, inputs, servers) as client:
+        request = asyncio.create_task(client.get(RESOURCE))
+        complete_sign_in(inputs, await pending_sign_in(inputs, request))
+        assert (await asyncio.wait_for(request, 5)).status_code == 200
+    stored = json.loads(host.resolve_credential(TOKENS))
+    host.set_credential(TOKENS, json.dumps({**stored, "expires_at": time.time() + 10}))
+    servers.token_failures.append(httpx2.Response(400, json={"error": error}))
+    waiting = asyncio.Event()
+    writer = asyncio.Lock()
+
+    async def blocked_write(key, value, *, expected=None):
+        assert (key, value) == (TOKENS, "")
+        waiting.set()
+        async with writer:
+            return await host.set_credential_async(key, value, expected=expected)
+
+    blocked = replace(host, set_credential_async=blocked_write)
+    async with signed_client(config, blocked, inputs, servers) as client:
+        async with writer:
+            request = asyncio.create_task(client.get(RESOURCE))
+            await asyncio.wait_for(waiting.wait(), 5)
+            request.cancel()
+            await asyncio.sleep(0)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, 5)
+    assert await OAuthStorage(host, config, PASTE_REDIRECT_URI).get_tokens() is None
 
 
 @pytest.mark.asyncio

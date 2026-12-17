@@ -79,6 +79,18 @@ class IdentityAgentProfiles(Protocol):
     ) -> JsonObject: ...
 
 
+class CredentialWriter(Protocol):
+    """Write a credential, optionally requiring its stored value (empty means absent)."""
+
+    async def __call__(self, key: str, value: str, /, *, expected: str | None = None) -> bool: ...
+
+
+async def _credential_write_unavailable(
+    key: str, value: str, *, expected: str | None = None
+) -> bool:
+    raise RuntimeError("Async credential writes require a Runtime host")
+
+
 @dataclass(frozen=True)
 class ExtensionHost:
     """Narrow, injected host capabilities; never exposes the Runtime itself."""
@@ -148,6 +160,8 @@ class ExtensionHost:
     # API v34: revisioned settled group totals for incremental owner projections.
     execution_usage_changes: ExecutionUsageChanges | None = None
     protected_data: ExtensionDataProtection | None = None
+    # API v48. Appended to preserve existing positional host construction.
+    set_credential_async: CredentialWriter = _credential_write_unavailable
 
 
 @dataclass(frozen=True)

@@ -132,7 +132,7 @@ def test_reload_rebuilds_the_extension_layer_like_a_restart(config: Config, tmp_
         "lambda config, context: None)\n",
     )
     write_settings(
-        data_dir, {"extensions": {"disabled": ["toggler"]}, "recall": {"backend": "ext_recall"}}
+        data_dir, {"extensions": {"disabled": [" toggler "]}, "recall": {"backend": "ext_recall"}}
     )
     model_root = DataDirectoryLayout(data_dir).models
     model_root.mkdir(parents=True, exist_ok=True)

@@ -45,6 +45,23 @@ def test_removing_an_absent_credential_reports_false_without_creating_a_store(
     assert not (tmp_path / SECRET_STORE_FILE_NAME).exists()
 
 
+def test_conditional_credential_writes_preserve_competing_values(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    storage = StorageManager(tmp_path)
+    key = "TEST_CONDITIONAL_CREDENTIAL"
+    monkeypatch.setenv(key, "")
+    assert not storage.compare_and_set_data_dir_credential(key, "", "imported")
+    monkeypatch.delenv(key)
+    assert storage.compare_and_set_data_dir_credential(key, "", "imported")
+    assert not storage.compare_and_set_data_dir_credential(key, "", "imported")
+    assert storage.compare_and_set_data_dir_credential(key, "imported", "replacement")
+    assert not storage.compare_and_set_data_dir_credential(key, "imported", "")
+    assert storage.load_environment() == {key: "replacement"}
+    assert storage.compare_and_set_data_dir_credential(key, "replacement", "")
+    assert storage.load_environment() == {}
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -152,6 +169,8 @@ def test_credential_names_follow_the_platform_case_rules(
     assert storage.secrets.entry_names(CREDENTIALS) == ("GITHUB_TOKEN", "UNRELATED")
     # The all-uppercase spelling wins over one stored after it.
     storage.secrets.set_entry(CREDENTIALS, "github_token", "old-lower")
+    assert not storage.compare_and_set_data_dir_credential("GitHub_Token", "", "imported")
+    assert not storage.compare_and_set_data_dir_credential("GitHub_Token", "new", "")
     assert storage.load_data_dir_credentials() == {"GITHUB_TOKEN": "new", "UNRELATED": "kept"}
     # Removing any spelling removes them all.
     assert storage.remove_data_dir_credential("GitHub_Token") is True

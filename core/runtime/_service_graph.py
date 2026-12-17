@@ -66,6 +66,7 @@ from core.runtime._config_backups import ConfigBackupSchedule
 from core.runtime._extension_host import ExtensionHostFactory
 from core.runtime._recall import RecallIntegration
 from core.runtime._service_access import _StartedService
+from core.runtime._settings import CredentialReloads
 from core.runtime.interfaces import (
     ProviderCredentialResolverProtocol,
 )
@@ -109,17 +110,20 @@ class RuntimeServiceGraph:
 
     _speech_upload_max_size_bytes: int
     _snapshot_barrier: SnapshotBarrier
+    _credential_reloads: CredentialReloads
 
     def _clear_service_references(self) -> None:
         """Initialize or release every service reference in one lifecycle-owned place."""
+        self._started: bool = False
         self._skill_reload_generation = object()
-        self._credential_reload_generation = object()
+        if hasattr(self, "_credential_reloads"):
+            self._credential_reloads.close()
+        self._credential_reloads = CredentialReloads()
         self._provider_reload_generation = object()
         self._pending_settings_effects: tuple[str | None, set[str]] | None = None
         self._skill_reload_required = False
         self._skill_reloads: SharedRefresh[None] | None = None
         self._extension_host_factory: ExtensionHostFactory | None = None
-        self._started: bool = False
         self._started_at: datetime | None = None
         self._startup_id: str | None = None
         self._build: BuildIdentity | None = None

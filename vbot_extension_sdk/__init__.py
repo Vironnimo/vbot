@@ -5,8 +5,8 @@ from typing import Any
 from ._exports import HostUnavailableError as HostUnavailableError
 from ._exports import exports_for, resolve
 
-SDK_VERSION = "47.0.0"
-API_VERSION = 47
+SDK_VERSION = "48.0.0"
+API_VERSION = 48
 
 _EXPORTS = exports_for(
     **{
@@ -15,6 +15,7 @@ _EXPORTS = exports_for(
         "core.agents.temporary_execution": ("TemporaryRunInput",),
         "core.extensions.operations": (
             "ExtensionHost",
+            "CredentialWriter",
             "IdentityAgentProfiles",
             "ExtensionOperations",
             "ManagementOperation",

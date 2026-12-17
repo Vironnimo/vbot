@@ -660,8 +660,9 @@ def test_settings_changes_are_read_after_every_kind_of_write(tmp_path: Path) -> 
     assert storage.load_settings() == {}
 
 
+@pytest.mark.parametrize("failure", [errno.EACCES, errno.ENOENT], ids=["locked", "dangling-link"])
 def test_a_settings_file_that_cannot_be_read_keeps_the_last_loaded_settings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: int
 ) -> None:
     """A passing read failure is no file version: it never turns into cached defaults.
 
@@ -673,27 +674,29 @@ def test_a_settings_file_that_cannot_be_read_keeps_the_last_loaded_settings(
     _age(path, seconds=120)
     real_open = io.open
 
-    def held_by_another_program(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        # The file can still be checked, as when a backup or virus scanner holds it.
+    def unreadable(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        # The entry exists even if opening it reports a missing link target.
         if isinstance(file, (str, os.PathLike)) and Path(file) == path and "r" in mode:
-            raise PermissionError(errno.EACCES, "The file is used by another process", file)
+            raise OSError(failure, os.strerror(failure), file)
         return real_open(file, mode, *args, **kwargs)
 
-    monkeypatch.setattr(io, "open", held_by_another_program)
+    monkeypatch.setattr(io, "open", unreadable)
+    with pytest.raises(StorageError):
+        storage.load_archive_settings(strict=True)
     assert storage.load_settings() == {"defaults": {"agent": {"permission_rules": "invalid"}}}
     monkeypatch.undo()
     assert storage.load_settings() == {"port": 8421}
     _write_raw(storage, '{"format_version": 1, "port": 8422}')
     _age(path)
 
-    monkeypatch.setattr(io, "open", held_by_another_program)
+    monkeypatch.setattr(io, "open", unreadable)
     assert storage.load_settings() == {"port": 8421}
 
     monkeypatch.undo()
     assert storage.load_settings() == {"port": 8422}
 
     storage.save_settings({"port": 8423})
-    monkeypatch.setattr(io, "open", held_by_another_program)
+    monkeypatch.setattr(io, "open", unreadable)
     assert storage.load_settings() == {"port": 8423}
 
 

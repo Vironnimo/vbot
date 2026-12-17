@@ -300,6 +300,7 @@ class MediaBlock:
     media_type: str
     image_reference: int | None = None
     transcription: str | None = None
+    quick_chat: dict[str, str] | None = None
 
 @dataclass(frozen=True)
 class FileBlock:

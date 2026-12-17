@@ -7,11 +7,11 @@ managed dependency environment. Python 3.14 is the supported interpreter.
 
 ## Author outside the application
 
-Copy `resources/sdk/vbot_extension_sdk-47.0.0-py3-none-any.whl` from any installed
+Copy `resources/sdk/vbot_extension_sdk-48.0.0-py3-none-any.whl` from any installed
 vBot package into your authoring environment:
 
 ```bash
-python -m pip install --no-deps ./vbot_extension_sdk-47.0.0-py3-none-any.whl
+python -m pip install --no-deps ./vbot_extension_sdk-48.0.0-py3-none-any.whl
 ```
 
 The wheel contains no application Runtime and requires no third-party packages.
@@ -51,12 +51,29 @@ yield while waiting for I/O.
 
 ## Version contract and migration from API 31
 
-The SDK version is `47.0.0`, and `API_VERSION` describes the SDK's server contract.
-Declare `"api_version": 47` in `extension.json` for Extensions using the new
+The SDK version is `48.0.0`, and `API_VERSION` describes the SDK's server contract.
+Declare `"api_version": 48` in `extension.json` for Extensions using the new
 contract; the host refuses newer requirements before registration. Existing API
 31 manifests and `core.extensions` imports remain supported. Change imports to
 the SDK without copying classes or adding adapter wrappers. The host and SDK
 must provide the same API generation when running separately installed SDK code.
+
+API 48 adds `await host.set_credential_async(key, value)` for async callbacks.
+An empty value removes the stored credential. The host writes off the Event Loop
+and refreshes live credentials before propagating cancellation of an admitted
+write. Synchronous callers can still use `host.set_credential(key, value)`.
+Pass `expected=""` to the async call to require a free name in the store and
+process environment. Pass the previous stored value as `expected` to replace
+or remove it only if every stored spelling still matches. The host checks the
+condition in the write transaction and returns `False` on a mismatch or
+`True` on acceptance.
+
+In the same version, `api.register_provider` rejects invalid OAuth Provider
+and Connection id pairs. Use ASCII letters, digits, underscores and hyphens,
+start each id with a letter or digit, avoid `--` and never end a Provider id
+with a hyphen. The pair must leave room for a named Account in the Secret
+Store. Rename pairs that collide with another registration under the original
+hyphenated key, such as `a-b:c` and `a:b-c`.
 
 API 47 adds [operator input in owned Sessions](#operator-input-in-owned-sessions),
 explicit private Tool grants, operator-only management operations and

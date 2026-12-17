@@ -10,6 +10,7 @@ import asyncio
 import os
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, suppress
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -193,7 +194,8 @@ class Runtime(RuntimeServiceGraph):
                     resolve_tool_agent_async=self._extension_tool_agent_async,
                     store_attachment=self.attachment_store.store,
                     resolve_credential=self.resolve_environment_credential,
-                    set_credential=self._set_extension_credential,
+                    set_credential=partial(_settings.set_extension_credential, self),
+                    set_credential_async=partial(_settings.set_extension_credential_async, self),
                     resolve_cwd=self._extension_cwd,
                     resolve_permissions=self._extension_permissions,
                     oauth_redirects=self.oauth_redirects,
@@ -385,13 +387,6 @@ class Runtime(RuntimeServiceGraph):
             own_hosts=self._own_server_hosts,
         )
 
-    def _set_extension_credential(self, key: str, value: str) -> None:
-        if value:
-            self.storage.set_data_dir_credential(key, value)
-        else:
-            self.storage.remove_data_dir_credential(key)
-        self.reload_environment_credentials()
-
     def _extension_tool_agent(self, context: Any) -> Any:
         from core.sessions import SessionAddress, SessionNotFoundError
 
@@ -525,8 +520,8 @@ class Runtime(RuntimeServiceGraph):
 
         Backs ``ExtensionAPI.get_config()``: ``settings.update`` writes the
         ``extensions.config`` section, and the next call here sees it without a
-        restart. Defensive shape checks mirror ``_extension_load_options`` — a
-        malformed section yields ``{}`` rather than raising into extension code.
+        restart. Storage isolates malformed sections and normalizes the usable
+        configuration with the same rules as initial registration.
         """
         if self._storage is None:
             return {}
@@ -1058,21 +1053,29 @@ class Runtime(RuntimeServiceGraph):
         _settings.reload_environment_credentials(self)
 
     async def reload_environment_credentials_async(self) -> None:
-        """Read credentials off-loop before updating the live resolver and Skill snapshots."""
+        """Read off-loop and wait for this or a newer snapshot to reach live consumers."""
         await _settings.reload_environment_credentials_async(self)
 
     def account_credentials_changed(
         self, provider_id: str, local_connection_id: str, account_id: str
     ) -> None:
         """Retire the Account's dispatch limits and its displayed measurements together."""
-        if self._provider_runtime is not None:
-            self._provider_runtime.account_credentials_changed(
-                provider_id, local_connection_id, account_id
-            )
-        self.chat_loop.account_credentials_changed(provider_id, local_connection_id, account_id)
-        self.provider_usage.account_credentials_changed(
-            provider_id, local_connection_id, account_id
-        )
+        notify = self._account_credential_notifier()
+        notify(provider_id, local_connection_id, account_id)
+
+    def _account_credential_notifier(self) -> Callable[[str, str, str], None]:
+        """Bind every recipient to this start, including for a reload on a worker."""
+        providers = self._provider_runtime
+        chat = self.chat_loop
+        usage = self.provider_usage
+
+        def notify(provider_id: str, local_connection_id: str, account_id: str) -> None:
+            if providers is not None:
+                providers.account_credentials_changed(provider_id, local_connection_id, account_id)
+            chat.account_credentials_changed(provider_id, local_connection_id, account_id)
+            usage.account_credentials_changed(provider_id, local_connection_id, account_id)
+
+        return notify
 
     def reload_custom_providers(self) -> None:
         """Reload Settings-owned Provider, Model and wire profile overlays in place."""

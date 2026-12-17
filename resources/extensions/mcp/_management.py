@@ -451,7 +451,7 @@ class ConnectionManagement:
         if operation == "credential":
             if arguments["key"] not in _credential_names(config):
                 raise ValueError("Credential must be referenced by this MCP connection")
-            self._service._host().set_credential(arguments["key"], arguments["value"])
+            await self._service._host().set_credential_async(arguments["key"], arguments["value"])
             # The variable name only: never its value.
             self._service.api.logger.info(
                 "MCP connection credential %s (connection=%s variable=%s)",
@@ -471,7 +471,7 @@ class ConnectionManagement:
             if not config.get("oauth"):
                 raise ValueError("MCP connection does not sign in with OAuth")
             await self._service._stop(identifier)
-            self._forget_sign_in(identifier)
+            await self._forget_sign_in(identifier)
             self._service._connection_changed(identifier)
             self._service.api.logger.info("MCP connection signed out (connection=%s)", identifier)
             runner = self._service._runner(config)
@@ -535,11 +535,11 @@ class ConnectionManagement:
             result["oauth"] = sign_in_status(self._service._host(), config)
         return result
 
-    def _forget_sign_in(self, identifier: str) -> None:
+    async def _forget_sign_in(self, identifier: str) -> None:
         """Delete the stored OAuth tokens and registered client of *identifier*."""
         from ._oauth import forget_sign_in
 
-        forget_sign_in(self._service._host(), identifier)
+        await forget_sign_in(self._service._host(), identifier)
 
     def _missing_credentials(self, config: dict[str, Any]) -> list[str]:
         """The credentials *config* references that have no value yet."""

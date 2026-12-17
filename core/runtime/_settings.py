@@ -2,33 +2,41 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import os
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
+from concurrent.futures import Future
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
+from threading import Lock
 from typing import TYPE_CHECKING, Any, cast
 
 from core.debug import SpeechDebugStore
 from core.model_tasks.constants import TASK_SPEECH_TO_TEXT, TASK_TEXT_TO_SPEECH
 from core.prompts import SkillPromptRegistry
-from core.runtime._configuration import _resolve_resources_path
+from core.runtime._configuration import _extension_load_options, _resolve_resources_path
 from core.runtime._recall import text_embedding_binding
 from core.runtime._setup import observe_setup
 from core.runtime._workers import _RUNTIME_WORKERS
 from core.settings import settings_values_equal
-from core.settings.normalizers import normalize_debug_settings
+from core.settings.normalizers import extra_extension_directories, normalize_debug_settings
 from core.settings.settings import effective_timezone_name
 from core.skills._global_scanning import PreparedGlobalSkills
 from core.tools import register_skill_manage_tool, register_skill_tool
 from core.utils.logging import get_logger
-from core.utils.workers import SharedRefresh
+from core.utils.workers import BoundedWorkerPool, SharedRefresh, settle_before_cancelling
 
 if TYPE_CHECKING:
+    from core.providers.providers import ProviderRegistry
     from core.runtime.runtime import Runtime
+    from core.storage.storage import StorageManager
 
 _LOGGER = get_logger("runtime.settings")
 _SPEECH_TASKS = (TASK_SPEECH_TO_TEXT, TASK_TEXT_TO_SPEECH)
+# The Secret Store's process lock can stall independently of Runtime reloads.
+_CREDENTIAL_WRITES = BoundedWorkerPool(name="extension-credentials", max_workers=1)
 
 
 @dataclass(frozen=True)
@@ -103,15 +111,17 @@ async def apply_settings_change(
         pending.discard(name)
         return True
 
-    newly_enabled = _disabled_names(previous) - _disabled_names(current)
-    newly_disabled = _disabled_names(current) - _disabled_names(previous)
+    old_disabled, old_configs = _extension_load_options(previous)
+    new_disabled, new_configs = _extension_load_options(current)
+    newly_enabled = old_disabled - new_disabled
+    newly_disabled = new_disabled - old_disabled
     # An interrupted Extension transition is repaired from the persisted set.
     # A full rebuild also refreshes Recall, Prompts and Skills.
     rebuild_extensions = (
         retrying("extensions", "extensions.disabled")
         or retrying("extensions", "extensions.directories")
         or bool(newly_enabled)
-        or previous.get("extension_directories") != current.get("extension_directories")
+        or extra_extension_directories(previous) != extra_extension_directories(current)
     )
     refresh_extension_layer = rebuild_extensions or bool(newly_disabled)
     previous_registry = runtime.extensions
@@ -178,8 +188,6 @@ async def apply_settings_change(
     # own failures and wake an unchanged owner on a live config edit.
     registry = runtime.extensions
     if not rebuild_extensions and registry is not None:
-        old_configs = _extension_configs(previous)
-        new_configs = _extension_configs(current)
         for name in sorted(old_configs.keys() | new_configs.keys()):
             if settings_values_equal(old_configs.get(name, {}), new_configs.get(name, {})):
                 continue
@@ -286,23 +294,6 @@ def _binding(settings: Mapping[str, Any], task_type: str) -> Any:
     return model_tasks.get(task_type) if isinstance(model_tasks, dict) else None
 
 
-def _disabled_names(settings: Mapping[str, Any]) -> set[str]:
-    extensions = settings.get("extensions")
-    disabled = extensions.get("disabled") if isinstance(extensions, dict) else None
-    # Raw Settings accept null as the default empty disabled set.
-    return set(disabled) if isinstance(disabled, list) else set()
-
-
-def _extension_configs(settings: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    extensions = settings.get("extensions")
-    config = extensions.get("config") if isinstance(extensions, dict) else None
-    return (
-        {name: value for name, value in config.items() if isinstance(value, dict)}
-        if isinstance(config, dict)
-        else {}
-    )
-
-
 def reload_skills(runtime: Runtime) -> None:
     """Reload the runtime skill registry from current persisted settings."""
     owner = runtime._skill_operations()
@@ -401,50 +392,185 @@ def publish_skills(runtime: Runtime, prepared: PreparedGlobalSkills, *, generati
         runtime._refresh_prompt_block_definitions()
 
 
-def reload_environment_credentials(runtime: Runtime) -> None:
-    """Reload shared credential fallback values from the Secret Store."""
-    runtime._ensure_started()
-    generation = runtime._credential_reload_generation = object()
-    publish_credentials(runtime, runtime.storage.load_environment(), generation=generation)
+def _store_extension_credential(
+    storage: StorageManager, key: str, value: str, expected: str | None = None
+) -> bool:
+    if expected is not None:
+        return storage.compare_and_set_data_dir_credential(key, expected, value)
+    if value:
+        storage.set_data_dir_credential(key, value)
+    else:
+        storage.remove_data_dir_credential(key)
+    return True
 
 
-async def reload_environment_credentials_async(runtime: Runtime) -> None:
-    """Read credentials off-loop before updating the live resolver and Skill snapshots."""
-    runtime._ensure_started()
-    generation = runtime._credential_reload_generation = object()
-    load_environment = runtime.storage.load_environment
-    credentials = await _RUNTIME_WORKERS.run(load_environment)
-    publish_credentials(runtime, credentials, generation=generation)
+def set_extension_credential(runtime: Runtime, key: str, value: str) -> None:
+    storage = runtime.storage
+    _store_extension_credential(storage, key, value)
+    if runtime._started and runtime._storage is storage:
+        runtime.reload_environment_credentials()
 
 
-def publish_credentials(
-    runtime: Runtime, credentials: Mapping[str, str], *, generation: object
-) -> None:
-    if not runtime._started or generation is not runtime._credential_reload_generation:
-        return
-    previous = runtime._fallback_environment
-    changed_keys = {
-        key
-        for key in credentials.keys() | previous.keys()
-        if credentials.get(key) != previous.get(key)
-    }
-    if changed_keys and runtime._chat_loop is not None:
+async def set_extension_credential_async(
+    runtime: Runtime, key: str, value: str, *, expected: str | None = None
+) -> bool:
+    storage = runtime.storage
+
+    async def write_and_reload() -> bool:
+        if not await _CREDENTIAL_WRITES.run(
+            _store_extension_credential, storage, key, value, expected
+        ):
+            return False
+        if runtime._started and runtime._storage is storage:
+            await runtime.reload_environment_credentials_async()
+        return True
+
+    return await settle_before_cancelling(write_and_reload())
+
+
+class CredentialReloads:
+    """Coordinate synchronous and async reloads for one Runtime incarnation.
+
+    Only bookkeeping holds the lock. Reads can overlap and a new read can
+    supersede an active publication, but publications cannot interleave.
+    Concurrent Futures wake each waiter on its own Event Loop.
+    """
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._current: Future[None] | None = None
+        self._publishing: Future[None] | None = None
+        self._closed = False
+
+    async def wait_for_publication(self) -> bool:
+        """Return False if the latest read finished without publishing."""
+        with self._lock:
+            pending = self._current
+        while pending is not None:
+            await asyncio.shield(asyncio.wrap_future(pending))
+            with self._lock:
+                if self._current is pending:
+                    return False
+                pending = self._current
+        return True
+
+    @staticmethod
+    def _wake(generation: Future[None] | None) -> None:
+        if generation is not None and not generation.done():
+            generation.set_result(None)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._wake(self._current)
+            self._wake(self._publishing)
+            self._current = None
+
+    @contextmanager
+    def reading(self) -> Iterator[Future[None]]:
+        generation: Future[None] = Future()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Runtime is closed")
+            if self._current is not self._publishing:
+                self._wake(self._current)
+            self._current = generation
+        try:
+            yield generation
+        finally:
+            with self._lock:
+                if self._publishing is generation:
+                    self._publishing = None
+                self._wake(generation)
+
+    @staticmethod
+    def _changed_accounts(
+        registry: ProviderRegistry, keys: set[str]
+    ) -> Iterator[tuple[str, str, str]]:
         from core.providers.accounts import account_id_from_credential_key
 
-        for provider_id in runtime.providers.list_ids():
-            for connection in runtime.providers.get(provider_id).connections:
-                for key in changed_keys:
+        for provider_id in registry.list_ids():
+            for connection in registry.get(provider_id).connections:
+                for key in keys:
                     if account := account_id_from_credential_key(
                         connection.auth.credential_key, key
                     ):
-                        runtime.account_credentials_changed(provider_id, connection.id, account)
-    runtime._fallback_environment = dict(credentials)
-    runtime.provider_credentials.reload_fallback_credentials(credentials)
-    runtime._provider_operations().retire_http_transports()
-    runtime.agent_secrets.set_system_values(credentials)
-    runtime._skill_operations().reload_environment(dict(credentials))
-    if refreshed_keys := changed_keys & credentials.keys():
-        runtime._provider_operations().start_account_catalog_refresh(changed_keys=refreshed_keys)
+                        yield provider_id, connection.id, account
+
+    def publish(
+        self, runtime: Runtime, generation: Future[None], credentials: Mapping[str, str]
+    ) -> Future[None] | None:
+        """Publish the winning snapshot or return the publication to wait for first."""
+        with self._lock:
+            if generation is not self._current or not runtime._started:
+                return None
+            if self._publishing is not None:
+                return self._publishing
+            self._publishing = generation
+            # Capture only references. A synchronous reload may outlive these
+            # services while it looks up the affected Accounts on a worker.
+            registry = runtime.providers
+            resolver = runtime.provider_credentials
+            providers = runtime._provider_runtime
+            skills = runtime._skill_runtime
+            secrets = runtime.agent_secrets
+            previous = runtime._fallback_environment
+            notify = (
+                runtime._account_credential_notifier() if runtime._chat_loop is not None else None
+            )
+        assert providers is not None and skills is not None
+        changed_keys = {
+            key
+            for key in credentials.keys() | previous.keys()
+            if credentials.get(key) != previous.get(key)
+        }
+        if changed_keys and notify is not None:
+            for account in self._changed_accounts(registry, changed_keys):
+                with self._lock:
+                    if self._current is not generation or not runtime._started:
+                        return None
+                notify(*account)
+        snapshot = dict(credentials)
+        with self._lock:
+            if self._current is not generation or not runtime._started:
+                return None
+            runtime._fallback_environment = snapshot
+        resolver.reload_fallback_credentials(credentials)
+        providers.retire_http_transports()
+        secrets.set_system_values(credentials)
+        skills.reload_environment(dict(credentials))
+        if refreshed_keys := changed_keys & credentials.keys():
+            providers.start_account_catalog_refresh(changed_keys=refreshed_keys)
+        with self._lock:
+            if self._current is generation:
+                self._current = None
+        return None
+
+
+def reload_environment_credentials(runtime: Runtime) -> None:
+    """Reload shared credential fallback values from the Secret Store."""
+    runtime._ensure_started()
+    reloads = runtime._credential_reloads
+    with reloads.reading() as generation:
+        credentials = runtime.storage.load_environment()
+        while active := reloads.publish(runtime, generation, credentials):
+            active.result()
+
+
+async def reload_environment_credentials_async(runtime: Runtime) -> None:
+    """Wait for a published snapshot at least as recent as this request."""
+    runtime._ensure_started()
+    storage = runtime.storage
+    reloads = runtime._credential_reloads
+    while runtime._started and runtime._storage is storage:
+        with reloads.reading() as generation:
+            credentials = await _RUNTIME_WORKERS.run(storage.load_environment)
+            while active := reloads.publish(runtime, generation, credentials):
+                await asyncio.shield(asyncio.wrap_future(active))
+        # A newer read may have superseded ours. Mutations need its published
+        # state before replying or invalidating consumers. Retry on its failure.
+        if await reloads.wait_for_publication():
+            return
 
 
 def reload_custom_providers(runtime: Runtime) -> None:

@@ -88,6 +88,7 @@ from pydantic import PrivateAttr, ValidationError
 
 from core.extensions.oauth_redirects import DEFAULT_TTL_SECONDS
 from core.extensions.operations import ExtensionHost
+from core.utils.workers import settle_before_cancelling
 
 from .interactions import InputRequests
 
@@ -169,12 +170,12 @@ def _client_metadata_url(config: dict[str, Any], redirect: str) -> str | None:
     return None
 
 
-def forget_sign_in(host: ExtensionHost, connection: str) -> bool:
+async def forget_sign_in(host: ExtensionHost, connection: str) -> bool:
     """Delete the stored tokens and registered client of *connection*; whether any existed."""
     removed = False
     for key in _credential_keys(connection):
         if host.resolve_credential(key):
-            host.set_credential(key, "")
+            await host.set_credential_async(key, "")
             removed = True
     return removed
 
@@ -384,13 +385,13 @@ class OAuthStorage:
             context.oauth_metadata = None
             context.protected_resource_metadata = None
 
-    def forget_tokens(self) -> None:
-        self._host.set_credential(self._tokens_key, "")
+    async def forget_tokens(self) -> None:
+        await self._host.set_credential_async(self._tokens_key, "")
 
-    def forget_client(self) -> None:
+    async def forget_client(self) -> None:
         """Delete the dynamically registered client and the tokens it obtained."""
-        self._host.set_credential(self._client_key, "")
-        self.forget_tokens()
+        await self.forget_tokens()
+        await self._host.set_credential_async(self._client_key, "")
 
     async def get_tokens(self) -> OAuthToken | None:
         document = self._tokens()
@@ -420,7 +421,9 @@ class OAuthStorage:
             document["protected_resource"] = resource.model_dump(mode="json", exclude_none=True)
         elif previous.get("protected_resource"):
             document["protected_resource"] = previous["protected_resource"]
-        self._host.set_credential(self._tokens_key, json.dumps(document, separators=(",", ":")))
+        await self._host.set_credential_async(
+            self._tokens_key, json.dumps(document, separators=(",", ":"))
+        )
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         client_id = self._config.get("oauth_client_id")
@@ -456,9 +459,16 @@ class OAuthStorage:
             **client_info.model_dump(mode="json", exclude_none=True),
             "resource": self._resource,
         }
-        self._host.set_credential(self._client_key, json.dumps(document, separators=(",", ":")))
-        # Tokens belong to the client that obtained them.
-        self.forget_tokens()
+
+        # A cancelled sign-in must not leave the previous client's tokens
+        # alongside the new registration.
+        async def replace_client() -> None:
+            await self._host.set_credential_async(
+                self._client_key, json.dumps(document, separators=(",", ":"))
+            )
+            await self.forget_tokens()
+
+        await settle_before_cancelling(replace_client())
 
 
 class _Provider(OAuthClientProvider):
@@ -488,6 +498,7 @@ class _Provider(OAuthClientProvider):
         )
         self._storage = storage
         self._preregistered = preregistered
+        self._issuer_cleanup_pending = False
         storage.context = self.context
 
     @override
@@ -504,6 +515,11 @@ class _Provider(OAuthClientProvider):
         try:
             outgoing = await anext(flow)
             while True:
+                # The SDK's issuer check is synchronous. Still under its flow
+                # lock, finish the durable cleanup before exposing any request.
+                if self._issuer_cleanup_pending:
+                    await self._forget_sign_in()
+                    self._issuer_cleanup_pending = False
                 if outgoing is request:
                     response = yield outgoing
                 else:
@@ -587,11 +603,10 @@ class _Provider(OAuthClientProvider):
                     f"The OAuth token refresh failed with HTTP {response.status_code}; "
                     "the next request tries again"
                 )
-            # The refresh token is refused; never offer it again.
-            self._storage.forget_tokens()
-            if error in _CLIENT_REFUSALS:
-                # The server no longer knows or accepts the registered client.
-                self._forget_registration()
+            # A refused refresh token must stay forgotten even when the flow
+            # is cancelled before the host admits the deletion.
+            self.context.clear_tokens()
+            await self._forget_sign_in(forget_client=error in _CLIENT_REFUSALS)
         return await super()._handle_refresh_response(response)
 
     @override
@@ -601,7 +616,7 @@ class _Provider(OAuthClientProvider):
         except Exception:
             # Cancelled, refused or timed out: the authorization page may have
             # rejected the client.
-            self._forget_registration()
+            await self._forget_registration()
             raise
 
     @override
@@ -609,15 +624,21 @@ class _Provider(OAuthClientProvider):
         try:
             await super()._handle_token_response(response)
         except Exception:
-            self._forget_registration()
+            await self._forget_registration()
             raise
 
-    def _forget_registration(self) -> None:
+    async def _forget_sign_in(self, *, forget_client: bool = True) -> None:
+        if self._preregistered or not forget_client:
+            await settle_before_cancelling(self._storage.forget_tokens())
+        else:
+            await self._forget_registration()
+
+    async def _forget_registration(self) -> None:
         """Register again at the next sign-in instead of reusing the stored registration."""
         if self._preregistered:
             return
-        self._storage.forget_client()
         self.context.client_info = None
+        await settle_before_cancelling(self._storage.forget_client())
 
     @override
     def _expected_issuer(self) -> str:
@@ -641,8 +662,9 @@ class _Provider(OAuthClientProvider):
             # CIMD credentials, even if discovery at the new issuer fails.
             self.context.oauth_metadata = None
             self.context.clear_tokens()
-            self._storage.forget_tokens()
-            self._forget_registration()
+            if not self._preregistered:
+                self.context.client_info = None
+            self._issuer_cleanup_pending = True
         return issuer
 
 

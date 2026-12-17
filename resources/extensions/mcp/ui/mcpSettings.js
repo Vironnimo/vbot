@@ -1,6 +1,9 @@
 import { PENDING_INPUTS_RESOURCE } from '@vbot/extension-sdk/lib/extensionInputs.js';
 import { t, tOr } from '@vbot/extension-sdk/lib/i18n.js';
-import { isSettingsConflict } from '@vbot/extension-sdk/lib/settingsSave.js';
+import {
+  isSettingsConflict,
+  sameSettingsSections,
+} from '@vbot/extension-sdk/lib/settingsSave.js';
 
 const DEFAULT_TIMEOUT_SECONDS = 120;
 export const MCP_DESCRIPTION_MAX_LENGTH = 200;
@@ -56,11 +59,24 @@ export function mcpDraft(configuration = null) {
   };
 }
 
-export function mcpConfiguration(draft) {
-  const record = clone(draft);
-  record.timeout = Number(draft.timeout);
+export function mcpConfiguration(draft, original = null) {
+  // Form defaults (empty mappings, OAuth off, ...) would change the saved
+  // configuration and restart a running connection on a description edit.
+  const baseline = original && mcpDraft(original);
+  const onlyDescription =
+    baseline &&
+    sameSettingsSections(
+      baseline,
+      draft,
+      Object.keys({ ...baseline, ...draft }).filter(
+        (key) => key !== 'description',
+      ),
+    );
+  const record = clone(onlyDescription ? original : draft);
   record.description = (draft.description ?? '').trim();
   if (!record.description) delete record.description;
+  if (onlyDescription) return record;
+  record.timeout = Number(draft.timeout);
   for (const field of mappings) {
     const entries = draft[field].map(({ name, value }) => [name.trim(), value]);
     if (
@@ -334,7 +350,7 @@ export function createMcpSettings({ onChange, operation }) {
     },
     save(draft, original) {
       return act(async () => {
-        const connection = mcpConfiguration(draft);
+        const connection = mcpConfiguration(draft, original);
         try {
           // The owner checks this baseline while committing. A separate list
           // preflight would let another window write between check and save.
