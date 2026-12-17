@@ -126,6 +126,23 @@ describe('MCP settings', () => {
     draft.description = '   ';
     expect(mcpConfiguration(draft)).not.toHaveProperty('description');
   });
+  it.each([
+    { id: 'remote', transport: 'auto', url: 'https://example.com/mcp' },
+    { id: 'local', transport: 'stdio', command: 'python' },
+    { ...oauthConfiguration, oauth_scopes: [] },
+  ])('saves only the edited description for $transport', async (original) => {
+    const operation = vi.fn().mockResolvedValue({ connections: [] });
+    setup(operation);
+    const base = clone(original);
+    const draft = mcpDraft(original);
+    draft.description = '  Updated  ';
+    expect(await controller.save(draft, original)).toBe(true);
+    expect(operation).toHaveBeenCalledWith('mcp', 'save', {
+      base,
+      connection: { ...base, description: 'Updated' },
+    });
+    expect(original).toEqual(base);
+  });
   it('removes local-only settings when switching to HTTP', () => {
     const draft = mcpDraft(configuration);
     Object.assign(draft, {

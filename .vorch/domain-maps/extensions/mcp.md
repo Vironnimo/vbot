@@ -39,6 +39,8 @@ A mismatch raises the existing `SettingsConflictError` (`settings_conflict` over
 RPC) and changes nothing. Omitting `base` retains create-or-replace behavior.
 The WebUI sends its editor baseline, so two creates or edits cannot overwrite one
 another after an earlier list read. Coverage: `test_save_compares_its_base_atomically_before_any_change`.
+When only the description changes, the editor applies it to the original record.
+Writing form defaults into absent fields would restart the running connection.
 
 Connection management admits work under its per-connection lock. Once admitted,
 configuration persistence, runner replacement and Tool publication settle together
