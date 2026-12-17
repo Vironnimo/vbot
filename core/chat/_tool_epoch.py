@@ -569,23 +569,23 @@ class ToolEpochView:
         return [dict(definition) for definition in listed.values()]
 
     def fallback_request_tools(self, loads: Mapping[str, ToolChange]) -> list[JsonObject]:
-        """Return a fallback route's Tool list: every Tool the Model may call.
+        """Keep the first definition of each extra Tool in announcement order.
 
-        The regular list, then each other available Tool in the order the Model first
-        heard of it: an announced or loaded Tool with the definition it was last
-        told to use, an On-demand Tool known by name only with the definition
-        *loads* says a load returns (left out when it cannot be loaded now). A
-        load therefore changes no position, so the fallback's Tool list stays
-        the same while it serves the Run, and it can call every Tool even when
-        its Model calls only listed Tools.
+        A fallback without a proxy lists Tools the regular request omits. Use
+        the prospective load for a name-only Tool until its definition arrives.
+        Later changes and removals affect dispatch through the epoch's notes.
         """
 
         tools = self.request_tools()
         listed = {tool["name"] for tool in tools}
-        for name in self.announced_names:
+        first: dict[str, JsonObject] = {}
+        for change in self.changes:
+            if change.definition is not None:
+                first.setdefault(change.tool, change.definition)
+        for name in self.known_names:
             if name in listed:
                 continue
-            definition = self._known[name].definition
+            definition = first.get(name)
             if definition is None and (load := loads.get(name)) is not None:
                 definition = load.definition
             if definition is not None:
