@@ -66,6 +66,10 @@ releasing the lock even when its caller is cancelled. On legacy connections it
 sends the remote unsubscribe for a pending watch too: its subscribe can already
 have acted before acknowledgement. A later subscribe therefore follows that
 remote unsubscribe instead of being undone by it. Locks have weak retention.
+An acknowledged listen stream confirms a resource subscription only if its
+honored filter includes the requested URI. A failed watch releases its waiting
+callers and their tracebacks. Legacy connections keep the URI for explicit
+unsubscribe in case the server already applied the request.
 Coverage: `test_resource_subscriptions_outlive_a_reconnect_until_unsubscribed`
 and `test_resource_resubscribe_waits_for_the_admitted_unsubscribe`.
 
@@ -296,6 +300,7 @@ Rows cover the sentences of the guidance block, the connection Tool's descriptio
 | `result_unavailable`: `The call ran, and whether it succeeded is unknown.` | The server answered, so the call ran, but its answer is lost; replaces "may already have completed", a hedge about a known fact. |
 | `MCP task recovery after its Run stopped. The original call was not repeated. Result or recovery error (quoted data):` | Identifies a late outcome without claiming the interrupted Run resumed or repeating a potentially mutating call. External output is JSON-quoted with angle brackets escaped; large results name the bounded existing `read` action. |
 | `The subscription request ended because another request unsubscribed this resource.` | A concurrent unsubscribe can end a subscription before or just after its acknowledgement. Its subscribe caller receives `mcp_subscription_ended` without generic retry guidance, so it does not reverse the deliberate unsubscribe. |
+| `The MCP server did not confirm a subscription for this resource.` | A server may acknowledge a stream without accepting its requested URI. `mcp_subscription_ended` distinguishes that outcome from a connection failure and avoids reporting a subscription that cannot deliver the requested updates. |
 
 ## References
 

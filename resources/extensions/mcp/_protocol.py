@@ -699,7 +699,10 @@ class ConnectionProtocol:
             ready.add_done_callback(lambda done: done.cancelled() or done.exception())
             watch = (
                 asyncio.create_task(
-                    self._watch_resource(uri, ready), name=f"mcp-resource-watch:{self._runner.id}"
+                    self._watch_resource(uri, ready),
+                    name=f"mcp-resource-watch:{self._runner.id}",
+                    # Register the watch before an immediate failure can remove it.
+                    eager_start=False,
                 ),
                 ready,
             )
@@ -743,6 +746,10 @@ class ConnectionProtocol:
                 await asyncio.Event().wait()
             else:
                 async with client.listen(resource_subscriptions=[uri]) as events:
+                    if uri not in (events.honored.resource_subscriptions or ()):
+                        raise SubscriptionEndedError(
+                            "The MCP server did not confirm a subscription for this resource."
+                        )
                     ready.set_result(None)
                     async for event in events:
                         self._runner._events.record(
@@ -751,8 +758,17 @@ class ConnectionProtocol:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            self._runner._events.record(
-                "subscription_failed", {"uri": uri, "error": self._runner.safe_error(error)}
-            )
+            reason = self._runner.safe_error(error)
+            self._runner._events.record("subscription_failed", {"uri": uri, "error": reason})
             if not ready.done():
-                ready.set_exception(ValueError(self._runner.safe_error(error)))
+                # Do not keep a failed Future and its caller's traceback for
+                # the life of the connection. Legacy subscribe may have acted
+                # before its acknowledgement, so preserve explicit cleanup.
+                current = self._resource_watches.get(uri)
+                if current is not None and current[1] is ready:
+                    del self._resource_watches[uri]
+                    if client.protocol_version < DISCOVERY_PROTOCOL_VERSION:
+                        self._legacy_unsubscribes.add(uri)
+                ready.set_exception(
+                    error if isinstance(error, SubscriptionEndedError) else ValueError(reason)
+                )

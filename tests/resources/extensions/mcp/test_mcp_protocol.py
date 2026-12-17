@@ -27,7 +27,7 @@ import uvicorn
 from mcp.client.auth import OAuthFlowError
 from mcp.server import Server
 from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler, ResourceUpdated
-from mcp.shared.exceptions import MCPDeprecationWarning
+from mcp.shared.exceptions import MCPDeprecationWarning, MCPError
 
 from core.computers.ssh import SshDirectory
 from core.extensions.operations import PENDING_INPUTS_RESOURCE
@@ -1548,6 +1548,9 @@ async def test_resource_subscriptions_outlive_a_reconnect_until_unsubscribed(
             await release_pending.wait()
 
     async def listened(server_context, params):
+        if params.notifications.resource_subscriptions == ["test://unconfirmed"]:
+            # The server acknowledges the stream but leaves the requested URI out.
+            params.notifications.resource_subscriptions = []
         try:
             for uri in params.notifications.resource_subscriptions or ():
                 requests.append(("subscribe", uri))
@@ -1562,6 +1565,8 @@ async def test_resource_subscriptions_outlive_a_reconnect_until_unsubscribed(
     async def subscribe(server_context, params):
         requests.append(("subscribe", str(params.uri)))
         remote_subscriptions.add(str(params.uri))
+        if str(params.uri) == "test://unconfirmed":
+            raise MCPError(-32602, "test-owned refusal")
         await pending(str(params.uri))
         sessions.append(server_context.session)
         return types.EmptyResult()
@@ -1673,6 +1678,15 @@ async def test_resource_subscriptions_outlive_a_reconnect_until_unsubscribed(
             with pytest.raises(ValueError):
                 await subscribing
         assert "test://cancel-before-start" not in runner._protocol._resource_subscriptions
+        # A failed watch must release its caller. A legacy server can still
+        # need explicit cleanup, even when it did not confirm the subscription.
+        unconfirmed = {"uri": "test://unconfirmed"}
+        with pytest.raises(ValueError if legacy else mcp_protocol.SubscriptionEndedError):
+            await runner.invoke("resources/subscribe", unconfirmed)
+        assert unconfirmed["uri"] not in runner._protocol._resource_watches
+        assert unconfirmed["uri"] not in runner._protocol._resource_subscriptions
+        await runner.invoke("resources/unsubscribe", unconfirmed)
+        assert unconfirmed["uri"] not in remote_subscriptions
     finally:
         release_pending.set()
         if subscribing is not None:
@@ -1747,16 +1761,20 @@ async def test_resource_resubscribe_waits_for_the_admitted_unsubscribe(
         remote.discard(value)
         return types.EmptyResult()
 
-    async def events():
-        await asyncio.Event().wait()
-        yield None
+    class Events:
+        def __init__(self, value):
+            self.honored = types.SubscriptionFilter(resource_subscriptions=[value])
+
+        async def __aiter__(self):
+            await asyncio.Event().wait()
+            yield None
 
     @asynccontextmanager
     async def listen(*, resource_subscriptions):
         value = resource_subscriptions[0]
         await subscribe_resource(value)
         try:
-            yield events()
+            yield Events(value)
         finally:
             await unsubscribe_resource(value)
 
