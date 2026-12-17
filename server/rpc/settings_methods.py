@@ -16,7 +16,6 @@ from core.model_tasks import SUPPORTED_TASK_TYPES
 from core.recall.recall import FIRST_PARTY_RECALL_BACKENDS
 from core.search_config import FIRST_PARTY_WEB_SEARCH_PROVIDERS, WEB_SEARCH_CREDENTIALS
 from core.settings import (
-    APPLICATION_RESTART,
     SettingsPatchOperation,
     SettingsPathError,
     SettingsValidationError,
@@ -501,14 +500,6 @@ def _runtime_setting_details(
         if not details.get("configured"):
             details["source"] = "provider_default"
 
-    details["restart_required"] = bool(
-        details.get("restart_required")
-        or (
-            details.get("application") == APPLICATION_RESTART
-            and details.get("configured")
-            and details.get("configured_value") != details.get("value")
-        )
-    )
     return _apply_extension_field_metadata(state.runtime, details, values)
 
 

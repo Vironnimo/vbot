@@ -176,14 +176,12 @@ def build_effective_settings(raw_settings: JsonObject) -> JsonObject:
             **extensions,
         },
         "attachments": {
-            "max_size_bytes": raw_settings.get(
-                "attachment_max_size_bytes", DEFAULT_ATTACHMENT_MAX_SIZE_BYTES
-            )
+            "max_size_bytes": raw_settings.get("attachment_max_size_bytes")
+            or DEFAULT_ATTACHMENT_MAX_SIZE_BYTES
         },
         "speech": {
-            "upload_max_size_bytes": raw_settings.get(
-                "speech_upload_max_size_bytes", DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES
-            ),
+            "upload_max_size_bytes": raw_settings.get("speech_upload_max_size_bytes")
+            or DEFAULT_SPEECH_UPLOAD_MAX_SIZE_BYTES,
             **speech,
         },
         "subagents": {

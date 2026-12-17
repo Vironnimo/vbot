@@ -8,6 +8,8 @@ The WebUI omits the timezone catalog with `include_timezones: false` on Settings
 
 ## Live effects per section
 
+For restart-applied paths, compare the active value with the normalized next-start value. A stored port string denotes its integer port and a null upload limit denotes the shipped size. `configured_value` retains the raw spelling for inspection.
+
 Live side effects come either from read-at-use accessors or from the shared Runtime Settings coordinator (`core/runtime/_settings.py`, `runtime.md`) used by both mutation surfaces: OpenRouter routing snapshots per Run, Skills directories reload, Recall reloads backend, Extension directories rebuild, disabled-set applies surgically, `keep_awake` toggles power request, application `timezone` updates Calendar and Cron, a changed `archive` section wakes the archive's retention sweep.
 
 The Runtime attempts independent live effects after the atomic Settings write. The RPC reports a live failure and still publishes invalidations for the saved Settings and the effects that succeeded. A later save retries pending effects against the latest persisted values for the same Runtime incarnation; restarting loads the persisted values during startup. A temporarily unreadable Settings file keeps the last usable version, including a version this Runtime just committed.
