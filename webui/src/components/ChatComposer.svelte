@@ -13,10 +13,17 @@
   import {
     flushComposerMemory,
     getDraft,
+    getDraftFiles,
     getHistory,
+    sameDraftFiles,
     setDraft,
     subscribeDraft,
   } from '$lib/composerMemory.js';
+  import {
+    matchesMentionPath,
+    mentionOccurrences,
+    retainedFileSelections,
+  } from '$lib/fileMentions.js';
   import { isImeComposing } from '$lib/keyboard.js';
   import { imagePreviewUrl } from '$lib/mediaUrls.js';
   import { namesKnownCommand } from '$lib/chatState/submissions.js';
@@ -131,6 +138,7 @@
     },
   });
   let content = $state('');
+  let selectedFiles = $state.raw([]);
   // Input-history navigation. `historyCursor` is -1 while editing the live draft
   // (the "bottom" slot) and 0..n-1 when a sent message is recalled (newest
   // first). `navWorkingCopies` keeps a per-slot working copy for the duration of
@@ -155,6 +163,10 @@
     },
     set content(value) {
       content = value;
+      selectedFiles = [];
+    },
+    get selectedFiles() {
+      return selectedFiles;
     },
     get inputOrigin() {
       return inputOrigin;
@@ -200,9 +212,11 @@
       if (
         draftKey === toKey &&
         lastDraftKey === toKey &&
-        content !== getDraft(toKey)
+        (content !== getDraft(toKey) ||
+          !sameDraftFiles(selectedFiles, getDraftFiles(toKey)))
       ) {
         content = getDraft(toKey);
+        selectedFiles = getDraftFiles(toKey);
         tick().then(resizeInput);
       }
     },
@@ -286,6 +300,7 @@
     inputOrigin = '';
     picker.resetForDraft();
     content = getDraft(key);
+    selectedFiles = getDraftFiles(key);
     tick().then(() => {
       if (content) {
         resizeInput();
@@ -296,13 +311,15 @@
   });
 
   $effect(() =>
-    subscribeDraft(draftKey, (value, previous) => {
+    subscribeDraft(draftKey, (value, previous, files) => {
       // A recalled entry (or an unpersisted Secret) belongs to the input
       // editing it. Its live-draft slot still follows the shared draft.
       if (navWorkingCopies[-1]?.content === previous)
-        navWorkingCopies[-1] = { content: value, inputOrigin: '' };
+        navWorkingCopies[-1] = { content: value, inputOrigin: '', files };
       if (historyCursor !== -1 || content !== previous) return;
+      if (content === value && sameDraftFiles(selectedFiles, files)) return;
       content = value;
+      selectedFiles = files;
       inputOrigin = '';
       picker.triggerContext = null;
       picker.activeSkillIndex = 0;
@@ -412,12 +429,30 @@
   // Record the current text into the active navigation slot. While editing the
   // live draft (cursor -1) that also persists it; edits to a recalled history
   // entry stay a transient working copy that never overwrites the draft.
-  const noteContentEdited = () => {
-    navWorkingCopies[historyCursor] = { content, inputOrigin };
+  const noteContentEdited = (picked = null) => {
+    selectedFiles = retainedFileSelections(content, selectedFiles, picked);
+    navWorkingCopies[historyCursor] = {
+      content,
+      inputOrigin,
+      files: selectedFiles,
+    };
     if (historyCursor === -1) {
-      setDraft(draftKey, content);
+      setDraft(draftKey, content, selectedFiles);
     }
   };
+
+  // The protocol sends one file per path. Remove the marker at every
+  // matching site, preserving literal examples and the surrounding text.
+  function keepFileAsText(path) {
+    for (const { start, token } of mentionOccurrences(content).reverse()) {
+      if (matchesMentionPath(token, path))
+        content = content.slice(0, start) + content.slice(start + 1);
+    }
+    noteContentEdited();
+    picker.triggerContext = null;
+    tick().then(resizeInput);
+    inputElement?.focus();
+  }
 
   // Only the active main Chat receives a share, never a hidden or embedded
   // composer. Append to the live draft even while browsing input history.
@@ -444,6 +479,7 @@
       if (historyCursor !== -1) {
         historyCursor = -1;
         content = getDraft(draftKey);
+        selectedFiles = getDraftFiles(draftKey);
       }
       if (text) content = content ? content + '\n' + text : text;
       inputOrigin = '';
@@ -481,12 +517,14 @@
         ? getDraft(draftKey)
         : (history[historyCursor] ?? ''));
     inputOrigin = slot?.inputOrigin ?? '';
+    selectedFiles =
+      slot?.files ?? (historyCursor === -1 ? getDraftFiles(draftKey) : []);
     picker.triggerContext = null;
     picker.activeSkillIndex = 0;
     // Don't auto-open the skill popup from recalled text that begins with `/`.
     picker._triggerClosed = true;
     if (historyCursor === -1) {
-      setDraft(draftKey, content);
+      setDraft(draftKey, content, selectedFiles);
     }
     tick().then(() => {
       if (!inputElement) {
@@ -509,7 +547,11 @@
     if (history.length === 0) {
       return false;
     }
-    navWorkingCopies[historyCursor] = { content, inputOrigin };
+    navWorkingCopies[historyCursor] = {
+      content,
+      inputOrigin,
+      files: selectedFiles,
+    };
     if (historyCursor >= history.length - 1) {
       // Already at the oldest entry: hold position, but still swallow the key.
       return true;
@@ -521,7 +563,11 @@
 
   const recallNewerMessage = () => {
     const history = getHistory(historyKey);
-    navWorkingCopies[historyCursor] = { content, inputOrigin };
+    navWorkingCopies[historyCursor] = {
+      content,
+      inputOrigin,
+      files: selectedFiles,
+    };
     historyCursor -= 1;
     applyNavSlot(history);
     return true;
@@ -1036,8 +1082,40 @@
       />
     </div>
   </div>
-  {#if media.pendingAttachments.length > 0}
+  {#if media.pendingAttachments.length > 0 || selectedFiles.length > 0}
     <div class="attachment-tray" aria-label={t('chat.attachment.preview')}>
+      {#each selectedFiles as file (file)}
+        <div class="attachment-item" data-file-mention={file.path}>
+          <span class="attachment-file-icon" aria-hidden="true">@</span>
+          <div class="attachment-meta">
+            <span
+              class="attachment-name"
+              use:tooltip={{ text: file.path, whenTruncated: true }}
+              >{file.path}</span
+            >
+            <span
+              class="attachment-status"
+              use:tooltip={{
+                text: file.root || t('chat.fileMention.label'),
+                whenTruncated: true,
+              }}
+            >
+              {file.root || t('chat.fileMention.label')}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="attachment-remove"
+            aria-label={t('chat.fileMention.keepText', { name: file.path })}
+            use:tooltip={t('chat.fileMention.keepText', { name: file.path })}
+            onclick={() => keepFileAsText(file.path)}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </div>
+      {/each}
       {#each media.pendingAttachments as attachment, index (attachment.local_id)}
         <div
           class="attachment-item"

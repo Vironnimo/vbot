@@ -57,9 +57,16 @@ def make_service(
     attachment_store: AttachmentStore | None = None,
     chat_sessions: ChatSessionManager | None = None,
 ) -> ChannelService:
+    async def run_async(function: Callable[..., Any], *args: Any) -> Any:
+        return function(*args)
+
     return ChannelService(
         cast(Any, SimpleNamespace()),
-        cast(Any, chat_sessions or SimpleNamespace()),
+        cast(
+            Any,
+            chat_sessions
+            or SimpleNamespace(run_async=run_async, list_history_revisions=lambda _agent_id: []),
+        ),
         agent_store=cast(Any, AgentStoreStub(known_agent_ids=known_agent_ids)),
         data_root=tmp_path,
         credential_resolver=lambda key: os.environ.get(key, ""),

@@ -334,6 +334,108 @@ describe('ChatComposer suggestions', () => {
   );
 
   describe('file mentions', () => {
+    it('merges duplicate selections but requires a choice between different roots', async () => {
+      const key = 'alpha::draft';
+      const file = { path: 'note.md', root: '/current' };
+      setDraft(key, 'See @note.md', [file]);
+      const onSendMessage = vi.fn().mockResolvedValue(true);
+      const onListFiles = vi.fn().mockResolvedValue({
+        root: file.root,
+        files: [file.path],
+      });
+      const view = composer.mount({
+        draftKey: key,
+        onSendMessage,
+        onListFiles,
+      });
+      for (const root of [file.root, '/other']) {
+        setDraft('beta::draft', 'See @note.md', [{ ...file, root }]);
+        view.moveDraft('beta::draft', key);
+        await settle();
+      }
+      expect(document.querySelectorAll('[data-file-mention]')).toHaveLength(2);
+      submitComposer();
+      await settle(5);
+      expect(onSendMessage).not.toHaveBeenCalled();
+      typeInComposer(composerInput().value + ' @note');
+      await settle();
+      await chooseSuggestion('file');
+      expect(document.querySelectorAll('[data-file-mention]')).toHaveLength(1);
+      submitComposer();
+      await settle(5);
+      expect(onSendMessage).toHaveBeenCalledWith(expect.any(String), {
+        fileMentions: [file.path],
+      });
+    });
+
+    it('never looks up literal examples, including a selection moved into code', async () => {
+      const onSendMessage = vi.fn().mockResolvedValue(true);
+      const onListFiles = vi
+        .fn()
+        .mockResolvedValue({ root: '/work', files: ['secret.txt'] });
+      composer.mount({ draftKey: 'alpha::one', onSendMessage, onListFiles });
+      typeInComposer('@sec');
+      await settle();
+      await chooseSuggestion('file');
+      expect(document.querySelector('[data-file-mention]')).toBeTruthy();
+      onListFiles.mockClear();
+      const literal =
+        '`@secret.txt`\n“@secret.txt”\n> @secret.txt\n~~~\n@secret.txt';
+      for (const match of literal.matchAll(/@secret/g)) {
+        typeInComposer(literal, match.index + 4);
+        await settle();
+        expect(suggestionOptions('file')).toHaveLength(0);
+      }
+      expect(document.querySelector('[data-file-mention]')).toBeNull();
+      submitComposer();
+      await settle();
+      expect(onListFiles).not.toHaveBeenCalled();
+      expect(onSendMessage.mock.calls).toEqual([[literal]]);
+    });
+
+    it.each([
+      ['/elsewhere', ['note.md'], false],
+      ['/original', [], true],
+    ])(
+      'retains the selection when the draft cannot confirm its file under %s',
+      async (root, files, reload) => {
+        const key = 'alpha::draft';
+        const onSendMessage = vi.fn().mockResolvedValue(true);
+        const onListFiles = vi
+          .fn()
+          .mockResolvedValue({ root: '/original', files: ['note.md'] });
+        composer.mount({ draftKey: key, onSendMessage, onListFiles });
+        typeInComposer('Read @not');
+        await settle();
+        await chooseSuggestion('file');
+        typeInComposer('Read @note.md. Example: `@note.md`');
+        if (reload) await composer.unmount();
+        onListFiles.mockResolvedValue({ root, files });
+        if (reload)
+          composer.mount({ draftKey: key, onSendMessage, onListFiles });
+        const selection = document.querySelector(
+          '[data-file-mention="note.md"]',
+        );
+        expect(selection.textContent).toContain('/original');
+        submitComposer();
+        await settle(5);
+        expect(onSendMessage).not.toHaveBeenCalled();
+        expect(getDraft(key)).toBe('Read @note.md. Example: `@note.md`');
+        expect(document.querySelector('[role="alert"]').textContent).toContain(
+          'note.md',
+        );
+        selection.querySelector('button').click();
+        await settle();
+        expect(document.querySelector('[data-file-mention]')).toBeNull();
+        expect(composerInput().value).toBe('Read note.md. Example: `@note.md`');
+        submitComposer();
+        await settle();
+        expect(onSendMessage.mock.calls).toEqual([
+          ['Read note.md. Example: `@note.md`'],
+        ]);
+      },
+    );
+
     it.each([
       ['look at @search', 'look at @src/session_search.py '],
       ['look at @searchOld.py now', 'look at @src/session_search.py now'],
@@ -437,8 +539,11 @@ describe('ChatComposer suggestions', () => {
           fileMentions: ['build/out.log'],
         }),
       );
-      // The send reused the picker's listing of that folder.
-      expect(onListFiles).toHaveBeenCalledTimes(3);
+      // Reconfirm the selected ignored file in the current directory.
+      expect(onListFiles.mock.calls.slice(3)).toEqual([
+        [],
+        [{ directory: 'build' }],
+      ]);
     });
 
     it('keeps a restored draft when its file lookup times out, then retries', async () => {

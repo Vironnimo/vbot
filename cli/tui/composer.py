@@ -10,7 +10,7 @@ from textual.widgets import TextArea
 
 from cli.tui.completion import Trigger, trigger_for
 from cli.tui.dialogs import KeysDialog, PathDialog, Picker, TextDialog
-from cli.tui.mentions import format_mention
+from cli.tui.mentions import file_context, format_mention
 from cli.tui.rendering import file_links, flatten, one_line, transcript_item_text
 
 if TYPE_CHECKING:
@@ -41,6 +41,8 @@ async def complete(app: ConversationApp, *, commands: bool = False) -> None:
         return
     editor = app.query_one("#composer", TextArea)
     row, column = editor.cursor_location
+    if not commands and not file_context(editor.text, row, column):
+        return
     trigger = trigger_for(editor.text, row, column, explicit=True)
     if trigger is not None and trigger.kind == "files" and not commands:
         await server_file(app, trigger)
@@ -136,8 +138,12 @@ async def server_file(app: ConversationApp, trigger: Trigger | None = None) -> N
     if view is None:
         return
     editor = app.query_one("#composer", TextArea)
+    if not file_context(editor.text, *editor.cursor_location):
+        app._notice("Move the cursor into ordinary text to mention a file.")
+        return
     current = _picker_target(app, view, editor)
-    response = await app.client.rpc("files.list", view.params(draft=True, files=True))
+    params = app.file_params(view)
+    response = await app.client.rpc("files.list", params)
     if not current():
         return
     choices: list[tuple[str, Any]] = [(name, name) for name in response.get("files", [])]
@@ -151,10 +157,11 @@ async def server_file(app: ConversationApp, trigger: Trigger | None = None) -> N
     )
     while isinstance(choice, tuple):
         directory = choice[1]
-        listing = await app.client.rpc(
-            "files.list", {**view.params(draft=True, files=True), "directory": directory}
-        )
+        listing = await app.client.rpc("files.list", {**params, "directory": directory})
         if not current():
+            return
+        if listing.get("root") != response.get("root"):
+            app._notice("The working directory changed. Open the file picker again.")
             return
         choices = []
         if directory:
@@ -174,8 +181,7 @@ async def server_file(app: ConversationApp, trigger: Trigger | None = None) -> N
             Picker(f"Working directory · {listing.get('root', '')}/{directory}", choices)
         )
     if isinstance(choice, str) and current():
-        if choice not in view.mentions:
-            view.mentions.append(choice)
+        view.select_mention(choice, response.get("root"))
         row, column = editor.cursor_location
         trigger = trigger or Trigger("files", "", column, column)
         app.suggestions.replace_token(view, editor, row, trigger, format_mention(choice))
@@ -272,9 +278,10 @@ async def input_history(app: ConversationApp) -> None:
                     for item in selected["attachments"]
                     if item["attachment_id"] not in existing
                 )
-                app.conversation.mentions.extend(
-                    path for path in selected["mentions"] if path not in app.conversation.mentions
-                )
+                for path in selected["mentions"]:
+                    app.conversation.select_mention(
+                        path, selected.get("mention_roots", {}).get(path)
+                    )
                 app.submissions.changed(app.conversation)
                 app._header()
         else:

@@ -20,7 +20,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -38,6 +38,7 @@ from core.providers._usage_parsers import (
     _parse_openrouter_usage,
     clamp_percent,
 )
+from core.providers._usage_proof import UsageLoginProof
 from core.providers._usage_types import (
     CLAUDE_AGENT_USAGE_CONNECTION,
     COPILOT_USAGE_CONNECTION,
@@ -63,6 +64,8 @@ from core.providers._usage_types import (
     UsageWindow,
     _SupportedConnection,
 )
+from core.providers.account_catalogs import credential_fingerprint
+from core.providers.accounts import Account
 from core.providers.credentials import PROVIDER_ACCESS_WORKERS
 from core.providers.errors import ProviderAuthError
 from core.providers.http import classify_http_status, transport_error_cause
@@ -81,7 +84,9 @@ from core.providers.usage_history import (
     UsageHistoryClearResult,
     UsageHistoryError,
     UsageHistoryReport,
+    UsageHistorySample,
 )
+from core.secrets import SecretStore
 from core.utils.errors import ConfigError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
@@ -172,7 +177,16 @@ _SUPPORTED_CONNECTIONS: tuple[_SupportedConnection, ...] = (
     _SupportedConnection("opencode-go", "api-key"),
 )
 
-_Fetcher = Callable[[_SupportedConnection], Awaitable[ProviderUsageSnapshot]]
+
+@dataclass(frozen=True)
+class _Measurement:
+    """Keep the login that actually supplied a cached result out of the public snapshot."""
+
+    snapshot: ProviderUsageSnapshot
+    login: str | None = field(default=None, repr=False)
+
+
+_Fetcher = Callable[[_SupportedConnection], Awaitable[_Measurement]]
 
 
 class ProviderUsageService:
@@ -185,6 +199,7 @@ class ProviderUsageService:
         transport: UsageTransport | None = None,
         history_store: ProviderUsageHistoryStore | None = None,
         data_root: str | Path | None = None,
+        secret_store: SecretStore | None = None,
         require_history: bool = True,
         timeout: float = DEFAULT_USAGE_TIMEOUT_SECONDS,
         cache_ttl: float = DEFAULT_USAGE_CACHE_TTL_SECONDS,
@@ -200,6 +215,12 @@ class ProviderUsageService:
         # service; an injected store stays with its caller.
         self._history_root = data_root if history_store is None else None
         self._history = history_store
+        self._proof = (
+            UsageLoginProof(data_root, secret_store)
+            if data_root is not None and secret_store is not None
+            else None
+        )
+        self._history_write = asyncio.Lock()
         self._history_closed = False
         self._history_lock = threading.Lock()
         self._history_open_failures = LoggedConditions()
@@ -216,7 +237,7 @@ class ProviderUsageService:
         self._monotonic = monotonic
         self._clock = clock
         self._claude_usage = claude_usage
-        self._cache: dict[str, tuple[float, float, ProviderUsageSnapshot]] = {}
+        self._cache: dict[str, tuple[float, float, _Measurement]] = {}
         self._observations: dict[tuple[str, str], dict[str, Any]] = {}
         self._observation_listeners: list[Callable[[dict[str, Any]], None]] = []
         self._fetch_locks: dict[str, asyncio.Lock] = {}
@@ -382,21 +403,32 @@ class ProviderUsageService:
         credits or error are dropped from the report.
         """
 
+        report, _ = await self._collect(connections)
+        return report
+
+    async def _collect(self, connections: list[str] | None) -> tuple[UsageReport, dict[str, str]]:
         requested = set(connections) if connections is not None else None
         versions = self._credential_versions.copy()
         targets = await PROVIDER_ACCESS_WORKERS.run(self._select_targets, requested)
-        snapshots = await asyncio.gather(
+        measurements = await asyncio.gather(
             *(self._snapshot_for(target, versions.get(target.target_id)) for target in targets)
         )
         # A credential can change while a slower sibling is still in flight.
-        meaningful = [
-            replace(snapshot, windows=list(snapshot.windows))
-            for target, snapshot in zip(targets, snapshots, strict=True)
-            if snapshot is not None
-            and versions.get(target.target_id) is self._credential_versions.get(target.target_id)
-            and _is_meaningful(snapshot)
-        ]
-        return UsageReport(generated_at=self._now_iso(), providers=meaningful)
+        meaningful = []
+        logins = {}
+        for target, measurement in zip(targets, measurements, strict=True):
+            if (
+                measurement is None
+                or versions.get(target.target_id)
+                is not self._credential_versions.get(target.target_id)
+                or not _is_meaningful(measurement.snapshot)
+            ):
+                continue
+            snapshot = measurement.snapshot
+            meaningful.append(replace(snapshot, windows=list(snapshot.windows)))
+            if measurement.login:
+                logins[target.target_id] = measurement.login
+        return UsageReport(generated_at=self._now_iso(), providers=meaningful), logins
 
     async def history_report(
         self,
@@ -418,7 +450,11 @@ class ProviderUsageService:
         history = await self._history_store()
         if history is None:
             return UsageHistoryClearResult(deleted_samples=0)
-        return await history.clear()
+        async with self._history_write:
+            result = await history.clear()
+            if self._proof is not None:
+                await settle_before_cancelling(PROVIDER_ACCESS_WORKERS.run(self._proof.clear))
+            return result
 
     async def collect_history_sample(self) -> bool:
         """Fetch/coalesce live state and persist at most one automatic sample."""
@@ -431,11 +467,17 @@ class ProviderUsageService:
         if history is None:
             return False
         try:
-            report = await self.report()
-            return await history.append(
-                report.generated_at,
-                [snapshot.to_dict() for snapshot in report.providers],
-            )
+            report, logins = await self._collect(None)
+            providers = [snapshot.to_dict() for snapshot in report.providers]
+            async with self._history_write:
+                stored = await history.append(report.generated_at, providers)
+                if stored and self._proof is not None:
+                    await settle_before_cancelling(
+                        PROVIDER_ACCESS_WORKERS.run(
+                            self._proof.replace, report.generated_at, providers, logins
+                        )
+                    )
+                return stored
         except (UsageHistoryError, DatabaseError) as exc:
             _LOGGER.warning("Provider usage history sample could not be stored: %s", exc)
             return False
@@ -469,16 +511,6 @@ class ProviderUsageService:
             return self._history_interval
         try:
             latest = await self._history.latest_sampled_at()
-            if latest is not None:
-                targets = await PROVIDER_ACCESS_WORKERS.run(self._select_targets, None)
-                eligible = {(target.connection_id, target.account_id) for target in targets}
-                for sample in await self._history.samples(since=latest, until=latest):
-                    for snapshot in sample.providers:
-                        # Removed Accounts stay in History. Any live result or
-                        # credential change during startup supersedes this sample.
-                        key = (snapshot["connection"], snapshot["account"])
-                        if key in eligible and key not in self._observations:
-                            self._remember(snapshot, sample.sampled_at)
         except DatabaseError as exc:
             _LOGGER.warning("Provider usage history freshness could not be read: %s", exc)
             return 0.0
@@ -492,8 +524,53 @@ class ProviderUsageService:
             return 0.0
         if latest is None:
             return 0.0
+        if self._proof is not None:
+            try:
+                async with self._history_write:
+                    samples = await self._history.samples(since=latest, until=latest)
+                    if samples:
+                        sample = samples[-1]
+                        eligible = await PROVIDER_ACCESS_WORKERS.run(self._verified_logins, sample)
+                        for snapshot in sample.providers:
+                            # A live result or a credential change during startup always wins.
+                            key = (snapshot["connection"], snapshot["account"])
+                            if key in eligible and key not in self._observations:
+                                self._remember(snapshot, sample.sampled_at)
+            except Exception as exc:  # noqa: BLE001 - restoration must never trigger earlier probes
+                _LOGGER.warning("Provider usage restoration unavailable (%s)", type(exc).__name__)
         elapsed = (self._now() - latest).total_seconds()
         return max(0.0, self._history_interval - max(0.0, elapsed))
+
+    def _verified_logins(self, sample: UsageHistorySample) -> set[tuple[str, str]]:
+        assert self._proof is not None
+        logins = self._proof.read(sample)
+        if not logins:
+            return set()
+        return {
+            (target.connection_id, target.account_id)
+            for target in self._select_targets(set(logins))
+            if logins.get(target.target_id) and self._login(target) == logins[target.target_id]
+        }
+
+    def _login(
+        self,
+        target: _SupportedConnection,
+        used_token: str | None = None,
+        used_chatgpt_account_id: str | None = None,
+    ) -> str | None:
+        try:
+            if target.connection_id == CLAUDE_AGENT_USAGE_CONNECTION:
+                return None
+            if target.connection_id == COPILOT_USAGE_CONNECTION:
+                extra = self._runtime.get_connection_token_extra(target.ref)
+                token = extra.get(GITHUB_OAUTH_TOKEN_EXTRA_KEY)
+                return credential_fingerprint(token) if token else None
+            account = Account(target.provider_id, target.local_connection_id, target.account_id)
+            return self._runtime.provider_credentials.account_usage_fingerprint(
+                account, used_token=used_token, used_chatgpt_account_id=used_chatgpt_account_id
+            )
+        except ConfigError, KeyError:
+            return None
 
     def _now(self) -> datetime:
         now = self._clock()
@@ -534,7 +611,7 @@ class ProviderUsageService:
 
     async def _snapshot_for(
         self, connection: _SupportedConnection, version: object | None
-    ) -> ProviderUsageSnapshot | None:
+    ) -> _Measurement | None:
         if version is not self._credential_versions.get(connection.target_id):
             return None
         if connection.connection_id == CLAUDE_AGENT_USAGE_CONNECTION:
@@ -552,14 +629,14 @@ class ProviderUsageService:
             cached = self._cached_snapshot(connection.target_id)
             if cached is not None:
                 return cached
-            snapshot = await self._run_fetcher(connection)
+            measurement = await self._run_fetcher(connection)
             if version is not self._credential_versions.get(connection.target_id):
                 return None
-            self._store_cache(connection, snapshot)
-            self._remember(snapshot.to_dict(), format_canonical_timestamp(self._now()))
-            return snapshot
+            self._store_cache(connection, measurement)
+            self._remember(measurement.snapshot.to_dict(), format_canonical_timestamp(self._now()))
+            return measurement
 
-    async def _run_fetcher(self, connection: _SupportedConnection) -> ProviderUsageSnapshot:
+    async def _run_fetcher(self, connection: _SupportedConnection) -> _Measurement:
         fetcher = self._fetchers[connection.connection_id]
         try:
             return await asyncio.wait_for(fetcher(connection), timeout=self._timeout)
@@ -576,14 +653,14 @@ class ProviderUsageService:
             )
             return self._error_snapshot(connection, "Unavailable")
 
-    def _error_snapshot(
-        self, connection: _SupportedConnection, message: str
-    ) -> ProviderUsageSnapshot:
-        return ProviderUsageSnapshot(
-            connection=connection.connection_id,
-            account=connection.account_id,
-            display_name=self._display_name(connection),
-            error=message,
+    def _error_snapshot(self, connection: _SupportedConnection, message: str) -> _Measurement:
+        return _Measurement(
+            ProviderUsageSnapshot(
+                connection=connection.connection_id,
+                account=connection.account_id,
+                display_name=self._display_name(connection),
+                error=message,
+            )
         )
 
     def _display_name(self, connection: _SupportedConnection) -> str:
@@ -593,7 +670,7 @@ class ProviderUsageService:
             return connection.provider_id
         return name if isinstance(name, str) and name else connection.provider_id
 
-    def _cached_snapshot(self, target_id: str) -> ProviderUsageSnapshot | None:
+    def _cached_snapshot(self, target_id: str) -> _Measurement | None:
         entry = self._cache.get(target_id)
         if entry is None:
             return None
@@ -602,20 +679,18 @@ class ProviderUsageService:
             return None
         return snapshot
 
-    def _store_cache(
-        self, connection: _SupportedConnection, snapshot: ProviderUsageSnapshot
-    ) -> None:
-        if snapshot.error:
+    def _store_cache(self, connection: _SupportedConnection, measurement: _Measurement) -> None:
+        if measurement.snapshot.error:
             ttl = self._error_cache_ttl
         else:
             ttl = max(self._cache_ttl, _MIN_CACHE_TTL_SECONDS.get(connection.connection_id, 0.0))
-        self._cache[connection.target_id] = (self._monotonic(), ttl, snapshot)
+        self._cache[connection.target_id] = (self._monotonic(), ttl, measurement)
 
     # ------------------------------------------------------------------
     # Per-provider fetchers
     # ------------------------------------------------------------------
 
-    async def _fetch_claude_agent(self, connection: _SupportedConnection) -> ProviderUsageSnapshot:
+    async def _fetch_claude_agent(self, connection: _SupportedConnection) -> _Measurement:
         observed_at, windows = self._claude_usage() if self._claude_usage else (None, ())
         snapshot = ProviderUsageSnapshot(
             connection=connection.connection_id,
@@ -624,9 +699,9 @@ class ProviderUsageService:
             windows=list(windows),
         )
         self._remember(snapshot.to_dict(), format_canonical_timestamp(observed_at or self._now()))
-        return snapshot
+        return _Measurement(snapshot)
 
-    async def _fetch_openai(self, connection: _SupportedConnection) -> ProviderUsageSnapshot:
+    async def _fetch_openai(self, connection: _SupportedConnection) -> _Measurement:
         provider = self._runtime.providers.get(connection.provider_id)
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
@@ -635,7 +710,10 @@ class ProviderUsageService:
             self._runtime.get_connection_token_getter, connection.ref
         )
 
+        login: str | None = None
+
         async def headers() -> dict[str, str]:
+            nonlocal login
             token = await token_getter()
             account_id = extract_chatgpt_account_id(token)
             if not account_id:
@@ -645,6 +723,11 @@ class ProviderUsageService:
                 account_id = extra.get(CHATGPT_ACCOUNT_ID_EXTRA_KEY) or None
             if not account_id:
                 raise UsageFetchError("Reconnect required")
+            if self._proof is not None:
+                # Recovery can replace the token and Account before the retry.
+                login = await PROVIDER_ACCESS_WORKERS.run(
+                    self._login, connection, token, account_id
+                )
             return {
                 connection_config.auth.header: f"{connection_config.auth.prefix}{token}",
                 "chatgpt-account-id": account_id,
@@ -656,14 +739,15 @@ class ProviderUsageService:
             headers,
             auth_recovery=OAuthRequestRecovery(token_getter, connection_config.auth),
         )
-        return _parse_openai_usage(
+        snapshot = _parse_openai_usage(
             connection.connection_id,
             self._display_name(connection),
             body,
             account=connection.account_id,
         )
+        return _Measurement(snapshot, login)
 
-    async def _fetch_copilot(self, connection: _SupportedConnection) -> ProviderUsageSnapshot:
+    async def _fetch_copilot(self, connection: _SupportedConnection) -> _Measurement:
         # The Copilot usage endpoint authenticates with the GitHub OAuth token
         # (token-store ``extra``) under GitHub's ``token`` scheme — NOT the
         # exchanged Copilot bearer.
@@ -681,14 +765,15 @@ class ProviderUsageService:
             "Editor-Version": COPILOT_EDITOR_VERSION,
         }
         body = await self._get_json(COPILOT_USAGE_URL, headers)
-        return _parse_copilot_usage(
+        snapshot = _parse_copilot_usage(
             connection.connection_id,
             self._display_name(connection),
             body,
             account=connection.account_id,
         )
+        return _Measurement(snapshot, credential_fingerprint(github_oauth_token))
 
-    async def _fetch_minimax(self, connection: _SupportedConnection) -> ProviderUsageSnapshot:
+    async def _fetch_minimax(self, connection: _SupportedConnection) -> _Measurement:
         provider = self._runtime.providers.get(connection.provider_id)
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
@@ -699,14 +784,15 @@ class ProviderUsageService:
         token = await token_getter()
         headers = {connection_config.auth.header: f"{connection_config.auth.prefix}{token}"}
         body = await self._get_json(_join_url(base_url, MINIMAX_USAGE_PATH), headers)
-        return _parse_minimax_usage(
+        snapshot = _parse_minimax_usage(
             connection.connection_id,
             self._display_name(connection),
             body,
             account=connection.account_id,
         )
+        return _Measurement(snapshot, credential_fingerprint(token))
 
-    async def _fetch_ollama(self, connection: _SupportedConnection) -> ProviderUsageSnapshot:
+    async def _fetch_ollama(self, connection: _SupportedConnection) -> _Measurement:
         provider = self._runtime.providers.get(connection.provider_id)
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
@@ -721,14 +807,15 @@ class ProviderUsageService:
         }
         # The endpoint refuses any query parameter.
         body = await self._get_json(_join_url(base_url, OLLAMA_BALANCE_PATH), headers)
-        return _parse_ollama_balance(
+        snapshot = _parse_ollama_balance(
             connection.connection_id,
             self._display_name(connection),
             body,
             account=connection.account_id,
         )
+        return _Measurement(snapshot, credential_fingerprint(token))
 
-    async def _fetch_opencode_go(self, connection: _SupportedConnection) -> ProviderUsageSnapshot:
+    async def _fetch_opencode_go(self, connection: _SupportedConnection) -> _Measurement:
         provider = self._runtime.providers.get(connection.provider_id)
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
@@ -743,14 +830,15 @@ class ProviderUsageService:
             "Accept": "application/json",
         }
         body = await self._get_json(_join_url(base_url, OPENCODE_GO_USAGE_PATH), headers)
-        return _parse_opencode_go_usage(
+        snapshot = _parse_opencode_go_usage(
             connection.connection_id,
             self._display_name(connection),
             body,
             account=connection.account_id,
         )
+        return _Measurement(snapshot, credential_fingerprint(token))
 
-    async def _fetch_openrouter(self, connection: _SupportedConnection) -> ProviderUsageSnapshot:
+    async def _fetch_openrouter(self, connection: _SupportedConnection) -> _Measurement:
         provider = self._runtime.providers.get(connection.provider_id)
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
@@ -766,13 +854,14 @@ class ProviderUsageService:
         key_body: Any = None
         with suppress(UsageFetchError):
             key_body = await self._get_json(_join_url(base_url, OPENROUTER_KEY_PATH), headers)
-        return _parse_openrouter_usage(
+        snapshot = _parse_openrouter_usage(
             connection.connection_id,
             self._display_name(connection),
             credits_body,
             key_body,
             account=connection.account_id,
         )
+        return _Measurement(snapshot, credential_fingerprint(token))
 
     async def _get_json(
         self,

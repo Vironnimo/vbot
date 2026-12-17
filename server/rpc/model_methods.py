@@ -91,6 +91,7 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
     """
     _reject_unsupported(params, rpc_request_fields("model.list"), "model.list")
     compact = _optional_bool(params, "compact", default=False)
+    include_connection_matches = _optional_bool(params, "include_connection_matches", default=False)
     sort = params.get("sort", "name")
     if sort not in MODEL_LIST_SORTS:
         raise RpcError(
@@ -100,7 +101,11 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
 
     try:
         model_query = ModelQuery.from_filters(
-            {key: value for key, value in params.items() if key not in {"sort", "compact"}}
+            {
+                key: value
+                for key, value in params.items()
+                if key not in {"sort", "compact", "include_connection_matches"}
+            }
         )
     except (KeyError, ValueError) as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
@@ -120,7 +125,14 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
             _LOGGER.warning("Model usage is unavailable for model.list: %s", exc)
 
     models = await _read_catalog(
-        state, lambda: _project_model_list(state.runtime, model_query, compact=compact, usage=usage)
+        state,
+        lambda: _project_model_list(
+            state.runtime,
+            model_query,
+            compact=compact,
+            usage=usage,
+            include_connection_matches=include_connection_matches,
+        ),
     )
     if sort == "name":
         return {"models": models}
@@ -130,7 +142,12 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
 
 
 def _project_model_list(
-    runtime: Any, model_query: ModelQuery, *, compact: bool, usage: _ModelUsage | None
+    runtime: Any,
+    model_query: ModelQuery,
+    *,
+    compact: bool,
+    usage: _ModelUsage | None,
+    include_connection_matches: bool,
 ) -> list[JsonObject]:
     # Context is known only after resolving a Connection and local policy.
     selected_models = runtime.models.query(replace(model_query, min_context_window=None))
@@ -140,7 +157,7 @@ def _project_model_list(
 
     models: list[JsonObject] = []
     for provider_id, model in selected_models:
-        allowed_connections = []
+        allowed_connections = {}
         available_accounts = {}
         for connection in usable_connections[provider_id]:
             if not model.allows_connection(connection.id):
@@ -148,47 +165,57 @@ def _project_model_list(
             ids = account_routes[provider_id, connection.id].allowed_accounts(model.model_id)
             if ids == []:
                 continue
-            allowed_connections.append(connection)
+            allowed_connections[connection.id] = connection
             if ids is not None:
                 available_accounts[connection.id] = ids
         if not allowed_connections:
             continue
         # Select before filtering. A minimum must never move a request from
         # the user's subscription to another Connection that happens to fit.
-        connections = [connection.id for connection in allowed_connections]
+        connections = list(allowed_connections)
         bare = connections[0]
-        if usage is not None:
-            preferred = usage.preferred(provider_id, model.model_id, connections)
-            if preferred != bare:
-                connections.remove(preferred)
-                connections.insert(0, preferred)
-        response = _model_response(
-            provider_id,
-            model,
-            provider_config=_provider_config_or_none(runtime, provider_id),
-            local_context_windows=local_context_windows,
-            connections=connections,
-            compact=compact,
-        )
-        if available_accounts:
-            response["available_accounts"] = available_accounts
-        if not _attach_model_wires(
-            response,
-            model,
-            runtime,
-            provider_id,
-            query=model_query,
-            compact=compact,
-        ):
-            continue
-        if response["wire_profiles"][connections[0]].get("fast_mode"):
-            response["fast_mode"] = True
-        reachable = _model_reachability(runtime, provider_id, allowed_connections)
-        if reachable is not None:
-            response["reachable"] = reachable
-        if usage is not None:
-            usage.annotate(response, bare, connections[0], compact=compact)
-        models.append(response)
+        preferred = usage.preferred(provider_id, model.model_id, connections) if usage else bare
+        if preferred != bare:
+            connections.remove(preferred)
+            connections.insert(0, preferred)
+        provider = _provider_config_or_none(runtime, provider_id)
+        # A normal hit still describes the whole Model. Only when it fails
+        # may the CLI request separate hits, each scoped to one explicit pin.
+        candidates = connections if include_connection_matches else [preferred]
+        for selected in candidates:
+            alternative = selected != preferred
+            offered = [selected] if alternative else connections
+            response = _model_response(
+                provider_id,
+                model,
+                provider_config=provider,
+                local_context_windows=local_context_windows,
+                connections=offered,
+                compact=compact,
+            )
+            if not _attach_model_wires(
+                response, model, runtime, provider_id, query=model_query, compact=compact
+            ):
+                continue
+            if alternative:
+                response["matched_id"] = f"{response['id']}::{selected}"
+                response["connection_label"] = allowed_connections[selected].label
+                if selected in available_accounts:
+                    response["available_accounts"] = {selected: available_accounts[selected]}
+            elif available_accounts:
+                response["available_accounts"] = available_accounts
+            if response["wire_profiles"][selected].get("fast_mode"):
+                response["fast_mode"] = True
+            reachable = _model_reachability(
+                runtime, provider_id, [allowed_connections[key] for key in offered]
+            )
+            if reachable is not None:
+                response["reachable"] = reachable
+            if usage is not None:
+                usage.annotate(response, bare, preferred, compact=compact)
+            models.append(response)
+            if not alternative:
+                break
     if usage is not None:
         models.sort(key=usage.order)
     return models

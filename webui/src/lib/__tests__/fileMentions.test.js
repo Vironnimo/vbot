@@ -5,8 +5,11 @@ import {
   extractMentionTokens,
   findOpenQuotedMention,
   formatMentionToken,
+  isLiteralMention,
   isMentionTokenChar,
+  matchesMentionPath,
   mentionCandidates,
+  mentionOccurrences,
   mentionQueryParts,
   resolveMentionFiles,
 } from '../fileMentions.js';
@@ -30,12 +33,81 @@ describe('extractMentionTokens', () => {
     ],
     [String.raw`@"dir\\x y"`, [String.raw`dir\x y`]],
     ['unclosed @"notes/meeting notes.md', []],
+    ['@"open @hidden\n@visible\nfinish"', ['visible']],
+    ['Use "@" in @file.md and @"test file"', ['file.md', 'test file']],
+    ['Use `@"` with @"my file"', ['my file']],
+    ['Use `@"` with "quotes" and @visible', ['visible']],
+    ['@"a @inside @"next @visible', ['a @inside @', 'visible']],
+    ['- @first\n1. @second', ['first', 'second']],
     ['@a.txt and @a.txt again', ['a.txt']],
     ['@one.md then @two/three.py', ['one.md', 'two/three.py']],
+    ['```js\n@not-a-path\n', []],
+    ['   ~~~\n@not-a-path', []],
+    ['a lone " or apostrophe in it\'s @readme', ['readme']],
     ['no mentions here', []],
     [null, []],
   ])('extracts from %j', (text, tokens) => {
     expect(extractMentionTokens(text)).toEqual(tokens);
+  });
+});
+
+describe('literal file mentions', () => {
+  it.each([
+    '`@hidden`',
+    '`@"unfinished`',
+    '``a ` @hidden ` b``',
+    '```@hidden```',
+    'inline `wrapped\n@hidden`',
+    'unfinished `@hidden\n',
+    '```python\n@hidden\n```\n',
+    '  ~~~~\r\n@hidden\r\n~~~\r\n@hidden\r\n~~~~\r\n',
+    '- ```js\n  @hidden\n  ```\n',
+    '10. ~~~\n    @hidden\n    ~~~\n',
+    '- > @hidden\n',
+    '    @hidden\n\t@hidden\n',
+    '  > @hidden\n>> @hidden\n',
+    '"@hidden"',
+    '"@"',
+    "'don't send @hidden'",
+    '‘don’t send @hidden’',
+    '“@hidden” „@hidden“ ‚@hidden‘',
+    '«@hidden» »@hidden« ‹@hidden› ›@hidden‹',
+    '"see @\\"my file\\" and @hidden"',
+    '\'see @"my file" and @hidden\'',
+    '"see `"foo"` and @hidden"',
+    '\\@hidden',
+  ])('suppresses lookup and extraction inside %j', (literal) => {
+    const text = `${literal} @visible`;
+    for (const match of literal.matchAll(/@/g)) {
+      expect(isLiteralMention(text, match.index)).toBe(true);
+    }
+    expect(isLiteralMention(text, text.lastIndexOf('@'))).toBe(false);
+    expect(extractMentionTokens(text)).toEqual(['visible']);
+  });
+
+  it('distinguishes unfinished picker input from a completed path', () => {
+    for (const input of ['@', '@"my notes', '@"notes @draft']) {
+      expect(isLiteralMention(input, 0)).toBe(false);
+      expect(mentionOccurrences(input)).toEqual([]);
+      expect(isLiteralMention(`> ${input}`, 2)).toBe(true);
+    }
+    expect(isLiteralMention('@"notes @draft', 8)).toBe(true);
+  });
+
+  it('retains the original offsets and repeated spellings outside literals', () => {
+    const path = String.raw`@"a \"b\".txt"`;
+    const text = `📄 @a \`@a\` ${path} @a @a.`;
+    const occurrences = mentionOccurrences(text);
+    expect(occurrences.map(({ start, end }) => text.slice(start, end))).toEqual(
+      ['@a', path, '@a', '@a.'],
+    );
+    expect(occurrences.map(({ token }) => token)).toEqual([
+      'a',
+      'a "b".txt',
+      'a',
+      'a.',
+    ]);
+    expect(extractMentionTokens(text)).toEqual(['a', 'a "b".txt', 'a.']);
   });
 });
 
@@ -47,6 +119,7 @@ describe('findOpenQuotedMention', () => {
     // Closed, interrupted by a line break, or glued to a word: not open.
     ['@"done.md" and more', null],
     ['@"two\nlines', null],
+    ['@"two\\\nlines', null],
     ['mail x@"quoted', null],
     ['no mention', null],
   ])('reads %j', (text, expected) => {
@@ -83,6 +156,34 @@ describe('resolveMentionFiles', () => {
     await expect(
       resolveMentionFiles(tokens, { files: listed }),
     ).resolves.toEqual(matches);
+  });
+
+  it('matches selected paths against the same variants used during lookup', async () => {
+    const token = String.raw`src\app.py.`;
+    expect(matchesMentionPath(token, token)).toBe(true);
+    expect(matchesMentionPath(token, 'src/app.py.')).toBe(true);
+    expect(matchesMentionPath(token, 'src/app.py')).toBe(true);
+    expect(matchesMentionPath(token, 'src/App.py')).toBe(false);
+    expect(matchesMentionPath(token, 'app.py')).toBe(false);
+    await expect(
+      resolveMentionFiles(['note.md.'], {
+        files: ['note.md.', 'note.md'],
+        selectedPaths: ['note.md'],
+      }),
+    ).resolves.toEqual(['note.md']);
+    const handles = Array.from({ length: 20 }, (_, i) => `user${i}/x`);
+    const listFiles = vi.fn(async ({ directory }) => ({
+      entries:
+        directory === 'build' ? [{ kind: 'file', name: 'ignored.txt' }] : [],
+    }));
+    await expect(
+      resolveMentionFiles([...handles, 'build/ignored.txt'], {
+        files: [],
+        listFiles,
+        selectedPaths: ['build/ignored.txt'],
+      }),
+    ).resolves.toEqual(['build/ignored.txt']);
+    expect(listFiles).toHaveBeenCalledTimes(20);
   });
 
   it('confirms files outside the index by listing their folder', async () => {
@@ -145,6 +246,7 @@ describe('formatMentionToken', () => {
       'src/app+util.js',
       'node_modules/@scope/pkg/index.js',
       'a "quoted" name.txt',
+      'notes/@todo `code` „title“.md',
       String.raw`dir\with\backslash.txt`,
       'report (final).md',
       'trailing.dot.',

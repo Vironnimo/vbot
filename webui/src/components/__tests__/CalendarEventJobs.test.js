@@ -163,14 +163,25 @@ function choose(id, label) {
   option.click();
   flushSync();
 }
-function catalogRpc({ agents = [{ id: 'main', name: 'Main' }] } = {}) {
+function catalogRpc({
+  agents = [{ id: 'main', name: 'Main' }],
+  projects = [],
+} = {}) {
   return async (method, params) => {
     if (method === 'agent.list') return { agents };
-    if (method === 'project.list') return { projects: [] };
+    if (method === 'project.list') return { projects };
     if (method === 'session.list' || method === 'session.get') {
       const session =
         params.agent_id === 'helper'
-          ? { id: 'helper-s1', title: 'Helper thread' }
+          ? {
+              id: 'helper-s1',
+              title: 'Helper thread',
+              ssh_directory: {
+                host: 'build',
+                path: '/D:/logs',
+                platform: 'windows',
+              },
+            }
           : { id: 'existing', title: 'Existing discussion' };
       return method === 'session.get'
         ? { session }
@@ -178,7 +189,8 @@ function catalogRpc({ agents = [{ id: 'main', name: 'Main' }] } = {}) {
     }
     if (method === 'automation.create')
       return job({ id: 'cron-new', ...params });
-    if (method === 'automation.update') return job(params);
+    if (method === 'automation.update')
+      return job({ ...params, target: params.agent_id });
     return {};
   };
 }
@@ -265,6 +277,14 @@ it('shows when each job of the event runs, for which Agent, and how it went', as
 });
 
 it('adds a job 30 minutes before the start in a new Session, keeping the edit after a failed save', async () => {
+  rpcMock.mockImplementation(
+    catalogRpc({
+      agents: [{ id: 'main', name: 'Main', root_project_id: 'work' }],
+      projects: [
+        { project_id: 'work', display_name: 'Work', scan: { team: [] } },
+      ],
+    }),
+  );
   const onChanged = vi.fn();
   mountJobs({ jobs: [], onChanged });
   await settle();
@@ -282,6 +302,16 @@ it('adds a job 30 minutes before the start in a new Session, keeping the edit af
   expect(document.getElementById('calendar-job-amount').value).toBe('30');
   change('calendar-job-prompt', 'Prepare meeting');
 
+  button(t('calendar.jobs.create')).click();
+  await settle();
+  expect(document.body.textContent).toContain(
+    t('cron.execution.chooseProject'),
+  );
+  expect(rpcMock).not.toHaveBeenCalledWith(
+    'automation.create',
+    expect.anything(),
+  );
+  choose('calendar-job-working-project', t('cron.execution.workspace'));
   rpcMock.mockRejectedValueOnce(new Error('test-owned failure'));
   button(t('calendar.jobs.create')).click();
   await settle();
@@ -293,6 +323,7 @@ it('adds a job 30 minutes before the start in a new Session, keeping the edit af
   await settle();
   expect(rpcMock).toHaveBeenLastCalledWith('automation.create', {
     agent_id: 'main',
+    working_project_id: null,
     prompt: 'Prepare meeting',
     event_time: 'start - 30m',
     schedule_type: 'event',
@@ -313,6 +344,9 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
         { id: 'main', name: 'Main' },
         { id: 'helper', name: 'Helper' },
       ],
+      projects: [
+        { project_id: 'work', display_name: 'Work', scan: { team: [] } },
+      ],
     }),
   );
   mountJobs({ jobs: [job({ session_id: 'existing' })] });
@@ -320,6 +354,9 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
   editJob();
   await settle();
   expect(triggerLabel('calendar-job-session')).toBe('Existing discussion');
+  expect(
+    document.getElementById('calendar-job-fixed-project').textContent,
+  ).toContain(t('cron.execution.workspace'));
 
   // Switching the Agent drops the Session chosen for the previous Agent and
   // lists the new Agent's Sessions.
@@ -337,6 +374,10 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
     expect.anything(),
   );
   choose('calendar-job-session', 'Helper thread');
+  await settle();
+  expect(
+    document.getElementById('calendar-job-fixed-project').textContent,
+  ).toContain('build:D:/logs');
 
   // At the start or end takes no amount.
   choose('calendar-job-direction', t('cron.eventTime.at'));
@@ -359,10 +400,17 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
   choose('calendar-job-session-mode', t('automation.sameSession'));
   button(t('common.save')).click();
   await settle();
+  expect(document.body.textContent).toContain(
+    t('cron.execution.chooseProject'),
+  );
+  choose('calendar-job-working-project', 'Work');
+  button(t('common.save')).click();
+  await settle();
   expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
     id: 'cron-1',
     session_rule: 'same',
     session_id: null,
+    working_project_id: 'work',
   });
 });
 
@@ -370,7 +418,11 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
   vi.useFakeTimers();
   try {
     const coordinator = createAutosaveCoordinator();
-    const backend = catalogRpc();
+    const backend = catalogRpc({
+      projects: [
+        { project_id: 'work', display_name: 'Work', scan: { team: [] } },
+      ],
+    });
     let release;
     const first = new Promise((resolve) => {
       release = resolve;
@@ -379,8 +431,16 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
     rpcMock.mockImplementation(async (method, params) => {
       if (method === 'automation.update') {
         updates += 1;
-        if (updates === 1) await first;
+        if (updates === 1) {
+          await first;
+          return job({
+            ...params,
+            session_rule: 'same',
+            working_project_id: 'work',
+          });
+        }
         if (updates === 2) throw new Error('test-update-refused');
+        return job({ ...params, session_rule: 'same' });
       }
       return backend(method, params);
     });
@@ -406,14 +466,22 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
     change('calendar-job-prompt', 'First edit');
     await vi.advanceTimersByTimeAsync(800);
     expect(updates).toBe(1);
+    expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
+      id: 'cron-1',
+      prompt: 'First edit',
+    });
     expect(prompt.disabled).toBe(false);
     change('calendar-job-prompt', 'Latest edit');
+    choose('calendar-job-working-project', t('cron.execution.workspace'));
     const leaving = coordinator.flushPending();
     release();
     expect(await leaving).toBe(false);
     await settle();
     expect(document.getElementById('calendar-job-prompt')).toBe(prompt);
     expect(prompt.value).toBe('Latest edit');
+    expect(triggerLabel('calendar-job-working-project')).toBe(
+      t('cron.execution.workspace'),
+    );
     expect(coordinator.hasPending()).toBe(true);
     await vi.advanceTimersByTimeAsync(1600);
     expect(updates).toBe(2);
@@ -423,6 +491,7 @@ it('keeps an existing job editable through slow autosave, failure, and a protect
     expect(rpcMock).toHaveBeenLastCalledWith('automation.update', {
       id: 'cron-1',
       prompt: 'Latest edit',
+      working_project_id: null,
     });
     expect(document.querySelector('.calendar-job-editor')).toBeNull();
     expect(coordinator.hasPending()).toBe(false);
@@ -467,6 +536,15 @@ it.each([
     button(t('calendar.jobs.add')).click();
     await settle();
     expect(optionLabels('calendar-job-target')).toEqual(targets);
+    if (targets.includes('coder@healthy')) {
+      choose('calendar-job-target', 'coder@healthy');
+      expect(
+        document.getElementById('calendar-job-working-project'),
+      ).toBeNull();
+      expect(
+        document.getElementById('calendar-job-fixed-project').textContent,
+      ).toBe('healthy');
+    }
   },
 );
 

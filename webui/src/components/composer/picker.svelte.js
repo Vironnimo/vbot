@@ -6,6 +6,7 @@ import {
   createMentionIndex,
   findOpenQuotedMention,
   formatMentionToken,
+  isLiteralMention,
   isMentionTokenChar,
   mentionCandidates,
   mentionQueryParts,
@@ -52,6 +53,7 @@ export function createComposerPicker(context) {
   // (fresh list, no cache-invalidation problem) and reused at submit to decide
   // which @-tokens are real files.
   let fileCandidates = $state.raw(null);
+  let fileRoot = $state(null);
 
   let fileDirectories = $state.raw([]);
 
@@ -374,6 +376,7 @@ export function createComposerPicker(context) {
 
   // The listed index of files and the folders that hold them.
   function applyFileIndex(result) {
+    fileRoot = result?.root ?? null;
     fileCandidates = Array.isArray(result?.files) ? result.files : [];
     fileDirectories = Array.isArray(result?.directories)
       ? result.directories
@@ -428,6 +431,7 @@ export function createComposerPicker(context) {
     try {
       const result = await context.onListFiles({ directory });
       listing = {
+        root: result?.root ?? null,
         entries: Array.isArray(result?.entries) ? result.entries : [],
         truncated: Boolean(result?.truncated),
       };
@@ -536,13 +540,14 @@ export function createComposerPicker(context) {
     if (start >= 0 && value[start] === '@') {
       const previous = start > 0 ? value[start - 1] : '';
       if (!isMentionTokenChar(previous) && previous !== '@') {
+        if (isLiteralMention(value, start)) return null;
         return { marker: '@', start, end: boundedCursor };
       }
     }
 
     // A quoted mention still being typed: `@"meeting notes/ag`.
     const quoted = findOpenQuotedMention(value, boundedCursor);
-    if (!quoted) {
+    if (!quoted || isLiteralMention(value, quoted.start)) {
       return null;
     }
     return {
@@ -624,8 +629,9 @@ export function createComposerPicker(context) {
       if (!suffix) suffix = ' ';
       if (suffix.startsWith(' ')) nextCursorPosition += 1;
     }
+    const root = mentionListing?.root ?? fileRoot;
     context.content = `${prefix}${insertedToken}${suffix}`;
-    context.noteContentEdited();
+    context.noteContentEdited(isDirectory ? null : { path, root });
     resetActiveIndex();
     if (isDirectory) {
       triggerContext = {
@@ -691,6 +697,7 @@ export function createComposerPicker(context) {
   // draft chose); a different one is fetched again on the next `@`.
   function resetFileCandidates() {
     fileCandidates = null;
+    fileRoot = null;
     fileDirectories = [];
     fileListTruncated = false;
     fileListLoading = false;

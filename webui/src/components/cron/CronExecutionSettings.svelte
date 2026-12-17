@@ -8,7 +8,6 @@
   } from '$lib/defaultChoice.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
   import { listModels, listConnections } from '$lib/api.js';
-  import { sshLocation } from '$lib/computers.svelte.js';
   import {
     reasoningForModelValue,
     effortOptionsForReasoning,
@@ -22,16 +21,14 @@
     modelFilterFooterLabel,
     createModelCatalogLoader,
   } from '$lib/modelSelection.js';
-  import Dropdown from '../Dropdown.svelte';
   import PermissionRulesEditor from '../permissions/PermissionRulesEditor.svelte';
   import SearchableDropdown from '../SearchableDropdown.svelte';
-  import SessionPicker from '../sessions/SessionPicker.svelte';
+  import CronSessionSettings from './CronSessionSettings.svelte';
   import TextField from '../ui/TextField.svelte';
   import Banner from '../ui/Banner.svelte';
   import DisclosureRow from '../ui/DisclosureRow.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SegmentedControl from '../ui/SegmentedControl.svelte';
-  import { sessionModeOptions } from './presentation.js';
 
   let {
     editor,
@@ -53,7 +50,6 @@
   let busy = $derived(editor.isCreating && editor.submittingForm);
   // The fixed Session's summary, from the Session picker.
   let session = $state(null);
-  let selectedLoading = $state(false);
   let destroyed = false;
   let models = $state([]);
   let connections = $state([]);
@@ -76,13 +72,6 @@
     modelCatalog.invalidate();
   });
 
-  // Without the picker there is no fixed Session.
-  $effect(() => {
-    if (existing) return;
-    session = null;
-    selectedLoading = false;
-  });
-
   $effect(() => {
     if (!advanced) return;
     modelError = '';
@@ -91,38 +80,6 @@
     });
   });
 
-  function projectName(id) {
-    return (
-      projects.find((project) => project.project_id === id)?.display_name || id
-    );
-  }
-
-  let projectOptions = $derived([
-    { value: 'workspace', label: t('cron.execution.workspace') },
-    ...projects.map((project) => ({
-      value: `project:${project.project_id}`,
-      label: project.display_name || project.project_id,
-      secondaryLabel: project.project_id,
-    })),
-    ...(values.working_project_choice.startsWith('project:') &&
-    !projects.some(
-      (project) =>
-        `project:${project.project_id}` === values.working_project_choice,
-    )
-      ? [
-          {
-            value: values.working_project_choice,
-            label: t('cron.execution.unavailableProject', {
-              project: values.working_project_choice.slice(8),
-            }),
-            disabled: true,
-          },
-        ]
-      : []),
-  ]);
-  let fixedProject = $derived(
-    address.projectId || session?.working_project_id || null,
-  );
   let identityAgent = $derived(
     agents.find((agent) => agent.id === address.agentId),
   );
@@ -230,98 +187,14 @@
           />
         </div>
       </div>
-      <div class="s-row">
-        <div class="s-row-info">
-          <label class="s-row-label" for="cron-working-project"
-            >{t('cron.execution.project')}</label
-          >
-          <div class="s-row-desc">
-            {existing
-              ? t('cron.execution.sessionProjectHelp')
-              : t('cron.execution.projectHelp')}
-          </div>
-        </div>
-        <div class="s-row-control">
-          {#if existing || address.projectId}
-            <span data-testid="cron-fixed-project"
-              >{existing && !session
-                ? selectedLoading
-                  ? t('common.loading')
-                  : values.session_id
-                    ? t('sessionPicker.unavailable')
-                    : t('cron.execution.selectSessionFirst')
-                : fixedProject
-                  ? projects.some(
-                      (project) => project.project_id === fixedProject,
-                    )
-                    ? projectName(fixedProject)
-                    : t('cron.execution.unavailableProject', {
-                        project: fixedProject,
-                      })
-                  : sshLocation(session?.ssh_directory) ||
-                    t('cron.execution.workspace')}</span
-            >
-          {:else}
-            <SearchableDropdown
-              id="cron-working-project"
-              disabled={busy}
-              value={values.working_project_choice}
-              options={projectOptions}
-              ariaLabel={t('cron.execution.project')}
-              placeholder={t('cron.execution.selectProject')}
-              onValueChange={(value) =>
-                editor.updateFormField('working_project_choice', value)}
-            />
-          {/if}
-        </div>
-      </div>
-      {#if !existing && !address.projectId && !values.working_project_choice && !editor.isCreating}
-        <Banner variant="warning">{t('cron.execution.legacyProject')}</Banner>
-      {/if}
-      <div class="s-row">
-        <div class="s-row-info">
-          <label class="s-row-label" for="cron-session-mode"
-            >{t('cron.execution.sessionMode')}</label
-          >
-          {#if values.session_mode === 'same'}<p class="s-row-desc">
-              {t('automation.sameSessionHelp')}
-            </p>{/if}
-        </div>
-        <div class="s-row-control">
-          <Dropdown
-            id="cron-session-mode"
-            disabled={busy}
-            value={values.session_mode}
-            options={sessionModeOptions()}
-            ariaLabel={t('cron.execution.sessionMode')}
-            onValueChange={(value) =>
-              editor.updateFormField('session_mode', value)}
-          />
-        </div>
-      </div>
-      {#if existing}
-        <div class="s-row">
-          <div class="s-row-info">
-            <label class="s-row-label" for="cron-job-session"
-              >{t('sessionPicker.label')}</label
-            >
-            <div class="s-row-desc">{t('cron.execution.sessionHelp')}</div>
-          </div>
-          <div class="s-row-control">
-            <SessionPicker
-              id="cron-job-session"
-              agentId={values.agent_id}
-              value={values.session_id || null}
-              disabled={busy}
-              {projects}
-              bind:selected={session}
-              bind:selectedLoading
-              onValueChange={(value) =>
-                editor.updateFormField('session_id', value)}
-            />
-          </div>
-        </div>
-      {/if}
+      <CronSessionSettings
+        {values}
+        baseline={editor.savedValues}
+        {projects}
+        disabled={busy}
+        onChange={editor.updateFormField}
+        bind:selectedSession={session}
+      />
     </div>
   </div>
 </section>

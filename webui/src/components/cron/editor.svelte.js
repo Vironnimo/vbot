@@ -2,7 +2,7 @@ import { onDestroy, untrack } from 'svelte';
 import {
   createCronFormValues,
   cronFormFingerprint,
-  cronNeedsProjectChoice,
+  updateCronFormField,
   cronIntervalSeconds,
   CRON_DELIVERY_CHAT,
   CRON_FREQUENCY_CUSTOM,
@@ -15,6 +15,7 @@ import {
   CRON_WATCH_COMMAND,
   CRON_WATCH_URL,
   applyCronListResponse,
+  applySavedCronSession,
   canWatch,
   eventTimeText,
   updateCronSchedule,
@@ -38,7 +39,7 @@ import {
   getCronWebhookSecret,
   rotateCronWebhookSecret,
 } from '$lib/api.js';
-import { describeCron } from './presentation.js';
+import { cronSessionError, describeCron } from './presentation.js';
 import { automationPlace } from './navigation.js';
 
 // The place segment of a new job's form; any other segment is a job id.
@@ -58,6 +59,7 @@ export function createCronEditor(context) {
   let formValues = $state(initialFormValues);
 
   let formBaseline = $state(cronFormFingerprint(initialFormValues));
+  let savedValues = $derived(isCreating ? null : JSON.parse(formBaseline));
 
   let formErrorMessage = $state('');
 
@@ -304,17 +306,7 @@ export function createCronEditor(context) {
       value !== formValues[fieldName]
     )
       forgetSecret();
-    if (fieldName === 'agent_id' && value !== formValues.agent_id) {
-      formValues.session_id = '';
-      formValues.session_mode = 'new';
-      formValues.working_project_choice = '';
-    }
-    if (fieldName === 'session_mode' && value !== formValues.session_mode) {
-      formValues.session_id = '';
-      if (value === 'existing' || formValues.session_mode === 'existing')
-        formValues.working_project_choice = '';
-    }
-    formValues[fieldName] = value;
+    updateCronFormField(formValues, fieldName, value);
     formErrorMessage = '';
   }
 
@@ -336,12 +328,9 @@ export function createCronEditor(context) {
   }
 
   function validateFormValues() {
-    if (cronNeedsProjectChoice(formValues)) {
-      formErrorMessage = t('cron.execution.chooseProject');
-      return false;
-    }
-    if (formValues.session_mode === 'existing' && !formValues.session_id) {
-      formErrorMessage = t('cron.execution.chooseSession');
+    const sessionError = cronSessionError(formValues, savedValues);
+    if (sessionError) {
+      formErrorMessage = sessionError;
       return false;
     }
     const hasCoreValues =
@@ -444,17 +433,20 @@ export function createCronEditor(context) {
         context.newJobDraft = null;
         context.showToast(t('cron.messages.created'));
       } else {
-        await updateCronJob(
+        const updated = await updateCronJob(
           onlyPolicyChanged
             ? {
                 id: selectedJobId,
                 notification_policy: formValues.notification_policy,
               }
-            : buildUpdateCronPayload(
-                formValues,
-                JSON.parse(formBaseline).delivery,
-              ),
+            : buildUpdateCronPayload(formValues, savedValues),
         );
+        // A failed or superseded list refresh must not restore the old binding.
+        if (!context.destroyed && updated?.id === targetJobId) {
+          context.viewState.jobs = context.viewState.jobs.map((job) =>
+            job.id === targetJobId ? updated : job,
+          );
+        }
       }
 
       if (context.destroyed) {
@@ -483,6 +475,7 @@ export function createCronEditor(context) {
             )
           : submitted;
         if (savedJob) {
+          applySavedCronSession(formValues, JSON.parse(submitted), savedJob);
           formValues.original_run_overrides = savedJob.run_overrides ?? {};
           formValues.original_permission_rules =
             savedJob.permission_rules ?? null;
@@ -707,6 +700,9 @@ export function createCronEditor(context) {
     },
     set formValues(value) {
       formValues = value;
+    },
+    get savedValues() {
+      return savedValues;
     },
     get formErrorMessage() {
       return formErrorMessage;

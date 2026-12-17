@@ -88,6 +88,40 @@ async def test_the_dm_scope_derives_the_routed_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replaced", [True, False])
+async def test_member_reply_only_enters_the_active_group_generation(
+    tmp_path: Path, replaced: bool
+) -> None:
+    trigger = AsyncMock(return_value=make_completed_run(output_text="ok"))
+    engine, sessions, _, _ = make_engine(tmp_path, trigger_run=trigger)
+    group = make_conversation(kind="group", chat_id=-100, is_reply_to_bot=True)
+    target = sessions.create("assistant", session_id="shared")
+    channel_state(tmp_path).point_conversation(
+        "tg-assistant",
+        "ch-tg-assistant--100",
+        "group",
+        target.id,
+        generation_id=target.generation_id,
+    )
+    if replaced:
+        sessions.delete(SessionAddress(None, "assistant", target.id))
+        target = sessions.create("assistant", session_id="shared")
+    origin = RouteFacts("assistant", target.id, target.generation_id)
+    try:
+        assert await engine.handle_inbound_text(replace(group, reply_origin=origin), "reply")
+        await drain(engine, group.chat_id)
+        trigger.assert_awaited_once()
+        assert trigger.await_args is not None
+        routed = trigger.await_args.args[2]
+        if replaced:
+            assert routed.startswith("ses_")
+        else:
+            assert routed == target.id
+    finally:
+        await engine.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalidated", ["grant", "generation", "group-role", "agent-identity", "grant-at-ingress"]
 )
@@ -209,7 +243,7 @@ async def test_async_routing_runs_each_database_on_its_own_pool(
     route_facts = routing._route_facts
     update_session_metadata = routing._update_session_metadata
 
-    def blocking_route_facts(conversation: Any) -> tuple[RouteFacts, bool]:
+    def blocking_route_facts(conversation: Any) -> tuple[RouteFacts, bool, str | None]:
         threads["pointer"] = threading.current_thread().name
         started.set()
         assert release.wait(timeout=2)

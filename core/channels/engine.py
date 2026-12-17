@@ -29,6 +29,7 @@ from core.channels.adapter import (
     ChannelAccessRegistry,
     ConversationFacts,
     ConversationPointerStore,
+    ConversationSelection,
     InboundClaim,
     MessageFacts,
     PendingReplyStore,
@@ -243,10 +244,12 @@ class ChannelConversationEngine:
 
     async def existing_channel_route(self, conversation: ConversationFacts) -> RouteFacts | None:
         """Find the current Session for a Note without creating or retargeting it."""
-        route, anchored = await self._conversation_pointers.run_async(
+        route, anchored, generation = await self._conversation_pointers.run_async(
             self._routing._route_facts, conversation
         )
-        session = await self._routing.existing_session(route, anchored=anchored)
+        session = await self._routing.existing_session(
+            route, anchored=anchored, generation=generation
+        )
         if session is None:
             return None
         return replace(route, generation_id=session.generation_id)
@@ -626,7 +629,7 @@ class ChannelConversationEngine:
             binding_id, button_index = parsed_binding
             claim: RunButtonClaim | None = None
             pointed = False
-            previous_session_id: str | None = None
+            previous: ConversationSelection = (None, None)
             terminal = False
             admitted = False
 
@@ -647,11 +650,11 @@ class ChannelConversationEngine:
                 )
 
             def point_at_origin(origin: RouteFacts) -> None:
-                nonlocal pointed, previous_session_id
+                nonlocal pointed, previous
                 if not self._routing.origin_agent_matches_now(origin):
                     return
-                previous_session_id = self._routing._point_conversation_at_session(
-                    conversation, origin.session_id
+                previous = self._routing._point_conversation_at_session(
+                    conversation, origin.session_id, generation_id=origin.generation_id
                 )
                 pointed = True
 
@@ -663,7 +666,7 @@ class ChannelConversationEngine:
                         await self._conversation_pointers.run_async(
                             self._routing._restore_conversation_pointer,
                             conversation,
-                            previous_session_id,
+                            previous,
                             expected_session_id=binding.origin_session_id,
                         )
                 finally:
@@ -749,7 +752,7 @@ class ChannelConversationEngine:
             return None
         anchor = self._routing._derive_session_id(conversation)
         previous = await self._conversation_pointers.run_async(
-            self._conversation_pointers.active_session_id, self._config.id, anchor
+            self._conversation_pointers.conversation_selection, self._config.id, anchor
         )
         guard = self._origin_start_guard(conversation, route)
 
@@ -764,6 +767,7 @@ class ChannelConversationEngine:
                 conversation,
                 route.session_id,
                 expected_previous=previous,
+                generation_id=route.generation_id,
             )
 
         async def after_admitted() -> None:
@@ -785,10 +789,10 @@ class ChannelConversationEngine:
             ) and self._access.origin_sender_authorized(conversation)
         if self._access.origin_sender_authorized(conversation):
             return True
-        active, _anchored = await self._conversation_pointers.run_async(
+        active, _anchored, generation = await self._conversation_pointers.run_async(
             self._routing._route_facts, conversation
         )
-        return route.session_id == active.session_id
+        return route.session_id == active.session_id and generation in (None, route.generation_id)
 
     async def _admitted_reply_origin(self, conversation: ConversationFacts) -> ConversationFacts:
         """Keep a reply's exact origin while it may route there, else route it normally.

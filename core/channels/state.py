@@ -43,6 +43,12 @@ from core.channels._access_state import (
     _load_member_tools,
     _registered_self_user_id,
 )
+from core.channels._conversation_routing import (
+    ConversationOwner,
+    ConversationSwitch,
+    _anchor_session_id,
+    _conversation_anchor,
+)
 from core.channels._email_state import EmailMailState
 from core.channels._member_tools import DEFAULT_MEMBER_TOOLS, normalize_member_tools
 from core.channels._state_schema import DATABASE_NAME, channel_database_spec
@@ -50,6 +56,7 @@ from core.channels._telegram_inbox import TelegramInbox, offset_cutoff, write_of
 from core.channels._telegram_messages import telegram_binding_target
 from core.channels._whatsapp_state import WhatsAppAccountState
 from core.channels.adapter import (
+    ConversationSelection,
     InboundClaim,
     PendingReply,
     ReplyPlanFacts,
@@ -67,6 +74,7 @@ from core.channels.config import (
 from core.chat.messages import GroupRole
 from core.config_validation import JsonObject
 from core.database import Database, canonical_database_path, open_database
+from core.sessions import new_session_id
 from core.tools.availability import ToolAccess
 from core.utils.logging import get_logger
 from core.utils.timestamps import (
@@ -142,7 +150,9 @@ class ChannelStateStore:
 
     # -- Registry -------------------------------------------------------------------
 
-    def adopt(self, platforms: Mapping[str, str | None]) -> list[str]:
+    def adopt(
+        self, platforms: Mapping[str, str | None], *, agents: Mapping[str, str] | None = None
+    ) -> list[str]:
         """Register every configured Channel and record the platform of its state.
 
         ``platforms`` maps the id of each Channel that has configuration to the
@@ -166,7 +176,10 @@ class ChannelStateStore:
             return [
                 channel_id
                 for channel_id, platform in sorted(normalized.items())
-                if platform is not None and _bind_platform(connection, channel_id, platform)
+                if platform is not None
+                and _bind_platform(
+                    connection, channel_id, platform, agents.get(channel_id) if agents else None
+                )
             ]
 
         with self._access_lock:
@@ -191,7 +204,7 @@ class ChannelStateStore:
             self._database.write(reset)
             self._install_roles(normalized_id, _NO_ACCESS_ROLES, preserve_redirects=False)
 
-    def bind_platform(self, channel_id: str, platform: str) -> bool:
+    def bind_platform(self, channel_id: str, platform: str, agent_id: str | None = None) -> bool:
         """Record that a registered Channel's state now belongs to ``platform``.
 
         User, chat and message ids of one platform mean nothing on another, so a
@@ -207,7 +220,7 @@ class ChannelStateStore:
 
         def bind(connection: sqlite3.Connection) -> bool:
             _registered_self_user_id(connection, normalized_id)
-            return _bind_platform(connection, normalized_id, normalized_platform)
+            return _bind_platform(connection, normalized_id, normalized_platform, agent_id)
 
         with self._access_lock:
             reset = self._database.write(bind)
@@ -220,10 +233,33 @@ class ChannelStateStore:
                     )
         return reset
 
+    def conversation_owner(self, channel_id: str) -> ConversationOwner | None:
+        with self._database.read() as connection:
+            row = connection.execute(
+                "SELECT conversation_agent_id, conversation_agent_identity, conversation_account "
+                "FROM channels WHERE channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+        return ConversationOwner(*row) if row is not None and row[0] is not None else None
+
+    def claim_conversations(self, channel_id: str, owner: ConversationOwner) -> None:
+        """Bind existing pointers before channel.json can publish a different Agent."""
+        self._database.write(
+            lambda connection: connection.execute(
+                "UPDATE channels SET conversation_agent_id = ?, conversation_agent_identity = ?, "
+                "conversation_account = ? WHERE channel_id = ? AND conversation_agent_id IS NULL",
+                (owner.agent_id, owner.identity, owner.account, channel_id),
+            )
+        )
+
     def clear_agent_routes(
-        self, channel_id: str, keep_agent_ids: Sequence[str] = ()
+        self,
+        channel_id: str,
+        keep_agent_ids: Sequence[str] = (),
+        *,
+        switch: ConversationSwitch | None = None,
     ) -> Callable[[], None]:
-        """Discard Session pointers, buttons and sent-message routes on reassignment.
+        """Exchange conversation selections and revoke obsolete delivery routes.
 
         Buttons and sent-message routes of *keep_agent_ids*, the Agents that still
         reach the Channel after it, stay; legacy buttons without an origin Agent
@@ -238,13 +274,20 @@ class ChannelStateStore:
         # Selects the Agents whose routes go: all of them, or all but the kept ones.
         removed = f"NOT IN ({', '.join('?' * len(kept))})" if kept else "IS NOT NULL"
 
-        def clear(connection: sqlite3.Connection) -> list[tuple[str, str, str | None, str]]:
+        installed_at = utc_now_timestamp()
+
+        def clear(
+            connection: sqlite3.Connection,
+        ) -> list[tuple[str, str, str | None, str | None, str]]:
             _registered_self_user_id(connection, normalized_id)
             pointers = connection.execute(
                 "DELETE FROM channel_conversations WHERE channel_id = ? "
-                "RETURNING conversation_id, conversation_kind, active_session_id, updated_at",
+                "RETURNING conversation_id, conversation_kind, active_session_id, "
+                "active_generation_id, updated_at",
                 (normalized_id,),
             ).fetchall()
+            if switch is not None:
+                _switch_conversations(connection, normalized_id, switch, pointers, installed_at)
             connection.execute(
                 "DELETE FROM channel_run_buttons WHERE channel_id = ? "
                 f"AND (origin_agent_id IS NULL OR origin_agent_id {removed})",
@@ -261,16 +304,23 @@ class ChannelStateStore:
         pointers = self._database.write(clear)
 
         def restore_pointers() -> None:
-            if not pointers:
+            if not pointers and switch is None:
                 return
 
             def restore(connection: sqlite3.Connection) -> None:
                 # Do not replace navigation recorded after the reset.
+                if switch is not None:
+                    connection.execute(
+                        "DELETE FROM channel_conversations WHERE channel_id = ? AND updated_at = ?",
+                        (normalized_id, installed_at),
+                    )
+                    _set_conversation_owner(connection, normalized_id, switch.previous)
                 connection.executemany(
                     "INSERT INTO channel_conversations "
                     "(channel_id, conversation_id, conversation_kind, active_session_id, "
-                    "updated_at) "
-                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (channel_id, conversation_id) DO NOTHING",
+                    "active_generation_id, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT (channel_id, conversation_id) DO NOTHING",
                     ((normalized_id, *row) for row in pointers),
                 )
 
@@ -490,6 +540,20 @@ class ChannelStateStore:
 
         def migrate(connection: sqlite3.Connection) -> _AccessRoles | None:
             _normalize_legacy_telegram_bindings(connection, normalized_id, old_target=old_scope_id)
+            # The live engine has bridged its active conversation. An Agent
+            # away during the move must find its own selection after returning.
+            old_key = _conversation_anchor(normalized_id, old_scope_id)
+            new_key = _conversation_anchor(normalized_id, new_scope_id)
+            connection.execute(
+                "UPDATE OR IGNORE channel_agent_conversations SET conversation_id = ? "
+                "WHERE channel_id = ? AND conversation_id = ? AND conversation_kind = 'group'",
+                (new_key, normalized_id, old_key),
+            )
+            connection.execute(
+                "DELETE FROM channel_agent_conversations WHERE channel_id = ? "
+                "AND conversation_id = ? AND conversation_kind = 'group'",
+                (normalized_id, old_key),
+            )
             connection.execute(
                 "UPDATE channel_run_buttons SET platform_target = ? "
                 "WHERE channel_id = ? AND platform_target = ?",
@@ -585,14 +649,15 @@ class ChannelStateStore:
 
     def active_session_id(self, channel_id: str, conversation_id: str) -> str | None:
         """Return the Session a conversation currently routes to, if it was moved."""
+        return self.conversation_selection(channel_id, conversation_id)[0]
+
+    def conversation_selection(
+        self, channel_id: str, conversation_id: str
+    ) -> ConversationSelection:
+        """Return the current pointer and the generation required for a resumed selection."""
         normalized_id = _normalize_channel_id(channel_id)
         with self._database.read() as connection:
-            row = connection.execute(
-                "SELECT active_session_id FROM channel_conversations "
-                "WHERE channel_id = ? AND conversation_id = ?",
-                (normalized_id, conversation_id),
-            ).fetchone()
-        return None if row is None else row[0]
+            return _conversation_selection(connection, normalized_id, conversation_id)
 
     def point_conversation(
         self,
@@ -601,33 +666,38 @@ class ChannelStateStore:
         conversation_kind: str,
         session_id: str,
         *,
-        expected_previous: str | None | EllipsisType = ...,
-    ) -> str | None:
+        expected_previous: ConversationSelection | EllipsisType = ...,
+        generation_id: str | None = None,
+    ) -> ConversationSelection:
         """Read the previous pointer and redirect it if the caller's expectation still holds."""
         normalized_id = _normalize_channel_id(channel_id)
         if conversation_kind not in _CONVERSATION_KINDS:
             raise ChannelError(f"Unknown Channel conversation kind: {conversation_kind}")
         updated_at = utc_now_timestamp()
 
-        def point(connection: sqlite3.Connection) -> str | None:
+        def point(connection: sqlite3.Connection) -> ConversationSelection:
             _registered_self_user_id(connection, normalized_id)
-            row = connection.execute(
-                "SELECT active_session_id FROM channel_conversations "
-                "WHERE channel_id = ? AND conversation_id = ?",
-                (normalized_id, conversation_id),
-            ).fetchone()
-            previous = None if row is None else row[0]
+            previous = _conversation_selection(connection, normalized_id, conversation_id)
             if expected_previous is not ... and previous != expected_previous:
                 return previous
             connection.execute(
                 "INSERT INTO channel_conversations "
-                "(channel_id, conversation_id, conversation_kind, active_session_id, updated_at) "
-                "VALUES (?, ?, ?, ?, ?) "
+                "(channel_id, conversation_id, conversation_kind, active_session_id, "
+                "active_generation_id, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (channel_id, conversation_id) DO UPDATE SET "
                 "conversation_kind = excluded.conversation_kind, "
                 "active_session_id = excluded.active_session_id, "
+                "active_generation_id = excluded.active_generation_id, "
                 "updated_at = excluded.updated_at",
-                (normalized_id, conversation_id, conversation_kind, session_id, updated_at),
+                (
+                    normalized_id,
+                    conversation_id,
+                    conversation_kind,
+                    session_id,
+                    generation_id,
+                    updated_at,
+                ),
             )
             return previous
 
@@ -637,7 +707,7 @@ class ChannelStateStore:
         self,
         channel_id: str,
         conversation_id: str,
-        previous_session_id: str | None,
+        previous: ConversationSelection,
         *,
         expected_session_id: str,
     ) -> None:
@@ -647,10 +717,11 @@ class ChannelStateStore:
 
         def restore(connection: sqlite3.Connection) -> None:
             connection.execute(
-                "UPDATE channel_conversations SET active_session_id = ?, updated_at = ? "
+                "UPDATE channel_conversations SET active_session_id = ?, "
+                "active_generation_id = ?, updated_at = ? "
                 "WHERE channel_id = ? AND conversation_id = ? AND active_session_id = ?",
                 (
-                    previous_session_id,
+                    *previous,
                     updated_at,
                     normalized_id,
                     conversation_id,
@@ -1097,13 +1168,23 @@ class ChannelStateStore:
 
     # -- Confirmed outbound Telegram messages -------------------------------------------
 
-    def retarget_telegram_origins(
+    def retarget_agent_origins(
         self, source_agent_id: str, target_agent_id: str, agent_identity: str
     ) -> None:
-        """Retarget Telegram origins of exactly the Agent incarnation being renamed."""
+        """Retarget selections and Telegram origins of this exact Agent incarnation."""
 
         def retarget(connection: sqlite3.Connection) -> None:
             args = (target_agent_id, source_agent_id, agent_identity)
+            connection.execute(
+                "UPDATE channels SET conversation_agent_id = ? WHERE conversation_agent_id = ? "
+                "AND conversation_agent_identity = ?",
+                args,
+            )
+            connection.execute(
+                "UPDATE channel_agent_conversations SET agent_id = ? WHERE agent_id = ? "
+                "AND agent_identity = ?",
+                args,
+            )
             connection.execute(
                 "UPDATE channel_telegram_outbound SET agent_id = ? WHERE agent_id = ? "
                 "AND agent_identity = ?",
@@ -1343,10 +1424,101 @@ def _platform(platform: str) -> str:
     return platform.strip()
 
 
-def _bind_platform(connection: sqlite3.Connection, channel_id: str, platform: str) -> bool:
+def _conversation_selection(
+    connection: sqlite3.Connection, channel_id: str, key: str
+) -> ConversationSelection:
+    # A long peer key from an earlier version may only be known by the
+    # shortened Session id. Explicit navigation under the real key wins.
+    for candidate in dict.fromkeys((key, _anchor_session_id(key))):
+        row = connection.execute(
+            "SELECT active_session_id, active_generation_id FROM channel_conversations "
+            "WHERE channel_id = ? AND conversation_id = ?",
+            (channel_id, candidate),
+        ).fetchone()
+        if row is not None:
+            return row[0], row[1]
+    return None, None
+
+
+def _set_conversation_owner(
+    connection: sqlite3.Connection, channel_id: str, owner: ConversationOwner
+) -> None:
+    connection.execute(
+        "UPDATE channels SET conversation_agent_id = ?, conversation_agent_identity = ?, "
+        "conversation_account = ? WHERE channel_id = ?",
+        (owner.agent_id, owner.identity, owner.account, channel_id),
+    )
+
+
+def _switch_conversations(
+    connection: sqlite3.Connection,
+    channel_id: str,
+    switch: ConversationSwitch,
+    pointers: Sequence[tuple[str, str, str | None, str | None, str]],
+    now: str,
+) -> None:
+    """Save this Agent's latest choices and install only the next Agent's own ones."""
+    previous, current = switch.previous, switch.current
+    owner = (channel_id, previous.agent_id, previous.identity or "", previous.account or "")
+    connection.execute(
+        "DELETE FROM channel_agent_conversations WHERE channel_id = ? AND agent_id = ? "
+        "AND agent_identity = ? AND account = ?",
+        owner,
+    )
+    choices: dict[str, tuple[str, str | None, str | None, str]] = {
+        key: (kind, session_id, switch.generations[session_id], now)
+        for key, (kind, session_id) in switch.anchors.items()
+    }
+    for key, kind, active, generation, updated_at in pointers:
+        if active is not None:
+            # An explicit pointer always wins over a still-live old anchor.
+            choices[key] = (kind, active, generation or switch.generations.get(active), updated_at)
+    if not previous.verified:
+        # Keep only a record that the deterministic anchor is unsafe to reuse.
+        choices = {key: (choice[0], None, None, now) for key, choice in choices.items()}
+    connection.executemany(
+        "INSERT INTO channel_agent_conversations "
+        "(channel_id, agent_id, agent_identity, account, conversation_id, conversation_kind, "
+        "session_id, generation_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ((*owner, key, *choice) for key, choice in choices.items()),
+    )
+
+    # The same slug may have belonged to a different Agent or account before.
+    # In that case even the deterministic anchor can name a different history.
+    selected: dict[str, tuple[str, str, str | None]] = {}
+    for key, kind, session_id, generation, identity, account in connection.execute(
+        "SELECT conversation_id, conversation_kind, session_id, generation_id, "
+        "agent_identity, account "
+        "FROM channel_agent_conversations WHERE channel_id = ? AND agent_id = ?",
+        (channel_id, current.agent_id),
+    ):
+        if (
+            current.verified
+            and session_id is not None
+            and identity == current.identity
+            and account == current.account
+            and switch.returning.get(session_id) == generation
+        ):
+            # A missing target with no generation can still be a pending /new.
+            selected[key] = (kind, session_id, generation)
+        elif key not in selected:
+            selected[key] = (kind, new_session_id(), None)
+    connection.executemany(
+        "INSERT INTO channel_conversations "
+        "(channel_id, conversation_id, conversation_kind, active_session_id, "
+        "active_generation_id, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ((channel_id, key, *choice, now) for key, choice in selected.items()),
+    )
+    _set_conversation_owner(connection, channel_id, current)
+
+
+def _bind_platform(
+    connection: sqlite3.Connection, channel_id: str, platform: str, agent_id: str | None
+) -> bool:
     """Record ``platform`` for a registered Channel; reset state recorded for another one."""
     row = connection.execute(
-        "SELECT platform FROM channels WHERE channel_id = ?", (channel_id,)
+        "SELECT platform, conversation_agent_id FROM channels WHERE channel_id = ?", (channel_id,)
     ).fetchone()
     recorded = row[0]
     if recorded == platform:
@@ -1356,11 +1528,18 @@ def _bind_platform(connection: sqlite3.Connection, channel_id: str, platform: st
             "UPDATE channels SET platform = ? WHERE channel_id = ?", (platform, channel_id)
         )
         return False
-    kept = connection.execute(
-        "SELECT conversation_id, conversation_kind, active_session_id, updated_at "
-        "FROM channel_conversations WHERE channel_id = ? AND conversation_id = ?",
-        (channel_id, main_conversation_id(channel_id)),
-    ).fetchall()
+    # Even the platform-neutral main conversation belongs to one Agent.
+    # This also covers a crash after publishing a simultaneous Agent change.
+    kept = (
+        []
+        if agent_id is not None and row[1] not in (None, agent_id)
+        else connection.execute(
+            "SELECT conversation_id, conversation_kind, active_session_id, "
+            "active_generation_id, updated_at "
+            "FROM channel_conversations WHERE channel_id = ? AND conversation_id = ?",
+            (channel_id, main_conversation_id(channel_id)),
+        ).fetchall()
+    )
     default_policy = connection.execute(
         "SELECT mode FROM channel_member_tool_policies "
         "WHERE channel_id = ? AND access_scope_id = ''",
@@ -1387,8 +1566,9 @@ def _bind_platform(connection: sqlite3.Connection, channel_id: str, platform: st
         )
     connection.executemany(
         "INSERT INTO channel_conversations "
-        "(channel_id, conversation_id, conversation_kind, active_session_id, updated_at) "
-        "VALUES (?, ?, ?, ?, ?)",
+        "(channel_id, conversation_id, conversation_kind, active_session_id, "
+        "active_generation_id, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
         [(channel_id, *row) for row in kept],
     )
     return True

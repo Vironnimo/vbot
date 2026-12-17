@@ -16,16 +16,43 @@ import { listingErrorReason } from './pathPicker.js';
 const BARE_TOKEN_CHARS = String.raw`\p{L}\p{M}\p{N}_./\\-`;
 const MENTION_TOKEN_PATTERN = new RegExp(`[${BARE_TOKEN_CHARS}]`, 'u');
 const BARE_PATH_PATTERN = new RegExp(`^[${BARE_TOKEN_CHARS}]+$`, 'u');
-const MENTION_EXTRACT_PATTERN = new RegExp(
-  String.raw`(^|[^@${BARE_TOKEN_CHARS}])@(?:"((?:[^"\\]|\\[\s\S])+)"|([${BARE_TOKEN_CHARS}]+))`,
-  'gu',
+const QUOTED_BODY = String.raw`(?:[^"\\\n]|\\[^\n])*`;
+const COMPLETE_MENTION = new RegExp(
+  String.raw`@(?:"(${QUOTED_BODY})"|([${BARE_TOKEN_CHARS}]+))`,
+  'uy',
 );
 const QUOTED_ESCAPE_PATTERN = /\\(["\\])/g;
+
+// Recognize a quoted "@" before it can consume a later quote as a filename.
+// An unfinished @" owns its quote, but it must not consume closing backticks.
+// As on completion, a quote opening the next word or @"path" is not a closer.
+const QUOTED_MARKER = String.raw`"${QUOTED_BODY}(?!(?<=[\s@])"[\p{L}\p{N}])"`;
+const INLINE_MARKERS = new RegExp(
+  String.raw`"@"(?![\p{L}\p{N}_])|(?<![@${BARE_TOKEN_CHARS}])@(?:${QUOTED_MARKER}|")?|\\[^\n]|\x60+|["'“”‘’„‚«»‹›]`,
+  'gu',
+);
+const QUOTE_END = {
+  '"': '"',
+  "'": "'",
+  '“': '”',
+  '‘': '’',
+  '„': '“',
+  '‚': '‘',
+  '«': '»',
+  '»': '«',
+  '‹': '›',
+  '›': '‹',
+};
+const WORD_CHAR = /[\p{L}\p{M}\p{N}_]/u;
 
 // Trailing sentence punctuation is not part of a bare path: "see @foo.py."
 // mentions foo.py. Trimming is retried against the file list, so a file
 // literally named "foo.py." (matched exactly first) still wins.
-const TRAILING_PUNCTUATION_PATTERN = /[.,;:!?)]+$/;
+function withoutTrailingPunctuation(token) {
+  let end = token.length;
+  while (end && '.,;:!?)'.includes(token[end - 1])) end--;
+  return token.slice(0, end);
+}
 
 // Directories whose entries a send may list to confirm typed mentions.
 const MAX_CONFIRMED_DIRECTORIES = 20;
@@ -54,44 +81,157 @@ export const findOpenQuotedMention = (text, cursor) => {
     return null;
   }
   const inner = value.slice(start + 2, end);
+  if (inner.includes('\n')) return null;
   for (let index = 0; index < inner.length; index += 1) {
     if (inner[index] === '\\') {
       index += 1;
-    } else if (inner[index] === '"' || inner[index] === '\n') {
+    } else if (inner[index] === '"') {
       return null;
     }
   }
   return { start, query: inner.replace(QUOTED_ESCAPE_PATTERN, '$1') };
 };
 
-// All boundary-anchored @-tokens in a message, in order, deduplicated.
-export const extractMentionTokens = (text) => {
-  if (typeof text !== 'string' || !text.includes('@')) {
-    return [];
+// Split only at block boundaries. Inline code and quoted prose can wrap
+// across lines, but cannot swallow a mention in the next paragraph.
+function* proseBlocks(text) {
+  let start = 0;
+  let fence = '';
+  let listIndent = 0;
+  for (let offset = 0; offset < text.length;) {
+    const newline = text.indexOf('\n', offset);
+    const end = newline < 0 ? text.length : newline;
+    const line = text.slice(offset, text[end - 1] === '\r' ? end - 1 : end);
+    // A list item can start directly with a blockquote or fence. Its
+    // continuation lines may indent the closing fence by the list prefix.
+    const list = !fence && /^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+/u.exec(line);
+    const body = list ? line.slice(list[0].length) : line;
+    const marker = /^( *)(`{3,}|~{3,})(.*)$/u.exec(body);
+    const opens =
+      marker &&
+      marker[1].length <= 3 &&
+      (marker[2][0] === '~' || !marker[3].includes('`'));
+    if (fence || opens || /^(?:\s*$| {0,3}[>\t]| {4})/u.test(body)) {
+      if (start < offset) yield [start, text.slice(start, offset)];
+      start = end + 1;
+      if (fence) {
+        if (
+          marker &&
+          marker[1].length <= listIndent + 3 &&
+          marker[2].startsWith(fence) &&
+          !marker[3].trim()
+        )
+          fence = '';
+      } else if (opens) {
+        fence = marker[2];
+        listIndent = list ? list[0].length : 0;
+      }
+    }
+    offset = end + 1;
   }
-  const tokens = [];
-  for (const match of text.matchAll(MENTION_EXTRACT_PATTERN)) {
-    const token =
-      match[2] !== undefined
-        ? match[2].replace(QUOTED_ESCAPE_PATTERN, '$1')
-        : match[3];
-    if (token && !tokens.includes(token)) {
-      tokens.push(token);
+  if (start < text.length) yield [start, text.slice(start)];
+}
+
+// Index the nearest closing marker in one reverse pass. Repeated unmatched
+// delimiters must not make every keystroke rescan the rest of the message.
+// Resolve code first so quotation marks inside it never end a prose quote.
+function outsidePairs(markers, text, code) {
+  const next = new Map();
+  const ends = new Map();
+  for (let i = markers.length - 1; i >= 0; i--) {
+    const { 0: mark, index } = markers[i];
+    if (mark[0] === '@' || mark[0] === '\\' || code !== (mark[0] === '`'))
+      continue;
+    const afterWord = WORD_CHAR.test(text[index - 1] ?? '');
+    if (
+      (mark === "'" || mark === '’') &&
+      afterWord &&
+      WORD_CHAR.test(text[index + 1] ?? '')
+    )
+      continue;
+    const close = code ? mark : QUOTE_END[mark];
+    if (
+      close &&
+      (!afterWord || (mark !== '"' && mark !== "'")) &&
+      next.has(close)
+    ) {
+      ends.set(index, next.get(close));
+    }
+    next.set(mark, index + mark.length);
+  }
+
+  let skipUntil = 0;
+  return markers.filter(({ 0: mark, index }) => {
+    if (index < skipUntil) return false;
+    if (ends.has(index)) {
+      skipUntil = ends.get(index);
+      return false;
+    }
+    if (code && mark[0] === '`') {
+      // While typing an unfinished code span, suppress the picker to EOL.
+      const newline = text.indexOf('\n', index);
+      skipUntil = newline < 0 ? text.length : newline;
+      return false;
+    }
+    return true;
+  });
+}
+
+function* mentionSites(text) {
+  if (typeof text !== 'string' || !text.includes('@')) return;
+  for (const [offset, block] of proseBlocks(text)) {
+    if (!block.includes('@')) continue;
+    const markers = [...block.matchAll(INLINE_MARKERS)];
+    const prose = outsidePairs(markers, block, true);
+    let pathEnd = 0;
+    for (const marker of outsidePairs(prose, block, false)) {
+      if (marker[0][0] !== '@' || marker.index < pathEnd) continue;
+      const start = offset + marker.index;
+      COMPLETE_MENTION.lastIndex = start;
+      const match = COMPLETE_MENTION.exec(text);
+      if (!match) {
+        if (text[start + 1] === '"') {
+          const newline = block.indexOf('\n', marker.index);
+          pathEnd = newline < 0 ? block.length : newline;
+        }
+        yield { start };
+        continue;
+      }
+      pathEnd = marker.index + match[0].length;
+      const token =
+        match[1] !== undefined
+          ? match[1].replace(QUOTED_ESCAPE_PATTERN, '$1')
+          : match[2];
+      yield { start, end: start + match[0].length, token };
     }
   }
-  return tokens;
-};
+}
+
+// A lone @ or an unfinished quoted path is a picker site but not a file yet.
+export function isLiteralMention(text, start) {
+  if (text?.[start] !== '@') return false;
+  for (const site of mentionSites(text)) {
+    if (site.start >= start) return site.start !== start;
+  }
+  return true;
+}
+
+// Offsets are the original textarea's UTF-16 indices, with an exclusive end.
+export function mentionOccurrences(text) {
+  return [...mentionSites(text)].filter(({ token }) => token);
+}
+
+export function extractMentionTokens(text) {
+  return [...new Set(mentionOccurrences(text).map(({ token }) => token))];
+}
 
 // Completion is line-local. Never take a quote in the next paragraph as
 // the end of the token, or consume sentence punctuation after the caret.
 export function mentionReplacementEnd(text, start, cursor) {
-  const newline = text.indexOf('\n', cursor);
-  const first = text
-    .slice(start, newline === -1 ? undefined : newline)
-    .matchAll(MENTION_EXTRACT_PATTERN)
-    .next().value;
-  if (first?.index !== 0) return cursor;
-  const token = first[0].replace(TRAILING_PUNCTUATION_PATTERN, '');
+  COMPLETE_MENTION.lastIndex = start;
+  const first = COMPLETE_MENTION.exec(text);
+  if (!first) return cursor;
+  const token = withoutTrailingPunctuation(first[0]);
   const end = start + token.length;
   // In an unfinished quote followed by ` and @"other file"` or ` "text"`,
   // the next quote opens another word. Preserve that text on completion.
@@ -110,8 +250,29 @@ export function mentionReplacementEnd(text, start, cursor) {
 // trimmed.
 function mentionVariants(token) {
   const normalized = token.replaceAll('\\', '/');
-  const trimmed = normalized.replace(TRAILING_PUNCTUATION_PATTERN, '');
+  const trimmed = withoutTrailingPunctuation(normalized);
   return [...new Set([token, normalized, trimmed])].filter(Boolean);
+}
+
+export function matchesMentionPath(token, path) {
+  return mentionVariants(token).includes(path);
+}
+
+// Two drafts can name the same file. Keep conflicting roots visible until
+// the user selects the path again, even if it exists under both roots.
+export function retainedFileSelections(text, files, picked = null) {
+  if (!files.length && !picked) return files;
+  const paths = new Set(extractMentionTokens(text).flatMap(mentionVariants));
+  const seen = new Set();
+  const kept = files.filter(({ path, root }) => {
+    if (path === picked?.path || !paths.has(path)) return false;
+    const key = `${root ?? ''}\0${path}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (picked && paths.has(picked.path)) kept.push(picked);
+  return kept;
 }
 
 // A typed path that is absolute (`/x`, `C:/x`) or has a `..` segment would
@@ -136,22 +297,40 @@ function splitMentionPath(path) {
  */
 export async function resolveMentionFiles(
   tokens,
-  { files = null, listedEntries = null, listFiles = null } = {},
+  {
+    files = null,
+    listedEntries = null,
+    listFiles = null,
+    checkRoot = null,
+    selectedPaths = [],
+  } = {},
 ) {
-  if (files === null && listFiles) files = (await listFiles())?.files;
+  if (files === null && listFiles) {
+    const listing = await listFiles();
+    checkRoot?.(listing?.root);
+    files = listing?.files;
+  }
   const indexed = new Set(Array.isArray(files) ? files : []);
+  const selected = new Set(selectedPaths);
   const resolved = new Map();
+  const required = [];
   const unresolved = [];
   for (const token of tokens) {
-    const match = mentionVariants(token).find((path) => indexed.has(path));
+    const variants = mentionVariants(token);
+    const picked = variants.filter((path) => selected.has(path));
+    const paths = picked.length ? picked : variants;
+    const match = paths.find((path) => indexed.has(path));
     if (match) resolved.set(token, match);
-    else unresolved.push(token);
+    else if (picked.length) required.push([token, paths]);
+    else unresolved.push([token, paths]);
   }
 
-  if (unresolved.length > 0 && listFiles) {
+  if ((required.length || unresolved.length) && listFiles) {
+    // Reserve the bounded directory lookups for explicit selections first.
+    const pending = [...required, ...unresolved];
     const listedFiles = new Map();
-    for (const token of unresolved) {
-      for (const path of mentionVariants(token)) {
+    for (const [, paths] of pending) {
+      for (const path of paths) {
         const { directory } = splitMentionPath(path);
         if (
           !leavesRoot(path) &&
@@ -166,9 +345,12 @@ export async function resolveMentionFiles(
       [...listedFiles.keys()].map(async (directory) => {
         let names = new Set();
         try {
-          const entries =
-            listedEntries?.(directory) ??
-            (await listFiles({ directory }))?.entries;
+          let entries = listedEntries?.(directory);
+          if (!entries) {
+            const listing = await listFiles({ directory });
+            checkRoot?.(listing?.root);
+            entries = listing?.entries;
+          }
           names = new Set(
             (Array.isArray(entries) ? entries : [])
               .filter((entry) => entry?.kind === 'file')
@@ -186,8 +368,8 @@ export async function resolveMentionFiles(
         listedFiles.set(directory, names);
       }),
     );
-    for (const token of unresolved) {
-      const match = mentionVariants(token).find((path) => {
+    for (const [token, paths] of pending) {
+      const match = paths.find((path) => {
         // Another token can have listed the root even when this path is absolute.
         if (leavesRoot(path)) return false;
         const { directory, name } = splitMentionPath(path);
@@ -197,14 +379,12 @@ export async function resolveMentionFiles(
     }
   }
 
-  const mentions = [];
+  const mentions = new Set();
   for (const token of tokens) {
     const match = resolved.get(token);
-    if (match && !mentions.includes(match)) {
-      mentions.push(match);
-    }
+    if (match) mentions.add(match);
   }
-  return mentions;
+  return [...mentions];
 }
 
 /**

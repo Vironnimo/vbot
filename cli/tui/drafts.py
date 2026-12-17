@@ -46,6 +46,7 @@ _FIELDS = frozenset(
         "draft",
         "attachments",
         "mentions",
+        "mention_roots",
         "overrides",
         "uncertain",
         "uncertain_submission",
@@ -59,6 +60,9 @@ _SHAPE = json_document(
 
 
 def _validate_input(value: JsonObject, location: str, errors: list[JsonDiagnostic]) -> None:
+    roots = value.get("mention_roots", {})
+    if not isinstance(roots, dict) or not all(isinstance(root, str) for root in roots.values()):
+        add_error(errors, f"{location}.mention_roots", "must map file paths to working directories")
     for key in ("attachments", "mentions"):
         values = value.get(key)
         if not isinstance(values, list):
@@ -207,6 +211,7 @@ def saved_input_record(value: JsonObject) -> JsonObject:
         draft=kept_draft(value["text"]),
         attachments=copy.deepcopy(value.get("attachments", [])),
         mentions=list(value.get("mentions", [])),
+        mention_roots=dict(value.get("mention_roots", {})),
         retry_submission=(
             None
             if _contains_api_key(value.get("retry_submission"))

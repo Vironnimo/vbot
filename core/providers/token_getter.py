@@ -17,7 +17,7 @@ from core.providers.account_catalogs import OAUTH_CATALOG_GRANT, credential_fing
 from core.providers.accounts import Account
 from core.providers.errors import ProviderAuthError, ProviderError, ProviderRateLimitError
 from core.providers.http import transport_error_cause, wrap_network_error
-from core.providers.openai_subscription_auth import openai_subscription_token_extra
+from core.providers.openai_subscription_auth import refreshed_openai_token_extra
 from core.providers.providers import (
     MINIMAX_OAUTH_DEVICE_FLOW,
     NOUS_OAUTH_DEVICE_FLOW,
@@ -319,7 +319,7 @@ class OAuthTokenGetter:
                     response_data, self._oauth_config.scopes
                 )
             if self._oauth_config.device_flow == OPENAI_CODEX_DEVICE_FLOW:
-                extra.update(openai_subscription_token_extra(access_token))
+                extra = refreshed_openai_token_extra(token.access_token, token.extra, access_token)
             if self._oauth_config.device_flow == MINIMAX_OAUTH_DEVICE_FLOW:
                 try:
                     expires_at = resolve_minimax_oauth_expiry(

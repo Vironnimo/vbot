@@ -165,6 +165,9 @@ def main_conversation_id(channel_id: str) -> str:
     return f"ch-{channel_id}-main"
 
 
+type ConversationSelection = tuple[str | None, str | None]
+
+
 class ConversationPointerStore(Protocol):
     """Durable routing pointers from a conversation anchor to its active Session.
 
@@ -174,7 +177,9 @@ class ConversationPointerStore(Protocol):
     threads.
     """
 
-    def active_session_id(self, channel_id: str, conversation_id: str) -> str | None: ...
+    def conversation_selection(
+        self, channel_id: str, conversation_id: str
+    ) -> ConversationSelection: ...
 
     def point_conversation(
         self,
@@ -183,14 +188,15 @@ class ConversationPointerStore(Protocol):
         conversation_kind: str,
         session_id: str,
         *,
-        expected_previous: str | None | EllipsisType = ...,
-    ) -> str | None: ...
+        expected_previous: ConversationSelection | EllipsisType = ...,
+        generation_id: str | None = None,
+    ) -> ConversationSelection: ...
 
     def restore_conversation_pointer(
         self,
         channel_id: str,
         conversation_id: str,
-        previous_session_id: str | None,
+        previous: ConversationSelection,
         *,
         expected_session_id: str,
     ) -> None: ...

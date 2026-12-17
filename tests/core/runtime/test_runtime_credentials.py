@@ -8,21 +8,101 @@ import threading
 from dataclasses import replace
 from unittest.mock import Mock
 
+import httpx
 import pytest
+import respx
 
 from core.chat.errors import ChatError
 from core.chat.model_resolution import _resolve_agent_connection
-from core.providers.account_catalogs import account_model_routes
-from core.providers.accounts import ConnectionRef
+from core.providers.account_catalogs import account_model_routes, credential_fingerprint
+from core.providers.accounts import Account, ConnectionRef
+from core.providers.token_getter import OAuthTokenGetter
+from core.providers.token_store import OAuthToken, TokenStore
 from core.runtime.runtime import Runtime
 from core.secrets import CREDENTIALS, SecretStore
 from core.utils.config import Config
 from core.utils.errors import ConfigError
 from tests.core.channels.channels_test_support import make_config
 from tests.core.extensions.extension_test_support import write_extension
+from tests.core.providers.oauth_test_support import (
+    OPENAI_TOKEN_URL,
+    jwt_with_account,
+    openai_oauth_config,
+)
 from tests.core.providers.usage_test_support import USAGE_RESPONSES, FakeTransport
 
 OPENROUTER = ConnectionRef("openrouter", "openrouter:api-key")
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_restart_reuses_only_usage_of_the_same_login(
+    initialized_runtime_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = initialized_runtime_config
+    secrets = SecretStore(config.data_dir)
+    key = "OLLAMA_API_KEY__WORK"
+    monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OLLAMA_API_KEY", "unchanged")
+    secrets.set_entry(CREDENTIALS, key, "first-key")
+    tokens = TokenStore(secrets)
+    account = Account("openai", "subscription")
+    access = jwt_with_account("same-account")
+    tokens.save(account, OAuthToken(access, "refresh"))
+    other = Account("openai", "subscription", "other")
+    tokens.save(other, OAuthToken(access + "-other"))
+    routed = Account("openai", "subscription", "routed")
+    tokens.save(routed, OAuthToken("opaque", extra={"chatgpt_account_id": "first"}))
+    copilot = Account("github-copilot", "oauth")
+    tokens.save(copilot, OAuthToken("short-lived", extra={"github_oauth_token": "github-login"}))
+    transport = FakeTransport(USAGE_RESPONSES)
+    monkeypatch.setattr("core.providers.usage.HttpxUsageTransport.get", transport.get)
+    runtime = Runtime(config, safe_startup_mode="test")
+    runtime.start()
+    try:
+        assert await runtime.provider_usage.collect_history_sample()
+        history = (await runtime.provider_usage.history_report()).samples
+        calls = len(transport.calls)
+    finally:
+        await runtime.aclose()
+
+    proof = (config.data_dir / "artifacts" / "provider-usage-logins").read_bytes()
+    public = str(history[0].to_dict()).encode()
+    for token in ("first-key", access, "github-login"):
+        assert token.encode() not in proof + public
+        assert credential_fingerprint(token).encode() not in proof + public
+
+    # A replaced API key and a new login to the same workspace must not
+    # inherit the old measurements. Ordinary OAuth renewal is different.
+    secrets.set_entry(CREDENTIALS, key, "replacement")
+    tokens.save(other, OAuthToken(access + "-reconnected"))
+    tokens.save(routed, OAuthToken("opaque", extra={"chatgpt_account_id": "second"}))
+    tokens.save(copilot, OAuthToken("renewed", extra={"github_oauth_token": "github-login"}))
+    getter = OAuthTokenGetter(tokens, account, openai_oauth_config())
+    respx.post(OPENAI_TOKEN_URL).mock(
+        return_value=httpx.Response(200, json={"access_token": access + "2", "expires_in": 600})
+    )
+    await getter.refresh_after_rejection(access, status_code=401, response_body="")
+
+    runtime.start()
+    try:
+        assert await runtime.provider_usage._initial_history_delay() > 0  # noqa: SLF001
+        restored = {
+            (row["connection"], row["account"]) for row in runtime.provider_usage.observations()
+        }
+        assert ("ollama-cloud:api-key", "default") in restored
+        assert ("openai:subscription", "default") in restored
+        assert ("github-copilot:oauth", "default") in restored
+        previous = {(row["connection"], row["account"]) for row in history[0].providers}
+        assert previous - restored == {
+            ("ollama-cloud:api-key", "work"),
+            ("openai:subscription", "other"),
+            ("openai:subscription", "routed"),
+        }
+        assert (await runtime.provider_usage.history_report()).samples == history
+        assert len(transport.calls) == calls
+    finally:
+        await runtime.aclose()
 
 
 @pytest.mark.asyncio

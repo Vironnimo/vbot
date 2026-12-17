@@ -435,7 +435,10 @@ async def test_terminal_stop_uses_a_bounded_timeline_to_find_the_active_run() ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("edited", ["Edited @first.txt", "/secret NPM_TOKEN npm_value"])
+@pytest.mark.parametrize(
+    "edited",
+    ["Edited @first.txt", "/secret NPM_TOKEN npm_value", "Example `@first.txt`"],
+)
 async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(
     edited: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -468,7 +471,11 @@ async def test_queue_edit_shortcut_does_not_send_the_hidden_draft(
         await pilot.pause()
         # The Queue keeps what it holds, so a Secret value never enters it.
         secret = edited.startswith("/secret")
-        if not secret:
+        if edited.startswith("Example"):
+            assert fail_listing
+            updates = [p for method, p in server.calls if method == "chat.queue_update"]
+            assert len(updates) == 1 and "file_mentions" not in updates[0]
+        elif not secret:
             assert server.queued[0]["content"] == "Queue text"
             assert isinstance(app.screen, TextDialog)
             assert app.screen.query_one(TextArea).text == edited

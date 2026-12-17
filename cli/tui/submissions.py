@@ -26,7 +26,7 @@ from cli.tui.drafts import (
     saved_input_record,
     secret_command_argument,
 )
-from cli.tui.mentions import resolve_mentions
+from cli.tui.mentions import resolve_mentions, retained_mentions
 from cli.tui.rendering import pretty
 from cli.tui.state import Conversation, JsonObject
 from cli.tui.transport import ClientError
@@ -248,6 +248,7 @@ class SubmissionController:
         view.retry_submission = None
         if view.draft == original.get("text"):
             view.draft = ""
+        remaining_text = view.draft
         if self.app.conversation is view:
             composer = self.app.query_one("#composer", TextArea)
             if composer.text == original.get("text"):
@@ -255,11 +256,13 @@ class SubmissionController:
                 # event reaches the saved view; the composer is authoritative.
                 view.draft = ""
                 composer.load_text("")
+            remaining_text = composer.text
         submitted_ids = {item["attachment_id"] for item in original.get("attachments", [])}
         view.attachments = [
             item for item in view.attachments if item["attachment_id"] not in submitted_ids
         ]
-        view.mentions = [item for item in view.mentions if item not in original.get("mentions", [])]
+        # A later draft may still deliberately refer to the same file.
+        view.keep_mentions(retained_mentions(remaining_text, view.mentions))
         self.changed(view)
 
     def snapshot(self, view: Conversation) -> JsonObject:
@@ -267,6 +270,7 @@ class SubmissionController:
             "text": view.draft,
             "attachments": copy.deepcopy(view.attachments),
             "mentions": list(view.mentions),
+            "mention_roots": dict(view.mention_roots),
             "agent": view.agent,
             "session": view.session,
             "generation_id": view.generation_id,
@@ -392,12 +396,14 @@ class SubmissionController:
                 return
             later_draft = self.snapshot(view)
             if any(later_draft[key] for key in ("text", "attachments", "mentions")) and any(
-                later_draft[key] != original.get(key) for key in ("text", "attachments", "mentions")
+                later_draft[key] != original.get(key, {})
+                for key in ("text", "attachments", "mentions", "mention_roots")
             ):
                 self.saved_drafts.append(later_draft)
             view.draft = original["text"]
             view.attachments = original["attachments"]
             view.mentions = original["mentions"]
+            view.mention_roots = dict(original.get("mention_roots", {}))
             view.uncertain = False
             view.uncertain_submission = None
             view.retry_submission = (
@@ -417,22 +423,20 @@ class SubmissionController:
         if view.session is None:
             view.pending_session_id = view.pending_session_id or new_id("ses")
             request["new_session"]["session_id"] = view.pending_session_id
+        selected = retained_mentions(text, view.mentions)
+        roots = {path: view.mention_roots[path] for path in selected if path in view.mention_roots}
         submitted: JsonObject = {
             "text": text,
             "attachments": copy.deepcopy(view.attachments),
-            "mentions": list(view.mentions),
+            "mentions": selected,
+            "mention_roots": roots,
         }
         self.pending.add(id(view))
         self.changed(view)
         try:
             previous = view.retry_submission
             previous_request = (previous or {}).get("request") or {}
-            implicit_project = (
-                view.session is None
-                and view.ssh_directory is None
-                and not view.project_selected
-                and "@" not in view.agent
-            )
+            implicit_project = view.uses_default_project
             previous_session = previous_request.get("new_session")
             if implicit_project and previous_session and previous_request.get("file_mentions"):
                 # The file lookup pinned the displayed default for this request.
@@ -444,8 +448,8 @@ class SubmissionController:
                 previous
                 and previous_session == request.get("new_session")
                 and all(
-                    previous.get(key) == submitted[key]
-                    for key in ("text", "attachments", "mentions")
+                    previous.get(key, {}) == submitted[key]
+                    for key in ("text", "attachments", "mentions", "mention_roots")
                 )
                 and all(
                     previous_request.get(key) == request.get(key)
@@ -459,13 +463,14 @@ class SubmissionController:
                     # its proposed Session cannot belong to the earlier attempt.
                     view.pending_session_id = new_id("ses")
                     request["new_session"]["session_id"] = view.pending_session_id
-                mention_params = view.params(draft=True, files=True)
-                if implicit_project and "@" in text:
-                    row = self.app._agent_row(view.agent)
-                    if row and "root_project_id" in row:
-                        mention_params["working_project_id"] = row["root_project_id"]
+                mention_params = self.app.file_params(view)
                 request_agent = view.agent
-                mention_paths = await resolve_mentions(self.app.client, mention_params, text)
+                mention_paths = await resolve_mentions(
+                    self.app.client,
+                    mention_params,
+                    text,
+                    selected={path: roots.get(path) for path in selected},
+                )
                 if not view.available or view.agent != request_agent:
                     self.app._notice(
                         "The conversation changed while resolving files. Your draft is retained."
@@ -482,6 +487,10 @@ class SubmissionController:
                 submitted["request"] = copy.deepcopy(request)
             await self._dispatch(view, submitted)
         except ClientError as exc:
+            if selected:
+                # Reselection must see the current working tree, even without
+                # a separate change event for the directory or its contents.
+                self.app.suggestions.invalidate()
             self.app._notice(str(exc) + " Your draft is retained.", error=True)
             self.app.navigation.schedule_refresh()
         finally:

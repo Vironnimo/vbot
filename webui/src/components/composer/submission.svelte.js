@@ -1,7 +1,9 @@
 import {
   clearDraft,
   getDraft,
+  getDraftFiles,
   pushHistory,
+  sameDraftFiles,
   setDraft,
   subscribeComposerAgentRenames,
 } from '$lib/composerMemory.js';
@@ -9,9 +11,42 @@ import { renameAgentInKey } from '$lib/chatState/sessionState.js';
 import {
   extractMentionTokens,
   resolveMentionFiles,
+  retainedFileSelections,
 } from '$lib/fileMentions.js';
 import { isBareSecretCommand } from '$lib/agentSecrets.js';
+import { t } from '$lib/i18n.js';
 import { pendingWidgetStates } from '$lib/widgetStates.svelte.js';
+
+// A picked path belongs to the directory that offered it. A restored or
+// retargeted draft has to confirm that directory again, even if the same
+// relative path exists at its new location.
+function resolveDraftFiles(snapshot) {
+  const {
+    selectedFiles,
+    mentionTokens,
+    fileCandidates,
+    listedEntries,
+    listFiles,
+  } = snapshot;
+  function checkRoot(root) {
+    const changed = selectedFiles.find(
+      (file) => file.root && file.root !== root,
+    );
+    if (changed)
+      throw new Error(
+        t('chat.fileMention.changedFolder', { name: changed.path }),
+      );
+  }
+  // A Project can be repointed without replacing the mounted picker.
+  // A cached match cannot verify a selection at the time of this send.
+  return resolveMentionFiles(mentionTokens, {
+    files: selectedFiles.length ? null : fileCandidates,
+    listedEntries: selectedFiles.length ? null : listedEntries,
+    listFiles,
+    checkRoot,
+    selectedPaths: selectedFiles.map((file) => file.path),
+  });
+}
 
 // Snapshot a submission before asynchronous lookups, then consume only its admitted draft.
 export function createComposerSubmission(context) {
@@ -44,6 +79,7 @@ export function createComposerSubmission(context) {
     failedDraft = {
       key: snapshot.draftKey,
       content: snapshot.content,
+      selectedFiles: snapshot.selectedFiles,
       attachments: snapshot.attachments.map((entry) => entry.source),
       captures: snapshot.captures,
       message: String(error?.message ?? error),
@@ -58,6 +94,7 @@ export function createComposerSubmission(context) {
     draftKey: context.draftKey,
     historyKey: context.historyKey,
     mentionTokens: extractMentionTokens(context.content),
+    selectedFiles: context.selectedFiles,
     fileCandidates:
       picker.fileCandidates === null ? null : Array.from(picker.fileCandidates),
     listedEntries: picker.listedEntries(),
@@ -118,11 +155,14 @@ export function createComposerSubmission(context) {
       const fileMentions =
         snapshot.mentionTokens.length === 0
           ? []
-          : await resolveMentionFiles(snapshot.mentionTokens, {
-              files: snapshot.fileCandidates,
-              listedEntries: snapshot.listedEntries,
-              listFiles: snapshot.listFiles,
-            });
+          : await resolveDraftFiles(snapshot);
+      const missing = snapshot.selectedFiles.find(
+        (file) => !fileMentions.includes(file.path),
+      );
+      if (missing)
+        throw new Error(
+          t('chat.fileMention.unconfirmed', { name: missing.path }),
+        );
       await finishSubmit(snapshot, fileMentions);
     } catch (error) {
       recordFailure(snapshot, error);
@@ -243,14 +283,9 @@ export function createComposerSubmission(context) {
     const movedText = getDraft(fromKey);
     const keptText = getDraft(toKey);
     if (movedText && (merge || !keptText)) {
-      setDraft(
-        toKey,
-        keptText
-          ? `${keptText}
-
-${movedText}`
-          : movedText,
-      );
+      const text = keptText ? `${keptText}\n\n${movedText}` : movedText;
+      const files = [...getDraftFiles(toKey), ...getDraftFiles(fromKey)];
+      setDraft(toKey, text, retainedFileSelections(text, files));
       clearDraft(fromKey);
     }
     const fromScope = media.attachmentScopeForDraftKey(fromKey);
@@ -282,10 +317,12 @@ ${movedText}`
     const stillShown =
       context.draftKey === snapshot.draftKey &&
       context.recalled === snapshot.recalled &&
-      context.content === snapshot.content;
+      context.content === snapshot.content &&
+      sameDraftFiles(context.selectedFiles, snapshot.selectedFiles);
     if (
       !snapshot.recalled &&
-      getDraft(snapshot.draftKey) === snapshot.content
+      getDraft(snapshot.draftKey) === snapshot.content &&
+      sameDraftFiles(getDraftFiles(snapshot.draftKey), snapshot.selectedFiles)
     ) {
       clearDraft(snapshot.draftKey);
     }
@@ -313,6 +350,7 @@ ${movedText}`
       trimmedContent: command,
       inputOrigin: '',
       mentionTokens: [],
+      selectedFiles: [],
       attachments: [],
       captures: [],
       widgetStates: [],
@@ -341,6 +379,7 @@ ${movedText}`
         !failedDraft ||
         failedDraft.key !== context.draftKey ||
         failedDraft.content !== context.content ||
+        !sameDraftFiles(failedDraft.selectedFiles, context.selectedFiles) ||
         (captures &&
           (failedDraft.captures.length !== captures.pending.length ||
             failedDraft.captures.some(

@@ -33,7 +33,7 @@ class ComposerSuggestions:
     def __init__(self, app: ConversationApp) -> None:
         self.app = app
         self.state = CompletionState()
-        self.catalogs: dict[tuple[Any, ...], list[Any]] = {}
+        self.catalogs: dict[tuple[Any, ...], tuple[list[Any], str | None]] = {}
         self.loading: set[tuple[Any, ...]] = set()
         self.catalog_revision = 0
         self._completed: tuple[tuple[Any, ...], int, Trigger] | None = None
@@ -109,11 +109,12 @@ class ComposerSuggestions:
         if catalog is None:
             self.load_catalog(view, trigger.kind)
             return None
+        items, root = catalog
         if trigger.kind == "commands":
-            return command_suggestions(catalog)
+            return command_suggestions(items)
         if trigger.kind == "models":
-            return model_suggestions(catalog, current=model_reference(self.app, view))
-        return file_suggestions(catalog)
+            return model_suggestions(items, current=model_reference(self.app, view))
+        return file_suggestions(items, root)
 
     def load_catalog(self, view: Conversation, kind: str) -> None:
         """Read the catalog the popup needs, once per conversation and kind."""
@@ -126,6 +127,7 @@ class ComposerSuggestions:
             self.catalogs.clear()
 
         async def load() -> None:
+            root = None
             try:
                 if kind == "commands":
                     response = await self.app.client.rpc(
@@ -137,9 +139,9 @@ class ComposerSuggestions:
                         "models", []
                     )
                 else:
-                    items = (
-                        await self.app.client.rpc("files.list", view.params(draft=True, files=True))
-                    ).get("files", [])
+                    response = await self.app.client.rpc("files.list", self.app.file_params(view))
+                    items = response.get("files", [])
+                    root = response.get("root")
             except ClientError, OSError:
                 trigger = self.state.trigger
                 if (
@@ -155,7 +157,7 @@ class ComposerSuggestions:
                     self.loading.discard(key)
             if revision != self.catalog_revision:
                 return
-            self.catalogs[key] = list(items)
+            self.catalogs[key] = list(items), root
             if self.app.conversation is view and view.available:
                 self.refresh()
 
@@ -223,8 +225,7 @@ class ComposerSuggestions:
             insertion = suggestion.value
         else:
             insertion = format_mention(suggestion.value)
-            if suggestion.value not in view.mentions:
-                view.mentions.append(suggestion.value)
+            view.select_mention(suggestion.value, suggestion.file_root)
         self.replace_token(view, editor, row, trigger, insertion, separate=not suggestion.send)
         editor.focus()
         self.app._grow_composer(editor)

@@ -11,6 +11,7 @@ import {
   cronNeedsProjectChoice,
   cronScheduleFields,
   describeCronExpression,
+  updateCronFormField,
   updateCronSchedule,
   visibleCronJobs,
 } from '../cronView.js';
@@ -34,7 +35,11 @@ describe('cron form payloads and history projection', () => {
     });
     expect(form.working_project_choice).toBe('workspace');
     expect(cronNeedsProjectChoice(form)).toBe(false);
-    expect(buildUpdateCronPayload(form)).toMatchObject({
+    const saved = JSON.parse(cronFormFingerprint(form));
+    expect(buildUpdateCronPayload(form, saved)).not.toHaveProperty(
+      'working_project_id',
+    );
+    expect(buildCreateCronPayload(form)).toMatchObject({
       working_project_id: null,
     });
     expect(buildUpdateCronPayload(form)).not.toHaveProperty('run_overrides');
@@ -45,17 +50,33 @@ describe('cron form payloads and history projection', () => {
       model: null,
       thinking_effort: 'low',
     });
-    form.working_project_choice = 'project:work';
+    updateCronFormField(form, 'working_project_choice', 'project:work');
+    updateCronFormField(form, 'session_mode', 'same');
     expect(buildCreateCronPayload(form)).toMatchObject({
       working_project_id: 'work',
+      session_rule: 'same',
       run_overrides: { thinking_effort: 'low' },
     });
-    form.session_mode = 'existing';
-    form.session_id = 'ses-fixed';
+    expect(buildUpdateCronPayload(form, saved)).toMatchObject({
+      working_project_id: 'work',
+      session_id: null,
+      session_rule: 'same',
+    });
+    updateCronFormField(form, 'session_mode', 'existing');
+    updateCronFormField(form, 'session_id', 'ses-fixed');
     expect(buildUpdateCronPayload(form)).not.toHaveProperty(
       'working_project_id',
     );
     expect(cronNeedsProjectChoice(form)).toBe(false);
+    updateCronFormField(form, 'session_mode', 'new');
+    expect(cronNeedsProjectChoice(form)).toBe(true);
+    updateCronFormField(form, 'agent_id', 'builder@work');
+    expect(cronNeedsProjectChoice(form)).toBe(false);
+    expect(buildCreateCronPayload(form)).not.toHaveProperty(
+      'working_project_id',
+    );
+    updateCronFormField(form, 'agent_id', 'main');
+    expect(cronNeedsProjectChoice(form)).toBe(true);
     const providerDefault = createCronFormValues({
       agent_id: 'main',
       run_overrides: { thinking_effort: 'low' },

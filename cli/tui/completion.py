@@ -17,7 +17,7 @@ from textual.content import Content
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
-from cli.tui.mentions import mention_at_cursor
+from cli.tui.mentions import file_context, mention_at_cursor
 from cli.tui.models import model_choices
 from cli.tui.rendering import one_line, terminal_text
 
@@ -39,6 +39,7 @@ class Suggestion:
     # A no-argument command and a chosen Model are submitted at once, as the
     # WebUI does; everything else only completes the token.
     send: bool = False
+    file_root: str | None = None
 
 
 @dataclass(frozen=True)
@@ -89,9 +90,11 @@ def trigger_for(text: str, row: int, column: int, *, explicit: bool = False) -> 
     prefix = line[:column]
     if not explicit and row == 0 and prefix.startswith(_MODEL_COMMAND):
         return Trigger("models", prefix[len(_MODEL_COMMAND) :], len(_MODEL_COMMAND), len(line))
-    if mention := mention_at_cursor(line, column):
-        start, end, query = mention
-        return Trigger("files", query, start, end)
+    if "@" in prefix and (context := file_context(text, row, column)):
+        ordinary, offset = context
+        if mention := mention_at_cursor(ordinary, column - offset):
+            start, end, query = mention
+            return Trigger("files", query, offset + start, offset + end)
     start = column
     while start > 0 and not line[start - 1].isspace():
         start -= 1
@@ -146,10 +149,12 @@ def model_suggestions(models: list[JsonObject], *, current: str | None = None) -
     ]
 
 
-def file_suggestions(paths: list[str]) -> list[Suggestion]:
+def file_suggestions(paths: list[str], root: str | None = None) -> list[Suggestion]:
     """Offer server files by path; taking one mentions it in the draft."""
     return [
-        Suggestion(str(path), str(path), "file") for path in paths if isinstance(path, str) and path
+        Suggestion(path, path, "file", file_root=root)
+        for path in paths
+        if isinstance(path, str) and path
     ]
 
 

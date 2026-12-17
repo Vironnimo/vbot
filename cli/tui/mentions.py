@@ -5,12 +5,147 @@ from __future__ import annotations
 import asyncio
 import re
 import unicodedata
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from cli.tui.transport import ClientError
 
 if TYPE_CHECKING:
     from cli.tui.transport import TerminalClient
+
+
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+_LIST_PREFIX = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
+_BLOCK = re.compile(r" {0,3}(?:>|\t)| {4}")
+_QUOTES = {
+    '"': '"',
+    "'": "'",
+    "„": "“",
+    "‚": "‘",
+    "“": "”",
+    "‘": "’",
+    "»": "«",
+    "«": "»",
+    "›": "‹",
+    "‹": "›",
+}
+# A quoted file name is a single token, even if it contains quote marks or
+# backticks. A quoted at-sign on its own is ordinary quoted text. An
+# unfinished @" in code must not swallow a quote that opens the next word.
+_DELIMITER = re.compile(
+    r"""\\.|"@"(?!\w)|@"(?:[^"\\\n]|\\.)*(?!(?<=[\s@])"[^\W_])"|@"|`+|["'„“”‚‘’«»‹›]"""
+)
+
+
+def _word(char: str) -> bool:
+    return bool(char) and (char == "_" or unicodedata.category(char)[0] in "LMN")
+
+
+def _inline_literals(text: str, start: int, end: int) -> Iterator[tuple[int, int]]:
+    """Pair code before quotes, so a quote in a snippet cannot close prose."""
+    markers: list[tuple[int, str]] = []
+    for match in _DELIMITER.finditer(text, start, end):
+        mark = match.group()
+        if mark[0] == "\\":
+            continue
+        at = match.start()
+        if mark == '"@"':
+            markers.extend(((at, '"'), (at + 2, '"')))
+            continue
+        if mark[0] == "@":
+            if not can_start_mention(text, at):
+                markers.append((at + 1, '"'))
+                if len(mark) > 2:
+                    markers.append((match.end() - 1, '"'))
+            continue
+        markers.append((at, mark))
+    ranges = []
+    for code in (True, False):
+        # Index the nearest closer so unmatched opening markers don't
+        # rescan the entire paragraph on every keystroke.
+        following: dict[str, int] = {}
+        pairs: dict[int, int] = {}
+        for at, mark in reversed(markers):
+            if mark.startswith("`") != code:
+                continue
+            after_word = at > start and _word(text[at - 1])
+            if mark in ("'", "’") and after_word and _word(text[at + 1 : at + 2]):
+                continue
+            closer = mark if code else _QUOTES.get(mark)
+            if closer and closer in following and not (after_word and mark in ('"', "'")):
+                pairs[at] = following[closer]
+            following[mark] = at + len(mark)
+        outside = []
+        until = start
+        for at, mark in markers:
+            if at < until:
+                continue
+            if at in pairs:
+                until = pairs[at]
+            elif code and mark.startswith("`"):
+                newline = text.find("\n", at, end)
+                until = end + 1 if newline < 0 else newline + 1
+            else:
+                outside.append((at, mark))
+                continue
+            ranges.append((at, until))
+        markers = outside
+    yield from sorted(ranges)
+
+
+def _literal_ranges(text: str) -> Iterator[tuple[int, int]]:
+    """Ranges where neither typing a token nor choosing a file can mention it."""
+    offset = prose = 0
+    fence = ""
+    indent = 0
+    for line in text.splitlines(keepends=True):
+        literal = True
+        if fence:
+            # A fence inside a list can close at the item's indentation.
+            body = line[:indent].lstrip(" ") + line[indent:]
+            mark = _FENCE.match(body)
+            if mark and mark[1].startswith(fence) and not body[mark.end() :].strip():
+                fence = ""
+        else:
+            prefix = _LIST_PREFIX.match(line)
+            indent = prefix.end() if prefix else 0
+            body = line[indent:]
+            mark = _FENCE.match(body)
+            if mark and not (mark[1][0] == "`" and "`" in body[mark.end() :]):
+                fence = mark[1]
+            elif not _BLOCK.match(body):
+                if body.strip():
+                    offset += len(line)
+                    continue
+                literal = False
+        yield from _inline_literals(text, prose, offset)
+        # Include the last caret position on a literal line without a newline.
+        if literal:
+            yield offset, offset + len(line) + int(not line.endswith("\n"))
+        offset += len(line)
+        prose = offset
+    if fence and text.endswith("\n"):
+        yield offset, offset + 1
+    yield from _inline_literals(text, prose, len(text))
+
+
+def file_context(text: str, row: int, column: int) -> tuple[str, int] | None:
+    """The ordinary text around this caret and its starting column on the line."""
+    line_start = sum(len(line) + 1 for line in text.split("\n", row)[:row])
+    position = line_start + column
+    if re.search(r"\\@[^\s@]*$", text[:position]):
+        return None
+    left = line_start
+    newline = text.find("\n", position)
+    right = len(text) if newline == -1 else newline
+    for start, end in _literal_ranges(text):
+        if start <= position < end:
+            return None
+        if start > position:
+            right = min(right, start)
+            break
+        left = max(left, end)
+    return text[left:right], left - line_start
 
 
 def _bare(character: str) -> bool:
@@ -36,8 +171,8 @@ def _unescape(text: str) -> str:
 
 def _closing_quote(text: str, start: int) -> int:
     index = start
-    while index < len(text) and text[index] != '"':
-        index += 2 if text[index] == "\\" else 1
+    while index < len(text) and text[index] not in '"\n':
+        index += 2 if text[index] == "\\" and text[index + 1 : index + 2] != "\n" else 1
     return min(index, len(text))
 
 
@@ -75,17 +210,25 @@ def mention_at_cursor(line: str, column: int) -> tuple[int, int, str] | None:
 
 
 def extract_mentions(text: str) -> list[str]:
+    if "@" not in text:
+        return []
+    literals = _literal_ranges(text)
+    left, right = next(literals, (len(text), len(text)))
     result = []
     index = 0
     while index < len(text):
+        if index >= left:
+            index = max(index, right)
+            left, right = next(literals, (len(text), len(text)))
+            continue
         if text[index] != "@" or not can_start_mention(text, index):
             index += 1
             continue
         start = index + 1
         if start < len(text) and text[start] == '"':
             end = _closing_quote(text, start + 1)
-            if end >= len(text):
-                index += 1
+            if end >= left or text[end] == "\n":
+                index = end
                 continue
             token = _unescape(text[start + 1 : end])
             index = end + 1
@@ -108,28 +251,54 @@ def _outside(path: str) -> bool:
 
 
 def retained_mentions(text: str, selected: list[str]) -> list[str]:
+    if not selected:
+        return []
     candidates = {path for token in extract_mentions(text) for path in _variants(token)}
     return [path for path in selected if path in candidates]
 
 
-async def resolve_mentions(client: TerminalClient, params: dict[str, Any], text: str) -> list[str]:
+async def resolve_mentions(
+    client: TerminalClient,
+    params: dict[str, Any],
+    text: str,
+    *,
+    selected: Mapping[str, str | None] | None = None,
+) -> list[str]:
     """Only tokens confirmed by the server's index/direct entries become snapshots."""
     tokens = extract_mentions(text)
     if not tokens:
         return []
     listing = await client.rpc("files.list", params)
+    root = listing.get("root")
     files = set(listing.get("files", []))
+    # A confirmed selection must still be that file. Do not silently fall
+    # back to a punctuation or separator variant, or another working tree.
+    choices = selected or {}
+    required: set[str] = set()
+    candidates: dict[str, list[str]] = {}
+    for token in tokens:
+        paths = _variants(token)
+        picked = [path for path in paths if path in choices]
+        required.update(picked)
+        candidates[token] = picked or paths
+    for path in required:
+        if choices[path] is not None and choices[path] != root:
+            raise ClientError(
+                f"The working directory changed. Reselect {format_mention(path)}, "
+                "remove it or put it in backticks."
+            )
     resolved = {}
     unresolved = []
     for token in tokens:
-        match = next((path for path in _variants(token) if path in files), None)
+        match = next((path for path in candidates[token] if path in files), None)
         if match:
             resolved[token] = match
         else:
             unresolved.append(token)
     directories: dict[str, set[str]] = {}
-    for token in unresolved:
-        for path in _variants(token):
+    # Selected files take priority over unconfirmed handles in the listing budget.
+    for token in sorted(unresolved, key=lambda token: required.isdisjoint(candidates[token])):
+        for path in candidates[token]:
             directory = path.rpartition("/")[0]
             if not _outside(path) and directory not in directories and len(directories) < 20:
                 directories[directory] = set()
@@ -146,15 +315,24 @@ async def resolve_mentions(client: TerminalClient, params: dict[str, Any], text:
             ):
                 return
             raise
+        if response.get("root") != root:
+            raise ClientError("The working directory changed while checking files. Try again.")
         directories[directory] = {
             entry["name"] for entry in response.get("entries", []) if entry.get("kind") == "file"
         }
 
     await asyncio.gather(*(entries(directory) for directory in directories))
     for token in unresolved:
-        for path in _variants(token):
+        for path in candidates[token]:
             directory, _, name = path.rpartition("/")
             if not _outside(path) and name in directories.get(directory, set()):
                 resolved[token] = path
                 break
-    return list(dict.fromkeys(resolved[token] for token in tokens if token in resolved))
+    mentions = list(dict.fromkeys(resolved[token] for token in tokens if token in resolved))
+    for path in choices:
+        if path in required and path not in mentions:
+            raise ClientError(
+                f"Could not confirm the selected file {format_mention(path)}. "
+                "Choose the file again, remove the reference or put it in backticks."
+            )
+    return mentions

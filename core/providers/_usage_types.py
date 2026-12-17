@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from core.providers.accounts import (
     DEFAULT_ACCOUNT_ID,
+    Account,
     ConnectionRef,
     ProviderAccount,
     compose_connection_id,
@@ -178,6 +179,14 @@ class _ProviderCredentialsProtocol(Protocol):
     def list_accounts(
         self, provider_id: str, local_connection_id: str
     ) -> list[ProviderAccount]: ...
+
+    def account_usage_fingerprint(
+        self,
+        account: Account,
+        *,
+        used_token: str | None = None,
+        used_chatgpt_account_id: str | None = None,
+    ) -> str | None: ...
 
 
 class UsageProbeRuntime(Protocol):

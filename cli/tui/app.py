@@ -30,7 +30,7 @@ from cli.tui.completion import (
 from cli.tui.conversation import ConversationController
 from cli.tui.dialogs import ExtensionDialog, Picker, TextDialog
 from cli.tui.drafts import DraftStore, holds_secret, kept_draft
-from cli.tui.mentions import resolve_mentions, retained_mentions
+from cli.tui.mentions import format_mention, resolve_mentions, retained_mentions
 from cli.tui.models import effective_value
 from cli.tui.rendering import (
     content_text,
@@ -437,7 +437,13 @@ class ConversationApp(App[int]):
                 "Local uploads: " + ", ".join(item["filename"] for item in view.attachments)
             )
         if view.mentions:
-            draft.append("Mentioned files: " + ", ".join(view.mentions))
+            files: dict[str | None, list[str]] = {}
+            for path in view.mentions:
+                root = view.mention_roots.get(path)
+                files.setdefault(root, []).append(terminal_label(format_mention(path)))
+            for root, names in files.items():
+                label = f"Files from {terminal_label(root)}" if root else "Mentioned files"
+                draft.append(f"{label}: {', '.join(names)}")
         info = self._show("#draft-info", " · ".join(draft))
         info.set_class(not draft, "empty")
 
@@ -536,6 +542,15 @@ class ConversationApp(App[int]):
         row = self._agent_row(agent)
         value = (row or {}).get("root_project_id")
         return value if isinstance(value, str) and value else None
+
+    def file_params(self, view: Conversation) -> JsonObject:
+        """Use the displayed Project for both browsing and submission."""
+        params = view.params(draft=True, files=True)
+        if view.uses_default_project:
+            row = self._agent_row(view.agent)
+            if row and "root_project_id" in row:
+                params["working_project_id"] = row["root_project_id"]
+        return params
 
     def _agent_workspace(self, agent: str) -> str | None:
         row = self._agent_row(agent)
@@ -670,7 +685,7 @@ class ConversationApp(App[int]):
             self.conversation.draft = kept_draft(event.text_area.text)
             mentions = retained_mentions(self.conversation.draft, self.conversation.mentions)
             if mentions != self.conversation.mentions:
-                self.conversation.mentions = mentions
+                self.conversation.keep_mentions(mentions)
                 self._header()
             self.submissions.changed(self.conversation)
 
@@ -766,10 +781,15 @@ class ConversationApp(App[int]):
         view = self._require_session("The Queue")
         if view is None:
             return
-        key = view.key
+        key, generation = view.key, view.generation_id
 
         def still_active() -> bool:
-            return self.conversation is view and view.key == key and view.available
+            return (
+                self.conversation is view
+                and view.key == key
+                and view.generation_id == generation
+                and view.available
+            )
 
         response = await self.client.rpc("chat.queue_list", view.params())
         if not still_active():

@@ -96,6 +96,7 @@ def test_model_list_sends_the_filters_and_prints_effective_window_and_capabiliti
                 "input_modalities": ["text"],
                 "output_modalities": ["text"],
                 "min_context_window": 128000,
+                "include_connection_matches": True,
                 "query": ["Claude", "opus"],
                 "sort": "usage",
             },
@@ -160,6 +161,43 @@ def test_model_list_groups_models_by_usage(rpc: FakeRpc, run_cli: RunCli, availa
         "- id: deepseek/deepseek-v4.1-flash  name: deepseek/deepseek-v4.1-flash  "
         "context_window: 128000",
     ]
+
+
+def test_model_list_pages_explicit_matches_without_changing_model_usage(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+) -> None:
+    rows = [
+        {
+            "id": "p/chat",
+            "name": "Chat",
+            "preferred_id": "p/chat::plan",
+            "matched_id": f"p/chat::{connection}",
+            "connection_label": label,
+            "effective_context_window": 1050000,
+            "usage": {
+                "group": "used",
+                "calls": 8,
+                "routes": [{"connection_id": "plan", "calls": 8}],
+            },
+        }
+        for connection, label in (("api-key", "API Key"), ("team", "Team"))
+    ]
+    rpc.reply("model.list", {"models": rows, "sort": "usage", "usage_days": 30})
+    args = ("model", "list", "--min-context-window", "500000", "--limit", "1")
+    code, out, _ = run_cli(*args)
+    assert code == 0
+    assert rpc.params("model.list")["include_connection_matches"] is True
+    assert "1 usable Model" in out
+    assert "Use the full id" in out and "keeps requests" not in out
+    assert "id: p/chat::api-key  alternative connection: API Key" in out
+    assert "model requests: 8 (plan 8)" in out
+    assert "id: p/chat::team" not in out
+    code, out, _ = run_cli(*args, "--json")
+    first = json.loads(out)["result"]
+    assert code == 0 and first["page"]["total"] == 2 and first["models"] == rows[:1]
+    code, out, _ = run_cli(*args, "--json", "--cursor", first["page"]["next_cursor"])
+    assert code == 0 and json.loads(out)["result"]["models"] == rows[1:]
 
 
 def test_model_list_reports_an_empty_catalog(rpc: FakeRpc, run_cli: RunCli) -> None:

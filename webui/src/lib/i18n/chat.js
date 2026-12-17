@@ -917,6 +917,11 @@ export default Object.freeze({
   'modelAutocomplete.eyebrow': 'Models · also sets the Agent default',
   'chat.sessionSettings.automaticConnection': 'Automatic connection',
   'chat.fileMention.label': 'Mentioned file',
+  'chat.fileMention.keepText': 'Keep {name} as text only',
+  'chat.fileMention.changedFolder':
+    'The working directory for {name} changed. Select the file again or keep the path as text.',
+  'chat.fileMention.unconfirmed':
+    'Could not confirm {name} in the working directory. Select the file again or keep the path as text.',
   'chat.fileMention.path': 'Path',
   'chat.fileMention.content': 'Content',
   'chat.fileMention.inlined': 'Included in the message as it was when sent',

@@ -672,6 +672,15 @@ async def test_catalog_search_and_detail_use_the_selected_connections_media_and_
     ):
         result = await rpc_result(state, "model.list", provider_id=provider.id, **filters)
         assert result["models"] == []
+        explicit = await rpc_result(
+            state, "model.list", provider_id=provider.id, include_connection_matches=True, **filters
+        )
+        (match,) = explicit["models"]
+        assert match["matched_id"] == bare["id"] + "::api-key"
+        assert match["connection_label"] == "API Key"
+        assert match["effective_context_window"] == 1050000
+        assert match["capabilities"]["vision"] is True
+        assert list(match["wire_profiles"]) == ["api-key"]
     pinned = (await rpc_result(state, "model.get", model=bare["id"] + "::api-key"))["model"]
     assert pinned["capabilities"]["vision"] is True
     assert "image_understanding" in pinned["capabilities"]["task_types"]
@@ -720,6 +729,71 @@ async def test_minimum_context_filters_the_offered_window_without_switching_conn
     assert [row["id"] for row in result["models"]] == ["openai/limited"]
     result = await rpc_result(state, "model.list", sort="usage", **params)
     assert result["models"] == []
+
+    # A match on the bare route still needs an explicit pin when the
+    # preferred route differs. Unknown and local capped windows stay excluded.
+    result = await rpc_result(
+        state, "model.list", sort="usage", include_connection_matches=True, **params
+    )
+    (alternative,) = result["models"]
+    assert alternative["matched_id"] == "openai/limited::oauth"
+    assert alternative["preferred_id"] == "openai/limited::api-key"
+    assert alternative["usage"]["calls"] == 5
+
+
+@pytest.mark.asyncio
+async def test_explicit_matches_only_expand_a_miss_and_respect_account_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    monkeypatch.setenv("OPENAI_OAUTH_TOKEN", "token")
+    state = make_state(tmp_path, StubAdapter())
+    connections = state.runtime.providers.get("openai").connections
+    for key in ("team", "unavailable", "disabled"):
+        connection = copy(connections[1])
+        connection.id = key
+        connection.label = key.title()
+        connections.append(connection)
+    state.runtime.disabled_connections.add("openai:disabled")
+    state.runtime.models._models["openai"] = [
+        _model(
+            "small", "Small", context_window=1050000, connection_context_windows={"oauth": 272000}
+        ),
+        _model("large", "Large", context_window=1050000),
+    ]
+    state.statistics_service = _RouteUsage([ModelRouteUse("openai/small", "openai:oauth:work", 10)])
+    monkeypatch.setattr(
+        model_methods,
+        "account_model_routes",
+        lambda _credentials, _provider, route: ModelAccountRoutes(
+            route,
+            (("default", frozenset()), ("work", frozenset({"small", "large"})))
+            if route != "openai:unavailable"
+            else (("default", frozenset()),),
+        ),
+    )
+
+    result = await rpc_result(
+        state,
+        "model.list",
+        provider_id="openai",
+        sort="usage",
+        min_context_window=500000,
+        include_connection_matches=True,
+    )
+
+    key, team, large = result["models"]
+    assert [key["matched_id"], team["matched_id"]] == [
+        "openai/small::api-key",
+        "openai/small::team",
+    ]
+    for row, connection_id in ((key, "api-key"), (team, "team")):
+        assert row["id"] == row["preferred_id"] == "openai/small"
+        assert row["available_accounts"] == {connection_id: ["work"]}
+        assert row["usage"]["group"] == "used"
+    assert large["id"] == "openai/large"
+    assert "matched_id" not in large
+    assert list(large["wire_profiles"]) == ["oauth", "api-key", "team"]
 
 
 @pytest.mark.asyncio
@@ -881,6 +955,7 @@ async def test_model_list_sorted_by_usage_puts_used_models_and_their_connections
     [
         ("model.list", {"provider_id": "openai", "extra": True}, "extra"),
         ("model.list", {"min_context_window": -1}, ""),
+        ("model.list", {"include_connection_matches": 1}, "include_connection_matches"),
         ("model.list", {"sort": "recent"}, "use one of: name, usage"),
         ("model.get", {"model": "openai/gpt-4.1-mni"}, "did you mean: openai/gpt-4.1-mini"),
         ("model.get", {"model": "gpt-4.1-mini"}, "params.model must be '<provider>/<model-id>'"),

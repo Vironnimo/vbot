@@ -16,13 +16,14 @@ import pytest
 
 from core.database import DatabaseUnavailableError, read_marker, write_bootstrap_marker
 from core.providers.accounts import ProviderAccount
-from core.providers.usage import ProviderUsageService
+from core.providers.usage import ProviderUsageService, UsageWindow
 from core.providers.usage_history import (
     DATABASE_NAME,
     ProviderUsageHistoryStore,
     UsageHistoryError,
     usage_history_sample,
 )
+from core.secrets import CREDENTIALS, SecretStore
 from tests.core.providers.usage_test_support import (
     OLLAMA_BODY,
     OPENAI_BODY,
@@ -369,10 +370,12 @@ async def test_collect_history_sample_reuses_live_cache_and_persists_structured_
     observed_at = datetime(2026, 7, 25, 12, tzinfo=UTC)
     transport = FakeTransport(FakeResponse(payload=OPENAI_BODY))
     write_bootstrap_marker(tmp_path)
+    secrets = SecretStore(tmp_path)
     service = ProviderUsageService(
         usage_runtime("openai"),
         transport=transport,
         data_root=tmp_path,
+        secret_store=secrets,
         clock=lambda: observed_at,
     )
 
@@ -393,6 +396,7 @@ async def test_collect_history_sample_reuses_live_cache_and_persists_structured_
         await service.aclose()
 
     assert stored is True
+    assert secrets.status().state == "absent"
     assert len(transport.calls) == 1
     assert history.generated_at == observed_at.isoformat()
     assert len(history.samples) == 1
@@ -478,51 +482,72 @@ async def test_an_injected_history_store_stays_open_with_its_owner(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("live_empty", [False, True], ids=["seed-history", "keep-live-empty"])
+@pytest.mark.parametrize("startup", ["same", "live-empty", "login", "damaged", "legacy"])
 async def test_history_sampler_delays_until_one_hour_after_latest_sample(
-    store: ProviderUsageHistoryStore, live_empty: bool, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, store: ProviderUsageHistoryStore, startup: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     observed_at = datetime(2026, 7, 25, 12, tzinfo=UTC)
+    secrets = SecretStore(tmp_path)
+    secrets.set_entry(CREDENTIALS, "OTHER", "test")
+    runtime = usage_runtime("openai", "claude-agent")
+    transport = FakeTransport(FakeResponse(payload={"plan_type": "Plus"}))
     service = ProviderUsageService(
-        usage_runtime("openai"),
+        runtime,
         history_store=store,
+        data_root=tmp_path,
+        secret_store=secrets,
         clock=lambda: observed_at,
-        transport=FakeTransport(FakeResponse(payload={"plan_type": "Plus"})),
+        transport=transport,
     )
 
     empty_delay = await service._initial_history_delay()  # noqa: SLF001
-    for minutes_ago in (75, 15):
-        await store.append(
-            (observed_at - timedelta(minutes=minutes_ago)).isoformat(),
-            [
-                _snapshot(),
-                _snapshot(connection="retired:subscription"),
-                _snapshot(account="removed"),
-            ],
-        )
+    measured = {**OPENAI_BODY, "credits": {"has_credits": True, "balance": "-0.00"}}
+    writer = ProviderUsageService(
+        runtime,
+        history_store=store,
+        data_root=tmp_path,
+        secret_store=secrets,
+        clock=lambda: observed_at - timedelta(minutes=15),
+        transport=FakeTransport(FakeResponse(payload=measured)),
+        claude_usage=lambda: (observed_at, (UsageWindow("5h", 37),)),
+    )
+    await writer.collect_history_sample()
+    await writer.aclose()
+    assert len((await store.samples())[0].providers) == 2
+    proof = tmp_path / "artifacts" / "provider-usage-logins"
+    if startup == "damaged":
+        proof.write_text("invalid", encoding="ascii")
+    if startup == "legacy":
+        # A different sample even at the same timestamp has no matching proof.
+        await store.append((observed_at - timedelta(minutes=15)).isoformat(), [_snapshot()])
     original_samples = store.samples
 
     async def samples_after_live_report(**kwargs: Any) -> Any:
         samples = await original_samples(**kwargs)
-        report = await service.report()
-        assert report.providers == []
+        if startup == "login":
+            service.account_credentials_changed("openai", "subscription", "default")
+        else:
+            report = await service.report()
+            assert report.providers == []
         return samples
 
     with monkeypatch.context() as patch:
-        if live_empty:
+        if startup in {"live-empty", "login"}:
             patch.setattr(store, "samples", samples_after_live_report)
         delay = await service._initial_history_delay()  # noqa: SLF001
 
     assert empty_delay == 0.0
     assert delay == 45 * 60
-    if live_empty:
+    assert len(transport.calls) == int(startup == "live-empty")
+    if startup != "same":
         assert service.observations() == []
     else:
         [restored] = service.observations()
         assert restored["observed_at"] == "2026-07-25T11:45:00.000000Z"
-        assert restored["credits"] == _snapshot()["credits"]
-    history = await service.history_report()
-    assert history.samples[-1].providers[1]["connection"] == "retired:subscription"
+        assert restored["windows"][0]["used_percent"] == 42.5
+        assert restored["credits"]["balance"] == 0.0
+    await service.clear_history()
+    assert not proof.exists()
 
 
 @pytest.mark.asyncio

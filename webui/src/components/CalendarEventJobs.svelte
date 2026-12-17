@@ -25,7 +25,7 @@
   import { portal } from '$lib/dropdownPanel.js';
   import { tooltip } from '$lib/tooltip.js';
   import Dropdown from './Dropdown.svelte';
-  import SessionPicker from './sessions/SessionPicker.svelte';
+  import CronSessionSettings from './cron/CronSessionSettings.svelte';
   import { t, activeLocaleTag } from '$lib/i18n.js';
   import {
     createCronJob,
@@ -40,7 +40,9 @@
   } from '$lib/agentTargetOptions.js';
   import {
     CRON_DELIVERY_APP,
+    applySavedCronSession,
     cronSessionFields,
+    updateCronFormField,
     cronSessionPayload,
     eventTimeFields,
     eventTimeText,
@@ -48,12 +50,12 @@
   import { eventJobDueAt, eventJobs } from '$lib/calendarView.js';
   import {
     compactTimestamp,
+    cronSessionError,
     eventDirectionOptions,
     eventEdgeOptions,
     eventTimeLabel,
     eventUnitOptions,
     outcomeLabel,
-    sessionModeOptions,
     statusChipVariant,
     statusLabel,
   } from './cron/presentation.js';
@@ -120,32 +122,28 @@
   // Only submit what the user edited. In particular, resending a blank
   // Session id by itself would tell Cron to start fresh on every Run.
   function jobChanges(values) {
-    const changes = {};
-    const targetChanged = !baseline || values.target !== baseline.target;
-    if (targetChanged) changes.agent_id = values.target;
+    const changes = cronSessionPayload(values, baseline);
     const prompt = values.prompt.trim();
     if (!baseline || prompt !== baseline.prompt.trim()) changes.prompt = prompt;
     const time = eventTimeText(values);
     if (!baseline || time !== eventTimeText(baseline))
       changes.event_time = time;
-    if (
-      targetChanged ||
-      values.session_mode !== baseline.session_mode ||
-      values.session_id !== baseline.session_id
-    ) {
-      Object.assign(changes, cronSessionPayload(values, Boolean(values.id)));
-    }
     return changes;
+  }
+
+  function updateField(field, value) {
+    updateCronFormField(editor, field, value);
+    error = '';
   }
 
   let shownJobs = $derived(eventJobs(jobs, eventId));
   // Keep the stored Agent address when the target catalog is incomplete.
   let targetOptions = $derived(
-    editor?.target && !options.some((option) => option.value === editor.target)
-      ? [{ value: editor.target, label: editor.target }, ...options]
+    editor?.agent_id &&
+      !options.some((option) => option.value === editor.agent_id)
+      ? [{ value: editor.agent_id, label: editor.agent_id }, ...options]
       : options,
   );
-  const sessionOptions = sessionModeOptions();
   const directionOptions = eventDirectionOptions();
   const unitOptions = eventUnitOptions();
   const edgeOptions = eventEdgeOptions();
@@ -218,11 +216,11 @@
       : eventTimeFields('start', -30);
     editor = {
       id: job?.id ?? '',
-      target: job?.target ?? options[0]?.value ?? '',
       prompt: job?.prompt ?? '',
       ...cronSessionFields(job),
       ...time,
     };
+    if (!job) editor.agent_id = options[0]?.value ?? '';
     baseline = job ? { ...editor } : null;
     error = '';
   }
@@ -239,12 +237,13 @@
   async function save() {
     if (!editor || busy || saving) return false;
     const eventTime = eventTimeText(editor);
-    if (!editor.target || !editor.prompt.trim() || !eventTime) {
+    if (!editor.agent_id || !editor.prompt.trim() || !eventTime) {
       error = t('calendar.jobs.required');
       return false;
     }
-    if (editor.session_mode === 'existing' && !editor.session_id) {
-      error = t('cron.execution.chooseSession');
+    const sessionError = cronSessionError(editor, baseline);
+    if (sessionError) {
+      error = sessionError;
       return false;
     }
     const submitted = { ...editor };
@@ -267,8 +266,12 @@
         });
       }
       if (editor?.id === submitted.id && eventId === submittedEventId) {
-        if (submitted.id) baseline = submitted;
-        else editor = null;
+        if (submitted.id) {
+          baseline = {
+            ...submitted,
+            ...applySavedCronSession(editor, submitted, saved),
+          };
+        } else editor = null;
       }
       await onChanged(saved.id, saved);
       return true;
@@ -546,61 +549,22 @@
               >
                 <Dropdown
                   id="calendar-job-target"
-                  value={editor.target}
+                  value={editor.agent_id}
                   options={targetOptions}
                   placeholder={t('calendar.jobs.chooseAgent')}
                   ariaLabel={t('calendar.jobs.agent')}
                   disabled={busy}
-                  onValueChange={(next) => {
-                    if (next === editor.target) return;
-                    editor.target = next;
-                    editor.session_id = '';
-                    editor.session_mode = 'new';
-                  }}
+                  onValueChange={(next) => updateField('agent_id', next)}
                 />
               </FormField>
-              <FormField
-                label={t('cron.execution.sessionMode')}
-                controlId="calendar-job-session-mode"
-                help={editor.session_mode === 'same'
-                  ? t('automation.sameSessionHelp')
-                  : ''}
-              >
-                {#snippet children({ controlId, labelId, describedBy })}
-                  <Dropdown
-                    id={controlId}
-                    value={editor.session_mode}
-                    options={sessionOptions}
-                    ariaLabelledby={labelId}
-                    ariaDescribedby={describedBy}
-                    disabled={busy}
-                    onValueChange={(next) => {
-                      if (next === editor.session_mode) return;
-                      editor.session_mode = next;
-                      editor.session_id = '';
-                      error = '';
-                    }}
-                  />
-                {/snippet}
-              </FormField>
-              {#if editor.session_mode === 'existing'}
-                <FormField
-                  label={t('sessionPicker.label')}
-                  controlId="calendar-job-session"
-                >
-                  <SessionPicker
-                    id="calendar-job-session"
-                    agentId={editor.target}
-                    value={editor.session_id || null}
-                    disabled={busy}
-                    {projects}
-                    onValueChange={(next) => {
-                      editor.session_id = next;
-                      error = '';
-                    }}
-                  />
-                </FormField>
-              {/if}
+              <CronSessionSettings
+                calendar
+                values={editor}
+                {baseline}
+                {projects}
+                disabled={busy}
+                onChange={updateField}
+              />
               <div class="calendar-job-timing">
                 <FormField
                   label={t('cron.eventTime.when')}

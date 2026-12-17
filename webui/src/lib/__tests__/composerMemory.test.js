@@ -77,7 +77,8 @@ describe('composerMemory drafts', () => {
     };
     setDraft(key, 'private question');
     setPendingAttachments(key, [attachment]);
-    setDraft('agent::one', 'ordinary draft');
+    const files = [{ path: 'report.md', root: '/work' }];
+    setDraft('agent::one', 'ordinary draft @report.md', files);
     flushComposerMemory();
     expect(JSON.stringify(localStorage)).not.toContain('private');
 
@@ -90,7 +91,8 @@ describe('composerMemory drafts', () => {
     reloaded.setPendingAttachments(key, []);
     reloaded.flushComposerMemory();
     expect(JSON.stringify(sessionStorage)).not.toContain('private');
-    expect(reloaded.getDraft('agent::one')).toBe('ordinary draft');
+    expect(reloaded.getDraft('agent::one')).toBe('ordinary draft @report.md');
+    expect(reloaded.getDraftFiles('agent::one')).toEqual(files);
   });
 });
 
