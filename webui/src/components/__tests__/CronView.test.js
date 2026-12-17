@@ -1390,9 +1390,17 @@ describe('CronView', () => {
     };
 
     edit('name', 'Updated');
-    job = { ...job, name: 'Updated', remaining_runs: 2 };
+    job = { ...job, name: 'Updated' };
     updateCronJobMock.mockResolvedValueOnce(job);
+    const olderList = Promise.withResolvers();
+    listCronJobsMock.mockReturnValueOnce(olderList.promise);
     buttonByText(t('common.save')).click();
+    await waitForCondition(() => listCronJobsMock.mock.calls.length === 2);
+    const beforeRun = job;
+    job = { ...job, remaining_runs: 2 };
+    props.cronRefreshToken++;
+    await waitForCondition(() => listCronJobsMock.mock.calls.length === 3);
+    olderList.resolve({ jobs: [beforeRun] });
     await waitForCondition(() => repeat().value === '2');
     expect(updateCronJobMock.mock.calls[0][0]).not.toHaveProperty('repeat');
     expect(document.querySelector('.save-status button')).toBeNull();

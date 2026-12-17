@@ -241,10 +241,7 @@
         if (place.length !== 1) navigation.replace([NEW_JOB_PLACE]);
         return;
       }
-      if (editor.isCreating && editor.pendingJobsResult) {
-        applyCronListResponse(viewState, editor.pendingJobsResult);
-        editor.pendingJobsResult = null;
-      }
+      if (editor.isCreating) editor.applyPendingJobs();
       const job = jobs.find((item) => item.id === target);
       if (job) {
         if (

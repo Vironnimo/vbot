@@ -281,11 +281,15 @@ export function createCronEditor(context) {
     pendingDiscardAction = null;
     showDiscardConfirm = false;
     context.newJobDraft = null;
+    applyPendingJobs();
+    action?.();
+  }
+
+  function applyPendingJobs() {
     if (pendingJobsResult) {
       applyCronListResponse(context.viewState, pendingJobsResult);
       pendingJobsResult = null;
     }
-    action?.();
   }
 
   function renameAgent(oldId, newId) {
@@ -467,12 +471,16 @@ export function createCronEditor(context) {
         return;
       }
 
+      // Only a list requested after this acknowledgement can supersede it.
+      // A newer external refresh may finish before our own read returns.
+      pendingJobsResult = null;
       await context.loadJobs({ silent: true });
       if (
         context.destroyed ||
         (creating && context.navigation.revision !== createRevision)
       )
         return true;
+      applyPendingJobs();
       isCreating = false;
       if (targetJobId) selectedJobId = targetJobId;
       // Keep the acknowledged creation visible if the first list read lags behind it.
@@ -701,6 +709,7 @@ export function createCronEditor(context) {
     },
     renameAgent,
     refreshRepeat,
+    applyPendingJobs,
     get selectedJobId() {
       return selectedJobId;
     },
@@ -751,9 +760,6 @@ export function createCronEditor(context) {
     },
     set showDiscardConfirm(value) {
       showDiscardConfirm = value;
-    },
-    get pendingJobsResult() {
-      return pendingJobsResult;
     },
     set pendingJobsResult(value) {
       pendingJobsResult = value;
