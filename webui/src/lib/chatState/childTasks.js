@@ -46,8 +46,29 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     return typeof value === 'string' ? value.trim() : '';
   }
 
+  // Both the stream and inspection can move the Session to its next Run.
+  // Carry only that Run's details across the switch. A Tool event may
+  // already have reached its Run while the Session still followed another.
+  function projectSelectedRunDetails(updates) {
+    const statuses = chatState.subAgentStatuses;
+    for (const [key, runId] of Object.entries(updates)) {
+      if (!key.startsWith('sessionRun:') || statuses[key] === runId) continue;
+      // Initial resolution can have live Session details but no known Run.
+      if (runId && statuses[key] == null) continue;
+      const sessionKey = key.slice('sessionRun:'.length);
+      for (const field of ['Tool', 'Started', 'Duration']) {
+        const runKey = `run${field}:${runId}`;
+        const sessionField = `session${field}:${sessionKey}`;
+        const value = runId ? (updates[runKey] ?? statuses[runKey]) : undefined;
+        if (value != null || statuses[sessionField] != null)
+          updates[sessionField] = value ?? (field === 'Duration' ? null : '');
+      }
+    }
+  }
+
   function applySubAgentStatusUpdates(updates, { replaceActive = false } = {}) {
     if (replaceActive) subAgentStatusVerificationKeys.clear();
+    projectSelectedRunDetails(updates);
     const { entries, evictedKeys } = replaceActive
       ? replaceActiveSubAgentStatuses(
           chatState.subAgentStatuses,

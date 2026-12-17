@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiClientError } from '../api/transport.js';
 import { ensureSessionState } from '../chatState.js';
-import { subAgentDotStatus } from '../chatTimelinePresentation.js';
+import { createChatRunStream } from '../chatRunStream.js';
+import {
+  subAgentDotStatus,
+  subAgentLastToolName,
+  subAgentToolStatusLabel,
+} from '../chatTimelinePresentation.js';
+import { serverRunEvent } from './chatRunStream.support.js';
 import {
   deferred,
   reflectionRun,
@@ -231,6 +237,10 @@ describe('Subagent rows', () => {
           ...address,
           generation_id: 'generation',
           status,
+          ...(status === 'running' && {
+            tool_name: 'read',
+            started_at: '2026-11-03T10:00:00Z',
+          }),
           ...selected,
         })
         .mockResolvedValue({
@@ -291,6 +301,10 @@ describe('Subagent rows', () => {
       }
       const key = `worker${toolLoaded ? '' : '@project-one'}::child-session`;
       expect(chatState.subAgentStatuses[`session:${key}`]).toBe(outcome);
+      if (status === 'running' && outcome !== 'cancelled') {
+        expect(chatState.subAgentStatuses[`sessionTool:${key}`]).toBe('');
+        expect(chatState.subAgentStatuses[`sessionStarted:${key}`]).toBe('');
+      }
       if (toolLoaded && outcome === 'idle') {
         expect(
           subAgentDotStatus(request.tool, chatState.subAgentStatuses),
@@ -317,6 +331,97 @@ describe('Subagent rows', () => {
       expect(request.sessionState.actionError).toBe('');
     },
   );
+
+  it('keeps late Run events separate from a confirmed Queue item and its successors', async () => {
+    const pending = deferred();
+    const running = { status: 'running', generation_id: 'generation' };
+    const inspectSubAgentWork = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...running,
+        run_id: 'first',
+        tool_name: 'read',
+        timing: { started_at: '2026-11-03T10:00:00Z', duration_ms: 4200 },
+      })
+      .mockResolvedValueOnce({
+        status: 'queued',
+        generation_id: 'generation',
+        item_id: 'next',
+      })
+      .mockResolvedValueOnce({ ...running, run_id: 'second' })
+      .mockReturnValueOnce(pending.promise);
+    const { chatState, controller } = setupController({
+      operationOverrides: {
+        inspectSubAgentWork,
+        stopSubAgent: vi.fn().mockResolvedValue({ stopped: 1 }),
+      },
+    });
+    const stream = createChatRunStream({
+      chatState,
+      isDisplayedSession: () => false,
+      refreshSessionQueue: vi.fn(),
+      updateSubAgentRunStatuses: controller.applySubAgentStatusUpdates,
+    });
+    const event = (type, sequence, runId, fields) =>
+      stream.handleServerEvent(
+        serverRunEvent(type, sequence, {
+          run_id: runId,
+          agent_id: 'worker',
+          session_id: 'child-session',
+          ...fields,
+        }),
+      );
+    const tool = reloadedRow('sub-work');
+    tool.subAgentSession = { run_id: 'first' };
+    const request = {
+      tool,
+      sessionState: ensureSessionState(chatState, 'parent', 'parent-session'),
+    };
+    await controller.loadSubAgentWork(request);
+    await controller.cancelSubAgent(request);
+    event('run_cancelled', 4, 'first', { timing: { duration_ms: 5100 } });
+    expect(chatState.subAgentStatuses).toMatchObject({
+      'run:first': 'cancelled',
+      'runDuration:first': 5100,
+      'session:worker::child-session': 'queued',
+      'workQueue:sub-work': 'next',
+      'sessionRun:worker::child-session': '',
+      'sessionStarted:worker::child-session': '',
+      'sessionDuration:worker::child-session': null,
+      'sessionTool:worker::child-session': '',
+    });
+    expect(subAgentDotStatus(tool, chatState.subAgentStatuses)).toBe('running');
+    expect(subAgentLastToolName(tool, chatState.subAgentStatuses)).toBe('');
+    expect(
+      subAgentToolStatusLabel(tool, 'running', chatState.subAgentStatuses),
+    ).toBe('');
+
+    await controller.loadSubAgentWork(request);
+    event('tool_call_started', 3, 'first', {
+      output: { tool_call: { name: 'bash' } },
+    });
+    expect(
+      chatState.subAgentStatuses['sessionTool:worker::child-session'],
+    ).toBe('');
+    const inspecting = controller.loadSubAgentWork(request);
+    event('tool_call_started', 2, 'third', {
+      output: { tool_call: { name: 'write' } },
+    });
+    pending.resolve({ ...running, run_id: 'third', tool_name: 'read' });
+    await inspecting;
+    event('run_completed', 3, 'second', { timing: { duration_ms: 300 } });
+    expect(chatState.subAgentStatuses).toMatchObject({
+      'run:second': 'completed',
+      'runDuration:second': 300,
+      'session:worker::child-session': 'running',
+      'sessionRun:worker::child-session': 'third',
+      'sessionDuration:worker::child-session': null,
+      'sessionTool:worker::child-session': 'write',
+    });
+    expect(subAgentLastToolName(tool, chatState.subAgentStatuses)).toBe(
+      'write',
+    );
+  });
 
   it('confirms the next Queue item across a delayed Run end and an older hover response', async () => {
     const hover = deferred();
