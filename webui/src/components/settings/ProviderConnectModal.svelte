@@ -420,7 +420,12 @@
     }
   }
 
-  function finishExternalConnect() {
+  async function applyExternalEnrollment(result) {
+    if (closed) return;
+    // Settings refreshes after enrollment, even when login needs a retry.
+    // In setup, completion closes the dialog and advances to the Model step.
+    if (!setupMode || result?.connected === true) await onCompleted();
+    if (closed || result?.connected !== true) return;
     onToast({
       title: t('settings.providers.device_flow.success_toast', {
         provider: providerName(selectedProvider),
@@ -442,18 +447,14 @@
         DEFAULT_ACCOUNT_ID,
       );
       claudeEnrolled = true;
-      if (!closed) await onCompleted();
-      if (result?.connected === true && !closed) finishExternalConnect();
+      await applyExternalEnrollment(result);
       return result;
     }
     const result = await getProviderConnectionStatus(providerId, connectionId, {
       signal,
       recheckRejected,
     });
-    if (result?.connected === true && !closed) {
-      await onCompleted();
-      if (!closed) finishExternalConnect();
-    }
+    if (result?.connected === true) await applyExternalEnrollment(result);
     return result;
   }
 
@@ -467,13 +468,10 @@
         getPublicConnectionId(selectedConnection),
         DEFAULT_ACCOUNT_ID,
       );
-      await onCompleted();
-      if (closed) return;
-      if (result?.connected !== true) {
+      await applyExternalEnrollment(result);
+      if (!closed && result?.connected !== true) {
         errorMessage = describeExternalStatus(selectedProvider, result?.status);
-        return;
       }
-      finishExternalConnect();
     } catch (error) {
       if (!closed) errorMessage = error.message;
     } finally {

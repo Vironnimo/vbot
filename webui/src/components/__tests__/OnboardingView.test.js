@@ -670,29 +670,111 @@ describe('OnboardingView', () => {
     expect(byText('[role="dialog"] button', 'Add provider')).toBeTruthy();
   });
 
-  it('starts at Providers even with an existing connection and keeps Back available on a Model load error', async () => {
-    server.state.connected = true;
-    rpcMock.mockImplementation((method, params) =>
-      method === 'model.list'
-        ? Promise.reject(new Error('offline'))
-        : server.rpc(method, params),
-    );
-    mountedComponent = mount(OnboardingView, { target: document.body });
-    await continueToModels();
-    await waitFor(() =>
-      expect(document.querySelector('[role="alert"]')).toBeTruthy(),
-    );
-    expect(byText('button', 'Start chatting').disabled).toBe(true);
-    byText('button', t('onboarding.model.back')).click();
-    await waitFor(() =>
-      expect(
-        document.querySelector('.onboarding-provider-row--connected'),
-      ).toBeTruthy(),
-    );
-    expect(document.activeElement).toBe(
-      document.querySelector('.onboarding-step-title'),
-    );
-  });
+  it.each(['claude-agent', 'external-login'])(
+    'keeps %s setup open after enrollment until the login check succeeds',
+    async (providerId) => {
+      const connection = {
+        id: providerId + ':subscription',
+        type: 'external',
+        label: 'External login',
+        added: false,
+        usable: false,
+      };
+      const checks = [];
+      rpcMock.mockImplementation(async (method, params) => {
+        if (
+          method === 'provider.connect' ||
+          method === 'provider.connection_status'
+        ) {
+          checks.push(method);
+          connection.added = true;
+          connection.usable = true;
+          return checks.length === 1
+            ? { connected: false, status: 'logged_out' }
+            : { connected: true, status: 'ready' };
+        }
+        const result = await server.rpc(method, params);
+        if (method === 'settings.get') {
+          result.providers.items = [
+            {
+              id: providerId,
+              name: 'External',
+              connections: [{ ...connection }],
+            },
+          ];
+        }
+        return result;
+      });
+      const props = reactiveProps({ modelsRefreshToken: 0 });
+      mountedComponent = mount(OnboardingView, {
+        target: document.body,
+        props,
+      });
+      await waitFor(() =>
+        expect(byText('.onboarding-provider-row', 'External')).toBeTruthy(),
+      );
+      byText('.onboarding-provider-row', 'External').click();
+      flushSync();
+      const check = () =>
+        byText(
+          '[role="dialog"] button',
+          t('settings.providers.external.checkLogin'),
+        );
+      check().click();
+      const feedback =
+        providerId === 'claude-agent'
+          ? '.claude-code-login [role="status"]'
+          : '[role="dialog"] [role="alert"]';
+      await waitFor(() =>
+        expect(document.querySelector(feedback)).toBeTruthy(),
+      );
+      props.modelsRefreshToken += 1;
+      await waitFor(() =>
+        expect(
+          document.querySelector('.onboarding-provider-row--connected'),
+        ).toBeTruthy(),
+      );
+      expect(server.state.setup.step).toBe('provider');
+      expect(document.querySelector(feedback)).toBeTruthy();
+      expect(check().disabled).toBe(false);
+      check().click();
+      await waitFor(() => expect(server.state.setup.step).toBe('model'));
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(checks).toEqual([
+        'provider.connect',
+        providerId === 'claude-agent'
+          ? 'provider.connection_status'
+          : 'provider.connect',
+      ]);
+    },
+  );
+
+  it.each(['model.list', 'agent.get'])(
+    'starts at Providers even with an existing connection and keeps Back available on a %s error',
+    async (failure) => {
+      server.state.connected = true;
+      rpcMock.mockImplementation((method, params) =>
+        method === failure
+          ? Promise.reject(new Error('offline'))
+          : server.rpc(method, params),
+      );
+      mountedComponent = mount(OnboardingView, { target: document.body });
+      await continueToModels();
+      await waitFor(() =>
+        expect(document.querySelector('[role="alert"]')).toBeTruthy(),
+      );
+      expect(byText('button', 'Start chatting').disabled).toBe(true);
+      byText('button', t('onboarding.model.back')).click();
+      await waitFor(() =>
+        expect(
+          document.querySelector('.onboarding-provider-row--connected'),
+        ).toBeTruthy(),
+      );
+      expect(document.activeElement).toBe(
+        document.querySelector('.onboarding-step-title'),
+      );
+    },
+  );
 
   it.each(['retry', 'saved-settings'])(
     'keeps the selected Model after a failed save and allows %s',
@@ -749,27 +831,106 @@ describe('OnboardingView', () => {
     'keeps the saved Account when finishing setup with %s',
     async (scenario) => {
       server.state.connected = true;
-      const saved = 'openrouter/anthropic/claude-sonnet-4::api-key:work';
+      const saved = 'openai/chat::api-key:work';
+      const lateSettings =
+        scenario === 'only work allowed' ? Promise.withResolvers() : null;
+      server.state.setup.agent_id = 'other';
+      if (scenario !== 'multiple Accounts') server.state.setup.step = 'model';
+      server.state.connectedConnections.add('openai:api-key');
       rpcMock.mockImplementation(async (method, params) => {
         const result = await server.rpc(method, params);
-        if (method === 'agent.get') result.model = saved;
-        if (method === 'connection.list') {
-          if (scenario === 'only work usable')
-            result.connections[0].accounts[0].usable = false;
-          result.connections[0].accounts.push({ id: 'work', usable: true });
+        if (method === 'settings.get' && lateSettings)
+          await lateSettings.promise;
+        if (method === 'agent.get' && params.id === 'other') {
+          result.model = saved;
+          result.id = 'other';
         }
-        if (method === 'model.list' && scenario === 'only work allowed')
-          result.models[0].available_accounts = { 'api-key': ['work'] };
+        if (method === 'connection.list') {
+          result.connections.push({
+            id: 'openai:api-key',
+            provider_id: 'openai',
+            usable: true,
+            accounts: [
+              { id: 'default', usable: scenario !== 'only work usable' },
+              { id: 'work', usable: true },
+            ],
+          });
+        }
+        if (method === 'model.list') {
+          result.models.push({
+            ...openrouterModels()[0],
+            id: 'openai/chat',
+            model_id: 'chat',
+            provider_id: 'openai',
+            name: 'Saved Model',
+            available_accounts:
+              scenario === 'only work allowed'
+                ? { 'api-key': ['work'] }
+                : undefined,
+          });
+        }
         return result;
       });
       mountedComponent = mount(OnboardingView, { target: document.body });
-      await continueToModels();
+      if (server.state.setup.step === 'provider') await continueToModels();
+      if (lateSettings) {
+        await waitFor(() =>
+          expect(rpcMock).toHaveBeenCalledWith('agent.get', { id: 'other' }),
+        );
+        lateSettings.resolve();
+      }
       await waitFor(() =>
         expect(byText('button', 'Start chatting').disabled).toBe(false),
       );
+      expect(
+        document.querySelector('.onboarding-selection').textContent,
+      ).toContain('Saved Model');
       byText('button', 'Start chatting').click();
       await waitFor(() => expect(server.state.setup.status).toBe('completed'));
       // The Agent form omits an unchanged Model.
+      expect(server.state.lastAgentUpdate).toEqual({ id: 'other' });
+    },
+  );
+
+  it.each(['success', 'failure'])(
+    'ignores a superseded Agent read after refreshing the Model catalog (%s)',
+    async (outcome) => {
+      server.state.connected = true;
+      const firstAgent = Promise.withResolvers();
+      let first = true;
+      rpcMock.mockImplementation(async (method, params) => {
+        const result = await server.rpc(method, params);
+        if (method === 'connection.list' && !first) {
+          result.connections[0].accounts.push({ id: 'work', usable: true });
+        }
+        if (method === 'agent.get') {
+          if (first) return firstAgent.promise;
+          result.model = 'openrouter/anthropic/claude-sonnet-4::api-key:work';
+        }
+        return result;
+      });
+      const props = reactiveProps({ modelsRefreshToken: 0 });
+      mountedComponent = mount(OnboardingView, {
+        target: document.body,
+        props,
+      });
+      await continueToModels();
+      await waitFor(() =>
+        expect(rpcMock).toHaveBeenCalledWith('agent.get', { id: 'main' }),
+      );
+      first = false;
+      props.modelsRefreshToken += 1;
+      const selected = () =>
+        document.querySelector('.onboarding-selection')?.textContent;
+      await waitFor(() => expect(selected()).toContain('work'));
+      if (outcome === 'success') firstAgent.resolve(mainAgent());
+      else firstAgent.reject(new Error('stale'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      flushSync();
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+      expect(selected()).toContain('work');
+      byText('button', 'Start chatting').click();
+      await waitFor(() => expect(server.state.setup.status).toBe('completed'));
       expect(server.state.lastAgentUpdate).toEqual({ id: 'main' });
     },
   );
