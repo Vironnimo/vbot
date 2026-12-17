@@ -40,6 +40,7 @@ from core.permissions._layers import PermissionCeiling, PermissionLayer, join_ce
 from core.permissions._paths import (
     LexicalPath,
     NormalizedPath,
+    append_rule_suffix,
     compile_pattern,
     has_wildcard,
     is_inside,
@@ -1249,9 +1250,9 @@ def _expand_pattern(pattern: str, values: dict[str, str | None], *, windows: boo
         value = values.get(name)
         if value is None:
             return None
-        text = value.rstrip("/") + rest
+        text = append_rule_suffix(value, rest)
     elif pattern == "~" or pattern.startswith("~/"):
-        text = cast(str, values["home"]).rstrip("/") + pattern[1:]
+        text = append_rule_suffix(cast(str, values["home"]), pattern[1:])
     else:
         text = pattern
     base = split_lexical(cast(str, values["workdir"]), windows=windows)

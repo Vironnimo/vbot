@@ -15,7 +15,7 @@ import sys
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from core.permissions._paths import join_lexical, lexical_text, split_lexical
+from core.permissions._paths import append_rule_suffix, join_lexical, lexical_text, split_lexical
 from core.permissions._rules import PermissionRule, PermissionRules, write_within_read
 
 if TYPE_CHECKING:
@@ -137,12 +137,12 @@ def _expand(pattern: str, values: Mapping[str, str | None], *, windows: bool) ->
         value = values[name]
         if value is None:
             return None
-        text = value.rstrip("/") + rest
+        text = append_rule_suffix(value, rest)
     elif pattern == "~" or pattern.startswith("~/"):
         home = values.get("home")
         if home is None:
             return pattern
-        text = home.rstrip("/") + pattern[1:]
+        text = append_rule_suffix(home, pattern[1:])
     else:
         text = pattern
     lexical = split_lexical(text, windows=windows)

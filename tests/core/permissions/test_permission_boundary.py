@@ -18,6 +18,7 @@ from core.permissions import (
     PermissionCeiling,
     PermissionDenied,
     PermissionRulesError,
+    describe_permission_rules,
     normalize_permission_rules,
 )
 from tests.directory_links import link_directory
@@ -354,6 +355,33 @@ def test_rules_whose_placeholder_has_no_value_are_dropped(area: Area) -> None:
     assert without.layers[0].allow == ()
     assert without.check_path(str(project / "a.txt"), "write") is not None
     assert with_project.check_path(str(project / "a.txt"), "write") is None
+
+
+def test_root_placeholders_keep_their_scope_in_previews_and_inherited_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Model POSIX paths without resolving them against the test host's drive.
+    monkeypatch.setattr(os.path, "realpath", lambda path: path)
+    context = BoundaryContext(workdir="/work", home="/", data_dir="/vbot", platform="linux")
+    rules = normalize_permission_rules(
+        {"read": "work_area", "allow": ["Read(~)"], "deny": ["Edit({home})"]},
+        platform="linux",
+    )
+    preview = describe_permission_rules(
+        rules, values={"workdir": "/work", "home": "/"}, platform="linux"
+    )
+    assert preview["read"] == ["/work", "{scratch}", "/"]
+    assert preview["deny"] == ["Edit(/)"]
+
+    parent = PermissionBoundary.build(rules, context)
+    ceiling = PermissionCeiling.from_ceiling_dict(
+        parent.to_ceiling_dict(source="parent"), platform="linux"
+    )
+    child = PermissionBoundary.build(None, replace(context, home="/other"), ceilings=[ceiling])
+    for boundary in (parent, child):
+        assert boundary.check_path("/outside/file", "read") is None
+        denied = boundary.check_path("/outside/file", "write")
+        assert denied is not None and denied.reason == "deny_rule"
 
 
 @pytest.mark.parametrize("source", ["parent", "cron"])

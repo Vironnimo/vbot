@@ -136,6 +136,11 @@ def split_lexical(text: str, *, windows: bool) -> LexicalPath:
     return LexicalPath(root, segments, unsafe)
 
 
+def append_rule_suffix(folder: str, suffix: str) -> str:
+    """Only trim a placeholder's trailing slash when the suffix supplies one."""
+    return folder.rstrip("/") + suffix if suffix else folder
+
+
 def join_lexical(base: LexicalPath, path: LexicalPath) -> LexicalPath:
     """``path`` made absolute against the absolute ``base``, ``..`` applied again."""
     if path.root == "/" and _DRIVE.match(base.root):
