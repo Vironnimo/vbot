@@ -62,7 +62,12 @@ Session preferences and message search:
 
 | CLI or Skill text | Reason |
 |---|---|
-| `vbot-docs` and `wakeword set` lead with `--session this` and distinguish `active`. The Wakeword routing guide also shows an exact Session id, `--agent` and `new`. | "Always this conversation" must survive a change of active Session. A fixed destination includes its verified owner. New Sessions start per command. |
+| `For a named wake phrase` in `vbot-docs`, the guide and the CLI help points to the model id from `wakeword show`. | A display name is not the id that selects a phrase. |
+| `To keep that phrase in this Session` and the first examples pair `--phrase <model-id>` with `--session this`. | An Agent used the default example for a named phrase and redirected two other phrases. A fixed destination survives switching chats. |
+| `Use --session active` and the guide's default examples for an exact Session id, `--agent` and `new`. | Following the Agent's current Session, fixing a Session with its owner and starting a Session per command have different effects. |
+| `Omit --phrase only when` and the guide's default labels. | Omitting the selector changes every inheriting phrase. A request to change the default still needs that command. |
+| `Existing overrides stay in place.` | A default change alone can leave some phrases going elsewhere. |
+| `If the scope is unclear, ask before changing the default.` | The Agent recognized the ambiguity in a named request but applied the broader action. |
 | `wakeword list` and the Skill show Desktop ids and connection status. The guide and help name `--computer` for multiple routing-capable Desktops, counting offline ones. | The Agent can select the intended Desktop without asking for unrelated Computer grants or silently targeting another Desktop after a disconnect. |
 | `show`, successful writes and the Skill distinguish the default from each phrase's effective destination. Use the model id with `--phrase`. The guide shows both meanings of `--reset`. | Inactive phrases and independent Agent or Session overrides can survive default changes. Report exceptions before promising that commands will reach the Session. |
 | The guide and output limit edits to command destinations, identify Live voice actions, and show Voice state and problems. | Saving a route does not enable listening or change detection. Agents need to distinguish a saved destination from a working listener. |
