@@ -206,23 +206,31 @@ async def test_own_unaddressed_and_denied_messages_are_not_admitted(
 
 
 @pytest.mark.asyncio
-async def test_failed_attachment_preserves_caption_and_other_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("lookup", [False, True], ids=["event", "files-info"])
+async def test_failed_attachment_preserves_caption_and_other_file(
+    tmp_path: Path, lookup: bool
+) -> None:
+    metadata = {
+        file_id: {
+            "id": file_id,
+            "name": f"{file_id.lower()}.txt",
+            "size": size,
+            "url_private_download": f"https://files.slack.com/{file_id.lower()}",
+        }
+        for file_id, size in (("BIG", 99999999999), ("SMALL", 15))
+    }
+
     def files(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path == "/api/files.info":
+            file_id = json.loads(request.content)["file"]
+            return httpx.Response(200, json={"ok": True, "file": metadata[file_id]})
         if request.url.host == "files.slack.com":
             return httpx.Response(200, content=b"small text file")
         return None
 
     h = make_adapter(tmp_path, "slack", http=files)
     incoming = event("slack", text="keep this caption")
-    incoming["files"] = [
-        {"id": "BIG", "name": "big.txt", "size": 99999999999},
-        {
-            "id": "SMALL",
-            "name": "small.txt",
-            "size": 15,
-            "url_private_download": "https://files.slack.com/small",
-        },
-    ]
+    incoming["files"] = [{"id": key} for key in metadata] if lookup else list(metadata.values())
     try:
         await h.adapter.handle_event(incoming)
         await h.drain()
@@ -231,6 +239,7 @@ async def test_failed_attachment_preserves_caption_and_other_file(tmp_path: Path
         content = h.trigger.await_args.args[1]
         assert content[0] == TextBlock(type="text", text="keep this caption")
         assert len(content) == 2
+        assert content[1].filename == "small.txt"
         # The oversized file is refused on its reported size, before any download.
         assert [r.url.path for r in h.requests if r.url.host == "files.slack.com"] == ["/small"]
     finally:

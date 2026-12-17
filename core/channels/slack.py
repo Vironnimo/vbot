@@ -142,11 +142,20 @@ class SlackChannelAdapter(NetworkChannelAdapter):
         )
 
     @override
+    async def _resolve_file(self, file: dict[str, Any]) -> dict[str, Any]:
+        if file.get("url") or not file.get("id"):
+            return file
+        info = (await self.api("files.info", {"file": file["id"]}))["file"]
+        return {
+            **file,
+            "url": info.get("url_private_download") or info.get("url_private"),
+            "name": info.get("name") or file.get("name"),
+            "size": info.get("size", file.get("size")),
+        }
+
+    @override
     async def download(self, file: dict[str, Any]) -> bytes:
         url = file.get("url")
-        if not url and file.get("id"):
-            info = (await self.api("files.info", {"file": file["id"]}))["file"]
-            url = info.get("url_private_download") or info.get("url_private")
         parts = urlsplit(url or "")
         if (
             parts.scheme != "https"

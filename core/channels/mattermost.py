@@ -124,12 +124,9 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
         )
 
     @override
-    async def build_media_blocks(self, raw_message: Any) -> Any:
-        files = []
-        for file in raw_message.get("files", []):
-            info = await self.api("GET", f"/files/{quote(file['id'], safe='')}/info")
-            files.append({"id": file["id"], "name": info.get("name"), "size": info.get("size")})
-        return await super().build_media_blocks({**raw_message, "files": files})
+    async def _resolve_file(self, file: dict[str, Any]) -> dict[str, Any]:
+        info = await self.api("GET", f"/files/{quote(file['id'], safe='')}/info")
+        return {"id": file["id"], "name": info.get("name"), "size": info.get("size")}
 
     @override
     async def download(self, file: dict[str, Any]) -> bytes:
