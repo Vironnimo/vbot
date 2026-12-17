@@ -23,6 +23,11 @@ def model_list(
 
     params = dict(filters or {})
     filtered = any(key != "sort" for key in params)
+    if any(
+        params.get(key)
+        for key in ("min_context_window", "capabilities", "tasks", "input_modalities")
+    ):
+        params["include_connection_matches"] = True
     payload = _rpc_call(instance, "model.list", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -178,7 +183,7 @@ def _format_model_rows(models: Sequence[object], *, filtered: bool) -> str:
     if not models:
         return "no usable models match these filters" if filtered else "no models available"
 
-    lines = ["models:"]
+    lines = ["models:", *_connection_notes(models)]
     for model in models:
         lines.append(_format_model_row(model))
     return "\n".join(lines)
@@ -192,10 +197,30 @@ _USAGE_GROUP_HEADINGS = (
 )
 
 
+def _connection_notes(models: Sequence[object]) -> list[str]:
+    entries = [model for model in models if isinstance(model, dict)]
+    if any(model.get("matched_id") for model in entries):
+        return [
+            "Use the full id ending in ::<connection> to select the listed Connection. "
+            "Rows marked “alternative connection” use a different route from your preferred "
+            "Connection."
+        ]
+    if any(model.get("preferred_id", model.get("id")) != model.get("id") for model in entries):
+        return [
+            "Note: An id ending in ::<connection> keeps requests on the Connection used so far; "
+            "the id without it can resolve to another Connection."
+        ]
+    return []
+
+
 def _format_models_by_usage(
     models: Sequence[object], days: object, catalog: Sequence[object]
 ) -> str:
     entries = [model for model in models if isinstance(model, dict)]
+    summary = f"{len(catalog)} usable Models"
+    if any(isinstance(model, dict) and model.get("matched_id") for model in catalog):
+        count = len({_string_or_default(m.get("id"), "?") for m in catalog if isinstance(m, dict)})
+        summary = "1 usable Model" if count == 1 else f"{count} usable Models"
     if all(
         _usage(model).get("group", "other") == "other"
         for model in catalog
@@ -203,17 +228,15 @@ def _format_models_by_usage(
     ):
         return "\n".join(
             [
-                f"{len(catalog)} usable Models in name order; "
-                f"none was used in the last {days} days.",
+                f"{summary} in name order; none was used in the last {days} days.",
+                *_connection_notes(entries),
                 *(_format_model_row(model) for model in models),
             ]
         )
-    lines = [f"{len(catalog)} usable Models, ordered by use in the last {days} days."]
-    if any(model.get("preferred_id", model.get("id")) != model.get("id") for model in entries):
-        lines.append(
-            "Note: An id ending in ::<connection> keeps requests on the Connection used so far; "
-            "the id without it can resolve to another Connection."
-        )
+    lines = [
+        f"{summary}, ordered by use in the last {days} days.",
+        *_connection_notes(entries),
+    ]
     for group, heading in _USAGE_GROUP_HEADINGS:
         rows = [model for model in entries if _usage(model).get("group", "other") == group]
         if rows:
@@ -231,12 +254,17 @@ def _format_model_row(model: object) -> str:
     if not isinstance(model, dict):
         return "- invalid model entry"
 
-    model_id = _string_or_default(model.get("preferred_id", model.get("id")), "?")
+    matched_id = model.get("matched_id")
+    model_id = _string_or_default(matched_id or model.get("preferred_id", model.get("id")), "?")
     name = _string_or_default(model.get("name"), "?")
     context_window = _stringify_or_default(
         model.get("effective_context_window", model.get("context_window")), "?"
     )
-    fields = [f"- id: {model_id}", f"name: {name}", f"context_window: {context_window}"]
+    fields = [f"- id: {model_id}"]
+    if matched_id:
+        label = _string_or_default(model.get("connection_label"), model_id.rpartition("::")[2])
+        fields.append(f"alternative connection: {inline_text(label)}")
+    fields.extend([f"name: {name}", f"context_window: {context_window}"])
     calls = _usage(model).get("calls")
     if isinstance(calls, int) and calls:
         routes = _usage(model).get("routes")
@@ -249,7 +277,8 @@ def _format_model_row(model: object) -> str:
             if isinstance(routes, list)
             else ""
         )
-        fields.append(f"requests: {calls}" + (f" ({via})" if via else ""))
+        scope = "model requests" if matched_id else "requests"
+        fields.append(f"{scope}: {calls}" + (f" ({via})" if via else ""))
     if "reachable" in model:
         fields.append(f"reachable: {'yes' if model.get('reachable') else 'no'}")
     capabilities = _capability_names(model.get("capabilities"))

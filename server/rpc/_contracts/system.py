@@ -38,7 +38,10 @@ RPC_ONLY_FIELDS = {
     "provider.connection_status": {
         "recheck_rejected": "Accessors can request an explicit check after a rejected sign-in.",
     },
-    "model.list": {"compact": "Accessor Model pickers use a sparse list projection."},
+    "model.list": {
+        "compact": "Accessor Model pickers use a sparse list projection.",
+        "include_connection_matches": "The CLI can list explicit alternative Connection matches.",
+    },
     "model.refresh_db": {
         "expected_resources_dir": (
             "Packaged system catalogs are maintained by the serving checkout's operator."
