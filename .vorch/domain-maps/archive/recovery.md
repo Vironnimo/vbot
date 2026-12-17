@@ -24,6 +24,8 @@ Orphan adoption skips linked `archive/` and `entries/` roots and inspects only r
 
 ## Interrupted restores
 
+For an Agent restored under a different id, the association follow-up calls `SkillPolicyService.restore_shares` with the original id, target id and restore plan's `source_created_at`. Only the matching confirmed endpoints move. Replay checks that the target still has that identity. Repeating the move is a no-op (`skills/policy.md`).
+
 An Agent group's restore plan records every private member's id, creation timestamp, Workspace and default Project. With no tree live, recovery rolls back. Once any tree is live, recovery checks every member's id and persisted creation timestamp against the plan at its sole payload or live location before moving or rewriting any tree. Missing, duplicate, unavailable or unproven trees leave the entry pending and name the affected member. Recovery moves verified payloads forward, rewrites every configuration and commits all Sessions together. Live files never move back. Orphan payload adoption records each real directory under `private/` as a `private_agent` tree, including its payload facts, without following links.
 
 Agent and Project restore plans persist `source_created_at` before any file move. Recovery requires a valid timestamp matching the destination's raw persisted `created_at` under the owning store's lock; a reused id cannot attach archived Sessions to a replacement or overwrite its configuration. A plan without that proof, or a document with no persisted timestamp, stays `restoring` for inspection rather than treating synthesized defaults as identity. Ordinary restores remain available for unstamped payloads.

@@ -160,6 +160,7 @@ def _archive_services(runtime: Runtime) -> ArchiveServices:
     terminals = runtime._terminal_manager
     commands = runtime._command_manager
     scratch_areas = runtime._scratch_areas
+    policy = runtime._skill_policy
     if (
         storage is None
         or sessions is None
@@ -171,6 +172,7 @@ def _archive_services(runtime: Runtime) -> ArchiveServices:
         or terminals is None
         or commands is None
         or scratch_areas is None
+        or policy is None
     ):
         raise RuntimeError("Archive services are not available")
 
@@ -241,6 +243,7 @@ def _archive_services(runtime: Runtime) -> ArchiveServices:
         remove_session_secrets=remove_session_secrets,
         move_agent_secrets=move_agent_secrets,
         release_agent_secrets=release_agent_secrets,
+        skill_policy=policy,
     )
 
 

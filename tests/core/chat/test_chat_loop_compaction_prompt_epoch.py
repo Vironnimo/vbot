@@ -15,6 +15,7 @@ from core.chat import ChatMessage
 from core.chat import _soft_compaction as soft_compaction
 from core.chat._effort_epoch import EffortPin
 from core.chat._prompt_block_epoch import PromptBlockPin
+from core.chat._queued_input import rebuild_after_steering
 from core.chat._run_permissions import PermissionInputs
 from core.chat._run_state import RequestBuildInputs, _RunRequest
 from core.chat._soft_compaction import RetireImages
@@ -44,6 +45,7 @@ from core.prompts.pinned_context import (
     pinned_soul_context,
 )
 from core.runs import COMPACTION_ABORTED_EVENT, Run, RunExecutionOwner
+from core.skills.skills import SkillRegistry, project_skill_origin
 from core.tools import ANALYZE_IMAGE_TOOL_NAME, ToolRegistry, tool_success
 from core.tools.availability import ToolAccess
 from core.tools.load_tools import register_load_tools_tool
@@ -883,6 +885,51 @@ async def test_compaction_switches_personal_memory_and_its_tool_together(
     for request in adapter.requests[1:]:
         assert request["messages"][0]["content"] == prompt
         assert request["kwargs"]["tools"] == tools
+
+
+@pytest.mark.asyncio
+async def test_project_team_skill_source_survives_compaction_and_steering(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    runtime = compaction_runtime(
+        tmp_path,
+        agent=StubAgent(id="coder", model="openai/gpt-5.2", allowed_skills=["deploy"]),
+        projects=StubProjects({"proj": StubProject("proj", str(repo), [])}),
+    )
+    for root in ("project", "bundled"):
+        package = tmp_path / root / "deploy"
+        package.mkdir(parents=True)
+        (package / "SKILL.md").write_text(
+            f"---\nname: deploy\ndescription: Deploy.\n---\n\nUse {root}.", encoding="utf-8"
+        )
+    project = SkillRegistry.load(tmp_path / "project", origins=[project_skill_origin("proj")])
+    bundled = SkillRegistry.load(tmp_path / "bundled", origins=["bundled"])
+    runtime.skills = project
+    session = runtime.chat_sessions.create("coder", session_id="s1", project_id="proj")
+    service = StubCompactionService(should_auto=True, checkpoint=seed_tail(session))
+    loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
+    run = Run(
+        run_id="first",
+        agent_id="coder",
+        session_id=session.id,
+        project_id="proj",
+        working_project_id="proj",
+    )
+    context = await run_context(loop, run, session)
+    assert context.skill_registry.get("deploy").origin == project_skill_origin("proj")
+
+    # Disabling the Project package leaves the bundled namesake in the mixed pool.
+    runtime.skills = bundled
+    context.request_state = await compact_context(loop, context)
+    assert context.skill_registry.list_all() == []
+    assert runtime.chat_sessions.seen_skills(session.address) == frozenset()
+    assert bundled.get("deploy").origin == "bundled"
+    for registry, expected in ((bundled, False), (project, True)):
+        runtime.skills = registry
+        session.append(ChatMessage.user("Use $deploy"))
+        await rebuild_after_steering(context, context.primary_target, loop._requests, runtime.tools)
+        assert ("Use project." in str(session.load())) is expected
+        assert "Use bundled." not in str(session.load())
 
 
 @pytest.mark.asyncio

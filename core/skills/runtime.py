@@ -7,6 +7,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -33,6 +34,7 @@ from core.skills._global_scanning import (
     load_global_skill_registry,
 )
 from core.skills._inventory import SkillInventory
+from core.skills._shares import ShareBinding
 from core.skills._ssh_requirements import UNCHECKED, SshRequirements, probe_requirements
 from core.skills.authoring import (
     ArchivedSkill,
@@ -114,6 +116,12 @@ class _ProjectSkillBundle:
         )
 
 
+@dataclass(frozen=True)
+class _AgentSkillBundle:
+    registry: SkillRegistry
+    grants: frozenset[ShareBinding]
+
+
 class SkillRuntime:
     """Own the effective Skill layer and every scoped registry cache."""
 
@@ -151,7 +159,7 @@ class SkillRuntime:
         # warn once per entry until it is resolved, not once per build.
         self._stale_shared = LoggedConditions()
         self._project_skills: dict[str, _ProjectSkillBundle] = {}
-        self._agent_skills: dict[tuple[str | None, str], SkillRegistry] = {}
+        self._agent_skills: dict[tuple[str | None, str], _AgentSkillBundle] = {}
         # Scans run in workers as well as on the Event Loop. Hold this lock only
         # around cache metadata; mutations must never wait for filesystem scans.
         self._cache_lock = threading.RLock()
@@ -229,8 +237,8 @@ class SkillRuntime:
             self._skills.reload_environment(environment)
             for bundle in self._project_skills.values():
                 bundle.registry.reload_environment(environment)
-            for registry in self._agent_skills.values():
-                registry.reload_environment(environment)
+            for entry in self._agent_skills.values():
+                entry.registry.reload_environment(environment)
 
     def load_global_registry(self) -> PreparedGlobalSkills:
         return load_global_skill_registry(
@@ -312,11 +320,11 @@ class SkillRuntime:
 
     @contextmanager
     def merge_guard(self) -> Iterator[None]:
-        """Keep the access snapshot and source deletion in one synchronous write.
+        """Keep selection, source deletion and access updates on the same Agents.
 
         Lock order is Agent lifecycle, Project configuration, Skill authoring,
-        then policy. Follow-up references still use their own
-        writes after this section; this is not a cross-store transaction.
+        then policy. Each store still writes independently. Automation
+        references follow after this section.
         """
         if self._authoring is None:
             raise RuntimeError("Skill authoring is not configured")
@@ -387,7 +395,7 @@ class SkillRuntime:
             except KeyError:
                 # The authoring Tool reports an absent source or invalid target.
                 return ()
-            policy = self._policy.load()
+            policy = self._policy.load_for_update()
             owner_shares = dict(policy.shared.get(owner_id, {}))
             receivers = owner_shares.pop(name, frozenset())
             owner_shares[target] = owner_shares.get(target, frozenset()) | receivers
@@ -790,16 +798,19 @@ class SkillRuntime:
         including when creating or deleting a package named by an existing share.
         All Project contexts of each affected Identity Agent must rebuild.
         """
-        affected = {agent_id}
-        if agent_id is not None:
-            for receivers in self._policy.load().shared.get(agent_id, {}).values():
-                affected.update(receivers)
         with self._cache_lock:
             self._cache_generation += 1
             if agent_id is None:
                 self._agent_skills.clear()
                 return
-            self._drop_agent_skills(lambda key: key[1] in affected)
+            # The owner may already be archived. Inspect the grants that built
+            # each registry, not the grants that still resolve after the move.
+            self._drop_agent_skills(
+                lambda key: (
+                    key[1] == agent_id
+                    or any(grant.owner == agent_id for grant in self._agent_skills[key].grants)
+                )
+            )
 
     def _drop_agent_skills(self, predicate: Callable[[tuple[str | None, str]], bool]) -> None:
         for key in [key for key in self._agent_skills if predicate(key)]:
@@ -822,25 +833,33 @@ class SkillRuntime:
             cached = self._agent_skills.get(key)
             if (
                 cached is not None
-                and cached.allowlist_exclusions == exclusions
-                and cached.selection_ceiling == ceiling
+                and cached.grants == grants
+                and cached.registry.allowlist_exclusions == exclusions
+                and cached.registry.selection_ceiling == ceiling
             ):
                 if project_id is not None:
                     # Another lookup can replace both cache layers after this
                     # caller checked the Project but before it requests the Agent layer.
                     require_source_access(self._project_skills[project_id].project.ssh_directory)
-                return cached
+                return cached.registry
             return None
 
         while True:
             with self._cache_lock:
+                generation = self._cache_generation
+            policy = self._policy.load()
+            grants = frozenset(grant for grant in policy.bindings if grant.receiver == agent_id)
+            with self._cache_lock:
+                if generation != self._cache_generation:
+                    continue
                 if (cached := matching_cached()) is not None:
                     return cached
-                generation = self._cache_generation
             registry = (
                 self._build_bundled_profile_registry(bundled_skills)
                 if bundled_skills is not None
-                else self._build_agent_skill_registry(project_id, agent_id, exclusions)
+                else self._build_agent_skill_registry(
+                    project_id, agent_id, exclusions, policy=policy
+                )
             )
             if project_id is not None:
                 # A Source refresh may have changed the record during this scan
@@ -850,7 +869,7 @@ class SkillRuntime:
                 if generation == self._cache_generation:
                     if (current := matching_cached()) is not None:
                         return current
-                    self._agent_skills[key] = registry
+                    self._agent_skills[key] = _AgentSkillBundle(registry, grants)
                     return registry
 
     def _build_bundled_profile_registry(self, names: tuple[str, ...]) -> SkillRegistry:
@@ -974,6 +993,17 @@ class SkillRuntime:
             registry.bind_ssh_resources(
                 project.repository_root(), project.ssh_directory, project_bundle.ssh_requirements
             )
+        for grant in policy.bindings:
+            if grant.receiver != agent_id:
+                continue
+            try:
+                package = registry.get(grant.name).package_ref
+            except KeyError:
+                continue
+            if package and package.source == "agent" and package.location == grant.owner:
+                registry.guard_package_reads(
+                    grant.name, partial(self._policy.shared_read_guard, grant)
+                )
         return self._scope_mailbox_skill(registry, agent_id)
 
     def _receives_shared_skills(self, receiver_agent_id: str) -> bool:
@@ -1099,21 +1129,25 @@ class SkillRuntime:
         """
         if self._authoring is None:
             raise RuntimeError("Skill authoring is not configured")
-        result = self._authoring.publish(
-            self.agent_skills_dir(agent_id), self.global_skills_dir, name, writer=writer
-        )
-        policy = self._policy.load()
-        private = SkillPackageRef("agent", name, agent_id)
-        if private in policy.disabled_packages:
-            self._policy.set_package_disabled(SkillPackageRef("home", name), disabled=True)
-            self._policy.set_package_disabled(private, disabled=False)
-        if name in policy.shared.get(agent_id, {}):
-            self._policy.set_shared(agent_id, name, shared=False)
-        allowed = self._agents.get(agent_id).allowed_skills
-        if allowed is not None and "*" not in allowed and name not in allowed:
-            self._agents.update(agent_id, allowed_skills=[*allowed, name])
-        self.invalidate_agent_skills(None)
-        return result
+        with self._agents.lifecycle_guard(), self._authoring.exclusive(), self._policy.exclusive():
+            policy = self._policy.load_for_update()
+            result = self._authoring.publish(
+                self.agent_skills_dir(agent_id), self.global_skills_dir, name, writer=writer
+            )
+            try:
+                private = SkillPackageRef("agent", name, agent_id)
+                if private in policy.disabled_packages:
+                    self._policy.set_package_disabled(SkillPackageRef("home", name), disabled=True)
+                    self._policy.set_package_disabled(private, disabled=False)
+                # End stored grants even when all receivers are archived.
+                self._policy.move_shared(agent_id, name, None)
+                allowed = self._agents.get(agent_id).allowed_skills
+                if allowed is not None and "*" not in allowed and name not in allowed:
+                    self._agents.update(agent_id, allowed_skills=[*allowed, name])
+                return result
+            finally:
+                # The package moved even if a later policy or selection write failed.
+                self.invalidate_agent_skills(None)
 
     def _shared_package_dirs(
         self,
@@ -1132,12 +1166,14 @@ class SkillRuntime:
         Only skills whose receiver list
         includes this receiver are inserted.
         """
-        shared = (policy or self._policy.load()).shared
-        if not shared:
+        policy = policy or self._policy.load()
+        shared = policy.shared
+        if not shared and not policy.unconfirmed:
             return []
         environment = self._skill_environment(self._storage.load_environment())
         directories: list[Path] = []
-        for owner_id, skills in sorted(shared.items()):
+        for owner_id in sorted(shared.keys() | policy.unconfirmed.keys()):
+            skills = shared.get(owner_id, {})
             if owner_id == receiver_agent_id:
                 # The owner keeps its own copy via its private-home layer.
                 continue

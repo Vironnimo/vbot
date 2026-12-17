@@ -62,6 +62,8 @@ async def follow_skill_merge(
             for reference in automations
         )
 
+        failed: list[SkillReference] = []
+
         def prepare_and_delete() -> tuple[tuple[SkillReference, ...], tuple[str, ...], bool]:
             with services.mutation_guard():
                 receivers = sorted(services.policy.load().shared.get(owner_id, {}).get(name, ()))
@@ -73,6 +75,8 @@ async def follow_skill_merge(
                     services.prepare_access(owner_id, name, target) if target is not None else ()
                 )
                 deleted = delete((*shares, *triggers) if target is not None else ())
+                if deleted and target is not None:
+                    failed.extend(_move_access(services, owner_id, name, target, shares, permitted))
                 return shares, permitted, deleted
 
         shares, permitted, deleted = await run_tool_worker(prepare_and_delete)
@@ -80,38 +84,6 @@ async def follow_skill_merge(
             return ()
         if target is None:
             return (*shares, *triggers)
-        failed: list[SkillReference] = []
-        if shares:
-            try:
-                services.policy.move_shared(owner_id, name, target)
-            except SkillPolicyError as error:
-                _LOGGER.error(
-                    "Skill shares did not follow a merge (agent=%s skill=%s target=%s): %s",
-                    owner_id,
-                    name,
-                    target,
-                    error,
-                )
-                failed.extend(shares)
-            else:
-                services.shares_changed()
-        for agent_id in permitted:
-            # A failed share move has already been reported. Granting the name
-            # then could select an unrelated package in the receiver's pool.
-            if any(reference.id == agent_id for reference in failed):
-                continue
-            try:
-                await run_tool_worker(services.preserve_access, agent_id, target)
-            except Exception as error:
-                _LOGGER.error(
-                    "Agent Skill access did not follow a merge (agent=%s skill=%s target=%s): %s",
-                    agent_id,
-                    name,
-                    target,
-                    error,
-                    exc_info=True,
-                )
-                failed.append(SkillReference("agent", agent_id, services.agent_name(agent_id)))
         for reference, followed in zip(automations, triggers, strict=True):
             try:
                 await automation.rename_skill_triggers(owner_id, reference, name, target)
@@ -140,3 +112,47 @@ async def follow_skill_merge(
             len(failed),
         )
     return tuple(failed)
+
+
+def _move_access(
+    services: SkillMergeServices,
+    owner_id: str,
+    name: str,
+    target: str,
+    shares: tuple[SkillReference, ...],
+    permitted: tuple[str, ...],
+) -> list[SkillReference]:
+    """Keep both ends of a share on the identities checked before deletion."""
+    failed: list[SkillReference] = []
+    # The visible list omits archived receivers. Their stored grants must
+    # follow the same merge before the old package name can be reused.
+    try:
+        if services.policy.move_shared(owner_id, name, target) is not None:
+            services.shares_changed()
+    except SkillPolicyError as error:
+        _LOGGER.error(
+            "Skill shares did not follow a merge (agent=%s skill=%s target=%s): %s",
+            owner_id,
+            name,
+            target,
+            error,
+        )
+        failed.extend(shares)
+    for agent_id in permitted:
+        # A failed share move has already been reported. Granting the name
+        # then could select an unrelated package in the receiver's pool.
+        if any(reference.id == agent_id for reference in failed):
+            continue
+        try:
+            services.preserve_access(agent_id, target)
+        except Exception as error:
+            _LOGGER.error(
+                "Agent Skill access did not follow a merge (agent=%s skill=%s target=%s): %s",
+                agent_id,
+                name,
+                target,
+                error,
+                exc_info=True,
+            )
+            failed.append(SkillReference("agent", agent_id, services.agent_name(agent_id)))
+    return failed

@@ -140,24 +140,19 @@ def _write_retirements(store: AgentStore, history: _Retirements) -> None:
         raise AgentError(str(error)) from error
 
 
-def _stamp(store: AgentStore, target: str) -> str | None:
-    from ._config import _validated_agent_data
+def ensure_incarnation(store: AgentStore, agent: Agent) -> Agent:
+    """Establish missing identity proof on a raw Agent under the store lock."""
+    if agent.incarnation is not None:
+        return agent
+    stamped = replace(agent, created_at=new_creation_timestamp(store), creation_time_persisted=True)
+    store._write_agent(stamped)
+    return stamped
 
+
+def _stamp(store: AgentStore, target: str) -> str | None:
     if not store.exists(target):
         return None
-    data = _validated_agent_data(store._agent_path(target))
-    stamp = data.get("created_at")
-    try:
-        if not isinstance(stamp, str):
-            raise ValueError("missing creation identity")
-        parse_timestamp(stamp)
-    except TypeError, ValueError:
-        # Establish an identity once, at an explicit grant/lifecycle boundary.
-        # A read-time fallback is never evidence of a persisted incarnation.
-        agent = store._read_agent_config(store._agent_path(target))
-        stamp = new_creation_timestamp(store)
-        store._write_agent(replace(agent, created_at=stamp, creation_time_persisted=True))
-    return cast(str, stamp)
+    return ensure_incarnation(store, store._read_agent_config(store._agent_path(target))).created_at
 
 
 def new_creation_timestamp(store: AgentStore) -> str:

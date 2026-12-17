@@ -4,6 +4,8 @@ The server side of `session.*`, `agent.*`, `tool.list`, `permissions.*` and `lea
 
 ## Session and Agent RPCs
 
+The personal roster establishes a durable `created_at` on legacy records before returning them. `agent.delete` accepts this value as optional `expected_incarnation`. A mismatch returns `agent_not_found` before archive or permanent deletion. The reference and lifecycle mutation locks cover the check through archive.
+
 Owner-managed Sessions outside registered App Chat reject Session overrides for Model, Compaction, Fast mode, Computer and Permissions. This remains true when the owner enables Chat input. See `_session_execution.py::require_user_managed_session`.
 
 `agent.list`, `agent.reorder` and the remaining roster from `agent.delete` use the personal roster (`agent/configuration.md` -> Roster order). When the store reports an incomplete scan, `agent.list` includes `complete: false`; an omitted Agent then need not have been removed. Extensions address their own profiles and Sessions by id. The Agents tab and ordinary Chat use the same personal list. Each roster response reads the shared Agent defaults, local windows and inherited Compaction settings once for the whole list.

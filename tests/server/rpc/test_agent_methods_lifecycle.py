@@ -6,6 +6,7 @@ A delete moves the Agent into an archive entry through the real archive service.
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
@@ -465,7 +466,16 @@ async def test_agent_delete_permanent_leaves_no_agent_session_entry_or_payload(
     state.runtime.chat_sessions.create("coder", session_id="work")
 
     try:
-        result = await rpc_result(state, "agent.delete", id="coder", permanent=True)
+        config = tmp_path / "agents" / "coder" / "agent.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        del data["created_at"]
+        config.write_text(json.dumps(data), encoding="utf-8")
+        rows = (await rpc_result(state, "agent.list", compact=True))["agents"]
+        stamp = next(row["created_at"] for row in rows if row["id"] == "coder")
+        assert stamp == json.loads(config.read_text(encoding="utf-8"))["created_at"]
+        result = await rpc_result(
+            state, "agent.delete", id="coder", permanent=True, expected_incarnation=stamp
+        )
         assert not agents.exists("coder")
     finally:
         agents.close()

@@ -341,7 +341,11 @@ export function deleteAgent(id, { permanent = false } = {}, options = {}) {
     'Agent id must be a non-empty string',
     'agent.delete',
   );
-  return rpc('agent.delete', { id, ...permanentFlag(permanent) }, options);
+  return agentProfileRpc(
+    'agent.delete',
+    { id, ...permanentFlag(permanent) },
+    options,
+  );
 }
 
 export function listModels(params = {}, options = {}) {
@@ -596,7 +600,7 @@ export function shareSkill(
   name,
   shared,
   receivers = [],
-  options = {},
+  { expected_incarnations, ...options } = {},
 ) {
   requireNonEmptyString(
     agentId,
@@ -617,7 +621,13 @@ export function shareSkill(
   }
   return rpc(
     'skill.share',
-    { agent_id: agentId, name, shared, receivers },
+    {
+      agent_id: agentId,
+      name,
+      shared,
+      receivers,
+      ...(expected_incarnations && { expected_incarnations }),
+    },
     options,
   );
 }

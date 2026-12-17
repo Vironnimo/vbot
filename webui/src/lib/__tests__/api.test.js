@@ -717,8 +717,13 @@ describe('RPC wrappers', () => {
     ],
     [
       'agent.delete (permanent)',
-      (o) => api.deleteAgent('coder', { permanent: true }, o),
-      { id: 'coder', permanent: true },
+      (o) =>
+        api.deleteAgent(
+          'coder',
+          { permanent: true },
+          { ...o, expected_incarnation: 'original' },
+        ),
+      { id: 'coder', permanent: true, expected_incarnation: 'original' },
     ],
     [
       'archive.list (filters and cursor)',

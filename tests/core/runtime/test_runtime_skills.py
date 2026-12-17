@@ -25,9 +25,11 @@ from core.skills.skills import (
 )
 from core.storage.layout import DataDirectoryLayout
 from core.tools import ToolContext, tool_failure
+from core.tools.skill import skill_loadable
 from core.utils.config import Config
 from tests.core.runtime.runtime_test_support import (
     dispatch_tool,
+    tool_context,
     write_agent_skill,
     write_extension_with_skill,
     write_project_skill,
@@ -138,6 +140,26 @@ def test_project_skills_layer_between_the_agent_and_the_bundled_pool(
     assert registry.get("agent-skill").origin == "agent"
     assert registry.get("proj-skill").origin == "project:P"
     assert registry.get(bundled_name).origin == "bundled"
+
+    team = replace(
+        tool_context("skill", data_dir),
+        project_id="p",
+        skill_project_id="p",
+        allowed_skills=[overridden],
+    )
+    assert asyncio.run(skill_loadable(runtime.skills_for, team, overridden))
+    runtime.projects.update("p", skills_project_disabled=[overridden])
+    assert not asyncio.run(skill_loadable(runtime.skills_for, team, overridden))
+    for args in ({"name": overridden}, {"name": overridden, "file_path": "SKILL.md"}):
+        assert (
+            asyncio.run(runtime.tools.dispatch(team, args, ["skill"]))["error"]["code"]
+            == "skill_not_found"
+        )
+    assert asyncio.run(runtime.tools.dispatch(team, {}, ["skill"]))["data"]["count"] == 0
+    identity = replace(team, project_id=None, agent_id="main")
+    assert asyncio.run(skill_loadable(runtime.skills_for, identity, overridden))
+    temporary = replace(team, temporary_agent=True)
+    assert asyncio.run(skill_loadable(runtime.skills_for, temporary, overridden))
 
 
 def test_project_context_grants_its_active_project_skills(runtime: Runtime, tmp_path: Path) -> None:

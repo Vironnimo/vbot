@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from typing import Any
 
+from core.agents.temporary import TemporaryAgent
 from core.chat._programmatic_tools import ProgrammaticTools
 from core.chat._skill_activation import _active_skill_env_keys
 from core.chat._tool_context import (
@@ -279,6 +280,7 @@ class ToolRound:
             session_tool_grants=context.session_tool_grants,
             allowed_skills=allowed_skills,
             skill_ceiling=getattr(context.skill_registry, "selection_ceiling", None),
+            temporary_agent=isinstance(agent, TemporaryAgent),
             skill_env_keys=_active_skill_env_keys(session, context.skill_registry, allowed_skills),
             tool_settings=agent_tool_settings(getattr(agent, "tools", {})),
             delegation_bindings=dict(getattr(agent, "delegation_bindings", {})),

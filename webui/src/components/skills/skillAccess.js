@@ -451,6 +451,11 @@ function agentAccessRow(entry, agent, context) {
       locked: false,
       kind: 'share',
     };
+    if (!shared && names(entry.unconfirmed_shares).includes(agent.id))
+      return {
+        ...shareRow,
+        state: { text: t('skills.access.unconfirmed'), tone: 'warn' },
+      };
     if (!shared) return shareRow;
     if (!row)
       return {

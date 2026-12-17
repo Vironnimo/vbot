@@ -29,7 +29,7 @@ Saving a retention period invalidates in-flight list and pagination responses ev
 ## Delete dialogs
 
 - The Agent delete dialog (`AgentsView`), the Project remove dialog (`ProjectDialogs.svelte`, controller `lib/projectsView/dialogs.js`) and the Session delete dialog (`SessionListDrawer.svelte`, `components/sessions/actions.svelte.js`) render `ArchiveDeleteOption`: while unchecked, the line saying how long the item stays in Settings -> Archive; the checkbox "Delete permanently instead". Each dialog resets the option when it opens and switches its question (adding "permanently"), body text and confirm label ("Delete permanently") with it.
-- An owner's delete dialog names its verified Private Agents for both archive and permanent deletion; busy and referenced-member errors name the member returned by the server. Only the last Chat Agent has deletion disabled.
+- An owner's delete dialog names its verified Private Agents for both archive and permanent deletion. A rename, removal or replacement closes the dialog. Both choices send the original `created_at` as `expected_incarnation` (`server/session-agent-rpcs.md`). Busy and referenced-member errors name the member returned by the server. Only the last Chat Agent has deletion disabled.
 - The option sends `permanent: true` on `agent.delete`, `project.rm` and `session.delete` (`deleteAgent`, `removeProject`, `deleteSession` in `lib/api/`; without it no `permanent` field is sent). Toasts and the Project status line distinguish "moved to the Archive", "deleted permanently", a `purge_pending` result ("vBot finishes removing its data in the background") and a permanent delete whose entry another action took first or that could not be deleted (`permanentDeleteNotice` reads `purge_reason`).
 
 ## Retention

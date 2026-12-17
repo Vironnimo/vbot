@@ -602,7 +602,7 @@ def bootstrap(runtime: Runtime, *, defer_background: bool = False) -> None:
         # Skills load after extensions: a loaded extension may bundle its own skills
         # under ``<extension>/skills/``, which ``_global_roots`` folds into the
         # global pool, so the extension layer must be in place first.
-        runtime._skill_policy = SkillPolicyService(runtime._storage)
+        runtime._skill_policy = SkillPolicyService(runtime._storage, agents=runtime._agents)
         # Prepare and verify the immutable Skill package alongside the remaining
         # service construction; its filesystem must settle before publication.
         skill_worker = ThreadPoolExecutor(1, thread_name_prefix="startup-skills")

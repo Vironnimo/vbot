@@ -67,6 +67,8 @@ When Run-local Model fallback begins, Chat rebuilds request state with the fallb
 
 ## Skills and prompt-cache stability
 
+For a Project Team member, Run start and Compaction use the Project-only registry view for both catalog and activation. A Steer refreshes activation from that same Project before checking triggers, leaving the pinned catalog intact (`skills/loading.md`).
+
 Inline triggers match whole Skill names. PowerShell scoped variables such as
 `$env:LOCALAPPDATA` and `$script:state` are not triggers; a prose mention such as
 `$skill: explanation` still is. Activation and automation reference/rename checks

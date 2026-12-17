@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from core.agents.temporary import TemporaryAgent
 from core.chat._message_history import (
     _add_context_note,
     _append_input_origin_note,
@@ -17,12 +18,14 @@ from core.chat._run_state import (
     RequestBuildInputs,
     _RunRequest,
     joined_input_authority,
+    owned_skill_registry,
     report_peer_message,
     report_subagent_reply_target,
     ssh_scope_fields,
     subagent_input_reply_target,
 )
 from core.chat._skill_activation import activate_input_skills
+from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.content_blocks import ContentBlock, masked_content
 from core.chat.errors import ChatError
 from core.chat.events import _visible_message_payload
@@ -294,6 +297,18 @@ async def rebuild_after_steering(
     """Resolve newly supplied media and Skills, keeping the live Run request state."""
     session = context.session
     await context.session_snapshot.refresh(session)
+    if context.project_id is not None and not isinstance(context.agent, TemporaryAgent):
+        # A Steer can arrive after a Project Skill was disabled, even without
+        # a Compaction. Refresh activation without replacing the pinned catalog.
+        registry = await _CHAT_TRANSFORM_WORKERS.run(
+            requests.resolve_activation_skills,
+            context.skill_project_id,
+            None,
+            session.address,
+        )
+        context.skill_registry = owned_skill_registry(
+            registry.for_project_team(), context.owner_binding
+        )
     session.activated_skill_contents(context.session_snapshot.active_messages)
     session.begin_defer_notes()
     try:

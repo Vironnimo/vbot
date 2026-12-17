@@ -712,11 +712,36 @@
     await loadAgents();
   }
 
+  function stillListed(candidate) {
+    return (
+      candidate?.created_at &&
+      agents.some(
+        (agent) =>
+          agent.id === candidate.id &&
+          agent.created_at === candidate.created_at,
+      )
+    );
+  }
+
+  $effect(() => {
+    if (deleteCandidate && !stillListed(deleteCandidate))
+      deleteCandidate = null;
+  });
+
   // Every deletion, from a list row or the editor, is confirmed first.
   function requestAgentDelete(agent) {
-    if (!canDeleteAgent(agent, agents) || deletingAgentId) return;
+    if (
+      !stillListed(agent) ||
+      !canDeleteAgent(agent, agents) ||
+      deletingAgentId
+    )
+      return;
     deletePermanently = false;
-    deleteCandidate = agent;
+    deleteCandidate = {
+      id: agent.id,
+      name: agent.name,
+      created_at: agent.created_at,
+    };
   }
 
   // A deleted shown Agent: the roster read falls back to another Agent and
@@ -725,10 +750,14 @@
     const agent = deleteCandidate;
     const permanent = deletePermanently;
     deleteCandidate = null;
-    if (!agent || deletingAgentId) return;
+    if (!stillListed(agent) || deletingAgentId) return;
     deletingAgentId = agent.id;
     try {
-      const result = await deleteAgent(agent.id, { permanent });
+      const result = await deleteAgent(
+        agent.id,
+        { permanent },
+        { expected_incarnation: agent.created_at },
+      );
       if (permanent) {
         const notice = permanentDeleteNotice(
           result,

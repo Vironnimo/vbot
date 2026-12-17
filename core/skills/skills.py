@@ -13,6 +13,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
@@ -299,6 +300,7 @@ class SkillRegistry:
         allowlist_exclusions: Iterable[str] | None = None,
     ) -> None:
         self._skills = skills
+        self._read_guards: dict[str, Callable[[], AbstractContextManager[None]]] = {}
         self._selection_ceiling: frozenset[str] | None = None
         self._package_visibility: tuple[tuple[str, Callable[[], bool] | None], ...] = ()
         self._ssh_requirements: dict[Path, SshRequirements] = {}
@@ -390,6 +392,21 @@ class SkillRegistry:
         """An owned-execution ceiling, independent of private/Project grants."""
         return self._selection_ceiling
 
+    def for_project_team(self) -> SkillRegistry:
+        """Only a live Project source may satisfy a Team member's admitted name.
+
+        This view follows the current scan. Keep it separate from an owned
+        Session's permanent ceiling, which a later scan must still respect.
+        """
+        view = copy.copy(self)
+        view._skills = {
+            name: skill
+            for name, skill in self._skills.items()
+            if (skill.origin or "").startswith(SKILL_ORIGIN_PROJECT_PREFIX)
+        }
+        view._environment_source = self._environment_source or self
+        return view
+
     def restricted_to(self, names: Iterable[str]) -> SkillRegistry:
         """Return a scoped view; never mutate the shared registry or widen a ceiling."""
         selected = frozenset(names)
@@ -415,6 +432,20 @@ class SkillRegistry:
         view._package_visibility += ((name, when),)
         view._environment_source = self._environment_source or self
         return view
+
+    def guard_package_reads(
+        self, name: str, guard: Callable[[], AbstractContextManager[None]]
+    ) -> None:
+        """Bind access to the package selected at scan time, including on scoped views."""
+        self._read_guards[name] = guard
+
+    def read[T, **P](
+        self, name: str, operation: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+    ) -> T:
+        """Keep a shared package's authorization live through the synchronous file read."""
+        guard = self._read_guards.get(name)
+        with guard() if guard else nullcontext():
+            return operation(*args, **kwargs)
 
     def same_catalog(self, other: SkillRegistry) -> bool:
         """Whether replacing this registry would leave its complete catalog unchanged."""

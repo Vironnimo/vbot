@@ -209,6 +209,8 @@ async def test_profile_opened_for_one_incarnation_cannot_read_or_change_its_repl
     assert new_soul["incarnation"] != soul["incarnation"]
     for method, arguments in (
         ("agent.get", {}),
+        ("agent.delete", {}),
+        ("agent.delete", {"permanent": True}),
         ("agent.update", {"name": "Stale edit", "custom_system_prompt_enabled": True}),
         ("agent.suggest_description", {}),
         ("agent.soul.get", {}),

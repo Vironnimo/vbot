@@ -49,7 +49,7 @@ const base = () => [
     owner_id: null,
     editable_scope: null,
   }),
-  entry('private', 'deploy'),
+  entry('private', 'deploy', { unconfirmed_shares: ['reviewer'] }),
   entry('shared', 'notes', { shared: true, shared_with: ['reviewer'] }),
   entry('disabled', 'broken', {
     origin: 'global',
@@ -70,6 +70,7 @@ const grant = (name, packageId, kind, own = kind === 'own') => ({
 const agent = (id, name, allowed, skills) => ({
   id,
   name,
+  incarnation: `${id}-stamp`,
   root_project_id: null,
   allowed_skills: allowed,
   excluded_skills: [],
@@ -1155,15 +1156,31 @@ describe('Skills manager', () => {
     choose('private');
     await settle();
     access = document.querySelector('.skills-access');
+    const pending = button('Share with Reviewer', access);
+    expect(pending.getAttribute('aria-checked')).toBe('false');
+    expect(pending.querySelector('.s-check-row__state')).not.toBeNull();
     click(button('Share with Reviewer', access));
     await settle();
     expect(calls('skill.share')).toEqual([
-      { agent_id: 'main', name: 'notes', shared: false, receivers: [] },
+      {
+        agent_id: 'main',
+        name: 'notes',
+        shared: false,
+        receivers: [],
+        expected_incarnations: {
+          main: 'main-stamp',
+          reviewer: 'reviewer-stamp',
+        },
+      },
       {
         agent_id: 'main',
         name: 'deploy',
         shared: true,
         receivers: ['reviewer'],
+        expected_incarnations: {
+          main: 'main-stamp',
+          reviewer: 'reviewer-stamp',
+        },
       },
     ]);
   });

@@ -1370,14 +1370,21 @@ describe('AgentsView', () => {
       configurable: true,
     });
     const navigation = createStandaloneNavigation(['alpha']);
-    rpcMock.mockImplementation(
-      createAgentsRpcMock({
-        agents: [baseAgent(), { ...baseAgent(), id: 'bravo', name: 'Bravo' }],
-      }),
-    );
+    const agents = [
+      baseAgent(),
+      { ...baseAgent(), id: 'bravo', name: 'Bravo' },
+    ];
+    rpcMock.mockImplementation(createAgentsRpcMock({ agents }));
+    const props = reactiveProps({
+      navigation,
+      onOpenChat,
+      onOpenInSplit,
+      onToast,
+      agentsRefreshToken: 0,
+    });
     mountedComponent = mount(AgentsView, {
       target: document.body,
-      props: { navigation, onOpenChat, onOpenInSplit, onToast },
+      props,
     });
     flushSync();
     await waitForCondition(() => listedAgentIds().length === 2, 100);
@@ -1427,11 +1434,22 @@ describe('AgentsView', () => {
       .click();
     flushSync();
     getDialog(t('agents.deleteConfirmTitle', { name: 'Bravo' }));
+    agents[1] = { ...agents[1], created_at: 'replacement' };
+    props.agentsRefreshToken++;
+    await waitForCondition(
+      () => !document.body.querySelector('[role="dialog"]'),
+    );
+    openRowMenu(agentButton('bravo'))
+      .find((item) => item.textContent.includes(t('agents.menu.delete')))
+      .click();
+    flushSync();
     getButton(t('common.delete')).click();
     await waitForCondition(() => listedAgentIds().join() === 'alpha', 100);
     expect(
       rpcMock.mock.calls.filter(([method]) => method === 'agent.delete'),
-    ).toEqual([['agent.delete', { id: 'bravo' }]]);
+    ).toEqual([
+      ['agent.delete', { id: 'bravo', expected_incarnation: 'replacement' }],
+    ]);
     // The shown Agent keeps its editor.
     expect(navigation.place).toEqual(['alpha']);
     expect(textInputValue('agent-name')).toBe('Alpha');
@@ -1501,6 +1519,7 @@ describe('AgentsView', () => {
     await waitForCondition(() => navigation.place[0] === 'bravo', 100);
     expect(agentDelete).toHaveBeenLastCalledWith({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       permanent: true,
     });
     expect(onToast).toHaveBeenLastCalledWith({

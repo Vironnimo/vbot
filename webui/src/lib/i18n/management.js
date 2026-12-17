@@ -253,6 +253,8 @@ export default Object.freeze({
   'skills.access.notLoadable': 'Not loadable',
   'skills.access.projectOnly': 'Only in project {name}',
   'skills.access.blocked': 'Blocked by this Agent’s skill selection',
+  'skills.access.unconfirmed':
+    'Previous share is off. Select to share with this Agent.',
   'skills.access.allow': 'Allow',
   'skills.access.allowFor': 'Allow {skill} for {name}',
   'skills.access.requirementsMissing': 'Requirements not met',

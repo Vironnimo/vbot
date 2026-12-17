@@ -374,20 +374,8 @@ def make_skill_handler(
     async def skill_handler(context: ToolContext, arguments: JsonObject) -> JsonObject:
         identity_agent_id = _identity_agent_id(context)
 
-        async def current_registry() -> SkillRegistry:
-            registry: SkillRegistry = await run_tool_worker(
-                resolve_registry,
-                context.skill_project_id,
-                identity_agent_id,
-            )
-            return (
-                registry
-                if context.skill_ceiling is None
-                else registry.restricted_to(context.skill_ceiling)
-            )
-
         try:
-            skill_registry = await current_registry()
+            skill_registry = await run_tool_worker(_current_registry, resolve_registry, context)
         except ProjectNotFoundError:
             return _missing_project_failure(context.skill_project_id)
         name = arguments.get("name")
@@ -438,7 +426,7 @@ def make_skill_handler(
                 if inspect.isawaitable(refresh_result):
                     await refresh_result
             try:
-                skill_registry = await current_registry()
+                skill_registry = await run_tool_worker(_current_registry, resolve_registry, context)
             except ProjectNotFoundError:
                 return _missing_project_failure(context.skill_project_id)
             located = _locate_skill(skill_registry, requested, context.allowed_skills)
@@ -546,6 +534,8 @@ def make_skill_handler(
         if isinstance(file_path, str):
             try:
                 data = await run_tool_worker(
+                    skill_registry.read,
+                    skill_name,
                     load_skill_file,
                     skill_name,
                     skill.path,
@@ -571,6 +561,8 @@ def make_skill_handler(
         if position != ReadPosition(1):
             try:
                 page = await run_tool_worker(
+                    skill_registry.read,
+                    skill_name,
                     load_skill_instructions_page,
                     skill_name,
                     skill.path,
@@ -589,6 +581,8 @@ def make_skill_handler(
 
         try:
             data = await run_tool_worker(
+                skill_registry.read,
+                skill_name,
                 load_skill_content,
                 skill_name,
                 skill.path,
@@ -836,6 +830,17 @@ def _not_found_message(
     return f"{lead} Call skill without arguments to list the available Skills."
 
 
+def _current_registry(
+    resolve_registry: SkillRegistryResolver, context: ToolContext
+) -> SkillRegistry:
+    registry = resolve_registry(context.skill_project_id, _identity_agent_id(context))
+    if context.project_id is not None and not context.temporary_agent:
+        registry = registry.for_project_team()
+    if context.skill_ceiling is not None:
+        registry = registry.restricted_to(context.skill_ceiling)
+    return registry
+
+
 async def skill_loadable(
     resolve_registry: SkillRegistryResolver,
     context: ToolContext,
@@ -851,13 +856,9 @@ async def skill_loadable(
     if not context.can_call(SKILL_TOOL_NAME):
         return False
     try:
-        registry: SkillRegistry = await run_tool_worker(
-            resolve_registry, context.skill_project_id, _identity_agent_id(context)
-        )
+        registry = await run_tool_worker(_current_registry, resolve_registry, context)
     except ProjectNotFoundError:
         return False
-    if context.skill_ceiling is not None:
-        registry = registry.restricted_to(context.skill_ceiling)
     if not _is_skill_allowed(registry, name, context.allowed_skills) or (
         _unavailable_skill_message(registry, name, context.allowed_skills) is not None
     ):
@@ -878,7 +879,11 @@ def _identity_agent_id(context: ToolContext) -> str | None:
     # Identity runs only (``project_id is None``): a config agent's project-local
     # slug must not resolve a same-named identity agent's private skill home
     # (those skills bypass the project whitelist as always-allowed for their owner).
-    return context.skill_subject_id if context.project_id is None else None
+    return (
+        context.skill_subject_id
+        if context.project_id is None and not context.temporary_agent
+        else None
+    )
 
 
 def _is_skill_allowed(

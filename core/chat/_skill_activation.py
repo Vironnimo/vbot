@@ -130,7 +130,9 @@ def _activate_triggered_skills(
             )
             continue
         try:
-            data = load_skill_content(
+            data = skill_registry.read(
+                skill.name,
+                load_skill_content,
                 skill.name,
                 skill.path,
                 resource_directory=getattr(skill, "resource_directory", None),

@@ -20,10 +20,10 @@ import json
 import logging
 import threading
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
-from dataclasses import dataclass, field
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from core.config_validation import (
     JsonDiagnostic,
@@ -42,11 +42,15 @@ from core.json_documents import (
     validate_format_version,
     write_json_document,
 )
+from core.skills._shares import ShareBinding, Shares, bound_shares, live_bindings, validate_bindings
 from core.skills.skill_validator import SKILL_NAME_TRIGGER_PATTERN
 from core.utils.atomic import read_replaced_text
 from core.utils.errors import VBotError
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from core.agents import AgentStore
 
 POLICY_FORMAT_VERSION = 1
 _SKILLS_DIRNAME = "skills"
@@ -65,7 +69,7 @@ _DISABLED_FIELDS = frozenset({*_LISTED_SOURCES, *_MAPPED_SOURCES})
 # ``shared`` is keyed by data (owner ids, Skill names), as are the maps of
 # ``disabled_packages``; only the root and ``disabled_packages`` have fields.
 POLICY_SHAPE = json_document(
-    {"disabled_packages", "shared"},
+    {"disabled_packages", "shared", "unconfirmed_shares", "share_bindings"},
     {"disabled_packages": json_object(_DISABLED_FIELDS)},
 )
 
@@ -81,6 +85,10 @@ class _PolicyStorage(Protocol):
 
 class SkillPolicyError(VBotError):
     """Raised when the Skill Policy cannot be persisted."""
+
+
+class SkillPolicyPreflightError(SkillPolicyError):
+    """The stored policy was unusable before a dependent mutation began."""
 
 
 @dataclass(frozen=True, order=True)
@@ -121,11 +129,14 @@ class SkillPolicy:
     """The validated, in-memory form of the Skill Policy document."""
 
     disabled_packages: frozenset[SkillPackageRef] = frozenset()
-    # Owner Identity Agent id -> {shared Skill name -> receiver Identity Agent
-    # ids}. Entries are kept as written (stale owners/names included); staleness
-    # is resolved where the receiving registries are built, which knows the live
-    # Agent roster.
-    shared: Mapping[str, Mapping[str, frozenset[str]]] = field(default_factory=dict)
+    shared: Shares = field(default_factory=dict)
+    bindings: frozenset[ShareBinding] = frozenset()
+    unconfirmed: Shares = field(default_factory=dict)
+
+    def for_agents(self, agents: AgentStore | None) -> SkillPolicy:
+        """Only live, proven endpoints authorize a package read or write."""
+        bindings = live_bindings(agents, self.bindings) if agents is not None else frozenset()
+        return replace(self, shared=bound_shares(bindings), bindings=bindings)
 
 
 @dataclass(frozen=True)
@@ -137,42 +148,40 @@ class _StoredPolicy:
     """
 
     disabled_packages: frozenset[SkillPackageRef] = frozenset()
-    shared: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
+    unconfirmed: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
+    bindings: frozenset[ShareBinding] = frozenset()
 
     @classmethod
     def from_document(cls, data: Mapping[str, Any]) -> _StoredPolicy:
-        """Read the stored lists of a document that passed validation."""
+        """Both old id lists and outstanding confirmations are non-authorizing."""
+        unconfirmed: dict[str, dict[str, tuple[str, ...]]] = {}
+        for key in ("shared", "unconfirmed_shares"):
+            for owner, skills in (data.get(key) or {}).items():
+                pending = unconfirmed.setdefault(owner, {})
+                for name, ids in skills.items():
+                    pending[name] = (*pending.get(name, ()), *(ids or ()))
         return cls(
             disabled_packages=_stored_package_refs(data.get("disabled_packages") or {}),
-            shared={
-                str(owner_id): {
-                    str(skill_name): tuple(receivers or ())
-                    for skill_name, receivers in (skills or {}).items()
-                }
-                for owner_id, skills in (data.get("shared") or {}).items()
-            },
+            unconfirmed=unconfirmed,
+            bindings=frozenset(ShareBinding(*row) for row in data.get("share_bindings", ())),
         )
 
     def effective(self) -> SkillPolicy:
-        """Return the policy this vBot applies: usable names and receivers only."""
+        """Return the usable entries. Resolving live Agents is never cached."""
         from core.settings import is_valid_agent_id
 
-        shared: dict[str, dict[str, frozenset[str]]] = {}
-        for owner_id, stored_skills in sorted(self.shared.items()):
-            skills: dict[str, frozenset[str]] = {}
-            for skill_name, stored_receivers in sorted(stored_skills.items()):
-                receivers = frozenset(
-                    receiver for receiver in stored_receivers if is_valid_agent_id(receiver)
-                )
-                if _is_usable_skill_name(skill_name) and receivers:
-                    skills[skill_name] = receivers
-            if skills:
-                shared[owner_id] = skills
+        unconfirmed: dict[str, dict[str, frozenset[str]]] = {}
+        for owner_id, stored_skills in sorted(self.unconfirmed.items()):
+            for name, ids in sorted(stored_skills.items()):
+                receivers = frozenset(receiver for receiver in ids if is_valid_agent_id(receiver))
+                if _is_usable_skill_name(name) and receivers:
+                    unconfirmed.setdefault(owner_id, {})[name] = receivers
         return SkillPolicy(
             disabled_packages=frozenset(
                 ref for ref in self.disabled_packages if _is_usable_package_ref(ref)
             ),
-            shared=shared,
+            unconfirmed=unconfirmed,
+            bindings=self.bindings,
         )
 
     def to_document(self) -> dict[str, Any]:
@@ -186,15 +195,19 @@ class _StoredPolicy:
                 disabled[listed[ref.source]].append(ref.name)
             elif ref.source in mapped:
                 disabled[mapped[ref.source]].setdefault(ref.location, []).append(ref.name)
-        return {
-            "disabled_packages": disabled,
-            "shared": {
+        # A previous vBot ignores the new fields. Never mirror confirmed or
+        # pending grants into the id-only list it would apply on downgrade.
+        document: dict[str, Any] = {"disabled_packages": disabled, "shared": {}}
+        if self.bindings:
+            document["share_bindings"] = [list(row) for row in sorted(self.bindings)]
+        if self.unconfirmed:
+            document["unconfirmed_shares"] = {
                 owner_id: {
                     skill_name: sorted(receivers) for skill_name, receivers in skills.items()
                 }
-                for owner_id, skills in self.shared.items()
-            },
-        }
+                for owner_id, skills in self.unconfirmed.items()
+            }
+        return document
 
 
 def validate_skill_policy_file(policy_path: str | Path) -> JsonValidationReport:
@@ -213,12 +226,14 @@ def _validate_policy_document(data: Any) -> list[JsonDiagnostic]:
     from core.settings import is_valid_agent_id
 
     _validate_disabled_packages(diagnostics, data.get("disabled_packages", {}))
-    shared = data.get("shared", {})
-    if shared is not None and not isinstance(shared, dict):
-        add_error(diagnostics, "$.shared", "must be an object keyed by owner agent id")
-    else:
+    validate_bindings(diagnostics, data.get("share_bindings", []))
+    for field_name in ("shared", "unconfirmed_shares"):
+        shared = data.get(field_name, {})
+        if shared is not None and not isinstance(shared, dict):
+            add_error(diagnostics, f"$.{field_name}", "must be an object keyed by owner agent id")
+            continue
         for owner_id, skills in sorted((shared or {}).items()):
-            owner_path = child_path("$.shared", str(owner_id))
+            owner_path = child_path(f"$.{field_name}", str(owner_id))
             if not isinstance(skills, dict):
                 add_error(diagnostics, owner_path, "must be an object keyed by skill name")
                 continue
@@ -345,8 +360,9 @@ class SkillPolicyService:
     so the policy file inside ``<data_dir>/skills`` never pollutes the pool.
     """
 
-    def __init__(self, storage: _PolicyStorage) -> None:
+    def __init__(self, storage: _PolicyStorage, *, agents: AgentStore | None = None) -> None:
         self._storage = storage
+        self._agents = agents
         self._lock = threading.RLock()
         self._cached_read: tuple[str, SkillPolicy, tuple[str, ...]] | None = None
         # Registries re-read the policy on every rebuild: an unusable file is
@@ -359,13 +375,39 @@ class SkillPolicyService:
         return self._storage.data_dir / _SKILLS_DIRNAME / _POLICY_FILENAME
 
     def load(self) -> SkillPolicy:
-        """Return the current effective policy (empty when missing or invalid)."""
+        """Resolve proofs against the live roster each time, never from the file cache.
+
+        A standalone document editor without an Agent store sees declarations only.
+        """
         policy, _ = self._read_policy()
-        return policy
+        return policy.for_agents(self._agents)
+
+    def load_for_update(self) -> SkillPolicy:
+        """Check the stored document before a change that must also update policy.
+
+        Hold exclusive() from this check through the dependent mutation.
+        Read-only previews can use the same strict check without reserving it.
+        """
+        with self._lock:
+            try:
+                stored = self._read_stored()
+            except SkillPolicyError as error:
+                raise SkillPolicyPreflightError(str(error)) from error
+        return stored.effective().for_agents(self._agents)
+
+    @contextmanager
+    def shared_read_guard(self, grant: ShareBinding) -> Iterator[None]:
+        """A registry can outlive an archive, restore, rename or revocation."""
+        if self._agents is None:
+            raise FileNotFoundError(grant.name)
+        with self._agents.lifecycle_guard(), self._lock:
+            if grant not in self.load().bindings:
+                raise FileNotFoundError(grant.name)
+            yield
 
     @contextmanager
     def exclusive(self) -> Iterator[None]:
-        """Keep a merge's access check and deletion ahead of policy changes.
+        """Keep dependent checks and writes together across policy changes.
 
         Use only for synchronous worker operations, after the Agent lifecycle
         and Skill authoring guards; never hold this lock across an await.
@@ -394,11 +436,12 @@ class SkillPolicyService:
             refs = stored.disabled_packages - {ref}
             if disabled:
                 refs = refs | {ref}
-            return self._write_policy(
-                _StoredPolicy(disabled_packages=refs, shared=stored.shared),
+            updated = self._write_policy(
+                replace(stored, disabled_packages=refs),
                 operation="disable" if disabled else "enable",
                 target=f"{ref.source}:{ref.location or ''}/{ref.name}",
             )
+        return updated.for_agents(self._agents)
 
     def set_shared(
         self,
@@ -426,50 +469,94 @@ class SkillPolicyService:
             )
         ):
             raise SkillPolicyError("Sharing requires valid receiver Agent ids other than the owner")
-        with self._lock:
+        agents = self._agents
+        with agents.lifecycle_guard() if agents is not None else nullcontext(), self._lock:
             stored = self._read_stored()
-            per_owner: dict[str, dict[str, tuple[str, ...]]] = {
-                owner: dict(skills) for owner, skills in stored.shared.items()
-            }
-            owner_skills = per_owner.get(owner_id, {})
-            if shared:
-                owner_skills[name] = tuple(sorted(set(receivers or [])))
-                per_owner[owner_id] = owner_skills
+            unconfirmed = {owner: dict(skills) for owner, skills in stored.unconfirmed.items()}
+            owner_skills = unconfirmed.get(owner_id, {})
+            pending = set(receivers or ()) if shared else set()
+            grants = set(stored.bindings)
+            if agents is not None and agents.exists(owner_id):
+                owner_stamp = agents.capture_creation_identity(owner_id)
+                grants = {
+                    grant
+                    for grant in grants
+                    if (grant.owner, grant.owner_stamp, grant.name) != (owner_id, owner_stamp, name)
+                }
+                if shared:
+                    # Selecting one former receiver leaves the others visibly off.
+                    pending.update(owner_skills.get(name, ()))
+                    additions: set[ShareBinding] = set()
+                    for receiver in set(receivers or ()):
+                        if agents.exists(receiver):
+                            additions.add(
+                                ShareBinding(
+                                    owner_id,
+                                    name,
+                                    receiver,
+                                    owner_stamp,
+                                    agents.capture_creation_identity(receiver),
+                                )
+                            )
+                            pending.discard(receiver)
+                    if additions != live_bindings(agents, frozenset(additions)):
+                        raise SkillPolicyError("Sharing requires unique Agent identities")
+                    grants.update(additions)
+            if pending:
+                owner_skills[name] = tuple(sorted(pending))
+                unconfirmed[owner_id] = owner_skills
             elif name in owner_skills:
                 del owner_skills[name]
                 if not owner_skills:
-                    del per_owner[owner_id]
+                    del unconfirmed[owner_id]
             return self._write_policy(
-                _StoredPolicy(disabled_packages=stored.disabled_packages, shared=per_owner),
+                replace(stored, unconfirmed=unconfirmed, bindings=frozenset(grants)),
                 operation="share" if shared else "unshare",
                 target=f"{owner_id}/{name}",
-            )
+            ).for_agents(agents)
 
-    def move_shared(self, owner_id: str, name: str, target: str) -> SkillPolicy | None:
-        """Move the shares of an owner's Skill ``name`` to its Skill ``target``.
+    def move_shared(self, owner_id: str, name: str, target: str | None) -> SkillPolicy | None:
+        """Move stored shares to a merge target or end them on publication.
 
         For a Skill merged into another one: ``target`` is then shared with every
-        receiver of either Skill, and ``name`` with none. Returns the new policy,
+        receiver of either Skill, and ``name`` with none. A published Skill
+        has no private successor (``target=None``). Returns the new policy,
         or ``None`` when ``name`` was not shared and nothing was written.
         """
         self._validate_skill_name(name)
-        self._validate_skill_name(target)
+        if target is not None:
+            self._validate_skill_name(target)
         if name == target:
             raise SkillPolicyError("A Skill's shares cannot move to the Skill itself")
-        with self._lock:
+        agents = self._agents
+        with agents.lifecycle_guard() if agents is not None else nullcontext(), self._lock:
             stored = self._read_stored()
-            owner_skills = dict(stored.shared.get(owner_id, {}))
-            moved = owner_skills.pop(name, None)
-            if moved is None:
-                return None
-            owner_skills[target] = tuple(sorted({*owner_skills.get(target, ()), *moved}))
-            per_owner = {owner: dict(skills) for owner, skills in stored.shared.items()}
-            per_owner[owner_id] = owner_skills
-            return self._write_policy(
-                _StoredPolicy(disabled_packages=stored.disabled_packages, shared=per_owner),
-                operation="move_shares",
-                target=f"{owner_id}/{name}->{target}",
+            owner = agents.find(owner_id) if agents is not None else None
+            source = frozenset(
+                grant
+                for grant in stored.bindings
+                if owner is not None
+                and grant.owner == owner_id
+                and grant.owner_stamp == owner.incarnation
+                and grant.name == name
             )
+            unconfirmed = {key: dict(skills) for key, skills in stored.unconfirmed.items()}
+            owner_skills = unconfirmed.get(owner_id, {})
+            moved = owner_skills.pop(name, None)
+            if moved is None and not source:
+                return None
+            moved_bindings = stored.bindings - source
+            if target is not None:
+                moved_bindings |= frozenset(grant._replace(name=target) for grant in source)
+                if moved is not None:
+                    owner_skills[target] = tuple(sorted({*owner_skills.get(target, ()), *moved}))
+            elif moved is not None and not owner_skills:
+                del unconfirmed[owner_id]
+            return self._write_policy(
+                replace(stored, unconfirmed=unconfirmed, bindings=moved_bindings),
+                operation="move_shares" if target is not None else "unshare",
+                target=f"{owner_id}/{name}->{target}" if target else f"{owner_id}/{name}",
+            ).for_agents(agents)
 
     def references_agent(self, agent_id: str) -> bool:
         """Whether any stored policy entry names an Identity Agent, including stale entries.
@@ -480,6 +567,24 @@ class SkillPolicyService:
         with self._lock:
             return self._references_agent(self._read_stored(), agent_id)
 
+    def restore_shares(self, source: str, target: str, stamp: str) -> None:
+        """Follow one verified restore-as without moving a namesake's references."""
+        agents = self._agents
+        if source == target or agents is None:
+            return
+        with agents.lifecycle_guard(), self._lock:
+            restored = agents.find(target)
+            if restored is None or restored.incarnation != stamp:
+                return
+            stored = self._read_stored()
+            moved = frozenset(grant.retarget(source, target, stamp) for grant in stored.bindings)
+            if moved != stored.bindings:
+                self._write_policy(
+                    replace(stored, bindings=moved),
+                    operation="restore_agent",
+                    target=f"{source}->{target}",
+                )
+
     def retarget_agent(self, agent_id: str, new_agent_id: str) -> None:
         """Move an Identity Agent's disables, owned shares and received shares.
 
@@ -487,20 +592,27 @@ class SkillPolicyService:
         write moves every reference; repeating a completed direction writes
         nothing. The target must be unused whenever the source still has entries.
         """
-        with self._lock:
+        agents = self._agents
+        with agents.lifecycle_guard() if agents is not None else nullcontext(), self._lock:
             stored = self._read_stored()
-            if agent_id == new_agent_id or not self._references_agent(stored, agent_id):
+            moved_agent = agents.find(new_agent_id) if agents is not None else None
+            stamp = moved_agent.incarnation if moved_agent is not None else None
+            if agent_id == new_agent_id or not self._references_agent(stored, agent_id, stamp):
                 return
-            if self._references_agent(stored, new_agent_id):
+            if self._references_agent(stored, new_agent_id, stamp):
                 raise SkillPolicyError(f"Skill policy already references Agent {new_agent_id!r}")
             moved = _StoredPolicy(
+                bindings=frozenset(
+                    grant.retarget(agent_id, new_agent_id, stamp) if stamp is not None else grant
+                    for grant in stored.bindings
+                ),
                 disabled_packages=frozenset(
                     SkillPackageRef(ref.source, ref.name, new_agent_id)
                     if ref.source == "agent" and ref.location == agent_id
                     else ref
                     for ref in stored.disabled_packages
                 ),
-                shared={
+                unconfirmed={
                     new_agent_id if owner == agent_id else owner: {
                         name: tuple(
                             new_agent_id if receiver == agent_id else receiver
@@ -508,7 +620,7 @@ class SkillPolicyService:
                         )
                         for name, receivers in skills.items()
                     }
-                    for owner, skills in stored.shared.items()
+                    for owner, skills in stored.unconfirmed.items()
                 },
             )
             self._write_policy(
@@ -519,16 +631,17 @@ class SkillPolicyService:
             )
 
     @staticmethod
-    def _references_agent(stored: _StoredPolicy, agent_id: str) -> bool:
+    def _references_agent(stored: _StoredPolicy, agent_id: str, stamp: str | None = None) -> bool:
         return (
-            agent_id in stored.shared
+            agent_id in stored.unconfirmed
+            or any(row.names(agent_id, stamp) for row in stored.bindings)
             or any(
                 ref.source == "agent" and ref.location == agent_id
                 for ref in stored.disabled_packages
             )
             or any(
                 agent_id in receivers
-                for skills in stored.shared.values()
+                for skills in stored.unconfirmed.values()
                 for receivers in skills.values()
             )
         )
@@ -561,7 +674,19 @@ class SkillPolicyService:
             f"{diagnostic.severity} {diagnostic.path}: {diagnostic.message}"
             for diagnostic in diagnostics
         ]
-        if any(diagnostic.severity == "error" for diagnostic in diagnostics):
+        errors = [item for item in diagnostics if item.severity == "error"]
+        if errors:
+            if all(
+                item.path.startswith(("$.share_bindings", "$.unconfirmed_shares"))
+                for item in errors
+            ):
+                # Broken proofs cannot authorize a share or undo an unrelated disable.
+                if self._conditions.started(path, state):
+                    _LOGGER.warning(
+                        "Ignored invalid Skill shares (path=%s): %s", path, "; ".join(messages)
+                    )
+                disabled = _stored_package_refs(data.get("disabled_packages") or {})
+                return _StoredPolicy(disabled_packages=disabled).effective(), messages
             if self._conditions.started(path, state):
                 _LOGGER.warning(
                     "Ignored invalid skill policy (path=%s): %s", path, "; ".join(messages)
@@ -626,13 +751,12 @@ class SkillPolicyService:
             operation,
             target,
             len(policy.disabled_packages),
-            len(policy.shared),
+            len({grant.owner_stamp for grant in policy.bindings}),
         )
         return policy
 
 
 def _copy_effective_policy(policy: SkillPolicy) -> SkillPolicy:
-    return SkillPolicy(
-        policy.disabled_packages,
-        {owner_id: dict(skills) for owner_id, skills in policy.shared.items()},
+    return replace(
+        policy, unconfirmed={key: dict(value) for key, value in policy.unconfirmed.items()}
     )

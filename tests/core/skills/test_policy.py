@@ -63,10 +63,10 @@ class TestLoad:
             return validate(data)
 
         monkeypatch.setattr(policy_module, "_validate_policy_document", count_validation)
-        shared = service.load().shared["main"]
+        shared = service.load().unconfirmed["main"]
         assert isinstance(shared, dict)
         shared.clear()
-        assert service.load().shared["main"] == {"deploy": frozenset({"two"})}
+        assert service.load().unconfirmed["main"] == {"deploy": frozenset({"two"})}
         assert service.validation_diagnostics() == []
         assert len(validations) == 1
 
@@ -80,8 +80,21 @@ class TestLoad:
         path.write_text(
             path.read_text(encoding="utf-8").replace('"two"', '"six"'), encoding="utf-8"
         )
-        assert service.load().shared["main"] == {"deploy": frozenset({"six"})}
+        assert service.load().unconfirmed["main"] == {"deploy": frozenset({"six"})}
         assert len(validations) == 2
+
+        # A malformed or incomplete proof cannot switch a disabled package back on.
+        original = {
+            "format_version": 1,
+            "disabled_packages": {"home": ["deploy"]},
+            "share_bindings": [["main", "deploy", "six"]],
+        }
+        path.write_text(json.dumps(original), encoding="utf-8")
+        assert service.load() == SkillPolicy(disabled_packages=frozenset({DEPLOY}))
+        assert service.validation_diagnostics()
+        with pytest.raises(SkillPolicyError):
+            service.set_shared("main", "deploy", shared=True, receivers=["six"])
+        assert json.loads(path.read_text(encoding="utf-8")) == original
 
     def test_loads_valid_document_as_written(self, storage: StorageManager) -> None:
         # The policy knows no roster: owners and Skills that no longer exist stay
@@ -114,7 +127,8 @@ class TestLoad:
             SkillPackageRef("folder", "review", "~/team-skills"),
             SkillPackageRef("agent", "notes", "ghost-agent"),
         }
-        assert policy.shared == {
+        assert not policy.shared
+        assert policy.unconfirmed == {
             "ghost-agent": {"deploy": frozenset({"two"})},
             "main": {
                 "vanished-skill": frozenset({"two"}),
@@ -211,7 +225,8 @@ class TestLoad:
 
         # Unusable entries drop out of the effective sets; their siblings load.
         assert policy.disabled_packages == {SkillPackageRef("home", "good-name")}
-        assert policy.shared == {}
+        assert not policy.shared
+        assert policy.unconfirmed == {}
         messages = service.validation_diagnostics()
         assert sum("ignoring unusable skill name" in message for message in messages) == 2
         # The doctor check reports the same entries as warnings of a usable file.
@@ -374,7 +389,8 @@ class TestMutations:
         assert document["future"] == {"kept": True}
         assert document["disabled_packages"]["home"] == ["bad name!", "deploy"]
         assert document["disabled_packages"]["future_source"] == ["x"]
-        assert document["shared"] == {
+        assert document["shared"] == {}
+        assert document["unconfirmed_shares"] == {
             "renamed": {
                 "also bad!": ["receiver"],
                 "notes": ["Not An Id", "receiver"],
@@ -385,7 +401,7 @@ class TestMutations:
         # The effective policy still leaves the unusable entries out.
         assert service.load() == SkillPolicy(
             disabled_packages=frozenset({DEPLOY}),
-            shared={
+            unconfirmed={
                 "renamed": {"notes": frozenset({"receiver"}), "review": frozenset({"receiver"})}
             },
         )
@@ -407,7 +423,7 @@ class TestMutations:
         assert service.references_agent("renamed")
         assert service.load() == SkillPolicy(
             disabled_packages=frozenset({SkillPackageRef("agent", "private", "renamed")}),
-            shared={
+            unconfirmed={
                 "renamed": {"notes": frozenset({"two"})},
                 "two": {"review": frozenset({"renamed"})},
             },
@@ -457,7 +473,8 @@ class TestMutations:
 
         policy = service.load()
         assert policy.disabled_packages == {SkillPackageRef("bundled", "other")}
-        assert policy.shared == {
+        assert not policy.shared
+        assert policy.unconfirmed == {
             "main": {"notes": frozenset({"two"})},
             "two": {"deploy": frozenset({"main"})},
         }
@@ -465,7 +482,7 @@ class TestMutations:
         service.set_shared("main", "notes", shared=False)
 
         # An owner without shared Skills is dropped.
-        assert service.load().shared == {"two": {"deploy": frozenset({"main"})}}
+        assert service.load().unconfirmed == {"two": {"deploy": frozenset({"main"})}}
 
     def test_merged_skill_moves_its_shares_to_the_skill_that_absorbed_it(
         self, storage: StorageManager
@@ -480,7 +497,7 @@ class TestMutations:
         # The absorbing Skill reaches every receiver of either Skill; another
         # owner's Skill of the same name keeps its shares.
         assert moved == service.load()
-        assert service.load().shared == {
+        assert service.load().unconfirmed == {
             "main": {"deploy": frozenset({"two", "three"})},
             "two": {"deploy-web": frozenset({"main"})},
         }

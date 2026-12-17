@@ -69,6 +69,7 @@ from core.sessions import (
     ArchiveTree,
     SessionAddress,
 )
+from core.skills.policy import SkillPolicyPreflightError
 from core.utils.file_status import exists_strict, is_dir_strict
 from core.utils.ids import has_id_entry, is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
@@ -204,6 +205,10 @@ def restore(services: ArchiveServices, entry_id: str, target_id: str | None) -> 
                     # A removed Project still prevents this Session from running.
                     with suppress(ProjectNotFoundError):
                         services.projects.get(binding.project_id)
+        if renamed and entry.kind == ARCHIVE_KIND_AGENT and services.skill_policy is not None:
+            projects.enter_context(services.skill_policy.exclusive())
+            if policy_problem := _skill_policy_problem(services):
+                raise ArchiveNotRestorableError(entry_id, (policy_problem,))
         try:
             cleanup_session_secrets(services, entry)
         except ArchivedSessionSecretsPendingError as error:
@@ -391,6 +396,10 @@ def _restore_associations(
         )
     if target != entry.subject_id and holds_agent_id_grants(services, entry, entry.subject_id):
         services.move_agent_secrets(entry.subject_id, target)
+    if target != entry.subject_id and services.skill_policy and isinstance(plan, Mapping):
+        stamp = valid_creation_stamp(plan.get("source_created_at"))
+        if stamp is not None:
+            services.skill_policy.restore_shares(entry.subject_id, target, stamp)
     return grant_agent_ids
 
 
@@ -793,6 +802,19 @@ def _addresses_taken(addresses: Sequence[SessionAddress]) -> RestoreProblem:
     )
 
 
+def _skill_policy_problem(services: ArchiveServices) -> RestoreProblem | None:
+    if services.skill_policy is not None:
+        try:
+            services.skill_policy.load_for_update()
+        except SkillPolicyPreflightError:
+            return RestoreProblem(
+                "skill_policy_unavailable",
+                "The Skill Policy could not be read or is invalid. "
+                "Check it before restoring this Agent under another id.",
+            )
+    return None
+
+
 def _plan_agent(
     services: ArchiveServices, entry: ArchiveEntry, target: str, findings: _Findings
 ) -> _Plan:
@@ -805,6 +827,8 @@ def _plan_agent(
         agent = inspected.agent
     target_problem = services.agents.restore_target_problem(target)
     renamed = target != entry.subject_id
+    if renamed and (policy_problem := _skill_policy_problem(services)):
+        findings.blockers.append(policy_problem)
     if target_problem == "invalid_target_id":
         findings.block("invalid_target_id", f"{target} is not a valid Agent id")
     elif renamed and is_reserved_name(target):
