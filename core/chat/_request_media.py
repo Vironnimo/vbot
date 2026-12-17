@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import time
 from dataclasses import replace
+from itertools import groupby
 from typing import TYPE_CHECKING
 
 from core.attachments.images import ImageConverter, ImageResolution
 from core.chat._request_history import (
     _request_content_resolution_inputs,
     _restore_in_run_tool_result_content,
+    _RunOnlyImageNote,
 )
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.block_resolver import ContentBlockResolver
@@ -49,6 +51,7 @@ class RequestMedia:
         prompt_state: PromptStateSnapshot | None,
         *,
         can_read_files: bool,
+        live_messages: list[JsonObject] | None = None,
     ) -> list[JsonObject]:
         """Resolve the active user/Tool media and apply the Session's image-retirement pin."""
         if self._attachment_resolver is None:
@@ -58,6 +61,7 @@ class RequestMedia:
             _request_content_resolution_inputs,
             effective_messages,
             request_messages,
+            live_messages,
         )
         delivery_id = None
         if current_user_message is not None or read_media_outputs:
@@ -213,48 +217,53 @@ class RequestMedia:
             )
             if not matching:
                 continue
-            local_content = [
-                block
-                for media_output in matching
-                if "base64" in media_output
-                for block in await ContentBlockResolver.resolve_tool_image(
-                    media_output,
-                    input_modalities,
-                    wire_media_types,
-                    self._tool_image_converter,
+            has_stored = any("attachment_id" in media for media in matching)
+            content: list[JsonObject] = []
+            # Keep the Tool's order. In the usual all-stored case this is
+            # one resolver call with one message for the whole Result.
+            for local, group in groupby(enumerate(matching), key=lambda item: "base64" in item[1]):
+                if local:
+                    for index, media in group:
+                        blocks = await ContentBlockResolver.resolve_tool_image(
+                            media,
+                            input_modalities,
+                            wire_media_types,
+                            self._tool_image_converter,
+                            max_image_bytes=max_image_bytes,
+                            image_resolution=image_resolution,
+                            server_files=server_files,
+                        )
+                        if has_stored:
+                            blocks[-1] = _RunOnlyImageNote(blocks[-1], index, media)
+                        content.extend(blocks)
+                    continue
+                if self._attachment_resolver is None:
+                    continue
+                content_blocks = [
+                    {"type": "media", **_stored_media_reference(media)}
+                    for _, media in group
+                    if "attachment_id" in media
+                ]
+                if not content_blocks:
+                    continue
+                resolved = await self._attachment_resolver.resolve_messages(
+                    [
+                        {
+                            "id": f"tool-result:{tool_message_id}",
+                            "role": "user",
+                            "content": content_blocks,
+                        }
+                    ],
+                    generation_id=delivery_id,
+                    input_modalities=input_modalities,
+                    wire_media_types=wire_media_types,
                     max_image_bytes=max_image_bytes,
                     image_resolution=image_resolution,
                     server_files=server_files,
                 )
-            ]
-            if local_content:
-                tool_message[TOOL_RESULT_CONTENT_BLOCKS_FIELD] = local_content
-            matching = [media for media in matching if "attachment_id" in media]
-            if not matching or self._attachment_resolver is None:
-                continue
-            content_blocks = [
-                {"type": "media", **_stored_media_reference(media_output)}
-                for media_output in matching
-            ]
-            transient_message_id = f"tool-result:{tool_message_id}"
-            resolved = await self._attachment_resolver.resolve_messages(
-                [
-                    {
-                        "id": transient_message_id,
-                        "role": "user",
-                        "content": content_blocks,
-                    }
-                ],
-                generation_id=delivery_id,
-                input_modalities=input_modalities,
-                wire_media_types=wire_media_types,
-                max_image_bytes=max_image_bytes,
-                image_resolution=image_resolution,
-                server_files=server_files,
-            )
-            resolved_content = resolved[0].get("content")
-            if isinstance(resolved_content, list):
-                tool_message[TOOL_RESULT_CONTENT_BLOCKS_FIELD] = local_content + resolved_content
+                content.extend(resolved[0]["content"])
+            if content:
+                tool_message[TOOL_RESULT_CONTENT_BLOCKS_FIELD] = content
 
 
 def _stored_media_reference(media: JsonObject) -> JsonObject:

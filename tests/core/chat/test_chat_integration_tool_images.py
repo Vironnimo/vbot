@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import io
+import json
+from dataclasses import replace
 
 import pytest
 from PIL import Image
@@ -11,9 +13,12 @@ from PIL import Image
 from core.attachments.images import ImageConverter, PixelExactImageData
 from core.chat._request_history import _restore_in_run_tool_result_content
 from core.chat._request_images import RequestImageBudget
+from core.chat._run_state import RequestBuildInputs
 from core.chat.block_resolver import ContentBlockResolver
 from core.chat.content_blocks import ContentBlock, MediaBlock
-from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
+from core.computers.ssh import SshDirectory
+from core.permissions import PermissionBoundary
+from core.providers.adapter import IMAGE_WIRE_MEDIA_TYPES, TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.tools import ToolContext, tool_success
 from tests.core.chat.chat_integration_test_support import FakeAdapter, JsonObject, StartRuntime
 from tests.core.chat.chat_integration_test_support import resources_dir as resources_dir
@@ -101,6 +106,93 @@ async def test_exact_tool_pixels_survive_storage_and_replay_alongside_ordinary_i
             assert ordinary == copy
             with Image.open(io.BytesIO(base64.b64decode(ordinary["base64"]))) as resized:
                 assert resized.size == (2048, 32)
+
+
+@pytest.mark.asyncio
+async def test_partially_stored_tool_images_keep_their_order_across_live_rebuilds(
+    start_runtime: StartRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(small, format="PNG")
+
+    def capture(context: ToolContext, _args: JsonObject) -> JsonObject:
+        for name, pixels in (("saved.png", small.getvalue()), ("large.png", _large_png())):
+            context.result_media.append(
+                {
+                    "filename": name,
+                    "path": f"/tmp/{name}",
+                    "media_type": "image/png",
+                    "base64": base64.b64encode(pixels).decode("ascii"),
+                }
+            )
+        return tool_success({"images": 2})
+
+    def blocks(messages: list[JsonObject]) -> list[JsonObject]:
+        return [
+            block
+            for message in messages
+            for block in message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD, ())
+        ]
+
+    adapter = FakeAdapter(
+        [
+            {"content": None, "tool_calls": [{"id": "a", "name": "capture", "arguments": {}}]},
+            {"content": "done"},
+        ]
+    )
+    with start_runtime(adapter) as runtime:
+        agent = runtime.agents.create(
+            "coder", "Coder", model="fake-provider/fake-model-vision", tool_access={"mode": "all"}
+        )
+        runtime.tools.register("capture", "Test image source.", {"type": "object"}, capture)
+        monkeypatch.setattr(runtime.attachment_store, "_max_size_bytes", len(small.getvalue()))
+        await runtime.chat_loop.send("coder", "capture", session_id="images")
+        session = runtime.chat_sessions.get(session_address("coder", "images"))
+        builder = runtime.chat_loop._requests
+        inputs = RequestBuildInputs(
+            input_modalities=frozenset({"text", "image"}),
+            wire_media_types=IMAGE_WIRE_MEDIA_TYPES,
+        )
+        live = adapter.requests[-1].messages
+        original = blocks(live)
+        assert "saved.png" in original[1]["text"] and "large.png" in original[3]["text"]
+        rebuilt = await builder.rebuild_live_request_state(
+            agent, session, inputs=inputs, live_messages=live
+        )
+        assert blocks(rebuilt.messages) == original
+        remote = await builder.rebuild_live_request_state(
+            agent,
+            session,
+            inputs=replace(
+                inputs,
+                input_modalities=frozenset({"text"}),
+                ssh_directory=SshDirectory("host", "/work"),
+            ),
+            live_messages=rebuilt.messages,
+            route_changed=True,
+        )
+        notes = blocks(remote.messages)
+        assert len(notes) == 2 and all("Path:" not in block["text"] for block in notes)
+        converted = await builder.rebuild_live_request_state(
+            agent,
+            session,
+            inputs=replace(
+                inputs,
+                permissions=PermissionBoundary.UNRESTRICTED,
+                wire_media_types=frozenset({"image/webp"}),
+            ),
+            live_messages=remote.messages,
+            route_changed=True,
+        )
+        delivery = await session.attachment_delivery_id(full_access=True)
+        assert delivery in blocks(converted.messages)[1]["text"]
+        assert [b["media_type"] for b in blocks(converted.messages) if b["type"] == "media"] == [
+            "image/webp",
+            "image/webp",
+        ]
+        assert "base64" not in json.dumps([message.to_dict() for message in session.load()])
+        replay = await builder.build_request_state(agent, session, inputs=inputs)
+        assert blocks(replay.messages) == original[:2]
 
 
 @pytest.mark.asyncio

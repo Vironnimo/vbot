@@ -131,9 +131,23 @@ def _prepare_request_messages(
     )
 
 
+class _RunOnlyImageNote(dict[str, object]):
+    """Keep an unstored image's position in a partially stored Tool Result.
+
+    The path note survives image omission and text-only fallback. Only its normal
+    fields reach the wire. The source stays in memory for re-rendering this Run.
+    """
+
+    def __init__(self, note: JsonObject, index: int, image: JsonObject) -> None:
+        super().__init__(note)
+        self.index = index
+        self.image = image
+
+
 def _request_content_resolution_inputs(
     effective_messages: list[ChatMessage],
     request_messages: list[JsonObject],
+    live_messages: list[JsonObject] | None = None,
 ) -> tuple[ChatMessage | None, dict[int, list[JsonObject]]]:
     """Find attachment boundaries and Tool media without loop-bound scans."""
     current_user_message: ChatMessage | None = None
@@ -143,9 +157,16 @@ def _request_content_resolution_inputs(
     if not stored:
         return current_user_message, {}
     positions = history_request_positions(effective_messages, request_messages)
-    return current_user_message, {
-        positions[index]: media for index, media in stored.items() if index in positions
-    }
+    outputs = {positions[index]: media for index, media in stored.items() if index in positions}
+    if live_messages is not None:
+        # Merge before rendering and image limits, so both sources use the
+        # receiving route and keep their positions. Compacted Results have no outputs.
+        for position, live in matching_live_messages(request_messages, live_messages, "tool"):
+            if position in outputs:
+                for block in live.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD) or ():
+                    if isinstance(block, _RunOnlyImageNote):
+                        outputs[position].insert(block.index, block.image)
+    return current_user_message, outputs
 
 
 def _assign_session_image_references(
@@ -335,7 +356,13 @@ def _restore_live_tool_content(
         if (
             not isinstance(rich, list)
             or is_compacted_tool_result_content(message.get("content"))
-            or (input_modalities is not None and TOOL_RESULT_CONTENT_BLOCKS_FIELD in message)
+            or (
+                TOOL_RESULT_CONTENT_BLOCKS_FIELD in message
+                and (
+                    input_modalities is not None
+                    or any(isinstance(block, _RunOnlyImageNote) for block in rich)
+                )
+            )
         ):
             continue
         content = [
