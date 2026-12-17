@@ -70,6 +70,8 @@ class AgentProfile:
     input_unreadable: bool = False
     # The adapter could identify only the file, not the Agent names it defines.
     name_unconfirmed: bool = False
+    # A separate file declaring the member by reference to source_path.
+    declaration_path: Path | None = None
 
     @property
     def status(self) -> str:

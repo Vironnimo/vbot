@@ -14,6 +14,7 @@ from core.projects.sources._translation import (
     profile,
     restrict,
     unavailable,
+    unavailable_file,
     unsupported,
 )
 from core.projects.sources.profile import AgentProfile, Translation
@@ -106,10 +107,15 @@ class CodexAdapter:
                     unavailable(self.source, selected.source_path, selected.display_name, error)
                 ]
             result.append(
-                unavailable(self.source, config_path, "codex-config", error, name_unconfirmed=True)
+                unavailable(
+                    self.source, config_path, "codex-config", error, name_unconfirmed=not role_paths
+                )
             )
             result.extend(
-                unavailable(self.source, reference or config_path, name, error)
+                replace(
+                    unavailable(self.source, reference or config_path, name, error),
+                    declaration_path=config_path if reference else None,
+                )
                 for name, reference in role_paths.items()
             )
             referenced = set(role_paths.values())
@@ -123,55 +129,50 @@ class CodexAdapter:
                 ),
             ]
         referenced = set(role_paths.values())
+        for path, fields in definitions:
+            try:
+                agent = self._convert(path, {**inherited, **fields})
+            except (OSError, ValueError, RecursionError) as error:
+                agent = unavailable(self.source, path, fields["name"], error)
+            result.append(
+                replace(agent, declaration_path=config_path) if path != config_path else agent
+            )
         for path in paths:
             if path.resolve() in referenced:
                 continue
+            standalone = None
             try:
-                definitions.append((path, tomllib.loads(reading.read_text(path))))
+                standalone = tomllib.loads(reading.read_text(path))
+                result.append(self._convert(path, {**inherited, **standalone}))
             except (OSError, ValueError, RecursionError) as error:
-                name = path.stem if selected is None else selected.display_name
-                result.append(unavailable(self.source, path, name, error, name_unconfirmed=True))
-        for path, fields in definitions:
-            try:
-                fields = {**inherited, **fields}
-                body = reading.string(fields, "developer_instructions")
-                normalized = dict(fields)
-                if "model_reasoning_effort" in fields:
-                    normalized["effort"] = fields["model_reasoning_effort"]
-                agent = profile(self.source, path, normalized, body)
-                agent = _restrictions(agent, fields)
-                agent = unsupported(
-                    agent,
-                    fields,
-                    {
-                        "name",
-                        "description",
-                        "model",
-                        "developer_instructions",
-                        "model_reasoning_effort",
-                        "sandbox_mode",
-                        "sandbox_workspace_write",
-                        "approval_policy",
-                        "default_permissions",
-                        "permissions",
-                        "web_search",
-                        "features",
-                    },
-                )
-                result.append(agent)
-            except (OSError, ValueError, RecursionError) as error:
-                profile_name = fields.get("name") if selected is None else selected.display_name
-                result.append(
-                    unavailable(
-                        self.source,
-                        path,
-                        profile_name if isinstance(profile_name, str) else path.stem,
-                        error,
-                        name_unconfirmed="name" in fields
-                        and (not isinstance(profile_name, str) or not profile_name.strip()),
-                    )
-                )
+                result.append(unavailable_file(self.source, path, standalone, error))
         return result
+
+    def _convert(self, path: Path, fields: dict[str, Any]) -> AgentProfile:
+        body = reading.string(fields, "developer_instructions")
+        normalized = dict(fields)
+        if "model_reasoning_effort" in fields:
+            normalized["effort"] = fields["model_reasoning_effort"]
+        agent = profile(self.source, path, normalized, body)
+        agent = _restrictions(agent, fields)
+        return unsupported(
+            agent,
+            fields,
+            {
+                "name",
+                "description",
+                "model",
+                "developer_instructions",
+                "model_reasoning_effort",
+                "sandbox_mode",
+                "sandbox_workspace_write",
+                "approval_policy",
+                "default_permissions",
+                "permissions",
+                "web_search",
+                "features",
+            },
+        )
 
 
 def _restrictions(agent: AgentProfile, fields: dict[str, Any]) -> AgentProfile:
