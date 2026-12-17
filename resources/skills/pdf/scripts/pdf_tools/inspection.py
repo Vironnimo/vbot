@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import re
+import stat
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -398,10 +400,6 @@ def render(
         raise CommandError("The second argument is the folder for the PNG files, not a PDF file.")
     folder.mkdir(parents=True, exist_ok=True)
     stem = path.stem
-    for old in list(folder.glob(f"{stem}-page-*.png")) + list(
-        folder.glob(f"{stem}-overview-*.png")
-    ):
-        old.unlink()
     try:
         document = pdfium.PdfDocument(str(path), password=password)
         document.init_forms()  # without this, form field values are not drawn
@@ -425,8 +423,6 @@ def render(
                 image = _draw_grid(
                     image, part_width * MM_PER_POINT, left * MM_PER_POINT, top * MM_PER_POINT
                 )
-            output = folder / f"{stem}-page-{index + 1:03d}.png"
-            image.save(output, format="PNG", optimize=False)
             rendered.append((index, image))
     finally:
         document.close()
@@ -452,11 +448,43 @@ def render(
             "Grid lines every 5 mm, labelled every 10 mm, measured from the top-left corner "
             "of the page."
         )
-    if overview and len(rendered) > 1:
-        sheets = _overview_sheets(rendered, folder, stem)
+    sheets = _save_render(rendered, folder, stem, overview)
+    if sheets:
         lines.append("Overview sheets with all rendered pages as thumbnails:")
         lines.extend(f"- {sheet.as_posix()}" for sheet in sheets)
     return lines
+
+
+def _save_render(
+    rendered: list[tuple[int, Any]], folder: Path, stem: str, overview: bool
+) -> list[Path]:
+    """Finish every PNG before replacing any old file, on the same filesystem."""
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        staging = Path(temp)
+        # A page selection can include the same page more than once.
+        outputs: dict[str, Path] = {}
+        for index, image in rendered:
+            page = staging / f"{stem}-page-{index + 1:03d}.png"
+            image.save(page, format="PNG", optimize=False)
+            outputs[page.name] = page
+        sheets = _overview_sheets(rendered, staging, stem) if overview and len(rendered) > 1 else []
+        outputs.update((sheet.name, sheet) for sheet in sheets)
+        for name, staged in outputs.items():
+            staged.replace(folder / name)
+
+    # Pages start at 001 and grow past 999. Overview numbers have no padding.
+    rendered_name = re.compile(
+        re.escape(stem)
+        + r"-(?:page-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})|overview-[1-9][0-9]*)\.png"
+    )
+    for old in folder.iterdir():
+        if (
+            old.name not in outputs
+            and rendered_name.fullmatch(old.name)
+            and stat.S_ISREG(old.lstat().st_mode)
+        ):
+            old.unlink()
+    return [folder / sheet.name for sheet in sheets]
 
 
 MM_PER_POINT = 25.4 / 72

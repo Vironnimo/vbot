@@ -16,7 +16,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import pytest
 from PIL import Image
@@ -323,6 +323,47 @@ def test_inspect_and_render_report_what_an_agent_must_look_at(pdf: Run, tmp_path
     )
     assert code == 0 and "area from 10,10 mm to 60.8,35.4 mm" in lines[2]
     assert Image.open(tmp_path / "part" / "scan-page-001.png").size == (1600, 800)
+
+
+def test_render_replaces_only_complete_numbered_outputs(
+    pdf: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _blank_pdf(tmp_path / "Scan[1].pdf", [600, 600])
+    folder = tmp_path / "pages"
+    folder.mkdir()
+    keep = {
+        "Scan1-page-notes.png",
+        "Scan1-page-001.png",
+        "Scan[1]-page-notes.png",
+        "Scan[1]-page-000.png",
+        "Scan[1]-page-1.png",
+        "Scan[1]-page-0123.png",
+        "Scan[1]-overview-0.png",
+        "Scan[1]-overview-01.png",
+    }
+    previous = keep | {"Scan[1]-page-001.png", "Scan[1]-page-1000.png", "Scan[1]-overview-1.png"}
+    for name in previous:
+        (folder / name).write_bytes(b"old")
+    save = Image.Image.save
+
+    def fail_overview(image: Image.Image, path: Path, **options: Any) -> None:
+        if path.name == "Scan[1]-overview-1.png":
+            raise OSError("sheet failed")
+        save(image, path, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Image.Image, "save", fail_overview)
+        code, lines = pdf("render", source, folder, "--size", "40")
+    assert code == 1 and "sheet failed" in lines[0]
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == dict.fromkeys(
+        previous, b"old"
+    )
+
+    code, _ = pdf("render", source, folder, "--size", "40", "--pages", "1,1", "--no-overview")
+    assert code == 0
+    assert {path.name for path in folder.iterdir()} == keep | {"Scan[1]-page-001.png"}
+    with Image.open(folder / "Scan[1]-page-001.png") as page:
+        assert max(page.size) == 40
 
 
 def test_compress_reencodes_large_images(pdf: Run, tmp_path: Path) -> None:
