@@ -156,6 +156,11 @@ class _VisibleImage:
     def keys(self) -> list[_ImageKey]:
         return [slot.key for slot in self.slots if slot.key is not None]
 
+    @property
+    def includes_user_image(self) -> bool:
+        # A later Computer Use Frame can point at pixels supplied by Quick Chat.
+        return any(slot.key is not None and slot.key[0] == "user" for slot in self.slots)
+
     def delivered(self, evidence: set[_ImageKey]) -> bool:
         return all(slot.key in evidence for slot in self.slots)
 
@@ -801,8 +806,11 @@ def _pressure_omissions(
             slot.original_digest is not None
             and newest[slot.original_digest, slot.key[3]] is not item
         )
-        tier = 0 if duplicate else 1 if slot.screenshot else 2 if slot.key[0] == "tool" else 3
-        return tier, slot.message_index
+        if duplicate:
+            return 0, slot.message_index
+        if item.includes_user_image:
+            return 3, slot.message_index
+        return (1 if slot.screenshot else 2), slot.message_index
 
     last_tier = -1
     for item in sorted(delivered, key=priority):

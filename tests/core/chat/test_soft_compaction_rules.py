@@ -180,6 +180,13 @@ def test_soft_compaction_keeps_latest_distinct_screens_user_and_unseen_images() 
     field = TOOL_RESULT_CONTENT_BLOCKS_FIELD
     for message in request[1:6]:
         message["name"] = "computer"
+    # The first Computer Use result points back to an unchanged Quick Chat capture.
+    request[0]["content"].append({"type": "text", "text": "shot_0"})
+    request[1]["content"] = "shot_1"
+    for index, parts in enumerate((request[0]["content"], request[1][field])):
+        parts[0]["base64"] = PixelExactImageData(
+            "AAAAtest-u0", screenshot_target="a" * 64, screenshot_id=f"shot_{index}"
+        )
     request[5][field] = request[2][field]  # same pixels after a different screen
     # The next two images are a single comparison. It cannot fit beside the
     # most recent delivered image. The final image has never been delivered.

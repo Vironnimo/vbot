@@ -275,6 +275,12 @@ def test_screenshot_reference_requires_identical_visible_pixels_and_target() -> 
     pair = [quick_chat, frame(1)]
     visible = RequestImageBudget().project(pair)
     assert "shot_0" in visible[1][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["text"]
+    # A Tool reference does not turn the Quick Chat source into a Tool image.
+    pressure = RequestImageBudget()
+    pressure.record_delivered([*visible, source[2]])
+    limited = pressure.project([*pair, source[2]], image_limit=1)
+    assert limited[:2] == visible
+    assert _native_image_calls(limited) == []
     # Context hooks may remove every media block, including repeated user images.
     copies = [quick_chat, {**quick_chat, "id": "copy"}]
     projected = RequestImageBudget().project(copies)
