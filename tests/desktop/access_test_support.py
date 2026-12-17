@@ -286,7 +286,10 @@ def build_access(
 
 
 def write_local_token(
-    data_dir: Path, port: int, token: str = LOCAL_TOKEN, loopback: tuple[str, ...] = ("127.0.0.1",)
+    data_dir: Path,
+    port: int,
+    token: str = LOCAL_TOKEN,
+    loopback: tuple[object, ...] = ("127.0.0.1",),
 ) -> None:
     """Publish a local access token as the server listening on ``loopback`` does."""
     runtime = data_dir / "runtime"

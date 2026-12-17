@@ -90,8 +90,14 @@ def test_the_installations_own_server_is_signed_in_with_its_local_access_token(
     assert server.bearers() == [f"Bearer {LOCAL_TOKEN}"]
     assert server.calls("auth.login_ticket") == [{"name": WINDOW_NAME}]
     assert access.header(LOOPBACK.url) == f"Bearer {LOCAL_TOKEN}"
+    assert access.is_installation_server(LOOPBACK.url)
     # The local access token is no pairing: there is no sign-in to forget.
     assert access.signed_in(LOOPBACK) is False
+
+    # A matching address cannot rescue a malformed list, even after a valid sign-in.
+    write_local_token(tmp_path / "data", 8420, loopback=("127.0.0.1", False))
+    assert access.header(LOOPBACK.url) is None
+    assert not access.is_installation_server(LOOPBACK.url)
 
 
 def test_a_refused_local_access_token_is_read_again_once(tmp_path: Path) -> None:
