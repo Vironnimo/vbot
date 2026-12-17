@@ -170,31 +170,37 @@ def cache_state(
     retention_seconds: Callable[[], int],
     now: Callable[[], float] = time.time,
 ) -> CacheState:
-    """Compare the Session's previous Model request with the one about to start."""
+    """Find this route's latest request, even after a short fallback elsewhere."""
     previous: ChatMessage | None = None
+    switched = False
     for message in reversed(session_messages):
         if message.role == "compaction_checkpoint":
-            # The checkpoint started the current epoch; nothing before it is cached.
             break
-        if message.role == "assistant" and message.model and message.usage is not None:
+        if message.role != "assistant" or not message.model or message.usage is None:
+            continue
+        # The resolved Connection and Account can match across public aliases.
+        same_route = (
+            message.reasoning_scope == model_reference
+            if message.reasoning_scope
+            else message.model in (public_model, model_reference)
+        )
+        if same_route:
             previous = message
             break
+        switched = True
+    no_match = CacheState(SoftCompactionFacts("route_changed") if switched else None, None)
     if previous is None:
-        return CacheState(None, None)
-    # Reasoning replay records the resolved Connection and Account. An
-    # explicit selection can name the very same route as the implicit one.
-    same_route = (
-        previous.reasoning_scope == model_reference
-        if previous.reasoning_scope
-        else previous.model in (public_model, model_reference)
-    )
-    if not same_route:
-        return CacheState(SoftCompactionFacts("route_changed"), None)
+        return no_match
     try:
         ended = datetime.fromisoformat(previous.timestamp).timestamp()
     except ValueError:
-        return CacheState(None, None)
+        return no_match
     pause = max(0.0, now() - ended)
+    retention = retention_seconds()
+    if switched:
+        # Keep a returning route's warm prefix, but never learn retention from
+        # two requests separated by a different route.
+        return CacheState(None, None) if pause <= retention else no_match
     usage = last_request_usage(previous.usage)
     prefix = request_token_count(usage.get("input_tokens"))
     # A cold cache whose rules change nothing keeps the prefix: still a probe.
@@ -205,6 +211,6 @@ def cache_state(
         and pause >= _MIN_PROBE_PAUSE_SECONDS
         else None
     )
-    if pause > retention_seconds():
+    if pause > retention:
         return CacheState(SoftCompactionFacts("cache_cold", pause), probe)
     return CacheState(None, probe)
