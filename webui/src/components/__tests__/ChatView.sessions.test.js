@@ -54,7 +54,7 @@ const composerInput = () => document.querySelector('.msg-input');
 // Serves `session.get` point reads from `sessions` keyed `address::sessionId`.
 function serveSessions(sessions) {
   getSessionMock.mockImplementation(async (agentAddress, sessionId) => ({
-    session: sessions[`${agentAddress}::${sessionId}`] ?? null,
+    session: (await sessions[`${agentAddress}::${sessionId}`]) ?? null,
   }));
 }
 
@@ -1599,13 +1599,15 @@ describe('ChatView Sessions', () => {
     );
 
     it('separates inherited history and opens the immediate fork source by name', async () => {
-      serveSessions({
+      const stale = Promise.withResolvers();
+      const sessions = {
         'alpha::session-1': {
           id: 'session-1',
           fork_source: { agent_id: 'alpha', session_id: 'original' },
         },
-        'alpha::original': { id: 'original', title: 'Release planning' },
-      });
+        'alpha::original': stale.promise,
+      };
+      serveSessions(sessions);
       rpcMock.mockImplementation(
         createChatRpcMock({
           sessionMessages: {
@@ -1625,8 +1627,32 @@ describe('ChatView Sessions', () => {
           },
         }),
       );
-      await chat.mountChat({}, { ready: 'New question' });
+      const parent = createChatViewParentHarness();
+      await chat.mountChat(parent.props(['navigation']), {
+        ready: 'New question',
+      });
+      expect(getSessionMock).toHaveBeenCalledWith('alpha', 'original');
+      // Reopen the same fork before the first source lookup completes.
+      sessions['alpha::original'] = {
+        id: 'original',
+        title: 'Release planning',
+      };
+      parent.setPendingSessionNavigation({
+        agentId: 'alpha',
+        sessionId: 'sub-session-1',
+        requestId: 'away',
+      });
+      flushSync();
+      await waitForText('Sub-agent response');
+      parent.setPendingSessionNavigation({
+        agentId: 'alpha',
+        sessionId: 'session-1',
+        requestId: 'back',
+      });
+      flushSync();
       await waitForText('Release planning');
+      stale.resolve({ id: 'original', title: 'Older title' });
+      await settle();
       const rows = [...document.querySelectorAll('.timeline-item')];
       expect(
         rows.map((row) => row.classList.contains('timeline-item--inherited')),
@@ -1637,6 +1663,44 @@ describe('ChatView Sessions', () => {
       source.click();
       await waitForText('Original continued');
       expect(document.querySelector('.fork-sep')).toBeNull();
+    });
+
+    it('rechecks a fork when its source was deleted before the first lookup returned', async () => {
+      const pending = Promise.withResolvers();
+      getSessionMock.mockReturnValue(pending.promise);
+      rpcMock.mockImplementation(
+        createChatRpcMock({
+          sessionItems: {
+            'session-1': [
+              messageItem(message('input', 'Before', 'user'), {
+                inherited: true,
+              }),
+              messageItem(message('own', 'New question', 'user')),
+            ],
+          },
+        }),
+      );
+      const parent = createChatViewParentHarness();
+      await chat.mountChat(parent.props(['sessions']), {
+        ready: 'New question',
+      });
+      serveSessions({
+        'alpha::session-1': { id: 'session-1' },
+        'alpha::original': { id: 'original', title: 'Another conversation' },
+      });
+      parent.pushSessionInvalidation({
+        agent_id: 'alpha',
+        deleted_session_id: 'original',
+      });
+      flushSync();
+      pending.resolve({
+        session: {
+          id: 'session-1',
+          fork_source: { agent_id: 'alpha', session_id: 'original' },
+        },
+      });
+      await settle();
+      expect(document.querySelector('.fork-sep button')).toBeNull();
     });
 
     it('returns from a Reflection Session to its source Session', async () => {
