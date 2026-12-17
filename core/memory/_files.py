@@ -89,14 +89,22 @@ def _strip_entry_bullet(line: str) -> str:
     return line.lstrip().removeprefix(_BULLET_PREFIX).strip()
 
 
-def _write_entries(path: Path, entries: list[str]) -> None:
-    # LF on every platform: the file is vBot-owned data, and reading accepts any line ending.
-    _write_memory_file(path, _render_entries_file(entries))
+def _encode_entries(path: Path, entries: Sequence[str]) -> bytes:
+    """Render LF bullets and refuse a file the next read would reject."""
+    data = "".join(f"{_BULLET_PREFIX}{_escape_entry_content(entry)}\n" for entry in entries).encode(
+        "utf-8"
+    )
+    # A shorter replacement in a hand-edited file can still use more UTF-8 bytes.
+    if len(data) > _MAX_FILE_BYTES:
+        raise MemoryFileError(
+            path, "write", f"write would exceed the {_MAX_FILE_BYTES // 1024} KiB limit."
+        )
+    return data
 
 
-def _write_memory_file(path: Path, text: str) -> None:
+def _write_memory_file(path: Path, data: bytes) -> None:
     try:
-        atomic_write_bytes(path, text.encode("utf-8"))
+        atomic_write_bytes(path, data)
     except OSError as exc:
         raise MemoryFileError(path, "write", _os_error_text(exc)) from exc
 
@@ -149,7 +157,7 @@ def _revert_file(path: Path) -> tuple[bytes | None, journal.FileIdentity | None]
 def _scope_matches_after(path: Path, item: journal.RevertScope) -> bool:
     """Return whether a scope already has the intended bytes or can be written."""
     content, identity = _revert_file(path)
-    if content == _render_entries_file(item.entries).encode("utf-8"):
+    if content == _encode_entries(path, item.entries):
         return True
     if (content, identity) == (item.original, item.identity):
         return False
@@ -181,15 +189,12 @@ def _write_scopes(
             # A durability failure can follow the successful atomic replacement.
             # Include this attempt; restoring unchanged original bytes is a no-op.
             attempted.append(item)
-            _write_entries(path, list(item.entries))
+            _write_memory_file(path, _encode_entries(path, item.entries))
     except Exception as failure:
         for item in attempted:
             try:
-                _restore_file(
-                    memory_file(workspace, item.scope),
-                    item.original,
-                    _render_entries_file(item.entries).encode("utf-8"),
-                )
+                path = memory_file(workspace, item.scope)
+                _restore_file(path, item.original, _encode_entries(path, item.entries))
             except MemoryError:
                 applied[item.scope] = True
         unrestored = [item.scope for item in intent.scopes if applied[item.scope]]
@@ -214,18 +219,6 @@ def _restore_file(path: Path, content: bytes | None, written: bytes) -> None:
             atomic_write_bytes(path, content)
     except OSError as exc:
         raise MemoryError(f"failed to restore memory file {path}: {exc}") from exc
-
-
-def _render_entries_file(entries: Sequence[str]) -> str:
-    """Render the on-disk memory file: one ``- `` bullet per entry, nothing else.
-
-    An empty entry list renders an empty file — the last ``remove`` leaves the file
-    present but empty, which reads back as no entries.
-    """
-    if not entries:
-        return ""
-    lines = [f"{_BULLET_PREFIX}{_escape_entry_content(entry)}" for entry in entries]
-    return "\n".join(lines) + "\n"
 
 
 def _escape_entry_content(content: str) -> str:

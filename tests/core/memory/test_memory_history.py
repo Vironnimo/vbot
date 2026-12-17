@@ -13,6 +13,7 @@ import pytest
 import core.memory._files as memory_module
 from core.memory import (
     MemoryError,
+    MemoryFileError,
     MemoryRevertError,
     MemoryRevertIncompleteError,
     MemoryService,
@@ -510,6 +511,33 @@ def test_revert_is_recorded_and_can_itself_be_reverted(
     assert _changes(reverted.to_dict()) == [("added", None, "Keep me.")]
     assert service.entries_at(workspace, "coder", None)["agent"] == []
     assert service.revert(workspace, [2, 4], writer=_RPC).changed == ("agent",)
+
+
+def test_edits_and_reverts_must_leave_the_file_readable_even_when_shortening_text(
+    service: MemoryService, workspace: Path
+) -> None:
+    service.add_entry(workspace, "agent", "😀", writer=_TOOL)
+    service.replace_entry(workspace, "agent", 1, "ab", writer=_RPC)
+    # A hand edit fills the file. Restoring one character in place of two
+    # would now exceed the byte limit even though the character count drops.
+    memory_file = workspace / "MEMORY.md"
+    original = b"- ab\n- " + b"x" * (128 * 1024 - 8) + b"\n"
+    memory_file.write_bytes(original)
+    revisions = service.history(workspace, "coder")
+
+    with pytest.raises(MemoryFileError, match="128 KiB"):
+        service.replace_matching(workspace, "agent", "ab", "😀", writer=_TOOL)
+    for attempt in (service.check_revert, service.revert):
+        with pytest.raises(MemoryFileError, match="128 KiB"):
+            attempt(workspace, [2], writer=_RPC)
+
+    assert memory_file.read_bytes() == original
+    assert service.history(workspace, "coder") == revisions
+    assert not (workspace.parent / "memory-revert.json").exists()
+    # A shorter replacement that still fits exactly is allowed.
+    service.replace_entry(workspace, "agent", 1, "é", writer=_RPC)
+    assert service.list_entries(workspace, "agent")[0].content == "é"
+    assert memory_file.stat().st_size == len(original)
 
 
 def test_revert_refuses_to_overwrite_later_changes_and_changes_nothing(
