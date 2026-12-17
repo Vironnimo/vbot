@@ -83,6 +83,7 @@ from core.model_tasks.model_tasks import (
     public_provider_target_id,
 )
 from core.model_tasks.task_execution import (
+    TASK_BINDING_WORKERS,
     TaskAttempt,
     TaskBindingResolver,
     TaskCandidateMismatchError,
@@ -466,7 +467,7 @@ class LiveVoiceService:
 
         async def execute(attempt: TaskAttempt) -> LiveCall:
             try:
-                plan = self._resolve_target(attempt)
+                plan = await TASK_BINDING_WORKERS.run(self._resolve_target, attempt)
             except LiveStartRejected as exc:
                 raise TaskCandidateMismatchError(exc) from exc
             target_ref = plan.target_ref
@@ -480,7 +481,10 @@ class LiveVoiceService:
                 target_ref.provider_id, target_ref.model_id, target_ref.local_connection_id
             )
             chat = self._runtime.chat_loop
-            started_at = self._clock().astimezone(named_timezone(self._runtime.timezone_name()))
+            zone = await TASK_BINDING_WORKERS.run(
+                lambda: named_timezone(self._runtime.timezone_name())
+            )
+            started_at = self._clock().astimezone(zone)
             title = f"Live call · {started_at:%Y-%m-%d %H:%M}"
             call: LiveCallSession | None = None
             starting_task = asyncio.current_task()

@@ -29,7 +29,7 @@
     STATISTICS_TABS,
     formatDateTime,
     isStatisticsRange,
-    StatisticsReportQuery,
+    statisticsReportSelection,
     statisticsTabForPlace,
     statisticsTabLabel,
     statisticsTabShowsReport,
@@ -64,8 +64,10 @@
   const PERIOD_STORAGE_KEY = 'vbot.statistics.period';
 
   const activeTab = $derived(statisticsTabForPlace(navigation.place[0] ?? ''));
-  let range = $state(readStoredRange());
+  const stored = readStoredPreferences();
+  let preferredRange = $state(stored.range);
   let periodStartedAt = $state(null);
+  let lastSeenStart = stored.startedAt;
   let periodLoaded = $state(false);
   let periodBusy = $state(false);
   let periodError = $state(null);
@@ -92,43 +94,33 @@
   const reportTab = $derived(showsReport ? activeTab : null);
   const logsNavigation = subNavigation(() => navigation, 'logs');
   const loadLogsView = () => import('./LogsView.svelte');
+  const selection = $derived(
+    statisticsReportSelection(preferredRange, timeZone, periodStartedAt),
+  );
+  const range = $derived(selection.range);
   const query = $derived(
-    periodLoaded && reportTab
-      ? new StatisticsReportQuery(reportTab, range, timeZone, periodStartedAt)
-      : null,
+    periodLoaded && reportTab ? selection.query(reportTab) : null,
   );
-  const entry = $derived(query ? statisticsReport(query.key) : null);
+  const reportKey = $derived(query?.key);
+  const entry = $derived(reportKey ? statisticsReport(reportKey) : null);
   const recentCallsQuery = $derived(
-    periodLoaded && reportTab === 'usage'
-      ? new StatisticsReportQuery('calls', range, timeZone, periodStartedAt)
-      : null,
+    periodLoaded && reportTab === 'usage' ? selection.query('calls') : null,
   );
+  const recentCallsKey = $derived(recentCallsQuery?.key);
   const recentCallsEntry = $derived(
-    recentCallsQuery ? statisticsReport(recentCallsQuery.key) : null,
+    recentCallsKey ? statisticsReport(recentCallsKey) : null,
   );
   const extensionsQuery = $derived(
-    periodLoaded
-      ? new StatisticsReportQuery(
-          'extensions',
-          range,
-          timeZone,
-          periodStartedAt,
-        )
-      : null,
+    periodLoaded ? selection.query('extensions') : null,
   );
-  // The activity hero covers all time except in the explicit measurement period.
   const activityQuery = $derived(
     periodLoaded && activeTab === 'overview'
-      ? new StatisticsReportQuery(
-          'activity',
-          range === 'period' ? 'period' : 'all',
-          timeZone,
-          periodStartedAt,
-        )
+      ? selection.query('activity')
       : null,
   );
+  const activityKey = $derived(activityQuery?.key);
   const activityEntry = $derived(
-    activityQuery ? statisticsReport(activityQuery.key) : null,
+    activityKey ? statisticsReport(activityKey) : null,
   );
   const tabs = $derived(
     STATISTICS_TABS.filter(
@@ -159,42 +151,40 @@
     });
   });
 
-  // Every visit of a report tab, range or time zone revalidates its report;
-  // a request already in flight for the same key is kept.
+  // Revalidate on a change of report key. Confirming All time after a failed
+  // period read changes the saved preference but keeps the same report.
   $effect(() => {
-    const selected = query;
-    if (!selected) return;
-    untrack(() => requestStatisticsReport(selected));
+    if (reportKey) untrack(() => requestStatisticsReport(query));
   });
 
   $effect(() => {
-    const selected = activityQuery;
-    if (!selected) return;
-    untrack(() => requestStatisticsReport(selected));
+    if (activityKey) untrack(() => requestStatisticsReport(activityQuery));
   });
 
   $effect(() => {
-    const selected = recentCallsQuery;
-    if (recentCallsOpen && selected) {
-      untrack(() => requestStatisticsReport(selected));
+    if (recentCallsOpen && recentCallsKey) {
+      untrack(() => requestStatisticsReport(recentCallsQuery));
     }
   });
 
-  // The Extensions tab shows only when the Extensions section reports
-  // Extension activity in the range. It is asked once the shown tab has its
-  // answer, so it never delays that tab; until a range has its answer, the
-  // previous range's answer decides.
+  // Show the cached availability while revalidating once per range visit.
+  // A fresh check waits for the shown tab, unless a matching request is
+  // already in flight (including the Extensions tab's own report).
+  let checkedExtensionsKey = null;
   $effect(() => {
-    if (!extensionsQuery) return;
-    const settled = !entry || !entry.loading;
-    const extensions = statisticsReport(extensionsQuery.key);
+    const selected = extensionsQuery;
+    if (!selected) return;
+    const extensions = statisticsReport(selected.key);
     if (extensions.report) {
       extensionsVisible =
         (extensions.report.extensions?.extensions?.length ?? 0) > 0;
+    }
+    if (checkedExtensionsKey === selected.key) return;
+    if (!extensions.loading && entry?.loading) {
+      checkedExtensionsKey = null;
       return;
     }
-    if (!settled || extensions.loading || extensions.error) return;
-    const selected = extensionsQuery;
+    checkedExtensionsKey = selected.key;
     untrack(() => requestStatisticsReport(selected));
   });
 
@@ -228,18 +218,20 @@
     showTab('usage');
   }
 
-  function readStoredRange() {
+  function readStoredPreferences() {
     try {
-      if (typeof localStorage === 'undefined') return DEFAULT_STATISTICS_RANGE;
-      const stored = localStorage.getItem(RANGE_STORAGE_KEY);
-      return isStatisticsRange(stored) ? stored : DEFAULT_STATISTICS_RANGE;
+      const range = localStorage.getItem(RANGE_STORAGE_KEY);
+      return {
+        range: isStatisticsRange(range) ? range : DEFAULT_STATISTICS_RANGE,
+        startedAt: localStorage.getItem(PERIOD_STORAGE_KEY),
+      };
     } catch {
-      return DEFAULT_STATISTICS_RANGE;
+      return { range: DEFAULT_STATISTICS_RANGE, startedAt: null };
     }
   }
 
   function chooseRange(next) {
-    range = next;
+    preferredRange = next;
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(RANGE_STORAGE_KEY, next);
@@ -251,16 +243,16 @@
 
   function applyPeriod(result, select = false) {
     const startedAt = result?.started_at ?? null;
-    let seen = periodStartedAt;
+    const seen = lastSeenStart;
     try {
-      if (!periodLoaded) seen = localStorage.getItem(PERIOD_STORAGE_KEY);
       localStorage.setItem(PERIOD_STORAGE_KEY, startedAt ?? '');
     } catch {
       // The shared server state still works when browser storage is unavailable.
     }
+    lastSeenStart = startedAt;
     periodStartedAt = startedAt;
     if (startedAt && (select || seen !== startedAt)) chooseRange('period');
-    if (!startedAt && range === 'period') chooseRange('all');
+    if (!startedAt && preferredRange === 'period') chooseRange('all');
     periodLoaded = true;
   }
 
@@ -276,7 +268,9 @@
       if (disposed || request !== periodRequest) return;
       periodError = error;
       periodRetry = loadPeriod;
-      // An unreadable start leaves the reports on their ordinary ranges.
+      // A retry can recover the same start. Keep the preference and last seen
+      // start so an ordinary range chosen in the meantime also survives.
+      periodStartedAt = null;
       periodLoaded = true;
     }
   }

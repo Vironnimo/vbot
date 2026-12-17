@@ -23,4 +23,4 @@ The operator RPCs for background activity, the data store, the Recall index, Sta
 
 ## Statistics
 
-- Statistics methods validate windows, cache the service on app state, and offload reconciliation to workers without owning index semantics. The measurement-period RPCs delegate durable state to that same service and publish Statistics invalidation (`statistics/report-sections.md` -> Measurement period).
+- Statistics methods validate windows, cache the service on app state, and offload reconciliation to workers without owning index semantics. The Settings RPC workers resolve the report time zone, including the default from Settings. The measurement-period RPCs delegate durable state to that same service and publish Statistics invalidation (`statistics/report-sections.md` -> Measurement period).

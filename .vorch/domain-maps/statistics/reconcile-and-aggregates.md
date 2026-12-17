@@ -34,7 +34,9 @@ Tool lifecycle updates retain the old and new `(hour, session_key, origin, name)
 
 ## Origin
 
-Every Run, Tool call and request gets one origin, first match wins: `extension` (the Session's `owner_name`, or the request's), `subagent` (Run kind `subagent` or `is_subagent`), `automation` (`cron`, `calendar`), `channel`, `reflection` (background learning: `UNATTENDED_RUN_KINDS`, the three reflection kinds and `librarian`), `system`, `user` (user Runs and unknown kinds). A request of an indexed Run (Session generation plus `run_id`) takes the Run's origin; any other request in an Extension or Sub-Agent Session, and a chat or Compaction request anywhere, takes the Session origin (`extension`, `subagent`, else `user`); everything else is `background`. A Tool call takes its Run's origin, else its Session's.
+Every Run, Tool call and request gets one origin. A Run takes the first match among `extension` (the Session's `owner_name`), `subagent` (Run kind `subagent` or `is_subagent`), `automation` (`cron`, `calendar`), `channel`, `reflection` (`UNATTENDED_RUN_KINDS`, the three reflection kinds and `librarian`), `system`, `user` (user Runs and unknown kinds). A Tool call takes its Run's origin, else its Session's.
+
+The usage aggregates and recent calls share `USAGE_ORIGIN_SQL`. An Extension-owned request takes `extension`, then an indexed Run (Session generation plus `run_id`) supplies the origin for other requests. Only when that Run is absent does Chat use a known `chat_origin` from Usage, including after archival. Remaining requests in Extension or Sub-Agent Sessions, and remaining Chat or Compaction requests anywhere, take the Session origin (`extension`, `subagent`, else `user`). Everything else is `background`.
 
 ## Run requests
 

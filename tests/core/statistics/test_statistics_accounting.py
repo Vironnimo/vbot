@@ -195,7 +195,9 @@ async def test_history_deduplicates_and_usage_survives_archive_delete_and_rebuil
     accounting, index: StatisticsIndex
 ):
     service, manager, recorder = accounting
-    session = manager.create("main").start_run("run")
+    session = manager.create("main")
+    _admit(manager, session.address, "run", "cron")
+    session = session.for_run("run")
     call = await recorder.start(
         model="chat/m", kind="chat", agent_id="main", session_id=session.id, run_id="run"
     )
@@ -244,9 +246,19 @@ async def test_history_deduplicates_and_usage_survives_archive_delete_and_rebuil
     manager.delete(SessionAddress(None, "main", other))
     archived = service.report(sections=["usage", "diagnostics"])
     assert _session_records(archived) == 0
-    assert archived["usage"]["totals"] == totals
     index.discard()
-    assert _usage(service)["totals"] == totals
+    for usage_report in (archived["usage"], _usage(service)):
+        assert usage_report["totals"] == totals
+        # Only Chat recorded the origin of the now unindexed Automation Run.
+        assert {row["key"]: row["calls"] for row in usage_report["breakdowns"]["origin"]} == {
+            "automation": 1,
+            "user": 2,
+        }
+        assert {row["model"]: row["origin"] for row in usage_report["recent_calls"]} == {
+            "chat/m": "automation",
+            "summary/m": "user",
+            "old/m": "user",
+        }
     manager.archive_ledger.begin_restore(archived_entry.entry_id, {"target_id": None})
     manager.archive_ledger.commit_restore(archived_entry.entry_key)
     assert _usage(service)["totals"]["calls"] == 3

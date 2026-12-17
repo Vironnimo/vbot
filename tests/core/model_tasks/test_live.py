@@ -1326,7 +1326,13 @@ async def test_call_title_uses_the_current_settings_timezone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     storage = StorageManager(tmp_path)
-    service, chat = _service(timezone_name=lambda: effective_timezone_name(storage.load_settings()))
+
+    def timezone_name() -> str:
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return effective_timezone_name(storage.load_settings())
+
+    service, chat = _service(timezone_name=timezone_name)
     for zone, title in (
         ("Europe/Berlin", "Live call · 2026-10-07 14:30"),
         ("Pacific/Auckland", "Live call · 2026-10-08 01:30"),

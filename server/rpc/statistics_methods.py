@@ -32,6 +32,7 @@ from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.event_bridge import publish_resource_changed
+from server.rpc.settings_methods import SETTINGS_RPC_WORKERS
 from server.rpc.validation import (
     _optional_positive_integer,
     _optional_string,
@@ -59,7 +60,7 @@ async def _statistics_report(state: Any, params: JsonObject) -> JsonObject:
     if since is not None and until is not None and since > until:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.since must not be after params.until")
 
-    timezone = _report_timezone(state, params)
+    timezone = await SETTINGS_RPC_WORKERS.run(_report_timezone, state, params)
     sections = _report_sections(params)
     usage_detail = params.get("usage_detail", "full")
     if usage_detail not in ("full", "summary", "calls"):

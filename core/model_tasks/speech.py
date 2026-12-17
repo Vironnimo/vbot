@@ -350,16 +350,16 @@ class SpeechService:
             if cancelled.is_set():
                 raise asyncio.CancelledError()
 
-        work = asyncio.create_task(
-            self._input_workers.run(
-                prepare_transcription_audio,
+        def prepare() -> PreparedTranscriptionAudio:
+            return prepare_transcription_audio(
                 audio,
                 self._transcription_audio_getter(),
                 policy,
                 source_media_type=source_media_type,
                 check_cancel=check_cancel,
             )
-        )
+
+        work = asyncio.create_task(self._input_workers.run(prepare))
         try:
             await asyncio.wait((work,))
         except asyncio.CancelledError:

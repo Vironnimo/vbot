@@ -8,6 +8,7 @@ and the index).
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -74,6 +75,8 @@ class _RuntimeStub:
         return _FakeSkillRegistry(self.global_skills)
 
     def timezone_name(self) -> str:
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
         return "Europe/Berlin"
 
     def agent_skills_dir(self, agent_id: str) -> Path:
