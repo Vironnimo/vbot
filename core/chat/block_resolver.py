@@ -29,7 +29,6 @@ from core.model_tasks import SpeechError
 from core.tools.read import render_text_file
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
-from core.utils.screenshots import SCREENSHOT_RESOLUTION
 from core.utils.workers import BoundedWorkerPool, cancel_and_wait
 
 JsonObject = dict[str, Any]
@@ -427,15 +426,11 @@ class ContentBlockResolver:
         max_image_bytes: int | None,
     ) -> list[JsonObject] | None:
         """Publish only a usable, exact copy. Otherwise send an ordinary user image."""
-        target = replace(
-            ImageTarget.for_chat(
-                wire_media_types,
-                preserve_pixels=True,
-                max_output_bytes=min(self.max_image_bytes, max_image_bytes)
-                if max_image_bytes is not None
-                else self.max_image_bytes,
-            ),
-            resolution=SCREENSHOT_RESOLUTION,
+        target = ImageTarget.for_screenshot(
+            wire_media_types,
+            max_output_bytes=min(self.max_image_bytes, max_image_bytes)
+            if max_image_bytes is not None
+            else self.max_image_bytes,
         )
         try:
             prepared = await _IMAGE_WORKERS.run(

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from PIL import Image
 
-from ._imaging import Area, mask, resized
+from core.utils.screenshots import COMPUTER_USE
+
+from ._imaging import Area, mask
 from .target import CaptureChangedError, DesktopSnapshot, DesktopTarget
 
 
@@ -47,4 +49,6 @@ def capture_region(
         raise CaptureChangedError()
     handles = set(visible)
     covered = mask(capture, area, observed.windows, lambda window: window.handle in handles)
-    return resized(covered, size)
+    prepared = COMPUTER_USE.prepare(covered)
+    assert prepared.size == size
+    return prepared

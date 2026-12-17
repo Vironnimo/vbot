@@ -191,12 +191,18 @@ def test_high_entropy_image_fits_a_jpeg_only_fallback_at_full_resolution():
 
 
 def test_pixel_exact_screenshot_never_resizes_or_uses_lossy_compression():
-    types = frozenset({"image/png", "image/jpeg", "image/webp"})
+    # Force both policies through the conversion cache for the same source.
+    types = frozenset({"image/jpeg", "image/webp"})
     source = Image.new("RGB", (2050, 32), "blue")
+    ImageDraw.Draw(source).line((10, 0, 90, 31), fill="yellow")
     stream = io.BytesIO()
     source.save(stream, "PNG")
     data = stream.getvalue()
     converter = ImageConverter()
+    capture = converter.prepare(data, "image/png", ImageTarget.for_screenshot(types))
+    assert capture.size == (1568, 24) and not capture.lossy
+
+    # A Tool image already has a published coordinate space, even if larger.
     exact = ImageTarget.for_chat(
         types, preserve_pixels=True, resolution=ImageResolution(1568, 28, 1568)
     )

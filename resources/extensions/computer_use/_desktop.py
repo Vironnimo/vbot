@@ -12,10 +12,11 @@ from collections.abc import Sequence
 from typing import Any
 
 from core.tools import ToolContext
+from core.utils.screenshots import COMPUTER_USE
 
 from ._access import Access
 from ._actions import CLICKS, KEYBOARD, PRESSES, Action, Point
-from ._imaging import Area, fit, hidden_apps
+from ._imaging import Area, hidden_apps
 from ._screens import (
     Frame,
     app_at,
@@ -343,7 +344,7 @@ class Desktop:
     ) -> str:
         displays, windows = observed.displays, observed.windows
         visible = self.access.window_visible
-        size = fit(area[2] - area[0], area[3] - area[1])
+        size = COMPUTER_USE.fit((area[2] - area[0], area[3] - area[1]))
         handles = [item.handle for item in windows if visible(item)]
         covered = self.target.capture_region(area, observed, handles, size)
         # Hidden names derive from the same stable observation as the pixels.

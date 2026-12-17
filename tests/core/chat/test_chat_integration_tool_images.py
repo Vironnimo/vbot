@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from core.attachments.images import ImageConverter, PixelExactImageData
 from core.chat._request_history import _restore_in_run_tool_result_content
@@ -29,7 +29,7 @@ from tests.core.chat.chat_integration_test_support import FakeAdapter, JsonObjec
 from tests.core.chat.chat_integration_test_support import resources_dir as resources_dir
 from tests.core.chat.chat_integration_test_support import start_runtime as start_runtime
 from tests.core.chat.chat_loop_support import session_address
-from tests.resources.extensions.computer_use.computer_use_test_support import Harness
+from tests.resources.extensions.computer_use.computer_use_test_support import Harness, images
 from tests.resources.extensions.computer_use.computer_use_test_support import computer as computer
 
 
@@ -49,9 +49,20 @@ def _assert_exact_pixels(encoded: str) -> None:
 
 @pytest.mark.asyncio
 async def test_quick_chat_pairs_window_data_and_only_verified_coordinates_with_each_image(
-    start_runtime: StartRuntime, computer: Harness, tmp_path: Path
+    start_runtime: StartRuntime, computer: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    raw = _large_png()
+    # Thin lines expose different resampling even when both sizes agree.
+    pixels = Image.new("RGB", (2560, 40), "blue")
+    draw = ImageDraw.Draw(pixels)
+    for x in range(0, pixels.width, 7):
+        draw.line((x, 0, x + 5, pixels.height - 1), fill="yellow")
+    out = io.BytesIO()
+    pixels.save(out, format="PNG")
+    raw = out.getvalue()
+    monkeypatch.setattr(computer.target, "capture", lambda _display: pixels)
+    computer.target.displays_ = [
+        replace(computer.target.displays_[0], left=-2000, width=pixels.width, height=pixels.height)
+    ]
     receipt = "opaque-desktop-proof"
     window = replace(computer.target.windows_[0], left=-2000, top=0, right=560, bottom=40)
     computer.target.windows_[0] = window
@@ -134,10 +145,28 @@ async def test_quick_chat_pairs_window_data_and_only_verified_coordinates_with_e
         remaining = limited[0]["content"][-1]["text"]
         assert data.screenshot_id not in remaining and "fresh screenshot" in remaining
         assert source["computer"] in remaining and data.screenshot_id in parts[1]["text"]
-        with Image.open(io.BytesIO(base64.b64decode(data))) as image:
-            assert image.size == (1568, 24)
-            assert image.convert("RGB").getextrema() == ((0, 0), (0, 0), (255, 255))
         assert computer.target.inputs == []
+        # Click directly from the Quick Chat image. The simulated window stays
+        # unchanged, so the Tool's resulting screenshot must show the same pixels.
+        session = runtime.chat_sessions.get(session_address("operator", "operator"))
+        context = computer.context_for(
+            "computer",
+            agent_id="operator",
+            session_id="operator",
+            session_generation_id=session.generation_id,
+        )
+        result = await computer.call(
+            "computer",
+            {"action": "left_click", "coordinate": [784, 12], "screenshot_id": data.screenshot_id},
+            context,
+        )
+        assert result["ok"], result
+        assert computer.target.inputs == [("click", -720, 20, "left", 1, [])]
+        (screenshot,) = images(context)
+        with Image.open(io.BytesIO(base64.b64decode(data))) as image:
+            assert image.size == screenshot.size == (1568, 24)
+            assert image.convert("RGB").tobytes() == screenshot.convert("RGB").tobytes()
+
         computer.target.quick_chat.clear()
         await runtime.chat_loop.send("operator", "again", session_id="operator")
         assert data.screenshot_id in str(adapter.requests[-1].messages)

@@ -505,6 +505,7 @@ def test_desktop_stays_a_thin_client_of_the_server() -> None:
         "core.utils.native_capabilities",
         "core.utils.process_flags",
         "core.utils.processes",
+        "core.utils.screenshots",
         "core.utils.workers",
     }
 

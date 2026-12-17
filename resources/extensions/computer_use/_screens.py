@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import io
 import json
 import math
 from collections.abc import Callable, Sequence
@@ -22,19 +21,13 @@ from core.storage.layout import DataDirectoryLayout
 from core.storage.temp_files import artifact_owner
 from core.tools import ToolContext
 from core.utils.ids import write_id_file
+from core.utils.screenshots import COMPUTER_USE
 
-from ._imaging import MASK_FILL, MAX_AREA, MAX_LONG_EDGE
-from ._imaging import Area as Area
-from ._imaging import fit as fit
-from ._imaging import resized as resized
+from ._imaging import Area
 from .target import AppInfo, Display, WindowInfo
 
 # Temporary-file category of published images (``TEMPORARY_FILE_RETENTION``).
 IMAGE_CATEGORY = "computer_use"
-# Lossless PNG at zlib level 4: every later request uploads each screenshot of the
-# history again, and level 4 is the strongest within the encode budget (about 30 ms).
-# Not WebP: xAI carries only JPEG and PNG (extensions/computer-use.md -> Screenshot encoding).
-_PNG_COMPRESS_LEVEL = 4
 
 
 @dataclass(frozen=True)
@@ -58,7 +51,9 @@ class Frame:
 
     @classmethod
     def of(cls, display: Display) -> Frame:
-        return cls(display, *fit(display.width, display.height), display_area(display))
+        return cls(
+            display, *COMPUTER_USE.fit((display.width, display.height)), display_area(display)
+        )
 
     @property
     def size_text(self) -> str:
@@ -209,9 +204,7 @@ def publish_image(context: ToolContext, image: Image.Image, screenshot_target: s
     The file lies in the calling Session's own temporary-file folder, which a
     restricted Session may read.
     """
-    stream = io.BytesIO()
-    image.save(stream, format="PNG", compress_level=_PNG_COMPRESS_LEVEL)
-    raw = stream.getvalue()
+    raw = COMPUTER_USE.png(image)
     owner = artifact_owner(context.project_id, context.agent_id, context.session_id)
     directory = DataDirectoryLayout(context.data_root).temporary / IMAGE_CATEGORY / owner
     path = write_id_file(directory, "shot", ".png", raw)
@@ -231,9 +224,6 @@ def publish_image(context: ToolContext, image: Image.Image, screenshot_target: s
 
 __all__ = [
     "IMAGE_CATEGORY",
-    "MASK_FILL",
-    "MAX_AREA",
-    "MAX_LONG_EDGE",
     "Frame",
     "app_at",
     "choose_display",
@@ -241,9 +231,7 @@ __all__ = [
     "display_area",
     "display_of_window",
     "find_display",
-    "fit",
     "overlaps",
     "publish_image",
-    "resized",
     "screenshot_target",
 ]

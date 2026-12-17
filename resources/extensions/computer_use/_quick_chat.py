@@ -6,9 +6,10 @@ import hashlib
 from dataclasses import dataclass, replace
 
 from core.utils.ids import new_id
+from core.utils.screenshots import COMPUTER_USE
 
 from ._access import Access
-from ._screens import Frame, display_of_window, fit, screenshot_target
+from ._screens import Frame, display_of_window, screenshot_target
 from .target import DesktopTarget
 
 
@@ -40,7 +41,7 @@ class QuickChatImage:
             return None
         return Frame(
             display,
-            *fit(self.width, self.height),
+            *COMPUTER_USE.fit((self.width, self.height)),
             area,
             displays=displays,
             window=window,
