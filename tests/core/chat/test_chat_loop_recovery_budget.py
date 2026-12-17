@@ -12,7 +12,7 @@ import respx
 
 from core.attachments import AttachmentStore
 from core.chat.block_resolver import ContentBlockResolver
-from core.chat.streaming import StreamingProgressTimeoutError
+from core.chat.streaming import StreamingDeltaError, StreamingProgressTimeoutError
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
@@ -103,24 +103,36 @@ async def test_empty_stop_retries_without_persisting_empty_assistant(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_fatal_after_text_preserves_partial_without_another_request(tmp_path):
-    error = ProviderAuthError("invalid credential")
+@pytest.mark.parametrize(
+    "error",
+    [
+        ProviderAuthError("invalid credential"),
+        {"type": "usage", "input_tokens": -1},
+        {"type": "reasoning_delta", "text": "invalid", "summary_index": 2, "summary_text": "bad"},
+    ],
+    ids=["auth", "invalid-usage", "invalid-summary"],
+)
+async def test_fatal_after_text_preserves_partial_without_another_request(tmp_path, error):
     adapter = StubAdapter(
         [], stream_responses=[[{"type": "content_delta", "text": "Partial"}, error]]
     )
     runtime: Any = StubRuntime(
         data_dir=tmp_path, agent=StubAgent(id="coder", model="openai/test"), adapter=adapter
     )
-    with pytest.raises(ProviderAuthError) as raised:
+    expected = ProviderAuthError if isinstance(error, ProviderAuthError) else StreamingDeltaError
+    with pytest.raises(expected) as raised:
         await build_chat_loop(runtime).send("coder", "Work", session_id="test")
-    assert type(raised.value) is type(error)
-    assert (raised.value.args, str(raised.value)) == (error.args, str(error))
-    assert raised.value.retryable is False
+    if isinstance(error, ProviderAuthError):
+        assert isinstance(raised.value, ProviderAuthError)
+        assert (raised.value.args, str(raised.value)) == (error.args, str(error))
+        assert raised.value.retryable is False
     assert raised.value.__cause__ is None
     assert len(adapter.stream_requests) == 1
     history = runtime.chat_sessions.get(session_address("coder", "test")).load()
     assert history[1].content == "Partial"
+    assert history[1].reasoning is None
     assert history[1].interrupted
+    assert history[1].interruption_cause == "provider"
     assert history[-1].status == "failed"
 
 

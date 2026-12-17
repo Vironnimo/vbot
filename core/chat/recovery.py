@@ -61,7 +61,7 @@ def normalize_interruption_cause(error: BaseException | None) -> InterruptionCau
         return "timeout"
     if isinstance(error, NetworkError):
         return "network"
-    if isinstance(error, ProviderError):
+    if isinstance(error, ProviderError) or getattr(error, "failure_class", None) == "provider":
         return "provider"
     return "internal"
 
