@@ -15,7 +15,7 @@ from core.computers import ComputerRegistry
 from core.computers.computers import ComputerConnection
 from core.utils.native_capabilities import decode_binary_result, encode_native_frame
 from desktop.computer_execution import ComputerExecution
-from resources.extensions.computer_use import _remote_wire
+from resources.extensions.computer_use import _remote_wire, extension
 from resources.extensions.computer_use.target import TargetError
 from tests.resources.extensions.computer_use.computer_use_test_support import (
     FakeHotkey,
@@ -356,6 +356,66 @@ async def test_slow_native_start_does_not_block_another_computer(
         await pending
         await fast.close(computer)
         await slow.close(computer)
+
+
+@pytest.mark.parametrize("cancel_hook", [False, True])
+async def test_run_end_retires_all_computers_while_another_run_holds_one_desktop(
+    computer: Harness, monkeypatch: pytest.MonkeyPatch, cancel_hook: bool
+) -> None:
+    busy = NativeLink(computer.computers, computer_id="pc_busy", name="Busy")
+    stopped = NativeLink(computer.computers)
+    await busy.connect()
+    await stopped.connect()
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def pause(seconds: float, stop: asyncio.Event) -> bool:
+        entered.set()
+        await finish.wait()
+        return stop.is_set()
+
+    pending = None
+    try:
+        busy.target.pointer = computer.target.pointer = (200, 150)
+        press = {"action": "left_mouse_down"}
+        assert (await computer.call("computer", press, remote_context(computer, busy)))["ok"]
+        other = remote_context(computer, stopped)
+        assert (await computer.call("computer", {"action": "screenshot"}, other))["ok"]
+        stopped.native._stop_from_hotkey(stopped.native._owner)
+        refused = await computer.call("computer", {"action": "cursor_position"}, other)
+        assert refused["error"]["code"] == "computer_use_interrupted"
+        assert (await computer.computer(**press))["ok"]
+
+        monkeypatch.setattr(extension, "_sleep", pause)
+        waiting = remote_context(computer, busy, run_id="other")
+        pending = asyncio.create_task(
+            computer.call("computer", {"action": "wait", "duration": 100}, waiting)
+        )
+        await entered.wait()
+        hook = asyncio.create_task(computer.service.run_end(computer.context))
+        await asyncio.sleep(0)  # let the Hook reach its first wait
+        assert computer.target.activity == [True, False]
+        if cancel_hook:
+            hook.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await hook
+        else:
+            await hook
+        await computer.service._on_worker(lambda: None)
+        assert computer.target.released == 1
+        assert (await computer.call("computer", {"action": "screenshot"}, other))["ok"]
+        assert not pending.done() and busy.target.released == 0
+
+        finish.set()
+        assert (await pending)["ok"]
+        # A subsequent call observes the release ordered behind the active call.
+        assert (await computer.call("computer", {"action": "cursor_position"}, waiting))["ok"]
+        assert busy.target.released == 1
+    finally:
+        finish.set()
+        if pending is not None:
+            await pending
+        await busy.close(computer)
+        await stopped.close(computer)
 
 
 @pytest.mark.parametrize("late_reply", [False, True])

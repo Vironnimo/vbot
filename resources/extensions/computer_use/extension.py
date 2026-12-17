@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -266,25 +266,40 @@ class ComputerUseService:
 
     async def run_end(self, context: Any, **_: Any) -> None:
         """End the Run's desktop control and release a mouse button it left pressed."""
-        if self._routing is not None:
-            await self._routing.run_end(context)
         run_id = getattr(context, "run_id", None) or ""
+        releases = self._routing.run_end(run_id) if self._routing is not None else []
+        if (release := self._end_run(run_id)) is not None:
+            releases.append(release)
+        if releases:
+            # Hook cancellation must not cancel an admitted native release.
+            await asyncio.wait(releases)
+
+    def _end_run(self, run_id: str) -> asyncio.Future[None] | None:
+        """Retire the Run before waiting on any Computer's worker."""
         with self._control_lock:
             self._stopped_runs.pop(run_id, None)
             for control_id, runs in tuple(self._control_history.items()):
                 runs.discard(run_id)
                 if not runs:
                     del self._control_history[control_id]
-        self._release_control(run_id)
-        if self._held_run is None or self._held_run != run_id or self._target is None:
-            return
+            self._release_control(run_id)
+            if self._closed or self._held_run != run_id:
+                return None
+            if not self._lock.locked():
+                release = self._release_input()
+                return asyncio.wrap_future(release) if release is not None else None
+            # A different Run's batch can outlast the Hook. Let this desktop
+            # finish it and recheck button ownership before releasing any input.
+            task = asyncio.create_task(self._release_after_call(run_id))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            return None
+
+    async def _release_after_call(self, run_id: str) -> None:
         async with self._lock:
-            if self._held_run == run_id and not self._closed:
-                self._held_run = None
-                try:
-                    await self._on_worker(self._target.release_all)
-                except Exception:
-                    self.api.logger.warning("Computer Use could not release input", exc_info=True)
+            with self._control_lock:
+                if self._held_run == run_id and not self._closed:
+                    self._release_input()
 
     def ready(self) -> bool:
         if not self._closed and self._routing is not None and self._routing.ready():
@@ -421,7 +436,7 @@ class ComputerUseService:
             self.api.logger.debug("Computer Use call interrupted (source=%s)", source)
             self._control_changed()
 
-    def _release_input(self) -> None:
+    def _release_input(self) -> Future[None] | None:
         """Queue release even when no target input remains to observe the stop event.
 
         The control lock is held: release enters the desktop worker before another
@@ -430,7 +445,7 @@ class ComputerUseService:
         self._held_run = None
         executor, target = self._executor, self._target
         if executor is None or target is None:
-            return
+            return None
 
         def release() -> None:
             try:
@@ -438,7 +453,7 @@ class ComputerUseService:
             except Exception:
                 self.api.logger.warning("Computer Use could not release input", exc_info=True)
 
-        executor.submit(release)
+        return executor.submit(release)
 
     async def control(self, arguments: dict[str, Any]) -> dict[str, Any]:
         if self._routing is not None:

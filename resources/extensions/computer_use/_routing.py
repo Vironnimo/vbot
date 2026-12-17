@@ -236,9 +236,12 @@ class ComputerRouting:
         primary = next((item for item in controls[1:] if item["active"]), local)
         return {**primary, "controls": controls}
 
-    async def run_end(self, context: Any, **kwargs: Any) -> None:
-        for remote in tuple(self._remotes.values()):
-            await remote.service.run_end(context, **kwargs)
+    def run_end(self, run_id: str) -> list[asyncio.Future[None]]:
+        return [
+            release
+            for remote in tuple(self._remotes.values())
+            if (release := remote.service._end_run(run_id)) is not None
+        ]
 
     async def close(self) -> None:
         self._closed = True
