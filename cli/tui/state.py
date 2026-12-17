@@ -120,6 +120,11 @@ class Conversation:
     ssh_directory: dict[str, str] | None = None
 
     @property
+    def submission_address(self) -> tuple[str, str | None]:
+        """Local address of a send, including its proposed first Session."""
+        return self.agent, self.session or self.pending_session_id
+
+    @property
     def key(self) -> tuple[str, str | None, bool, str | None]:
         if self.session:
             return self.agent, self.session, False, None

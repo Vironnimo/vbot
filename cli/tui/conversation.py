@@ -181,8 +181,6 @@ class ConversationController:
         if self.stream:
             self.stream.cancel()
         self.stream, self.stream_path = None, None
-        # A draft on the backstack may have gained its own address since
-        # another draft displaced it. Reclaim it through the same path as F11.
         if known := self.views.get(view.key):
             view = known
         else:
@@ -619,8 +617,13 @@ class ConversationController:
             ):
                 self.app.submissions.changed(self.app.conversation)
             for view in self.app.submissions.draft_views():
-                if view.agent == agent and view.session == scope["session_id"]:
-                    self.move_view(view, moved_to, scope["session_id"])
+                if view.submission_address != (agent, scope["session_id"]):
+                    continue
+                if view.session is not None:
+                    self.move_view(view, moved_to, view.session)
+                elif view.uncertain:
+                    # Keep the proposed Session pending until admission or recovery.
+                    self._readdress(view, moved_to, None)
             self.app._header()
             return
         if not agent or not deleted:
@@ -895,7 +898,13 @@ class ConversationController:
 
     async def previous(self) -> None:
         if self.backstack:
-            await self.open(self.backstack.pop(), remember=False)
+            target = self.backstack.pop()
+            # Back and F11 select a particular draft, even when F2 now lists
+            # another view at the same address.
+            if recovered := self.app.submissions.recovered_drafts.get(target.draft_id):
+                self.replace_view(recovered)
+                target = recovered
+            await self.open(target, remember=False)
         elif self.app.conversation and self.app.conversation.parent:
             parent = self.app.conversation.parent
             agent = parent["agent_id"]

@@ -1251,10 +1251,10 @@ async def test_catch_up_drains_all_pages_before_completion_is_acknowledged(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reopen_empty_draft", [False, True])
+@pytest.mark.parametrize("scenario", ["initial", "reopen", "move"])
 async def test_lost_first_response_recovers_exact_session_without_resending(
     monkeypatch: pytest.MonkeyPatch,
-    reopen_empty_draft: bool,
+    scenario: str,
 ) -> None:
     checkpoints: list[JsonObject] = []
 
@@ -1279,8 +1279,11 @@ async def test_lost_first_response_recovers_exact_session_without_resending(
                 )
                 self.calls.append((method, copy.deepcopy(params)))
                 self.admitted = params["new_session"]["session_id"]
+                self.sent.set()
+                await self.release_send.wait()
                 raise ClientError("Lost response", state="unknown")
             if method == "chat.timeline" and params.get("session_id") == self.admitted:
+                assert params["agent_id"] == ("moved@work" if scenario == "move" else "main")
                 if not self.reveal:
                     raise ClientError("Not found yet", code="session_not_found")
                 return {"items": [], "runs": [{"run_id": "accepted", "complete": True}]}
@@ -1299,13 +1302,29 @@ async def test_lost_first_response_recovers_exact_session_without_resending(
         await pilot.pause()
         editor = app.query_one("#composer", TextArea)
         editor.load_text("First request")
+        if scenario == "move":
+            server.release_send.clear()
         worker = app.action_send()
+        if scenario == "move":
+            await server.sent.wait()
+            await app.navigation.resource_changed(
+                {
+                    "kind": "sessions",
+                    "scope": {
+                        "agent_id": "main",
+                        "session_id": server.admitted,
+                        "moved_to_agent_id": "moved@work",
+                    },
+                }
+            )
+            server.release_send.set()
         await worker.wait()
         view = app.conversation
         assert view is not None and view.uncertain and view.session is None
         assert view.pending_session_id == server.admitted
+        assert view.uncertain_submission and view.uncertain_submission["request"] == checkpoints[-1]
         assert checkpoints[-1]["new_session"]["working_project_id"] == "project-one"
-        if reopen_empty_draft:
+        if scenario == "reopen":
             editor.load_text("")
             await pilot.pause()
             assert view.draft == ""

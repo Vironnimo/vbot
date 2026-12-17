@@ -530,6 +530,7 @@ class SubmissionController:
                 )
                 return
             try:
+                sent_to = view.submission_address
                 result = await self.app.client.rpc("chat.stream", submitted["request"])
             except ClientError as exc:
                 view.uncertain = earlier_unknown or exc.state == "unknown"
@@ -570,7 +571,7 @@ class SubmissionController:
             self.app.navigation.invalidate_roster()
             self.app.navigation.schedule_refresh()
         self.accept(view, submitted)
-        await self._admitted(view, result)
+        await self._admitted(view, result, sent_to)
 
     async def send_secret_command(self, view: Conversation, text: str, argument: str) -> None:
         """Send `/secret NAME ... VALUE` alone and keep no copy of its text.
@@ -584,6 +585,7 @@ class SubmissionController:
         request = view.submission(f"/secret {argument}", attachments=False)
         self.pending.add(id(view))
         try:
+            sent_to = view.submission_address
             result = await self.app.client.rpc("chat.stream", request)
         except ClientError as exc:
             self.app._notice(
@@ -597,9 +599,11 @@ class SubmissionController:
         composer = self.app._composer()
         if self.app.conversation is view and composer is not None and composer.text == text:
             composer.load_text("")
-        await self._admitted(view, result)
+        await self._admitted(view, result, sent_to)
 
-    async def _admitted(self, view: Conversation, result: JsonObject) -> None:
+    async def _admitted(
+        self, view: Conversation, result: JsonObject, sent_to: tuple[str, str | None]
+    ) -> None:
         """Follow an accepted submission: its new Session, Command result and history."""
         if result.get("accepted") and result.get("session_available") is False:
             view.pending_session_id = None
@@ -608,20 +612,22 @@ class SubmissionController:
             self.changed(view)
             self.app._notice("Earlier message was accepted; its Session is no longer available.")
             return
+        # A Run names the bare Agent. Even a canonical receipt may predate
+        # a rename or move delivered while the request was in flight.
+        same_address = view.submission_address == sent_to
         if result.get("session_moved") is True:
             generation = result["generation_id"]
             if view.generation_id not in (None, generation):
                 self.changed(view)
                 return
-            self.app.navigation.move_view(view, result["agent_id"], result["session_id"])
-            view.generation_id = generation
-            view.pending_session_id = None
+            if same_address:
+                self.app.navigation.move_view(view, result["agent_id"], result["session_id"])
+                view.generation_id = generation
+                view.pending_session_id = None
         if not view.available:
             self.changed(view)
             return
-        # A Run names the bare Agent at admission. Only a receipt supplies
-        # a canonical address that can replace the view's current routing.
-        receipt_agent = result.get("agent_id") if result.get("accepted") else None
+        receipt_agent = result.get("agent_id") if result.get("accepted") and same_address else None
         if result.get("session_id") and view.session is None:
             self.app.navigation.move_view(view, receipt_agent or view.agent, result["session_id"])
             view.pending_session_id = None

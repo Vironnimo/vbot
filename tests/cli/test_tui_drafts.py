@@ -256,13 +256,15 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
                 if self.fail_send:
                     raise ClientError("Lost response", state="unknown")
                 self.admitted = True
+                self.sent.set()
+                await self.release_send.wait()
                 return {
                     "accepted": True,
                     "input_id": params["input_id"],
                     "session_id": params["new_session"]["session_id"],
                     "input_state": "removed",
                     "session_available": recovery != "retired",
-                    "agent_id": "renamed",
+                    "agent_id": "main" if recovery == "retry" else "renamed",
                 }
             if (
                 method == "chat.timeline"
@@ -310,10 +312,19 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
         assert not any(method == "chat.stream" for method, _ in next_server.calls)
         assert reopened.conversation is not None and reopened.conversation.uncertain
         earlier_queue_reads = sum(method == "chat.queue_list" for method, _ in next_server.calls)
+        if recovery == "retry":
+            next_server.release_send.clear()
         worker = reopened.action_send()
         await pilot.pause()
         # Restore keeps the prepared identity, but sends nothing until Enter.
         await pilot.press(*(["down"] * (4 if recovery in {"retry", "retired"} else 3)), "enter")
+        if recovery == "retry":
+            # The stored receipt still names the Agent from before its rename.
+            await next_server.sent.wait()
+            await reopened.navigation.resource_changed(
+                {"kind": "agents", "scope": {"old_agent_id": "main", "new_agent_id": "renamed"}}
+            )
+            next_server.release_send.set()
         await worker.wait()
         if recovery not in {"retry", "retired"}:
             assert not any(method == "chat.stream" for method, _ in next_server.calls)
@@ -633,11 +644,15 @@ async def test_displaced_pending_draft_tracks_the_original_submission(
 
 
 @pytest.mark.asyncio
-async def test_back_reclaims_a_displaced_first_send_after_session_assignment() -> None:
+@pytest.mark.parametrize("collision", ["draft", "session"])
+async def test_back_reclaims_a_displaced_first_send_after_session_assignment(
+    collision: str,
+) -> None:
     server = Server()
     server.release_send.clear()
     first = draft_record(Conversation("builder@work", draft="First input"))
-    second = draft_record(Conversation("builder@work", draft="Other draft"))
+    session = "new-session" if collision == "session" else None
+    second = draft_record(Conversation("builder@work", session=session, draft="Other draft"))
     assert first and second
     app = ConversationApp(
         server, agent_id="builder@work", restored_drafts={"first": first, "second": second}
@@ -649,10 +664,14 @@ async def test_back_reclaims_a_displaced_first_send_after_session_assignment() -
         editor = app.query_one("#composer", TextArea)
         editor.load_text("Later draft")
         await app.navigation.open(Conversation("main", session="other"))
-        restore = app._start(app.submissions.restore)
-        await pilot.pause()
-        await pilot.press("down", "enter")
-        await restore.wait()
+        if session:
+            # F2 can already list the Session before the HTTP response arrives.
+            await app.navigation.open(Conversation("builder@work", session=session))
+        else:
+            restore = app._start(app.submissions.restore)
+            await pilot.pause()
+            await pilot.press("down", "enter")
+            await restore.wait()
         server.release_send.set()
         await send.wait()
         assert editor.text == "Other draft"
@@ -663,6 +682,7 @@ async def test_back_reclaims_a_displaced_first_send_after_session_assignment() -
         await app.action_previous_conversation().wait()
         assert editor.text == "Later draft"
         assert app.conversation is not None and app.conversation.agent == "builder@work"
+        assert app.conversation.draft_id == "first"
         picker = app._start(app.submissions.restore)
         await pilot.pause()
         assert isinstance(app.screen, Picker)
