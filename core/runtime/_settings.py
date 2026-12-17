@@ -22,13 +22,16 @@ from core.settings.settings import effective_timezone_name
 from core.skills._global_scanning import PreparedGlobalSkills
 from core.tools import register_skill_manage_tool, register_skill_tool
 from core.utils.logging import get_logger
-from core.utils.workers import SharedRefresh
+from core.utils.workers import BoundedWorkerPool, SharedRefresh, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.runtime.runtime import Runtime
+    from core.storage.storage import StorageManager
 
 _LOGGER = get_logger("runtime.settings")
 _SPEECH_TASKS = (TASK_SPEECH_TO_TEXT, TASK_TEXT_TO_SPEECH)
+# The Secret Store's process lock can stall independently of Runtime reloads.
+_CREDENTIAL_WRITES = BoundedWorkerPool(name="extension-credentials", max_workers=1)
 
 
 @dataclass(frozen=True)
@@ -382,6 +385,29 @@ def publish_skills(runtime: Runtime, prepared: PreparedGlobalSkills, *, generati
     if runtime._system_prompts is not None:
         runtime._system_prompts.update_skill_registry(cast(SkillPromptRegistry, runtime._skills))
         runtime._refresh_prompt_block_definitions()
+
+
+def _store_extension_credential(storage: StorageManager, key: str, value: str) -> None:
+    if value:
+        storage.set_data_dir_credential(key, value)
+    else:
+        storage.remove_data_dir_credential(key)
+
+
+def set_extension_credential(runtime: Runtime, key: str, value: str) -> None:
+    _store_extension_credential(runtime.storage, key, value)
+    runtime.reload_environment_credentials()
+
+
+async def set_extension_credential_async(runtime: Runtime, key: str, value: str) -> None:
+    storage = runtime.storage
+
+    async def write_and_reload() -> None:
+        await _CREDENTIAL_WRITES.run(_store_extension_credential, storage, key, value)
+        if runtime._started and runtime._storage is storage:
+            await runtime.reload_environment_credentials_async()
+
+    await settle_before_cancelling(write_and_reload())
 
 
 def reload_environment_credentials(runtime: Runtime) -> None:

@@ -211,6 +211,7 @@ class ExtensionHostFactory:
         cron: CronService | None = None,
     ) -> None:
         self._host = host
+        self._credential_writes = asyncio.Lock()
         self._computers = computers
         self._computer_hosts: dict[Any, ExtensionComputers] = {}
         self._ensure_started = ensure_started
@@ -371,6 +372,7 @@ class ExtensionHostFactory:
             store_attachment=self._guard_host_call(identity, self._host.store_attachment),
             resolve_credential=self._guard_host_call(identity, self._host.resolve_credential),
             set_credential=self._guard_host_call(identity, self._host.set_credential),
+            set_credential_async=partial(self._set_credential_async, identity),
             resolve_cwd=(
                 self._guard_host_call(identity, self._host.resolve_cwd)
                 if self._host.resolve_cwd is not None
@@ -433,6 +435,14 @@ class ExtensionHostFactory:
                 )
             ),
         )
+
+    async def _set_credential_async(self, identity: Any, key: str, value: str) -> None:
+        # Serialize writes to one store through live publication. A queued
+        # caller can still cancel or lose its registration before admission.
+        self._require_registration(identity)
+        async with self._credential_writes:
+            self._require_registration(identity)
+            await self._host.set_credential_async(key, value)
 
     def _guard_host_call[**P, T](self, identity: Any, handler: Callable[P, T]) -> Callable[P, T]:
         """Refuse new service calls from a cached host after its registration retires."""

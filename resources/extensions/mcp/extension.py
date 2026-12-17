@@ -978,7 +978,7 @@ class MCPService:
                 for name, secret in (credentials or {}).items():
                     if secret:
                         written[name] = secret
-                        self._host().set_credential(name, secret)
+                        await self._host().set_credential_async(name, secret)
                 saving = True
                 await self._store_connections({**self.connections, identifier: config})
             except BaseException:
@@ -997,7 +997,7 @@ class MCPService:
         else:
             await self._stop(identifier)
             if previous is not None and _signs_in_elsewhere(previous, config):
-                self.management._forget_sign_in(identifier)
+                await self.management._forget_sign_in(identifier)
             # A disabled connection keeps its connection Tool, not ready.
             runner = self._runner(config)
             if config["enabled"]:
@@ -1046,7 +1046,7 @@ class MCPService:
             try:
                 host = self._host()
                 if name not in used and host.resolve_credential(name) == secret:
-                    host.set_credential(name, "")
+                    await host.set_credential_async(name, "")
             except Exception as error:
                 self.api.logger.warning(
                     "MCP unused import credential could not be cleared (error_type=%s)",
@@ -1077,7 +1077,7 @@ class MCPService:
                 self._publish(runner, runner.catalog or None, remembered=True)
             self.catalogs.forget(identifier)
             await self._stop(identifier)
-            self.management._forget_sign_in(identifier)
+            await self.management._forget_sign_in(identifier)
         elif operation == "disable":
             # Its Tools stay registered but not ready, so the Agent no longer
             # sees them and naming one says the connection is disabled.

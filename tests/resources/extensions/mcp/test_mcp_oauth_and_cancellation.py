@@ -437,7 +437,9 @@ async def test_an_expiring_token_is_refreshed_after_a_restart_without_a_new_sign
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("new_cimd_support", [True, False, None])
-async def test_an_issuer_change_reselects_the_client_and_replaces_discovery(host, new_cimd_support):
+async def test_an_issuer_change_reselects_the_client_and_replaces_discovery(
+    host, new_cimd_support, monkeypatch
+):
     servers = FakeServers()
     servers.server_metadata["client_id_metadata_document_supported"] = True
     inputs = InputRequests()
@@ -457,6 +459,16 @@ async def test_an_issuer_change_reselects_the_client_and_replaces_discovery(host
     servers.accepted.clear()
     servers.requests.clear()
     client_id = CIMD if new_cimd_support else "registered-client"
+
+    # Even the first metadata request to the new issuer must wait for
+    # deletion of the previous credentials.
+    def check_discovery(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "other-auth.example.com" and request.method == "GET":
+            assert not host.resolve_credential(TOKENS)
+            assert not host.resolve_credential(CLIENT)
+        return FakeServers.handle(servers, request)
+
+    monkeypatch.setattr(servers, "handle", check_discovery)
     async with signed_client(config, host, inputs, servers) as client:
         if new_cimd_support is None:
             with pytest.raises(OAuthFlowError):

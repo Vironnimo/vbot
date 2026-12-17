@@ -24,8 +24,8 @@ from typing import (
 from ._exports import HostUnavailableError as HostUnavailableError
 from .tools import ToolContext
 
-API_VERSION: Final[int] = 47
-SDK_VERSION: Final[str] = "47.0.0"
+API_VERSION: Final[int] = 48
+SDK_VERSION: Final[str] = "48.0.0"
 
 def require_api(minimum: int = API_VERSION, *, maximum: int | None = None) -> int: ...
 
@@ -272,6 +272,7 @@ class ExtensionHost:
     services: ExtensionServices | None = None
     execution_usage_changes: Any | None = None
     protected_data: ExtensionDataProtection | None = None
+    set_credential_async: Callable[[str, str], Awaitable[None]] = ...
 
 class ExtensionOperations:
     # Supplied by ExtensionAPI; private host wiring is not an authoring constructor.

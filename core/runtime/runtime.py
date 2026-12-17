@@ -10,6 +10,7 @@ import asyncio
 import os
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, suppress
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -193,7 +194,8 @@ class Runtime(RuntimeServiceGraph):
                     resolve_tool_agent_async=self._extension_tool_agent_async,
                     store_attachment=self.attachment_store.store,
                     resolve_credential=self.resolve_environment_credential,
-                    set_credential=self._set_extension_credential,
+                    set_credential=partial(_settings.set_extension_credential, self),
+                    set_credential_async=partial(_settings.set_extension_credential_async, self),
                     resolve_cwd=self._extension_cwd,
                     resolve_permissions=self._extension_permissions,
                     oauth_redirects=self.oauth_redirects,
@@ -384,13 +386,6 @@ class Runtime(RuntimeServiceGraph):
             loopback_port=self._server_port,
             own_hosts=self._own_server_hosts,
         )
-
-    def _set_extension_credential(self, key: str, value: str) -> None:
-        if value:
-            self.storage.set_data_dir_credential(key, value)
-        else:
-            self.storage.remove_data_dir_credential(key)
-        self.reload_environment_credentials()
 
     def _extension_tool_agent(self, context: Any) -> Any:
         from core.sessions import SessionAddress, SessionNotFoundError

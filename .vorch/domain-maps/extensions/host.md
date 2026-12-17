@@ -2,6 +2,10 @@
 
 The capabilities an Extension reaches through its owner-bound host and owned execution: temporary execution groups and private Session Tools, prompt inspection, group titles, owner-managed Session lifetime, deferred Tool outcomes, Tool result payloads, OAuth browser redirects and Computer routing. Source: the `ExtensionHost` fields in `core/extensions/operations.py`, bound per owner by `core/runtime/_extension_host.py::ExtensionHostFactory`; Extension databases have their own file (`extensions/databases.md`); owned-Session storage and authority belong to `sessions/owned-execution.md`, temporary Agents to `agent.md`.
 
+## Credentials
+
+API 48 adds `await host.set_credential_async(key, value)` alongside synchronous `host.set_credential`. An empty value removes the stored credential. Process environment values still win. The host checks the registration on entry and again when a queued write gains admission. Admitted writes settle through live reload before reporting cancellation (`runtime/extension-host.md`).
+
 ## Public application services
 
 `host.services` is the public product integration surface: `describe()` returns application availability, named query/action descriptors with parameter schemas and related resources, subscribable resource names, and `excluded_services` with a reason for every intentionally private RPC. `await query(name, params)` reads public projections; `await execute(name, params)` invokes a named action. `server/extension_services.py` binds the catalog before startup and reuses canonical RPC owners, validation, locks, result projections and invalidations. Canonical RPC declarations (`server/rpc/_contracts/{conversation,content,system,settings}.py`) own the audited inventory: every registered RPC must have exactly one exposure or exclusion decision; `bind_application_services` runs `audit_application_services` before publication on every server startup; it and `tests/server/test_extension_service_catalog.py` reject gaps, stale entries and exposed handlers missing their shared field gate. The audit recognizes the gate callable itself, never copied function metadata. Adding an RPC never silently exports it.

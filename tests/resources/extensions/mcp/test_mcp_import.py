@@ -477,12 +477,12 @@ async def test_failed_import_cleans_only_uncommitted_unchanged_credentials(
     monkeypatch.setattr(ConnectionRunner, "start", lambda runner: None)
     set_credential = host.set_credential
 
-    def set_value(name, value):
-        set_credential(name, value)
+    async def set_value(name, value):
+        await host.set_credential_async(name, value)
         if failure == "credential" and name.endswith("CLIENT_SECRET") and value:
             raise OSError("test-owned credential failure after writing")
 
-    service, _registry = await start_service(replace(host, set_credential=set_value))
+    service, _registry = await start_service(replace(host, set_credential_async=set_value))
     source = json.dumps(
         {
             "mcpServers": {
