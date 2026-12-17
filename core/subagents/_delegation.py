@@ -42,13 +42,10 @@ from core.subagents._constants import (
 from core.subagents._interpretation import (
     optional_text,
 )
-from core.subagents.forwarding import (
-    is_working,
-)
 from core.subagents.links import (
     SubAgentLink,
     _link_metadata,
-    ancestors,
+    depth_limit_reached,
 )
 from core.tools.availability import subagent_allowed_agents
 from core.tools.tools import (
@@ -296,12 +293,7 @@ def _nesting_limit_reached(runtime: RuntimeServices, address: SessionAddress) ->
     start a Sub-Agent; its depth is fixed when it is created.
     """
     limit = _load_subagent_settings(runtime)["max_subagent_depth"]
-    return limit if len(ancestors(runtime.chat_sessions, address)) >= limit else None
-
-
-def _counts_as_working(runtime: RuntimeServices, link: SubAgentLink) -> bool:
-    """Whether *link* takes a place under the limits: working, whatever its answer destination."""
-    return is_working(runtime, link.session)
+    return limit if depth_limit_reached(runtime.chat_sessions, address, limit) else None
 
 
 def _positive_int(value: Any, default: int) -> int:

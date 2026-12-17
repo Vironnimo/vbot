@@ -856,6 +856,14 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
         other_child: child_links[other_parent][other_child],
     }
     assert child_links[other_parent][other_child].parent_generation_id is None
+    assert manager.subagent_parents(
+        [first, second, in_project, other_child, unlinked.address, gone]
+    ) == {
+        first: parent,
+        second: parent,
+        in_project: project_parent,
+        other_child: other_parent,
+    }
 
     original_metadata = manager.get_metadata(first)
     original_link = manager.subagent_link_metadata(first)
@@ -871,12 +879,17 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
     assert manager.subagent_link_metadata(first) is None
     assert manager.subagent_child_links([parent], strict=True) == {}
     assert manager.subagent_links_metadata([first, second]) == {}
+    assert manager.subagent_parents([first, second]) == {}
     assert manager.get_metadata(first) == original_metadata
 
     manager.archive_ledger.begin_restore(archived_parent.entry_id, {"target_id": "restored"})
     manager.archive_ledger.commit_restore(archived_parent.entry_key, session_id="restored")
     restored_parent = _address("parent", "restored")
     assert manager.subagent_children(restored_parent) == [second, first]
+    assert manager.subagent_parents([first, second]) == {
+        first: restored_parent,
+        second: restored_parent,
+    }
     restored_metadata = manager.subagent_link_metadata(first)
     assert restored_metadata is not None
     assert restored_metadata.metadata[SUBAGENT_PARENT_META_KEY]["session_id"] == "restored"
@@ -885,6 +898,16 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
         restored_metadata
     )
     assert manager.subagent_children(project_parent) == [in_project]
+
+    partial = [
+        manager.create("worker", metadata={SUBAGENT_PARENT_META_KEY: link}).address
+        for link in (
+            {"agent_id": "parent", "session_id": "root"},
+            {"id": "sa_x", "session_id": "root"},
+            {"id": "sa_y", "agent_id": "parent", "session_id": ""},
+        )
+    ]
+    assert manager.subagent_parents(partial) == {}
 
 
 def test_all_history_revisions_list_every_live_session_of_every_scope(manager) -> None:

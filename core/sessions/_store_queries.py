@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -249,30 +249,61 @@ def subagent_child_links(
     return result
 
 
-def subagent_links_metadata(
-    connection: sqlite3.Connection, addresses: Sequence[SessionAddress], *, strict: bool = False
-) -> dict[SessionAddress, SubagentLinkSnapshot]:
-    """Read the valid Sub-Agent links among a captured set of busy Session addresses."""
-    result: dict[SessionAddress, SubagentLinkSnapshot] = {}
+def _subagent_link_rows(
+    connection: sqlite3.Connection, addresses: Sequence[SessionAddress], *, metadata: bool
+) -> Iterator[sqlite3.Row]:
+    """Share the live Parent generation check between both link projections."""
+    columns = (
+        _SUBAGENT_LINK_COLUMNS
+        if metadata
+        else (
+            "s.project_id, s.agent_id, s.session_id, s.subagent_parent_id, s.subagent_parent_project_id, "
+            "s.subagent_parent_agent_id, s.subagent_parent_session_id"
+        )
+    )
+    joins = _SUBAGENT_LINK_JOINS if metadata else ""
     for batch in batched(dict.fromkeys(addresses), _EXISTING_ADDRESS_BATCH_SIZE, strict=False):
-        rows = connection.execute(
-            f"SELECT {_SUBAGENT_LINK_COLUMNS} FROM sessions AS s "
-            f"{_SUBAGENT_LINK_JOINS} "
+        yield from connection.execute(
+            f"SELECT {columns} FROM sessions AS s {joins} "
             "WHERE s.state = 'live' AND s.subagent_parent_session_id IS NOT NULL "
             "AND (s.project_id, s.agent_id, s.session_id) IN (VALUES "
             + ", ".join("(?, ?, ?)" for _ in batch)
             + f") AND {_SUBAGENT_LIVE_PARENT}",
             [value for address in batch for value in _store_values._scope(address)],
         )
-        for row in rows:
-            try:
-                link = _subagent_link_snapshot(row)
-            except Exception:
-                if strict:
-                    raise
-                # The limit lookup has always tolerated unavailable individual links.
-                continue
-            result[_store_values._address(row)] = link
+
+
+def subagent_parents(
+    connection: sqlite3.Connection, addresses: Sequence[SessionAddress]
+) -> dict[SessionAddress, SessionAddress]:
+    """Read only the projected addresses, independent of other Session metadata."""
+    return {
+        _store_values._address(row): SessionAddress(
+            row["subagent_parent_project_id"],
+            row["subagent_parent_agent_id"],
+            row["subagent_parent_session_id"],
+        )
+        for row in _subagent_link_rows(connection, addresses, metadata=False)
+        # A partial link cannot identify a Sub-Agent or its Parent.
+        if row["subagent_parent_id"]
+        and row["subagent_parent_agent_id"]
+        and row["subagent_parent_session_id"]
+    }
+
+
+def subagent_links_metadata(
+    connection: sqlite3.Connection, addresses: Sequence[SessionAddress], *, strict: bool = False
+) -> dict[SessionAddress, SubagentLinkSnapshot]:
+    """Read the valid Sub-Agent links among the supplied Session addresses."""
+    result: dict[SessionAddress, SubagentLinkSnapshot] = {}
+    for row in _subagent_link_rows(connection, addresses, metadata=True):
+        try:
+            link = _subagent_link_snapshot(row)
+        except Exception:
+            if strict:
+                raise
+            continue
+        result[_store_values._address(row)] = link
     return result
 
 

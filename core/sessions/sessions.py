@@ -408,6 +408,12 @@ class ChatSessionManager:
         """Read generation-checked link metadata for one or more Parents' live children."""
         return self._store.subagent_child_links(parents, strict=strict)
 
+    def subagent_parents(
+        self, addresses: Sequence[SessionAddress]
+    ) -> dict[SessionAddress, SessionAddress]:
+        """Return generation-checked Parent addresses without decoding Session metadata."""
+        return self._store.subagent_parents(addresses)
+
     def subagent_links_metadata(
         self, addresses: Sequence[SessionAddress], *, strict: bool = False
     ) -> dict[SessionAddress, SubagentLinkSnapshot]:

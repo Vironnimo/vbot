@@ -84,7 +84,6 @@ from core.subagents._delegation import (
     _admission,
     _caller,
     _child_working_project,
-    _counts_as_working,
     _emit,
     _event_data,
     _load_subagent_settings,
@@ -128,7 +127,6 @@ from core.subagents.links import (
     SubAgentLink,
     ancestors,
     children,
-    count_links,
     descendants,
     find_link,
     read_link,
@@ -220,9 +218,19 @@ class SubAgentCoordinator:
         All working Sub-Agents count. Call it under the admission lock.
         """
         runtime, sessions = self._runtime, self._runtime.chat_sessions
-        own = await sessions.run_async(children, sessions, parent)
+        manager = runtime.chat_run_manager
+        busy = {
+            SessionAddress(
+                project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
+            )
+            for run in manager.active_runs()
+        }
+        busy.update(address for address, _item in manager.all_queued())
         limit = settings["max_active_subagents"]
-        if sum(1 for link in own if _counts_as_working(runtime, link)) >= limit:
+        if len(busy) < min(limit, settings["max_active_subagents_total"]):
+            return None
+        parents = await sessions.run_async(sessions.subagent_parents, list(busy))
+        if sum(owner == parent for owner in parents.values()) >= limit:
             template = (
                 SUBAGENT_ACTIVE_LIMIT_MESSAGE_TEMPLATE
                 if idle_id is None
@@ -236,16 +244,8 @@ class SubAgentCoordinator:
                     or_stop=SUBAGENT_LIMIT_STOP_TEXT if can_stop else "",
                 ),
             )
-        manager = runtime.chat_run_manager
-        busy = {
-            SessionAddress(
-                project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
-            )
-            for run in manager.active_runs()
-        }
-        busy.update(address for address, _item in manager.all_queued())
         limit = settings["max_active_subagents_total"]
-        if await sessions.run_async(count_links, sessions, list(busy)) >= limit:
+        if len(parents) >= limit:
             template = (
                 SUBAGENT_APP_LIMIT_MESSAGE_TEMPLATE
                 if idle_id is None

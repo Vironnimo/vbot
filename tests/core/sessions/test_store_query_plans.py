@@ -455,11 +455,15 @@ def test_subagent_link_reads_probe_their_partial_indexes(history, project_id) ->
     addresses = [SessionAddress(project_id, "a", f"session-{index}") for index in range(32)]
     assert _store_queries.subagent_child_links(recorder, addresses, strict=True) == {}
     assert _store_queries.subagent_links_metadata(recorder, addresses) == {}
-    assert len(statements) == 2  # One statement per batch, not per Session.
+    assert _store_queries.subagent_parents(recorder, addresses) == {}
+    assert len(statements) == 3  # One statement per batch, not per Session.
     _assert_indexed(connection, statements)
-    child_plan, busy_plan = (" ".join(_plan(connection, sql, args)) for sql, args in statements)
+    child_plan, busy_plan, parent_plan = (
+        " ".join(_plan(connection, sql, args)) for sql, args in statements
+    )
     assert "sessions_by_subagent_parent" in child_plan, child_plan
     assert "sessions_one_live_address" in busy_plan, busy_plan
+    assert "sessions_one_live_address" in parent_plan, parent_plan
 
 
 def test_ephemeral_expiry_reads_its_partial_index(history) -> None:
