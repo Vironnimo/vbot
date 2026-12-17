@@ -161,6 +161,10 @@ def test_distributed_types_work_without_the_host(tmp_path: Path) -> None:
         """from vbot_extension_sdk import ExtensionHost, InteractionButton
 from vbot_extension_sdk.providers import ProviderAdapter, ProviderError
 from vbot_extension_sdk.channels import ChannelAdapter
+from vbot_extension_sdk.tools import ToolContext
+
+def is_temporary(context: ToolContext) -> bool:
+    return context.temporary_agent
 
 async def use(provider: ProviderAdapter, channel: ChannelAdapter, host: ExtensionHost) -> None:
     created: bool = await host.set_credential_async("TEST_CREDENTIAL", "test", expected="")

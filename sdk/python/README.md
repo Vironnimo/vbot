@@ -75,6 +75,10 @@ with a hyphen. The pair must leave room for a named Account in the Secret
 Store. Rename pairs that collide with another registration under the original
 hyphenated key, such as `a-b:c` and `a:b-c`.
 
+`ToolContext.temporary_agent` identifies calls by a temporary Agent, including
+in a Project Session. The new constructor argument is keyword-only and defaults
+to `False`, preserving existing positional calls and class patterns.
+
 API 47 adds [operator input in owned Sessions](#operator-input-in-owned-sessions),
 explicit private Tool grants, operator-only management operations and
 caller identity for exported Services.

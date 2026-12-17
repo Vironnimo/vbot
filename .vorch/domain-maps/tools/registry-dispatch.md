@@ -41,6 +41,8 @@ Whatever argument repair (`argument_normalizer`, shared normalization) and valid
 
 ## ToolContext
 
+`ToolExecutionConfig` passes `temporary_agent` to `ToolContext` so Skill selection can distinguish a temporary Agent from a Team member in a Project Session. Both constructors take it by keyword only, preserving the positional fields of existing callers and class patterns.
+
 Use `after_result_persisted(callback, requires_output=True)` for observations such as a terminal screen, background command or file read. When Chat replaces a Python call's output with an error, including one raised by the final size check, it skips those acknowledgements. A Tool's own delivered error can carry observations such as a file's current content. Ordinary callbacks still run for persisted failures.
 
 Dispatch exposes its eventual ignored-field notice as `ToolContext.ignored_fields_note` before running the handler, so Tools that cap their final envelopes can reserve its encoded size. Dispatch appends it to the result once.
