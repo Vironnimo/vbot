@@ -74,10 +74,12 @@ def test_explicit_tiers_take_precedence_over_legacy_200k():
 
 @pytest.mark.parametrize("amount", [0, 0.002])
 def test_reported_amount_takes_precedence_even_without_tokens(amount):
-    assert price_usage({"reported_cost_usd": amount}, None) == {
-        "amount_usd": amount,
-        "source": "provider",
-    }
+    usage = {"reported_cost_usd": amount}
+    actual = {"amount_usd": amount, "source": "provider"}
+    assert price_usage(usage, None) == actual
+    estimate = {**actual, "estimated": True}
+    assert price_usage({**usage, "cost": estimate}, None) == estimate
+    assert price_usage({**usage, "cost": {**estimate, "amount_usd": 0.3}}, None) == actual
 
 
 @pytest.mark.parametrize("value", [True, -1, "1.2", math.inf, math.nan, 10**1000, None])

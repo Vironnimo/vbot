@@ -194,6 +194,10 @@ def price_usage(usage: Mapping[str, Any] | None, pricing: TokenPricing | None) -
     supplied = project_cost(usage.get("cost"))
     details = billing_details(supplied)
     if reported is not None:
+        # A structured estimate qualifies the scalar only when it is
+        # another representation of the same Provider amount.
+        if not supplied or supplied["source"] != "provider" or supplied["amount_usd"] != reported:
+            details.pop("estimated", None)
         return {"amount_usd": reported, "source": "provider", **details}
     if supplied and provider_cost_evidence(supplied):
         return supplied
