@@ -120,6 +120,37 @@ _GOOGLE = _model(
             id="google",
         ),
         pytest.param(None, "openrouter", set(), {}, 0, {}, id="unknown-model"),
+        pytest.param(
+            _model(
+                {
+                    "aspect_ratio": {"type": "enum", "values": ["auto", "1:1", "  ", "1:1"]},
+                    "resolution": {"type": "enum", "values": ["1K", "2K", "1K"]},
+                    "background": {"type": "enum", "values": ["auto", "transparent"]},
+                }
+            ),
+            "openrouter",
+            {"aspect_ratio", "resolution", "background"},
+            {"resolution": ("1K", "2K")},
+            None,
+            {},
+            id="distinct-call-choices",
+        ),
+        pytest.param(
+            _model(
+                {
+                    "size": {
+                        "type": "enum",
+                        "values": ["9" * 400 + "x1", "1x" + "9" * 5000, "512x512", "768x512"],
+                    }
+                }
+            ),
+            "openai_images",
+            {"size"},
+            {"aspect_ratio": ("1:1", "3:2")},
+            16,
+            {},
+            id="unusable-sizes-do-not-hide-valid-aspects",
+        ),
         pytest.param(_GPT_IMAGE, "unsupported", set(), {}, 0, {}, id="unsupported-provider"),
     ],
 )

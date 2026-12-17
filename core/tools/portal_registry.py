@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import secrets
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -30,6 +31,7 @@ _LOGGER = get_logger("tools.portal")
 
 MAX_PORTALS_PER_SESSION = 5
 MAX_PORTALS = 20
+_BIND_ATTEMPTS = 3
 #: How often the watch connects to a target that does not answer, and to one that does.
 WAITING_PROBE_SECONDS = 2.0
 LISTENING_PROBE_SECONDS = 10.0
@@ -107,6 +109,7 @@ class PortalRegistry:
         self._clock = clock
         self._listeners: PortalListeners | None = None
         self._portals: dict[str, Portal] = {}
+        self._opening: dict[asyncio.Task[tuple[Portal, bool]], SessionAddress] = {}
         self._next_probe: dict[str, float] = {}
         self._lock = asyncio.Lock()
         self._subscribers: list[Callable[[SessionAddress], None]] = []
@@ -168,6 +171,25 @@ class PortalRegistry:
         is. Raises ``PortalError`` when the listener is unavailable, binding
         fails, the port belongs to vBot or a limit is reached.
         """
+        # A Session or the server may close while this call waits for the
+        # lock, binds a listener or probes the app, before a Portal exists.
+        opening = asyncio.create_task(
+            self._open(owner, target_port, title, path, before_open), name="portal-open"
+        )
+        self._opening[opening] = owner
+        try:
+            return await opening
+        finally:
+            del self._opening[opening]
+
+    async def _open(
+        self,
+        owner: SessionAddress,
+        target_port: int,
+        title: str,
+        path: str,
+        before_open: Callable[[], Awaitable[None]] | None,
+    ) -> tuple[Portal, bool]:
         async with self._lock:
             listeners = self._listeners
             if listeners is None:
@@ -175,9 +197,7 @@ class PortalRegistry:
             for portal in self.list(owner):
                 if portal.target_port == target_port and portal.path == path:
                     return portal, False
-            if target_port in listeners.own_ports or any(
-                portal.listen_port == target_port for portal in self._portals.values()
-            ):
+            if self.is_own_port(target_port):
                 raise PortalError("own_port", f"Port {target_port} is served by vBot itself")
             if len(self.list(owner)) >= MAX_PORTALS_PER_SESSION:
                 raise PortalError(
@@ -189,7 +209,17 @@ class PortalRegistry:
                 await before_open()
             portal_id = self._new_id()
             try:
-                listen_port = await listeners.open(portal_id, target_port)
+                # The OS can assign a port where an app has yet to start.
+                # A Portal must never answer its own or another Portal's probe.
+                targets = {portal.target_port for portal in self._portals.values()}
+                targets.add(target_port)
+                for _ in range(_BIND_ATTEMPTS):
+                    listen_port = await listeners.open(portal_id, target_port)
+                    if listen_port not in targets and not self.is_own_port(listen_port):
+                        break
+                    listeners.close(portal_id)
+                else:
+                    raise OSError(errno.EADDRINUSE, "No distinct Portal port available")
             except OSError as exc:
                 _LOGGER.warning(
                     "Portal listener failed to open (target=%s errno=%s)", target_port, exc.errno
@@ -233,6 +263,9 @@ class PortalRegistry:
     def close_sessions(self, addresses: Iterable[SessionAddress]) -> int:
         """Close the Portals of these Sessions, such as archived ones; returns how many."""
         owners = set(addresses)
+        for opening, owner in self._opening.items():
+            if owner in owners:
+                opening.cancel()
         closed = [
             portal_id for portal_id, portal in self._portals.items() if portal.owner in owners
         ]
@@ -260,7 +293,10 @@ class PortalRegistry:
     def report_listening(self, portal_id: str, listening: bool) -> None:
         """Record what forwarding a request learned about whether the app answers."""
         portal = self._portals.get(portal_id)
-        if portal is None or portal.listening == listening:
+        if portal is None:
+            return
+        if portal.listening == listening:
+            self._schedule_probe(portal)
             return
         self._portals[portal_id] = replace(portal, listening=listening)
         self._schedule_probe(self._portals[portal_id])
@@ -268,6 +304,8 @@ class PortalRegistry:
 
     def stop(self) -> None:
         """Close every Portal and end the watch."""
+        for opening in self._opening:
+            opening.cancel()
         if self._watch is not None:
             self._watch.cancel()
             self._watch = None
@@ -277,6 +315,8 @@ class PortalRegistry:
     async def aclose(self) -> None:
         watch = self._watch
         self.stop()
+        if self._opening:
+            await asyncio.gather(*self._opening, return_exceptions=True)
         if watch is not None:
             with contextlib.suppress(asyncio.CancelledError):
                 await watch
@@ -293,20 +333,14 @@ class PortalRegistry:
         while self._portals:
             await self._sleep(1.0)
             now = self._now()
-            due = [
-                portal
-                for portal in self._portals.values()
-                if self._next_probe.get(portal.id, 0.0) <= now
-            ]
-            for portal in due:
-                listening = await self._probe(portal.target_port)
-                current = self._portals.get(portal.id)
-                if current is None:
+            for portal_id, due in list(self._next_probe.items()):
+                # A close removes the deadline. A forward moves it, even
+                # when the app is still answering. Both retire an old probe.
+                if due > now or self._next_probe.get(portal_id) != due:
                     continue
-                if current.listening != listening:
-                    self.report_listening(portal.id, listening)
-                else:
-                    self._schedule_probe(current)
+                listening = await self._probe(self._portals[portal_id].target_port)
+                if self._next_probe.get(portal_id) == due:
+                    self.report_listening(portal_id, listening)
 
     def _schedule_probe(self, portal: Portal) -> None:
         delay = LISTENING_PROBE_SECONDS if portal.listening else WAITING_PROBE_SECONDS

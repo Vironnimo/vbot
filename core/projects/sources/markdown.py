@@ -16,7 +16,7 @@ from core.projects.sources._translation import (
     RuleDraft,
     profile,
     tool_list,
-    unavailable,
+    unavailable_file,
     unsupported,
 )
 from core.projects.sources.profile import AgentProfile, AgentTargetRule, Translation
@@ -78,9 +78,7 @@ class MarkdownAdapter:
         if not reading.is_source_file(root / self.folder, selected.source_path):
             return None
         settings, problem = self._settings(root)
-        agent = self._read(
-            selected.source_path, settings, problem, unavailable_name=selected.display_name
-        )
+        agent = self._read(selected.source_path, settings, problem)
         return None if agent is None else self._with_rule_files(root, agent)
 
     def _with_rule_files(self, root: Path, agent: AgentProfile) -> AgentProfile:
@@ -120,30 +118,19 @@ class MarkdownAdapter:
         path: Path,
         settings: dict[str, Any],
         problem: Exception | None,
-        *,
-        unavailable_name: str | None = None,
     ) -> AgentProfile | None:
-        name = path.stem.removesuffix(".agent")
-        name_read = False
+        fields = None
         try:
             content = reading.read_text(path)
             copilot_named_profile = self.source == "copilot" and path.name.endswith(".agent.md")
             if not copilot_named_profile and not reading.has_frontmatter(content):
                 return None  # Agent definitions declare frontmatter; other files document.
             fields, body = reading.markdown(content)
-            name = reading.string(fields, "name", name)
-            name_read = True
             if problem is not None:
-                return unavailable(self.source, path, name, problem)
+                return unavailable_file(self.source, path, fields, problem)
             return self._convert(path, fields, body, settings)
         except (OSError, ValueError) as error:
-            return unavailable(
-                self.source,
-                path,
-                name if name_read else unavailable_name or name,
-                error,
-                name_unconfirmed=not name_read,
-            )
+            return unavailable_file(self.source, path, fields, error)
 
     def _convert(
         self, path: Path, fields: dict[str, Any], body: str, settings: dict[str, Any]

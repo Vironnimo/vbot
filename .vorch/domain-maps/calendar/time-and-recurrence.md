@@ -10,7 +10,7 @@ When a weekly rule overflows into year 10000, dateutil can stop before emitting 
 
 ## Exact endpoints
 
-Moving an occurrence without a new end uses the stored length of its override or series. A displayed end that shifted out of a spring gap would otherwise lengthen the appointment.
+Moving an occurrence without a new end uses the stored length of its override or series. A displayed end that shifted out of a spring gap would otherwise lengthen the appointment. Repeating an unchanged start without an end preserves both exact endpoints, including for a single occurrence. Selecting the other instant of the same ambiguous local time counts as a move.
 
 Timed anchors and overrides may store `endpoints` (exact UTC start/end with their source local times and zone). Reloads and unrelated edits retain them. Readers ignore them if an older writer changed the source fields. The format version stays unchanged; legacy records use the first fold. Zone edits retain endpoints that still fit the local interval. Across a fall-back, a backward-looking interval stores elapsed time as its positive nominal length for older validators. Future rule instances resolve in their zone without inheriting the anchor's fold.
 

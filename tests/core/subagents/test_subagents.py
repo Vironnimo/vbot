@@ -13,6 +13,7 @@ import asyncio
 import sqlite3
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, cast, override
@@ -22,7 +23,6 @@ import pytest
 import pytest_asyncio
 
 import core.subagents.forwarding as forwarding_module
-import core.subagents.subagents as subagents_module
 from core.agents.agents import AgentStore
 from core.chat import ChatMessage
 from core.chat.commands import CommandDispatcher
@@ -2005,22 +2005,54 @@ async def test_a_subagent_whose_run_cannot_start_leaves_no_session(
     ("settings", "nested", "code"),
     [
         ({"max_subagent_depth": 1}, True, "subagent_depth_exceeded"),
+        ({"max_subagent_depth": 65}, True, "subagent_depth_exceeded"),
         ({"max_active_subagents": 1}, False, "subagent_limit_exceeded"),
         # The working Sub-Agent counts for its Parent's limit, not for its own.
         ({"max_active_subagents": 1}, True, None),
         ({"max_active_subagents_total": 1}, True, "subagent_app_limit_exceeded"),
     ],
-    ids=["depth", "active-per-session", "per-session-ignores-the-parents", "active-app-wide"],
+    ids=[
+        "depth",
+        "deep-tree",
+        "active-per-session",
+        "per-session-ignores-the-parents",
+        "active-app-wide",
+    ],
 )
 async def test_limits_refuse_another_subagent(
-    harness: SubAgentHarness, settings: dict[str, int], nested: bool, code: str | None
+    harness: SubAgentHarness,
+    settings: dict[str, int],
+    nested: bool,
+    code: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     harness.storage.settings = settings
     harness.loop.hold("first")
     first = await harness.spawn("first")
     caller = harness.subagent_session(first["id"]) if nested else harness.parent
+    if settings.get("max_subagent_depth") == 65:
+        # Add ancestors in memory beyond the general lookup's 64-link cap.
+        chain = [caller, *(address("parent", f"ancestor-{i}") for i in range(64)), harness.parent]
+        parents = dict(pairwise(chain))
+        monkeypatch.setattr(
+            harness.sessions,
+            "subagent_parents",
+            lambda targets: {child: parents[child] for child in targets if child in parents},
+        )
+        assert not harness.coordinator.subagent_tool_usable(caller)
 
-    result = await harness.call({"description": "Do second", "content": "second"}, caller)
+    with monkeypatch.context() as patch:
+        # A display metadata failure must neither free a slot nor block work
+        # that still fits. The projected Parent addresses remain readable.
+        snapshot = _store_queries._subagent_link_snapshot
+
+        def unavailable_child(row: sqlite3.Row) -> SubagentLinkSnapshot:
+            if row["session_id"] == first["session_id"]:
+                raise DatabaseUnavailableError("unavailable metadata")
+            return snapshot(row)
+
+        patch.setattr(_store_queries, "_subagent_link_snapshot", unavailable_child)
+        result = await harness.call({"description": "Do second", "content": "second"}, caller)
 
     if code is None:
         assert result["ok"] is True
@@ -2071,19 +2103,18 @@ async def test_parallel_starts_respect_the_active_limit_with_a_stale_count(
     harness.loop.hold("second")
     first_started = asyncio.Event()
     tree_reads = 0
-    run_async = harness.sessions.run_async
+    check_limit = harness.coordinator._limit_refusal  # noqa: SLF001
 
-    async def stale_second_tree_read(function: Any, *arguments: Any, **options: Any) -> Any:
+    async def stale_second_tree_read(*arguments: Any, **options: Any) -> Any:
         # The second start counts, then resumes only after the first start finished.
         nonlocal tree_reads
-        result = await run_async(function, *arguments, **options)
-        if function is subagents_module.children:
-            tree_reads += 1
-            if tree_reads == 2:
-                await first_started.wait()
+        result = await check_limit(*arguments, **options)
+        tree_reads += 1
+        if tree_reads == 2:
+            await first_started.wait()
         return result
 
-    monkeypatch.setattr(harness.sessions, "run_async", stale_second_tree_read)
+    monkeypatch.setattr(harness.coordinator, "_limit_refusal", stale_second_tree_read)
     first = asyncio.create_task(harness.call({"description": "Do first", "content": "first"}))
     second = asyncio.create_task(harness.call({"description": "Do second", "content": "second"}))
     await asyncio.wait({first, second}, return_when=asyncio.FIRST_COMPLETED)

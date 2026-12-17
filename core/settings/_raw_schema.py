@@ -12,6 +12,7 @@ from core.json_documents import (
     json_map,
     json_object,
 )
+from core.model_tasks._binding_config import fallback_identity
 from core.model_tasks.constants import SUPPORTED_TASK_TYPES
 from core.settings._provider_settings import (
     CUSTOM_MODEL_CAPABILITY_FIELDS,
@@ -188,7 +189,11 @@ SETTINGS_SHAPE: JsonShape = json_document(
             {
                 task_type: json_object(
                     MODEL_TASK_BINDING_FIELDS,
-                    {"fallbacks": json_list(json_object({"target", "options"}), key="target")},
+                    {
+                        "fallbacks": json_list(
+                            json_object({"target", "options"}), key=fallback_identity
+                        )
+                    },
                 )
                 for task_type in SUPPORTED_TASK_TYPES
             },

@@ -62,6 +62,15 @@ describe('TabList', () => {
     expect(tabs[2].tabIndex).toBe(-1);
   });
 
+  it('retains a tab stop when the selected tab is disabled without selecting a replacement', () => {
+    const onChange = vi.fn();
+    const tabList = render({ value: 'usage', onChange });
+    const tabs = [...tabList.querySelectorAll('[role="tab"]')];
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
+    expect(tabs[1].getAttribute('aria-selected')).toBe('true');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('reports pointer selection and moves with arrows, Home, and End while skipping disabled tabs', () => {
     const onChange = vi.fn();
     const tabList = render({ onChange });
@@ -74,6 +83,16 @@ describe('TabList', () => {
 
     onChange.mockClear();
     tabs[0].focus();
+    const forward = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      altKey: true,
+      cancelable: true,
+      bubbles: true,
+    });
+    tabs[0].dispatchEvent(forward);
+    expect(forward.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(tabs[0]);
+    expect(onChange).not.toHaveBeenCalled();
     tabs[0].dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
     );

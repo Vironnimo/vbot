@@ -82,8 +82,12 @@ def _safe_url(value: str, base: str) -> str:
     value = value.strip()
     if not value or value.startswith("#"):
         return ""
-    absolute = urljoin(base, value)
-    parts = urlsplit(absolute)
+    try:
+        absolute = urljoin(base, value)
+        parts = urlsplit(absolute)
+    except ValueError:
+        # A broken authority in one link or <base> must not discard the page.
+        return ""
     if parts.scheme.lower() not in {"https", "http", "mailto", "tel"}:
         return ""
     if "utm_" in parts.query:
@@ -95,7 +99,11 @@ def _safe_url(value: str, base: str) -> str:
 
 def _is_icon(node: Tag) -> bool:
     sizes = [_attr(node, "width"), _attr(node, "height")]
-    return all(size.isdigit() and int(size) <= _ICON_PIXELS for size in sizes)
+    try:
+        return all(size.isdecimal() and int(size) <= _ICON_PIXELS for size in sizes)
+    except ValueError:
+        # An oversized decimal attribute can exceed Python's integer limit.
+        return False
 
 
 def _image_key(src: str) -> str:
@@ -257,7 +265,7 @@ def _metadata(soup: BeautifulSoup) -> dict[str, str]:
     return result
 
 
-def _site_path(target: str, page_url: str) -> str:
+def site_path(target: str, page_url: str) -> str:
     """Return a link to the page's own site as a root-relative path.
 
     Most links of a page lead to its own site (an encyclopedia article holds
@@ -318,7 +326,7 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
                     .split(" ")[0]
                 )
             src = _safe_url(src, base)
-            node["src"] = src and _site_path(src, page_url)
+            node["src"] = src and site_path(src, page_url)
             node["alt"] = (_attr(node, "alt") or _attr(node, "title") or "Image")[:500]
             node.attrs.pop("title", None)
             if not node["src"]:
@@ -326,7 +334,7 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
         elif node.name == "a":
             target = _safe_url(_attr(node, "href"), base)
             if target:
-                node["href"] = _site_path(target, page_url)
+                node["href"] = site_path(target, page_url)
                 node.attrs.pop("title", None)
             else:
                 node.attrs.pop("href", None)

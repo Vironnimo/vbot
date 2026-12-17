@@ -349,7 +349,7 @@ class TaskBindingResolver:
         if len(bindings) == 1:
             resolved = await TASK_BINDING_WORKERS.run(self.resolve_binding, bindings[0])
             try:
-                return await operation(TaskAttempt(*resolved))
+                result = await operation(TaskAttempt(*resolved))
             except TaskCandidateMismatchError as exc:
                 raise exc.error from exc
             except TaskError as exc:
@@ -360,8 +360,13 @@ class TaskBindingResolver:
                     if isinstance(count, int) and not isinstance(count, bool) and count > 0:
                         exc.attempts_made = count
                 raise
+            # The same route may have failed while fallbacks were configured.
+            if self._failures:
+                self._mark_recovered(self._route_key(bindings[0]), task_type, 0)
+            return result
         candidates = self._candidates(bindings)
-        last: Exception | None = None
+        last_failure: Exception | None = None
+        last_skipped: Exception | None = None
         provider_attempts = 0
         for index, (binding, key) in enumerate(candidates):
             incompatible = False
@@ -378,13 +383,10 @@ class TaskBindingResolver:
                     attempt = TaskAttempt(*resolved)
                     with caller_owns_retries():
                         result = await operation(attempt)
-                    if self._failures.pop(key, None) is not None:
-                        _LOGGER.info(
-                            "Task Model route recovered (task=%s candidate=%s)", task_type, index
-                        )
+                    self._mark_recovered(key, task_type, index)
                     return result
                 except TaskCandidateMismatchError as exc:
-                    last = exc.error
+                    last_skipped = exc.error
                     incompatible = True
                     break
                 except Exception as exc:
@@ -397,7 +399,10 @@ class TaskBindingResolver:
                     allowed, cause = _recoverable(causes)
                     if (attempt is not None and attempt.sealed) or not allowed:
                         raise
-                    last = exc
+                    if attempt is None:
+                        last_skipped = exc
+                    else:
+                        last_failure = exc
                     retryable = bool(getattr(cause, "retryable", False))
                     if (
                         not retryable
@@ -428,8 +433,15 @@ class TaskBindingResolver:
             # Bound process-local history across configuration edits.
             while len(self._failures) > 128:
                 self._failures.pop(next(iter(self._failures)))
-        assert last is not None
-        raise last
+        # A skipped fallback says nothing about a request already attempted.
+        if last_failure is not None:
+            raise last_failure
+        assert last_skipped is not None
+        raise last_skipped
+
+    def _mark_recovered(self, key: str, task_type: str, index: int) -> None:
+        if self._failures.pop(key, None) is not None:
+            _LOGGER.info("Task Model route recovered (task=%s candidate=%s)", task_type, index)
 
     def resolve_binding(
         self, binding: TaskModelBinding
@@ -441,26 +453,19 @@ class TaskBindingResolver:
         except TaskModelError as exc:
             raise self._configuration_error(str(exc)) from exc
 
+    def _route_key(self, binding: TaskModelBinding) -> str:
+        try:
+            identity = self.parse_target(binding.target).identity
+        except TaskError:
+            identity = (binding.target,)
+        return json.dumps(
+            [getattr(binding, "task_type", ""), identity, dict(binding.options)], sort_keys=True
+        )
+
     def _candidates(
         self, bindings: tuple[TaskModelBinding, ...]
     ) -> list[tuple[TaskModelBinding, str]]:
-        candidates = []
-        for binding in bindings:
-            try:
-                ref = self.parse_target(binding.target)
-                identity: tuple[str, ...] = (
-                    ref.kind,
-                    ref.provider_id,
-                    ref.model_id,
-                    ref.connection_id,
-                    ref.local_id,
-                )
-            except TaskError:
-                identity = (binding.target,)
-            key = json.dumps(
-                [getattr(binding, "task_type", ""), identity, dict(binding.options)], sort_keys=True
-            )
-            candidates.append((binding, key))
+        candidates = [(binding, self._route_key(binding)) for binding in bindings]
         failures = self._failures.copy()
         now = _clock()
         ready = [item for item in candidates if failures.get(item[1], (0, 0))[0] <= now]

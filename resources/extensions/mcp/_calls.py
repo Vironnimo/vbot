@@ -46,7 +46,7 @@ class ToolChangedError(InvocationNotSentError):
 
 
 class SubscriptionEndedError(ValueError):
-    """An unsubscribe ended a subscription before its caller received the outcome."""
+    """A subscription was removed or the server did not include its requested URI."""
 
 
 class InvalidToolResultError(ValueError):

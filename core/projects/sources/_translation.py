@@ -116,6 +116,18 @@ def unavailable(
     )
 
 
+def unavailable_file(
+    source: str, path: Path, fields: dict[str, Any] | None, problem: Exception
+) -> AgentProfile:
+    """Identify a broken single-definition file, distinguishing a rename from a lost name."""
+    fallback = path.stem.removesuffix(".agent")
+    name = fields.get("name", fallback) if fields is not None else None
+    member = unavailable(source, path, name.strip() if isinstance(name, str) else fallback, problem)
+    if not isinstance(name, str) or not member.agent_id:
+        return replace(member, name_unconfirmed=True)
+    return member
+
+
 def unsupported(
     agent: AgentProfile,
     fields: dict[str, Any],

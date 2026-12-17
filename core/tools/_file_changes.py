@@ -195,7 +195,7 @@ def _plan(
             content = "\n".join(t for h in operation.hunks for _, t in h.lines)
             ends = bool(operation.hunks) and not operation.hunks[-1].no_newline
             if operation.hunks and operation.keeps_final_break and not ends:
-                ends = not source.payload or source.payload.endswith((b"\n", b"\r"))
+                ends = not payload or payload == _BOM or payload.endswith((b"\n", b"\r"))
             if ends:
                 content += "\n"
             if source.payload is not None:
@@ -276,8 +276,8 @@ class ChangeBatch:
     replaced: set[FileTarget] = field(default_factory=set)
     # Case-only renames keep one path key: (original spelling, current spelling).
     respelled: dict[FileTarget, tuple[FileTarget, FileTarget]] = field(default_factory=dict)
-    # Completed moves by shown path: source -> destination.
-    moves: dict[str, str] = field(default_factory=dict)
+    # Completed moves and deletions in order, by shown path. A deletion has no destination.
+    removals: list[tuple[str, str | None]] = field(default_factory=list)
     # Where the line holding the current Update's last completed change starts,
     # by file; a later hunk takes the first of several occurrences after it.
     change_ends: dict[FileTarget, int | None] = field(default_factory=dict)
@@ -553,6 +553,15 @@ def _rename(
         batch.after[source] = batch.observed[source] = _ABSENT
     # Record the completed rename before observing it, like completed writes.
     batch.after[destination] = batch.observed[destination] = snapshot
+    tracker = context.change_tracker
+    if tracker is not None and (text := _text(snapshot)) is not None:
+        # A case-only move changes two path spellings even when their Path keys compare equal.
+        run_key = (
+            SessionAddress(context.project_id, context.agent_id, context.session_id),
+            context.run_id,
+        )
+        tracker.record_write(run_key, source, before=text, after="")
+        tracker.record_write(run_key, destination, before="", after=text)
     try:
         actual = _observe_renamed(destination, snapshot)
     except (OSError, _PatchError) as error:
@@ -809,7 +818,9 @@ def _run_step(
             and completed
             and (source == destination or batch.shown(source) in completed)
         ):
-            batch.moves[batch.shown(source)] = batch.shown(destination)
+            batch.removals.append((batch.shown(source), batch.shown(destination)))
+        elif first.action == "delete" and completed:
+            batch.removals.append((batch.shown(source), None))
         if failure:
             outcome.update(status="partial" if completed else "failed", error=failure)
             if completed:
@@ -1161,16 +1172,18 @@ def _file_effects(batch: ChangeBatch) -> list[tuple[FileTarget, _Snapshot, _Snap
     return effects
 
 
-def _move_pairs(moves: dict[str, str]) -> dict[str, str]:
-    """Return each move chain's first source and final destination."""
-    pairs = {}
-    for source, destination in moves.items():
-        seen = {source}
-        while destination in moves and destination not in seen:
-            seen.add(destination)
-            destination = moves[destination]
-        pairs[source] = destination
-    return pairs
+def _move_pairs(removals: list[tuple[str, str | None]]) -> dict[str, str]:
+    """Follow original entries in execution order, even when a path is reused."""
+    origins: dict[str, str | None] = {}
+    for source, destination in removals:
+        origin = origins.get(source, source)
+        # A new file at this name cannot move the same original a second time.
+        origins[source] = None
+        if destination is not None:
+            origins[destination] = origin
+    return {
+        origin: path for path, origin in origins.items() if origin is not None and path != origin
+    }
 
 
 def file_reports(
@@ -1186,35 +1199,26 @@ def file_reports(
     # A completed move reads as one entry: its source deletion plus destination addition.
     pairs = {
         source: destination
-        for source, destination in _move_pairs(batch.moves).items()
-        if source != destination
-        and source in by_label
+        for source, destination in _move_pairs(batch.removals).items()
+        if source in by_label
+        and by_label[source][1].exists
         and destination in by_label
         and by_label[destination][2].exists
     }
     destinations = set(pairs.values())
-    # A file the patch later creates at a moved source name reads as created after the move.
-    moved = {
-        source: destination
-        for source, destination in pairs.items()
-        if not by_label[source][2].exists or source not in destinations
-    }
-    sources = {destination: source for source, destination in moved.items()}
     entries: list[tuple[FileTarget, str, str, _Snapshot, _Snapshot, str | None]] = []
-    reported: set[str] = set()
     for path, before, after in effects:
         label = batch.shown(path)
-        if label in reported:
-            continue
-        source = label if label in moved else sources.get(label)
-        if source is not None:
-            moved_to = moved[source]
-            source_path, source_before, source_after = by_label[source]
-            path, _, after = by_label[moved_to]
-            entries.append((path, source, "moved", source_before, after, moved_to))
-            if source_after.exists:
-                entries.append((source_path, source, "created", _ABSENT, source_after, None))
-            reported.update((source, moved_to))
+        # Consume only the side of each path already accounted for by a move.
+        # Its other side can belong to a separate creation, deletion or move.
+        if label in pairs:
+            moved_to = pairs[label]
+            target, _, final = by_label[moved_to]
+            entries.append((target, label, "moved", before, final, moved_to))
+            before = _ABSENT
+        if label in destinations:
+            after = _ABSENT
+        if before == after:
             continue
         if not before.exists:
             kind = "created"
@@ -1224,7 +1228,6 @@ def file_reports(
             kind = "replaced"
         else:
             kind = "updated"
-        reported.add(label)
         entries.append((path, label, kind, before, after, None))
     reports: list[_FileReport] = []
     added = removed = 0
@@ -1289,13 +1292,18 @@ def file_reports(
 
 
 def cancelled_paths(batch: ChangeBatch) -> list[str]:
-    """Return written paths that ended as they began, outside any completed move."""
-    moved = set(batch.moves) | set(batch.moves.values())
-    return [
-        label
-        for path, before, after in _file_effects(batch)
-        if before == after and (label := batch.shown(path)) not in moved
+    """Return unchanged paths, omitting temporary names used during moves."""
+    moved = {name for src, dst in batch.removals if dst is not None for name in (src, dst)}
+    effects = _file_effects(batch)
+    cancelled = [
+        batch.shown(path)
+        for path, before, after in effects
+        if before == after and (before.exists or batch.shown(path) not in moved)
     ]
+    # A patch can create, move and delete a file, leaving only temporary names.
+    if not cancelled and effects and all(before == after for _, before, after in effects):
+        return [batch.shown(effects[0][0])]
+    return cancelled
 
 
 def _call_cwd(context: ToolContext) -> Path:

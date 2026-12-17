@@ -42,7 +42,7 @@ from core.chat import ChatLoop, ChatLoopDependencies, ChatMessage, ChatSessionMa
 from core.database import write_bootstrap_marker  # noqa: E402
 from core.projects import AgentOverrides  # noqa: E402
 from core.prompts import PinnedSkillCatalog  # noqa: E402
-from core.providers.accounts import ConnectionRef  # noqa: E402
+from core.providers.accounts import ConnectionRef, split_connection_id  # noqa: E402
 from core.runs import ChatRunManager, Run  # noqa: E402
 from core.runtime.runtime import Runtime  # noqa: E402
 from core.sessions import SessionAddress  # noqa: E402
@@ -72,6 +72,14 @@ class ProbeTarget:
     def agent_model(self) -> str:
         local_connection = self.connection.removeprefix(f"{self.provider}:")
         return f"{self.provider}/{self.model}::{local_connection}"
+
+    def matches(self, connection: ConnectionRef) -> bool:
+        """Chat pins the selected Account even when the probe names only a Connection."""
+        if connection.provider_id != self.provider:
+            return False
+        expected, pinned = split_connection_id(self.provider, self.connection)
+        actual, selected = split_connection_id(self.provider, connection.connection_id)
+        return actual == expected and (pinned is None or pinned == selected)
 
 
 TARGETS = {
@@ -410,10 +418,7 @@ async def _run_case(
             return await trigger_service.deliver_background_completions(run, session)
 
         def get_adapter(connection: ConnectionRef) -> _SyntheticFirstStepAdapter:
-            if (
-                connection.provider_id != target.provider
-                or connection.connection_id != target.connection
-            ):
+            if not target.matches(connection):
                 raise ValueError(
                     "background completion probe resolved an unexpected Provider route"
                 )

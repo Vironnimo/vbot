@@ -83,6 +83,22 @@ def provider_catalog_filename(provider_id: str) -> str:
     return name if is_provider_file(name) else f"{provider_id}.provider.json"
 
 
+def read_provider_catalog(path: Path) -> dict[str, Any]:
+    """Read one generated catalog, checking its owner before Load or Refresh uses it."""
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("the root must be an object")
+    provider_id = data.get("provider_id")
+    if not isinstance(provider_id, str) or not provider_id:
+        raise ValueError("'provider_id' must be a non-empty string")
+    if provider_catalog_filename(provider_id) != path.name:
+        raise ValueError(f"'provider_id' {provider_id!r} does not match the catalog filename")
+    if not isinstance(data.get("models"), dict):
+        raise ValueError("'models' must be an object")
+    return data
+
+
 @dataclass(frozen=True)
 class ModelDatabaseManifest:
     """Refresh provenance of one Model DB root.

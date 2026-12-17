@@ -71,6 +71,7 @@
     // Player shortcuts (seek, volume, speed) belong to the active player.
     if (
       items.length < 2 ||
+      event.altKey ||
       event.defaultPrevented ||
       event.target.closest('video, .audio-player')
     )

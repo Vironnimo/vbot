@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import copy
-import json
 from collections.abc import Collection, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from core.models._model_record import _is_string_list, _validate_capability_types
+from core.models._model_record import _is_string_list, _validate_model_types
 from core.models.assembly import REASONING_CONTROL_FIELDS
+from core.models.database import read_provider_catalog
 from core.models.models import (
     Model,
     ReasoningCapabilities,
@@ -351,8 +351,11 @@ def _provider_metadata_key(provider_id: str) -> str:
 
 
 def _reported_modalities(data: Mapping[str, Any], provider_id: str) -> Collection[str]:
-    metadata = data.get("metadata", {}).get(_provider_metadata_key(provider_id), {})
-    reported = metadata.get("reported_modalities")
+    metadata = data.get("metadata")
+    if not isinstance(metadata, Mapping):
+        return ()
+    facts = metadata.get(_provider_metadata_key(provider_id))
+    reported = facts.get("reported_modalities") if isinstance(facts, Mapping) else None
     return tuple(reported) if isinstance(reported, (Mapping, list, tuple)) else ()
 
 
@@ -507,7 +510,7 @@ def _can_reuse_facts(record: Mapping[str, Any]) -> bool:
     if pointer is not None and not isinstance(pointer, str):
         return False
     try:
-        _validate_capability_types(record.get("capabilities", {}))
+        _validate_model_types(record)
     except ValueError:
         return False
     return True
@@ -521,7 +524,7 @@ def _read_existing_provider_models(output_path: Path) -> dict[str, dict[str, Any
     """
 
     try:
-        payload = json.loads(output_path.read_text(encoding="utf-8"))
+        payload = read_provider_catalog(output_path)
     except FileNotFoundError:
         return {}
     except (RecursionError, ValueError) as exc:
@@ -531,12 +534,9 @@ def _read_existing_provider_models(output_path: Path) -> dict[str, dict[str, Any
             exc,
         )
         return {}
-    models = payload.get("models") if isinstance(payload, Mapping) else None
-    if not isinstance(models, dict):
-        return {}
     return {
         model_id: dict(model_data)
-        for model_id, model_data in models.items()
+        for model_id, model_data in payload["models"].items()
         if isinstance(model_data, Mapping)
         and (model_data.get("connections") is None or _is_string_list(model_data["connections"]))
     }

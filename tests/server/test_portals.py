@@ -292,14 +292,15 @@ async def test_an_endless_answer_ends_when_the_browser_leaves_or_the_portal_clos
         await ended.get()
         # The Portal closes while the browser still reads.
         reader, writer = await first_event()
-        server.close(portal.id)
-        await ended.get()
+        # Shutdown detaches the registry before closing the forwarding pool.
+        registry.detach()
+        await server.aclose()
+        assert not ended.empty()
         # Its connection ends as well.
         await reader.read()
         assert reader.at_eof()
         writer.close()
     await registry.aclose()
-    await server.aclose()
 
     # Neither end reads as a failed application.
     assert [record for record in caplog.records if record.levelno >= logging.ERROR] == []

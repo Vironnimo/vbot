@@ -181,7 +181,9 @@ const stateFor = (location, index) => ({
   index,
   view: location.view,
   place: location.place,
-  extra: location.extra,
+  // History uses structured cloning, which rejects reactive proxies from
+  // the displayed Location when restoring a dropped entry.
+  extra: $state.snapshot(location.extra),
 });
 
 const floorState = (index) => ({ marker: STATE_MARKER, index, floor: true });
@@ -264,7 +266,8 @@ export function createNavigator({
   // Back/Forward waits for pending edits to save.
   let entryIndex = baseIndex;
   let topIndex = baseIndex;
-  // The entry of the displayed Location.
+  // Where to return if a pending move fails. A new hash may replace the
+  // displayed entry while saving, in which case its slot is the fallback.
   let shownIndex = baseIndex;
   // A reload can restore a short slice at a high absolute history index.
   // Only the entries actually seen in this document take space.
@@ -505,11 +508,30 @@ export function createNavigator({
   // The autosave gate dropped a pending Back/Forward (the user stays with
   // edits that did not save): the browser returns to the displayed entry.
   function cancelPendingMove() {
-    if (synced || entryIndex === shownIndex) return false;
+    if (synced || pendingStart) return false;
+    if (!sameLocation(entries.get(shownIndex), displayed)) {
+      // The new hash dropped the displayed entry from forward history.
+      // Only a cancelled move restores the editor in its place.
+      entries.set(
+        shownIndex,
+        createLocation(displayed.view, displayed.place, displayed.extra),
+      );
+      persistStack();
+    }
     const steps = shownIndex - entryIndex;
     entryIndex = shownIndex;
     synced = true;
-    bounce(shownIndex, steps);
+    if (steps !== 0) {
+      bounce(shownIndex, steps);
+    } else if (expectedPopIndex === null) {
+      // Back then Forward while saving already returned to the shown
+      // entry. Apply any remap made while waiting without calling go(0).
+      syncBrowserEntry(
+        browserHistory?.state,
+        entries.get(shownIndex),
+        shownIndex,
+      );
+    }
     return true;
   }
 
@@ -550,9 +572,14 @@ export function createNavigator({
       index = entryIndex + 1;
       target = locationFromHash(browserWindow?.location?.hash ?? '');
       replaceForwardHistory(index);
+      shownIndex = Math.min(shownIndex, index);
       writeEntry(target, index, true);
     }
 
+    // A linked hash replaces the forward history even if this move
+    // dismisses a layer and the browser returns to the previous entry.
+    entries.set(index, target);
+    persistStack();
     const steps = index - entryIndex;
     if (steps !== 0 && layers.length > 0) {
       // Back/Forward with a layer open closes that layer and stays put.
@@ -563,9 +590,7 @@ export function createNavigator({
 
     pendingStart = null;
     entryIndex = index;
-    entries.set(index, target);
     synced = false;
-    persistStack();
     gate(() => applyHistoryEntry(index));
   }
 
@@ -750,7 +775,8 @@ export function createNavigator({
     );
     const next = remapped(current);
     if (!sameLocation(next, current)) {
-      entries.set(shownIndex, next);
+      // The loop above already mapped the stored entry. While saving it
+      // can hold a replacement hash distinct from the displayed place.
       if (synced && expectedPopIndex === null)
         writeEntry(next, shownIndex, true);
       display(next, displayed.origin);

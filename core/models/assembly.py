@@ -417,6 +417,8 @@ def _read_models_map(path: Path, report: ModelDataIssueReport) -> dict[str, Any]
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, Mapping):
             raise ValueError("the root must be an object")
+        if "provider_id" in data:
+            raise ValueError("a canonical layer cannot declare a 'provider_id'")
         models = data.get("models", {})
         if not isinstance(models, dict):
             raise ValueError("'models' must be an object")

@@ -244,7 +244,10 @@ describe('Modal', () => {
     const inner = mount(MediaLightbox, {
       target: document.body,
       props: {
-        items: [{ kind: 'image', src: '/image.png' }],
+        items: [
+          { kind: 'image', src: '/image.png' },
+          { kind: 'image', src: '/next.png' },
+        ],
         onClose: innerClose,
       },
     });
@@ -253,6 +256,18 @@ describe('Modal', () => {
       expect(outer.closest('.modal-overlay').inert).toBe(true);
       const close = document.querySelector('.image-lightbox__close');
       expect(document.activeElement).toBe(close);
+      const back = new KeyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        altKey: true,
+        cancelable: true,
+        bubbles: true,
+      });
+      close.dispatchEvent(back);
+      flushSync();
+      expect(back.defaultPrevented).toBe(false);
+      expect(
+        document.querySelector('.image-lightbox img').getAttribute('src'),
+      ).toBe('/image.png');
       close.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       );
@@ -319,7 +334,13 @@ describe('Modal', () => {
 
       render({
         body: snippet(
-          '<div class="modal-body"><button class="body-action">Action</button><div class="picker"></div><input class="after-picker" /></div>',
+          `<div class="modal-body">
+            <button class="body-action">Action</button>
+            <div class="picker"></div><input class="after-picker" />
+            <button tabindex="-1">Inactive tab</button>
+            <div hidden><button>Hidden action</button></div>
+            <fieldset disabled><input /></fieldset>
+          </div>`,
         ),
       });
 

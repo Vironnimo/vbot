@@ -281,6 +281,13 @@ async def test_without_main_markup_navigation_and_footer_stay_in_the_page_view(
             None,
         ),
         (
+            '<base href="https://["><p>Read <a href="https://[">broken link</a> and '
+            '<a href="docs">docs</a>.</p><img src="/graph" width="²" height="3" alt="Graph">',
+            ["broken link", "[docs](/docs)", "![Graph](/graph)"],
+            ["https://["],
+            None,
+        ),
+        (
             "<pre><code>first<br>second `tick`</code></pre><svg><text>2026: 42 units</text></svg>",
             ["first\nsecond `tick`", "[Embedded svg: 2026: 42 units]"],
             [],
@@ -315,6 +322,7 @@ async def test_without_main_markup_navigation_and_footer_stay_in_the_page_view(
     ids=[
         "scripts-and-styles",
         "javascript-links",
+        "malformed-attributes",
         "code-breaks-and-svg",
         "deep-nesting",
         "main-view-has-its-own-first-image",

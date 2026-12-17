@@ -153,6 +153,18 @@ def _stored_usage(raw: str) -> dict[str, Any]:
     return usage
 
 
+def _encoded_usage(usage: dict[str, Any]) -> str:
+    """Keep retained fields intact or fail the write as an accounting error."""
+    try:
+        encoded = json.dumps(usage, ensure_ascii=False, allow_nan=False)
+        if not encoded.isascii():
+            # Escaped lone surrogates decode as strings but cannot bind to SQLite.
+            encoded.encode("utf-8")
+        return encoded
+    except (ValueError, RecursionError) as error:
+        raise DatabaseError("Model Usage cannot be encoded for storage") from error
+
+
 def _import_cursor(
     connection: sqlite3.Connection,
     source_id: str,
@@ -257,14 +269,16 @@ def _small_usage_payload(value: Mapping[str, Any]) -> bool:
 def _usage_fields(value: Mapping[str, Any] | None) -> dict[str, Any]:
     """Only normalized accounting metadata crosses this persistence boundary."""
     source = value or {}
-    result = {key: source[key] for key in (*_COUNTERS, *_FLAGS) if key in source}
-    # Keep malformed counters out of SQLite projections and group totals.
-    for key in _COUNTERS:
-        if key in result and bounded_usage_count(result[key]) is None:
-            result.pop(key)
-    for key in _FLAGS:
-        if key in result and not isinstance(result[key], bool):
-            result.pop(key)
+    result: dict[str, Any] = {
+        key: count
+        for key in _COUNTERS
+        if (count := bounded_usage_count(source.get(key))) is not None
+    }
+    # A missing or malformed counter cannot reclassify a previous measurement.
+    # The combined estimate flag is derived after merging the accepted fields.
+    for flag in _FLAGS[:2]:
+        if flag.removesuffix("_estimated") in result and isinstance(source.get(flag), bool):
+            result[flag] = source[flag]
     if source.get("request_token_parts"):
         result["request_token_parts"] = source["request_token_parts"]
     reported = nonnegative_amount(source.get("reported_cost_usd"))
@@ -315,7 +329,10 @@ def _merge_token_parts(merged: dict[str, Any], observed: Mapping[str, Any], coun
     """A corrected counter takes its own proof. Other fields retain their evidence."""
     if "request_token_parts" not in merged and "request_token_parts" not in observed:
         return
-    parts = dict(merged.get("request_token_parts") or {})
+    previous = merged.get("request_token_parts")
+    if previous is not None and not isinstance(previous, dict):
+        raise DatabaseError("Stored Model Usage token parts must be an object")
+    parts = dict(previous or {})
     proof = (observed.get("request_token_parts") or {}).get(counter)
     if proof is None:
         parts.pop(counter, None)
@@ -325,6 +342,15 @@ def _merge_token_parts(merged: dict[str, Any], observed: Mapping[str, Any], coun
         merged["request_token_parts"] = parts
     else:
         merged.pop("request_token_parts", None)
+
+
+def _matches_session_receipt(existing: sqlite3.Row, record: dict[str, Any]) -> bool:
+    """Edited history can carry an earlier call id in a different Run."""
+    return (
+        existing["kind"] == record["kind"]
+        and existing["run_id"] in (None, record["run_id"])
+        and existing["session_generation_id"] in (None, record["generation_id"])
+    )
 
 
 def _retain_historical_speed(
@@ -341,10 +367,8 @@ def _retain_historical_speed(
     if record["kind"] != "chat" or (
         existing is not None
         and (
-            existing["kind"] != "chat"
+            not _matches_session_receipt(existing, record)
             or existing["model"] != (record["model"] or "").split("::", 1)[0]
-            or existing["session_generation_id"] not in (None, record["generation_id"])
-            or existing["run_id"] not in (None, record["run_id"])
         )
     ):
         return
@@ -824,7 +848,7 @@ class UsageRecorder:
                         else price_usage(merged, None)
                     )
             _keep_billing_evidence(merged, previous_cost)
-            encoded = json.dumps(merged, ensure_ascii=False, allow_nan=False)
+            encoded = _encoded_usage(merged)
             new_status = status or row["status"]
             stored = (row["duration_ms"], row["failure_class"], row["http_status"])
             outcome = stored
@@ -1116,20 +1140,22 @@ class UsageRecorder:
                     usage = _import_usage(previous, usage)
                     _retain_historical_speed(usage, record, existing)
                     usage["usage_call_id"] = identifier
-                    encoded = json.dumps(usage, ensure_ascii=False, allow_nan=False)
+                    encoded = _encoded_usage(usage)
                     if existing is not None:
                         if existing["status"] not in {"started", "interrupted"}:
                             status = existing["status"]
-                        generation_id = existing["session_generation_id"] or record["generation_id"]
+                        compatible = _matches_session_receipt(existing, record)
+                        generation_id = existing["session_generation_id"]
+                        if compatible and generation_id is None:
+                            generation_id = record["generation_id"]
                         owner, group = existing["owner_name"], existing["group_id"]
                         session_owner = existing["session_owner_name"]
                         if (
                             owner is None
                             and group is None
                             and record["run_owner_name"]
-                            and generation_id == record["generation_id"]
+                            and compatible
                             and existing["run_id"] == record["run_id"]
-                            and existing["kind"] == record["kind"]
                         ):
                             owner, group = record["owner_name"], record["group_id"]
                             if session_owner is None:
@@ -1138,8 +1164,7 @@ class UsageRecorder:
                         if (
                             previous_origin is not None
                             or existing["kind"] != "chat"
-                            or generation_id != record["generation_id"]
-                            or existing["run_id"] not in (None, record["run_id"])
+                            or not compatible
                         ):
                             origin = previous_origin
                         elif existing["owner_name"]:
@@ -1198,7 +1223,12 @@ class UsageRecorder:
                     )
                 _import_cursor(connection, source_id, source_restore_id, batch[-1]["entry_key"])
 
-            self.database.write(operation)
+            try:
+                self.database.write(operation)
+            except UnicodeEncodeError as error:
+                # The receipt's call id binds to the lookup before its Usage
+                # is encoded. Refuse an unreadable id without minting a new one.
+                raise DatabaseError("Session Usage contains invalid text") from error
             cursor = batch[-1]["entry_key"]
         if not resumed and cursor == 0:
             # A new or restored source without billable history still records

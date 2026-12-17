@@ -42,11 +42,16 @@ describe('SegmentedControl', () => {
     return [...document.body.querySelectorAll('[role="radio"]')];
   }
 
-  function press(key) {
-    document.activeElement.dispatchEvent(
-      new KeyboardEvent('keydown', { key, bubbles: true }),
-    );
+  function press(key, altKey = false) {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      altKey,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.activeElement.dispatchEvent(event);
     flushSync();
+    return event;
   }
 
   it('is a radio group with one Tab stop on the chosen option', () => {
@@ -73,6 +78,9 @@ describe('SegmentedControl', () => {
     expect(onChange).toHaveBeenCalledTimes(1);
 
     radios[1].focus();
+    expect(press('ArrowLeft', true).defaultPrevented).toBe(false);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(radios[1]);
     press('ArrowRight');
     expect(onChange).toHaveBeenLastCalledWith('high');
     expect(document.activeElement).toBe(radios[3]);

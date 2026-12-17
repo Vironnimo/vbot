@@ -111,7 +111,13 @@ def _model_schema_json(operation: str) -> str:
     Building it from the pydantic model takes milliseconds, and every browse
     of a connection lists all operations twice (target and definition).
     """
-    return json.dumps(OPERATION_MODELS[operation].model_json_schema(by_alias=True))
+    schema = OPERATION_MODELS[operation].model_json_schema(by_alias=True)
+    if operation == "completion/complete":
+        # Both references default their type. Do not guess when a name and a
+        # URI together match both branches without an explicit type.
+        reference = schema["properties"]["ref"]
+        reference["oneOf"] = reference.pop("anyOf")
+    return json.dumps(schema)
 
 
 def operation_schema(operation: str) -> dict[str, Any]:
@@ -341,17 +347,12 @@ class ConnectionProtocol:
                 )
             )
         if operation == "completion/complete":
-            reference = arguments["ref"]
-            model = (
-                types.PromptReference
-                if reference["type"] == "ref/prompt"
-                else types.ResourceTemplateReference
-            )
+            params = types.CompleteRequestParams.model_validate(arguments)
             return dump(
                 await client.complete(
-                    model.model_validate(reference),
+                    params.ref,
                     arguments["argument"],
-                    arguments.get("context", {}).get("arguments"),
+                    params.context.arguments if params.context is not None else None,
                 )
             )
         if operation == "resources/subscribe":
@@ -620,11 +621,15 @@ class ConnectionProtocol:
         client = self._runner.client
         if (
             client is None
-            or self._runner.state != "connected"
+            or self._runner.state not in {"connecting", "connected"}
             or client.protocol_version >= DISCOVERY_PROTOCOL_VERSION
         ):
             return
         self._catalog_stale = True
+        # A legacy notification can arrive while the initial catalog is
+        # being listed. Admission starts only after that listing succeeds.
+        if self._runner.state == "connecting":
+            return
         refresh = self._subscriptions.get("catalog-refresh")
         if refresh is None or refresh.done():
             self._subscriptions["catalog-refresh"] = asyncio.create_task(
@@ -635,9 +640,10 @@ class ConnectionProtocol:
         # A notification inside a call may have started this task; it is no part of that call.
         _CURRENT_CALL.set(None)
         while self._catalog_stale:
-            self._catalog_stale = False
-            # Changes reported meanwhile join this refresh.
             await _sleep(CATALOG_REFRESH_DELAY_SECONDS)
+            # Include the whole burst, but refresh again for changes that
+            # arrive once listing has begun.
+            self._catalog_stale = False
             await self._refresh_after_notification()
 
     async def _refresh_after_notification(self) -> None:
@@ -693,7 +699,10 @@ class ConnectionProtocol:
             ready.add_done_callback(lambda done: done.cancelled() or done.exception())
             watch = (
                 asyncio.create_task(
-                    self._watch_resource(uri, ready), name=f"mcp-resource-watch:{self._runner.id}"
+                    self._watch_resource(uri, ready),
+                    name=f"mcp-resource-watch:{self._runner.id}",
+                    # Register the watch before an immediate failure can remove it.
+                    eager_start=False,
                 ),
                 ready,
             )
@@ -737,6 +746,10 @@ class ConnectionProtocol:
                 await asyncio.Event().wait()
             else:
                 async with client.listen(resource_subscriptions=[uri]) as events:
+                    if uri not in (events.honored.resource_subscriptions or ()):
+                        raise SubscriptionEndedError(
+                            "The MCP server did not confirm a subscription for this resource."
+                        )
                     ready.set_result(None)
                     async for event in events:
                         self._runner._events.record(
@@ -745,8 +758,17 @@ class ConnectionProtocol:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            self._runner._events.record(
-                "subscription_failed", {"uri": uri, "error": self._runner.safe_error(error)}
-            )
+            reason = self._runner.safe_error(error)
+            self._runner._events.record("subscription_failed", {"uri": uri, "error": reason})
             if not ready.done():
-                ready.set_exception(ValueError(self._runner.safe_error(error)))
+                # Do not keep a failed Future and its caller's traceback for
+                # the life of the connection. Legacy subscribe may have acted
+                # before its acknowledgement, so preserve explicit cleanup.
+                current = self._resource_watches.get(uri)
+                if current is not None and current[1] is ready:
+                    del self._resource_watches[uri]
+                    if client.protocol_version < DISCOVERY_PROTOCOL_VERSION:
+                        self._legacy_unsubscribes.add(uri)
+                ready.set_exception(
+                    error if isinstance(error, SubscriptionEndedError) else ValueError(reason)
+                )

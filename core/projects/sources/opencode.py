@@ -69,9 +69,9 @@ class OpenCodeAdapter:
         ]
 
     def _profiles(self, root: Path, selected: AgentProfile | None) -> list[AgentProfile]:
-        result: list[AgentProfile] = []
         global_fields: dict[str, Any] = {}
-        definitions: list[tuple[Path, str, dict[str, Any]]] = []
+        # Keep errors in discovery order while collecting shared settings.
+        definitions: list[tuple[Path, str, dict[str, Any]] | AgentProfile] = []
         problem = None
         for relative in CONFIG_FILES:
             path = root / relative
@@ -102,7 +102,7 @@ class OpenCodeAdapter:
                     if selected is not None and name != selected.display_name:
                         continue
                     if not isinstance(fields, dict):
-                        result.append(
+                        definitions.append(
                             unavailable(
                                 self.source, path, name, "Agent configuration must be an object."
                             )
@@ -115,10 +115,15 @@ class OpenCodeAdapter:
                 problem = error
                 if selected is None or path == selected.source_path:
                     name = path.stem if selected is None else selected.display_name
-                    result.append(
+                    definitions.append(
                         unavailable(self.source, path, name, problem, name_unconfirmed=True)
                     )
-        for path, name, fields in definitions:
+        result: list[AgentProfile] = []
+        for definition in definitions:
+            if isinstance(definition, AgentProfile):
+                result.append(definition)
+                continue
+            path, name, fields = definition
             try:
                 if problem is not None:
                     result.append(unavailable(self.source, path, name, problem))

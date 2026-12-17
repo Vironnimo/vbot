@@ -27,7 +27,7 @@ import uvicorn
 from mcp.client.auth import OAuthFlowError
 from mcp.server import Server
 from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler, ResourceUpdated
-from mcp.shared.exceptions import MCPDeprecationWarning
+from mcp.shared.exceptions import MCPDeprecationWarning, MCPError
 
 from core.computers.ssh import SshDirectory
 from core.extensions.operations import PENDING_INPUTS_RESOURCE
@@ -1380,6 +1380,9 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
 ):
     tools = ["add", "pair", "odd"]
     published: list[list[str]] = []
+    refresh_waiting = asyncio.Event()
+    release_refresh = asyncio.Event()
+    listings = 0
     # A schema vBot's Tool contract refuses costs only that Tool; one written for
     # an older draft is listed in the contract's dialect.
     schemas = {
@@ -1389,23 +1392,29 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
 
     async def call(server_context, params):
         tools.append("added")
-        # A burst of changes: one refresh follows.
-        for _ in range(3):
+        # Additional changes inside the same debounce period join this refresh.
+        for _ in range(2):
             await server_context.session.send_tool_list_changed()
         return types.CallToolResult(content=[])
 
     async def list_tools(server_context, params):
-        return types.ListToolsResult(
+        nonlocal listings
+        listings += 1
+        result = types.ListToolsResult(
             tools=[
                 types.Tool(name=name, input_schema=schemas.get(name, {"type": "object"}))
                 for name in tools
             ]
         )
+        if listings == 1:
+            # The first snapshot is already stale before its response arrives.
+            await server_context.session.send_tool_list_changed()
+        return result
 
     async def sleep(delay):
-        await asyncio.sleep(0)
+        refresh_waiting.set()
+        await release_refresh.wait()
 
-    monkeypatch.setattr(mcp_client, "_sleep", sleep)
     monkeypatch.setattr(mcp_protocol, "_sleep", sleep)
     caplog.set_level(logging.WARNING, logger="vbot.extensions.mcp")
     server = Server("changes", on_call_tool=call, on_list_tools=list_tools)
@@ -1416,14 +1425,14 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
     )
     try:
         async with asyncio.timeout(10):
+            runner.start()
+            await refresh_waiting.wait()
             await runner.invoke("tools/call", {"name": "add"})
-            while (
-                runner.catalog["tools"][-1]["name"] != "added"
-                or not runner._protocol._subscriptions["catalog-refresh"].done()
-                or len(_notified(runner)) < 3
-            ):
+            while len(_notified(runner)) < 3:
                 await asyncio.sleep(0)
-        # Republished once: refreshes that find the same catalog publish nothing.
+            release_refresh.set()
+            await runner._protocol._subscriptions["catalog-refresh"]
+        assert listings == 2
         assert published == [["add", "pair"], ["add", "pair", "added"]]
         assert runner.catalog["tools"][1]["inputSchema"]["properties"]["pair"] == {
             "prefixItems": [{"type": "string"}]
@@ -1442,6 +1451,40 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
         logged = [record.getMessage() for record in caplog.records if "skipped" in record.msg]
         assert len(logged) == 1
         assert "missing" not in logged[0]
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_completion_uses_unambiguous_references_and_optional_context(host, monkeypatch):
+    seen = []
+
+    async def complete(server_context, params):
+        seen.append((params.ref.type, params.context.arguments if params.context else None))
+        return types.CompleteResult(completion=types.Completion(values=["sample"]))
+
+    server = Server("completion", on_completion=complete)
+    runner = runner_for(host, StreamServer(server), monkeypatch)
+    arguments = {"argument": {"name": "item", "value": "sa"}}
+    prompt = {"name": "prompt"}
+    resource = {"uri": "example://resources/{item}"}
+    try:
+        for ref, extra in (
+            (prompt, None),
+            (resource, {"arguments": {"category": "book"}}),
+            ({**prompt, **resource, "type": "ref/prompt"}, None),
+        ):
+            result = await runner.invoke(
+                "completion/complete", {**arguments, "ref": ref, "context": extra}
+            )
+            assert result["completion"]["values"] == ["sample"]
+        with pytest.raises(ValueError, match="ref"):
+            await runner.invoke("completion/complete", {**arguments, "ref": {**prompt, **resource}})
+        assert seen == [
+            ("ref/prompt", None),
+            ("ref/resource", {"category": "book"}),
+            ("ref/prompt", None),
+        ]
     finally:
         await runner.close()
 
@@ -1505,6 +1548,9 @@ async def test_resource_subscriptions_outlive_a_reconnect_until_unsubscribed(
             await release_pending.wait()
 
     async def listened(server_context, params):
+        if params.notifications.resource_subscriptions == ["test://unconfirmed"]:
+            # The server acknowledges the stream but leaves the requested URI out.
+            params.notifications.resource_subscriptions = []
         try:
             for uri in params.notifications.resource_subscriptions or ():
                 requests.append(("subscribe", uri))
@@ -1519,6 +1565,8 @@ async def test_resource_subscriptions_outlive_a_reconnect_until_unsubscribed(
     async def subscribe(server_context, params):
         requests.append(("subscribe", str(params.uri)))
         remote_subscriptions.add(str(params.uri))
+        if str(params.uri) == "test://unconfirmed":
+            raise MCPError(-32602, "test-owned refusal")
         await pending(str(params.uri))
         sessions.append(server_context.session)
         return types.EmptyResult()
@@ -1630,6 +1678,15 @@ async def test_resource_subscriptions_outlive_a_reconnect_until_unsubscribed(
             with pytest.raises(ValueError):
                 await subscribing
         assert "test://cancel-before-start" not in runner._protocol._resource_subscriptions
+        # A failed watch must release its caller. A legacy server can still
+        # need explicit cleanup, even when it did not confirm the subscription.
+        unconfirmed = {"uri": "test://unconfirmed"}
+        with pytest.raises(ValueError if legacy else mcp_protocol.SubscriptionEndedError):
+            await runner.invoke("resources/subscribe", unconfirmed)
+        assert unconfirmed["uri"] not in runner._protocol._resource_watches
+        assert unconfirmed["uri"] not in runner._protocol._resource_subscriptions
+        await runner.invoke("resources/unsubscribe", unconfirmed)
+        assert unconfirmed["uri"] not in remote_subscriptions
     finally:
         release_pending.set()
         if subscribing is not None:
@@ -1704,16 +1761,20 @@ async def test_resource_resubscribe_waits_for_the_admitted_unsubscribe(
         remote.discard(value)
         return types.EmptyResult()
 
-    async def events():
-        await asyncio.Event().wait()
-        yield None
+    class Events:
+        def __init__(self, value):
+            self.honored = types.SubscriptionFilter(resource_subscriptions=[value])
+
+        async def __aiter__(self):
+            await asyncio.Event().wait()
+            yield None
 
     @asynccontextmanager
     async def listen(*, resource_subscriptions):
         value = resource_subscriptions[0]
         await subscribe_resource(value)
         try:
-            yield events()
+            yield Events(value)
         finally:
             await unsubscribe_resource(value)
 

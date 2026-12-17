@@ -46,13 +46,14 @@ belong to `tools/scratch.md`.
   content: a changed trailing newline or CRLF counts as a changed line, like
   git. A change too large to search within `MAX_EDIT_DISTANCE` counts its
   searched region as replaced.
-- Moves count as the source deleted plus the destination created. Binary
-  moves and deletions, symlinks and undecodable files are not counted.
+- Moves count as the source deleted plus the destination created, including
+  case-only renames on Windows. Binary moves and deletions, symlinks and
+  undecodable files are not counted.
 
 ## Interface
 
 - `record_write((session_address, run_id), resolved, before, after)` - from
-  `_file_changes._commit` for each committed text write (a new file records
+  `_file_changes._commit` and `_rename` for each committed text write (a new file records
   `before=""`, a deletion `after=""`). Validation-only plans and verified no-ops
   record nothing. A partial write records only completed paths. Immediate
   counting can reuse the write's line split. Completed file reports can supply
@@ -78,7 +79,7 @@ belong to `tools/scratch.md`.
 
 ## Data flow
 
-1. The file edit Tools (`_file_changes._commit`) -> `record_write` (Tool worker thread).
+1. The file edit Tools (`_file_changes._commit`, `_rename`) -> `record_write` (Tool worker thread).
 2. Chat loop after each dispatched Tool round
    (`core/chat/_tool_results.py`) -> `peek_run_stats` on a Chat worker
    -> when the value changed, first stored on the running Run

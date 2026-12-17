@@ -114,6 +114,7 @@ class PortalServer:
         self._tls = tls
         self.own_ports = frozenset({own_port})
         self._listeners: dict[str, _Listener] = {}
+        self._closing: set[asyncio.Task[None]] = set()
         self._transport = transport
         # Per Portal, the kind of failure its requests last logged: a failing app
         # logs once, not once per request, and once more when it answers again.
@@ -140,15 +141,19 @@ class PortalServer:
         self._request_failures.ended(portal_id)
         listener = self._listeners.pop(portal_id, None)
         if listener is not None:
+            # Registry detach closes the listeners before server shutdown.
+            # Keep their requests until disconnect handling has finished.
+            for task in listener.tasks:
+                self._closing.add(task)
+                task.add_done_callback(self._closing.discard)
             listener.close()
 
     async def aclose(self) -> None:
-        tasks = [task for listener in self._listeners.values() for task in listener.tasks]
         for portal_id in list(self._listeners):
             self.close(portal_id)
         # Requests in flight end as they see their connections close.
-        if tasks:
-            _done, stuck = await asyncio.wait(tasks, timeout=_CLOSE_TIMEOUT_SECONDS)
+        if self._closing:
+            _done, stuck = await asyncio.wait(self._closing, timeout=_CLOSE_TIMEOUT_SECONDS)
             for task in stuck:
                 task.cancel()
         if self._transport is not None:

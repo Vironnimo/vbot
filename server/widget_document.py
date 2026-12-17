@@ -100,9 +100,12 @@ def _font_face(manifest: dict[str, str]) -> str:
 
 # A whole document starts with its <html> tag, after an optional BOM, doctype
 # and comments; "<html>" elsewhere, such as in a script string, is content.
-_SKIPPED = r"(?:\s+|<!--.*?-->|<!doctype[^>]*>)*"
-_HTML_OPEN = re.compile(rf"\ufeff?{_SKIPPED}<html(?:\s[^>]*)?>", re.IGNORECASE | re.DOTALL)
-_HEAD_OPEN = re.compile(rf"{_SKIPPED}<head(?:\s[^>]*)?>", re.IGNORECASE | re.DOTALL)
+# A quoted attribute can contain '>'. Consume each leading comment only
+# through its first terminator, even when the following tag is not <html>.
+_ATTRIBUTES = r"""(?:\s(?:[^>"']++|"[^"]*"|'[^']*')*)?"""
+_SKIPPED = rf"(?:\s++|<!--.*?-->|<!doctype{_ATTRIBUTES}>)*+"
+_HTML_OPEN = re.compile(rf"\ufeff?{_SKIPPED}<html{_ATTRIBUTES}>", re.IGNORECASE | re.DOTALL)
+_HEAD_OPEN = re.compile(rf"{_SKIPPED}<head{_ATTRIBUTES}>", re.IGNORECASE | re.DOTALL)
 _UNAVAILABLE = (
     '<!doctype html><html><head><meta charset="utf-8"></head>'
     '<body style="margin:0;padding:12px;font:14px system-ui,sans-serif;color:#b3aa9e;'

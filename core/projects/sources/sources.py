@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from core.projects._source_cache import SnapshotPath
 from core.projects.scan_report import FindingType, ScanFinding, ScanReport
 from core.projects.sources._reading import SourceError
 from core.projects.sources.catalog import (
@@ -72,7 +73,7 @@ def scan_project(
             )
             continue
         if selection.enabled and previous_team and any(a.name_unconfirmed for a in item.agents):
-            item = _retain_unavailable_names(item, previous_team, source_path)
+            item = _retain_unavailable_names(root, item, previous_team, source_path)
         source_rows.append(item.to_dict(enabled=selection.enabled))
         if selection.agent_paths is not None:
             source_rows[-1]["agent_paths"] = list(selection.agent_paths)
@@ -150,29 +151,58 @@ def scan_project(
 
 
 def _retain_unavailable_names(
+    root: Path,
     item: DetectedSource,
     previous_team: Sequence[AgentProfile],
     source_path: Callable[[Path], str],
 ) -> DetectedSource:
     """Keep a known winner's place when a broken definition only supplies a filename id."""
+    unknown = {source_path(a.source_path) for a in item.agents if a.name_unconfirmed}
     known: dict[str, list[AgentProfile]] = {}
     for member in previous_team:
-        if member.source == item.definition.ecosystem:
-            known.setdefault(source_path(member.source_path), []).append(member)
-    named = {(source_path(member.source_path), member.agent_id) for member in item.agents}
+        if member.source != item.definition.ecosystem:
+            continue
+        path = source_path(member.source_path)
+        if member.declaration_path is not None:
+            # A broken declaration can hide the reference entirely. Preserve
+            # the role at its declaration and suppress any guessed file name.
+            declaration = source_path(member.declaration_path)
+            if declaration in unknown:
+                known.setdefault(path, [])
+                path = declaration
+        known.setdefault(path, []).append(member)
+    named = {
+        (source_path(member.source_path), member.agent_id)
+        for member in item.agents
+        if not member.name_unconfirmed
+    }
     members: list[AgentProfile] = []
     for member in item.agents:
-        members.append(member)
-        if member.name_unconfirmed:
-            path = source_path(member.source_path)
-            for previous in known.get(path, []):
-                if (path, previous.agent_id) not in named:
-                    named.add((path, previous.agent_id))
-                    members.append(
-                        replace(
-                            member, agent_id=previous.agent_id, display_name=previous.display_name
-                        )
-                    )
+        if not member.name_unconfirmed:
+            members.append(member)
+            continue
+        path = source_path(member.source_path)
+        # A guessed filename must not displace another member when we know
+        # this file's names. Keep nameless rows for the invalid-name finding.
+        if path not in known or not member.agent_id:
+            members.append(member)
+        for previous in known.get(path, []):
+            identity = (source_path(previous.source_path), previous.agent_id)
+            if identity in named:
+                continue
+            named.add(identity)
+            file = previous.source_path
+            if isinstance(file, SnapshotPath) and file.snapshot is not None:
+                file = root / file.relative_to(file.snapshot.path())
+            members.append(
+                replace(
+                    member,
+                    agent_id=previous.agent_id,
+                    display_name=previous.display_name,
+                    source_path=file,
+                    declaration_path=member.source_path if file != member.source_path else None,
+                )
+            )
     return replace(item, agents=tuple(members))
 
 
@@ -197,6 +227,10 @@ def read_profile(
                 and selection.includes(root, selected.source_path)
             ):
                 agent = adapters[selected.source].read(root, selected)
+                if agent is not None and agent.name_unconfirmed and selected.agent_id == agent_id:
+                    return replace(
+                        agent, agent_id=selected.agent_id, display_name=selected.display_name
+                    )
                 if agent is not None and agent.agent_id == agent_id:
                     return agent
                 break

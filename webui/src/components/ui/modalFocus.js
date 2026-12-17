@@ -1,17 +1,10 @@
 // Shared lifetime for modal surfaces, including image previews. One stack
 // owns keyboard focus so a lightbox opened over a form isolates that form too.
 import { isImeComposing } from '$lib/keyboard.js';
+import { tabbablesIn } from '$lib/tooltip/layers.js';
 
 const openModals = [];
 const isolatedElements = new Set();
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(',');
 
 const modalListeners = new Set();
 // Dialogs this document shows without a modal of its own, such as an
@@ -104,9 +97,7 @@ export function activateModalFocus({
       return;
     }
 
-    const focusableElements = Array.from(
-      dialog.querySelectorAll(FOCUSABLE_SELECTOR),
-    );
+    const focusableElements = tabbablesIn(dialog);
     if (focusableElements.length === 0) {
       event.preventDefault();
       dialog.focus();

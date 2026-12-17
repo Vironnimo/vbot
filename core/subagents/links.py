@@ -9,7 +9,7 @@ restarts and needs no in-memory registry. All functions here are blocking.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -24,7 +24,7 @@ from core.sessions.errors import SessionNotFoundError
 if TYPE_CHECKING:
     from core.sessions import ChatSessionManager, SubagentLinkSnapshot
 
-# Ancestor lookup is used to enforce the configured nesting limit.
+# General ancestry lookups have a separate bound from the configured depth.
 _MAX_CHAIN_LENGTH = 64
 _TITLE_KEYS = ("title", "auto_title")
 
@@ -68,7 +68,9 @@ def read_link(
 def find_link(sessions: ChatSessionManager, subagent_id: str) -> SubAgentLink | None:
     """Return the live Sub-Agent Session with public id *subagent_id*."""
     address = sessions.subagent_session(subagent_id)
-    return read_link(sessions, address) if address is not None else None
+    # The address may have been reused between the index and metadata reads.
+    link = read_link(sessions, address) if address is not None else None
+    return link if link is not None and link.id == subagent_id else None
 
 
 def read_links(
@@ -88,19 +90,6 @@ def children(
     """Return the Sub-Agents linked directly to *parent*, oldest first."""
     return _child_links(
         sessions.subagent_child_links([parent], strict=strict).get(parent, {}), parent
-    )
-
-
-def count_links(sessions: ChatSessionManager, addresses: Sequence[SessionAddress]) -> int:
-    """Count live links in a Run manager snapshot, tolerating unavailable metadata."""
-    try:
-        snapshots = sessions.subagent_links_metadata(addresses)
-    except Exception:
-        # Keep individual readable links counted when the batch read fails.
-        return sum(read_link(sessions, address) is not None for address in addresses)
-    return sum(
-        _link_from_snapshot(address, snapshot) is not None
-        for address, snapshot in snapshots.items()
     )
 
 
@@ -143,13 +132,37 @@ def ancestors(
     sessions: ChatSessionManager, address: SessionAddress, *, strict: bool = False
 ) -> list[SessionAddress]:
     """Return Parents nearest first; ``strict`` refuses an unreadable chain."""
+
+    def parent_of(child: SessionAddress) -> SessionAddress | None:
+        link = read_link(sessions, child, strict=strict)
+        return link.parent if link is not None else None
+
+    return _ancestor_chain(address, parent_of, _MAX_CHAIN_LENGTH)
+
+
+def depth_limit_reached(sessions: ChatSessionManager, address: SessionAddress, limit: int) -> bool:
+    """Count only live Parent addresses, independently of display metadata."""
+
+    def parent_of(child: SessionAddress) -> SessionAddress | None:
+        return sessions.subagent_parents([child]).get(child)
+
+    return len(_ancestor_chain(address, parent_of, limit)) >= limit
+
+
+def _ancestor_chain(
+    address: SessionAddress,
+    parent_of: Callable[[SessionAddress], SessionAddress | None],
+    limit: int,
+) -> list[SessionAddress]:
     chain: list[SessionAddress] = []
     seen = {address}
-    link = read_link(sessions, address, strict=strict)
-    while link is not None and len(chain) < _MAX_CHAIN_LENGTH and link.parent not in seen:
-        chain.append(link.parent)
-        seen.add(link.parent)
-        link = read_link(sessions, link.parent, strict=strict)
+    while len(chain) < limit:
+        parent = parent_of(address)
+        if parent is None or parent in seen:
+            break
+        chain.append(parent)
+        seen.add(parent)
+        address = parent
     return chain
 
 
@@ -238,7 +251,7 @@ __all__ = [
     "SubAgentLink",
     "ancestors",
     "children",
-    "count_links",
+    "depth_limit_reached",
     "descendants",
     "find_link",
     "link_session",

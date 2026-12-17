@@ -345,6 +345,10 @@ _ELEMENT_PAGE = """<main>
         ("Iron is a chemical elements", None),
         ("Density 7.871", None),
         ("[Group name](https://example.com/other): Lanthanoid", None),
+        ("[Group name](https://other.example/group): Lanthanoid", None),
+        ("[Group name](http://example.com/group): Lanthanoid", None),
+        ("[Group name](/grou): Lanthanoid", None),
+        ("[Group name](https://[): Lanthanoid", None),
         ("968kg", None),
         ("57Fe", None),
     ],
@@ -682,6 +686,25 @@ async def test_an_unusable_ref_beside_url_fetches_the_url_and_says_why(tmp_path,
     saved = await tool.dispatch(context, {"ref": ref, "url": url})
     assert saved["data"]["ref"] == ref and "note" not in saved["data"]
     assert network.await_count == 3
+
+    path = context.data_root / "artifacts" / "temp" / "web_fetch" / f"{ref}.json"
+    snapshot = json.loads(path.read_text(encoding="utf-8"))
+    for bad_field in (
+        {"ref": mistyped(ref)},
+        {"content": "\ud800"},
+        {"fetched_at": float("inf")},
+        {"fetched_at": 10**400},
+        {"warnings": [None]},
+        {"source": {}},
+        {"requested_url": []},
+    ):
+        path.write_text(json.dumps({**snapshot, **bad_field}), encoding="utf-8")
+        failed = await tool.dispatch(context, {"ref": ref, "find": "iron"})
+        assert failed["error"]["code"] == "storage_error"
+    assert network.await_count == 3
+    recovered = await tool.dispatch(context, {"ref": ref, "url": url})
+    assert recovered["ok"] and recovered["data"]["ref"] != ref
+    assert network.await_count == 4
 
 
 @pytest.mark.asyncio

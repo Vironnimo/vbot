@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from bisect import bisect_right
@@ -24,6 +25,7 @@ from core.tools._web_fetch_find import (
 )
 from core.tools.tools import ToolContext, tool_failure, tool_success
 from core.utils.edit_distance import edit_distance
+from core.utils.surrogates import without_lone_surrogates
 from core.utils.tokens import estimate_tokens
 
 DEFAULT_MAX_CHARS = 12_000
@@ -171,13 +173,30 @@ def _snapshot(manager: TemporaryFileManager, identifier: str) -> dict[str, Any]:
         if path.is_symlink() or path.stat().st_size > MAX_SAVED_CHARS * 16:
             raise ValueError("Invalid saved page.")
         snapshot = json.loads(path.read_text(encoding="utf-8"))
+        if without_lone_surrogates(snapshot) is not snapshot:
+            raise ValueError("Invalid text in saved page.")
     except FileNotFoundError as error:
         raise _unknown(identifier) from error
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise _unreadable(identifier) from error
-    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("fetched_at"), (int, float)):
+    if not isinstance(snapshot, dict) or snapshot.get("ref") != identifier:
         raise _unreadable(identifier)
-    if not all(isinstance(snapshot.get(key), str) for key in ("content", "page", "ref", "url")):
+    fetched = snapshot.get("fetched_at")
+    if isinstance(fetched, bool) or not isinstance(fetched, (int, float)):
+        raise _unreadable(identifier)
+    try:
+        if not math.isfinite(fetched):
+            raise _unreadable(identifier)
+    except OverflowError as error:
+        raise _unreadable(identifier) from error
+    if not all(isinstance(snapshot.get(key), str) for key in ("content", "page", "url")):
+        raise _unreadable(identifier)
+    if max(len(snapshot["content"]), len(snapshot["page"])) > MAX_SAVED_CHARS:
+        raise _unreadable(identifier)
+    if not all(isinstance(snapshot.get(key, ""), str) for key in ("source", "requested_url")):
+        raise _unreadable(identifier)
+    warnings = snapshot.get("warnings", [])
+    if not isinstance(warnings, list) or not all(isinstance(item, str) for item in warnings):
         raise _unreadable(identifier)
     return snapshot
 
@@ -365,6 +384,11 @@ def _passages_text(text: str, windows: list[tuple[int, int]]) -> str:
     return _PASSAGE_SEPARATOR.join(text[first:last] for first, last in windows)
 
 
+def _markdown_url(snapshot: dict[str, Any]) -> str | None:
+    """Only Markdown views resolve link targets against the final page URL."""
+    return None if snapshot.get("source") in _PLAIN_SOURCES else snapshot["url"]
+
+
 def _find_terms(
     snapshot: dict[str, Any],
     text: str,
@@ -374,9 +398,9 @@ def _find_terms(
     max_chars: int,
     max_tokens: float | None,
 ) -> dict[str, Any]:
-    markdown = snapshot.get("source") not in _PLAIN_SOURCES
+    markdown_url = _markdown_url(snapshot)
     streams = {
-        term: literal_spans(text, term, markdown=markdown, offset=offset)
+        term: literal_spans(text, term, markdown_url=markdown_url, offset=offset)
         for term in dict.fromkeys(terms)
     }
     # Allocate one occurrence per term each round. Shorter lists finish naturally
@@ -473,8 +497,7 @@ def _find_text(
         return "\n\n".join(parts)
 
     # Plain text and code, and document text, carry no Markdown syntax to read past.
-    markdown = snapshot.get("source") not in _PLAIN_SOURCES
-    found = find_spans(text, find, markdown=markdown, offset=offset)
+    found = find_spans(text, find, markdown_url=_markdown_url(snapshot), offset=offset)
     for position, match_end in found.spans:
         first, last = _passage_window(text, offset, position, match_end, size)
         if spans and first <= spans[-1][1] + _ADJACENT_CHARS:
@@ -625,9 +648,8 @@ def read_page(
     data["ref"] = snapshot["ref"]
     notes = []
     if text and (decoded := arguments.get("decoded_terms")):
-        markdown = snapshot.get("source") not in _PLAIN_SOURCES
         assert isinstance(find, str)
-        matches = literal_spans(text, find, markdown=markdown, offset=offset)
+        matches = literal_spans(text, find, markdown_url=_markdown_url(snapshot), offset=offset)
         if len(find) > MAX_FIND_CHARS or next(matches, None) is None:
             find = decoded
             notes.append("Read find as a JSON list of search terms.")
@@ -637,10 +659,12 @@ def read_page(
         # Stream single searches too. No passage count limit or read-on text
         # belongs in the passages a program receives.
         alternatives = pipe_alternatives(find)
-        markdown = snapshot.get("source") not in _PLAIN_SOURCES
         if (
             alternatives
-            and next(literal_spans(text, find, markdown=markdown, offset=offset), None) is None
+            and next(
+                literal_spans(text, find, markdown_url=_markdown_url(snapshot), offset=offset), None
+            )
+            is None
         ):
             find = list(alternatives)
         else:

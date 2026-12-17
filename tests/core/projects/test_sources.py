@@ -544,6 +544,41 @@ def test_mixed_sources_priority_and_new_detection_preserve_winners(repo):
     assert "unique string keys" in invalid["duplicate"]
 
 
+@pytest.mark.parametrize(
+    ("source", "first", "second", "valid", "broken"),
+    [
+        (
+            "codex.agents",
+            ".codex/agents/a/reviewer.toml",
+            ".codex/agents/b/reviewer.toml",
+            'developer_instructions="Review."',
+            "name = [",
+        ),
+        (
+            "opencode.agents",
+            "opencode.json",
+            "opencode.jsonc",
+            '{"agent":{"reviewer":{"prompt":"Review."}}}',
+            '{"agent":{"reviewer":"invalid"}}',
+        ),
+    ],
+)
+def test_invalid_definitions_keep_their_source_order(repo, source, first, second, valid, broken):
+    sources = [SourceSelection(source)]
+    for first_document, second_document in [(valid, broken), (broken, valid)]:
+        write(repo, first, first_document)
+        write(repo, second, second_document)
+        scan = scan_project(repo, sources=sources)
+        [winner] = scan.team
+        [shadowed] = scan.shadowed
+        assert winner.source_path == repo / first
+        assert shadowed.source_path == repo / second
+        assert bool(winner.unavailable_reason) == (first_document == broken)
+        assert bool(shadowed.unavailable_reason) == (second_document == broken)
+        assert scan.report.findings_of(FindingType.SLUG_COLLISION)
+        assert read_profile(repo, sources, "reviewer") == winner
+
+
 def test_profile_fallback_isolates_an_unavailable_independent_source(
     repo: Path, deny_access: Callable[[Path], None]
 ) -> None:
@@ -649,16 +684,18 @@ def test_selected_profile_reloads_inherited_rules_and_only_its_definition(
 
 
 @pytest.mark.parametrize(
-    "source", ["claude", "opencode", "codex", "codex-role", "opencode-json", "claude-json"]
+    "source",
+    ["claude", "opencode", "codex", "codex-role", "codex-config", "opencode-json", "claude-json"],
 )
 @pytest.mark.parametrize("failure", ["malformed", "unreadable", "too_deep"])
 def test_a_selected_unavailable_profile_never_uses_a_shadowed_definition(
     agents, projects, repo, deny_access, monkeypatch, source, failure
 ):
-    ecosystem = source.removesuffix("-json").removesuffix("-role")
-    if source == "codex-role":
-        write(repo, ".codex/config.toml", '[agents.reviewer]\nconfig_file="role.toml"')
-        path = write(repo, ".codex/role.toml", 'model="openai/gpt-5.2"')
+    ecosystem = source.partition("-")[0]
+    if source in {"codex-role", "codex-config"}:
+        config = write(repo, ".codex/config.toml", '[agents.reviewer]\nconfig_file="role.toml"')
+        role = write(repo, ".codex/role.toml", 'model="openai/gpt-5.2"')
+        path = role if source == "codex-role" else config
         broken = "model = ["
     elif source == "codex":
         path = write(
@@ -728,29 +765,52 @@ def test_a_selected_unavailable_profile_never_uses_a_shadowed_definition(
     with pytest.raises(AgentResolutionError) as error:
         resolver.resolve_agent("repo", "reviewer")
     assert type(error.value) is AgentResolutionError
+    if source == "codex-config" and failure == "malformed":
+        # A readable declaration under a new name does release the old name.
+        path.write_text('[agents.renamed]\nconfig_file="role.toml"', encoding="utf-8")
+        restored = resolver.scan_project_report(project)
+        assert {member.agent_id: member.source for member in restored.team} == {
+            "healthy": "cursor",
+            "renamed": "codex",
+            "reviewer": "cursor",
+        }
 
 
 @pytest.mark.parametrize(
-    "broken", ['name="reviewer"\nsandbox_mode = ["read-only"]', "name=123", 'name=""']
+    ("source", "broken"),
+    [
+        ("codex", 'name="reviewer"\nsandbox_mode = ["read-only"]'),
+        ("codex", "name=123"),
+        ("codex", 'name=""'),
+        ("codex", 'name="..."'),
+        ("claude", '---\nname: "  "\n---\nBroken.'),
+        ("claude", '---\nname: "..."\n---\nBroken.'),
+        ("claude", "---\nname: [\n---\nBroken."),
+    ],
 )
-def test_a_codex_profile_with_invalid_metadata_keeps_its_finding(repo, broken):
-    path = write(repo, ".codex/agents/definition.toml", 'name="reviewer"')
+def test_a_profile_with_invalid_metadata_keeps_its_name_and_finding(repo, source, broken):
+    if source == "codex":
+        path = write(repo, ".codex/agents/healthy.toml", 'name="reviewer"')
+    else:
+        path = write(repo, ".claude/agents/healthy.md", "---\nname: reviewer\n---\nReview.")
     write(repo, ".cursor/agents/reviewer.md", "---\nname: reviewer\n---\nShadowed.")
     write(repo, ".cursor/agents/healthy.md", "---\nmodel: openai/gpt-5.2\n---\nHealthy.")
-    sources = [SourceSelection("codex.agents"), SourceSelection("cursor.agents")]
+    sources = [SourceSelection(f"{source}.agents"), SourceSelection("cursor.agents")]
 
     previous = scan_project(repo, sources=sources)
+    healthy, selected = previous.team
     path.write_text(broken, encoding="utf-8")
+    live = read_profile(repo, sources, "reviewer", selected=selected)
+    assert live is not None and live.unavailable_reason
     scanned = scan_project(repo, sources=sources, previous_team=previous.team)
-    (reviewer,) = (member for member in scanned.team if member.agent_id == "reviewer")
-    assert any(member.agent_id == "healthy" for member in scanned.team)
-    assert reviewer.unavailable_reason is not None
+    # A guessed filename cannot claim an unrelated member's name.
+    assert scanned.team == [healthy, live]
+    assert live.source_path == path and live.agent_id == "reviewer"
     assert any(
         finding.type is FindingType.INVALID_SOURCE and finding.agent_id == "reviewer"
         for finding in scanned.report.findings
     )
-    reloaded = read_profile(repo, sources, "reviewer", selected=reviewer)
-    assert reloaded is not None and reloaded.unavailable_reason == reviewer.unavailable_reason
+    assert read_profile(repo, sources, "reviewer", selected=live) == live
 
 
 # The old readers: Claude walked its agents folder, OpenCode read only its top level.

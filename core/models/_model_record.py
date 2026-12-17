@@ -414,10 +414,12 @@ def _model_from_record(
     see :func:`core.providers.providers.resolve_context_window`).
     """
 
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise ValueError("Model id must be a non-empty string")
     caps = _required_field(record, "capabilities")
     reasoning_data = _required_field(record, "capabilities", "reasoning")
     supported = _required_field(record, "capabilities", "reasoning", "supported")
-    _validate_capability_types(caps)
+    _validate_model_types(record)
     reasoning = ReasoningCapabilities(
         supported=supported,
         control=reasoning_data.get("control"),
@@ -437,7 +439,7 @@ def _model_from_record(
         supported_parameters=tuple(caps.get("supported_parameters", ())),
         supported_voices=tuple(caps.get("supported_voices", ())),
         task_types=tuple(caps.get("task_types", ())),
-        task_options=caps.get("task_options", {}),
+        task_options=caps.get("task_options") or {},
     )
     return Model(
         model_id=model_id,
@@ -445,8 +447,8 @@ def _model_from_record(
         capabilities=capabilities,
         context_window=_token_limit(record, "context_window", report),
         max_output_tokens=_token_limit(record, "max_output_tokens", report),
-        family=record.get("family", ""),
-        metadata=record.get("metadata", {}),
+        family=record.get("family") or "",
+        metadata=record.get("metadata") or {},
         connections=_string_tuple(record, "connections"),
         connection_context_windows=record.get("connection_context_windows", {}),
         recommended_temperature=_coerce_recommended_temperature(
@@ -471,11 +473,20 @@ def _required_field(record: Mapping[str, Any], *keys: str) -> Any:
     return value
 
 
-def _validate_capability_types(caps: Any) -> None:
-    """Check present flags and lists in assembled Models and sparse Provider facts."""
+def _validate_model_types(record: Mapping[str, Any]) -> None:
+    """Check present fields in assembled Models and sparse Provider facts."""
 
+    if "name" in record and (not isinstance(record["name"], str) or not record["name"].strip()):
+        raise ValueError("field 'name' must be a non-empty string")
+    if record.get("family") is not None and not isinstance(record["family"], str):
+        raise ValueError("field 'family' must be a string")
+    if record.get("metadata") is not None and not isinstance(record["metadata"], Mapping):
+        raise ValueError("field 'metadata' must be an object")
+    caps = record.get("capabilities", {})
     if not isinstance(caps, Mapping):
         raise ValueError("field 'capabilities' must be an object")
+    if caps.get("task_options") is not None and not isinstance(caps["task_options"], Mapping):
+        raise ValueError("field 'capabilities.task_options' must be an object")
     for name in ("vision", "tools", "json_mode"):
         if name in caps and not isinstance(caps[name], bool):
             raise ValueError(f"field 'capabilities.{name}' must be a boolean")
@@ -485,6 +496,12 @@ def _validate_capability_types(caps: Any) -> None:
     supported = reasoning.get("supported")
     if supported is not None and not isinstance(supported, bool):
         raise ValueError("field 'capabilities.reasoning.supported' must be a boolean or null")
+    control = reasoning.get("control")
+    if control is not None and not isinstance(control, str):
+        raise ValueError("field 'capabilities.reasoning.control' must be a string")
+    budget = reasoning.get("budget_max")
+    if budget is not None and (not isinstance(budget, int) or isinstance(budget, bool)):
+        raise ValueError("field 'capabilities.reasoning.budget_max' must be an integer")
     for name in (
         "input_modalities",
         "output_modalities",

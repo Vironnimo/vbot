@@ -280,6 +280,62 @@ async def test_fallbacks_use_their_options_and_remember_failed_routes(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_success_without_fallbacks_clears_only_the_recovered_route():
+    from core.providers.errors import ProviderRateLimitError
+
+    task = "text_to_speech"
+    primary = TaskModelBinding(task, "p/m::key:work")
+    backup = TaskModelBinding(task, "local/backup")
+    resolver = TaskBindingResolver(
+        _StubModelTasks(None), configuration_error=_StubConfigurationError
+    )
+    recovered = False
+
+    async def execute(attempt):
+        if not recovered and attempt.binding == primary:
+            raise ProviderRateLimitError("busy")
+        return attempt.binding
+
+    assert await resolver.execute(task, execute, bindings=(primary, backup)) == backup
+    recovered = True
+    other_account = TaskModelBinding(task, "p/m::key:private")
+    await resolver.execute(task, execute, bindings=(other_account,))
+    assert await resolver.execute(task, execute, bindings=(primary, backup)) == backup
+    same_route = TaskModelBinding(task, "p/m::p:key:work")
+    await resolver.execute(task, execute, bindings=(same_route,))
+    assert await resolver.execute(task, execute, bindings=(primary, backup)) == primary
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["missing", "incompatible"])
+async def test_skipped_fallback_preserves_the_failed_request_and_attempt_count(monkeypatch, reason):
+    from core.model_tasks.task_execution import TaskCandidateMismatchError
+    from core.providers.errors import ProviderRateLimitError
+
+    task = "image_generation"
+    primary = TaskModelBinding(task, "local/primary")
+    backup = TaskModelBinding(task, "local/backup")
+    service = _StubModelTasks(None)
+
+    def validate(binding):
+        if binding == backup and reason == "missing":
+            raise TaskModelError("removed")
+        return configured_task_target(binding)
+
+    monkeypatch.setattr(service, "validate_execution_target", validate)
+    resolver = TaskBindingResolver(service, configuration_error=_StubConfigurationError)
+
+    async def execute(attempt):
+        if attempt.binding == primary:
+            raise ProviderRateLimitError("busy")
+        raise TaskCandidateMismatchError(ValueError("unsupported size"))
+
+    with pytest.raises(ProviderRateLimitError) as caught:
+        await resolver.execute(task, execute, bindings=(primary, backup))
+    assert caught.value.attempts_made == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure", ["ambiguous", "refused", "input", "cancelled", "sealed", "unexpected"]
 )
