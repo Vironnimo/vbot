@@ -6,18 +6,17 @@
 // polling goes through the server's shared provider cache, so several views
 // or windows do not multiply outbound provider requests.
 import { getProviderUsage } from './api.js';
-import { t } from './i18n.js';
 
 const REFRESH_INTERVAL_MS = 10_000;
 
 /**
  * The live usage: `report` is the last answer (null before the first and
- * after a failure), `error` the failure text of the newest request, and
- * `loading` is true while a request is in flight.
+ * after a failure), `error` is null until a request fails (an empty string
+ * leaves the message to the view), and `loading` indicates a pending request.
  */
 export const providerUsage = $state({
   report: null,
-  error: '',
+  error: null,
   loading: false,
 });
 
@@ -31,7 +30,7 @@ export function loadProviderUsage() {
   if (request) return request;
   const current = generation;
   providerUsage.loading = true;
-  providerUsage.error = '';
+  providerUsage.error = null;
   request = getProviderUsage()
     .then(
       (report) => {
@@ -41,7 +40,8 @@ export function loadProviderUsage() {
       (error) => {
         if (current !== generation) return;
         providerUsage.report = null;
-        providerUsage.error = errorText(error);
+        providerUsage.error =
+          typeof error?.message === 'string' ? error.message.trim() : '';
       },
     )
     .finally(() => {
@@ -82,7 +82,7 @@ export function clearProviderUsage() {
   clearTimeout(timer);
   timer = null;
   providerUsage.report = null;
-  providerUsage.error = '';
+  providerUsage.error = null;
   providerUsage.loading = false;
   if (watchers > 0) poll();
 }
@@ -114,11 +114,4 @@ function handleVisibilityChange() {
   } else {
     poll();
   }
-}
-
-function errorText(error) {
-  if (typeof error?.message === 'string' && error.message.trim()) {
-    return error.message.trim();
-  }
-  return t('statistics.limits.loadError');
 }

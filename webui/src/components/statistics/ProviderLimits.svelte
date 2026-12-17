@@ -118,9 +118,9 @@
         </p>
       </div>
 
-      {#if providerUsage.error}
+      {#if providerUsage.error !== null}
         <Banner variant="error" aria-live="polite">
-          <span>{providerUsage.error}</span>
+          <span>{providerUsage.error || t('statistics.limits.loadError')}</span>
           <Button variant="secondary" onClick={loadProviderUsage}>
             {t('common.retry')}
           </Button>

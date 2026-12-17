@@ -257,14 +257,14 @@ describe('StatisticsView', () => {
   });
 
   it('keeps a contextual Retry after a Limits RPC failure', async () => {
-    let available = false;
+    let failure = new Error('limits unavailable');
     rpcMock.mockImplementation((method) => {
       if (method !== 'provider.usage') {
         return Promise.resolve(makeReport());
       }
-      return available
-        ? Promise.resolve(makeUsageReport())
-        : Promise.reject(new Error('limits unavailable'));
+      return failure
+        ? Promise.reject(failure)
+        : Promise.resolve(makeUsageReport());
     });
 
     suite.mountedComponent = mount(StatisticsView, { target: document.body });
@@ -279,15 +279,16 @@ describe('StatisticsView', () => {
     await waitForCondition(() =>
       document.body.textContent.includes('limits unavailable'),
     );
-    available = true;
-
-    const retryButton = [
-      ...document.querySelectorAll('.stats-panel button'),
-    ].find((button) => button.textContent.trim() === t('common.retry'));
-    retryButton.click();
+    failure = new Error(' ');
+    buttonNamed('common.retry').click();
+    const fallback = t('statistics.limits.loadError');
+    await waitForCondition(() => document.body.textContent.includes(fallback));
+    failure = null;
+    buttonNamed('common.retry').click();
     await waitForCondition(() => document.body.textContent.includes('OpenAI'));
 
     expect(document.body.textContent).not.toContain('limits unavailable');
+    expect(document.body.textContent).not.toContain(fallback);
   });
 
   it('shows the limits empty state when no providers are connected', async () => {
