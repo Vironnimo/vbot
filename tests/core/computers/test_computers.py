@@ -8,11 +8,12 @@ import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, override
+from unittest.mock import patch
 
 import pytest
 
 from core.agents import AgentNotFoundError, AgentStore
-from core.computers import ComputerError, ComputerRegistry, normalize_execution
+from core.computers import ComputerError, ComputerInfo, ComputerRegistry, normalize_execution
 from core.computers import computers as computers_module
 from core.computers._store import COMPUTERS_PATH, MAX_COMPUTERS, validate_computers_file
 from core.computers.policy import working_directory_execution
@@ -356,8 +357,15 @@ async def test_registration_ownership_survives_restart_and_preserves_future_fiel
             await restarted.connect(candidate, actor=actor)
         assert refused.value.code == code
     # A changed sign-in with the installation's key takes the registration over.
-    await restarted.connect(hello(), actor="host")
+    current = await restarted.connect(hello(), actor="host")
     assert json.loads(path.read_text())["computers"][0]["actor"] == "host"
+    with (
+        patch("core.computers._store.write_json_document", side_effect=PermissionError),
+        pytest.raises(ComputerError) as failed,
+    ):
+        await restarted.connect(hello(name="Renamed"), actor="dev_owner")
+    assert failed.value.code == "computer_registration_failed"
+    assert not current.closed and restarted.get(current.info.id) == current.info
     await restarted.connect(hello(name="Renamed"), actor="dev_owner")
     rewritten = json.loads(path.read_text())
     assert rewritten["future_root"] == 1
@@ -422,8 +430,12 @@ async def test_interrupted_registration_keeps_the_saved_identity_offline(
 ) -> None:
     registry = ComputerRegistry(tmp_path)
     old = await registry.connect(hello(), actor="host") if case == "existing" else None
-    events: list[tuple[str, str]] = []
-    registry.subscribe(lambda computer_id, event, _data: events.append((computer_id, event)))
+    events: list[tuple[ComputerInfo, str, str]] = []
+    registry.subscribe(
+        lambda computer_id, event, data: events.append(
+            (registry.get(computer_id), event, data["instance_id"])
+        )
+    )
     assert registry._store is not None
     original_claim = registry._store.claim
     started = asyncio.get_running_loop().create_future()
@@ -436,7 +448,9 @@ async def test_interrupted_registration_keeps_the_saved_identity_offline(
         return original_claim(*args)
 
     monkeypatch.setattr(registry._store, "claim", delayed_claim)
-    task = asyncio.create_task(registry.connect(hello(name="Renamed"), actor="host"))
+    task = asyncio.create_task(
+        registry.connect(hello(name="Renamed", instance_id="inst_new"), actor="host")
+    )
     shutdown: asyncio.Task[None] | None = None
     queued = None
     try:
@@ -468,7 +482,7 @@ async def test_interrupted_registration_keeps_the_saved_identity_offline(
     assert not info.online
     assert old is None or old.closed
     if case != "shutdown":
-        assert (info.id, "disconnected") in events
+        assert events == [(info, "disconnected", "inst_one" if old else "inst_new")]
     saved = json.loads((tmp_path / COMPUTERS_PATH).read_text())
     assert saved["computers"][0]["name"] == info.name
     if case != "shutdown":

@@ -469,11 +469,6 @@ class ComputerRegistry:
                 if computer_id is None:
                     raise
                 cancelled = error
-            except PermissionError as error:
-                raise ComputerError(
-                    "computer_identity_conflict",
-                    "Computer identity belongs to another installation.",
-                ) from error
             except ComputerClaimError as error:
                 raise ComputerError(error.code, error.message) from error
             except (OSError, ValueError) as error:
@@ -483,7 +478,7 @@ class ComputerRegistry:
             assert computer_id is not None
             previous = self._infos.get(computer_id)
             old = self._connections.get(computer_id)
-            if old is not None:
+            if old is not None and cancelled is None:
                 self.disconnect(old)
             info = ComputerInfo(
                 computer_id,
@@ -495,9 +490,12 @@ class ComputerRegistry:
             )
             self._infos[computer_id] = info
             if cancelled is not None:
-                # The socket is gone, but its completed claim is still durable.
+                # This is the only notification of the saved claim. Listeners
+                # must already see it when the replaced link disconnects.
                 if old is None:
                     self._emit(computer_id, "disconnected", {"instance_id": instance_id})
+                else:
+                    self.disconnect(old)
                 raise cancelled
             if self._closed:
                 raise ComputerError("computers_closed", "The server is shutting down.")
@@ -584,7 +582,8 @@ class ComputerRegistry:
         computer_id = connection.info.id
         if self._connections.get(computer_id) is connection:
             del self._connections[computer_id]
-            self._infos[computer_id] = replace(connection.info, online=False)
+            # A cancelled replacement may already have published newer metadata.
+            self._infos[computer_id] = replace(self._infos[computer_id], online=False)
             self._emit(computer_id, "disconnected", {"instance_id": connection.info.instance_id})
             _LOGGER.info("Computer disconnected (computer=%s)", computer_id)
 

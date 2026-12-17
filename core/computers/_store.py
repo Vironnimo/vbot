@@ -148,6 +148,13 @@ class ComputerClaimError(Exception):
         self.message = message
 
 
+def _identity_conflict() -> ComputerClaimError:
+    return ComputerClaimError(
+        "computer_identity_conflict",
+        "Computer identity belongs to another installation.",
+    )
+
+
 class ComputerStore:
     def __init__(self, path: Path | None) -> None:
         self.path = path
@@ -170,7 +177,7 @@ class ComputerStore:
         validate_description(description)
         android = description["platform"] == "android"
         if android and not is_device_id(actor):
-            raise PermissionError("Android requires a paired Device")
+            raise _identity_conflict()
         if not isinstance(key, str) or not 32 <= len(key) <= 256:
             raise ValueError("Computer registration key is invalid")
         digest = hashlib.sha256(key.encode()).hexdigest()
@@ -192,7 +199,7 @@ class ComputerStore:
             if not hmac.compare_digest(existing["key_hash"], digest) or (
                 (existing["platform"] == "android") != android
             ):
-                raise PermissionError("Computer identity belongs to another installation")
+                raise _identity_conflict()
             if actor == "open" and existing["actor"] != "open":
                 raise ComputerClaimError(
                     "computer_sign_in_required",
