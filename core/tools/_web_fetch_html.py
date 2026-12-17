@@ -265,7 +265,7 @@ def _metadata(soup: BeautifulSoup) -> dict[str, str]:
     return result
 
 
-def _site_path(target: str, page_url: str) -> str:
+def site_path(target: str, page_url: str) -> str:
     """Return a link to the page's own site as a root-relative path.
 
     Most links of a page lead to its own site (an encyclopedia article holds
@@ -326,7 +326,7 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
                     .split(" ")[0]
                 )
             src = _safe_url(src, base)
-            node["src"] = src and _site_path(src, page_url)
+            node["src"] = src and site_path(src, page_url)
             node["alt"] = (_attr(node, "alt") or _attr(node, "title") or "Image")[:500]
             node.attrs.pop("title", None)
             if not node["src"]:
@@ -334,7 +334,7 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
         elif node.name == "a":
             target = _safe_url(_attr(node, "href"), base)
             if target:
-                node["href"] = _site_path(target, page_url)
+                node["href"] = site_path(target, page_url)
                 node.attrs.pop("title", None)
             else:
                 node.attrs.pop("href", None)

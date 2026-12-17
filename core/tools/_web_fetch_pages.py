@@ -365,6 +365,11 @@ def _passages_text(text: str, windows: list[tuple[int, int]]) -> str:
     return _PASSAGE_SEPARATOR.join(text[first:last] for first, last in windows)
 
 
+def _markdown_url(snapshot: dict[str, Any]) -> str | None:
+    """Only Markdown views resolve link targets against the final page URL."""
+    return None if snapshot.get("source") in _PLAIN_SOURCES else snapshot["url"]
+
+
 def _find_terms(
     snapshot: dict[str, Any],
     text: str,
@@ -374,9 +379,9 @@ def _find_terms(
     max_chars: int,
     max_tokens: float | None,
 ) -> dict[str, Any]:
-    markdown = snapshot.get("source") not in _PLAIN_SOURCES
+    markdown_url = _markdown_url(snapshot)
     streams = {
-        term: literal_spans(text, term, markdown=markdown, offset=offset)
+        term: literal_spans(text, term, markdown_url=markdown_url, offset=offset)
         for term in dict.fromkeys(terms)
     }
     # Allocate one occurrence per term each round. Shorter lists finish naturally
@@ -473,8 +478,7 @@ def _find_text(
         return "\n\n".join(parts)
 
     # Plain text and code, and document text, carry no Markdown syntax to read past.
-    markdown = snapshot.get("source") not in _PLAIN_SOURCES
-    found = find_spans(text, find, markdown=markdown, offset=offset)
+    found = find_spans(text, find, markdown_url=_markdown_url(snapshot), offset=offset)
     for position, match_end in found.spans:
         first, last = _passage_window(text, offset, position, match_end, size)
         if spans and first <= spans[-1][1] + _ADJACENT_CHARS:
@@ -625,9 +629,8 @@ def read_page(
     data["ref"] = snapshot["ref"]
     notes = []
     if text and (decoded := arguments.get("decoded_terms")):
-        markdown = snapshot.get("source") not in _PLAIN_SOURCES
         assert isinstance(find, str)
-        matches = literal_spans(text, find, markdown=markdown, offset=offset)
+        matches = literal_spans(text, find, markdown_url=_markdown_url(snapshot), offset=offset)
         if len(find) > MAX_FIND_CHARS or next(matches, None) is None:
             find = decoded
             notes.append("Read find as a JSON list of search terms.")
@@ -637,10 +640,12 @@ def read_page(
         # Stream single searches too. No passage count limit or read-on text
         # belongs in the passages a program receives.
         alternatives = pipe_alternatives(find)
-        markdown = snapshot.get("source") not in _PLAIN_SOURCES
         if (
             alternatives
-            and next(literal_spans(text, find, markdown=markdown, offset=offset), None) is None
+            and next(
+                literal_spans(text, find, markdown_url=_markdown_url(snapshot), offset=offset), None
+            )
+            is None
         ):
             find = list(alternatives)
         else:
