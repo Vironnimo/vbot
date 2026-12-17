@@ -451,7 +451,10 @@ async def test_account_replacement_retires_only_its_observation_and_pending_repo
         await pending
         await service.aclose()
     assert work_calls == 3
-    assert [row["credits"]["balance"] for row in service.observations()] == [0, 3]
+    # Passive observations arrive as probes finish. History keeps the report order.
+    assert sorted(
+        (row["account"], row["credits"]["balance"]) for row in service.observations()
+    ) == [("default", 0), ("work", 3)]
     samples = await store.samples()
     assert [[row["account"] for row in sample.providers] for sample in samples] == [
         ["default", "work"],
