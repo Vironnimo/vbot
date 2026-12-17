@@ -283,6 +283,7 @@ async def test_stream_yields_reasoning_text_and_opaque_metadata() -> None:
     reasoning_details = [{"type": "reasoning.text", "text": "opaque"}]
     body = sse(
         _delta_chunk(
+            content="Answer",
             reasoning_content="Think",
             encrypted_content="secret",
             reasoning_details=reasoning_details,
@@ -292,6 +293,7 @@ async def test_stream_yields_reasoning_text_and_opaque_metadata() -> None:
 
     assert await stream_chunks(body) == [
         {"type": "reasoning_delta", "text": "Think"},
+        {"type": "content_delta", "text": "Answer"},
         {
             "type": "reasoning_meta",
             "reasoning_meta": {
