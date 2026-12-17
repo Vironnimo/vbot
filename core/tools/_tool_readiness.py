@@ -217,11 +217,14 @@ async def _async_result(read: bool | _Read) -> bool:
     return state.unavailable(future)
 
 
-async def tool_is_ready_async(tool: Tool, *, fresh: bool = False) -> bool:
+async def tool_is_ready_async(
+    tool: Tool, *, fresh: bool = False, deadline: float | None = None
+) -> bool:
     """Read readiness without blocking the loop or cancelling another observer."""
     if tool.ready is None:
         return True
-    deadline = monotonic() + _READINESS_TIMEOUT
+    if deadline is None:
+        deadline = monotonic() + _READINESS_TIMEOUT
     read = _start(tool, deadline)
     ready = await _async_result(read)
     if fresh and isinstance(read, _Read) and read.joined and read.future.done():
@@ -233,7 +236,16 @@ async def tool_is_ready_async(tool: Tool, *, fresh: bool = False) -> bool:
     return ready
 
 
+async def current_tool_readiness(tools: Sequence[Tool]) -> dict[str, bool]:
+    """Measure one catalog snapshot by Tool name under a single deadline."""
+    deadline = monotonic() + _READINESS_TIMEOUT
+    readiness = await asyncio.gather(
+        *(tool_is_ready_async(tool, fresh=True, deadline=deadline) for tool in tools)
+    )
+    return {tool.name: ready for tool, ready in zip(tools, readiness, strict=True)}
+
+
 async def current_ready_tools(tools: Sequence[Tool]) -> list[Tool]:
-    """Wait concurrently for an up-to-date view of the selected registrations."""
-    readiness = await asyncio.gather(*(tool_is_ready_async(tool, fresh=True) for tool in tools))
-    return [tool for tool, ready in zip(tools, readiness, strict=True) if ready]
+    """Keep the currently ready registrations in catalog order."""
+    readiness = await current_tool_readiness(tools)
+    return [tool for tool in tools if readiness[tool.name]]

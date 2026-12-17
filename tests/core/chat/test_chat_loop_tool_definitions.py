@@ -49,6 +49,7 @@ from tests.core.chat.chat_loop_tools_test_support import (
     tool_runtime,
     tool_turn,
 )
+from tests.core.tools.tools_test_support import changing_catalog
 
 
 def _recording_handler(dispatched: list[str]) -> Any:
@@ -531,6 +532,18 @@ async def test_an_announced_tool_removed_again_fails_as_removed_under_its_own_na
         runtime.adapter.requests[2]
     )
     assert _tools_sent(runtime) == [_tools_sent(runtime)[0]] * 5
+
+
+@pytest.mark.asyncio
+async def test_chat_omits_a_tool_that_stopped_being_ready_during_an_earlier_check(
+    tmp_path: Path,
+) -> None:
+    async with changing_catalog(initial=True) as tools:
+        runtime = tool_runtime(tmp_path, tools, [final("done")], allowed_tools=["a_gate", "z_gate"])
+        offered = await build_chat_loop(runtime).preview_tool_definitions(
+            runtime.agents.get("coder")
+        )
+        assert [tool["name"] for tool in offered] == ["z_gate"]
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from core.chat.file_mentions import (
@@ -16,7 +15,7 @@ from core.projects import (
     resolve_skill_scope,
 )
 from core.sessions import AGENT_DEFAULT_PROJECT, WorkingProjectChoice
-from core.tools._tool_readiness import tool_is_ready_async
+from core.tools import current_tool_readiness
 from core.tools.availability import activation_sources
 from core.tools.on_demand import always_loaded_tools
 from core.utils.workers import OwnerWorkerPools
@@ -62,7 +61,7 @@ async def _list_tools(state: Any, params: JsonObject) -> JsonObject:
             registry = state.runtime.tools
             revision = getattr(registry, "revision", None)
             tools = registry.list_tools(include_session_scoped=True, include_catalog_hidden=False)
-            ready = await asyncio.gather(*(tool_is_ready_async(tool) for tool in tools))
+            ready = await current_tool_readiness(tools)
             result = await _CATALOG_WORKERS.for_owner(("tools", "")).run(
                 _project_tool_catalog, tools, ready
             )
@@ -72,14 +71,9 @@ async def _list_tools(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(exc) from exc
 
 
-def _project_tool_catalog(tools: list[Any], ready: list[bool]) -> JsonObject:
+def _project_tool_catalog(tools: list[Any], ready: dict[str, bool]) -> JsonObject:
     _validate_tool_relationships(tools)
-    return {
-        "tools": [
-            _project_annotated_tool_response(tool, available)
-            for tool, available in zip(tools, ready, strict=True)
-        ]
-    }
+    return {"tools": [_project_annotated_tool_response(tool, ready[tool.name]) for tool in tools]}
 
 
 def _project_annotated_tool_response(tool: Any, ready: bool) -> JsonObject:

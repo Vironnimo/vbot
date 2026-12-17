@@ -40,6 +40,7 @@ from tests.core.secrets.test_agent_secrets import TOTP_SEED, Clock, FakeSource
 from tests.core.tools.tools_test_support import (
     READ_FILE_SCHEMA,
     JsonObject,
+    changing_catalog,
     dispatch_as_executor,
     make_context,
     read_file_handler,
@@ -455,45 +456,11 @@ def test_readiness_is_evaluated_live_for_offered_tools_only() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("initial", [False, True])
 async def test_current_catalog_observes_a_change_during_a_previous_read(initial: bool) -> None:
-    registry = ToolRegistry()
-    loop = asyncio.get_running_loop()
-    entered = asyncio.Event()
-    release = threading.Event()
-    ready = initial
-
-    def predicate() -> bool:
-        observed = ready
-        loop.call_soon_threadsafe(entered.set)
-        if not release.wait(2):
-            raise TimeoutError("old readiness check was not released")
-        return observed
-
-    registry.register("a_gate", "Gated Tool", READ_FILE_SCHEMA, read_file_handler, ready=predicate)
-    try:
-        # The loop's synchronous catalog read starts a probe and must return immediately.
-        assert registry.list_tools(ready_only=True) == []
-        await asyncio.wait_for(entered.wait(), timeout=2)
-        ready = not initial
-
-        def release_previous() -> bool:
-            release.set()
-            return True
-
-        # All catalog reads start together. By the time z_gate runs, a_gate's
-        # current catalog read has joined the pending check from before the change.
-        registry.register(
-            "z_gate",
-            "Independent Tool",
-            READ_FILE_SCHEMA,
-            read_file_handler,
-            ready=release_previous,
-        )
+    async with changing_catalog(initial=initial) as registry:
         offered = await registry.provider_definitions_async()
         assert [entry["name"] for entry in offered] == (
-            ["a_gate", "z_gate"] if ready else ["z_gate"]
+            ["z_gate"] if initial else ["a_gate", "z_gate"]
         )
-    finally:
-        release.set()
 
 
 @pytest.mark.parametrize("observer", ["sync", "sync_on_loop", "async"])
@@ -548,8 +515,10 @@ def test_catalog_deadline_measures_worker_completion_instead_of_delivery(
 
 
 @pytest.mark.asyncio
-async def test_fresh_catalog_recheck_uses_the_callers_original_deadline(
+@pytest.mark.parametrize("first", ["previous_read", "earlier_tool"])
+async def test_catalog_uses_one_deadline_for_all_tools_and_rechecks(
     monkeypatch: pytest.MonkeyPatch,
+    first: str,
 ) -> None:
     now = 0.0
     registry = ToolRegistry()
@@ -566,8 +535,10 @@ async def test_fresh_catalog_recheck_uses_the_callers_original_deadline(
             now = at
             future.set_result(check())
 
-        if submissions == 1:
+        if submissions == 1 and first == "previous_read":
             finish_first.append(lambda: finish(0.019))
+        elif submissions == 1:
+            finish(0.019)
         else:
             finish(0.030)
         return future
@@ -584,15 +555,30 @@ async def test_fresh_catalog_recheck_uses_the_callers_original_deadline(
         ready=lambda: True,
     )
 
-    assert registry.list_tools(ready_only=True) == []
-    now = 0.001
-    # This caller joins the earlier observation, which finishes before its 0.026 deadline.
-    check = asyncio.create_task(readiness_module.tool_is_ready_async(tool, fresh=True))
-    asyncio.get_running_loop().call_soon(finish_first[0])
-    assert not await check
+    expected = [tool]
+    if first == "previous_read":
+        assert registry.list_tools(ready_only=True) == []
+        now = 0.001
+        # This caller joins the earlier observation, which finishes before its 0.026 deadline.
+        check = asyncio.create_task(readiness_module.tool_is_ready_async(tool, fresh=True))
+        asyncio.get_running_loop().call_soon(finish_first[0])
+        assert not await check
+    else:
+        expected.append(
+            registry.register(
+                "last",
+                "Last Tool",
+                READ_FILE_SCHEMA,
+                read_file_handler,
+                extension="test",
+                ready=lambda: True,
+            )
+        )
+        # This Tool starts at 0.019 but shares the first Tool's 0.025 deadline.
+        assert await registry.list_ready_tools() == [tool]
     assert submissions == 2
     # A later, independent caller has its own budget.
-    assert await registry.list_ready_tools() == [tool]
+    assert await registry.list_ready_tools() == expected
 
 
 @pytest.mark.asyncio

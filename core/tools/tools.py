@@ -107,6 +107,7 @@ from core.tools._tool_prompt_blocks import ToolPromptBlockRegistry as ToolPrompt
 from core.tools._tool_readiness import (
     current_ready_tools,
     current_sync_readiness,
+    current_tool_readiness,
     ready_tools,
     retire_tool_readiness,
     tool_is_ready_async,
@@ -1586,6 +1587,7 @@ __all__ = [
     "ToolPromptBlockRegistry",
     "ToolReadinessPredicate",
     "ToolRegistry",
+    "current_tool_readiness",
     "definition_change_announced",
     "READ_MEDIA_ARTIFACT_KIND",
     "is_tool_result_envelope",
