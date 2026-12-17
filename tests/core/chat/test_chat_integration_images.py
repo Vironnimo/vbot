@@ -22,7 +22,7 @@ import pytest
 import respx
 from PIL import Image
 
-from core.attachments.images import ImageResolution
+from core.attachments.images import ImageResolution, image_payload_digest
 from core.chat import wire_shaping
 from core.chat._request_history import (
     _restore_in_run_tool_result_content,
@@ -459,32 +459,50 @@ async def test_conditional_image_limit_expires_after_the_affected_request(
     class LimitedAdapter(FakeAdapter):
         @override
         async def send(self, messages: list[dict], *, model_id: str, **kwargs: Any) -> dict:
-            visible = [
-                message["tool_call_id"]
+            visible = {
+                message["tool_call_id"]: image_payload_digest(part["media_type"], part["base64"])
                 for message in messages
                 if message["role"] == "tool"
-                and any(
-                    part["type"] == "media"
-                    for part in message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD, ())
+                for part in message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD, ())
+                if part["type"] == "media"
+            }
+            attempts.append(list(visible))
+            if "large" in visible and len(visible) > 2:
+                raise ProviderImageLimitError(
+                    2,
+                    "Large image in batch",
+                    request_only=True,
+                    trigger_digests=(visible["large"],),
                 )
-            ]
-            attempts.append(visible)
-            if "large" in visible and len(visible) > 1:
-                raise ProviderImageLimitError(1, "Large image in batch", request_only=True)
             return await super().send(messages, model_id=model_id, **kwargs)
 
-    def read(name: str) -> JsonObject:
-        return {"tool_calls": [{"id": name, "name": "read", "arguments": {"path": name + ".png"}}]}
+    def read(*names: str) -> JsonObject:
+        return {
+            "tool_calls": [
+                {"id": name, "name": "read", "arguments": {"path": name + ".png"}} for name in names
+            ]
+        }
 
-    adapter = LimitedAdapter([read("large"), read("a"), read("b"), {"content": "done"}])
+    adapter = LimitedAdapter(
+        [read("early"), read("large"), read("a", "b", "c"), read("d"), {"content": "done"}]
+    )
     with start_runtime(adapter) as runtime:
         agent = runtime.agents.create(
             "coder", "Coder", model="fake-provider/fake-model-vision", tool_access=ALL_TOOLS
         )
-        for name in ("large", "a", "b"):
+        Image.new("RGB", (3001, 1), "red").save(Path(agent.workspace, "large.png"))
+        for name in ("early", "a", "b", "c", "d"):
             Path(agent.workspace, name + ".png").write_bytes(_PNG_BYTES)
         await runtime.chat_loop.send("coder", "Inspect", session_id="conditional")
-        assert attempts == [[], ["large"], ["large", "a"], ["a"], ["a", "b"]]
+        # Retire only the delivered trigger, preserving the prefix and every new image.
+        assert attempts == [
+            [],
+            ["early"],
+            ["early", "large"],
+            ["early", "large", "a", "b", "c"],
+            ["early", "a", "b", "c"],
+            ["early", "a", "b", "c", "d"],
+        ]
 
 
 @pytest.mark.asyncio

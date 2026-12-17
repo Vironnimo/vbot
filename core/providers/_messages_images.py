@@ -44,10 +44,11 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
         rules.types, max_output_bytes=rules.image_max_bytes, max_dimension=dimension
     )
     single_target = replace(target, max_dimension=rules.image_max_dimension)
-    smaller_batch_limit: int | None = None
+    large_exact: list[str] = []
+    resized_before_trigger = False
 
     def prepare_blocks(blocks: Any) -> Any:
-        nonlocal smaller_batch_limit
+        nonlocal resized_before_trigger
         if not isinstance(blocks, list):
             return blocks
         prepared_blocks = []
@@ -80,7 +81,7 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
                         raise ProviderRequestTooLargeError(
                             image_digest=image_payload_digest(media_type, encoded)
                         )
-                    smaller_batch_limit = rules.many_images_threshold
+                    large_exact.append(image_payload_digest(media_type, encoded))
                 prepared_blocks.append(block)
                 continue
             try:
@@ -97,6 +98,9 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
             if prepared is None:
                 prepared_blocks.append(block)
                 continue
+            if not large_exact:
+                # Keeping a larger batch would rewrite this earlier image too.
+                resized_before_trigger = True
             prepared_blocks.append(
                 {
                     **block,
@@ -127,11 +131,12 @@ def prepare_message_images(messages: Any, converter: ImageConverter, rules: Medi
             prepared = prepare_blocks(content)
             if prepared is not content:
                 updated[index] = {**message, "content": prepared}
-    if smaller_batch_limit is not None:
+    if large_exact and rules.many_images_threshold is not None:
         raise ProviderImageLimitError(
-            smaller_batch_limit,
-            f"With images over {dimension} px, send at most {smaller_batch_limit} images.",
+            rules.many_images_threshold,
+            f"With images over {dimension} px, send at most {rules.many_images_threshold} images.",
             request_only=True,
+            trigger_digests=() if resized_before_trigger else tuple(large_exact),
         )
     return updated
 

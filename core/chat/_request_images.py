@@ -10,6 +10,7 @@ from enum import StrEnum
 from core.attachments.images import OriginalImageData, PixelExactImageData, image_payload_digest
 from core.chat.messages import ChatMessage, JsonObject
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
+from core.providers.errors import ProviderImageLimitError
 from core.tools.on_demand import CALL_TOOL_NAME
 from core.utils.ids import is_safe_id
 
@@ -499,10 +500,13 @@ class RequestImageBudget:
         messages: list[JsonObject],
         *,
         image_limit: int | None = None,
+        request_limit: ProviderImageLimitError | None = None,
         remember: bool = False,
     ) -> list[JsonObject]:
         """Apply retirements and keep the request within *image_limit* images."""
-        return self._project(messages, image_limit=image_limit, remember=remember)
+        return self._project(
+            messages, image_limit=image_limit, request_limit=request_limit, remember=remember
+        )
 
     def shrink(
         self,
@@ -533,6 +537,7 @@ class RequestImageBudget:
         *,
         image_limit: int | None,
         remember: bool,
+        request_limit: ProviderImageLimitError | None = None,
         shrink: bool = False,
         max_bytes: int | None = None,
         size_bytes: int | None = None,
@@ -541,11 +546,20 @@ class RequestImageBudget:
         images = _request_images(messages, self._digests)
         active = [image for image in images if image.key not in self._omissions]
         visible = _visible_images(active)
+        trigger_digests: tuple[str, ...] = ()
+        if request_limit is not None:
+            if request_limit.request_only and (image_limit is None or len(visible) <= image_limit):
+                trigger_digests = request_limit.trigger_digests
+            image_limit = min(image_limit or request_limit.max_images, request_limit.max_images)
         selected: dict[_RequestImage, _Omission] = {}
         if shrink or (image_limit is not None and len(visible) > image_limit):
             selected = _pressure_omissions(
                 visible, self._delivered, image_limit, max_bytes, size_bytes, image_digest
             )
+            if trigger_digests:
+                selected = _conditional_omissions(
+                    visible, self._delivered, trigger_digests, selected
+                )
             # A single-image rejection can leave just one member of a comparison.
             # Match against the same surviving slots a replay of these pins sees.
             visible = _visible_images([image for image in active if image not in selected])
@@ -594,6 +608,34 @@ class RequestImageBudget:
                     result[index] = {**messages[index], field_name: list(blocks)}
                 result[index][field_name][image.block_index] = replacement
         return result
+
+
+def _conditional_omissions(
+    visible: list[_VisibleImage],
+    evidence: set[_ImageKey],
+    trigger_digests: tuple[str, ...],
+    ordinary: dict[_RequestImage, _Omission],
+) -> dict[_RequestImage, _Omission]:
+    """Prefer retiring only previously delivered triggers if that keeps more prefix."""
+    # Count transmitted images, not references. The first slot holds the pixels.
+    lost = [index for index, item in enumerate(visible) if item.slots[0] in ordinary]
+    if len(trigger_digests) > len(lost):
+        return ordinary
+    remaining = Counter(trigger_digests)
+    triggers: list[int] = []
+    for index, item in enumerate(visible):
+        key = item.slots[0].key
+        if key is not None and key[3] in remaining:
+            if not item.delivered(evidence):
+                return ordinary
+            remaining[key[3]] -= 1
+            triggers.append(index)
+    # A wire override or ambiguous extra copy may defeat exact matching.
+    if any(remaining.values()):
+        return ordinary
+    if triggers[0] < lost[0] or (triggers[0] == lost[0] and len(triggers) == len(lost)):
+        return ordinary
+    return {slot: _Omission.DELIVERED for index in triggers for slot in visible[index].slots}
 
 
 def _pressure_omissions(

@@ -162,9 +162,18 @@ class ProviderImageLimitError(ProviderError):
     failure_class = "rejected"
     code = "provider_image_limit"
 
-    def __init__(self, max_images: int, detail: str, *, request_only: bool = False) -> None:
+    def __init__(
+        self,
+        max_images: int,
+        detail: str,
+        *,
+        request_only: bool = False,
+        trigger_digests: tuple[str, ...] = (),
+    ) -> None:
         self.max_images = max_images
         self.request_only = request_only
+        # Removing these payloads together also lifts the local count limit.
+        self.trigger_digests = trigger_digests
         super().__init__(detail, retryable=False)
 
 
