@@ -107,6 +107,7 @@ from core.tools._tool_prompt_blocks import ToolPromptBlockRegistry as ToolPrompt
 from core.tools._tool_readiness import (
     current_ready_tools,
     current_sync_readiness,
+    current_tool_readiness,
     ready_tools,
     retire_tool_readiness,
     tool_is_ready_async,
@@ -136,6 +137,7 @@ from core.tools.contracts import (
     ToolContract,
     ToolContractError,
     compile_tool_contract,
+    declared_parameters,
     ignored_fields_note,
 )
 from core.tools.model_names import called_tool_name, model_tool_name, reserved_model_name
@@ -284,7 +286,7 @@ def _checked_arguments(
             withheld = (
                 ()
                 if contract is tool.contract
-                else tool.contract.input_schema.get("properties", {})
+                else declared_parameters(tool.contract.input_schema)[0]
             )
             normalized, ignored = contract.validate_with_inert_fields(
                 normalized, unadvertised=unadvertised, withheld=withheld, display_name=display_name
@@ -1585,6 +1587,7 @@ __all__ = [
     "ToolPromptBlockRegistry",
     "ToolReadinessPredicate",
     "ToolRegistry",
+    "current_tool_readiness",
     "definition_change_announced",
     "READ_MEDIA_ARTIFACT_KIND",
     "is_tool_result_envelope",

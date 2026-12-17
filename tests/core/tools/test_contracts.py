@@ -451,15 +451,24 @@ async def test_an_unknown_field_without_effect_is_left_out_and_the_result_says_s
 
 
 @pytest.mark.asyncio
-async def test_a_parameter_the_model_request_left_out_is_never_ignored() -> None:
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_input_schema(), id="direct"),
+        pytest.param({"type": "object", "allOf": [_input_schema()]}, id="all-of"),
+        pytest.param(
+            {"type": "object", "$ref": "#/$defs/base", "$defs": {"base": _input_schema()}},
+            id="reference",
+        ),
+    ],
+)
+async def test_a_parameter_the_model_request_left_out_is_never_ignored(schema: JsonObject) -> None:
     registry = ToolRegistry()
-    registry.register(
-        "sample", "Sample.", _input_schema(), lambda _c, _a: tool_success({"value": "ok"})
-    )
+    registry.register("sample", "Sample.", schema, lambda _c, _a: pytest.fail("unexpected call"))
     offered = _open_contract({"count": {"type": "integer"}}, required=["count"])
     context = replace(make_context("sample"), input_contract=offered)
 
-    with pytest.raises(ToolContractError, match='"label" is not a parameter'):
+    with pytest.raises(ToolContractError):
         await registry.dispatch(context, {"count": 2, "label": "x"}, ["sample"])
 
 
@@ -727,6 +736,186 @@ async def test_dispatch_normalizes_unambiguous_model_encodings_without_mutating_
     assert call == original
 
 
+@pytest.mark.asyncio
+async def test_dispatch_repairs_referenced_and_sibling_fields_together() -> None:
+    registry = ToolRegistry()
+    received: list[JsonObject] = []
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments)
+        return tool_success({})
+
+    choice = {"type": ["boolean", "integer"]}
+    allowed = {"enum": [True, False, 0]}
+    base = {
+        "properties": {
+            "count": {"type": "integer", "minimum": 2},
+            "choice": choice,
+            "choices": {"type": "array", "items": choice},
+        },
+    }
+    schema = {
+        "type": "object",
+        "$defs": {"base": {"allOf": [base]}},
+        "$ref": "#/$defs/base",
+        "properties": {
+            "enabled": {"type": "boolean"},
+            "choice": allowed,
+            "choices": {"type": "array", "items": allowed},
+        },
+        "required": ["count", "choice", "enabled"],
+    }
+    registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
+    arguments = {"count": "2", "enabled": "yes", "choice": "1", "choices": ["1"]}
+    await registry.dispatch(make_context("sample"), arguments, ["sample"])
+
+    # "0" could mean either false or zero. The other cases violate the
+    # referenced lower bound or the sibling's type after representation repair.
+    for invalid in ({"choice": "0"}, {"choices": ["0"]}, {"count": "1"}, {"enabled": "maybe"}):
+        with pytest.raises(ToolContractError):
+            await registry.dispatch(make_context("sample"), arguments | invalid, ["sample"])
+    assert received == [{"count": 2, "enabled": True, "choice": True, "choices": [True]}]
+    assert received[0]["choice"] is True
+    assert received[0]["choices"][0] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+async def test_dispatch_uses_the_action_to_disambiguate_a_referenced_field(union: str) -> None:
+    registry = ToolRegistry()
+    received: list[JsonObject] = []
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments)
+        return tool_success({})
+
+    schema = {
+        "type": "object",
+        "$defs": {"base": {"properties": {"choice": {"type": ["integer", "boolean"]}}}},
+        "$ref": "#/$defs/base",
+        "properties": {"action": {"type": "string"}, "id": {}},
+        union: [
+            {"properties": {"action": {"const": "single"}, "choice": {"type": "boolean"}}},
+            {
+                "properties": {
+                    "action": {"const": "multiple"},
+                    "choice": {"type": "integer"},
+                    "id": {"type": "integer"},
+                }
+            },
+            {"properties": {"action": {"const": "either"}}},
+        ],
+    }
+    registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
+    for action in ("single", "multiple"):
+        await registry.dispatch(
+            make_context("sample"), {"action": action, "choice": "1", "id": "1"}, ["sample"]
+        )
+    with pytest.raises(ToolContractError):
+        await registry.dispatch(
+            make_context("sample"), {"action": "either", "choice": "1"}, ["sample"]
+        )
+    assert received == [
+        {"action": "single", "choice": True, "id": "1"},
+        {"action": "multiple", "choice": 1, "id": 1},
+    ]
+    assert received[0]["choice"] is True and type(received[1]["choice"]) is int
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+@pytest.mark.parametrize(
+    ("fields", "numbers", "accepted"),
+    [
+        pytest.param("xy", [1, 2], False, id="two-valid-objects"),
+        pytest.param("abcdef", [2], True, id="one-valid-object-at-budget"),
+        pytest.param("abcdefg", [2], False, id="over-budget-even-with-one-valid-object"),
+    ],
+)
+async def test_dispatch_checks_complete_readings_of_ambiguous_fields_within_budget(
+    union: str, fields: str, numbers: list[int], accepted: bool
+) -> None:
+    registry = ToolRegistry()
+    schema = {
+        "type": "object",
+        "$defs": {
+            "base": {"properties": {key: {"type": ["integer", "boolean"]} for key in fields}}
+        },
+        "$ref": "#/$defs/base",
+        union: [
+            {"properties": {key: {"type": "boolean"} for key in fields}},
+            {"properties": {key: {"enum": numbers} for key in fields}},
+        ],
+    }
+    received: list[JsonObject] = []
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments)
+        return tool_success({})
+
+    registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
+    arguments = dict.fromkeys(fields, "1")
+    if accepted:
+        await registry.dispatch(make_context("sample"), arguments, ["sample"])
+        assert len(received) == 1
+        assert all(received[0][key] is True for key in fields)
+    else:
+        with pytest.raises(ToolContractError):
+            await registry.dispatch(make_context("sample"), arguments, ["sample"])
+        assert not received
+
+
+@pytest.mark.asyncio
+async def test_dispatch_respects_a_closed_branch_even_for_a_sibling_parameter() -> None:
+    registry = ToolRegistry()
+    schema = {
+        "type": "object",
+        "$defs": {"base": _input_schema()},
+        "$ref": "#/$defs/base",
+        "properties": {"enabled": {"type": "boolean"}},
+    }
+    registry.register(
+        "sample",
+        "Sample.",
+        schema,
+        lambda _c, _a: pytest.fail("unexpected call"),
+        open_input_schema=True,
+    )
+    with pytest.raises(ToolContractError):
+        await registry.dispatch(
+            make_context("sample"), {"count": "2", "enabled": "yes"}, ["sample"]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_dispatch_refuses_two_readings_across_reference_and_sibling_alternatives(
+    union: str, reverse: bool
+) -> None:
+    # Each declaration suggests a different conversion, and both accept both results.
+    first = {union: [{"type": "boolean"}, {"const": 1}]}
+    second = {union: [{"type": "integer"}, {"const": True}]}
+    if reverse:
+        first, second = second, first
+    registry = ToolRegistry()
+    schema = {
+        "type": "object",
+        "$defs": {"base": {"properties": {"choice": first}}},
+        "$ref": "#/$defs/base",
+        "properties": {"choice": second},
+    }
+    registry.register(
+        "sample",
+        "Sample.",
+        schema,
+        lambda _c, _a: pytest.fail("unexpected call"),
+        open_input_schema=True,
+    )
+    with pytest.raises(ToolContractError):
+        await registry.dispatch(make_context("sample"), {"choice": "1"}, ["sample"])
+
+
 _NAMED_FIELDS: JsonObject = {
     "type": "object",
     "properties": {"name": {"type": "string"}, "value": {"type": "string"}},
@@ -902,6 +1091,22 @@ def test_scalar_encodings_convert_only_when_unambiguous(
             {"payload": {"request": {"operation": "DELETE"}, "CamelCase": " YES "}, "text": "  "},
             True,
             id="arbitrary-payload-and-whitespace",
+        ),
+        pytest.param(
+            {
+                "payload": {
+                    "allOf": [
+                        {
+                            "type": "object",
+                            "patternProperties": {"^tag": {}},
+                            "additionalProperties": {"type": "integer"},
+                        }
+                    ]
+                }
+            },
+            {"payload": {"tag2": "3", "x": 2}},
+            True,
+            id="pattern-matches-are-not-additional-fields",
         ),
         *(
             pytest.param(

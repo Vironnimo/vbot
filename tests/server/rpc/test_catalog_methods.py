@@ -20,6 +20,7 @@ from core.tools import ToolRegistry, tool_success
 from core.tools.load_tools import register_load_tools_tool
 from server.rpc.catalog_methods import _list_commands, _list_files
 from server.rpc.errors import RpcError
+from tests.core.tools.tools_test_support import changing_catalog
 from tests.server.rpc.chat_methods_test_support import (
     _InlineSessionPool,
     _RecordingLoop,
@@ -481,7 +482,7 @@ def _tool_stub(
     """A tool stub exposing the fields ``_tool_response`` reads.
 
     ``ready`` is a zero-arg predicate (``lambda: bool``) or ``None`` (always ready),
-    mirroring ``Tool.ready`` — the response calls ``tool_is_ready``, which invokes it.
+    mirroring ``Tool.ready`` in the shared catalog readiness check.
     """
     return SimpleNamespace(
         name=name,
@@ -602,6 +603,17 @@ async def test_tool_list_hides_tools_excluded_from_public_catalog() -> None:
         "private_session_tool",
         "read",
     ]
+
+
+@pytest.mark.asyncio
+async def test_tool_list_shows_a_tool_that_became_ready_during_an_earlier_check() -> None:
+    async with changing_catalog(initial=False) as registry:
+        state = SimpleNamespace(runtime=SimpleNamespace(tools=registry))
+        result = await rpc_result(state, "tool.list")
+        assert {tool["name"]: tool["ready"] for tool in result["tools"]} == {
+            "a_gate": True,
+            "z_gate": True,
+        }
 
 
 @pytest.mark.asyncio

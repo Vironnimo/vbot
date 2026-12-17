@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
@@ -33,12 +32,12 @@ from core.tools import (
     ToolAccess,
     ToolContract,
     ToolNotFoundError,
+    current_tool_readiness,
     edit_dialect,
     known_edit_dialect,
     offer_edit_dialect,
 )
 from core.tools._ssh_process_definitions import project_ssh_process_definitions
-from core.tools._tool_readiness import tool_is_ready_async
 from core.tools.availability import TOOL_ACCESS_MODE_NONE
 from core.tools.image import SSH_ANALYSIS_IMAGES_DESCRIPTION
 from core.tools.on_demand import (
@@ -297,10 +296,7 @@ class RequestToolCatalog:
             ]
         tools = [self._registered_tool(str(definition["name"])) for definition in definitions]
 
-        async def ready_for_catalog(tool: Tool | None) -> bool:
-            return tool is None or await tool_is_ready_async(tool)
-
-        readiness = await asyncio.gather(*(ready_for_catalog(tool) for tool in tools))
+        readiness = await current_tool_readiness([tool for tool in tools if tool is not None])
         ready, sources, announce_changes = await _CHAT_TRANSFORM_WORKERS.run(
             self._measure_tool_definitions, definitions, tools, readiness
         )
@@ -370,7 +366,7 @@ class RequestToolCatalog:
         self,
         definitions: Sequence[JsonObject],
         tools: Sequence[Tool | None],
-        readiness: Sequence[bool],
+        readiness: Mapping[str, bool],
     ) -> tuple[list[JsonObject], dict[str, str], dict[str, tuple[str, ...]]]:
         """Return the ready *definitions*, every fingerprint and announced definition parts.
 
@@ -379,8 +375,9 @@ class RequestToolCatalog:
         ready: list[JsonObject] = []
         sources: dict[str, str] = {}
         announce_changes: dict[str, tuple[str, ...]] = {}
-        for definition, tool, available in zip(definitions, tools, readiness, strict=True):
+        for definition, tool in zip(definitions, tools, strict=True):
             name = str(definition["name"])
+            available = tool is None or readiness[name]
             if available and self._registered_tool(name) is tool:
                 ready.append(definition)
             sources[name] = definition_source(definition)

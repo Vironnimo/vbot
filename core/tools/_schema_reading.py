@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
+import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
@@ -139,9 +140,7 @@ class ObjectFields:
     open: bool
 
 
-def object_fields(
-    schema: Mapping[str, Any], root: Any, seen: frozenset[int] = frozenset()
-) -> ObjectFields | None:
+def object_fields(schema: Mapping[str, Any], root: Any) -> ObjectFields | None:
     """Return the fields *schema* declares itself and through ``allOf`` and ``$ref``.
 
     Every branch of ``allOf`` and a reference beside the keywords apply to the
@@ -150,41 +149,111 @@ def object_fields(
     ``None`` when a branch cannot be read (a reference to an anchor or outside
     the schema): the names it declares would be missing.
     """
-    properties = schema.get("properties")
-    fields: dict[str, Any] = dict(properties) if isinstance(properties, dict) else {}
-    listed = schema.get("required")
-    required = (
-        [name for name in listed if isinstance(name, str)] if isinstance(listed, list) else []
-    )
-    declared = isinstance(properties, dict)
-    is_open = schema.get("additionalProperties", False) is not False or (
-        "patternProperties" in schema
-    )
-    branches = schema.get("allOf")
-    branches = list(branches) if isinstance(branches, list) else []
-    reference = schema.get("$ref")
-    if reference is not None:
-        target = _local_reference(reference, root)
-        if target is None:
-            return None
-        branches.append(target)
-    visited = seen | {id(schema)}
-    for branch in branches:
+    parts = _schema_parts(schema, root)
+    if parts is None:
+        return None
+    fields: dict[str, Any] = {}
+    required: dict[str, None] = {}
+    declared = is_open = False
+    for part in parts:
+        properties = part.get("properties")
+        if isinstance(properties, dict):
+            declared = True
+            for name, value in properties.items():
+                fields.setdefault(name, value)
+        listed = part.get("required")
+        if isinstance(listed, list):
+            required.update((name, None) for name in listed if isinstance(name, str))
+        if part.get("additionalProperties", False) is not False or "patternProperties" in part:
+            is_open = True
+    return ObjectFields(fields, tuple(required), declared, is_open)
+
+
+def _schema_parts(schema: Mapping[str, Any], root: Any) -> list[Mapping[str, Any]] | None:
+    """Read each schema applying to the same value once, in declaration order."""
+    if "$ref" not in schema and "allOf" not in schema:
+        return [schema]
+    parts: list[Mapping[str, Any]] = []
+    pending: list[Any] = [schema]
+    visited: set[int] = set()
+    while pending:
+        branch = pending.pop()
         if isinstance(branch, bool):
             continue
         if not isinstance(branch, Mapping):
             return None
         if id(branch) in visited:
             continue
-        nested = object_fields(branch, root, visited)
-        if nested is None:
-            return None
-        for name, value in nested.properties.items():
-            fields.setdefault(name, value)
-        required.extend(name for name in nested.required if name not in required)
-        declared = declared or nested.declared
-        is_open = is_open or nested.open
-    return ObjectFields(fields, tuple(required), declared, is_open)
+        visited.add(id(branch))
+        parts.append(branch)
+        if "$ref" in branch:
+            pending.append(_local_reference(branch["$ref"], root))
+        branches = branch.get("allOf")
+        if isinstance(branches, list):
+            pending.extend(reversed(branches))
+    return parts
+
+
+def field_declarations(schema: Mapping[str, Any], key: str) -> list[Any]:
+    """Return all explicit matches in one schema, before additionalProperties applies."""
+    properties = schema.get("properties", {})
+    matches = [properties[key]] if key in properties else []
+    for pattern, constraint in schema.get("patternProperties", {}).items():
+        if re.search(pattern, key):
+            matches.append(constraint)
+    return matches
+
+
+def _conjunction(constraints: list[Any]) -> Any:
+    if not constraints:
+        return None
+    return constraints[0] if len(constraints) == 1 else {"allOf": constraints}
+
+
+class RepairShape:
+    """Read conversion hints across conjuncts without replacing the schema used for validation."""
+
+    def __init__(self, schema: JsonObject, root: JsonObject) -> None:
+        self.schema = schema
+        self.parts = _schema_parts(schema, root) or [schema]
+        self.types: set[str] = set()
+        for part in self.parts:
+            declared = part.get("type")
+            if isinstance(declared, str):
+                self.types.add(declared)
+            elif isinstance(declared, list):
+                self.types.update(declared)
+        if not self.types:
+            if any("properties" in part for part in self.parts):
+                self.types.add("object")
+            if any("items" in part or "prefixItems" in part for part in self.parts):
+                self.types.add("array")
+
+    def alternatives(self) -> Iterator[Any]:
+        for part in self.parts:
+            for keyword in ("oneOf", "anyOf"):
+                yield from part.get(keyword, ())
+
+    def field(self, key: str) -> Any:
+        constraints = []
+        for part in self.parts:
+            # A matching pattern excludes this part's additionalProperties,
+            # even if the pattern places no restriction on the value.
+            if matches := field_declarations(part, key):
+                constraints.extend(matches)
+            elif "additionalProperties" in part:
+                constraints.append(part["additionalProperties"])
+        return _conjunction(constraints)
+
+    def item(self, index: int) -> Any:
+        constraints = []
+        for part in self.parts:
+            prefix = part.get("prefixItems", ())
+            if index < len(prefix):
+                constraints.append(prefix[index])
+            elif "items" in part:
+                constraints.append(part["items"])
+        return _conjunction(constraints)
 
 
 def declared_parameters(schema: Any) -> tuple[dict[str, Any], tuple[str, ...]]:
