@@ -240,6 +240,19 @@ describe('buildModelSelectOptions', () => {
     const route = `${id}::api-key`;
     const workPin = `${route}:work`;
     const defaultPin = `${route}:default`;
+    const singleAccount = (accountId) =>
+      buildModelSelectOptions({
+        models: [catalogModel(id, 'opencode-zen')],
+        selectedModelValue: `${route}:${accountId}`,
+        connections: [
+          usableConnection('opencode-zen:api-key', 'opencode-zen', 'API Key', [
+            account(accountId),
+          ]),
+        ],
+      });
+    expect(valuesAndLabels(singleAccount('work'))).toEqual([[workPin, id]]);
+    expect(valuesAndLabels(singleAccount('default'))).toEqual([[route, id]]);
+
     const optionsFor = (accounts, selectedModelValue = '') =>
       buildModelSelectOptions({
         models: [

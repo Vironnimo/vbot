@@ -745,6 +745,35 @@ describe('OnboardingView', () => {
     },
   );
 
+  it.each(['multiple Accounts', 'only work usable', 'only work allowed'])(
+    'keeps the saved Account when finishing setup with %s',
+    async (scenario) => {
+      server.state.connected = true;
+      const saved = 'openrouter/anthropic/claude-sonnet-4::api-key:work';
+      rpcMock.mockImplementation(async (method, params) => {
+        const result = await server.rpc(method, params);
+        if (method === 'agent.get') result.model = saved;
+        if (method === 'connection.list') {
+          if (scenario === 'only work usable')
+            result.connections[0].accounts[0].usable = false;
+          result.connections[0].accounts.push({ id: 'work', usable: true });
+        }
+        if (method === 'model.list' && scenario === 'only work allowed')
+          result.models[0].available_accounts = { 'api-key': ['work'] };
+        return result;
+      });
+      mountedComponent = mount(OnboardingView, { target: document.body });
+      await continueToModels();
+      await waitFor(() =>
+        expect(byText('button', 'Start chatting').disabled).toBe(false),
+      );
+      byText('button', 'Start chatting').click();
+      await waitFor(() => expect(server.state.setup.status).toBe('completed'));
+      // The Agent form omits an unchanged Model.
+      expect(server.state.lastAgentUpdate).toEqual({ id: 'main' });
+    },
+  );
+
   it('keeps a selection across a catalog reload and invalidates it when its Connection is removed', async () => {
     server.state.connected = true;
     const props = reactiveProps({ modelsRefreshToken: 0 });

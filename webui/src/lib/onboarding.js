@@ -3,7 +3,7 @@ import {
   getAddableConnections,
   getProviderItems,
   getUsableProviderItems,
-  isOAuthDeviceFlowConnection,
+  supportsProviderSetup,
 } from './settingsView/providers.js';
 import {
   parseModelSelectionValue,
@@ -23,11 +23,10 @@ export function pickDefaultOnboardingModel(
   const trimmed = typeof currentModel === 'string' ? currentModel.trim() : '';
   if (trimmed) {
     const resolved = selectModelValue(trimmed, options);
+    if (options.some((option) => option.value === resolved)) return resolved;
     const parsed = parseModelSelectionValue(trimmed);
     const match = options.find(
-      (option) =>
-        option.value === resolved ||
-        parseModelSelectionValue(option.value).model === parsed.model,
+      (option) => parseModelSelectionValue(option.value).model === parsed.model,
     );
     if (match) return match.value;
   }
@@ -75,10 +74,7 @@ export function onboardingProviders(settings, search = '') {
     .map((provider) => {
       const connections = (provider.connections ?? []).filter(
         (connection) =>
-          connection.type === 'api_key' ||
-          connection.type === 'none' ||
-          isOAuthDeviceFlowConnection(connection) ||
-          connection.usable === true,
+          supportsProviderSetup(connection) || connection.usable === true,
       );
       return {
         provider,

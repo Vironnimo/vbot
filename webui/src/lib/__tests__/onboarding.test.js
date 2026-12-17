@@ -50,7 +50,7 @@ function deviceFlow(id, { label = 'Sign in' } = {}) {
   };
 }
 
-// The eight providers a fresh install ships, none usable. Ollama is keyless and
+// Sample Providers on a fresh install, none usable. Ollama is keyless and
 // therefore configured, but its local connection stays disabled until opt-in.
 function freshInstallSettings() {
   return {
@@ -166,15 +166,27 @@ describe('connectedProviderId', () => {
 });
 
 describe('onboardingProviders', () => {
-  it('lists each Provider once, including local-only and sign-in-only Providers', () => {
+  it('lists each Provider once, including local and external sign-in methods', () => {
     const settings = freshInstallSettings();
     settings.providers.items.push({
       id: 'lmstudio',
       name: 'LM Studio',
       connections: [keyless('lmstudio:local')],
     });
+    const external = {
+      id: 'claude-agent:subscription',
+      type: 'external',
+      label: 'Claude Code login',
+      usable: false,
+      added: false,
+    };
+    settings.providers.items.push({
+      id: 'claude-agent',
+      name: 'Claude Agent',
+      connections: [external],
+    });
     const items = onboardingProviders(settings);
-    expect(items).toHaveLength(9);
+    expect(items).toHaveLength(10);
     expect(items.filter((item) => item.provider.id === 'openai')).toHaveLength(
       1,
     );
@@ -190,6 +202,15 @@ describe('onboardingProviders', () => {
         .scopedConnection.type,
     ).toBe('oauth');
     expect(items[0].provider.name).toBe('Anthropic');
+    expect(onboardingProviders(settings, 'Claude Code')).toMatchObject([
+      {
+        connected: false,
+        methodTypes: ['external'],
+        scope: { scopedConnection: external },
+      },
+    ]);
+    external.added = true;
+    expect(onboardingProviders(settings, 'Claude Code')[0].scope).toBeNull();
   });
 
   it('finds Providers by name, id and subscription name regardless of case', () => {
@@ -256,5 +277,19 @@ describe('pickDefaultOnboardingModel', () => {
     );
     expect(pickDefaultOnboardingModel([options[0]])).toBe('openrouter/a');
     expect(pickDefaultOnboardingModel([])).toBe('');
+    const routes = [
+      { value: 'openai/chat::subscription' },
+      { value: 'openai/chat::api-key' },
+      { value: 'openai/chat::api-key:work' },
+    ];
+    for (const [currentModel, expected] of [
+      ['openai/chat::api-key:work', routes[2].value],
+      ['openai/chat::api-key:default', routes[1].value],
+      ['openai/chat', routes[0].value],
+    ]) {
+      expect(pickDefaultOnboardingModel(routes, { currentModel })).toBe(
+        expected,
+      );
+    }
   });
 });

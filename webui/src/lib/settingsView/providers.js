@@ -232,25 +232,24 @@ export function getConfiguredConnections(provider) {
     : [];
 }
 
-function isConnectionAddable(connection) {
-  if (isConnectionConfigured(connection)) {
-    return false;
-  }
-
-  if (connection?.type === 'api_key') {
-    return true;
-  }
-
-  if (connection?.type === 'none' || connection?.type === 'external') {
-    return true;
-  }
-
-  return isOAuthDeviceFlowConnection(connection);
+// Methods the shared connection dialog supports, regardless of whether
+// the Connection was already added and is managed in Settings.
+export function supportsProviderSetup(connection) {
+  return (
+    connection?.type === 'api_key' ||
+    isKeylessConnection(connection) ||
+    isExternalConnection(connection) ||
+    isOAuthDeviceFlowConnection(connection)
+  );
 }
 
 export function getAddableConnections(provider) {
   return Array.isArray(provider?.connections)
-    ? provider.connections.filter(isConnectionAddable)
+    ? provider.connections.filter(
+        (connection) =>
+          supportsProviderSetup(connection) &&
+          !isConnectionConfigured(connection),
+      )
     : [];
 }
 

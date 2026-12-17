@@ -107,14 +107,21 @@
   let providerModels = $derived(
     models.filter((model) => model.provider_id === connectedProvider),
   );
+  // Keep the pin when a Model offers just that Account. Setup still
+  // requires a usable Connection, even for an existing Agent.
+  let preferredRoute = $derived(selectedModelValue || savedAgentModel);
   let allModelOptions = $derived(
     buildModelSelectOptions({
       models: providerModels,
+      selectedModelValue: parseModelSelectionValue(preferredRoute)
+        .connectionLocalId
+        ? preferredRoute
+        : '',
       connections: connections.filter(
         (connection) => connection.provider_id === connectedProvider,
       ),
     })
-      .filter((option) => option.value)
+      .filter((option) => option.value && !option.isUnavailable)
       .map((option) => {
         const model = providerModels.find(
           (item) => item.id === parseModelSelectionValue(option.value).model,
@@ -135,7 +142,7 @@
   let suitableOptions = $derived(
     filterModelSelectOptions(allModelOptions, {
       showAll: showAllModels,
-      selectedModelValue,
+      selectedModelValue: preferredRoute,
     }),
   );
   let modelOptions = $derived(
