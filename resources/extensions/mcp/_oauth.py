@@ -603,14 +603,10 @@ class _Provider(OAuthClientProvider):
                     f"The OAuth token refresh failed with HTTP {response.status_code}; "
                     "the next request tries again"
                 )
-            # Clear memory before the first cancellable write. Otherwise a
-            # cancelled flow can offer the refused refresh token again.
+            # A refused refresh token must stay forgotten even when the flow
+            # is cancelled before the host admits the deletion.
             self.context.clear_tokens()
-            if error in _CLIENT_REFUSALS:
-                # The server no longer knows or accepts the registered client.
-                await self._forget_sign_in()
-            else:
-                await self._storage.forget_tokens()
+            await self._forget_sign_in(forget_client=error in _CLIENT_REFUSALS)
         return await super()._handle_refresh_response(response)
 
     @override
@@ -631,9 +627,9 @@ class _Provider(OAuthClientProvider):
             await self._forget_registration()
             raise
 
-    async def _forget_sign_in(self) -> None:
-        if self._preregistered:
-            await self._storage.forget_tokens()
+    async def _forget_sign_in(self, *, forget_client: bool = True) -> None:
+        if self._preregistered or not forget_client:
+            await settle_before_cancelling(self._storage.forget_tokens())
         else:
             await self._forget_registration()
 

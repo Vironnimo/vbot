@@ -34,6 +34,8 @@ Explicit resource subscriptions belong to the MCP connection. Sessions that use 
 MCP requires API 48. Management edits, imports and rollback, OAuth refresh,
 registration and sign-out all use the async credential writer
 (`extensions/host.md` -> Credentials). Credential reads use the live resolver.
+After a refresh refusal the provider finishes deleting the rejected tokens
+before propagating cancellation, even while queued for the host writer.
 
 Management `save` accepts an optional `base`: `null` requires a missing id; an
 object is the expected previous connection configuration. Both configurations

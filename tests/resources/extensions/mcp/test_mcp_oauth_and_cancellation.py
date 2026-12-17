@@ -539,6 +539,45 @@ async def test_a_preregistered_client_skips_registration_and_stays_with_its_serv
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "fields, error",
+    [({}, "invalid_grant"), ({"oauth_client_id": "vbot-client"}, "invalid_client")],
+)
+async def test_cancelled_refresh_forgets_refused_tokens_while_waiting_for_the_host(
+    host, fields, error
+):
+    config = oauth_connection(**fields)
+    servers = FakeServers()
+    inputs = InputRequests()
+    async with signed_client(config, host, inputs, servers) as client:
+        request = asyncio.create_task(client.get(RESOURCE))
+        complete_sign_in(inputs, await pending_sign_in(inputs, request))
+        assert (await asyncio.wait_for(request, 5)).status_code == 200
+    stored = json.loads(host.resolve_credential(TOKENS))
+    host.set_credential(TOKENS, json.dumps({**stored, "expires_at": time.time() + 10}))
+    servers.token_failures.append(httpx2.Response(400, json={"error": error}))
+    waiting = asyncio.Event()
+    writer = asyncio.Lock()
+
+    async def blocked_write(key, value):
+        assert (key, value) == (TOKENS, "")
+        waiting.set()
+        async with writer:
+            await host.set_credential_async(key, value)
+
+    blocked = replace(host, set_credential_async=blocked_write)
+    async with signed_client(config, blocked, inputs, servers) as client:
+        async with writer:
+            request = asyncio.create_task(client.get(RESOURCE))
+            await asyncio.wait_for(waiting.wait(), 5)
+            request.cancel()
+            await asyncio.sleep(0)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, 5)
+    assert await OAuthStorage(host, config, PASTE_REDIRECT_URI).get_tokens() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "refusal, client_id, registration",
     [
         ("token", "registered-client", "registered-client-2"),
