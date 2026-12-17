@@ -287,6 +287,7 @@ class RequestBuilder:
         render_inputs = self._block_render_inputs(
             inputs, tool_pin, prompt_effort=effort_pin.effort if effort_pin is not None else None
         )
+        agent = inputs.prompt_agent(agent)
         # Complete an older partial inventory before comparing it with live
         # state, so an already visible static block is not announced as new.
         if not pin.order:
@@ -612,12 +613,13 @@ class RequestBuilder:
                 effort_pin = EffortPin.from_payload(winners[PINNED_THINKING_EFFORT_SLOT])
                 assert effort_pin is not None
         render_inputs = self._block_render_inputs(inputs, pin, prompt_effort=effort_pin.effort)
+        prompt_agent = inputs.prompt_agent(agent)
         prompt_read_paths: list[FileRead] = []
         request_block_definitions = await self._session_prompt_blocks(inputs)
         prompt_blocks = await _CHAT_TRANSFORM_WORKERS.run(
             partial(
                 self._prompt_block_pin,
-                agent,
+                prompt_agent,
                 session.address,
                 render_inputs,
                 fresh=inputs.fresh_prompt_epoch,
@@ -626,6 +628,8 @@ class RequestBuilder:
                 read_paths=prompt_read_paths,
             )
         )
+        if inputs.fresh_prompt_epoch and inputs.session_model_alias is not None:
+            prompt_blocks = replace(prompt_blocks, session_model_alias=inputs.session_model_alias)
         tool_epoch, effort, session_messages = await _CHAT_TRANSFORM_WORKERS.run(
             _fold_prompt_epoch, pin, prompt_blocks, effort_pin, session_messages
         )
@@ -676,7 +680,7 @@ class RequestBuilder:
         # and shows the pinned dynamic block texts and thinking effort, so it
         # stays unchanged for the whole prompt epoch too.
         system_prompt = await system_prompts.build_system_prompt_async(
-            agent,
+            prompt_agent,
             agent_body=inputs.agent_body,
             read_paths=prompt_read_paths,
             pinned_blocks=prompt_blocks.blocks,
@@ -685,17 +689,15 @@ class RequestBuilder:
             request_block_definitions=request_block_definitions,
             **render_inputs,
         )
-        # Auto-injected prompt files (SOUL, pinned memory, project auto-load files,
-        # workspace includes) count as read for this session, so the agent can edit
-        # one directly without a redundant read call. Rebuilt every request, so the
-        # stamp always reflects what the model currently sees; a later on-disk change
-        # still trips the stale guard and forces a re-read.
-        await _CHAT_TRANSFORM_WORKERS.run(
-            stamp_prompt_files_read,
-            self._dependencies.file_read_state,
-            session.generation_id,
-            prompt_read_paths,
-        )
+        # A projected Compaction prompt may still be discarded. Keep its file
+        # reads with the projection until the Session accepts the new epoch.
+        if prompt_read_paths and not inputs.fresh_prompt_epoch:
+            await _CHAT_TRANSFORM_WORKERS.run(
+                stamp_prompt_files_read,
+                self._dependencies.file_read_state,
+                session.generation_id,
+                prompt_read_paths,
+            )
         prepared_messages = await _CHAT_TRANSFORM_WORKERS.run(
             _prepare_request_messages,
             system_prompt=with_secret_catalog(
@@ -757,6 +759,7 @@ class RequestBuilder:
             effort,
             model_shell_name=inputs.ssh_directory.shell_name if inputs.ssh_directory else None,
             startup_catalog=startup_catalog,
+            pending_prompt_reads=tuple(prompt_read_paths) if inputs.fresh_prompt_epoch else (),
         )
 
     @staticmethod

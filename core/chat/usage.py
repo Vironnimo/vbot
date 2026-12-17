@@ -294,6 +294,27 @@ class RequestContextUsage:
         )
         return key
 
+    def preserves_measured_prefix(self, prepared: RequestContextEstimate) -> bool:
+        """Check a cache probe against the last measured request on a Chat worker.
+
+        The measured digest survives a restart. Its old length need not be
+        persisted: each matching prefix ends at a message boundary.
+        """
+        anchor, counted = self._anchor, self._counted
+        if (
+            anchor is None
+            or anchor.key != prepared.key
+            or counted is None
+            or counted.request != prepared.request
+        ):
+            return False
+        digest = hashlib.sha256()
+        for message in counted.digests:
+            digest.update(message)
+            if digest.hexdigest() == anchor.request:
+                return True
+        return False
+
     def observe_prepared(
         self,
         usage: Mapping[str, Any],
@@ -618,6 +639,9 @@ def _fields(message: Mapping[str, Any]) -> tuple[Any, ...]:
 
 
 def _message_digest(message: Mapping[str, Any]) -> bytes:
+    if message.get("role") == "system":
+        # Request assembly gives this message a fresh id and timestamp on every rebuild.
+        message = {k: v for k, v in message.items() if k not in ("id", "timestamp")}
     try:
         if _has_large_string(message):
             digest = hashlib.sha256()

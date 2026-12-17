@@ -66,6 +66,7 @@ from core.projects.instructions import SshFolderInstructions
 from core.prompts import PinnedSkillCatalog, ProjectPromptContext
 from core.prompts.pinned_context import (
     PINNED_AGENT_BODY_SLOT,
+    PINNED_DYNAMIC_BLOCKS_SLOT,
     PINNED_MEMORY_FILES_SLOT,
     PINNED_SKILL_CATALOG_SLOT,
     PINNED_SOUL_CONTEXT_SLOT,
@@ -176,6 +177,8 @@ class RequestState:
     effort: EffortState | None = None
     # A Compaction projection owns this fresh budget until its checkpoint commits.
     image_budget: RequestImageBudget | None = None
+    # Workspace includes in a projected prompt count as read only after commit.
+    pending_prompt_reads: tuple[FileRead, ...] = ()
     model_shell_name: str | None = None
 
     # Measured for the first Tool pin, a Quick Chat image or the Scratch announcement.
@@ -528,6 +531,8 @@ class _RunExecutionContext:
     # Every Tool Call of this Run checks its accesses against this boundary.
     permissions: PermissionBoundary
     permission_sources: RunPermissions
+    # A temporary choice can spell the Session's exact Model route differently.
+    session_model_alias: tuple[str, str] | None = None
     ssh_directory: SshDirectory | None = None
     fallback_routes: list[_ChainRoute] = field(default_factory=list)
     # Snapshot on the event loop before a worker resolves a Summary Model.
@@ -617,6 +622,7 @@ class _RunExecutionContext:
                 overrides is not None
                 and overrides.model is not None
                 and overrides.model != self.permission_sources.inputs.overrides.model
+                and self.session_model_alias is None
             )
         )
 
@@ -987,6 +993,7 @@ class RequestBuildInputs:
     tool_route_model_family: str | None = None
     # The configured Model's description stays with its name on fallback requests.
     model_direct_inputs: str = ""
+    session_model_alias: tuple[str, str] | None = None
     # Pinned prompt-epoch state; replaced wholesale by a Compaction refresh.
     agent_body: str = ""
     project_context: ProjectPromptContext | None = None
@@ -1053,6 +1060,7 @@ class RequestBuildInputs:
             image_resolution=target.image_resolution,
             max_request_images=target.max_request_images,
             model_direct_inputs=context.configured_model_inputs,
+            session_model_alias=context.session_model_alias,
             tool_route_input_modalities=context.primary_target.input_modalities,
             tool_route_wire_media_types=context.primary_target.wire_media_types,
             tool_route_model_family=context.primary_target.model_family,
@@ -1077,6 +1085,12 @@ class RequestBuildInputs:
             permissions=context.permissions,
             list_all_tools=context.fallback_lists_all_tools(target),
         )
+
+    def prompt_agent(self, agent: Any) -> Any:
+        """Use the Session spelling only when rendering System Prompt blocks."""
+        if self.session_model_alias is None:
+            return agent
+        return replace(agent, model=self.session_model_alias[0])
 
     def with_session_messages(self, messages: list[ChatMessage]) -> RequestBuildInputs:
         """Return the same bundle reading its request messages from *messages*."""
@@ -1378,6 +1392,29 @@ async def _resolve_text_pins(
     return texts
 
 
+def _session_model_alias(
+    messages: Sequence[ChatMessage],
+    prompt_state: PromptStateSnapshot,
+    session_model: str,
+    target: _ModelTarget,
+) -> tuple[str, str] | None:
+    """Require the Session Model's latest exact Connection and Account in this epoch."""
+    alias = (session_model, target.model_reference)
+    for message in reversed(messages):
+        if message.role == "compaction_checkpoint":
+            # The checkpoint may have been built while already using this alias.
+            # Its own Model call identifies the Summary Model, not the Chat route.
+            pin = PromptBlockPin.from_payload(prompt_state.pins.get(PINNED_DYNAMIC_BLOCKS_SLOT))
+            return alias if pin and pin.session_model_alias == alias else None
+        if (
+            message.role == "assistant"
+            and message.model == session_model
+            and not message.interrupted
+        ):
+            return alias if message.reasoning_scope == target.model_reference else None
+    return None
+
+
 async def create_run_execution_context(
     dependencies: ChatLoopDependencies,
     requests: RequestBuilder,
@@ -1559,6 +1596,24 @@ async def create_run_execution_context(
         memory_files_context = text_pins.get(PINNED_MEMORY_FILES_SLOT)
         working_project_context = text_pins.get(PINNED_WORKING_PROJECT_CONTEXT_SLOT)
         session.activated_skill_contents(session_snapshot.active_messages)
+        session_model = permission_inputs.overrides.model
+        override = request.run_overrides
+        alias = None
+        if (
+            override is not None
+            and override.model is not None
+            and override.model == target.public_model == agent.model
+            and session_model
+            and session_model != override.model
+            and session_model.partition("::")[0] == override.model.partition("::")[0]
+        ):
+            alias = await _CHAT_TRANSFORM_WORKERS.run(
+                _session_model_alias,
+                session_snapshot.active_messages,
+                prompt_state,
+                session_model,
+                target,
+            )
         context = _RunExecutionContext(
             run=run,
             request=request,
@@ -1567,6 +1622,7 @@ async def create_run_execution_context(
             agent=agent,
             agent_body=agent_body,
             primary_target=target,
+            session_model_alias=alias,
             fallback_routes=fallback_routes,
             project_id=project_id,
             project_cwd=project_cwd,

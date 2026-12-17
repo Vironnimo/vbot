@@ -63,6 +63,8 @@ class PromptBlockPin:
     blocks: Mapping[str, RenderedBlock]
     order: tuple[str, ...] = ()
     workspace_includes: Mapping[str, str] | None = None
+    # Session spelling and resolved route used by a Compaction during an alias Run.
+    session_model_alias: tuple[str, str] | None = None
 
     @classmethod
     def start(
@@ -97,6 +99,8 @@ class PromptBlockPin:
         }
         if self.workspace_includes is not None:
             payload["workspace_includes"] = dict(self.workspace_includes)
+        if self.session_model_alias is not None:
+            payload["session_model_alias"] = list(self.session_model_alias)
         return payload
 
     @classmethod
@@ -118,7 +122,18 @@ class PromptBlockPin:
             or not all(isinstance(k, str) and isinstance(v, str) for k, v in includes.items())
         ):
             return None
-        return cls(epoch=epoch, blocks=blocks, order=tuple(order), workspace_includes=includes)
+        alias = payload.get("session_model_alias")
+        return cls(
+            epoch=epoch,
+            blocks=blocks,
+            order=tuple(order),
+            workspace_includes=includes,
+            session_model_alias=(alias[0], alias[1])
+            if isinstance(alias, list)
+            and len(alias) == 2
+            and all(isinstance(s, str) for s in alias)
+            else None,
+        )
 
 
 @dataclass(frozen=True)

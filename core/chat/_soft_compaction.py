@@ -87,7 +87,7 @@ class RecentImagesRule:
             ordinary = []
             for item in batch:
                 image = item.latest
-                if image.key is None or image.key[0] == "user":
+                if image.key is None or item.includes_user_image:
                     continue
                 if image.screenshot:
                     state = (image.origin, image.key[3])

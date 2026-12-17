@@ -555,6 +555,7 @@ class ProviderRuntime:
             # A Session's Responses socket and continuation outlive the Run's Adapter.
             extra_kwargs["responses_transports"] = self._responses_transports
             extra_kwargs["responses_connection"] = (provider_id, connection_config.id)
+            extra_kwargs["responses_account"] = account_id
 
         base_url = connection_config.base_url
         if adapter_class is GitHubCopilotAdapter:

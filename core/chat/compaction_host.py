@@ -842,7 +842,7 @@ class ChatCompactionHost:
             )
         if committed is None:
             return False
-        await self._stamp_prompt_files_read(session, refresh)
+        await self._stamp_prompt_files_read(session, refresh, request_state)
         return True
 
     async def commit_automatic_checkpoint(
@@ -893,20 +893,26 @@ class ChatCompactionHost:
         context.image_budget = request_state.image_budget or RequestImageBudget()
         if refresh is not None:
             self.apply_prompt_refresh(context, refresh)
-        await self._stamp_prompt_files_read(session, refresh)
+        await self._stamp_prompt_files_read(session, refresh, request_state)
         return True
 
     async def _stamp_prompt_files_read(
-        self, session: ChatSession, refresh: _CompactionPromptRefresh | None
+        self,
+        session: ChatSession,
+        refresh: _CompactionPromptRefresh | None,
+        request_state: RequestState,
     ) -> None:
-        if refresh is None or not refresh.prompt_read_paths:
+        paths = list(request_state.pending_prompt_reads)
+        if refresh is not None:
+            paths.extend(refresh.prompt_read_paths)
+        if not paths:
             return
         try:
             await self.run_transform(
                 stamp_prompt_files_read,
                 self._dependencies.file_read_state,
                 session.generation_id,
-                list(refresh.prompt_read_paths),
+                paths,
             )
         except Exception:
             # The committed epoch is usable; an unstamped file requires an explicit read.
@@ -1093,7 +1099,7 @@ class ChatCompactionHost:
         context.image_budget = projected.image_budget or RequestImageBudget()
         if typed_refresh is not None:
             self.apply_prompt_refresh(context, typed_refresh)
-        await self._stamp_prompt_files_read(session, typed_refresh)
+        await self._stamp_prompt_files_read(session, typed_refresh, projected)
         context.context_usage.reset()
         _LOGGER.info(
             "Soft compaction started a new prompt epoch (run=%s session=%s reason=%s "

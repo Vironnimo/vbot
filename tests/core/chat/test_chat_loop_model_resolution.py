@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -112,6 +112,66 @@ async def test_model_binding_selects_the_provider_connection_and_reasoning_scope
     assert adapter.requests[0]["model_id"] == "gpt-5.2"
     # Replayable reasoning is scoped to the resolved Connection and account.
     assert answer.reasoning_scope == reasoning_scope
+
+
+@pytest.mark.asyncio
+async def test_temporary_binding_keeps_the_session_prompt_only_for_the_same_route(
+    tmp_path: Path,
+) -> None:
+    from core.prompts import BlockDefinition
+    from tests.core.chat.chat_loop_compaction_test_support import (
+        CompactOnceService,
+        compaction_runtime,
+    )
+    from tests.core.prompts.prompts_test_support import StubStorage, _agent, _manager
+
+    agent = _agent(tmp_path, memory_prompt_mode="off")
+    adapter = StubAdapter([{"content": "Done"} for _ in range(7)])
+    runtime = compaction_runtime(
+        tmp_path, agent=cast(Any, agent), adapter=adapter, context_window=250000
+    )
+    usable = {"openai:api-key", "openai:api-key:work"}
+    runtime.provider_credentials = StubProviderCredentials(usable)
+    runtime.system_prompts = _manager(
+        tmp_path,
+        tools=runtime.tools,
+        storage=StubStorage({"runtime.md": "{model}"}),
+        block_definitions=[
+            BlockDefinition(
+                id="ext:route", owner="always", kind="text", default_text="Selected {model}"
+            )
+        ],
+    )
+    loop = build_chat_loop(runtime, compaction_service=cast(Any, CompactOnceService(keep_last=1)))
+    session = runtime.chat_sessions.create(agent.id, session_id="s1")
+    explicit = f"{agent.model}::api-key"
+
+    async def turn(model: str | None = None) -> str:
+        run = await loop.start_run(
+            agent.id,
+            "Next",
+            session_id=session.id,
+            run_overrides=AgentOverrides(model=model) if model else None,
+        )
+        answer = await run.wait()
+        assert answer.model == (model or agent.model)
+        return str(adapter.requests[-1]["messages"][0]["content"])
+
+    original = await turn()
+    assert agent.model in original and explicit not in original
+    assert await turn(explicit) == original
+    assert any(m.role == "compaction_checkpoint" for m in session.load())
+    assert await turn(explicit) == original
+    # A contributed block must not announce an apparent change either.
+    assert "[prompt-block-change]" not in str(adapter.requests[-1]["messages"])
+    assert await turn() == original
+    # The same public Model is now served by a different Account. Its latest
+    # answer supersedes earlier evidence for the default Account.
+    usable.remove("openai:api-key")
+    await turn()
+    usable.add("openai:api-key")
+    assert explicit in await turn(explicit)
+    assert await turn(f"{explicit}:work") == original
 
 
 @pytest.mark.asyncio

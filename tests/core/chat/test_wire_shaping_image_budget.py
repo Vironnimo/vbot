@@ -7,7 +7,7 @@ from copy import deepcopy
 import pytest
 
 from core.attachments.images import OriginalImageData, PixelExactImageData, image_payload_digest
-from core.chat._request_images import expand_repeated_images
+from core.chat._request_images import expand_repeated_images, retain_delivery_pin
 from core.chat.messages import ChatMessage
 from core.chat.wire_shaping import RequestImageBudget, limit_request_images
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
@@ -275,6 +275,12 @@ def test_screenshot_reference_requires_identical_visible_pixels_and_target() -> 
     pair = [quick_chat, frame(1)]
     visible = RequestImageBudget().project(pair)
     assert "shot_0" in visible[1][TOOL_RESULT_CONTENT_BLOCKS_FIELD][0]["text"]
+    # A Tool reference does not turn the Quick Chat source into a Tool image.
+    pressure = RequestImageBudget()
+    pressure.record_delivered([*visible, source[2]])
+    limited = pressure.project([*pair, source[2]], image_limit=1)
+    assert limited[:2] == visible
+    assert _native_image_calls(limited) == []
     # Context hooks may remove every media block, including repeated user images.
     copies = [quick_chat, {**quick_chat, "id": "copy"}]
     projected = RequestImageBudget().project(copies)
@@ -444,6 +450,19 @@ def test_unacknowledged_images_stay_fresh_after_restore() -> None:
     changed = deepcopy(old)
     changed["content"][0]["base64"] = "BBBB"
     assert restored.project([changed, new], image_limit=1)[0] == changed
+    # A fallback can receive a different encoding of the same upload. Returning
+    # to either route must leave room for the fresh upload, even after Compaction.
+    backup = RequestImageBudget()
+    backup.restore(None, evidence, temporary_route=True, model_reference="p/backup")
+    backup.record_delivered([changed])
+    retained = retain_delivery_pin(backup.take_unsaved_delivery_pin(), [old])
+    reopened = RequestImageBudget()
+    reopened.restore(None, retained)
+    for seen in (old, changed):
+        assert reopened.project([seen, new], image_limit=1)[-1] == new
+    assert retain_delivery_pin(retained, [new]) is None
+
+    # A change on the same route supersedes its earlier payload.
     restored.record_delivered([changed])
     updated = restored.take_unsaved_delivery_pin()
     assert updated is not None and len(updated["images"]) == 1

@@ -32,6 +32,8 @@ _TOO_LARGE_NOTE = (
 _ImageAddress = tuple[str, str, int]
 # The address plus a payload digest: which exact pixels a response acknowledged.
 _ImageKey = tuple[str, str, int, str]
+# None holds the normal Session view. A temporary route may encode different bytes.
+_Deliveries = dict[str | None, set[_ImageKey]]
 
 
 class _Omission(StrEnum):
@@ -155,6 +157,11 @@ class _VisibleImage:
     @property
     def keys(self) -> list[_ImageKey]:
         return [slot.key for slot in self.slots if slot.key is not None]
+
+    @property
+    def includes_user_image(self) -> bool:
+        # A later Computer Use Frame can point at pixels supplied by Quick Chat.
+        return any(slot.key is not None and slot.key[0] == "user" for slot in self.slots)
 
     def delivered(self, evidence: set[_ImageKey]) -> bool:
         return all(slot.key in evidence for slot in self.slots)
@@ -329,7 +336,31 @@ def _image_keys(pin: JsonObject | None, field_name: str = "images") -> set[_Imag
     }
 
 
-def retain_delivery_pin(pin: JsonObject | None, messages: list[JsonObject]) -> JsonObject | None:
+def _deliveries(pin: JsonObject | None) -> _Deliveries:
+    views: _Deliveries = {}
+    if primary := _image_keys(pin):
+        views[None] = primary
+    temporary = pin.get("temporary_routes") if pin else None
+    if isinstance(temporary, dict):
+        for route in temporary:
+            if isinstance(route, str) and (keys := _image_keys(temporary, route)):
+                views[route] = keys
+    return views
+
+
+def _delivery_pin(views: _Deliveries) -> JsonObject:
+    pin: JsonObject = {"images": [list(key) for key in sorted(views.get(None, ()))]}
+    temporary = {
+        route: [list(key) for key in sorted(keys)]
+        for route, keys in views.items()
+        if route is not None
+    }
+    if temporary:
+        pin["temporary_routes"] = temporary
+    return pin
+
+
+def _retained_deliveries(views: _Deliveries, messages: list[JsonObject]) -> _Deliveries:
     """Keep evidence only for messages retained in the active request."""
     identities = {
         (message.get("role"), message.get("id") or message.get("tool_call_id"))
@@ -337,8 +368,16 @@ def retain_delivery_pin(pin: JsonObject | None, messages: list[JsonObject]) -> J
         if message.get("role") in {"user", "tool"}
         and isinstance(message.get("id") or message.get("tool_call_id"), str)
     }
-    kept = sorted(key for key in _image_keys(pin) if key[:2] in identities)
-    return {"images": [list(key) for key in kept]} if kept else None
+    return {
+        route: kept
+        for route, keys in views.items()
+        if (kept := {key for key in keys if key[:2] in identities})
+    }
+
+
+def retain_delivery_pin(pin: JsonObject | None, messages: list[JsonObject]) -> JsonObject | None:
+    views = _retained_deliveries(_deliveries(pin), messages)
+    return _delivery_pin(views) if views else None
 
 
 def _image_omission_route(
@@ -383,6 +422,7 @@ class RequestImageBudget:
     Projection is pure unless remember=True is used on the live request view.
     """
 
+    _deliveries_by_route: _Deliveries = field(default_factory=dict)
     _delivered: set[_ImageKey] = field(default_factory=set)
     _omissions: dict[_ImageKey, _Omission] = field(default_factory=dict)
     can_read_files: bool = False
@@ -418,7 +458,8 @@ class RequestImageBudget:
         self._model_reference = model_reference
         self._deferred_route = model_reference
         self._unsaved = self._unsaved_delivery = False
-        self._delivered = _image_keys(delivery_pin)
+        self._deliveries_by_route = _deliveries(delivery_pin)
+        self._delivered = set().union(*self._deliveries_by_route.values())
         self._omissions.clear()
         self._read_hints.clear()
         routes = retirement_pin.get("temporary_routes") if retirement_pin else None
@@ -476,6 +517,8 @@ class RequestImageBudget:
         budget.restore(
             None, delivery_pin, model_reference=model_reference, temporary_route=temporary_route
         )
+        for route, keys in self._deliveries_by_route.items():
+            budget._deliveries_by_route.setdefault(route, set()).update(keys)
         budget._delivered.update(self._delivered)
         return budget
 
@@ -519,7 +562,7 @@ class RequestImageBudget:
         if not self._unsaved_delivery:
             return None
         self._unsaved_delivery = False
-        return {"images": [list(key) for key in sorted(self._delivered)]}
+        return _delivery_pin(self._deliveries_by_route)
 
     def delivered_images(self, messages: list[JsonObject]) -> list[_VisibleImage]:
         """Visible images and their exact matches, newest occurrence last."""
@@ -576,14 +619,17 @@ class RequestImageBudget:
         ):
             # Even an unrestricted view must survive the primary retiring images later.
             self._unsaved = True
-        retained = retain_delivery_pin({"images": [list(key) for key in self._delivered]}, messages)
-        # A hook or conversion can change pixels at one address. Only its latest
-        # delivered payload needs evidence, so repeated changes cannot grow the pin.
-        addresses = {key[:3] for key in delivered}
-        prior = {key for key in _image_keys(retained) if key[:3] not in addresses}
-        updated = prior | delivered
-        if updated != self._delivered:
-            self._delivered = updated
+        updated = _retained_deliveries(self._deliveries_by_route, messages)
+        if delivered:
+            # One payload per address and route bounds hook changes. A temporary
+            # WebP conversion must not displace a previously acknowledged PNG.
+            route = self._model_reference if self._primary_pin is not None else None
+            addresses = {key[:3] for key in delivered}
+            prior = updated.get(route, set())
+            updated[route] = {key for key in prior if key[:3] not in addresses} | delivered
+        if updated != self._deliveries_by_route:
+            self._deliveries_by_route = updated
+            self._delivered = set().union(*updated.values())
             self._unsaved_delivery = True
 
     def project(
@@ -801,8 +847,11 @@ def _pressure_omissions(
             slot.original_digest is not None
             and newest[slot.original_digest, slot.key[3]] is not item
         )
-        tier = 0 if duplicate else 1 if slot.screenshot else 2 if slot.key[0] == "tool" else 3
-        return tier, slot.message_index
+        if duplicate:
+            return 0, slot.message_index
+        if item.includes_user_image:
+            return 3, slot.message_index
+        return (1 if slot.screenshot else 2), slot.message_index
 
     last_tier = -1
     for item in sorted(delivered, key=priority):

@@ -294,6 +294,11 @@ class ModelStepBoundary:
                 scope=output_scope,
                 preserve_after_cancel=False,
             )
+            cache_probe = _take_cache_probe(context, target, request_context_usage)
+            if cache_probe is not None and not await _CHAT_TRANSFORM_WORKERS.run(
+                context.context_usage.preserves_measured_prefix, request_estimate
+            ):
+                cache_probe = None
         except BaseException:
             # Local preparation or cancellation cannot erase the Provider's outcome.
             if recorder is not None and call_id is not None:
@@ -308,7 +313,7 @@ class ModelStepBoundary:
                 input_estimate=request_estimate.calibration_sample
                 if context.context_usage.calibration is recorder
                 else None,
-                cache_probe=_take_cache_probe(context, target, request_context_usage),
+                cache_probe=cache_probe,
             )
             assistant_message = replace(assistant_message, usage=usage)
         return assistant_message

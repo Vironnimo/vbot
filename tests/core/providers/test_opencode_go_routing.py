@@ -707,7 +707,8 @@ async def test_go_chat_reuses_the_exact_responses_checkpoint_across_runs() -> No
     original = FakeCodexWebSocket([[event], [event]])
     fork = FakeCodexWebSocket([[event]])
     recreated = FakeCodexWebSocket([[event]])
-    connector = FakeCodexWebSocketConnector([original, fork, recreated])
+    alternate = FakeCodexWebSocket([[event]])
+    connector = FakeCodexWebSocketConnector([original, alternate, fork, recreated])
     pool = ResponsesTransports()
     history: list[dict[str, Any]] = [
         {
@@ -719,10 +720,13 @@ async def test_go_chat_reuses_the_exact_responses_checkpoint_across_runs() -> No
         }
     ]
 
-    async def turn(session: str, generation: str, budget: int) -> list[dict[str, Any]]:
+    async def turn(
+        session: str, generation: str, budget: int, account: str = "default"
+    ) -> list[dict[str, Any]]:
         adapter = OpenCodeGoAdapter(
             go_config(),
-            API_KEY,
+            API_KEY if account == "default" else "alternate-key",
+            responses_account=account,
             model_lookup=catalog_lookup,
             responses_transports=pool,
             responses_websocket_connect=connector,
@@ -754,6 +758,9 @@ async def test_go_chat_reuses_the_exact_responses_checkpoint_across_runs() -> No
                 {"role": "user", "content": "again"},
             ]
         )
+        # A temporary Account uses its own socket and leaves the original
+        # continuation intact, even on the same Connection and cache route.
+        await turn("original", "one", 150, account="alternate")
         await turn("original", "one", 150)
         await turn("fork", "one", 150)
         await turn("original", "two", 150)
@@ -761,11 +768,21 @@ async def test_go_chat_reuses_the_exact_responses_checkpoint_across_runs() -> No
         await pool.aclose()
 
     assert connector.calls[0][0] == RESPONSES_URL.replace("https:", "wss:")
-    assert connector.headers("Authorization") == [f"Bearer {API_KEY}"] * 3
-    assert connector.headers("User-Agent") == ["vBot"] * 3
-    assert connector.headers(OPENCODE_SESSION_HEADER) == ["vbot-shared"] * 3
+    assert connector.headers("Authorization") == [
+        f"Bearer {API_KEY}",
+        "Bearer alternate-key",
+        f"Bearer {API_KEY}",
+        f"Bearer {API_KEY}",
+    ]
+    assert connector.headers("User-Agent") == ["vBot"] * 4
+    assert connector.headers(OPENCODE_SESSION_HEADER) == ["vbot-shared"] * 4
     full, delta = original.sent_payloads
-    for frame in (full, fork.sent_payloads[0], recreated.sent_payloads[0]):
+    for frame in (
+        full,
+        alternate.sent_payloads[0],
+        fork.sent_payloads[0],
+        recreated.sent_payloads[0],
+    ):
         assert frame["tools"] and frame["store"] is False
         assert "input_image" in json.dumps(frame["input"])
         assert "previous_response_id" not in frame

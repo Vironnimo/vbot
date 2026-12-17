@@ -21,6 +21,7 @@ from core.providers.adapter import (
     TOOL_RESULT_CONTENT_BLOCKS_FIELD,
     request_input_budget,
 )
+from core.providers.effort_updates import effort_update_message
 from core.providers.errors import (
     ProviderError,
     ProviderImageLimitError,
@@ -660,9 +661,18 @@ async def test_prompt_cache_groups_results_and_user_context_and_uses_spare_tool_
         *_history(2),
         {"role": "tool", "tool_call_id": "a", "content": "one"},
         {"role": "tool", "tool_call_id": "b", "content": "two"},
+        effort_update_message("high"),
         {"role": "user", "content": [_text("Continue"), _text(""), {"type": "opaque"}]},
     ]
-    body = json.loads((await send_request(make_adapter(), history, tools=SAMPLE_TOOLS)).content)
+    request = await send_request(
+        make_adapter(),
+        history,
+        tools=SAMPLE_TOOLS,
+        model_id="claude-opus-5-5",
+        effort_base="low",
+        thinking_effort="high",
+    )
+    body = json.loads(request.content)
 
     assert "system" not in body
     assert body["tools"][-1]["cache_control"] == EPHEMERAL
@@ -672,6 +682,7 @@ async def test_prompt_cache_groups_results_and_user_context_and_uses_spare_tool_
         [EPHEMERAL],
         [EPHEMERAL],
         [None, None],
+        [],
         [EPHEMERAL, None, None],
     ]
 
