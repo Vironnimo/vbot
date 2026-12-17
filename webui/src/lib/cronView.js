@@ -151,9 +151,9 @@ export function updateCronSchedule(formValues, patch) {
   if (frequency === CRON_FREQUENCY_ONCE && previousFrequency !== frequency) {
     formValues.repeat = '1';
   } else if (
-    previousFrequency === CRON_FREQUENCY_ONCE &&
-    frequency !== CRON_FREQUENCY_ONCE &&
-    formValues.repeat === '1'
+    (previousFrequency === CRON_FREQUENCY_ONCE &&
+      frequency !== previousFrequency) ||
+    frequency === CRON_FREQUENCY_EVENT
   ) {
     formValues.repeat = '';
   }
@@ -600,19 +600,22 @@ export function visibleCronJobs(jobs, systemTimezone = 'UTC') {
 // successful write.
 export function cronFormFingerprint(formValues) {
   const values = formValues ?? {};
+  const schedule = normalizeScheduleType(values.schedule_type);
   return JSON.stringify({
     agent_id: requiredText(values.agent_id),
     name: requiredText(values.name),
     startup_mode:
       values.schedule_type === 'startup' ? values.startup_mode : null,
     prompt: requiredText(values.prompt),
-    schedule_type: normalizeScheduleType(values.schedule_type),
-    cron_expression: requiredText(values.cron_expression),
-    interval_seconds: cronIntervalSeconds(values),
-    run_at: requiredText(values.run_at),
-    event_id: requiredText(values.event_id),
-    event_time: eventTimeText(values),
-    repeat: repeatFingerprint(values.repeat),
+    schedule_type: schedule,
+    cron_expression:
+      schedule === 'cron' ? requiredText(values.cron_expression) : '',
+    interval_seconds:
+      schedule === 'interval' ? cronIntervalSeconds(values) : null,
+    run_at: schedule === 'once' ? requiredText(values.run_at) : '',
+    event_id: schedule === 'event' ? requiredText(values.event_id) : '',
+    event_time: schedule === 'event' ? eventTimeText(values) : '',
+    repeat: schedule === 'event' ? '' : repeatFingerprint(values.repeat),
     session_id: requiredText(values.session_id),
     session_mode:
       values.session_mode ?? (values.session_id ? 'existing' : 'new'),
@@ -632,6 +635,15 @@ function repeatFingerprint(value) {
   const text = requiredText(value);
   const count = positiveInteger(text);
   return count > 0 ? String(count) : text;
+}
+
+// Entering once explicitly sets one Run, even if the previous budget was
+// already down to one. Leaving it restores the chosen recurring limit.
+export function cronRepeatChanged(values, baseline) {
+  return (
+    (values.schedule_type === 'once') !== (baseline.schedule_type === 'once') ||
+    repeatFingerprint(values.repeat) !== baseline.repeat
+  );
 }
 
 function cronRunOverrides(values) {
@@ -660,6 +672,46 @@ export function cronSessionFields(job) {
           ? 'workspace'
           : `project:${job.working_project_id}`
         : '',
+  };
+}
+
+// A rename keeps the same Session and location. Move each address
+// independently because the draft may already target another Agent.
+export function renameCronAgent(values, baseline, oldId, newId) {
+  if (values?.agent_id === oldId && !values.project_id) values.agent_id = newId;
+  return baseline?.agent_id === oldId && !baseline.project_id
+    ? { ...baseline, agent_id: newId }
+    : baseline;
+}
+
+export function renameCronJob(job, oldId, newId) {
+  if (job?.project_id || cronJobTarget(job) !== oldId) return job;
+  return { ...job, agent_id: newId, target: newId };
+}
+
+// A response can predate a rename or already name the new owner of a reused
+// id. Reread lists after a rename. Until then only follow the submitted
+// Identity through its own aliases in a write acknowledgement.
+export function trackCronRequest(submitted = null) {
+  const aliases = new Set();
+  let renamed = false;
+  return {
+    get renamed() {
+      return renamed;
+    },
+    renameAgent(oldId, newId) {
+      renamed = true;
+      if (submitted?.agent_id === oldId && !submitted.project_id) {
+        aliases.add(oldId);
+        submitted.agent_id = newId;
+      }
+    },
+    resolveJob(job) {
+      const target = cronJobTarget(job);
+      return aliases.has(target)
+        ? renameCronJob(job, target, submitted.agent_id)
+        : job;
+    },
   };
 }
 
@@ -858,8 +910,8 @@ export function buildUpdateCronPayload(formValues, baseline = {}) {
   } else if (scheduleType === CRON_SCHEDULE_TYPE_EMAIL) {
     payload.email = cronEmailPayload(formValues);
   }
-  const repeat = optionalPositiveInteger(formValues?.repeat);
-  payload.repeat = repeat;
+  if (cronRepeatChanged(formValues, baseline))
+    payload.repeat = optionalPositiveInteger(formValues.repeat);
 
   return payload;
 }

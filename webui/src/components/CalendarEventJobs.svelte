@@ -42,6 +42,8 @@
     CRON_DELIVERY_APP,
     applySavedCronSession,
     cronSessionFields,
+    renameCronAgent,
+    trackCronRequest,
     updateCronFormField,
     cronSessionPayload,
     eventTimeFields,
@@ -72,6 +74,7 @@
     serverUnavailable = false,
     // Bumped when the Agents change, such as a new name.
     agentsRefreshToken = 0,
+    subscribeAgentRenames = null,
     onChanged = () => {},
     onOpenSession = null,
   } = $props();
@@ -95,6 +98,7 @@
   let busy = $state(false);
   let saving = $state(false);
   let baseline = $state.raw(null);
+  let pendingSave = null;
   // The job whose deletion waits for confirmation, and why it failed.
   let deleting = $state(null);
   let deleteError = $state('');
@@ -168,7 +172,14 @@
           : '';
     }
     loadTargets();
-    return () => targetCatalog.dispose();
+    const unsubscribe = subscribeAgentRenames?.((oldId, newId) => {
+      baseline = renameCronAgent(editor, baseline, oldId, newId);
+      pendingSave?.renameAgent(oldId, newId);
+    });
+    return () => {
+      unsubscribe?.();
+      targetCatalog.dispose();
+    };
   });
 
   $effect(() => {
@@ -205,11 +216,15 @@
     return options.find((option) => option.value === target)?.label ?? target;
   }
 
-  // A new job runs 30 minutes before the event starts.
-  function begin(job = null) {
-    return autosaveContext.requestTransition(() => beginNow(job));
+  // A menu or transition may outlive the row that opened it.
+  function withJob(id, action) {
+    return autosaveContext.requestTransition(() => {
+      const current = shownJobs.find((job) => job.id === id);
+      if (current) return action(current);
+    });
   }
 
+  // A new job runs 30 minutes before the event starts.
   function beginNow(job) {
     const time = job
       ? eventTimeFields(job.event_edge, job.event_offset_minutes)
@@ -247,6 +262,7 @@
       return false;
     }
     const submitted = { ...editor };
+    pendingSave = trackCronRequest(submitted);
     const submittedEventId = eventId;
     const fields = jobChanges(submitted);
     if (submitted.id) saving = true;
@@ -265,6 +281,11 @@
           delivery: { kind: CRON_DELIVERY_APP },
         });
       }
+      saved = pendingSave.resolveJob(saved);
+      const fresh = pendingSave.renamed
+        ? await onChanged(saved.id, saved, { waitForJobs: true })
+        : await onChanged(saved.id, saved);
+      saved = fresh ?? pendingSave.resolveJob(saved);
       if (editor?.id === submitted.id && eventId === submittedEventId) {
         if (submitted.id) {
           baseline = {
@@ -273,22 +294,20 @@
           };
         } else editor = null;
       }
-      await onChanged(saved.id, saved);
       return true;
     } catch (e) {
       error = e.message ?? String(e);
       return false;
     } finally {
+      pendingSave = null;
       busy = false;
       saving = false;
     }
   }
 
   function requestRemove(job) {
-    return autosaveContext.requestTransition(() => {
-      deleteError = '';
-      deleting = job;
-    });
+    deleteError = '';
+    deleting = job;
   }
 
   async function removeNow() {
@@ -325,9 +344,13 @@
                 label: t('calendar.jobs.openSession'),
                 group: 'open',
                 onSelect: () =>
-                  autosaveContext.requestTransition(() =>
-                    onOpenSession(job.target, job.session_id),
-                  ),
+                  withJob(job.id, (current) => {
+                    if (current.session_id)
+                      return onOpenSession?.(
+                        current.target,
+                        current.session_id,
+                      );
+                  }),
               },
             ]
           : []),
@@ -336,7 +359,7 @@
           label: t('common.edit'),
           group: 'open',
           disabled: blocked,
-          onSelect: () => begin(job),
+          onSelect: () => withJob(job.id, beginNow),
         },
         {
           id: 'delete',
@@ -344,7 +367,7 @@
           danger: true,
           group: 'delete',
           disabled: blocked,
-          onSelect: () => requestRemove(job),
+          onSelect: () => withJob(job.id, requestRemove),
         },
       ],
     };
@@ -441,7 +464,7 @@
             class="calendar-job-main"
             use:tooltip={() => jobDetails(job)}
             onclick={() => {
-              if (!busy && !serverUnavailable) begin(job);
+              if (!busy && !serverUnavailable) withJob(job.id, beginNow);
             }}
             oncontextmenu={(event) => openMenu(job, event)}
             onkeydown={(event) => {
@@ -501,7 +524,7 @@
       variant="tertiary"
       class="calendar-jobs-add"
       disabled={busy || serverUnavailable || editor !== null}
-      onClick={() => begin()}
+      onClick={() => autosaveContext.requestTransition(() => beginNow(null))}
       ><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"
         ><path
           d="M8 3.25v9.5M3.25 8h9.5"

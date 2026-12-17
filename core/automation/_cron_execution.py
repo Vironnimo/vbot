@@ -150,6 +150,7 @@ class CronExecution:
         await owner._run_slots.acquire()
         release_job = owner._scheduler.hold_for_resume(job_id)
         job = owner._jobs[job_id]
+        target = _delivery.DeliveryTarget.capture(job)
         retry_kind = RunKind.SYSTEM if job.schedule_type == "task" else run_kind
         deliver = retry_kind is RunKind.CRON and _delivery.delivery_kind(job) == "chat"
         answer: str | None = ""
@@ -172,7 +173,7 @@ class CronExecution:
             nonlocal answer
             try:
                 if answer and status is RunStatus.COMPLETED:
-                    await self.deliver_retry(run, answer)
+                    await self.deliver_continuation(run, answer, target)
             finally:
                 answer = None
                 release()
@@ -206,19 +207,17 @@ class CronExecution:
             release()
             raise
 
-    async def deliver_retry(self, run: Run, answer: str) -> None:
+    async def deliver_continuation(
+        self, run: Run, answer: str, target: _delivery.DeliveryTarget
+    ) -> None:
         """Stage a missing answer without changing the original fire's outcome."""
         job_id = run.schedule_id
-        address = SessionAddress(run.project_id, run.agent_id, run.session_id)
-        if (
-            not job_id
-            or _delivery.is_silent(answer)
-            or not self._owner.can_retry_run(address, job_id, run.schedule_scope)
-        ):
+        if not job_id or _delivery.is_silent(answer):
             return
-        job = self._owner._jobs[job_id]
-        if _delivery.delivery_kind(job) == "chat":
-            self._owner._notifications.stage(job, answer, session_id=run.session_id)
+        job = self._owner._jobs.get(job_id)
+        if job and self._owner._notifications.stage(
+            job, answer, target=target, session_id=run.session_id
+        ):
             await self._save_jobs_after_fire(job_id)
             self._owner._notifications.wake()
 
@@ -350,6 +349,7 @@ class CronExecution:
                     admitted = outcome.admitted
                     return outcome
                 email_batch = batch if latest.schedule_type == "email" else None
+                target = _delivery.DeliveryTarget.capture(latest)
                 context = _context.run_context(
                     latest,
                     self._owner._timezone,
@@ -487,7 +487,7 @@ class CronExecution:
                     )
                     return CronRunOutcome(succeeded=False, admitted=False)
                 except RunCancelledError as error:
-                    baseline = self._failure_baseline(job.id)
+                    baseline = self._failure_baseline(job.id, target)
                     if run is not None:
                         await self._record_run_failure(job.id, error)
                         await self._finalize_exhausted_job(job.id)
@@ -512,7 +512,7 @@ class CronExecution:
                     await self._alert_failure(job.id, baseline, run_reports=run is not None)
                     return CronRunOutcome(succeeded=False, admitted=admitted)
                 except Exception as error:
-                    if run is None and await self._record_unavailable_target(job.id, error):
+                    if run is None and await self._record_unavailable_target(job.id, error, target):
                         return CronRunOutcome(succeeded=False, admitted=admitted)
                     if run is None:
                         # Pre-admission failure - the Run never started. A full Queue
@@ -539,7 +539,7 @@ class CronExecution:
                         return CronRunOutcome(
                             succeeded=False, admitted=admitted, retry_admission=retry_admission
                         )
-                    baseline = self._failure_baseline(job.id)
+                    baseline = self._failure_baseline(job.id, target)
                     await self._record_run_failure(job.id, error)
                     await self._finalize_exhausted_job(job.id)
                     _LOGGER.error(
@@ -555,7 +555,11 @@ class CronExecution:
                 if latest is None:
                     return CronRunOutcome(succeeded=False, admitted=admitted)
                 return await self.record_success(
-                    latest, result, getattr(run, "id", None), getattr(run, "session_id", None)
+                    latest,
+                    result,
+                    getattr(run, "id", None),
+                    getattr(run, "session_id", None),
+                    target,
                 )
         except asyncio.CancelledError:
             if once_claim_started and not admitted and not admission_reached:
@@ -571,7 +575,12 @@ class CronExecution:
                 self._owner._executing_jobs.discard(job.id)
 
     async def record_success(
-        self, latest: CronJob, result: object, run_id: str | None, session_id: str | None
+        self,
+        latest: CronJob,
+        result: object,
+        run_id: str | None,
+        session_id: str | None,
+        target: _delivery.DeliveryTarget,
     ) -> CronRunOutcome:
         """Commit a Run's outcome and its outbound notification in the same save."""
         completed_at = _timing._utc_now_iso()
@@ -586,16 +595,18 @@ class CronExecution:
         latest.consecutive_failures = 0
         end_failure_alert(latest)
         latest.last_run_silent = silent
+        staged = False
         if not silent:
             latest.last_result = CronResult.excerpt(answer, at=completed_at, run_id=run_id)
-            self._owner._notifications.stage(
+            staged = self._owner._notifications.stage(
                 latest,
                 answer,
+                target=target,
                 session_id=session_id,
             )
         saved = await self._save_terminal(latest)
         await self._finalize_exhausted_job(latest.id)
-        if not silent:
+        if staged:
             self._owner._notifications.wake()
         return CronRunOutcome(succeeded=saved or not latest.notifications, admitted=True)
 
@@ -607,10 +618,14 @@ class CronExecution:
         return saved
 
     async def record_failure(
-        self, job: CronJob, status: RunStatus | None, error: BaseException
+        self,
+        job: CronJob,
+        status: RunStatus | None,
+        error: BaseException,
+        target: _delivery.DeliveryTarget,
     ) -> None:
         """Record a failure. No Run status means admission itself failed."""
-        baseline = self._failure_baseline(job.id)
+        baseline = self._failure_baseline(job.id, target)
         # Startup provisionally completed this interrupted final fire. Its Run now has an outcome.
         unknown_final = job.status == "completed" and job.last_outcome == "unknown"
         if status is None:
@@ -722,7 +737,9 @@ class CronExecution:
         self._owner._jobs[job_id] = job
         return True
 
-    async def _record_unavailable_target(self, job_id: str, error: Exception) -> bool:
+    async def _record_unavailable_target(
+        self, job_id: str, error: Exception, target: _delivery.DeliveryTarget
+    ) -> bool:
         """Record a fire that could not start because its target is unavailable.
 
         Returns ``False`` for any other error, which the caller records as a
@@ -741,7 +758,7 @@ class CronExecution:
         job = self._owner._jobs.get(job_id)
         if job is None:
             return True
-        baseline = self._failure_baseline(job_id)
+        baseline = self._failure_baseline(job_id, target)
         if isinstance(error, SessionNotFoundError):
             reason = _missing_session_text(job)
             counts = True
@@ -804,12 +821,19 @@ class CronExecution:
             job.status,
         )
 
-    def _failure_baseline(self, job_id: str) -> FailureBaseline | None:
+    def _failure_baseline(
+        self, job_id: str, target: _delivery.DeliveryTarget | None = None
+    ) -> FailureBaseline | None:
         """The failure state a job had before Cron records a new failure on it."""
         job = self._owner._jobs.get(job_id)
         if job is None:
             return None
-        return FailureBaseline(was_failed=job.status == "failed", failures=job.consecutive_failures)
+        return FailureBaseline(
+            was_failed=job.status == "failed",
+            failures=job.consecutive_failures,
+            target=target or _delivery.DeliveryTarget.capture(job),
+            task_run_id=job.last_run_id if job.schedule_type == "task" else None,
+        )
 
     async def _save_and_alert(
         self, job_id: str, baseline: FailureBaseline | None, *, run_reports: bool = False
@@ -841,6 +865,13 @@ class CronExecution:
         job = self._owner._jobs.get(job_id)
         if job is None or baseline is None:
             return None
+        # Only the Run owning the error can alert. At budget exhaustion Chat
+        # restores that Run's id and error even if an earlier observer was late.
+        if baseline.task_run_id is not None and (
+            job.last_run_id != baseline.task_run_id
+            or (job.remaining_runs != 0 and job.consecutive_failures != baseline.failures + 1)
+        ):
+            return None
         kind = _delivery.delivery_kind(job)
         if kind == "none" or (kind == "app" and run_reports):
             return None
@@ -851,7 +882,8 @@ class CronExecution:
             return None
         if kind == "app":
             return await self._owner._record_alert(job.id, text)
-        self._owner._notifications.stage(job, text)
+        if not self._owner._notifications.stage(job, text, target=baseline.target):
+            return None
         saved = await self._save_terminal(job)
         self._owner._notifications.wake()
         return saved
@@ -894,6 +926,8 @@ class FailureBaseline:
 
     was_failed: bool
     failures: int
+    target: _delivery.DeliveryTarget
+    task_run_id: str | None
 
 
 def end_failure_alert(job: CronJob) -> None:

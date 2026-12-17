@@ -32,6 +32,7 @@
     controller,
     serverUnavailable,
     agentsRefreshToken,
+    subscribeAgentRenames,
     onOpenSession,
     occurrenceJobs,
   } = $props();
@@ -520,6 +521,7 @@
         timeZone={viewState.systemTimeZone}
         {serverUnavailable}
         {agentsRefreshToken}
+        {subscribeAgentRenames}
         onChanged={controller.jobChanged}
         {onOpenSession}
       />

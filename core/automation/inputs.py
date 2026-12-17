@@ -97,6 +97,7 @@ class ProgramTasks:
         self._reach: WebhookReach | None = None
         self._decoy = secrets.token_urlsafe(32)
         self._open_budgets: set[str] = set()
+        self._unobserved_runs: set[str] = set()
         self._queue_check: asyncio.Task[None] | None = None
         self._check_requested = False
 
@@ -236,6 +237,10 @@ class ProgramTasks:
             # The process can die between Chat's terminal receipt and our completion
             # observer. Record the outcome before clearing the claim so retry is idempotent.
             status = RunStatus(record.run_status)
+            # A pending claim is reconciled under the edit lock before any edit.
+            target = delivery.DeliveryTarget(
+                record.address.agent_id, record.address.project_id, job.delivery
+            )
             final_message = None
             if status == RunStatus.COMPLETED and record.live:
                 try:
@@ -248,11 +253,11 @@ class ProgramTasks:
             job.last_fired_at, job.last_run_id = record.created_at, record.run_id
             if status == RunStatus.COMPLETED:
                 await self._owner._execution.record_success(
-                    job, final_message, record.run_id, record.address.session_id
+                    job, final_message, record.run_id, record.address.session_id, target
                 )
             else:
                 await self._owner._execution.record_failure(
-                    job, status, RuntimeError(f"Program task {status.value}")
+                    job, status, RuntimeError(f"Program task {status.value}"), target
                 )
         remaining, bound, generation = (
             job.remaining_runs,
@@ -392,7 +397,12 @@ class ProgramTasks:
             self._open_budgets.add(job.id)
             return False
         self._open_budgets.discard(job.id)
+        # Chat commits a finish before calling its observer. Let the final
+        # Run record its own outcome and alert baseline before closing the job.
+        if run_id in self._unobserved_runs:
+            return False
         if status is not None:
+            same_run = job.last_run_id == run_id
             job.last_run_id = run_id
             job.last_outcome = (
                 "success"
@@ -403,7 +413,7 @@ class ProgramTasks:
             )
             if status == "completed":
                 job.last_error = None
-            elif not job.last_error:
+            elif not same_run or not job.last_error:
                 job.last_error = f"Program task {status}"
         return True
 
@@ -439,6 +449,10 @@ class ProgramTasks:
         if not run.schedule_id or not run.accessor_input_id:
             return
         job_id = run.schedule_id
+        admitted = self._owner._jobs.get(job_id)
+        target = delivery.DeliveryTarget(
+            run.agent_id, run.project_id, admitted.delivery if admitted is not None else None
+        )
         decides_activity = delivery.completion_activity(lambda: self._owner._jobs.get(job_id))
         final_result: object | None = None
 
@@ -455,7 +469,10 @@ class ProgramTasks:
             else "muted"
         )
 
+        self._unobserved_runs.add(run.id)
+
         async def finished(status: RunStatus) -> None:
+            self._unobserved_runs.discard(run.id)
             job = self._owner._jobs.get(job_id)
             if job is None or job.schedule_type != "task":
                 return
@@ -463,11 +480,11 @@ class ProgramTasks:
             job.last_fired_at = run.created_at
             if status == RunStatus.COMPLETED:
                 await self._owner._execution.record_success(
-                    job, final_result, run.id, run.session_id
+                    job, final_result, run.id, run.session_id, target
                 )
             else:
                 await self._owner._execution.record_failure(
-                    job, status, RuntimeError(f"Program task {status.value}")
+                    job, status, RuntimeError(f"Program task {status.value}"), target
                 )
 
         run.add_completion_observer(finished)

@@ -158,6 +158,7 @@ class StartupTriggers:
             job.last_work_id = new_id(BOOTSTRAP_WORK_ID_PREFIX)
             job.last_session_id = job.last_run_id = None
         execution = self._owner._execution
+        destination = delivery.DeliveryTarget.capture(job)
         try:
             await self._save()
             with ssh_work_scope(job.ssh_target or False):
@@ -190,7 +191,7 @@ class StartupTriggers:
                 )
         except Exception as error:
             job = self._owner._jobs[job.id]
-            await execution.record_failure(job, None, error)
+            await execution.record_failure(job, None, error, destination)
             return
         self._active_runs[job.id] = run
         job = self._owner._jobs[job.id]
@@ -210,10 +211,10 @@ class StartupTriggers:
             result = await run.wait()
         except Exception as error:
             job = self._owner._jobs[job.id]
-            await execution.record_failure(job, run.status, error)
+            await execution.record_failure(job, run.status, error, destination)
         else:
             job = self._owner._jobs[job.id]
-            await execution.record_success(job, result, run.id, run.session_id)
+            await execution.record_success(job, result, run.id, run.session_id, destination)
         _LOGGER.info("Startup automation finished (job=%s outcome=%s)", job.id, job.last_outcome)
 
     @staticmethod

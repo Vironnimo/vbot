@@ -35,6 +35,7 @@
     buildCronAgentDropdownOptions,
     buildCronAgentOptions,
     createCronViewState,
+    trackCronRequest,
     visibleCronJobs,
   } from '$lib/cronView.js';
   import ConfirmDialog from './ui/ConfirmDialog.svelte';
@@ -162,7 +163,7 @@
       channels,
     });
   });
-  let jobsRequestId = 0;
+  let jobsRequest = null;
   let agentsRequestId = 0;
   let lastCronRefreshToken = 0;
   let lastAgentsRefreshToken = 0;
@@ -221,7 +222,10 @@
       // Keep the default open group.
     }
     loadInitialData();
-    const unsubscribe = subscribeAgentRenames?.(editor.renameAgent);
+    const unsubscribe = subscribeAgentRenames?.((oldId, newId) => {
+      jobsRequest?.renameAgent(oldId, newId);
+      editor.renameAgent(oldId, newId);
+    });
 
     return () => {
       unsubscribe?.();
@@ -241,10 +245,7 @@
         if (place.length !== 1) navigation.replace([NEW_JOB_PLACE]);
         return;
       }
-      if (editor.isCreating && editor.pendingJobsResult) {
-        applyCronListResponse(viewState, editor.pendingJobsResult);
-        editor.pendingJobsResult = null;
-      }
+      if (editor.isCreating) editor.applyPendingJobs();
       const job = jobs.find((item) => item.id === target);
       if (job) {
         if (
@@ -346,8 +347,8 @@
   }
 
   async function loadJobs(options = {}) {
-    const requestId = jobsRequestId + 1;
-    jobsRequestId = requestId;
+    const request = trackCronRequest();
+    jobsRequest = request;
 
     if (options.silent !== true) {
       viewState.loadingJobs = true;
@@ -356,10 +357,11 @@
 
     try {
       const result = await listCronJobs();
-      if (destroyed || requestId !== jobsRequestId) {
+      if (destroyed || request !== jobsRequest) {
         return;
       }
-
+      if (request.renamed) return loadJobs(options);
+      editor.refreshRepeat(result?.jobs);
       if (options.external === true && editor.isDirty) {
         editor.pendingJobsResult = result;
         return;
@@ -368,13 +370,14 @@
       applyCronListResponse(viewState, result);
       jobsLoaded = true;
     } catch (error) {
-      if (destroyed || requestId !== jobsRequestId) {
+      if (destroyed || request !== jobsRequest) {
         return;
       }
 
       viewState.jobsError = `${t('cron.errors.loadJobs')} ${errorMessageText(error, t('common.unknown'))}`;
     } finally {
-      if (!destroyed && requestId === jobsRequestId) {
+      if (!destroyed && request === jobsRequest) {
+        jobsRequest = null;
         viewState.loadingJobs = false;
       }
     }

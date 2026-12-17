@@ -36,7 +36,7 @@
   import Banner from './ui/Banner.svelte';
   import Modal from './ui/Modal.svelte';
 
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { createStandaloneNavigation } from '$lib/navigation.svelte.js';
   import { createCalendarEventEditor } from './calendar/editor.svelte.js';
   import { recurrenceSummary } from './calendar/presentation.js';
@@ -53,12 +53,14 @@
     cronRefreshToken = 0,
     // Bumped when the Agents change; Agent jobs name their Agents.
     agentsRefreshToken = 0,
+    subscribeAgentRenames = null,
     onOpenCronJob = null,
     onOpenSession = null,
   } = $props();
   provideAutosaveContext(useAutosaveContext());
   let viewState = $state(createCalendarViewState());
   const controller = createCalendarController({ state: viewState });
+  onMount(() => subscribeAgentRenames?.(controller.renameAgent));
 
   const editor = createCalendarEventEditor({
     get viewState() {
@@ -750,6 +752,7 @@
   {controller}
   {serverUnavailable}
   {agentsRefreshToken}
+  {subscribeAgentRenames}
   {onOpenSession}
   {occurrenceJobs}
 />

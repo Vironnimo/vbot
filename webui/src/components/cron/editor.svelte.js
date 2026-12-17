@@ -2,6 +2,7 @@ import { onDestroy, untrack } from 'svelte';
 import {
   createCronFormValues,
   cronFormFingerprint,
+  cronRepeatChanged,
   updateCronFormField,
   cronIntervalSeconds,
   CRON_DELIVERY_CHAT,
@@ -16,6 +17,9 @@ import {
   CRON_WATCH_URL,
   applyCronListResponse,
   applySavedCronSession,
+  renameCronAgent,
+  renameCronJob,
+  trackCronRequest,
   canWatch,
   eventTimeText,
   updateCronSchedule,
@@ -96,6 +100,7 @@ export function createCronEditor(context) {
   let showDiscardConfirm = $state(false);
 
   let pendingJobsResult = null;
+  let pendingSave = null;
 
   let selectedJob = $derived(
     context.jobs.find((job) => job.id === selectedJobId) ?? null,
@@ -279,20 +284,43 @@ export function createCronEditor(context) {
     pendingDiscardAction = null;
     showDiscardConfirm = false;
     context.newJobDraft = null;
+    applyPendingJobs();
+    action?.();
+  }
+
+  function applyPendingJobs() {
     if (pendingJobsResult) {
       applyCronListResponse(context.viewState, pendingJobsResult);
       pendingJobsResult = null;
     }
-    action?.();
   }
 
   function renameAgent(oldId, newId) {
-    if (formValues.agent_id === oldId) formValues.agent_id = newId;
-    const baseline = JSON.parse(formBaseline);
-    if (baseline.agent_id === oldId)
-      formBaseline = JSON.stringify({ ...baseline, agent_id: newId });
+    pendingSave?.renameAgent(oldId, newId);
+    const renamed = (job) => renameCronJob(job, oldId, newId);
+    context.viewState.jobs = context.viewState.jobs.map(renamed);
+    if (pendingJobsResult?.jobs)
+      pendingJobsResult = {
+        ...pendingJobsResult,
+        jobs: pendingJobsResult.jobs.map(renamed),
+      };
+    formBaseline = JSON.stringify(
+      renameCronAgent(formValues, JSON.parse(formBaseline), oldId, newId),
+    );
     if (context.newJobDraft?.agent_id === oldId)
       context.newJobDraft = { ...context.newJobDraft, agent_id: newId };
+  }
+
+  // A Run can consume a slot while this editor has other unsaved changes.
+  // Keep the live count even when the rest of the list refresh is deferred.
+  function refreshRepeat(jobs) {
+    if (isCreating || !selectedJobId || submittingForm) return;
+    const job = jobs?.find((item) => item.id === selectedJobId);
+    if (!job || job.schedule_type !== savedValues.schedule_type) return;
+    const repeat = String(job.remaining_runs ?? '');
+    if (repeat === savedValues.repeat) return;
+    if (!cronRepeatChanged(formValues, savedValues)) formValues.repeat = repeat;
+    formBaseline = JSON.stringify({ ...savedValues, repeat });
   }
 
   function updateFormField(fieldName, value) {
@@ -360,6 +388,7 @@ export function createCronEditor(context) {
     const repeat = formValues.repeat.trim();
     const repeatValue = Number(repeat);
     const hasValidRepeat =
+      (!isCreating && !cronRepeatChanged(formValues, savedValues)) ||
       (repeat.length === 0 && (isCreating || !isOnceSchedule)) ||
       (Number.isInteger(repeatValue) &&
         repeatValue > 0 &&
@@ -417,7 +446,8 @@ export function createCronEditor(context) {
     }
 
     if (!isCreating && !isDirty) return true;
-    const submitted = cronFormFingerprint(formValues);
+    const submitted = JSON.parse(cronFormFingerprint(formValues));
+    pendingSave = trackCronRequest(submitted);
     const creating = isCreating;
     const createRevision = context.navigation.revision;
     submittingForm = true;
@@ -444,7 +474,7 @@ export function createCronEditor(context) {
         // A failed or superseded list refresh must not restore the old binding.
         if (!context.destroyed && updated?.id === targetJobId) {
           context.viewState.jobs = context.viewState.jobs.map((job) =>
-            job.id === targetJobId ? updated : job,
+            job.id === targetJobId ? pendingSave.resolveJob(updated) : job,
           );
         }
       }
@@ -453,17 +483,24 @@ export function createCronEditor(context) {
         return;
       }
 
+      // Only a list requested after this acknowledgement can supersede it.
+      // A newer external refresh may finish before our own read returns.
+      pendingJobsResult = null;
       await context.loadJobs({ silent: true });
       if (
         context.destroyed ||
         (creating && context.navigation.revision !== createRevision)
       )
         return true;
+      applyPendingJobs();
       isCreating = false;
       if (targetJobId) selectedJobId = targetJobId;
       // Keep the acknowledged creation visible if the first list read lags behind it.
       if (created?.id && !context.jobs.some((job) => job.id === created.id)) {
-        context.viewState.jobs = [...context.viewState.jobs, created];
+        context.viewState.jobs = [
+          ...context.viewState.jobs,
+          pendingSave.resolveJob(created),
+        ];
       }
       const savedJob = context.jobs.find((job) => job.id === targetJobId);
       if (creating && savedJob) {
@@ -473,9 +510,11 @@ export function createCronEditor(context) {
           ? cronFormFingerprint(
               createCronFormValues(savedJob, context.viewState.systemTimezone),
             )
-          : submitted;
+          : JSON.stringify(submitted);
         if (savedJob) {
-          applySavedCronSession(formValues, JSON.parse(submitted), savedJob);
+          if (!cronRepeatChanged(formValues, submitted))
+            formValues.repeat = savedValues.repeat;
+          applySavedCronSession(formValues, submitted, savedJob);
           formValues.original_run_overrides = savedJob.run_overrides ?? {};
           formValues.original_permission_rules =
             savedJob.permission_rules ?? null;
@@ -488,6 +527,7 @@ export function createCronEditor(context) {
       formErrorMessage = `${t('cron.errors.save')} ${context.errorMessageText(error, t('common.unknown'))}`;
       return false;
     } finally {
+      pendingSave = null;
       if (!context.destroyed) {
         submittingForm = false;
       }
@@ -683,6 +723,8 @@ export function createCronEditor(context) {
       return convertingSelected;
     },
     renameAgent,
+    refreshRepeat,
+    applyPendingJobs,
     get selectedJobId() {
       return selectedJobId;
     },
@@ -733,9 +775,6 @@ export function createCronEditor(context) {
     },
     set showDiscardConfirm(value) {
       showDiscardConfirm = value;
-    },
-    get pendingJobsResult() {
-      return pendingJobsResult;
     },
     set pendingJobsResult(value) {
       pendingJobsResult = value;

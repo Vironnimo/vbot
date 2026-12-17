@@ -120,6 +120,12 @@ async def test_tasks_queue_continue_and_use_run_overrides_without_changing_defau
             request_id="one",
         )
         await asyncio.wait_for(adapter.entered.wait(), 2)
+        chats = FakeChats(owners={"tg-main": "coder"})
+        service.set_chat_delivery(chats)
+        await service.update_job(
+            identity,
+            delivery=CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat"),
+        )
         second_body = {"prompt": "Follow up", "session_id": first["session_id"]}
         second = await inputs.submit(identity, second_body, request_id="two")
         assert second["session_id"] == first["session_id"]
@@ -170,6 +176,8 @@ async def test_tasks_queue_continue_and_use_run_overrides_without_changing_defau
         result = await inputs.wait(identity, "two", 2)
         assert result["status"] == "completed" and result["content"] == "second"
         assert (await inputs.result(identity, "one"))["content"] == "first"
+        await service._notifications.flush()
+        assert chats.sent == [("tg-main", "second", "chat", None)]
         assert [request["model_id"] for request in adapter.requests] == ["request", "input"]
         assert "program behind the automation" in str(adapter.requests[0]["messages"])
         assert [request["kwargs"]["thinking_effort"] for request in adapter.requests] == [
@@ -187,6 +195,118 @@ async def test_tasks_queue_continue_and_use_run_overrides_without_changing_defau
         third = await inputs.submit(identity, {"prompt": "Independent"}, request_id="three")
         assert third["session_id"] != first["session_id"]
         await inputs.wait(identity, "three", 2)
+
+
+@asynccontextmanager
+async def parallel_failures(tmp_path, monkeypatch, budget):
+    """Two admitted tasks with distinct destinations. Pause the first outcome write."""
+    entered, release = asyncio.Event(), asyncio.Event()
+    fail_chat = asyncio.Event()
+
+    class ParallelTasks(StubAdapter):
+        @override
+        async def send(self, messages: Any, *, model_id: str, **kwargs: Any) -> Any:
+            if "Second program request" in str(messages):
+                await fail_chat.wait()
+                raise RuntimeError("Request failed")
+            await asyncio.Future()
+
+    async with harness(tmp_path, ParallelTasks([])) as (runtime, service, _store, _loop):
+        chats = FakeChats(owners={"tg-main": "coder"})
+        service.set_chat_delivery(chats)
+        job = await service.create_job(
+            name="Build",
+            agent_id="coder",
+            schedule_type="task",
+            remaining_runs=budget,
+            working_project_id=None,
+            delivery=CronDelivery(kind="app"),
+        )
+        first = await service.tasks.submit(
+            job.id, {"prompt": "First program request"}, request_id="first"
+        )
+        await service.update_job(
+            job.id, delivery=CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat")
+        )
+        save = service._execution._save_terminal
+
+        async def hold_first_failure(current):
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+            return await save(current)
+
+        monkeypatch.setattr(service._execution, "_save_terminal", hold_first_failure)
+        try:
+            second = await service.tasks.submit(
+                job.id, {"prompt": "Second program request"}, request_id="second"
+            )
+            yield SimpleNamespace(
+                app=runtime.chat_runs.get(first["run_id"]),
+                chat=runtime.chat_runs.get(second["run_id"]),
+                fail_chat=fail_chat,
+                saving=entered,
+                save=release,
+                latest=lambda: service.get_job(job.id),
+                chats=chats,
+            )
+        finally:
+            release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [None, 2])
+async def test_overlapping_failures_do_not_send_another_tasks_error_to_chat(
+    tmp_path, monkeypatch, budget
+):
+    async with parallel_failures(tmp_path, monkeypatch, budget) as tasks:
+        tasks.fail_chat.set()
+        await asyncio.wait_for(tasks.saving.wait(), 2)
+        tasks.app.request_cancel()
+        await asyncio.wait_for(tasks.app.wait_settled(), 2)
+        tasks.save.set()
+        await asyncio.wait_for(tasks.chat.wait_settled(), 2)
+        latest = tasks.latest()
+        assert latest.last_run_id == tasks.app.id
+        assert latest.last_error == "Program task cancelled"
+        assert latest.consecutive_failures == 2
+        assert latest.status == ("failed" if budget else "active")
+        assert not latest.notifications and not tasks.chats.sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delayed", ["first", "last"])
+async def test_final_task_alert_follows_session_finish_order(tmp_path, monkeypatch, delayed):
+    observing, observe = asyncio.Event(), asyncio.Event()
+    async with parallel_failures(tmp_path, monkeypatch, 2) as tasks:
+        # Both outcomes commit to Chat before either observer settles the job.
+        # Hold one observer before accounting and the other during persistence.
+        waiting = tasks.app if delayed == "first" else tasks.chat
+        notify = waiting.notify_completion
+
+        async def delayed_observer(status):
+            observing.set()
+            await observe.wait()
+            return await notify(status)
+
+        monkeypatch.setattr(waiting, "notify_completion", delayed_observer)
+        tasks.app.request_cancel()
+        try:
+            await asyncio.wait_for((observing if delayed == "first" else tasks.saving).wait(), 2)
+            tasks.fail_chat.set()
+            await asyncio.wait_for((tasks.saving if delayed == "first" else observing).wait(), 2)
+            (observe if delayed == "first" else tasks.save).set()
+            await asyncio.wait_for(tasks.app.wait_settled(), 2)
+        finally:
+            observe.set()
+            tasks.save.set()
+        await asyncio.wait_for(tasks.chat.wait_settled(), 2)
+        latest = tasks.latest()
+        assert latest.status == "failed" and latest.last_run_id == tasks.chat.id
+        assert latest.last_error == "Program task failed" and latest.consecutive_failures == 2
+        [warning] = latest.notifications
+        assert warning.platform_target == "chat"
+        assert "failed and will not run again. Last error: Program task failed" in warning.text
 
 
 @pytest.mark.asyncio
