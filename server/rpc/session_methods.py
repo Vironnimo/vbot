@@ -412,11 +412,6 @@ async def _delete_session(state: Any, params: JsonObject) -> JsonObject:
                 "This Session or one of its Reflection Sessions has an active or queued Run. "
                 "Wait until it finishes or stop it, then try again.",
             ) from exc
-        next_session_id = outcome.next_session_id
-        if address.project_id is not None:
-            next_session_id = await state.runtime.chat_sessions.run_async(
-                _project_agent_landing, state, address.agent_id, address.project_id
-            )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
@@ -424,8 +419,11 @@ async def _delete_session(state: Any, params: JsonObject) -> JsonObject:
     # refresh their list (and the current marking), scoped to the agent. The
     # scope names each archived Session and its landing so windows still
     # displaying or holding it release it and follow, like the deleting window.
-    await publish_archived_sessions(
-        state, outcome.addresses, landings={(address.project_id, address.agent_id): next_session_id}
+    owner = (address.project_id, address.agent_id)
+    landings = await publish_archived_sessions(
+        state,
+        outcome.addresses,
+        landings={owner: outcome.next_session_id} if address.project_id is None else None,
     )
     # Re-aiming the identity current pointer is an agent-config change, so refresh
     # agent state in other windows (the current marking + return-to-current path).
@@ -440,22 +438,9 @@ async def _delete_session(state: Any, params: JsonObject) -> JsonObject:
     return {
         "agent_id": address.agent_id,
         "session_id": address.session_id,
-        "next_session_id": next_session_id,
+        "next_session_id": landings.get(owner),
         **purge,
     }
-
-
-def _project_agent_landing(state: Any, agent_id: str, project_id: str) -> str | None:
-    """Return the session a viewing accessor of a Project Agent switches to after a delete (#2).
-
-    A Project Agent has no server-side current pointer: the landing is its most
-    recently active remaining session, or ``None`` when none remain (the
-    accessor opens a new conversation; no Session is created for it). (An
-    Identity Agent's landing is its resulting current Session, which the
-    archive re-aims.)
-    """
-    newest_session_id = state.runtime.chat_sessions.newest_session_id(agent_id, project_id)
-    return None if newest_session_id is None else str(newest_session_id)
 
 
 # Newest Sessions each Project group of ``session.project_groups`` shows.
