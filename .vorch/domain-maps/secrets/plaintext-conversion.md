@@ -14,6 +14,10 @@ The one-time conversion of the plaintext credential files the Secret Store repla
 
 ## Conversion
 
+When an imported value has since been removed or replaced, the Import record keeps its original value fingerprint while the source still lists it. A file that no longer parses keeps its last readable source record. This keeps a removed value from being imported again on the next retry.
+
+Both retirement writes compare the Import record under the store's write lock. If another import advanced it during discovery or cleanup, retirement stops and the next start continues from the newer record. A failed store read during value comparison also leaves the record pending for retry.
+
 Before the Secret Store, credentials lay in `<data-dir>/.env` and one `<data-dir>/oauth/<token id>.json` per OAuth login. vBot no longer reads them, except through this conversion (`PLAINTEXT_CREDENTIAL_PATTERNS`):
 
 A live file without importable values is not an import source and is never deleted by the conversion. If a previously imported `.env` becomes an empty template, reconciliation with `remove_missing=True` still removes its unchanged imported values and leaves backup cleanup pending.
@@ -26,7 +30,7 @@ A live file without importable values is not an import source and is never delet
 
 `settle_plaintext_credentials` runs in every Runtime start before credentials are loaded (`core/runtime/_bootstrap.py`):
 
-- `verification` (an update's candidate start, `--verification-only`): imports into an absent store or one whose import is pending; a failure raises and fails the verification, so the update rolls back and the previous version keeps its plaintext files. The update worker runs the previous version's code, whose snapshot restore does not know `secrets.json` and never touched the plaintext files.
+- `verification` (an update's candidate start, `--verification-only`): imports into an absent store or one whose import is pending. A failure, including a persistent I/O error checking for an Import record, fails the verification so the update rolls back and the previous version keeps its plaintext files. The update worker runs the previous version's code, whose snapshot restore does not know `secrets.json` and never touched the plaintext files.
 - `normal` (the first start after activation commits the update): retires a recorded import; a failure only warns and retries at the next start.
 - Every mode then warns once about plaintext credential files outside a pending import: they are ignored, never imported automatically, and reported by `doctor` (warning) and the data-store status with a concrete remedy (import with `convert`; fix or remove the named lines first; delete the file when the store keeps other values; delete the link).
 

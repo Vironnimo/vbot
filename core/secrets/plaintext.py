@@ -96,6 +96,7 @@ from core.secrets.store import (
     SecretEntryUnavailableError,
     SecretStore,
     SecretStoreError,
+    SecretStoreUnavailableError,
     SecretTransaction,
     Section,
     _entry_for_log,
@@ -191,7 +192,9 @@ def import_plaintext_credentials(
     """
     data_dir = store.data_dir
     found = _find_plaintext(data_dir)
-    if not found and (not remove_missing or not _recorded_sources(store.import_record() or {})):
+    if not found and (
+        not remove_missing or not _recorded_sources(store.import_record(require_read=True) or {})
+    ):
         return None
     sources = [
         source
@@ -222,7 +225,9 @@ def import_plaintext_credentials(
                     ):
                         transaction.remove(section, name)
                         outcome.removed.append(_label(section, name))
-        recorded_now: dict[str, dict[str, Any]] = {}
+        # A temporarily undecodable file cannot supersede the last readable
+        # import. Its entry fingerprints still govern the next retry.
+        recorded_now = {path: recorded[path] for path in unparsed if path in recorded}
         for source in sources:
             # A committed source waits only for deletion. Re-importing it would
             # let a later missing-source reconciliation remove its credentials.
@@ -231,10 +236,15 @@ def import_plaintext_credentials(
             section = source.section
             entries: dict[str, str] = {}
             for name, value in sorted(source.entries.items()):
-                if _take(transaction, section, name, value, imported_before[section].get(name)):
+                previous = imported_before[section].get(name)
+                if _take(transaction, section, name, value, previous):
                     entries[name] = transaction.fingerprint(value.encode("utf-8"))
                     outcome.imported[section][name] = value
                 else:
+                    # Remember an earlier import even when the user removed
+                    # its value. Otherwise a retry would add it as a new name.
+                    if previous is not None:
+                        entries[name] = previous
                     outcome.conflicts.append(_label(section, name))
             # A file without anything importable is no source: nothing to mirror or delete.
             if source.content is not None and source.entries:
@@ -298,7 +308,7 @@ def retire_plaintext_credentials(store: SecretStore) -> PlaintextRetirement | No
     Returns ``None`` when no import is recorded. Raises
     :class:`SecretStoreError` when the store is not available.
     """
-    record = store.import_record()
+    record = store.import_record(require_read=True)
     if record is None:
         return None
     data_dir = store.data_dir
@@ -328,11 +338,9 @@ def retire_plaintext_credentials(store: SecretStore) -> PlaintextRetirement | No
         deletable[path] = recorded
     # Persist the deletion journal before unlink: every crash point is retryable,
     # without giving an import authority to remove credentials of deleted files.
-    store.update(
-        lambda transaction: transaction.set_import_record(
-            _narrowed_record(record, stay, {**retry_retiring, **deletable}, backups_pending=True)
-        )
-    )
+    journal = _narrowed_record(record, stay, {**retry_retiring, **deletable}, backups_pending=True)
+    assert journal is not None
+    _advance_retirement(store, record, journal)
     current = _find_plaintext(data_dir) if deletable else {}
     for path, recorded in deletable.items():
         if path not in current:
@@ -362,10 +370,10 @@ def retire_plaintext_credentials(store: SecretStore) -> PlaintextRetirement | No
     _remove_empty_oauth_directory(data_dir)
     purge = _purge_copies(store)
     backups_complete = not purge.incomplete_sources
-    store.update(
-        lambda transaction: transaction.set_import_record(
-            _narrowed_record(record, stay, retry_retiring, backups_pending=not backups_complete)
-        )
+    _advance_retirement(
+        store,
+        journal,
+        _narrowed_record(record, stay, retry_retiring, backups_pending=not backups_complete),
     )
     result = PlaintextRetirement(
         deleted=tuple(deleted),
@@ -415,18 +423,19 @@ def settle_plaintext_credentials(
     """
     # Only an unconverted data directory imports: once a store holds credentials,
     # a plaintext file that appears later never overrides them.
-    if mode == "verification" and (
-        store.status().state == "absent" or (store.import_record() or {}).get("sources")
-    ):
+    if mode == "verification":
         # Runtime logs the full startup traceback. Even a chained filesystem
         # error can name a Provider Account in the path of an OAuth file.
         try:
-            import_plaintext_credentials(store)
+            if store.status().state == "absent" or (
+                store.import_record(require_read=True) or {}
+            ).get("sources"):
+                import_plaintext_credentials(store)
+                return
         except (SecretStoreError, OSError) as exc:
             raise type(exc)(
                 "Plaintext credential verification failed; check `vbot data-store secrets status`"
             ) from None
-        return
     if mode == "normal":
         try:
             retire_plaintext_credentials(store)
@@ -485,6 +494,23 @@ def _set_import_record(
     if previous != current or "imported_at" not in record:
         current["imported_at"] = utc_now_timestamp()
         transaction.set_import_record(current)
+
+
+def _advance_retirement(
+    store: SecretStore, expected: Mapping[str, Any], replacement: Mapping[str, Any] | None
+) -> None:
+    """Keep another process's import intact across discovery and file cleanup."""
+
+    def advance(transaction: SecretTransaction) -> None:
+        current = transaction.import_record
+        # A document write can restore unknown fields to the journal. Compare
+        # only the state on which this retirement based its decisions.
+        fields = ("imported_at", "sources", "retiring_sources", "backups_pending")
+        if current is None or any(current.get(key) != expected.get(key) for key in fields):
+            raise SecretStoreError("the plaintext import changed during cleanup, retry")
+        transaction.set_import_record(replacement)
+
+    store.update(advance)
 
 
 def _narrowed_record(
@@ -585,7 +611,7 @@ def _purge_copies(store: SecretStore) -> _Purge:
     def attempt(source: _PurgeSource) -> Iterator[None]:
         try:
             yield
-        except (DatabaseError, OSError) as exc:
+        except (DatabaseError, OSError, SecretStoreUnavailableError) as exc:
             incomplete_sources.append(source)
             _LOGGER.warning(
                 "Could not finish purging plaintext credential copies from %s; "
