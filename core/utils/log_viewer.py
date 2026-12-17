@@ -207,7 +207,6 @@ class LogViewer:
         read_cursor = None if cursor is None else _parse_cursor(cursor)
         file_path = await _LOG_WORKERS.run(self._reader.resolve_existing_file, file_name)
         queue: _SubscriberQueue = asyncio.Queue(maxsize=LOG_SUBSCRIBER_QUEUE_SIZE)
-        catch_up_subscribers: list[_SubscriberQueue] = []
 
         # Finding or starting the watcher and registering the queue are one step under
         # the lock that also retires watchers. Split, the last other subscriber could
@@ -216,8 +215,15 @@ class LogViewer:
         try:
             async with self._watch_lock:
                 watcher = await self._ensure_watcher(file_name)
-                # One read brings the watcher and this reader's cursor to the same point.
                 try:
+                    # A shared watcher can still hold the previous day's catalog
+                    # or be waiting for a recreated file's first watch event.
+                    refreshed_catalog = (
+                        await _LOG_WORKERS.run(self._reader.read_catalog)
+                        if read_cursor is not None and watcher.subscribers
+                        else None
+                    )
+                    # One file read brings both tails to the same point.
                     watcher.tail, catch_up_event, replay_event = await _LOG_WORKERS.run(
                         _read_subscribe_start, file_path, file_name, watcher.tail, read_cursor
                     )
@@ -228,17 +234,22 @@ class LogViewer:
                         del self._watchers[watcher.file_name]
                         orphan = watcher.task
                     raise
+                catch_up: list[JsonObject] = []
+                if refreshed_catalog is not None:
+                    watcher.directory_modified_ns, catalog = refreshed_catalog
+                    if catalog != watcher.catalog:
+                        watcher.catalog = catalog
+                        catch_up.append(_catalog_event(file_name, catalog))
                 if catch_up_event is not None:
-                    catch_up_subscribers = list(watcher.subscribers)
+                    catch_up.append(catch_up_event)
+                if catch_up:
+                    for subscriber in watcher.subscribers:
+                        _deliver(subscriber, catch_up, watcher.tail, watcher.catalog)
                 watcher.subscribers.append(queue)
                 tail, catalog = watcher.tail, watcher.catalog
         finally:
             if orphan is not None:
                 await _cancel_watcher_task(orphan)
-
-        if catch_up_event is not None:
-            for subscriber in catch_up_subscribers:
-                _deliver(subscriber, [catch_up_event], tail, catalog)
 
         if read_cursor is not None:
             # A daily file may have appeared between log.list and subscribing,

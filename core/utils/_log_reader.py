@@ -558,12 +558,14 @@ class LogReader:
             page = _read_page(handle, before, LOG_PAGE_ENTRIES)
         return file_name, page
 
+    def read_catalog(self) -> tuple[tuple[int | None, ...], tuple[str, ...]]:
+        directory_modified_ns = _directory_stamp(tuple(self._directories.values()))
+        return directory_modified_ns, tuple(self.list_files()["files"])
+
     def read_watch_start(
         self, file_path: Path
     ) -> tuple[tuple[int | None, ...], tuple[str, ...], _LogTail]:
-        directory_modified_ns = _directory_stamp(tuple(self._directories.values()))
-        catalog = tuple(self.list_files()["files"])
-        return directory_modified_ns, catalog, _read_tail(file_path)
+        return *self.read_catalog(), _read_tail(file_path)
 
     def read_refresh(
         self,
@@ -577,9 +579,10 @@ class LogReader:
         _reject_log_links(file_path)
         refresh = _WatchRefresh()
         if catalog:
-            refresh.directory_modified_ns = _directory_stamp(tuple(self._directories.values()))
-            refresh.catalog = tuple(self.list_files()["files"])
-        if content:
+            refresh.directory_modified_ns, refresh.catalog = self.read_catalog()
+        # A busy sibling can keep timeouts from firing. Check for a coalesced
+        # change or a failed previous read even if only that sibling was reported.
+        if content or (catalog and _file_metadata_changed(file_path, tail)):
             refresh.tail, refresh.event = _advance_tails(file_path, file_name, [tail])[0]
         return refresh
 
