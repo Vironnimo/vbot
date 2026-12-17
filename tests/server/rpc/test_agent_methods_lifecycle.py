@@ -21,6 +21,7 @@ from core.chat import ChatMessage
 from core.database import DatabaseUnavailableError, SnapshotBarrier
 from core.runs import Run, RunKind
 from core.sessions import ArchiveEntryFilter, SessionAddress
+from core.skills import SkillPolicyService
 from tests.core.sessions.history_fixtures import settle_run
 from tests.server.rpc_test_support import (
     InstrumentedAgentDeleteLock,
@@ -67,10 +68,12 @@ async def test_agent_rename_publishes_the_mapping_of_retargeted_references(
     state = make_state(tmp_path, StubAdapter())
     agents = AgentStore(tmp_path, sessions=state.runtime.chat_sessions)
     state.runtime.agents = agents
+    state.runtime.skill_policy = SkillPolicyService(state.runtime.storage, agents=agents)
     monkeypatch.setattr(state.runtime.agent_resolver, "_agents", agents)
     agents.create("coder", tools={"subagent": {"allowed_agents": ["coder", "coder@vbot"]}})
     agents.create("manager", "Manager", tools={"subagent": {"allowed_agents": ["coder"]}})
     state.runtime.skill_policy.set_shared("coder", "deploy", shared=True, receivers=["manager"])
+    assert state.runtime.skill_policy.load().shared == {"coder": {"deploy": frozenset({"manager"})}}
     child = SessionAddress(project_id=None, agent_id="manager", session_id="child")
     state.runtime.chat_sessions.create("coder", session_id="parent")
     state.runtime.chat_sessions.create("manager", session_id="child")
@@ -115,6 +118,9 @@ async def test_agent_rename_publishes_the_mapping_of_retargeted_references(
 
     try:
         result = await rpc_result(state, "agent.rename", id="coder", new_id="researcher")
+        assert state.runtime.skill_policy.load().shared == {
+            "researcher": {"deploy": frozenset({"manager"})}
+        }
     finally:
         agents.close()
 
@@ -128,9 +134,6 @@ async def test_agent_rename_publishes_the_mapping_of_retargeted_references(
         "session_links_updated": 1,
     }
     assert [job.agent_id for job in cron_jobs] == ["researcher", "coder", "coder", "researcher"]
-    assert state.runtime.skill_policy.load().shared == {
-        "researcher": {"deploy": frozenset({"manager"})}
-    }
     # Retargeting references is part of one compound mutation with the rename.
     assert snapshots_during_rename == ["held off"]
     events = [event["payload"] for event in state.event_bus.events]
