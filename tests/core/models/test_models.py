@@ -601,6 +601,17 @@ def test_invalid_optional_facts_are_ignored_without_hiding_the_model(
             id="corrupt-canonical-file",
         ),
         pytest.param(
+            {
+                name: {
+                    "provider_id": "models",
+                    "models": {"model-a": {"connections": ["foreign"]}},
+                }
+                for name in ("models.json", "models.overrides.json")
+            },
+            ["models.json", "models.overrides.json", "cannot declare a 'provider_id'"],
+            id="provider-catalog-in-canonical-layer",
+        ),
+        pytest.param(
             {"healthy.overrides.json": {"models": {"retired": {"name": "Retired"}}}},
             ["healthy/retired", "missing required field 'capabilities'", "Override-only"],
             id="override-only-entry-missing-a-required-field",
@@ -627,6 +638,7 @@ def test_invalid_model_db_files_are_skipped_with_a_warning(
         (provider_id, model.model_id, model.name)
         for provider_id, model in registry.query(ModelQuery())
     ] == [("healthy", "model-a", "Generated")]
+    assert registry.get("healthy", "model-a").connections == ()
     for warning in warnings:
         assert warning in caplog.text
     assert issues == [record.getMessage() for record in caplog.records]
