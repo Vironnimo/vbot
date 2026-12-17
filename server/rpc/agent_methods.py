@@ -626,7 +626,9 @@ async def _archive_agent(state: Any, params: JsonObject) -> JsonObject:
     agent_id = _required_string(params, "id")
     try:
         chat_sessions = state.runtime.chat_sessions
-        personal = await chat_sessions.run_async(state.runtime.agents.personal_roster)
+        personal = await _run_agent_operation(
+            state, state.runtime.agents.personal_roster, profile=params
+        )
         agents = personal.agents
         candidate = next((agent for agent in agents if agent.id == agent_id), None)
         if (

@@ -120,8 +120,12 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
           : { allowed_skills: allowedSkills }),
       }),
     renameAgent: (id, newId) => call('agent.rename', { id, new_id: newId }),
-    deleteAgent: (id, { permanent = false } = {}) =>
-      call('agent.delete', { id, ...(permanent ? { permanent } : {}) }),
+    deleteAgent: (id, { permanent = false } = {}, options) =>
+      profileCall(
+        'agent.delete',
+        { id, ...(permanent ? { permanent } : {}) },
+        options,
+      ),
     listAgentMemories: (agentId) => call('memory.list', { agent_id: agentId }),
     listProjectMemories: (projectId) =>
       call('memory.list', { project_id: projectId }),

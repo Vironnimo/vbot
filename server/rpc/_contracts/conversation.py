@@ -357,7 +357,10 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "agent.delete",
         "execute",
-        params({"id": _ID, "permanent": boolean()}, ("id",)),
+        params(
+            {"id": _ID, "permanent": boolean(), "expected_incarnation": _EXPECTED_INCARNATION},
+            ("id",),
+        ),
         ("agents", "sessions", "archive"),
         "Archive an Agent; permanent also purges its archive.",
     ),

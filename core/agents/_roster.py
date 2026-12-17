@@ -13,6 +13,7 @@ from core.agents._config import (
     _apply_defaults,
     validate_agent_order_data,
 )
+from core.agents._delegation import ensure_incarnation
 from core.agents._placement import resolved
 from core.agents._types import (
     BUILTIN_AGENT_IDS,
@@ -91,6 +92,8 @@ class AgentRoster:
                 if not is_file_strict(agent_path):
                     continue
                 agent = self._owner._load_seeded_agent(agent_path)
+                if personal_only and agent.extension_owner is None and agent.builtin is None:
+                    agent = ensure_incarnation(self._owner, agent)
             except (AgentError, OSError) as error:
                 if (
                     isinstance(error, OSError)
