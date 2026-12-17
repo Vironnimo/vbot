@@ -349,6 +349,28 @@ describe('FactoryPage', () => {
     button(t('factory.setup.button')).click();
     await settle();
 
+    // Closing the dialog directly releases the open Leader picker's catalog.
+    document.getElementById('factory-setup-leader').click();
+    await settle();
+    const fallback = operation.getMockImplementation();
+    operation.mockImplementationOnce(async (name, args) => {
+      const result = await fallback(name, args);
+      result.catalog.projects[1].name = 'Renamed project';
+      return result;
+    });
+    bridge.invalidate({ resource: 'agents' });
+    await settle();
+    const project = document.getElementById('factory-project');
+    expect(project.textContent).toContain('Project B');
+    button(
+      t('common.cancel'),
+      document.querySelector('[role="dialog"]'),
+    ).click();
+    await settle();
+    expect(project.textContent).toContain('Renamed project');
+
+    button(t('factory.setup.button')).click();
+    await settle();
     fill('factory-setup-leader-name', 'Atlas');
     await choose('factory-setup-model', 'demo/worker');
     fill('factory-setup-remit', 'Ship project B');
