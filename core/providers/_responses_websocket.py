@@ -434,14 +434,20 @@ class ResponsesTransports:
 
     # -- Sockets ----------------------------------------------------------------
 
-    def has_idle(self, key: _SocketKey) -> bool:
-        """Leave a warm conversation to normal continuation selection."""
+    def can_preconnect(self, key: _SocketKey) -> bool:
+        """Only speculate for a cold Session with space in the pool."""
+        self._prune_stale()
+        busy = len(self._opening) + len(self._in_use)
+        return (
+            key not in self._idle and busy + sum(map(len, self._idle.values())) < self._max_sockets
+        )
+
+    def _prune_stale(self) -> None:
         now = self._clock()
-        for pooled in list(self._idle.get(key, ())):
-            if self._usable(pooled, now):
-                return True
-            self._retire(pooled)
-        return False
+        for sockets in list(self._idle.values()):
+            for pooled in list(sockets):
+                if not self._usable(pooled, now):
+                    self._retire(pooled)
 
     def _usable(self, pooled: _PooledSocket, now: float) -> bool:
         return (
@@ -552,6 +558,7 @@ class ResponsesTransports:
         connect: Callable[[], Awaitable[Any]],
     ) -> _PooledSocket:
         """Open and check out a new socket, closing idle ones over the limit first."""
+        self._prune_stale()
         self._evict_idle(self._max_sockets - 1)
         opening = _OpeningSocket(key)
         self._opening.add(opening)
@@ -574,11 +581,12 @@ class ResponsesTransports:
     async def release(self, pooled: _PooledSocket, *, reusable: bool) -> None:
         """Return a checked-out socket after a completed exchange, or close it."""
         self._in_use.discard(pooled)
-        if not reusable or pooled.retired or not pooled.is_open():
+        pooled.idle_since = self._clock()
+        if not reusable or pooled.retired or not self._usable(pooled, pooled.idle_since):
             pooled.continuation = None
             await _close_websocket(pooled.websocket)
             return
-        pooled.idle_since = self._clock()
+        self._prune_stale()
         sockets = self._idle.setdefault(pooled.key, [])
         sockets.append(pooled)
         pooled.idle_timer = asyncio.get_running_loop().call_later(
@@ -592,7 +600,16 @@ class ResponsesTransports:
                 pooled if pooled.saved_items() else None,
             )
             candidates = (idle for idle in sockets if idle is not protected)
-            self._retire(min(candidates, key=lambda idle: (idle.saved_items(), idle.idle_since)))
+            self._retire(
+                min(
+                    candidates,
+                    key=lambda idle: (
+                        idle.has_chat_continuation(),
+                        idle.saved_items(),
+                        idle.idle_since,
+                    ),
+                )
+            )
         self._evict_idle(self._max_sockets)
 
     # -- Closing ----------------------------------------------------------------
@@ -663,13 +680,16 @@ class ResponsesTransports:
     def _evict_idle(self, limit: int) -> None:
         idle = sorted(
             (pooled for sockets in self._idle.values() for pooled in sockets),
-            key=lambda pooled: pooled.idle_since,
+            # A preconnect can finish after a real request took the last slot.
+            key=lambda pooled: (
+                pooled.has_chat_continuation(),
+                pooled.continuation is not None,
+                pooled.idle_since,
+            ),
         )
         excess = len(self._in_use) + len(idle) - limit
         for pooled in idle[: max(excess, 0)]:
-            # The oldest idle socket selects the Session. Within it, free a
-            # utility socket first, even when opening at the global limit.
-            self._retire(min(self._idle[pooled.key], key=_PooledSocket.has_chat_continuation))
+            self._retire(pooled)
 
     def _expire(self, pooled: _PooledSocket) -> None:
         pooled.idle_timer = None
@@ -1038,7 +1058,7 @@ class ResponsesWebSocket:
         resolve_headers: Callable[[], Awaitable[tuple[dict[str, str], str]]],
     ) -> None:
         key = (self._connection, conversation_id)
-        if self._preconnect is not None or self._transports.has_idle(key):
+        if self._preconnect is not None or not self._transports.can_preconnect(key):
             return
 
         async def connect() -> _PooledSocket | None:
@@ -1047,6 +1067,8 @@ class ResponsesWebSocket:
             except ProviderError, NetworkError:
                 # The request authenticates again and owns any credential recovery.
                 return None
+            if not self._transports.can_preconnect(key):
+                return None  # Another request took the space during authentication.
             url = self._websocket_url()
             route = (conversation_id, model_id, account)
             handshake = _handshake_fingerprint(url, headers)
