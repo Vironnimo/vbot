@@ -18,6 +18,7 @@ from core.tools import (
     ToolCall,
     ToolContext,
     ToolContractError,
+    ToolExecutionConfig,
     ToolExecutor,
     ToolNotAllowedError,
     ToolRegistry,
@@ -141,6 +142,9 @@ async def test_tool_paths_take_file_urls_and_refuse_names_that_lead_elsewhere(
 
 @pytest.mark.asyncio
 async def test_handler_context_carries_the_run_configuration(tmp_path: Path) -> None:
+    # Keep positional constructors and class patterns from before API 48 intact.
+    for contract in (ToolExecutionConfig, ToolContext):
+        assert "temporary_agent" not in contract.__match_args__
     registry = ToolRegistry()
     events: list[tuple[str, JsonObject]] = []
     notes: list[str] = []
@@ -156,6 +160,8 @@ async def test_handler_context_carries_the_run_configuration(tmp_path: Path) -> 
         context.on_cancel(lambda: None)
         seen.update(
             effective_cwd=context.effective_cwd,
+            temporary_agent=context.temporary_agent,
+            skill_env_keys=context.skill_env_keys,
             resolved=context.resolve_path("src/main.py", access="display"),
             run_cancelled=context.is_cancelled(),
             call_cancelled=context.was_cancelled_by_user(),
@@ -169,6 +175,8 @@ async def test_handler_context_carries_the_run_configuration(tmp_path: Path) -> 
         "probe",
         workspace=tmp_path / "workspace",
         cwd=tmp_path / "repo",
+        temporary_agent=True,
+        skill_env_keys=("TEST_SKILL_KEY",),
         emit_hook=emit,
         note_hook=notes.append,
         cancellation_hook=lambda: True,
@@ -181,6 +189,8 @@ async def test_handler_context_carries_the_run_configuration(tmp_path: Path) -> 
     assert result == tool_success({})
     assert seen == {
         "effective_cwd": tmp_path / "repo",
+        "temporary_agent": True,
+        "skill_env_keys": ("TEST_SKILL_KEY",),
         "resolved": (tmp_path / "repo" / "src" / "main.py").resolve(),
         "run_cancelled": True,
         "call_cancelled": True,

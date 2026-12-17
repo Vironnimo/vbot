@@ -387,7 +387,7 @@ class ToolContext:
     allowed_skills: Sequence[str] | None = None
     skill_ceiling: frozenset[str] | None = None
     # Temporary Agents can use Project-addressed Sessions without joining the Team.
-    temporary_agent: bool = False
+    temporary_agent: bool = field(default=False, kw_only=True)
     # Environment credentials made available by Skills active in this Session.
     # Bash combines these transient grants with the Agent's permanent Tool settings.
     skill_env_keys: Sequence[str] = field(default_factory=tuple)
@@ -1274,7 +1274,7 @@ class ToolExecutionConfig:
     tool_result_payload_registrar: ToolResultPayloadHook | None = None
     allowed_skills: Sequence[str] | None = None
     skill_ceiling: frozenset[str] | None = None
-    temporary_agent: bool = False
+    temporary_agent: bool = field(default=False, kw_only=True)
     skill_env_keys: Sequence[str] = field(default_factory=tuple)
     tool_settings: Mapping[str, Any] | None = None
     delegation_bindings: Mapping[str, str | int] = field(default_factory=dict)
