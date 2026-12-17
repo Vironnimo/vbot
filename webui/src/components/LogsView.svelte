@@ -123,11 +123,12 @@
   let currentStream = null;
   let reconnectTimer = null;
   let destroyed = false;
-  let activeCatalogRequest = 0;
-  let activeReadRequest = 0;
+  // Catalog and file reads replace one another. A new selection supersedes
+  // both parts of an earlier load, including its loading indicators.
+  let activeLoad = 0;
 
   onMount(() => {
-    loadCatalogAndMaybeFile();
+    void loadCatalog();
 
     const compactQuery = compactFiltersMediaQuery();
     const updateCompactFilters = (event) => {
@@ -192,69 +193,42 @@
   }
 
   function retryLogLoad() {
-    return loadCatalogAndMaybeFile({
-      forceReload: true,
+    return loadCatalog({
       reconnecting: viewState.streamStatus === LOGS_STREAM_STATUS_RECONNECTING,
     });
   }
 
-  async function loadCatalogAndMaybeFile(options = {}) {
+  async function loadCatalog({ silent = false, reconnecting = false } = {}) {
     clearReconnectTimer();
-    const requestId = ++activeCatalogRequest;
-    const readRequest = activeReadRequest;
-    const isCurrent = () =>
-      !destroyed &&
-      requestId === activeCatalogRequest &&
-      readRequest === activeReadRequest;
-    const previousSelection = viewState.selectedFile;
-    viewState.loadingCatalog = options.silent !== true;
-    viewState.catalogError = '';
+    const requestId = ++activeLoad;
+    viewState.loadingCatalog = !silent;
+    viewState.loadingEntries = false;
+    if (!silent) viewState.loadError = '';
 
     try {
       const result = await listLogs();
-      if (!isCurrent()) {
-        return;
-      }
+      if (destroyed || requestId !== activeLoad) return;
 
       const selectedFile = applyLogCatalog(viewState, result);
       catalogLoaded = true;
-      const shouldLoadSelectedFile =
-        Boolean(selectedFile) &&
-        (options.forceReload === true ||
-          selectedFile !== previousSelection ||
-          logEntryCount(viewState) === 0);
-
-      if (!selectedFile) {
-        waitForLogFiles();
-        return;
+      if (selectedFile) {
+        return loadSelectedFile(selectedFile, { reconnecting });
       }
-
-      if (shouldLoadSelectedFile) {
-        await loadSelectedFile(selectedFile, {
-          reconnecting: options.reconnecting === true,
-        });
-      }
+      waitForLogFiles();
     } catch (error) {
-      if (!isCurrent()) return;
-      viewState.catalogError = `${t('logs.catalogLoadError')} ${errorMessageText(error, t('common.unknown'))}`;
-      if (
-        options.reconnecting === true &&
-        viewState.selectedFile === previousSelection
-      ) {
-        viewState.streamStatus = LOGS_STREAM_STATUS_RECONNECTING;
-        scheduleReconnect(previousSelection);
-      }
+      if (destroyed || requestId !== activeLoad) return;
+      viewState.loadError = `${t('logs.catalogLoadError')} ${errorMessageText(error, t('common.unknown'))}`;
+      if (reconnecting) reconnectStream(viewState.selectedFile);
     } finally {
-      if (!destroyed && requestId === activeCatalogRequest)
-        viewState.loadingCatalog = false;
+      if (requestId === activeLoad) viewState.loadingCatalog = false;
     }
   }
 
-  async function loadSelectedFile(file, options = {}) {
-    const requestId = activeReadRequest + 1;
-    activeReadRequest = requestId;
+  async function loadSelectedFile(file, { reconnecting = false } = {}) {
+    const requestId = ++activeLoad;
+    viewState.loadingCatalog = false;
     viewState.loadingEntries = true;
-    viewState.readError = '';
+    viewState.loadError = '';
     viewState.streamError = '';
     viewState.streamStatus = LOGS_STREAM_STATUS_CONNECTING;
 
@@ -265,7 +239,7 @@
       const result = await readLogFile(file);
       if (
         destroyed ||
-        requestId !== activeReadRequest ||
+        requestId !== activeLoad ||
         viewState.selectedFile !== file
       ) {
         return;
@@ -274,19 +248,18 @@
       replaceLogEntries(viewState, result);
       connectLogStream(file, result?.cursor);
     } catch (error) {
-      if (destroyed || requestId !== activeReadRequest) {
+      if (destroyed || requestId !== activeLoad) {
         return;
       }
 
-      viewState.readError = `${t('logs.readError')} ${errorMessageText(error, t('common.unknown'))}`;
-      if (options.reconnecting === true && viewState.selectedFile === file) {
-        viewState.streamStatus = LOGS_STREAM_STATUS_RECONNECTING;
-        scheduleReconnect(file);
+      viewState.loadError = `${t('logs.readError')} ${errorMessageText(error, t('common.unknown'))}`;
+      if (reconnecting) {
+        reconnectStream(file);
       } else {
         viewState.streamStatus = LOGS_STREAM_STATUS_IDLE;
       }
     } finally {
-      if (requestId === activeReadRequest) {
+      if (requestId === activeLoad) {
         viewState.loadingEntries = false;
       }
     }
@@ -381,11 +354,7 @@
       if (destroyed || viewState.selectedFile !== file) {
         return;
       }
-      loadCatalogAndMaybeFile({
-        silent: true,
-        forceReload: true,
-        reconnecting: true,
-      });
+      void loadCatalog({ silent: true, reconnecting: true });
     }, delay);
   }
 
@@ -406,11 +375,12 @@
       return;
     }
 
-    void loadSelectedFile(selectedFile);
+    // Retention removed the watched file. A transient failure opening its
+    // replacement must not leave the tab without a socket or another attempt.
+    void loadSelectedFile(selectedFile, { reconnecting: true });
   }
 
   function waitForLogFiles() {
-    viewState.readError = '';
     viewState.streamError = '';
     viewState.streamStatus = LOGS_STREAM_STATUS_IDLE;
     closeCurrentStream();
@@ -551,18 +521,9 @@
 <!-- The Logs tab of the Insights page (StatisticsView), which supplies the
      page header and the tab list. -->
 <section class="logs-view" aria-label={t('logs.title')}>
-  {#if viewState.catalogError}
+  {#if viewState.loadError}
     <Banner variant="error" aria-live="polite">
-      <span>{viewState.catalogError}</span>
-      <Button variant="secondary" onClick={retryLogLoad}>
-        {t('common.retry')}
-      </Button>
-    </Banner>
-  {/if}
-
-  {#if viewState.readError}
-    <Banner variant="error" aria-live="polite">
-      <span>{viewState.readError}</span>
+      <span>{viewState.loadError}</span>
       <Button variant="secondary" onClick={retryLogLoad}>
         {t('common.retry')}
       </Button>
@@ -753,13 +714,15 @@
         : t('logs.loadingFile')}
     </Banner>
   {:else if !hasFiles}
-    <EmptyState
-      fill
-      title={t('logs.emptyTitle')}
-      description={t('logs.emptySubtitle')}
-    />
+    {#if !viewState.loadError}
+      <EmptyState
+        fill
+        title={t('logs.emptyTitle')}
+        description={t('logs.emptySubtitle')}
+      />
+    {/if}
   {:else if visibleCount === 0}
-    {#if !viewState.readError || loadedCount > 0}
+    {#if !viewState.loadError || loadedCount > 0}
       <EmptyState
         fill
         title={hasActiveFilters
@@ -770,7 +733,9 @@
           : t('logs.fileEmptySubtitle')}
         actions={olderState === LOGS_OLDER_LOAD
           ? olderEntriesButton
-          : undefined}
+          : olderState === LOGS_OLDER_FULL
+            ? olderEntries
+            : undefined}
       />
     {/if}
   {:else}

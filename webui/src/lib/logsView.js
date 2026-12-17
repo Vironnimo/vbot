@@ -26,6 +26,7 @@ const SEARCHABLE_ENTRY_FIELDS = [
   'level',
   'logger_name',
   'message',
+  'continuation',
 ];
 
 const searchHaystacks = new WeakMap();
@@ -67,8 +68,7 @@ export function createLogsViewState() {
     searchText: '',
     loadingCatalog: false,
     loadingEntries: false,
-    catalogError: '',
-    readError: '',
+    loadError: '',
     streamError: '',
     streamStatus: LOGS_STREAM_STATUS_IDLE,
   };
@@ -79,6 +79,7 @@ export function applyLogCatalog(state, result) {
   const defaultFile =
     typeof result?.default_file === 'string' ? result.default_file : '';
 
+  state.loadError = '';
   state.files = files;
   state.defaultFile = defaultFile || files[0] || '';
 
@@ -103,7 +104,7 @@ export function replaceLogEntries(state, result) {
   state.selectedFile =
     typeof result?.file === 'string' ? result.file : state.selectedFile;
   resetWindow(state, logEntriesOf(result), nextBeforeOf(result));
-  state.readError = '';
+  state.loadError = '';
 }
 
 // Applies a live `reset` or `append` event of the shown file. An append first
@@ -227,6 +228,8 @@ export function logEntryCount(state) {
 
 // Only a level the loaded entries have can be chosen; anything else shows all.
 export function setLevelFilter(state, level) {
+  // The selected option remains valid after its last match ages out.
+  if (state.levelFilter === level) return level;
   const next =
     typeof level === 'string' && state.entryWindow.levelCounts.has(level)
       ? level
@@ -475,10 +478,6 @@ function searchHaystack(entry) {
       parts.push(entry[key]);
     }
   }
-  if (typeof entry?.continuation === 'string' && entry.continuation) {
-    parts.push(entry.continuation);
-  }
-
   haystack = parts.join(' ').toLowerCase();
   searchHaystacks.set(entry, haystack);
   return haystack;

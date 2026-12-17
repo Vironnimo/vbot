@@ -48,8 +48,7 @@ describe('logsView state', () => {
       searchText: '',
       loadingCatalog: false,
       loadingEntries: false,
-      catalogError: '',
-      readError: '',
+      loadError: '',
       streamError: '',
       streamStatus: LOGS_STREAM_STATUS_IDLE,
     });
@@ -69,12 +68,14 @@ describe('logsView state', () => {
     ).toBe('2026-05-11');
 
     selectLogFile(state, '2026-05-10');
+    state.loadError = 'catalog-failure';
     expect(
       applyLogCatalog(state, {
         files: ['2026-05-11', '2026-05-10', '2026-05-09'],
         default_file: '2026-05-11',
       }),
     ).toBe('2026-05-10');
+    expect(state.loadError).toBe('');
 
     // Without a default file the newest listed file is the default.
     expect(applyLogCatalog(state, { files: ['2026-05-12'] })).toBe(
@@ -222,6 +223,7 @@ describe('logsView state', () => {
       entries: [entry(50, { level: 'info' })],
     });
     expect(renderedLogEntries(state)).toEqual([]);
+    expect(setLevelFilter(state, 'error')).toBe('error');
     expect(deriveLevelOptions(state)).toEqual([
       levelOptionValue(),
       'error',
