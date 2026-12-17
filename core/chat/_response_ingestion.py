@@ -51,9 +51,7 @@ def _assistant_message_from_response(
             and all(isinstance(part, str) for part in response["reasoning_summary"])
             else None
         ),
-        reasoning_scope=(
-            reasoning_scope if reasoning is not None or reasoning_meta is not None else None
-        ),
+        reasoning_scope=reasoning_scope,
         reasoning_timing=reasoning_timing if reasoning is not None else None,
         phase=_response_phase(response),
         usage=response.get("usage"),
