@@ -1053,7 +1053,9 @@ def test_manager_projects_each_agents_effective_skill_access(
     repo = tmp_path / "repo"
     write_skill(repo / ".opencode" / "skills", "project-playbook", "Project playbook.")
     write_skill(repo / ".opencode" / "skills", "zeta", "Project zeta playbook.")
+    write_skill(repo / ".opencode" / "skills", "beta", "Disabled Project package.")
     runtime.projects.create("p", "P", repo)
+    runtime.projects.update("p", skills_project_disabled=["beta"])
     for name in ("main-private", "main-off", "zeta"):
         write_agent_skill(runtime.storage.data_dir, "main", name, "Main playbook.")
     runtime.agents.update(
@@ -1075,7 +1077,11 @@ def test_manager_projects_each_agents_effective_skill_access(
     inventory = runtime.skill_inventory()
     assert metadata_reads and set(metadata_reads.values()) == {1}
     assert (
-        next(entry for entry in inventory["skills"] if entry["name"] == "beta")["description"]
+        next(
+            entry
+            for entry in inventory["skills"]
+            if entry["name"] == "beta" and entry["project_id"] is None
+        )["description"]
         == "Fresh metadata fixture."
     )
     main, two = inventory["agents"]
@@ -1138,6 +1144,9 @@ def test_manager_projects_each_agents_effective_skill_access(
     assert package_ids["main-private"] == entries[("main-private", "main", None)]
     assert package_ids["project-playbook"] == entries[("project-playbook", None, "p")]
     assert package_ids["alpha"] == entries[("alpha", None, None)]
+    assert package_ids["beta"] == entries[("beta", None, None)]
+    [beta] = [row for row in inventory["projects"][0]["skills"] if row["name"] == "beta"]
+    assert beta == {"name": "beta", "package_id": entries[("beta", None, "p")], "active": False}
 
 
 def test_manager_projects_each_projects_skill_pool(runtime: Runtime, tmp_path: Path) -> None:

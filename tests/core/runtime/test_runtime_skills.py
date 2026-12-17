@@ -145,10 +145,12 @@ def test_project_context_grants_its_active_project_skills(runtime: Runtime, tmp_
     repo.mkdir()
     write_project_skill(repo, "active-project-skill", "Active Project workflow.")
     write_project_skill(repo, "disabled-project-skill", "Disabled Project workflow.")
+    write_project_skill(repo, "fallback", "Disabled Project package.")
+    write_skill(runtime.global_skills_dir, "fallback", "Global package.")
     runtime.projects.create("p", "P", repo)
     project = runtime.projects.update(
         "p",
-        skills_project_disabled=["disabled-project-skill"],
+        skills_project_disabled=["disabled-project-skill", "fallback"],
     )
 
     # Project Context grants only active Project Skills even to an Identity Agent
@@ -158,6 +160,18 @@ def test_project_context_grants_its_active_project_skills(runtime: Runtime, tmp_
     assert {skill.name for skill in runtime.project_context_skills(project.project_id)} == {
         "active-project-skill",
     }
+    # Personal grants cannot reactivate a disabled Project package. A lower
+    # priority package still requires its own grant.
+    for scoped in (registry, runtime.skills_for(project.project_id)):
+        assert "disabled-project-skill" not in _names(scoped)
+        assert scoped.get("fallback").description == "Global package."
+    for allowed in (["*"], ["disabled-project-skill", "fallback"]):
+        granted = {skill.name for skill in registry.filter_allowed(allowed)}
+        assert "disabled-project-skill" not in granted
+        assert "fallback" in granted
+    assert runtime.project_skill_names(project.project_id) == frozenset(
+        {"active-project-skill", "disabled-project-skill", "fallback"}
+    )
 
     # A claude-format project reads only ``.claude/skills/``; one format per project.
     claude_repo = tmp_path / "claude-repo"

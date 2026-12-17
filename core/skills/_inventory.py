@@ -593,7 +593,6 @@ class SkillInventory:
         bundle: _ProjectSkillBundle,
     ) -> dict[str, Any]:
         """Project one Project's own Skills and which ones are active."""
-        project_skills = self._owner._project_skills_in_bundle(bundle)
         active = set(effective_project_allowed_skills(project, bundle.names))
         entries = [
             {
@@ -601,7 +600,7 @@ class SkillInventory:
                 "package_id": package_ids.get((skill.path, project.project_id)),
                 "active": skill.name in active,
             }
-            for skill in project_skills
+            for skill in bundle.own_skills
         ]
         return {
             "project_id": project.project_id,

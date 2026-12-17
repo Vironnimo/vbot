@@ -12,6 +12,8 @@ Status and path-resolution failures follow the same diagnostic boundary as reads
 
 A `skill_directories` entry that points directly to a package uses that configured directory as its disable location. Shared and individually scanned bundled packages retain their containing home.
 
+Project and Identity registries exclude `skills_project_disabled` packages at each Project root before resolving names. A personal wildcard or explicit grant can then select a lower-priority source but cannot reactivate the Project package. The same `SkillScan` supplies the complete Project pool for the manager, including disabled packages and the saved SSH catalog.
+
 An Identity Agent with exclusions always resolves such a scoped registry; the per-(Project, Agent) cache entry is reused only while it carries the Agent's current `excluded_skills`, so `agent.update` or a hand edit of `agent.json` needs no explicit invalidation (`test_runtime_skills.py`).
 
 Scoped Project/Agent scans publish only if no invalidation or credential refresh occurred during I/O; cache access and publication are synchronized without holding the lock during scans (`test_runtime_skill_cache_races.py`). Global and scoped scans share the same global root ordering and origin rules.
