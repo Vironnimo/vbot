@@ -534,7 +534,8 @@ def _optional_number(value: Any, field_name: str) -> float | None:
     number = float(value)
     if not isfinite(number):
         raise UsageHistoryError(f"{field_name} must be finite")
-    return number
+    # SQLite reads -0.0 back as 0.0. Bind the login proof to that same value.
+    return number or 0.0
 
 
 def _require_exact_keys(raw: JsonObject, expected: frozenset[str], context: str) -> None:

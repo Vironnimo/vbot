@@ -36,6 +36,7 @@ from core.providers.accounts import (
     split_connection_id,
     validate_account_id,
 )
+from core.providers.openai_subscription_auth import openai_usage_fingerprint
 from core.providers.providers import (
     ConnectionConfig,
     ProviderRegistry,
@@ -191,6 +192,21 @@ class ProviderCredentialResolver:
         if used_token is not None and credential != used_token:
             return None
         return credential_fingerprint(credential)
+
+    def account_usage_fingerprint(
+        self,
+        account: Account,
+        *,
+        used_token: str | None = None,
+        used_chatgpt_account_id: str | None = None,
+    ) -> str | None:
+        """Check the login that supplied a usage measurement without refreshing it."""
+        if account.provider_id != "openai":
+            return self.account_catalog_fingerprint(account, used_token=used_token)
+        token = self._token_store.load(account) if self._token_store else None
+        if token is None or (used_token is not None and used_token != token.access_token):
+            return None
+        return openai_usage_fingerprint(token.access_token, token.extra, used_chatgpt_account_id)
 
     def account_model_routes(self, provider_id: str, connection_id: str) -> ModelAccountRoutes:
         """Snapshot Account access once for a list or a single routing decision."""

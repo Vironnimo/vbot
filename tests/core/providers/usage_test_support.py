@@ -9,7 +9,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from core.providers.accounts import ConnectionRef, ProviderAccount
+from core.providers.account_catalogs import credential_fingerprint
+from core.providers.accounts import Account, ConnectionRef, ProviderAccount
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 
 
@@ -51,6 +52,19 @@ class FakeCredentials:
     def __init__(self, usable: set[str]) -> None:
         self._usable = usable
         self.accounts = [ProviderAccount("default", True, "data_dir")]
+        self.tokens: dict[str, str] = {}
+
+    def account_usage_fingerprint(
+        self,
+        account: Account,
+        *,
+        used_token: str | None = None,
+        used_chatgpt_account_id: str | None = None,
+    ) -> str | None:
+        token = self.tokens.get(account.connection_id, "access-token")
+        if used_token is not None and used_token != token:
+            return None
+        return credential_fingerprint(token)
 
     def has_credentials(self, provider_id: str, connection_id: str | None = None) -> bool:
         return connection_id in self._usable
@@ -84,7 +98,7 @@ class FakeRuntime:
     ) -> None:
         self._providers = providers
         self._credentials = credentials
-        self._tokens = tokens or {}
+        self._credentials.tokens = tokens or {}
         self._extras = extras or {}
 
     @property
@@ -96,7 +110,7 @@ class FakeRuntime:
         return self._credentials
 
     def get_connection_token_getter(self, connection: ConnectionRef) -> Any:
-        token = self._tokens.get(connection.connection_id, "access-token")
+        token = self._credentials.tokens.get(connection.connection_id, "access-token")
 
         async def _getter() -> str:
             return token

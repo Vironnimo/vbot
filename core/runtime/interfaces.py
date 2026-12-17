@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
-from core.providers.accounts import ConnectionRef, ProviderAccount
+from core.providers.accounts import Account, ConnectionRef, ProviderAccount
 
 if TYPE_CHECKING:
     from core.agents.agents import AgentStore
@@ -104,6 +104,16 @@ class ProviderCredentialResolverProtocol(Protocol):
 
     def list_accounts(self, provider_id: str, local_connection_id: str) -> list[ProviderAccount]:
         """Return the connection's accounts, default first then sorted."""
+        ...
+
+    def account_usage_fingerprint(
+        self,
+        account: Account,
+        *,
+        used_token: str | None = None,
+        used_chatgpt_account_id: str | None = None,
+    ) -> str | None:
+        """Identify the login and route for a usage measurement without a Provider call."""
         ...
 
     def resolve_account_id(
