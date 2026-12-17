@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
+import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
@@ -170,6 +171,8 @@ def object_fields(schema: Mapping[str, Any], root: Any) -> ObjectFields | None:
 
 def _schema_parts(schema: Mapping[str, Any], root: Any) -> list[Mapping[str, Any]] | None:
     """Read each schema applying to the same value once, in declaration order."""
+    if "$ref" not in schema and "allOf" not in schema:
+        return [schema]
     parts: list[Mapping[str, Any]] = []
     pending: list[Any] = [schema]
     visited: set[int] = set()
@@ -191,42 +194,66 @@ def _schema_parts(schema: Mapping[str, Any], root: Any) -> list[Mapping[str, Any
     return parts
 
 
-def repair_shape(schema: JsonObject, root: JsonObject) -> JsonObject:
-    """Collect conversion hints only. Validate candidates against the original schema.
+def field_declarations(schema: Mapping[str, Any], key: str) -> list[Any]:
+    """Return all explicit matches in one schema, before additionalProperties applies."""
+    properties = schema.get("properties", {})
+    matches = [properties[key]] if key in properties else []
+    for pattern, constraint in schema.get("patternProperties", {}).items():
+        if re.search(pattern, key):
+            matches.append(constraint)
+    return matches
 
-    A sibling's properties do not replace the referenced ones. Where several
-    declarations constrain one field, repair it against their conjunction.
-    """
-    if "$ref" not in schema and "allOf" not in schema:
-        return schema
-    parts = _schema_parts(schema, root)
-    if parts is None:
-        return schema
-    shape = dict(schema)
-    fields: dict[str, list[Any]] = {}
-    for part in parts:
-        for key in (
-            "type",
-            "items",
-            "prefixItems",
-            "additionalProperties",
-            "patternProperties",
-            "oneOf",
-            "anyOf",
-        ):
-            if key in part:
-                shape.setdefault(key, part[key])
-        properties = part.get("properties")
-        if isinstance(properties, dict):
-            shape.setdefault("properties", {})
-            for name, value in properties.items():
-                fields.setdefault(name, []).append(value)
-    if fields:
-        shape["properties"] = {
-            name: values[0] if len(values) == 1 else {"allOf": values}
-            for name, values in fields.items()
-        }
-    return shape
+
+def _conjunction(constraints: list[Any]) -> Any:
+    if not constraints:
+        return None
+    return constraints[0] if len(constraints) == 1 else {"allOf": constraints}
+
+
+class RepairShape:
+    """Read conversion hints across conjuncts without replacing the schema used for validation."""
+
+    def __init__(self, schema: JsonObject, root: JsonObject) -> None:
+        self.schema = schema
+        self.parts = _schema_parts(schema, root) or [schema]
+        self.types: set[str] = set()
+        for part in self.parts:
+            declared = part.get("type")
+            if isinstance(declared, str):
+                self.types.add(declared)
+            elif isinstance(declared, list):
+                self.types.update(declared)
+        if not self.types:
+            if any("properties" in part for part in self.parts):
+                self.types.add("object")
+            if any("items" in part or "prefixItems" in part for part in self.parts):
+                self.types.add("array")
+
+    def alternatives(self) -> Iterator[Any]:
+        for part in self.parts:
+            for keyword in ("oneOf", "anyOf"):
+                yield from part.get(keyword, ())
+
+    def field(self, key: str) -> Any:
+        constraints = []
+        for part in self.parts:
+            # A matching pattern excludes this part's additionalProperties,
+            # even if the pattern places no restriction on the value.
+            if matches := field_declarations(part, key):
+                constraints.extend(matches)
+            elif "additionalProperties" in part:
+                constraints.append(part["additionalProperties"])
+        return _conjunction(constraints)
+
+    def item(self, index: int) -> Any:
+        constraints = []
+        for part in self.parts:
+            prefix = part.get("prefixItems", ())
+            if index < len(prefix):
+                constraints.append(prefix[index])
+            elif "items" in part:
+                constraints.append(part["items"])
+        return _conjunction(constraints)
 
 
 def declared_parameters(schema: Any) -> tuple[dict[str, Any], tuple[str, ...]]:

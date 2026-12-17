@@ -745,30 +745,89 @@ async def test_dispatch_repairs_referenced_and_sibling_fields_together() -> None
         received.append(arguments)
         return tool_success({})
 
+    choice = {"type": ["boolean", "integer"]}
+    allowed = {"enum": [True, False, 0]}
     base = {
         "properties": {
             "count": {"type": "integer", "minimum": 2},
-            "choice": {"type": ["boolean", "integer"]},
+            "choice": choice,
+            "choices": {"type": "array", "items": choice},
         },
     }
     schema = {
         "type": "object",
         "$defs": {"base": {"allOf": [base]}},
         "$ref": "#/$defs/base",
-        "properties": {"enabled": {"type": "boolean"}, "choice": {"enum": [True, False, 0]}},
+        "properties": {
+            "enabled": {"type": "boolean"},
+            "choice": allowed,
+            "choices": {"type": "array", "items": allowed},
+        },
         "required": ["count", "choice", "enabled"],
     }
     registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
-    arguments = {"count": "2", "enabled": "yes", "choice": "1"}
+    arguments = {"count": "2", "enabled": "yes", "choice": "1", "choices": ["1"]}
     await registry.dispatch(make_context("sample"), arguments, ["sample"])
 
     # "0" could mean either false or zero. The other cases violate the
     # referenced lower bound or the sibling's type after representation repair.
-    for invalid in ({"choice": "0"}, {"count": "1"}, {"enabled": "maybe"}):
+    for invalid in ({"choice": "0"}, {"choices": ["0"]}, {"count": "1"}, {"enabled": "maybe"}):
         with pytest.raises(ToolContractError):
             await registry.dispatch(make_context("sample"), arguments | invalid, ["sample"])
-    assert received == [{"count": 2, "enabled": True, "choice": True}]
+    assert received == [{"count": 2, "enabled": True, "choice": True, "choices": [True]}]
     assert received[0]["choice"] is True
+    assert received[0]["choices"][0] is True
+
+
+@pytest.mark.asyncio
+async def test_dispatch_respects_a_closed_branch_even_for_a_sibling_parameter() -> None:
+    registry = ToolRegistry()
+    schema = {
+        "type": "object",
+        "$defs": {"base": _input_schema()},
+        "$ref": "#/$defs/base",
+        "properties": {"enabled": {"type": "boolean"}},
+    }
+    registry.register(
+        "sample",
+        "Sample.",
+        schema,
+        lambda _c, _a: pytest.fail("unexpected call"),
+        open_input_schema=True,
+    )
+    with pytest.raises(ToolContractError):
+        await registry.dispatch(
+            make_context("sample"), {"count": "2", "enabled": "yes"}, ["sample"]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_dispatch_refuses_two_readings_across_reference_and_sibling_alternatives(
+    union: str, reverse: bool
+) -> None:
+    # Each declaration suggests a different conversion, and both accept both results.
+    first = {union: [{"type": "boolean"}, {"const": 1}]}
+    second = {union: [{"type": "integer"}, {"const": True}]}
+    if reverse:
+        first, second = second, first
+    registry = ToolRegistry()
+    schema = {
+        "type": "object",
+        "$defs": {"base": {"properties": {"choice": first}}},
+        "$ref": "#/$defs/base",
+        "properties": {"choice": second},
+    }
+    registry.register(
+        "sample",
+        "Sample.",
+        schema,
+        lambda _c, _a: pytest.fail("unexpected call"),
+        open_input_schema=True,
+    )
+    with pytest.raises(ToolContractError):
+        await registry.dispatch(make_context("sample"), {"choice": "1"}, ["sample"])
 
 
 _NAMED_FIELDS: JsonObject = {
@@ -946,6 +1005,22 @@ def test_scalar_encodings_convert_only_when_unambiguous(
             {"payload": {"request": {"operation": "DELETE"}, "CamelCase": " YES "}, "text": "  "},
             True,
             id="arbitrary-payload-and-whitespace",
+        ),
+        pytest.param(
+            {
+                "payload": {
+                    "allOf": [
+                        {
+                            "type": "object",
+                            "patternProperties": {"^tag": {}},
+                            "additionalProperties": {"type": "integer"},
+                        }
+                    ]
+                }
+            },
+            {"payload": {"tag2": "3", "x": 2}},
+            True,
+            id="pattern-matches-are-not-additional-fields",
         ),
         *(
             pytest.param(

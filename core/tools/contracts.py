@@ -31,6 +31,7 @@ from core.tools._schema_reading import (
     SCHEMA_MAPS,
     current_dialect_schema,
     declared_parameters,
+    field_declarations,
     object_fields,
 )
 from core.tools.model_names import model_tool_name
@@ -702,13 +703,14 @@ def _argument_problems(
         received = _received(arguments)
         return [f"Arguments must be a JSON object of named parameters; received {received}."], True
     problems: list[str] = []
-    names_matter = False
+    unknown: set[str] = set()
     parameters = _closed_root_parameters(schema)
     if parameters is not None:
         for key in arguments:
             if key not in parameters and key not in unadvertised:
                 problems.append(_unknown_parameter(key, parameters, arguments))
-                names_matter = True
+                unknown.add(key)
+    names_matter = bool(unknown)
     advertised = {key: value for key, value in arguments.items() if key not in unadvertised}
     errors = list(validator.iter_errors(advertised))
     supplied = {key: arguments[key] for key in unadvertised if key in arguments}
@@ -717,12 +719,9 @@ def _argument_problems(
         errors.extend(extra.iter_errors(supplied))
     for error in errors:
         best = _best_validation_error(error)
-        root_unknown = best.validator == "additionalProperties" and not best.absolute_path
-        if root_unknown and parameters is not None:
-            continue
         if best.validator == "required":
             names_matter = True
-        for problem in _describe_problem(schema, best):
+        for problem in _describe_problem(schema, best, unknown):
             if problem not in problems:
                 problems.append(problem)
     return problems, names_matter
@@ -819,7 +818,7 @@ def ignored_fields_note(tool_name: str, names: Collection[str]) -> str:
     return f"{listed} had no effect: {tool_name} has no such parameters."
 
 
-def _describe_problem(root_schema: Any, error: ValidationError) -> list[str]:
+def _describe_problem(root_schema: Any, error: ValidationError, unknown: set[str]) -> list[str]:
     field = _field_name(error.absolute_path)
     subject = f'"{field}"' if field else "The arguments"
     keyword = error.validator
@@ -833,11 +832,13 @@ def _describe_problem(root_schema: Any, error: ValidationError) -> list[str]:
             if name not in instance
         ]
     if keyword == "additionalProperties" and isinstance(instance, dict):
-        properties = error.schema.get("properties", {}) if isinstance(error.schema, dict) else {}
+        # A closed branch may forbid a name another branch declares. Suppress
+        # only names already reported as unknown to the entire Tool.
+        branch = error.schema if isinstance(error.schema, Mapping) else {}
         return [
             f'"{_field_name([*error.absolute_path, key])}" is not a known field of {subject}.'
             for key in instance
-            if key not in properties
+            if (error.absolute_path or key not in unknown) and not field_declarations(branch, key)
         ]
     if keyword == "type":
         default_hint = _optional_property_default_hint(root_schema, error)

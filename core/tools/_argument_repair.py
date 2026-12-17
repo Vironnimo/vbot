@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from jsonschema.exceptions import ValidationError
 
 from core.tools._contract_error import ToolContractError
-from core.tools._schema_reading import repair_shape
+from core.tools._schema_reading import RepairShape, object_fields
 from core.utils.json_text import escape_inner_quotes
 
 JsonObject = dict[str, Any]
@@ -50,19 +50,19 @@ def normalize_schema_value(
         return value
 
     validator = root_validator.evolve(schema=schema)
-    resolved = repair_shape(schema, root_schema)
+    shape = RepairShape(schema, root_schema)
     # Repair declared value encodings without reinterpreting object keys.
     # Open application payloads retain their supplied field names.
     if isinstance(value, dict):
         value = _normalize_object_value(
-            value, resolved, root_schema=root_schema, root_validator=root_validator
+            value, shape, root_schema=root_schema, root_validator=root_validator
         )
-    elif isinstance(value, list) and "array" in _declared_json_types(resolved):
+    elif isinstance(value, list) and "array" in shape.types:
         value = _normalize_array_value(
-            value, resolved, root_schema=root_schema, root_validator=root_validator
+            value, shape, root_schema=root_schema, root_validator=root_validator
         )
     if (
-        "integer" in _declared_json_types(resolved)
+        "integer" in shape.types
         and isinstance(value, float)
         and math.isfinite(value)
         and value.is_integer()
@@ -71,31 +71,17 @@ def normalize_schema_value(
     if validator.is_valid(value):
         return value
 
-    candidates = _direct_normalization_candidates(
+    candidates = _normalization_candidates(
         value,
-        resolved,
+        shape,
         root_schema=root_schema,
         root_validator=root_validator,
     )
 
-    for keyword in ("oneOf", "anyOf"):
-        branches = resolved.get(keyword)
-        if not isinstance(branches, list):
-            continue
-        for branch in branches:
-            candidates.append(
-                normalize_schema_value(
-                    value,
-                    branch,
-                    root_schema=root_schema,
-                    root_validator=root_validator,
-                )
-            )
-
     # A branch on its own can have several readings even when the complete
     # schema above admits just one. Only try successive branch repairs if
     # the combined field and type hints did not produce a valid candidate.
-    all_of = resolved.get("allOf")
+    all_of = schema.get("allOf")
     if isinstance(all_of, list) and not any(validator.is_valid(item) for item in candidates):
         combined = value
         for branch in all_of:
@@ -117,14 +103,14 @@ def normalize_schema_value(
     return min(candidates, key=lambda candidate: _validation_score(validator, candidate))
 
 
-def _direct_normalization_candidates(
+def _normalization_candidates(
     value: Any,
-    schema: JsonObject,
+    shape: RepairShape,
     *,
     root_schema: JsonObject,
     root_validator: Draft202012Validator,
 ) -> list[Any]:
-    declared_types = _declared_json_types(schema)
+    declared_types = shape.types
     candidates: list[Any] = []
 
     if isinstance(value, str):
@@ -143,7 +129,7 @@ def _direct_normalization_candidates(
             candidates.append(
                 _normalize_array_value(
                     value,
-                    schema,
+                    shape,
                     root_schema=root_schema,
                     root_validator=root_validator,
                 )
@@ -151,7 +137,7 @@ def _direct_normalization_candidates(
         if "object" in declared_types:
             object_value = _normalize_object_string(
                 value,
-                schema,
+                shape,
                 root_schema=root_schema,
                 root_validator=root_validator,
             )
@@ -169,21 +155,21 @@ def _direct_normalization_candidates(
         candidates.append(
             _normalize_array_value(
                 value,
-                schema,
+                shape,
                 root_schema=root_schema,
                 root_validator=root_validator,
             )
         )
     if "array" in declared_types and value is not None and not isinstance(value, list):
-        item_schema = schema.get("items")
+        item_schema = shape.item(0)
         # XML-shaped lists of text have one `item` field. Never unwrap business
         # objects or arrays whose items could themselves be objects.
         if (
             isinstance(value, dict)
             and set(value) == {"item"}
             and isinstance(item_schema, dict)
-            and _declared_json_types(repair_shape(item_schema, root_schema)) == ("string",)
-            and "prefixItems" not in schema
+            and RepairShape(item_schema, root_schema).types == {"string"}
+            and not any("prefixItems" in part for part in shape.parts)
         ):
             items = value["item"]
             if isinstance(items, str) or (
@@ -192,7 +178,7 @@ def _direct_normalization_candidates(
                 candidates.append(
                     _normalize_array_value(
                         [items] if isinstance(items, str) else items,
-                        schema,
+                        shape,
                         root_schema=root_schema,
                         root_validator=root_validator,
                     )
@@ -200,7 +186,7 @@ def _direct_normalization_candidates(
         candidates.append(
             _normalize_array_value(
                 value,
-                schema,
+                shape,
                 root_schema=root_schema,
                 root_validator=root_validator,
             )
@@ -209,26 +195,25 @@ def _direct_normalization_candidates(
         candidates.append(
             _normalize_object_value(
                 value,
-                schema,
+                shape,
                 root_schema=root_schema,
                 root_validator=root_validator,
             )
         )
 
+    # Keep every reading until the original schema has checked all of its
+    # constraints. A single alternative cannot decide intent on its own.
+    for branch in shape.alternatives():
+        if isinstance(branch, dict):
+            candidates.extend(
+                _normalization_candidates(
+                    value,
+                    RepairShape(branch, root_schema),
+                    root_schema=root_schema,
+                    root_validator=root_validator,
+                )
+            )
     return candidates
-
-
-def _declared_json_types(schema: JsonObject) -> tuple[str, ...]:
-    declared = schema.get("type")
-    if isinstance(declared, str):
-        return (declared,)
-    if isinstance(declared, list):
-        return tuple(item for item in declared if isinstance(item, str))
-    if isinstance(schema.get("properties"), dict):
-        return ("object",)
-    if "items" in schema or "prefixItems" in schema:
-        return ("array",)
-    return ()
 
 
 def _coerce_numeric_string(text: str, *, integer_only: bool) -> int | float | None:
@@ -282,7 +267,7 @@ def coerce_boolean(value: object) -> bool | None:
 
 def _normalize_array_value(
     value: Any,
-    schema: JsonObject,
+    shape: RepairShape,
     *,
     root_schema: JsonObject,
     root_validator: Draft202012Validator,
@@ -295,7 +280,7 @@ def _normalize_array_value(
             raise
         except json.JSONDecodeError:
             repaired = _repaired_json_text(
-                value, schema, root_schema=root_schema, root_validator=root_validator
+                value, shape.schema, root_schema=root_schema, root_validator=root_validator
             )
             if isinstance(repaired, list):
                 return repaired
@@ -306,13 +291,9 @@ def _normalize_array_value(
             parsed = decoded
     values = parsed if isinstance(parsed, list) else [parsed]
 
-    prefix_items = schema.get("prefixItems")
-    item_schema = schema.get("items")
     normalized: list[Any] = []
     for index, item in enumerate(values):
-        schema_for_item: Any = item_schema
-        if isinstance(prefix_items, list) and index < len(prefix_items):
-            schema_for_item = prefix_items[index]
+        schema_for_item = shape.item(index)
         normalized.append(
             normalize_schema_value(
                 item,
@@ -328,7 +309,7 @@ def _normalize_array_value(
 
 def _normalize_object_string(
     value: str,
-    schema: JsonObject,
+    shape: RepairShape,
     *,
     root_schema: JsonObject,
     root_validator: Draft202012Validator,
@@ -339,7 +320,7 @@ def _normalize_object_string(
         raise
     except json.JSONDecodeError:
         repaired = _repaired_json_text(
-            value, schema, root_schema=root_schema, root_validator=root_validator
+            value, shape.schema, root_schema=root_schema, root_validator=root_validator
         )
         return repaired if isinstance(repaired, dict) else None
     except TypeError, ValueError, RecursionError:
@@ -348,7 +329,7 @@ def _normalize_object_string(
         return None
     return _normalize_object_value(
         parsed,
-        schema,
+        shape,
         root_schema=root_schema,
         root_validator=root_validator,
     )
@@ -518,19 +499,15 @@ def _schema_field_names(schema: Any, root_schema: JsonObject, depth: int = 0) ->
     """Return every property name declared in ``schema`` and the schemas inside it."""
     if not isinstance(schema, dict) or depth > _FIELD_NAME_DEPTH:
         return set()
-    resolved = repair_shape(schema, root_schema)
+    shape = RepairShape(schema, root_schema)
     names: set[str] = set()
-    properties = resolved.get("properties")
-    nested: list[Any] = []
-    if isinstance(properties, dict):
+    nested = list(shape.alternatives())
+    for part in shape.parts:
+        properties = part.get("properties", {})
         names.update(properties)
         nested.extend(properties.values())
-    for keyword in ("items", "additionalProperties"):
-        nested.append(resolved.get(keyword))
-    for keyword in ("prefixItems", "anyOf", "oneOf", "allOf"):
-        branches = resolved.get(keyword)
-        if isinstance(branches, list):
-            nested.extend(branches)
+        nested.extend(part.get("prefixItems", ()))
+        nested.extend(part.get(keyword) for keyword in ("items", "additionalProperties"))
     for child in nested:
         names.update(_schema_field_names(child, root_schema, depth + 1))
     return names
@@ -548,40 +525,35 @@ def _declared_fields_only(value: Any, schema: Any, root_schema: JsonObject) -> b
     """
     if not isinstance(schema, dict):
         return True
-    resolved = repair_shape(schema, root_schema)
+    shape = RepairShape(schema, root_schema)
     if isinstance(value, dict):
-        properties = resolved.get("properties")
-        if not isinstance(properties, dict):
+        fields = object_fields(schema, root_schema)
+        if fields is None or not fields.declared:
             return True
-        closed = (
-            resolved.get("additionalProperties", False) is False
-            and "patternProperties" not in resolved
-        )
-        if closed and any(key not in properties for key in value):
+        if not fields.open and any(key not in fields.properties for key in value):
             return False
         return all(
-            _declared_fields_only(item, properties.get(key), root_schema)
+            _declared_fields_only(item, shape.field(key), root_schema)
             for key, item in value.items()
         )
     if isinstance(value, list):
-        items = resolved.get("items")
-        return all(_declared_fields_only(item, items, root_schema) for item in value)
+        return all(
+            _declared_fields_only(item, shape.item(index), root_schema)
+            for index, item in enumerate(value)
+        )
     return True
 
 
 def _normalize_object_value(
     value: JsonObject,
-    schema: JsonObject,
+    shape: RepairShape,
     *,
     root_schema: JsonObject,
     root_validator: Draft202012Validator,
 ) -> JsonObject:
-    properties = schema.get("properties")
-    property_schemas = properties if isinstance(properties, dict) else {}
-    additional_schema = schema.get("additionalProperties")
     normalized: JsonObject = {}
     for key, item in value.items():
-        item_schema = property_schemas.get(key, additional_schema)
+        item_schema = shape.field(key)
         normalized[key] = (
             normalize_schema_value(
                 item, item_schema, root_schema=root_schema, root_validator=root_validator
