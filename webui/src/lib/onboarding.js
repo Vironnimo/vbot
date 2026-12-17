@@ -3,6 +3,7 @@ import {
   getAddableConnections,
   getProviderItems,
   getUsableProviderItems,
+  isExternalConnection,
   supportsProviderSetup,
 } from './settingsView/providers.js';
 import {
@@ -43,13 +44,39 @@ export function isOperational(settings) {
   return getUsableProviderItems(settings).length > 0;
 }
 
+// External enrollment sets usable before the native login succeeds.
+export function isSetupConnectionReady(connection) {
+  return (
+    connection?.usable === true &&
+    (!isExternalConnection(connection) ||
+      connection.external_auth?.connected === true)
+  );
+}
+
+export function readySetupProviders(settings) {
+  return getProviderItems(settings).filter((provider) =>
+    provider.connections?.some(isSetupConnectionReady),
+  );
+}
+
+export function setupConnectionChoices(provider) {
+  const addable = getAddableConnections(provider);
+  return (provider?.connections ?? []).filter(
+    (connection) =>
+      addable.includes(connection) ||
+      (isExternalConnection(connection) &&
+        connection.usable === true &&
+        !isSetupConnectionReady(connection)),
+  );
+}
+
 export function agentNeedsModel(agent) {
   const model = typeof agent?.model === 'string' ? agent.model.trim() : '';
   return model.length === 0;
 }
 
 export function connectedProviderId(settings, preferredId = '') {
-  const usable = getUsableProviderItems(settings);
+  const usable = readySetupProviders(settings);
   return (
     usable.find((provider) => provider.id === preferredId)?.id ??
     usable[0]?.id ??
@@ -59,7 +86,7 @@ export function connectedProviderId(settings, preferredId = '') {
 
 // Choose the Provider first. Skip the method chooser only if there is no choice.
 export function providerModalScope(provider) {
-  const addable = getAddableConnections(provider);
+  const addable = setupConnectionChoices(provider);
   if (!provider || addable.length === 0) return null;
   return {
     scopedProvider: provider,
@@ -78,7 +105,7 @@ export function onboardingProviders(settings, search = '') {
       );
       return {
         provider,
-        connected: connections.some((connection) => connection.usable === true),
+        connected: connections.some(isSetupConnectionReady),
         scope: provider.custom ? null : providerModalScope(provider),
         methodTypes: [
           ...new Set(connections.map((connection) => connection.type)),

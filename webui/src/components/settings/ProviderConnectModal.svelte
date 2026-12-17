@@ -16,6 +16,7 @@
     updateSettings,
   } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
+  import { setupConnectionChoices } from '$lib/onboarding.js';
   import { writeClipboardText } from '$lib/clipboard.js';
   import {
     DEFAULT_ACCOUNT_ID,
@@ -49,12 +50,18 @@
     onClose = noop,
   } = $props();
 
+  function connectionChoices(provider) {
+    return setupMode
+      ? setupConnectionChoices(provider)
+      : getAddableConnections(provider);
+  }
+
   function initialConnection() {
     if (scopedConnection) {
       return scopedConnection;
     }
     if (scopedProvider) {
-      const addable = getAddableConnections(scopedProvider);
+      const addable = connectionChoices(scopedProvider);
       if (addable.length === 1) {
         return addable[0];
       }
@@ -111,7 +118,7 @@
               : 'oauth',
   );
   let methodOptions = $derived(
-    selectedProvider ? getAddableConnections(selectedProvider) : [],
+    selectedProvider ? connectionChoices(selectedProvider) : [],
   );
   let canGoBack = $derived(computeCanGoBack(step));
   let filteredProviders = $derived(filterProviders(providers, providerQuery));
@@ -245,7 +252,7 @@
     selectedProvider = provider;
     executablePath = provider.executable_path ?? '';
     errorMessage = '';
-    const addable = getAddableConnections(provider);
+    const addable = connectionChoices(provider);
     if (addable.length === 1) {
       selectedConnection = addable[0];
     }
@@ -440,7 +447,7 @@
     if (closed || signal.aborted) return null;
     const providerId = selectedProvider.id;
     const connectionId = getPublicConnectionId(selectedConnection);
-    if (!claudeEnrolled) {
+    if (!claudeEnrolled && !(setupMode && selectedConnection.added)) {
       const result = await callConnectProvider(
         providerId,
         connectionId,

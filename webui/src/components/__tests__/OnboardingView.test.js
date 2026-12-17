@@ -670,15 +670,20 @@ describe('OnboardingView', () => {
     expect(byText('[role="dialog"] button', 'Add provider')).toBeTruthy();
   });
 
-  it.each(['claude-agent', 'external-login'])(
-    'keeps %s setup open after enrollment until the login check succeeds',
-    async (providerId) => {
+  it.each([
+    ['claude-agent', 'reopen'],
+    ['external-login', 'retry'],
+  ])(
+    'keeps %s setup open until the login check succeeds (%s)',
+    async (providerId, action) => {
       const connection = {
         id: providerId + ':subscription',
+        provider_id: providerId,
         type: 'external',
         label: 'External login',
         added: false,
         usable: false,
+        accounts: [{ id: 'default', usable: true }],
       };
       const checks = [];
       rpcMock.mockImplementation(async (method, params) => {
@@ -689,17 +694,30 @@ describe('OnboardingView', () => {
           checks.push(method);
           connection.added = true;
           connection.usable = true;
-          return checks.length === 1
-            ? { connected: false, status: 'logged_out' }
-            : { connected: true, status: 'ready' };
+          connection.external_auth =
+            checks.length === 1
+              ? { connected: false, status: 'logged_out' }
+              : { connected: true, status: 'ready' };
+          return connection.external_auth;
         }
         const result = await server.rpc(method, params);
         if (method === 'settings.get') {
           result.providers.items = [
             {
               id: providerId,
-              name: 'External',
+              name: connection.added ? 'External (added)' : 'External',
               connections: [{ ...connection }],
+            },
+          ];
+        } else if (method === 'connection.list') {
+          result.connections = [{ ...connection }];
+        } else if (method === 'model.list') {
+          result.models = [
+            {
+              ...openrouterModels()[0],
+              id: providerId + '/chat',
+              provider_id: providerId,
+              model_id: 'chat',
             },
           ];
         }
@@ -731,14 +749,33 @@ describe('OnboardingView', () => {
       props.modelsRefreshToken += 1;
       await waitFor(() =>
         expect(
-          document.querySelector('.onboarding-provider-row--connected'),
+          byText('.onboarding-provider-row', 'External (added)'),
         ).toBeTruthy(),
       );
       expect(server.state.setup.step).toBe('provider');
       expect(document.querySelector(feedback)).toBeTruthy();
+      if (action === 'reopen') {
+        byText('[role="dialog"] button', t('common.cancel')).click();
+        await waitFor(() =>
+          expect(document.querySelector('[role="dialog"]')).toBeNull(),
+        );
+        expect(
+          document.querySelector('.onboarding-provider-row--connected'),
+        ).toBeNull();
+        expect(document.querySelector('.onboarding-continue').disabled).toBe(
+          true,
+        );
+        const row = byText('.onboarding-provider-row', 'External');
+        expect(row.disabled).toBe(false);
+        row.click();
+        flushSync();
+      }
       expect(check().disabled).toBe(false);
       check().click();
-      await waitFor(() => expect(server.state.setup.step).toBe('model'));
+      await waitFor(() =>
+        expect(byText('button', 'Start chatting').disabled).toBe(false),
+      );
+      expect(server.state.setup.step).toBe('model');
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(checks).toEqual([
         'provider.connect',
@@ -746,6 +783,40 @@ describe('OnboardingView', () => {
           ? 'provider.connection_status'
           : 'provider.connect',
       ]);
+    },
+  );
+
+  it.each(['settings.get', 'connection.list'])(
+    'excludes cached Models requiring an external login rejected by %s even with another ready Connection',
+    async (rejected) => {
+      server.state.connected = true;
+      rpcMock.mockImplementation(async (method, params) => {
+        const result = await server.rpc(method, params);
+        const external = {
+          id: 'openrouter:external',
+          provider_id: 'openrouter',
+          type: 'external',
+          added: true,
+          usable: true,
+          accounts: [{ id: 'default', usable: true }],
+          external_auth: { connected: method !== rejected },
+        };
+        if (method === 'settings.get')
+          result.providers.items[0].connections.push(external);
+        if (method === 'connection.list') result.connections.push(external);
+        if (method === 'model.list') {
+          for (const model of result.models) model.connections = ['external'];
+        }
+        return result;
+      });
+      mountedComponent = mount(OnboardingView, { target: document.body });
+      await continueToModels();
+      await waitFor(() =>
+        expect(document.body.textContent).toContain(
+          t('onboarding.model.emptyTitle'),
+        ),
+      );
+      expect(byText('button', 'Start chatting').disabled).toBe(true);
     },
   );
 

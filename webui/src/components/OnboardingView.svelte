@@ -30,12 +30,13 @@
     modelFilterFooterLabel,
     parseModelSelectionValue,
   } from '$lib/modelSelection.js';
-  import { getUsableProviderItems } from '$lib/settingsView.js';
   import {
     CORE_ONBOARDING_STEPS,
     ONBOARDING_TARGET_AGENT_ID,
     connectedProviderId,
+    isSetupConnectionReady,
     pickDefaultOnboardingModel,
+    readySetupProviders,
   } from '$lib/onboarding.js';
 
   import ProviderConnectModal from './settings/ProviderConnectModal.svelte';
@@ -97,7 +98,7 @@
   let assigning = $state(false);
   let assignError = $state('');
 
-  let usableProviders = $derived(getUsableProviderItems(settings));
+  let usableProviders = $derived(readySetupProviders(settings));
   let connectedProvider = $derived(
     connectedProviderId(
       settings,
@@ -122,7 +123,12 @@
         ? preferredRoute
         : '',
       connections: connections.filter(
-        (connection) => connection.provider_id === connectedProvider,
+        (connection) =>
+          connection.provider_id === connectedProvider &&
+          isSetupConnectionReady(connection) &&
+          activeProvider?.connections.some(
+            (item) => item.id === connection.id && isSetupConnectionReady(item),
+          ),
       ),
     })
       .filter((option) => option.value && !option.isUnavailable)

@@ -211,6 +211,24 @@ describe('onboardingProviders', () => {
     ]);
     external.added = true;
     expect(onboardingProviders(settings, 'Claude Code')[0].scope).toBeNull();
+    external.usable = true;
+    external.external_auth = { connected: false };
+    expect(connectedProviderId(settings)).toBe('');
+    expect(onboardingProviders(settings, 'Claude Code')[0]).toMatchObject({
+      connected: false,
+      scope: { scopedConnection: external },
+    });
+    expect(
+      providerModalScope({
+        connections: [apiKey('claude-agent:key'), external],
+      }).scopedConnection,
+    ).toBeNull();
+    external.external_auth.connected = true;
+    expect(connectedProviderId(settings)).toBe('claude-agent');
+    expect(onboardingProviders(settings, 'Claude Code')[0]).toMatchObject({
+      connected: true,
+      scope: null,
+    });
   });
 
   it('finds Providers by name, id and subscription name regardless of case', () => {
