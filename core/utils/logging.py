@@ -308,7 +308,7 @@ class _RetentionOutcome:
 
     # (day, bytes, reason) of every deleted file, oldest first.
     deleted: list[tuple[date, int, str]] = field(default_factory=list)
-    # (file name, error) of every file that could not be deleted.
+    # (file name, error) of entries that could not be inspected or deleted.
     failed: list[tuple[str, OSError]] = field(default_factory=list)
     listing_error: OSError | None = None
 
@@ -341,10 +341,10 @@ def _sweep_daily_logs(logs_dir: Path, today: date, key: str) -> None:
                 error.strerror or error,
             )
     elif outcome.failed:
-        if _retention_failures.started(key, "delete"):
+        if _retention_failures.started(key, "entry"):
             file_name, error = outcome.failed[0]
             _LOGGER.warning(
-                "Could not delete old daily log files, retrying at the next sweep "
+                "Could not inspect or delete daily log files, retrying at the next sweep "
                 "(count=%d first=%s error=%s: %s)",
                 len(outcome.failed),
                 file_name,
@@ -365,7 +365,7 @@ def _prune_daily_logs(logs_dir: Path, today: date) -> _RetentionOutcome:
 
     outcome = _RetentionOutcome()
     try:
-        files = _list_daily_logs(logs_dir)
+        files = _list_daily_logs(logs_dir, outcome)
     except FileNotFoundError:
         return outcome
     except OSError as error:
@@ -397,7 +397,7 @@ def _prune_daily_logs(logs_dir: Path, today: date) -> _RetentionOutcome:
     return outcome
 
 
-def _list_daily_logs(logs_dir: Path) -> list[tuple[date, str, int]]:
+def _list_daily_logs(logs_dir: Path, outcome: _RetentionOutcome) -> list[tuple[date, str, int]]:
     """Return ``(day, path, size)`` of the directory's daily log files, oldest first."""
 
     files: list[tuple[date, str, int]] = []
@@ -416,9 +416,10 @@ def _list_daily_logs(logs_dir: Path) -> list[tuple[date, str, int]]:
                 size = entry.stat(follow_symlinks=False).st_size
             except FileNotFoundError:
                 continue
-            except OSError:
-                # Its size stays unknown; deleting it still reports a real failure.
-                size = 0
+            except OSError as error:
+                # The name alone cannot establish that this is a regular file.
+                outcome.failed.append((entry.name, error))
+                continue
             files.append((day, entry.path, size))
     files.sort()
     return files
@@ -465,7 +466,7 @@ class DailyFileHandler(logging.FileHandler):
         """Write *record*, reopening the file if the date rolled over."""
 
         try:
-            self._rotate_if_needed()
+            self._rotate_if_needed(record)
             super().emit(record)
         except OSError:
             self.handleError(record)
@@ -478,9 +479,15 @@ class DailyFileHandler(logging.FileHandler):
         super().close()
 
     def wait_for_retention(self) -> None:
-        """Wait, bounded, until the sweep this handler started has finished."""
+        """Spend one bounded wait per sweep, including when close follows a detach."""
 
-        retention = self._retention
+        # A manager waits before detaching its outputs. Its subsequent close
+        # must not spend the timeout again if the sweep is still running.
+        self.acquire()
+        try:
+            retention, self._retention = self._retention, None
+        finally:
+            self.release()
         if retention is not None:
             wait((retention,), timeout=_RETENTION_CLOSE_WAIT_SECONDS)
 
@@ -506,7 +513,7 @@ class DailyFileHandler(logging.FileHandler):
             # The interpreter is shutting down; the next process sweeps instead.
             return
 
-    def _rotate_if_needed(self) -> None:
+    def _rotate_if_needed(self, record: logging.LogRecord) -> None:
         current_date = self._current_date_provider()
         if current_date == self._active_date:
             return
@@ -516,10 +523,15 @@ class DailyFileHandler(logging.FileHandler):
             if current_date == self._active_date:
                 return
             previous_stream, self.stream = self.stream, None
-            if previous_stream is not None:
-                previous_stream.close()
             self._active_date = current_date
             self.baseFilename = os.path.abspath(self._build_path(current_date))
+            if previous_stream is not None:
+                try:
+                    previous_stream.close()
+                except OSError:
+                    # A failed final flush belongs to the old day. The new
+                    # file can still accept the record that triggered rotation.
+                    self.handleError(record)
         finally:
             self.release()
 
@@ -693,7 +705,6 @@ class LogManager:
             self._console_logging_enabled_from_env() if enable_console is None else enable_console
         )
         self._formatter = _VBotFormatter(self._FORMAT, datefmt=self._DATE_FORMAT)
-        self._loggers: dict[str, logging.Logger] = {}
         self._handlers = self._build_handlers()
         self._router = _OtherLoggerRouter(self._handlers)
         for handler in (*self._handlers, self._router):
@@ -730,13 +741,9 @@ class LogManager:
         Returns:
             A configured :class:`logging.Logger`.
         """
-        logger_name = self._normalize_logger_name(name)
-        if logger_name not in self._loggers:
-            logger = logging.getLogger(logger_name)
-            logger.setLevel(self._level)
-            logger.propagate = True
-            self._loggers[logger_name] = logger
-        return self._loggers[logger_name]
+        # Python shares these loggers across managers. A child-specific level
+        # would outlive this manager and suppress records after a handover.
+        return get_logger(name)
 
     def close(self) -> None:
         """Detach and close this manager's handlers; safe to call repeatedly.
@@ -830,9 +837,6 @@ class LogManager:
             handlers.append(file_handler)
 
         return handlers
-
-    def _normalize_logger_name(self, name: str) -> str:
-        return normalize_logger_name(name)
 
     @staticmethod
     def _resolve_level(level: object) -> int:

@@ -3,6 +3,7 @@
 import logging
 import os
 import re
+from concurrent.futures import Future
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,7 +76,7 @@ def test_log_manager_writes_every_vbot_logger_to_the_daily_file(
     vbot_logger = logging.getLogger("vbot")
     vbot_logger.handlers = []
     outer = LogManager(
-        level="INFO",
+        level="DEBUG",
         data_dir=tmp_path / "outer",
         current_date_provider=lambda: date(2026, 5, 10),
     )
@@ -88,8 +89,9 @@ def test_log_manager_writes_every_vbot_logger_to_the_daily_file(
             data_dir=tmp_path / "inner",
             current_date_provider=lambda: date(2026, 5, 10),
         )
-        assert inner.get_logger("core").level == logging.INFO
-        inner.get_logger("core").warning("Structured warning")
+        logger = inner.get_logger("core")
+        assert logger.getEffectiveLevel() == logging.INFO
+        logger.warning("Structured warning")
         if flush_fails:
 
             def fail_flush() -> None:
@@ -100,7 +102,7 @@ def test_log_manager_writes_every_vbot_logger_to_the_daily_file(
             )
             monkeypatch.setattr(sink, "flush", fail_flush)
         inner.close()
-        logging.getLogger("vbot.cli").info("Outer pipeline again")
+        logger.debug("Outer pipeline again")
     finally:
         outer.close()
 
@@ -114,7 +116,7 @@ def test_log_manager_writes_every_vbot_logger_to_the_daily_file(
     assert first_line[4] == "-"
     messages = _messages(outer_log)
     assert messages[0] == "[INFO] vbot.runtime.direct - Inherited handler path"
-    assert messages[-1] == "[INFO] vbot.cli - Outer pipeline again"
+    assert messages[-1] == "[DEBUG] vbot.core - Outer pipeline again"
     assert len(messages) == 2 + int(flush_fails)
     if flush_fails:
         assert messages[1].startswith("[WARN] vbot.logging - ")
@@ -220,23 +222,23 @@ def _retention_lines(caplog: pytest.LogCaptureFixture) -> list[tuple[int, dict[s
     ]
 
 
-@pytest.mark.parametrize("failed_open", [None, "first", "rollover"])
+@pytest.mark.parametrize("failure", [None, "first", "rollover", "close"])
 def test_daily_file_handler_rotates_when_date_changes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_open: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None
 ) -> None:
-    """Rollover and initial file opening recover after an isolated share lock."""
+    """Retry a failed open and keep the new day's record if the old file fails."""
     first, second = date(2026, 5, 10), date(2026, 5, 11)
     open_days = [
-        *((first,) if failed_open == "first" else ()),
+        *((first,) if failure == "first" else ()),
         first,
-        *((second,) if failed_open == "rollover" else ()),
+        *((second,) if failure == "rollover" else ()),
         second,
     ]
     dates = DateSequence(first, *open_days)
     handler = DailyFileHandler(tmp_path / "logs", current_date_provider=dates)
     open_log = handler._open
     errors: list[str] = []
-    blocked_day = {"first": first, "rollover": second}.get(failed_open or "")
+    blocked_day = {"first": first, "rollover": second}.get(failure or "")
 
     def open_once_blocked() -> Any:
         if (
@@ -245,14 +247,23 @@ def test_daily_file_handler_rotates_when_date_changes(
             and blocked_day.isoformat() in handler.baseFilename
         ):
             raise PermissionError("controlled share lock")
-        return open_log()
+        stream = open_log()
+        if failure == "close" and first.isoformat() in handler.baseFilename:
+            close = stream.close
+
+            def close_with_error() -> None:
+                close()
+                raise OSError("old log flush failed")
+
+            monkeypatch.setattr(stream, "close", close_with_error)
+        return stream
 
     monkeypatch.setattr(handler, "_open", open_once_blocked)
     monkeypatch.setattr(handler, "handleError", lambda record: errors.append(record.getMessage()))
     messages = [
-        *(("unwritten",) if failed_open == "first" else ()),
+        *(("unwritten",) if failure == "first" else ()),
         "first day: café\udcff",
-        *(("unwritten",) if failed_open == "rollover" else ()),
+        *(("unwritten",) if failure == "rollover" else ()),
         "second day",
     ]
     _write_through(handler, *messages)
@@ -263,7 +274,26 @@ def test_daily_file_handler_rotates_when_date_changes(
     assert (tmp_path / "logs" / "2026-05-11.log").read_text(
         encoding="utf-8"
     ).strip() == "second day"
-    assert errors == (["unwritten"] if failed_open else [])
+    if failure == "close":
+        assert errors == ["second day"]
+    else:
+        assert errors == (["unwritten"] if failure else [])
+
+
+def test_log_manager_close_limits_the_wait_for_a_stalled_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stalled: Future[None] = Future()
+    waits: list[float] = []
+    monkeypatch.setattr(logging_module._RETENTION_EXECUTOR, "submit", lambda *_: stalled)
+    monkeypatch.setattr(logging_module, "wait", lambda _, timeout: waits.append(timeout))
+    manager = LogManager(data_dir=tmp_path, enable_console=False)
+    try:
+        manager.get_logger("tests").info("Started")
+    finally:
+        manager.close()
+
+    assert waits == [5.0]
 
 
 def test_opening_a_day_deletes_only_daily_log_files_past_the_retention(
@@ -363,18 +393,25 @@ def test_opening_a_day_deletes_the_oldest_daily_log_files_beyond_the_size_cap(
     ]
 
 
-def test_daily_log_retention_skips_files_it_cannot_delete_and_warns_once_per_streak(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("blocked_operation", ["inspect", "delete"])
+def test_daily_log_retention_skips_inaccessible_files_and_warns_once_per_streak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked_operation: str
 ) -> None:
     """Each start's outcome reaches that day's log file before its manager closes."""
     logs_dir = tmp_path / "logs"
     _write_files(logs_dir, {"2026-01-01.log": 10, "2026-01-02.log": 20, "2026-01-03.log": 30})
     locked = {"2026-01-01.log"}
     real_unlink = os.unlink
+    real_is_file = os.DirEntry.is_file
+
+    def is_file(entry: os.DirEntry[str], *, follow_symlinks: bool = True) -> bool:
+        if blocked_operation == "inspect" and entry.name in locked:
+            raise PermissionError(13, "Cannot check the file type", entry.path)
+        return real_is_file(entry, follow_symlinks=follow_symlinks)
 
     def unlink(path: Any, *args: Any, **kwargs: Any) -> None:
         name = os.path.basename(path)
-        if name in locked:
+        if blocked_operation == "delete" and name in locked:
             # Windows refuses to delete a file that another process holds open.
             raise PermissionError(13, "The file is in use", path)
         if name == "2026-01-02.log":
@@ -383,6 +420,7 @@ def test_daily_log_retention_skips_files_it_cannot_delete_and_warns_once_per_str
             raise FileNotFoundError(2, "No such file", path)
         real_unlink(path, *args, **kwargs)
 
+    monkeypatch.setattr(os.DirEntry, "is_file", is_file)
     monkeypatch.setattr(os, "unlink", unlink)
 
     days = [date(2026, 9, 28), date(2026, 9, 29), date(2026, 9, 30)]
