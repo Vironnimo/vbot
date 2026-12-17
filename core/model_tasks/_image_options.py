@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -164,19 +165,23 @@ def _enum_image_field(name: str, spec: Mapping[str, Any]) -> TaskModelOptionFiel
 def _range_image_field(name: str, spec: Mapping[str, Any]) -> TaskModelOptionField | None:
     minimum = spec.get("min")
     maximum = spec.get("max")
+    if isinstance(minimum, bool) or isinstance(maximum, bool):
+        return None
     if not isinstance(minimum, int | float) or not isinstance(maximum, int | float):
         return None
-    if minimum == maximum:
-        # A collapsed range offers no choice; leaving the parameter unsent
-        # keeps the provider's fixed value authoritative.
+    try:
+        minimum, maximum = float(minimum), float(maximum)
+    except OverflowError:
+        return None
+    if not (math.isfinite(minimum) and math.isfinite(maximum) and minimum < maximum):
         return None
     return TaskModelOptionField(
         name=name,
         type="number",
         label=_image_parameter_label(name),
         default=None,
-        min_value=float(minimum),
-        max_value=float(maximum),
+        min_value=minimum,
+        max_value=maximum,
         step=1,
         description=_image_parameter_description(name, spec),
     )

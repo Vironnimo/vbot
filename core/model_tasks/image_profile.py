@@ -12,6 +12,8 @@ per-call choices and the request translation all read the same answer.
 from __future__ import annotations
 
 import math
+import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -26,6 +28,7 @@ ImageWire = Literal[
 
 # Per-call intent the image Tool can carry; every other image option is Settings-only.
 CALL_OPTION_NAMES: tuple[str, ...] = ("aspect_ratio", "resolution", "background")
+_PIXEL_SIZE = re.compile(r"(-?\d+)[xX](-?\d+)")
 
 # gpt-image-2 accepts any WIDTHxHEIGHT with both edges divisible by 16, at most
 # 3840 px per edge, an aspect ratio of at most 3:1 and between 655,360 and
@@ -218,10 +221,8 @@ def build_image_profile(model: Any | None, wire: ImageWire) -> ImageProfile:
             if len(values) > 1:
                 call_choices[name] = values
     backgrounds = _spec_values(parameters.get("background"))
-    if "transparent" in backgrounds:
-        call_choices["background"] = tuple(
-            value for value in ("transparent", "opaque") if value in backgrounds
-        )
+    if "transparent" in backgrounds and "opaque" in backgrounds:
+        call_choices["background"] = ("transparent", "opaque")
 
     fixed_options: JsonObject = {}
     if wire == "openai_images" and "response_format" in raw_parameters:
@@ -315,6 +316,17 @@ def _image_facts(model: Any | None) -> Mapping[str, Any]:
 
 
 def _typed_spec(name: str, spec: Mapping[str, Any]) -> Mapping[str, Any]:
+    if spec.get("type") == "enum":
+        # Settings and per-call choices must agree on how many values exist.
+        values = tuple(dict.fromkeys(_spec_values(spec)))
+        if name == "size":
+            # Keep named presets such as "auto" or "1K".
+            values = tuple(
+                value
+                for value in values
+                if not _PIXEL_SIZE.fullmatch(value) or _parse_size(value) is not None
+            )
+        return {**spec, "values": values}
     if spec.get("type") != "boolean":
         return spec
     # OpenRouter marks a supported parameter without published values as
@@ -376,17 +388,21 @@ def _spec_values(spec: Any) -> tuple[str, ...]:
     values = spec.get("values")
     if not isinstance(values, list | tuple):
         return ()
-    return tuple(str(value) for value in values if isinstance(value, str) and value)
+    return tuple(value for value in values if isinstance(value, str) and value.strip())
 
 
 def _parse_size(value: Any) -> tuple[int, int] | None:
     if not isinstance(value, str):
         return None
-    width, separator, height = value.lower().partition("x")
-    if not separator or not width.isdecimal() or not height.isdecimal():
+    match = _PIXEL_SIZE.fullmatch(value)
+    if not match:
         return None
-    parsed = (int(width), int(height))
-    return parsed if parsed[0] > 0 and parsed[1] > 0 else None
+    try:
+        parsed = (int(match[1]), int(match[2]))
+    except ValueError:
+        return None
+    # Unaddressable dimensions cannot be images and may overflow ratio arithmetic.
+    return parsed if min(parsed) > 0 and max(parsed) <= sys.maxsize else None
 
 
 def _aspect_label(width: int, height: int) -> str:

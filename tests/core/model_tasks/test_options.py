@@ -461,7 +461,7 @@ def test_image_enum_parameter_renders_select_with_provider_default_choice() -> N
         task_options={
             "image_generation": {
                 "parameters": {
-                    "aspect_ratio": {"type": "enum", "values": ["1:1", "16:9", "9:16"]},
+                    "aspect_ratio": {"type": "enum", "values": ["1:1", "16:9", "1:1", "9:16"]},
                     "resolution": {"type": "enum", "values": ["512", "1K", "2K", "4K"]},
                 }
             }
@@ -481,8 +481,7 @@ def test_image_enum_parameter_renders_select_with_provider_default_choice() -> N
 
 
 def test_image_range_parameter_renders_bounded_number() -> None:
-    """A ``range`` parameter renders as a number field with min/max; a
-    collapsed range (min == max) offers no choice and is skipped."""
+    """Only finite, strictly increasing numeric bounds produce a number field."""
 
     model = _make_model(
         "recraft/recraft-v3",
@@ -491,6 +490,10 @@ def test_image_range_parameter_renders_bounded_number() -> None:
                 "parameters": {
                     "n": {"type": "range", "min": 1, "max": 6},
                     "input_fidelity": {"type": "range", "min": 2, "max": 2},
+                    "inverted": {"type": "range", "min": 4, "max": 1},
+                    "flag": {"type": "range", "min": True, "max": 2},
+                    "too_large": {"type": "range", "min": 1, "max": 10**400},
+                    "nonfinite": {"type": "range", "min": 1, "max": float("inf")},
                 }
             }
         },
@@ -498,7 +501,7 @@ def test_image_range_parameter_renders_bounded_number() -> None:
 
     schema = _image_schema(model)
     field_names = {field.name for field in schema.fields}
-    assert "input_fidelity" not in field_names
+    assert field_names == {"n", "extra_options"}
 
     n = next(field for field in schema.fields if field.name == "n")
     assert n.type == "number"
@@ -574,17 +577,21 @@ def test_image_size_shorthand_skipped_when_resolution_or_aspect_present() -> Non
         task_options={
             "image_generation": {
                 "parameters": {
-                    "size": {"type": "enum", "values": ["auto", "1024x1024"]},
+                    "size": {
+                        "type": "enum",
+                        "values": ["auto", "1024x1024", "-1x100", "300x-20", "1x" + "9" * 400],
+                    },
                 }
             }
         },
     )
 
     conflict_names = {field.name for field in _image_schema(with_conflict).fields}
-    alone_names = {field.name for field in _image_schema(alone, provider_id="openai").fields}
+    alone_fields = _image_schema(alone, provider_id="openai").fields
     assert "size" not in conflict_names
     assert "resolution" in conflict_names
-    assert "size" in alone_names
+    size = next(field for field in alone_fields if field.name == "size")
+    assert [choice.value for choice in size.options] == ["", "auto", "1024x1024"]
 
 
 def test_image_runtime_parameters_and_unknown_spec_types_are_skipped() -> None:
