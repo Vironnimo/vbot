@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,7 +14,6 @@ from core.utils.ids import is_reserved_name
 from core.utils.ssh_authority import require_ssh_work
 
 if TYPE_CHECKING:
-    from core.computers._sftp import SftpBufferedReader
     from core.computers.ssh import SftpClient, SftpStat, SshDirectory
     from core.permissions import PermissionBoundary
 
@@ -81,8 +81,8 @@ class SshOutputFile:
         return PurePosixPath(self.path).name
 
     @contextmanager
-    def open(self) -> Iterator[tuple[SftpBufferedReader, SftpStat]]:
-        from core.computers._sftp import SftpBufferedReader
+    def open(self) -> Iterator[tuple[io.BufferedReader, SftpStat]]:
+        from core.computers.ssh import buffer_sftp_read
 
         # SFTP has no portable O_NOFOLLOW. Check the original spelling on
         # either side of OPEN and compare the current entry with the handle.
@@ -99,7 +99,7 @@ class SshOutputFile:
                 or self.files.stat(self.path, follow_symlinks=False) != status
             ):
                 raise OSError("Remote file changed while opening")
-            with SftpBufferedReader(raw, buffer_size=min(32 * 1024, status.size + 1)) as stream:
+            with buffer_sftp_read(raw, buffer_size=min(32 * 1024, status.size + 1)) as stream:
                 yield stream, status
 
     def read_bytes(self, limit: int) -> bytes:
@@ -115,7 +115,7 @@ class SshOutputFile:
 @contextmanager
 def open_ssh_original(
     directory: SshDirectory, path: str
-) -> Iterator[tuple[SftpBufferedReader, SftpStat]]:
+) -> Iterator[tuple[io.BufferedReader, SftpStat]]:
     """Reopen only a previously authorized canonical name, never a new target."""
     _validate_path(directory, path)
     with directory.sftp() as files, SshOutputFile(files, path).open() as opened:

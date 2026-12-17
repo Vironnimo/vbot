@@ -10,6 +10,7 @@ import stat
 from contextlib import nullcontext
 from pathlib import Path
 from subprocess import Popen, TimeoutExpired, check_output
+from typing import override
 from unittest.mock import MagicMock
 
 import paramiko
@@ -18,9 +19,9 @@ from paramiko import sftp
 from paramiko.message import Message
 
 from core.computers import _ssh_process, ssh
-from core.computers._sftp import SftpClient, open_sftp
+from core.computers._sftp import open_sftp
 from core.computers.policy import working_directory_execution
-from core.computers.ssh import SshDirectory, SshError, SshOutcomeUnknown, SshSetupError
+from core.computers.ssh import SftpClient, SshDirectory, SshError, SshOutcomeUnknown, SshSetupError
 
 
 def test_ssh_directory_separates_remote_path_and_host_identity() -> None:
@@ -486,6 +487,23 @@ def test_sftp_read_reports_first_failure_and_closes_once(monkeypatch, mode, read
                 stream.read(3)
     sent = [call.args[0][4] for call in process.stdin.write.call_args_list]
     assert sent[-2:] == [sftp.CMD_READ, sftp.CMD_CLOSE] and sent.count(sftp.CMD_CLOSE) == 1
+
+
+def test_sftp_reader_setup_closes_its_input_without_masking_the_failure() -> None:
+    class Handle(io.BytesIO):
+        @override
+        def close(self) -> None:
+            super().close()
+            raise PermissionError("close refused")
+
+    raw = Handle()
+    with pytest.raises(ValueError):
+        ssh.buffer_sftp_read(raw, buffer_size=0)
+    assert raw.closed
+    snapshot = Handle()
+    with pytest.raises(LookupError):
+        ssh.decode_sftp_read(snapshot, encoding="unknown-codec")
+    assert snapshot.closed
 
 
 def test_sftp_write_observes_close_failure_and_never_replays_lost_mutation() -> None:
