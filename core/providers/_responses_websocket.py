@@ -947,6 +947,7 @@ def _completed_continuation(
     completed_response = state.completed_response
     if (
         digest.items is None
+        or state.output_missing_text
         or not isinstance(completed_response, Mapping)
         or completed_response.get("status") != "completed"
     ):

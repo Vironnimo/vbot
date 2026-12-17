@@ -92,6 +92,7 @@ class ResponsesStreamState:
     output_items_by_index: dict[int, dict[str, Any]] = field(default_factory=dict)
     usage: dict[str, Any] | None = None
     completed_response: dict[str, Any] | None = None
+    output_missing_text: bool = False
 
     def normalized_response(self) -> dict[str, Any]:
         """Return canonical assistant fields accumulated across the SSE stream."""
@@ -622,19 +623,30 @@ def _completed_event_deltas(
     state.completed_response = dict(response)
     deltas: list[dict[str, Any]] = []
     completed_output_items = _response_output_items(response.get("output"))
+    output_items = completed_output_items or _ordered_stream_output_items(state)
+    content = _joined_or_none(_extract_output_text_parts(output_items))
+    emitted = state.emitted_output_text.getvalue()
+    # A nonempty response_output supersedes canonical Assistant text on replay.
+    # Repair missing messages before terminal items overwrite the stream slots.
+    if output_items and len(emitted) > len(content or ""):
+        state.output_missing_text = True
+        candidate = _with_streamed_messages(
+            output_items, state, terminal=bool(completed_output_items)
+        )
+        candidate_text = _joined_or_none(_extract_output_text_parts(candidate))
+        if not completed_output_items or candidate_text == emitted:
+            output_items = candidate
+            content = candidate_text
     if completed_output_items:
         state.output_items_by_index = {
-            output_index: dict(item) for output_index, item in enumerate(completed_output_items)
+            output_index: dict(item) for output_index, item in enumerate(output_items)
         }
-    output_items = completed_output_items or _ordered_stream_output_items(state)
     for summary_output_index, summary_item in sorted(state.output_items_by_index.items()):
         deltas.extend(_item_summary_deltas(summary_item, summary_output_index, state))
     reasoning = _joined_or_none(_extract_reasoning_parts(output_items))
     reasoning_backfill = _reasoning_backfill_delta(reasoning, state)
     if reasoning_backfill is not None:
         deltas.append({"type": "reasoning_delta", "text": reasoning_backfill, "streamed": False})
-    content = _joined_or_none(_extract_output_text_parts(output_items))
-    emitted = state.emitted_output_text.getvalue()
     # With empty terminal output, retained items can cover just a prefix
     # followed by delta-only text. A repeated prefix is already accounted for.
     if (
@@ -644,13 +656,7 @@ def _completed_event_deltas(
     ):
         state.emitted_output_text.write(content_backfill)
         deltas.append({"type": "content_delta", "text": content_backfill, "streamed": False})
-    # A nonempty response_output supersedes the canonical Assistant text on
-    # replay. Gateways can finish some items but leave others as text deltas.
-    # Only repair the replay copy: a WebSocket continuation needs raw evidence.
-    replay = output_items
-    if not completed_output_items and output_items and len(emitted) > len(content or ""):
-        replay = _with_streamed_messages(output_items, state)
-    reasoning_meta = _extract_reasoning_meta(response, replay)
+    reasoning_meta = _extract_reasoning_meta(response, output_items)
     if reasoning_meta is not None:
         _record_reasoning_meta(reasoning_meta, state)
         deltas.append({"type": "reasoning_meta", "reasoning_meta": reasoning_meta})
@@ -678,14 +684,38 @@ def _completed_event_deltas(
 
 
 def _with_streamed_messages(
-    items: list[Mapping[str, Any]], state: ResponsesStreamState
+    items: list[Mapping[str, Any]], state: ResponsesStreamState, *, terminal: bool
 ) -> list[Mapping[str, Any]]:
     """Fill unfinished Assistant messages in place among Reasoning and Tool Calls."""
-    indexed = dict(zip(sorted(state.output_items_by_index), items, strict=True))
     sections: dict[int, dict[int, str]] = {}
     for (index, part), section in state.output_sections.items():
+        if terminal and index is None and not state.output_items_by_index:
+            return items  # No observed position relative to the terminal items.
         position = index if index is not None else state.unindexed_text_position
         sections.setdefault(position, {})[part] = section.getvalue()
+
+    if terminal:
+        # Insert only missing message slots. The terminal items stay verbatim
+        # and must still agree with every observed snapshot at its original index.
+        slots: list[Mapping[str, Any] | None] = list(items)
+        for position in sorted(sections):
+            observed = state.output_items_by_index.get(position)
+            if observed is not None:
+                if observed.get("type") != "message":
+                    return items
+                if observed in items:
+                    del sections[position]
+                    continue
+                if observed.get("id") and any(item.get("id") == observed["id"] for item in items):
+                    return items
+            if position > len(slots):
+                return items
+            slots.insert(position, observed)
+        indexed = {pos: item for pos, item in enumerate(slots) if item is not None}
+        if any(indexed.get(pos) != item for pos, item in state.output_items_by_index.items()):
+            return items
+    else:
+        indexed = dict(zip(sorted(state.output_items_by_index), items, strict=True))
 
     replay: list[Mapping[str, Any]] = []
     for position in sorted(indexed.keys() | sections.keys()):
