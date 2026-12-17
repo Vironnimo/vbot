@@ -413,6 +413,32 @@ class AgentStore:
         """Enumerate non-built-in identities for runtime catalogs and lifecycle operations."""
         return self._roster.list()
 
+    def resolve_incarnations(self, stamps: Iterable[str]) -> dict[str, str]:
+        """Resolve only unique live creation stamps, including a restore under another id.
+
+        Read the validated configs once, without stamping legacy records,
+        seeding Workspaces or repairing Sessions. A copied stamp is ambiguous
+        even when one of the Agents still has the recorded id.
+        """
+        requested = set(stamps)
+        matches: dict[str, builtins.list[str]] = {}
+        with self._write_lock:
+            try:
+                entries = list((self._data_dir / "agents").iterdir())
+            except OSError:
+                return {}
+            for entry in entries:
+                if not is_valid_agent_id(entry.name):
+                    continue
+                try:
+                    document = self._documents.read(entry / "agent.json", _validated_agent_data)
+                except AgentError, OSError:
+                    continue
+                stamp = document.get("created_at")
+                if isinstance(stamp, str) and stamp in requested:
+                    matches.setdefault(stamp, []).append(entry.name)
+        return {stamp: ids[0] for stamp, ids in matches.items() if len(ids) == 1}
+
     def list_with_builtins(self) -> builtins.list[Agent]:
         """Return the roster followed by the built-in Agents that are available."""
         return self._roster.list_with_builtins()

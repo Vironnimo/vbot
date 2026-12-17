@@ -1079,7 +1079,16 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         "execute",
         {
             **params(
-                {"agent_id": _ID, "name": _ID, "shared": boolean(), "receivers": _NAMES},
+                {
+                    "agent_id": _ID,
+                    "name": _ID,
+                    "shared": boolean(),
+                    "receivers": _NAMES,
+                    "expected_incarnations": {
+                        "type": "object",
+                        "additionalProperties": _EXPECTED_INCARNATION,
+                    },
+                },
                 ("agent_id", "name", "shared"),
             ),
             "if": {"properties": {"shared": {"const": True}}},

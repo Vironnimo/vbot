@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine, Sequence
+from contextlib import ExitStack
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -843,7 +844,28 @@ def _share_skill_policy(state: Any, params: JsonObject) -> JsonObject:
                 "at least one receiver agent is required to share a skill",
             )
     try:
-        state.runtime.skill_policy.set_shared(agent_id, name, shared=shared, receivers=receivers)
+        with ExitStack() as bindings:
+            if "expected_incarnations" in params:
+                expected = params["expected_incarnations"]
+                # The UI also guards the receiver removed by a switch-off.
+                if not isinstance(expected, dict) or not {agent_id, *receivers} <= expected.keys():
+                    raise RpcError(
+                        RPC_ERROR_INVALID_REQUEST,
+                        "expected_incarnations must identify the owner and each receiver",
+                    )
+                for target, stamp in expected.items():
+                    bindings.enter_context(
+                        agent_profile_guard(
+                            state.runtime.agents,
+                            target,
+                            {"expected_incarnation": stamp},
+                        )
+                    )
+            state.runtime.skill_policy.set_shared(
+                agent_id, name, shared=shared, receivers=receivers
+            )
+    except AgentNotFoundError as exc:
+        raise RpcError(RPC_ERROR_AGENT_NOT_FOUND, str(exc)) from exc
     except SkillPolicyError as exc:
         raise RpcError(RPC_ERROR_DOMAIN, str(exc)) from exc
     return {"agent_id": agent_id, "name": name, "shared": shared, "receivers": receivers}

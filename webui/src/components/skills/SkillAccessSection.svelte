@@ -47,12 +47,16 @@
   function toggleAgent(_name, on, item) {
     if (item.kind === 'share') {
       const current = Array.isArray(entry.shared_with) ? entry.shared_with : [];
-      onShare(
-        entry,
-        on
-          ? [...new Set([...current, item.agentId])]
-          : current.filter((id) => id !== item.agentId),
+      const receivers = on
+        ? [...new Set([...current, item.agentId])]
+        : current.filter((id) => id !== item.agentId);
+      const identities = Object.fromEntries(
+        [entry.owner_id, item.agentId, ...receivers].map((id) => [
+          id,
+          agentById(id)?.incarnation,
+        ]),
       );
+      onShare(entry, receivers, identities);
     } else if (item.kind === 'grant' || item.kind === 'own') {
       grant(item.agentId, on, item.kind === 'own');
     }

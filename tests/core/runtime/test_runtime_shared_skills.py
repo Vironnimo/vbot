@@ -38,6 +38,7 @@ from server.rpc import agent_methods, skill_methods
 from server.rpc.errors import RpcError
 from tests.core.runtime.runtime_test_support import (
     call_rpc,
+    tool_context,
     write_agent_skill,
     write_project_skill,
     write_skill,
@@ -163,6 +164,110 @@ async def test_owner_skill_mutation_refreshes_shared_receivers_in_every_project(
             {"id": package["id"], "expected_incarnation": replacement.created_at},
         )
         assert "Replacement's Skill" in current["content"]
+    finally:
+        await runtime.aclose()
+
+
+@pytest.mark.asyncio
+async def test_shared_skill_binds_both_agents_across_reuse_and_restore(
+    config: Config, tmp_path: Path
+) -> None:
+    config._data["RESOURCES_PATH"] = str(tmp_path / "resources")
+    runtime = Runtime(config, safe_startup_mode="test")
+    runtime.start()
+    try:
+        owner = runtime.agents.get("main")
+        receiver = runtime.agents.create("receiver")
+        write_agent_skill(config.data_dir, owner.id, "deploy", "Original")
+        path = runtime.skill_policy.policy_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {"format_version": 1, "shared": {owner.id: {"deploy": [receiver.id, "stray"]}}}
+            ),
+            encoding="utf-8",
+        )
+        state = SimpleNamespace(
+            runtime=runtime, agent_delete_lock=asyncio.Lock(), event_bus=ServerEventBus()
+        )
+        share = {
+            "agent_id": owner.id,
+            "name": "deploy",
+            "shared": True,
+            "receivers": [receiver.id],
+            "expected_incarnations": {owner.id: owner.created_at, receiver.id: receiver.created_at},
+        }
+
+        async def check_access(agent_id: str, *, allowed: bool) -> None:
+            for tool, args in (
+                ("skill", {"name": "deploy", "file_path": "SKILL.md"}),
+                (
+                    "skill_manage",
+                    {
+                        "action": "write_file",
+                        "name": "deploy",
+                        "file_path": "references/instructions.txt",
+                        "content": "test",
+                    },
+                ),
+            ):
+                ctx = tool_context(tool, config.data_dir, agent_id=agent_id)
+                result = await runtime.tools.dispatch(ctx, args, [tool])
+                assert result["ok"] is allowed, result
+                if allowed and tool == "skill":
+                    assert "Original" in result["data"]["content"]
+
+        def entry() -> dict[str, Any]:
+            return next(
+                item
+                for item in runtime.skill_inventory()["skills"]
+                if item["owner_id"] == owner.id and item["name"] == "deploy"
+            )
+
+        assert entry()["shared_with"] == []
+        assert entry()["unconfirmed_shares"] == [receiver.id, "stray"]
+        await check_access(receiver.id, allowed=False)
+        await call_rpc(skill_methods.method_handlers(), "skill.share", state, share)
+        assert entry()["shared_with"] == [receiver.id]
+        assert entry()["unconfirmed_shares"] == ["stray"]
+        persisted = json.loads(path.read_text(encoding="utf-8"))
+        assert persisted["shared"] == {}  # Earlier versions must not grant access by id.
+        assert persisted["share_bindings"] == [
+            [owner.id, "deploy", receiver.id, owner.created_at, receiver.created_at]
+        ]
+        # A copied config makes the identity ambiguous even at its original id.
+        runtime.agents.create("duplicate")
+        clone = config.data_dir / "agents" / "duplicate" / "agent.json"
+        original = clone.read_text(encoding="utf-8")
+        clone.write_text(
+            json.dumps({**json.loads(original), "created_at": receiver.created_at}),
+            encoding="utf-8",
+        )
+        await check_access(receiver.id, allowed=False)
+        clone.write_text(original, encoding="utf-8")
+        await check_access(receiver.id, allowed=True)
+        for endpoint in (receiver.id, owner.id):
+            held = runtime.skills_for(None, receiver.id)
+            document = held.get("deploy").path
+            archived = await runtime.archive.archive_agent(endpoint)
+            runtime.agents.create(endpoint)
+            if endpoint == owner.id:
+                replacement = write_agent_skill(config.data_dir, owner.id, "deploy", "Replacement")
+            with pytest.raises(RpcError) as stale:
+                await call_rpc(skill_methods.method_handlers(), "skill.share", state, share)
+            assert stale.value.code == "agent_not_found"
+            assert entry()["shared_with"] == []
+            with pytest.raises(FileNotFoundError):
+                held.read("deploy", document.read_text, encoding="utf-8")
+            await check_access(receiver.id, allowed=False)
+            if endpoint == receiver.id:
+                await runtime.archive.archive_agent(endpoint)
+                await runtime.archive.restore(archived.entry_id)
+            else:
+                await runtime.archive.restore(archived.entry_id, target_id="restored")
+                assert runtime.shared_skill_receivers("restored") == {"deploy": {receiver.id}}
+            await check_access(receiver.id, allowed=True)
+        assert not (replacement / "references/instructions.txt").exists()
     finally:
         await runtime.aclose()
 
@@ -1105,6 +1210,7 @@ def test_manager_projects_each_agents_effective_skill_access(
 
     assert {key: main[key] for key in main if key != "skills"} == {
         "id": "main",
+        "incarnation": runtime.agents.get("main").incarnation,
         "name": runtime.agents.get("main").name,
         "root_project_id": "p",
         "allowed_skills": ["*"],

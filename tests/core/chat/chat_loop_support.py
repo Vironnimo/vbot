@@ -713,6 +713,9 @@ class StubSkills:
             return self
         return StubSkills([skill for skill in self._skills.values() if skill.name in names])
 
+    def read(self, _name: str, operation: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        return operation(*args, **kwargs)
+
     def get(self, name: str) -> StubSkill:
         try:
             return self._skills[name]

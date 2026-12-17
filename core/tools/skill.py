@@ -535,6 +535,8 @@ def make_skill_handler(
         if isinstance(file_path, str):
             try:
                 data = await run_tool_worker(
+                    skill_registry.read,
+                    skill_name,
                     load_skill_file,
                     skill_name,
                     skill.path,
@@ -560,6 +562,8 @@ def make_skill_handler(
         if position != ReadPosition(1):
             try:
                 page = await run_tool_worker(
+                    skill_registry.read,
+                    skill_name,
                     load_skill_instructions_page,
                     skill_name,
                     skill.path,
@@ -578,6 +582,8 @@ def make_skill_handler(
 
         try:
             data = await run_tool_worker(
+                skill_registry.read,
+                skill_name,
                 load_skill_content,
                 skill_name,
                 skill.path,

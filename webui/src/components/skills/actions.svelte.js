@@ -228,10 +228,18 @@ export function createSkillActions(context) {
   }
 
   // Replaces the receivers of a private package; none stops sharing.
-  function setSharing(entry, receivers) {
+  function setSharing(entry, receivers, identities) {
     return run(
       () =>
-        shareSkill(entry.owner_id, entry.name, receivers.length > 0, receivers),
+        shareSkill(
+          entry.owner_id,
+          entry.name,
+          receivers.length > 0,
+          receivers,
+          {
+            expected_incarnations: identities,
+          },
+        ),
       () => t('skills.shareError'),
     );
   }

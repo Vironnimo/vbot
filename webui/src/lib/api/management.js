@@ -600,7 +600,7 @@ export function shareSkill(
   name,
   shared,
   receivers = [],
-  options = {},
+  { expected_incarnations, ...options } = {},
 ) {
   requireNonEmptyString(
     agentId,
@@ -621,7 +621,13 @@ export function shareSkill(
   }
   return rpc(
     'skill.share',
-    { agent_id: agentId, name, shared, receivers },
+    {
+      agent_id: agentId,
+      name,
+      shared,
+      receivers,
+      ...(expected_incarnations && { expected_incarnations }),
+    },
     options,
   );
 }

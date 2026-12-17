@@ -221,8 +221,14 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
       call('skill.restore', { scope, archive_id: archiveId }),
     purgeSkill: (scope, archiveId) =>
       call('skill.purge', { scope, archive_id: archiveId }),
-    shareSkill: (agentId, name, shared, receivers = []) =>
-      call('skill.share', { agent_id: agentId, name, shared, receivers }),
+    shareSkill: (agentId, name, shared, receivers = [], options) =>
+      call('skill.share', {
+        agent_id: agentId,
+        name,
+        shared,
+        receivers,
+        ...options,
+      }),
     listChatCommands: (params = {}) => call('chat.commands', params),
     loadChatHistory: (params) => call('chat.history', params),
     loadChatTimeline: (params) => call('chat.timeline', params),

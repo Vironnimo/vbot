@@ -16,7 +16,7 @@ from core.projects._ssh_repository import require_source_access
 from core.projects.projects import SshProjectAccessError
 from core.skills._global_scanning import _origin_layers
 from core.skills.authoring import SkillRecord
-from core.skills.policy import SkillPackageRef
+from core.skills.policy import SkillPackageRef, SkillPolicy
 from core.skills.skills import (
     SKILL_ORIGIN_AGENT,
     SKILL_ORIGIN_GLOBAL,
@@ -325,7 +325,10 @@ class SkillInventory:
         project_disabled = {
             project.project_id: frozenset(project.skills_project_disabled) for project in projects
         }
-        agents = self._owner._agents.list()
+        agents = [
+            agent if agent.incarnation is not None else self._owner._agents.identify(agent.id)
+            for agent in self._owner._agents.list()
+        ]
 
         # (metadata, source, warnings, loadable) per scanned package.
         raw_entries: list[tuple[SkillMetadata, _ManagerSource, list[str], bool]] = []
@@ -394,6 +397,7 @@ class SkillInventory:
                 status = "disabled"
             owner_shared = policy.shared.get(owner_id, {}) if owner_id else {}
             shared_receivers = owner_shared.get(skill.name, frozenset())
+            unconfirmed = policy.unconfirmed.get(owner_id, {}).get(skill.name) if owner_id else None
             entry_id = source.entry_id(skill.path, scan.resolve)
             if loadable:
                 package_ids.setdefault((skill.path, source.project_id), entry_id)
@@ -433,6 +437,7 @@ class SkillInventory:
                     "project_id": source.project_id,
                     "shared": bool(shared_receivers),
                     "shared_with": sorted(shared_receivers),
+                    **({"unconfirmed_shares": sorted(unconfirmed)} if unconfirmed else {}),
                     "disabled": disabled,
                     "status": status,
                     "missing": missing,
@@ -477,7 +482,9 @@ class SkillInventory:
             "archived": self._archived_entries(agents),
             "agents": [
                 {
-                    **self._agent_skill_access(agent, package_ids, projects_by_id, bundles, scan),
+                    **self._agent_skill_access(
+                        agent, package_ids, projects_by_id, bundles, scan, policy
+                    ),
                     "placement": self._owner._agents.resolved_placement(agent, agents),
                 }
                 for agent in agents
@@ -521,6 +528,7 @@ class SkillInventory:
         projects: dict[str, Project],
         bundles: dict[str, _ProjectSkillBundle],
         scan: SkillScan,
+        policy: SkillPolicy,
     ) -> dict[str, Any]:
         """Project one Identity Agent's effective Skill grants for the manager.
 
@@ -544,6 +552,7 @@ class SkillInventory:
             project=project,
             project_bundle=bundles.get(project_id) if project_id is not None else None,
             scan=scan,
+            policy=policy,
         )
         home = self._owner.agent_skills_dir(agent.id).resolve()
         wildcard = WILDCARD_ALLOWLIST in agent.allowed_skills
@@ -579,6 +588,7 @@ class SkillInventory:
         return {
             "id": agent.id,
             "name": agent.name,
+            "incarnation": agent.incarnation,
             "root_project_id": root_project_id,
             "allowed_skills": list(agent.allowed_skills),
             "excluded_skills": list(agent.excluded_skills),
@@ -615,7 +625,8 @@ class SkillInventory:
         """Report shared policy entries whose owner or package no longer exists."""
         environment = self._owner._skill_environment(self._owner._storage.load_environment())
         stale: list[dict[str, Any]] = []
-        for owner_id, skills in sorted(policy.shared.items()):
+        for owner_id in sorted(policy.shared.keys() | policy.unconfirmed.keys()):
+            skills = {**policy.shared.get(owner_id, {}), **policy.unconfirmed.get(owner_id, {})}
             names = (
                 scan_skill_names(self._owner.agent_skills_dir(owner_id), environment, scan=scan)
                 if skills and self._owner._agents.exists(owner_id)
