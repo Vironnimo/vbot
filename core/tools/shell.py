@@ -120,6 +120,7 @@ from ._shell_definition import (
 if TYPE_CHECKING:
     from core.channels import ChannelConfig
     from core.permissions.commands.commands import CommandPlan
+    from core.runs.run import ToolBackgroundReason
     from core.subagents import SubAgentTree
     from core.tools.shell_cli import ShellCliAccess, ShellCliGrant
 
@@ -862,14 +863,20 @@ class ShellTool:
         names: ToolNames,
         cli_grant: ShellCliGrant | None,
     ) -> JsonObject:
-        moved: asyncio.Future[CommandReport] = asyncio.get_running_loop().create_future()
+        moved: asyncio.Future[tuple[CommandReport, ToolBackgroundReason]] = (
+            asyncio.get_running_loop().create_future()
+        )
 
-        def move_to_background() -> bool:
+        def move_to_background(reason: ToolBackgroundReason) -> bool:
+            # A script can depend on the result. A restricted CLI invocation
+            # can still need the active Run for approval after launch.
+            if reason == "steering" and (context.programmatic or cli_grant is not None):
+                return False
             report = self._commands.report(command_id)
             if report.background or report.ended:
                 return False
-            # Transfer ownership and arm delivery before acknowledging the user's move.
-            moved.set_result(self._commands.to_background(command_id, deliver=True))
+            # Transfer ownership and arm delivery before acknowledging the move.
+            moved.set_result((self._commands.to_background(command_id, deliver=True), reason))
             return True
 
         def cancel() -> asyncio.Task[Any] | None:
@@ -908,8 +915,9 @@ class ShellTool:
             raise
 
         if moved.done():
+            report, move_reason = moved.result()
             return await background_result(
-                self._commands, call, moved.result(), names, context, reason="moved"
+                self._commands, call, report, names, context, reason=move_reason
             )
         idle = waiting.result() == "idle"
         report = self._commands.report(command_id)

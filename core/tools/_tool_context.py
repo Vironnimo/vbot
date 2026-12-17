@@ -21,7 +21,7 @@ from core.permissions import (
     PermissionGrant,
 )
 from core.runs import RunExecutionOwner, RunKind, is_unattended_run_kind
-from core.runs.run import ApprovalAnswer
+from core.runs.run import ApprovalAnswer, ToolBackgroundCallback
 from core.secrets._references import SecretMasker, map_strings
 from core.skills.policy import SkillPackageRef
 from core.tools._display_diff import (
@@ -354,7 +354,7 @@ class ToolContext:
     cancellation_hook: ToolCancellationHook | None = None
     cancel_registration_hook: ToolCancelRegistrationHook | None = None
     cancel_check_hook: ToolCancelCheckHook | None = None
-    background_registration_hook: Callable[[Callable[[], bool]], None] | None = None
+    background_registration_hook: Callable[[ToolBackgroundCallback], None] | None = None
     note_hook: ToolNoteHook | None = None
     skill_activation_hook: ToolSkillActivationHook | None = None
     result_persisted_hook: ToolResultPersistedHook | None = None

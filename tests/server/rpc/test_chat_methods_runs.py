@@ -724,17 +724,17 @@ async def test_control_run_validates_the_full_address_and_returns_authoritative_
     assert response["result"]["controls"]["compaction"] == "pending"
 
     run.begin_tool_call("call-one")
-    handed_off: list[bool] = []
+    handed_off: list[str] = []
 
-    def background() -> bool:
-        handed_off.append(True)
+    def background(reason: str) -> bool:
+        handed_off.append(reason)
         return True
 
     run.register_tool_background("call-one", background)
     background_params = {**params, "action": "background_tool", "tool_call_id": "call-one"}
     response = await call(state, "chat.control_run", **background_params)
     assert response["result"]["controls"]["background_tool_call_ids"] == []
-    assert handed_off == [True]
+    assert handed_off == ["user"]
     # A retired action and a cancelled Run offer no controls any more.
     assert (await call(state, "chat.control_run", **background_params))["ok"] is False
     run.request_cancel()

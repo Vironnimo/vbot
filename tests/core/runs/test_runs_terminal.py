@@ -440,7 +440,7 @@ def _register_resource(run: Run) -> weakref.ref[_Resource]:
     run.add_completion_observer(observe)
     run.begin_tool_call("call-active")
     run.register_tool_cancel("call-active", resource.close)
-    run.register_tool_background("call-active", lambda: resource is not None)
+    run.register_tool_background("call-active", lambda _reason: resource is not None)
     run.register_tool_cancel("call-cancelled", resource.close)
     run.cancel_tool_call("call-cancelled")
     return weakref.ref(resource)

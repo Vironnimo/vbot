@@ -33,8 +33,8 @@ async def test_run_controls_reject_stale_calls_and_coalesce_compaction() -> None
 
     calls = []
 
-    def background():
-        calls.append(True)
+    def background(reason: str) -> bool:
+        calls.append(reason)
         return True
 
     run.begin_tool_call("call-one")
@@ -42,7 +42,7 @@ async def test_run_controls_reject_stale_calls_and_coalesce_compaction() -> None
     assert run.controls()["background_tool_call_ids"] == ["call-one"]
     assert run.background_tool_call("call-one")
     assert not run.background_tool_call("call-one")
-    assert calls == [True]
+    assert calls == ["user"]
     run.begin_tool_call("call-two")
     run.register_tool_background("call-two", background)
     run.clear_tool_cancel("call-two")

@@ -19,6 +19,7 @@ import pytest_asyncio
 from core.channels.himalaya import Mailboxes
 from core.permissions import PermissionBoundary
 from core.projects import ProjectNotFoundError
+from core.runs.run import ToolBackgroundCallback
 from core.secrets.agent_secrets import AgentSecrets
 from core.subagents import SubAgentTree
 from core.tools.background_tasks import BACKGROUND_TASKS_TOOL_NAME
@@ -112,7 +113,7 @@ class Shell:
             has_shell_reviewers=has_shell_reviewers,
         )
         self.cancel_callbacks: list[Callable[[], Any]] = []
-        self.background_callbacks: list[Callable[[], bool]] = []
+        self.background_callbacks: list[ToolBackgroundCallback] = []
         # Callbacks the call registered to run once its Tool Result is persisted.
         self.persisted: list[Callable[[], None]] = []
         # Live output events of the calls.

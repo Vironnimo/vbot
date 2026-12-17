@@ -336,6 +336,7 @@ async def test_restricted_shell_keeps_cli_grant_through_review_and_releases_it_a
         assert not {"VBOT_RUN_AGENT_ID", "VBOT_SERVER_PORT", "VBOT_DATA_DIR"} & env.keys()
         await shell.commands.advance(2)
         await shell.commands.advance(1)
+        assert not shell.background_callbacks[0]("steering")
         assert not call.done()
         grant.release.assert_not_called()
         grant.reviewing = False
