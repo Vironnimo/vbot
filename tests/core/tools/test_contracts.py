@@ -783,34 +783,86 @@ async def test_dispatch_repairs_referenced_and_sibling_fields_together() -> None
 @pytest.mark.parametrize("union", ["anyOf", "oneOf"])
 async def test_dispatch_uses_the_action_to_disambiguate_a_referenced_field(union: str) -> None:
     registry = ToolRegistry()
-    received: list[Any] = []
+    received: list[JsonObject] = []
 
     def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
-        received.append(arguments["choice"])
+        received.append(arguments)
         return tool_success({})
 
     schema = {
         "type": "object",
         "$defs": {"base": {"properties": {"choice": {"type": ["integer", "boolean"]}}}},
         "$ref": "#/$defs/base",
-        "properties": {"action": {"type": "string"}},
+        "properties": {"action": {"type": "string"}, "id": {}},
         union: [
             {"properties": {"action": {"const": "single"}, "choice": {"type": "boolean"}}},
-            {"properties": {"action": {"const": "multiple"}, "choice": {"type": "integer"}}},
+            {
+                "properties": {
+                    "action": {"const": "multiple"},
+                    "choice": {"type": "integer"},
+                    "id": {"type": "integer"},
+                }
+            },
             {"properties": {"action": {"const": "either"}}},
         ],
     }
     registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
     for action in ("single", "multiple"):
         await registry.dispatch(
-            make_context("sample"), {"action": action, "choice": "1"}, ["sample"]
+            make_context("sample"), {"action": action, "choice": "1", "id": "1"}, ["sample"]
         )
     with pytest.raises(ToolContractError):
         await registry.dispatch(
             make_context("sample"), {"action": "either", "choice": "1"}, ["sample"]
         )
-    assert received == [True, 1]
-    assert received[0] is True and type(received[1]) is int
+    assert received == [
+        {"action": "single", "choice": True, "id": "1"},
+        {"action": "multiple", "choice": 1, "id": 1},
+    ]
+    assert received[0]["choice"] is True and type(received[1]["choice"]) is int
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+@pytest.mark.parametrize(
+    ("fields", "numbers", "accepted"),
+    [
+        pytest.param("xy", [1, 2], False, id="two-valid-objects"),
+        pytest.param("abcdef", [2], True, id="one-valid-object-at-budget"),
+        pytest.param("abcdefg", [2], False, id="over-budget-even-with-one-valid-object"),
+    ],
+)
+async def test_dispatch_checks_complete_readings_of_ambiguous_fields_within_budget(
+    union: str, fields: str, numbers: list[int], accepted: bool
+) -> None:
+    registry = ToolRegistry()
+    schema = {
+        "type": "object",
+        "$defs": {
+            "base": {"properties": {key: {"type": ["integer", "boolean"]} for key in fields}}
+        },
+        "$ref": "#/$defs/base",
+        union: [
+            {"properties": {key: {"type": "boolean"} for key in fields}},
+            {"properties": {key: {"enum": numbers} for key in fields}},
+        ],
+    }
+    received: list[JsonObject] = []
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments)
+        return tool_success({})
+
+    registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
+    arguments = dict.fromkeys(fields, "1")
+    if accepted:
+        await registry.dispatch(make_context("sample"), arguments, ["sample"])
+        assert len(received) == 1
+        assert all(received[0][key] is True for key in fields)
+    else:
+        with pytest.raises(ToolContractError):
+            await registry.dispatch(make_context("sample"), arguments, ["sample"])
+        assert not received
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,7 @@ import math
 import re
 from decimal import Decimal, InvalidOperation
 from functools import partial
+from itertools import product
 from typing import TYPE_CHECKING, Any
 
 from core.utils.json_schema import validator_for_schema
@@ -36,6 +37,8 @@ _JSON_WHITESPACE = re.compile(r"[ \t\n\r]*")
 _STRAY_CLOSERS = re.compile(r"[ \t\n\r\]}]*")
 _MAX_FLOAT_DECIMAL_EXPONENT = 308
 _MIN_FLOAT_DECIMAL_EXPONENT = -324
+# Each ambiguous field at least doubles the number of complete objects to check.
+_MAX_OBJECT_READINGS = 64
 
 
 class _AmbiguousEncodingError(ToolContractError):
@@ -44,7 +47,7 @@ class _AmbiguousEncodingError(ToolContractError):
     def __init__(self, schema: JsonObject, readings: list[Any]) -> None:
         super().__init__("Ambiguous argument encoding; provide the intended JSON value.")
         self.schema = schema
-        self.readings = readings
+        self.readings = tuple({_json_key(item): item for item in readings}.values())
 
 
 def normalize_schema_value(
@@ -562,6 +565,7 @@ def _normalize_object_value(
 ) -> JsonObject:
     normalized: JsonObject = {}
     deferred: dict[str, _AmbiguousEncodingError] = {}
+    combinations = 1
     for key, item in value.items():
         field = shape.field(key)
         try:
@@ -571,46 +575,72 @@ def _normalize_object_value(
         except _AmbiguousEncodingError as error:
             if error.schema is not field or not any(shape.alternatives()):
                 raise
+            combinations *= len(error.readings)
+            if combinations > _MAX_OBJECT_READINGS:
+                raise
             deferred[key] = error
             normalized[key] = item
     if not deferred:
         return normalized
 
-    # An action can determine a field's type. Try each branch's object and
-    # check every competing field reading against the whole schema, without
-    # forming the Cartesian product of independently ambiguous fields.
+    # An action can determine several fields' types together. Only vary those
+    # fields: another action's schema must not reinterpret a valid value.
     validator = root_validator.evolve(schema=shape.schema)
-    selected: JsonObject | None = None
-    if len(deferred) == 1:
-        # This field is filled from its readings below, so an unrelated
-        # branch cannot reject it before the complete object is checked.
-        normalized.pop(next(iter(deferred)))
+    ambiguity = next(iter(deferred.values()))
+    remaining = _MAX_OBJECT_READINGS
+
+    def unique_reading(fixed: JsonObject, branch: JsonObject | None = None) -> JsonObject | None:
+        nonlocal remaining
+        remaining -= combinations
+        if remaining < 0:
+            raise ambiguity
+        alternative = validator.evolve(schema=branch) if branch is not None else None
+        match = None
+        for readings in product(*(error.readings for error in deferred.values())):
+            complete = fixed | dict(zip(deferred, readings, strict=True))
+            if alternative is not None and not alternative.is_valid(complete):
+                continue
+            if validator.is_valid(complete):
+                if match is not None:
+                    raise ambiguity
+                match = complete
+        return match
+
+    selected = unique_reading(normalized)
+    if selected is not None:
+        return selected
+
+    # No reading worked as supplied. An alternative may require another
+    # conversion. Only consider that conversion for its own alternative.
+    fixed = {key: item for key, item in normalized.items() if key not in deferred}
     for branch in shape.alternatives():
         if not isinstance(branch, dict):
             continue
-        candidate = _normalize_object_value(
-            normalized,
+        repaired = _normalize_object_value(
+            fixed,
             RepairShape(branch, root_schema),
             root_schema=root_schema,
             root_validator=root_validator,
         )
-        for key, ambiguity in deferred.items():
-            for reading in ambiguity.readings:
-                complete = candidate | {key: reading}
-                if validator.is_valid(complete):
-                    if selected is not None and not same_json_value(selected, complete):
-                        raise ambiguity
-                    selected = complete
+        if same_json_value(fixed, repaired):
+            continue
+        candidate = unique_reading(normalized | repaired, branch)
+        if candidate is not None:
+            if selected is not None and not same_json_value(selected, candidate):
+                raise ambiguity
+            selected = candidate
     if selected is None:
-        raise next(iter(deferred.values()))
+        raise ambiguity
     return selected
+
+
+def _json_key(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, allow_nan=False)
 
 
 def same_json_value(left: Any, right: Any) -> bool:
     """Compare JSON values without Python's bool/number equality shortcut."""
-    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(
-        right, sort_keys=True, allow_nan=False
-    )
+    return _json_key(left) == _json_key(right)
 
 
 def load_json_value(value: str) -> Any:
