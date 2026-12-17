@@ -611,18 +611,23 @@ async def test_transcribe_normalizes_unsupported_provider_audio_to_configured_pr
 ) -> None:
     import av
 
-    client = _CapturingProviderSpeechClient(prefer_flac=True)
-    service = SpeechService(
-        _ProviderSttModelTasks(),
-        cast(Any, object()),
-        tmp_path,
-        transcription_audio_getter=lambda: {
+    def settings() -> dict[str, Any]:
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return {
             "transcription_audio": {
                 "profile": profile,
                 "format": configured_format,
                 "sample_rate_hz": rate,
             }
-        },
+        }
+
+    client = _CapturingProviderSpeechClient(prefer_flac=True)
+    service = SpeechService(
+        _ProviderSttModelTasks(),
+        cast(Any, object()),
+        tmp_path,
+        transcription_audio_getter=settings,
     )
 
     try:

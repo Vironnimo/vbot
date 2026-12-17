@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,7 +12,7 @@ from core.model_tasks.live import LiveStartRejected
 from server.live.registry import LiveRegistryClosedError
 from server.rpc.dispatcher import dispatch_method
 from server.rpc.errors import RpcError
-from server.rpc.live_methods import _start, _status, _stop, _ui_result
+from server.rpc.live_methods import _start, _stop, _ui_result
 from server.rpc.methods import build_method_handlers
 
 JsonObject = dict[str, Any]
@@ -56,20 +57,26 @@ class FakeRegistry:
 
 
 def state() -> Any:
-    service = SimpleNamespace(
-        status=lambda: {"configured": True, "usable": False, "target": "openai/x::api-key"}
-    )
+    def status() -> JsonObject:
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return {"configured": True, "usable": False, "target": "openai/x::api-key"}
+
+    service = SimpleNamespace(status=status)
     return SimpleNamespace(runtime=SimpleNamespace(live_voice=service), live_calls=FakeRegistry())
 
 
-def test_status_reports_the_live_voice_binding() -> None:
-    assert _status(state(), {}) == {
+@pytest.mark.asyncio
+async def test_status_reports_the_live_voice_binding() -> None:
+    current = state()
+    methods = build_method_handlers()
+    assert await dispatch_method(current, "live.status", {}, methods) == {
         "configured": True,
         "usable": False,
         "target": "openai/x::api-key",
     }
     with pytest.raises(RpcError):
-        _status(state(), {"extra": True})
+        await dispatch_method(current, "live.status", {"extra": True}, methods)
 
 
 @pytest.mark.asyncio
@@ -231,7 +238,6 @@ def test_ui_result_rejects_invalid_answers(params: JsonObject) -> None:
 async def test_live_methods_are_registered() -> None:
     methods = build_method_handlers()
     current = state()
-    assert await dispatch_method(current, "live.status", {}, methods) == _status(current, {})
     assert await dispatch_method(current, "live.start", {"media": "relay"}, methods) == {
         "call_id": "call-1",
         "media": {"type": "relay", "audio": {}},

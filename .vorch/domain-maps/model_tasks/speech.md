@@ -113,8 +113,9 @@ processing; a cancelled waiter releases its place. Chat checks `has_transcriptio
 immediately before submitting a second attachment. When the queue is full and another
 attachment from the same input is in flight, Chat waits for that attachment to finish.
 A batch with no admitted attachment gets the usual busy fallback. This bounds the service queue,
-not HTTP bodies already received before the call. Provider decode/convert jobs use a separate two-worker
-`BoundedWorkerPool`; cancellation signals frame-boundary checks and joins worker
+not HTTP bodies already received before the call. Provider preparation reads the
+conversion profile and decodes or converts on the same two-worker
+`BoundedWorkerPool`. Cancellation signals frame-boundary checks and joins worker
 cleanup before releasing admission. Local decoding uses the engine's existing
 worker and cancellation path. Coverage: `test_speech.py`, `test_speech_input.py`,
 `test_speech_local.py`, and `test_speech_providers.py`.
